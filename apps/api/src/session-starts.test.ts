@@ -25,7 +25,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { SessionStart } from "./session-start.ts";
-import { SessionStarts, SessionStartsLive } from "./session-starts.ts";
+import { SessionStarts } from "./session-starts.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_session_starts_${process.pid}_${Date.now()}`;
@@ -135,7 +135,7 @@ const makeProcess = async (
       launchUnderWay: () => false,
     }),
   );
-  const layer = SessionStartsLive.pipe(Layer.provide(sessionStart), Layer.provide(engine));
+  const layer = SessionStarts.layer.pipe(Layer.provide(sessionStart), Layer.provide(engine));
   const runtime = ManagedRuntime.make(layer.pipe(Layer.provideMerge(repos)));
   await runtime.runPromise(Effect.void);
   return { runtime, asked, launchSpans };

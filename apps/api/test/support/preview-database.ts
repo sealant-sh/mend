@@ -26,7 +26,7 @@ import type { Preview } from "@mend/domain/workbench";
 import { Effect, Layer, Redacted, String as Str } from "effect";
 import { SqlClient } from "effect/sql";
 
-import { ProjectAccessLive } from "../../src/access.ts";
+import { ProjectAccess } from "../../src/access.ts";
 
 /** One viewer's pool holds at most six forwards, so tests that need more forwards use more people. */
 export const PEOPLE = ["alice", "carol", "dave", "erin", "frank", "gina"] as const;
@@ -63,7 +63,7 @@ export const previewReposLayer = (url: string) =>
     SessionReposLayer,
     SessionProcessReposLayer,
     OrganizationReposLayer,
-    ProjectAccessLive.pipe(
+    ProjectAccess.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           InstanceRolesRepo.layer,

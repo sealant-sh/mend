@@ -16,7 +16,6 @@ import {
 import type { DotfilesRepository } from "@mend/domain";
 import {
   DotfilesCloner,
-  DotfilesClonerLive,
   type SessionEngineServices,
   LaunchActions,
   SessionCreateActions,
@@ -50,8 +49,8 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { ProjectAccess } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
 import { DotfilesGroupLive } from "./workbench.ts";
 
 /**
@@ -177,7 +176,7 @@ interface ClonerWorld {
 const HOST_OPERATOR: ClonerWorld = { tenancy: "single", ownerIsOperator: true, gitAccess: null };
 
 const clonerLayer = (world: ClonerWorld): Layer.Layer<DotfilesCloner, Config.ConfigError> =>
-  DotfilesClonerLive.pipe(
+  DotfilesCloner.layer.pipe(
     // The tenancy is `MEND_TENANCY`, as the server reads it.
     Layer.provide(
       ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ MEND_TENANCY: world.tenancy }), {
@@ -257,9 +256,9 @@ const putRepository = async (
   );
   const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
     Layer.provide(DotfilesGroupLive),
-    Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
+    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
     Layer.provide(HttpServer.layerServices),
-    Layer.provide(RemovalFenceLive),
+    Layer.provide(RemovalFenceLayer),
   );
   const runtime = ManagedRuntime.make(dependencies);
   const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
@@ -418,9 +417,9 @@ describe("PUT /api/dotfiles/start-after-install (docs/adr/0016, decision 11)", (
     );
     const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
       Layer.provide(DotfilesGroupLive),
-      Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
+      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
-      Layer.provide(RemovalFenceLive),
+      Layer.provide(RemovalFenceLayer),
     );
     const runtime = ManagedRuntime.make(dependencies);
     const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });

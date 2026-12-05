@@ -107,7 +107,29 @@ export class HarnessLayoutConfig extends Context.Service<
      */
     readonly dotfilesApplyBound?: Duration.Duration;
   }
->()("@mend/sessions/HarnessLayoutConfig") {}
+>()("@mend/sessions/HarnessLayoutConfig") {
+  static readonly layer: Layer.Layer<HarnessLayoutConfig, Config.ConfigError> = Layer.effect(
+    HarnessLayoutConfig,
+    Effect.gen(function* () {
+      // Unset or empty (a templated `MEND_HARNESS_LAYOUT=`) is the default; anything else but
+      // `person` or `shared` stops the server.
+      const flag = yield* Config.schema(
+        Schema.Literals([...HarnessLayoutSchema.literals, ""]),
+        "MEND_HARNESS_LAYOUT",
+      ).pipe(
+        Config.withDefault(""),
+        Config.map((value): HarnessLayout => (value === "" ? DEFAULT_HARNESS_LAYOUT : value)),
+      );
+      return { flag };
+    }),
+  );
+
+  /** `MEND_HARNESS_LAYOUT=shared`, for tests and compositions that never run the person layout. */
+  static readonly layerShared: Layer.Layer<HarnessLayoutConfig> = Layer.succeed(
+    HarnessLayoutConfig,
+    { flag: "shared" },
+  );
+}
 
 /** A person's logins outlive a start by this much before an idle check may release them. */
 export const LOGIN_RELEASE_GRACE: Duration.Duration = Duration.minutes(1);
@@ -136,29 +158,6 @@ export const remoteSshRootWords = (reason: "unbound" | "not-taken"): string =>
 /** The session line while a fallback executor's SSH user is not yet back to root. */
 export const REMOTE_SSH_RESET_PENDING_WORDS =
   "Remote-SSH unavailable · the workspace's SSH user is not yet back to root · retrying";
-
-export const HarnessLayoutConfigLive: Layer.Layer<HarnessLayoutConfig, Config.ConfigError> =
-  Layer.effect(
-    HarnessLayoutConfig,
-    Effect.gen(function* () {
-      // Unset or empty (a templated `MEND_HARNESS_LAYOUT=`) is the default; anything else but
-      // `person` or `shared` stops the server.
-      const flag = yield* Config.schema(
-        Schema.Literals([...HarnessLayoutSchema.literals, ""]),
-        "MEND_HARNESS_LAYOUT",
-      ).pipe(
-        Config.withDefault(""),
-        Config.map((value): HarnessLayout => (value === "" ? DEFAULT_HARNESS_LAYOUT : value)),
-      );
-      return { flag };
-    }),
-  );
-
-/** `MEND_HARNESS_LAYOUT=shared`, for tests and compositions that never run the person layout. */
-export const HarnessLayoutConfigShared: Layer.Layer<HarnessLayoutConfig> = Layer.succeed(
-  HarnessLayoutConfig,
-  { flag: "shared" },
-);
 
 // ─── what a launch runs ──────────────────────────────────────────────────────
 

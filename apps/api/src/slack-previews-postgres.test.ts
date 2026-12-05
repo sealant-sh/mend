@@ -42,7 +42,7 @@ import {
 } from "@mend/domain";
 import { SlackReports } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { ResourceStatusReadsNone } from "@mend/sessions";
+import { ResourceStatusReads } from "@mend/sessions";
 import { WorktreeReads } from "@mend/sessions";
 import { makeFakeSlack, type FakeSlackCall } from "@mend/slack/client";
 import { SecretCipher } from "@mend/store";
@@ -64,8 +64,8 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import { PreviewSetupConfig } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
-import { SlackPreviewReadsLive } from "./preview-reads.ts";
-import { SlackReportEventsLive } from "./slack-report-events.ts";
+import { SlackPreviewReadsLayer } from "./preview-reads.ts";
+import { SlackReportEventsLayer } from "./slack-report-events.ts";
 
 const postgres = postgresTestConfig();
 const SCRATCH_DB = `mend_slack_previews_${process.pid}_${Date.now()}`;
@@ -166,12 +166,12 @@ const outside = Layer.mergeAll(
   ),
 );
 /** The worker's half as main.ts composes it: the bus, the reporter, Slack's preview read. */
-const worker = SlackReportEventsLive.pipe(
+const worker = SlackReportEventsLayer.pipe(
   Layer.provide(EventBus.layer),
   Layer.provide(
     SlackReports.layer.pipe(
-      Layer.provide(ResourceStatusReadsNone),
-      Layer.provide(SlackPreviewReadsLive),
+      Layer.provide(ResourceStatusReads.layerNone),
+      Layer.provide(SlackPreviewReadsLayer),
     ),
   ),
 );
@@ -491,12 +491,12 @@ describe.skipIf(postgres.skip)("Slack previews, from Postgres to the thread", ()
     const gapped = await runtime.runPromise(Scope.make());
     await runtime.runPromise(
       Layer.buildWithScope(
-        SlackReportEventsLive.pipe(
+        SlackReportEventsLayer.pipe(
           Layer.provide(gappedBus),
           Layer.provide(
             SlackReports.layer.pipe(
-              Layer.provide(ResourceStatusReadsNone),
-              Layer.provide(SlackPreviewReadsLive),
+              Layer.provide(ResourceStatusReads.layerNone),
+              Layer.provide(SlackPreviewReadsLayer),
             ),
           ),
         ),

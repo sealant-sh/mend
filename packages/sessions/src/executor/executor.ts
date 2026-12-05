@@ -25,7 +25,7 @@ import { Context, Effect, Layer, Redacted, Schema } from "effect";
 import { McpSchema } from "effect/ai";
 
 import type { ExecutorTarget } from "./http.ts";
-import { ExecutorLinkAccess, ExecutorLinkAccessLive, failure } from "./link-access.ts";
+import { ExecutorLinkAccess, failure } from "./link-access.ts";
 import { MendRunExecutor } from "./mend-run.ts";
 import { executorServiceManagement, type ExecutorServiceManagement } from "./services.ts";
 import {
@@ -182,19 +182,6 @@ export interface OrganizationExecutorShape {
     target: ExecutorLinkTarget,
   ) => Effect.Effect<void, ExecutorFailure>;
 }
-
-export class OrganizationExecutor extends Context.Service<
-  OrganizationExecutor,
-  OrganizationExecutorShape
->()("@mend/sessions/OrganizationExecutor") {}
-
-type OrganizationExecutorNeeds =
-  | ExecutorLinkAccess
-  | MendRunExecutor
-  | ExecutorTransport
-  | NetworkConfig
-  | ExecutorConfigurationsRepo
-  | ExecutorLinksRepo;
 
 const makeOrganizationExecutor: Effect.Effect<
   OrganizationExecutorShape,
@@ -514,24 +501,24 @@ const makeOrganizationExecutor: Effect.Effect<
   };
 });
 
-export const OrganizationExecutorLive: Layer.Layer<
+export class OrganizationExecutor extends Context.Service<
   OrganizationExecutor,
-  never,
-  Exclude<OrganizationExecutorNeeds, ExecutorLinkAccess> | SecretCipher
-> = Layer.effect(OrganizationExecutor, makeOrganizationExecutor).pipe(
-  Layer.provide(ExecutorLinkAccessLive),
-);
+  OrganizationExecutorShape
+>()("@mend/sessions/OrganizationExecutor") {
+  static readonly layer: Layer.Layer<
+    OrganizationExecutor,
+    never,
+    Exclude<OrganizationExecutorNeeds, ExecutorLinkAccess> | SecretCipher
+  > = Layer.effect(OrganizationExecutor, makeOrganizationExecutor).pipe(
+    Layer.provide(ExecutorLinkAccess.layer),
+  );
+}
 
-/** The services and accounts of a Mend-run Executor, managed through Mend (`services.ts`). */
-export class OrganizationExecutorServices extends Context.Service<
-  OrganizationExecutorServices,
-  ExecutorServiceManagement
->()("@mend/sessions/executor/OrganizationExecutorServices") {}
-
-type ServicesNeeds =
+type OrganizationExecutorNeeds =
   | ExecutorLinkAccess
+  | MendRunExecutor
+  | ExecutorTransport
   | NetworkConfig
-  | OrganizationMembersRepo
   | ExecutorConfigurationsRepo
   | ExecutorLinksRepo;
 
@@ -579,10 +566,23 @@ const makeOrganizationExecutorServices: Effect.Effect<
   return serviceManagement;
 });
 
-export const OrganizationExecutorServicesLive: Layer.Layer<
+/** The services and accounts of a Mend-run Executor, managed through Mend (`services.ts`). */
+export class OrganizationExecutorServices extends Context.Service<
   OrganizationExecutorServices,
-  never,
-  Exclude<ServicesNeeds, ExecutorLinkAccess> | MendRunExecutor | ExecutorTransport | SecretCipher
-> = Layer.effect(OrganizationExecutorServices, makeOrganizationExecutorServices).pipe(
-  Layer.provide(ExecutorLinkAccessLive),
-);
+  ExecutorServiceManagement
+>()("@mend/sessions/executor/OrganizationExecutorServices") {
+  static readonly layer: Layer.Layer<
+    OrganizationExecutorServices,
+    never,
+    Exclude<ServicesNeeds, ExecutorLinkAccess> | MendRunExecutor | ExecutorTransport | SecretCipher
+  > = Layer.effect(OrganizationExecutorServices, makeOrganizationExecutorServices).pipe(
+    Layer.provide(ExecutorLinkAccess.layer),
+  );
+}
+
+type ServicesNeeds =
+  | ExecutorLinkAccess
+  | NetworkConfig
+  | OrganizationMembersRepo
+  | ExecutorConfigurationsRepo
+  | ExecutorLinksRepo;

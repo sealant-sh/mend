@@ -36,28 +36,6 @@ export interface ProjectCreationShape {
   readonly ensureScratch: () => Effect.Effect<Project, ProjectCreationRefused, CurrentUser>;
 }
 
-/** Owns name allocation and repository publication for both source-free entrypoints. */
-export class ProjectCreation extends Context.Service<ProjectCreation, ProjectCreationShape>()(
-  "@mend/api/ProjectCreation",
-) {}
-
-/** The person creating a project, and the organization it goes into. */
-interface Creator {
-  readonly user: AuthenticatedSession["user"];
-  readonly organizationId: OrganizationId;
-}
-
-type ProjectCreationRequirements =
-  | OrganizationSettingsRepo
-  | SettingsRepo
-  | WorkspaceRuntimesReport
-  | UserGitAccessRepo
-  | UserGitAuthorRepo
-  | StoreServices
-  | DeploymentConfig
-  | OrganizationMembersRepo
-  | ProjectsRepo;
-
 /** Request identity is read per operation, never captured when the layer is built. */
 export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationRequirements> =
   Effect.gen(function* () {
@@ -203,8 +181,30 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
     });
   });
 
-export const ProjectCreationLive: Layer.Layer<ProjectCreation, never, ProjectCreationRequirements> =
-  Layer.effect(ProjectCreation, make);
+/** Owns name allocation and repository publication for both source-free entrypoints. */
+export class ProjectCreation extends Context.Service<ProjectCreation, ProjectCreationShape>()(
+  "@mend/api/ProjectCreation",
+) {
+  static readonly layer: Layer.Layer<ProjectCreation, never, ProjectCreationRequirements> =
+    Layer.effect(ProjectCreation, make);
+}
+
+/** The person creating a project, and the organization it goes into. */
+interface Creator {
+  readonly user: AuthenticatedSession["user"];
+  readonly organizationId: OrganizationId;
+}
+
+type ProjectCreationRequirements =
+  | OrganizationSettingsRepo
+  | SettingsRepo
+  | WorkspaceRuntimesReport
+  | UserGitAccessRepo
+  | UserGitAuthorRepo
+  | StoreServices
+  | DeploymentConfig
+  | OrganizationMembersRepo
+  | ProjectsRepo;
 
 /** Outlasts any creation still in flight: one repository and one insert take seconds. */
 const UNSETTLED_REPOSITORY_AGE = Duration.minutes(10);
@@ -251,15 +251,18 @@ export const sweepUnsettledRepositories = Effect.fn("mend.project.sweep_unsettle
 );
 
 /** The API process's startup sweep of repositories no project row claimed. */
-export const UnsettledRepositorySweepLive: Layer.Layer<never, never, StoreServices | ProjectsRepo> =
-  Layer.effectDiscard(
-    sweepUnsettledRepositories(UNSETTLED_REPOSITORY_AGE).pipe(
-      Effect.tap(({ settled, removed }) =>
-        settled.length + removed.length === 0
-          ? Effect.void
-          : Effect.logInfo("project creation: unsettled repositories swept").pipe(
-              Effect.annotateLogs({ settled: settled.length, removed: removed.length }),
-            ),
-      ),
+export const UnsettledRepositorySweepLayer: Layer.Layer<
+  never,
+  never,
+  StoreServices | ProjectsRepo
+> = Layer.effectDiscard(
+  sweepUnsettledRepositories(UNSETTLED_REPOSITORY_AGE).pipe(
+    Effect.tap(({ settled, removed }) =>
+      settled.length + removed.length === 0
+        ? Effect.void
+        : Effect.logInfo("project creation: unsettled repositories swept").pipe(
+            Effect.annotateLogs({ settled: settled.length, removed: removed.length }),
+          ),
     ),
-  );
+  ),
+);

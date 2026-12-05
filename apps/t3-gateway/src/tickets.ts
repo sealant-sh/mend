@@ -28,11 +28,8 @@ export class WebSocketTickets extends Context.Service<
     /** The ticket's session, once: a second spend, or a spend after expiry, finds nothing. */
     readonly consume: (ticket: string) => Effect.Effect<Option.Option<AuthSessionId>>;
   }
->()("@mend/t3-gateway/WebSocketTickets") {}
-
-export const WebSocketTicketsLive: Layer.Layer<WebSocketTickets> = Layer.sync(
-  WebSocketTickets,
-  () => {
+>()("@mend/t3-gateway/WebSocketTickets") {
+  static readonly layer: Layer.Layer<WebSocketTickets> = Layer.sync(WebSocketTickets, () => {
     const open = new Map<
       string,
       { readonly sessionId: AuthSessionId; readonly expiresAt: number }
@@ -65,5 +62,5 @@ export const WebSocketTicketsLive: Layer.Layer<WebSocketTickets> = Layer.sync(
       });
 
     return { issue, consume };
-  },
-);
+  });
+}

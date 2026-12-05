@@ -22,14 +22,9 @@ import { Deferred, Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll } from "vitest";
 
-import { ForwardAdapterLive } from "../src/forward.ts";
-import { ScreenWorkersLive } from "../src/screen/screen-workers.ts";
-import {
-  type ScreenCallAnswer,
-  type ScreenCaller,
-  Screens,
-  ScreensLive,
-} from "../src/screen/screens.ts";
+import { ForwardAdapter } from "../src/forward.ts";
+import { ScreenWorkers } from "../src/screen/screen-workers.ts";
+import { type ScreenCallAnswer, type ScreenCaller, Screens } from "../src/screen/screens.ts";
 import { makeScreenWorld, OWNER, screenHostLayer, screenSealantLayer } from "./screen-world.ts";
 import { startXvnc, type Xvnc } from "./xvnc.ts";
 
@@ -114,11 +109,11 @@ export const world = makeScreenWorld();
 
 export const blobRoot = mkdtempSync(path.join(tmpdir(), "mend-screens-blobs-"));
 
-const screensLayer = ScreensLive.pipe(
+const screensLayer = Screens.layer.pipe(
   Layer.provide(screenHostLayer(world)),
-  Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world)))),
+  Layer.provide(ForwardAdapter.layer.pipe(Layer.provide(screenSealantLayer(world)))),
   Layer.provide(BlobStore.layerFs(blobRoot)),
-  Layer.provide(ScreenWorkersLive),
+  Layer.provide(ScreenWorkers.layer),
   Layer.provideMerge(reposLayer),
 );
 

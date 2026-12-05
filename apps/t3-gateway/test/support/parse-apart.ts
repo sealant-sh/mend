@@ -8,7 +8,6 @@ import * as Layer from "effect/Layer";
 import {
   DEFAULT_FIND_PARSER_POOL,
   FindParser,
-  FindParserLive,
   FindParserPoolSettings,
 } from "../../src/find-parser.ts";
 
@@ -28,7 +27,7 @@ const segments = await Effect.runPromise(
     });
   }).pipe(
     Effect.provide(
-      FindParserLive.pipe(
+      FindParser.layer.pipe(
         Layer.provide(
           Layer.succeed(FindParserPoolSettings, {
             ...DEFAULT_FIND_PARSER_POOL,

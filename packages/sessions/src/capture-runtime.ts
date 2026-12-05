@@ -35,25 +35,25 @@ export type CaptureRuntimeShape =
 
 export class CaptureRuntime extends Context.Service<CaptureRuntime, CaptureRuntimeShape>()(
   "@mend/sessions/CaptureRuntime",
-) {}
+) {
+  static readonly layerOff: Layer.Layer<CaptureRuntime> = Layer.succeed(CaptureRuntime, {
+    enabled: false,
+  });
 
-export const CaptureRuntimeOff: Layer.Layer<CaptureRuntime> = Layer.succeed(CaptureRuntime, {
-  enabled: false,
-});
-
-export const CaptureRuntimeLive: Layer.Layer<
-  CaptureRuntime,
-  never,
-  CaptureChannel | BlobStore | CaptureChainsRepo
-> = Layer.effect(
-  CaptureRuntime,
-  Effect.gen(function* () {
-    const channel = yield* CaptureChannel;
-    const chains = yield* CaptureChainsRepo;
-    const blobs = yield* BlobStore;
-    return { enabled: true, channel, chains, blobs };
-  }),
-);
+  static readonly layer: Layer.Layer<
+    CaptureRuntime,
+    never,
+    CaptureChannel | BlobStore | CaptureChainsRepo
+  > = Layer.effect(
+    CaptureRuntime,
+    Effect.gen(function* () {
+      const channel = yield* CaptureChannel;
+      const chains = yield* CaptureChainsRepo;
+      const blobs = yield* BlobStore;
+      return { enabled: true, channel, chains, blobs };
+    }),
+  );
+}
 
 /** Heartbeat and reaper cadence (ADR-0002 "Decisions made here" 8). */
 export const LEASE_REAPER_INTERVAL_SECONDS = 10;
@@ -142,11 +142,6 @@ export interface CaptureDrainPolicyShape {
   readonly standbyRetryInterval: Duration.Duration;
 }
 
-export class CaptureDrainPolicy extends Context.Service<
-  CaptureDrainPolicy,
-  CaptureDrainPolicyShape
->()("@mend/sessions/CaptureDrainPolicy") {}
-
 const DEFAULT_DRAIN_POLICY: CaptureDrainPolicyShape = {
   stallSeconds: DEFAULT_CAPTURE_DRAIN_STALL_SECONDS,
   pollInterval: Duration.seconds(5),
@@ -170,15 +165,18 @@ const DEFAULT_DRAIN_POLICY: CaptureDrainPolicyShape = {
   standbyRetryInterval: Duration.seconds(2),
 };
 
-/** The defaults, with nothing read from the environment. */
-export const CaptureDrainPolicyDefault: Layer.Layer<CaptureDrainPolicy> = Layer.succeed(
+export class CaptureDrainPolicy extends Context.Service<
   CaptureDrainPolicy,
-  DEFAULT_DRAIN_POLICY,
-);
+  CaptureDrainPolicyShape
+>()("@mend/sessions/CaptureDrainPolicy") {
+  /** The defaults, with nothing read from the environment. */
+  static readonly layerDefaults: Layer.Layer<CaptureDrainPolicy> = Layer.succeed(
+    CaptureDrainPolicy,
+    DEFAULT_DRAIN_POLICY,
+  );
 
-/** The operator's statements, over the defaults. */
-export const CaptureDrainPolicyLive: Layer.Layer<CaptureDrainPolicy, Config.ConfigError> =
-  Layer.effect(
+  /** The operator's statements, over the defaults. */
+  static readonly layer: Layer.Layer<CaptureDrainPolicy, Config.ConfigError> = Layer.effect(
     CaptureDrainPolicy,
     Effect.gen(function* () {
       const stallSeconds = yield* Config.Int("MEND_CAPTURE_DRAIN_STALL_SECONDS").pipe(
@@ -212,6 +210,7 @@ export const CaptureDrainPolicyLive: Layer.Layer<CaptureDrainPolicy, Config.Conf
       };
     }),
   );
+}
 
 /** A count sealantd may report and the SDK may not type yet: absent or malformed reads null. */
 const reportedCount = (value: unknown): number | null => {

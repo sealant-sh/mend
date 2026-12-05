@@ -34,7 +34,7 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { AgentWait, type SessionProcessKind, SessionStatus } from "@mend/domain/workbench";
-import { CaptureRuntimeOff, WorktreeReads, WORKTREE_STAMP } from "@mend/sessions";
+import { CaptureRuntime, WorktreeReads, WORKTREE_STAMP } from "@mend/sessions";
 import {
   ConfigProvider,
   Effect,
@@ -215,7 +215,7 @@ const startWorkers = (
     const pushes: Array<PushMessage> = [];
     const jobs: Array<JobSpec> = [];
     const fakes = Layer.mergeAll(
-      CaptureRuntimeOff,
+      CaptureRuntime.layerOff,
       Layer.mock(PushSender, {
         send: (messages) =>
           Effect.sync(() => {

@@ -60,20 +60,6 @@ export interface ResourceDefinitionsShape {
   ) => Effect.Effect<ResourceEnvAnswer, ResourceActRefusedError>;
 }
 
-export class ResourceDefinitions extends Context.Service<
-  ResourceDefinitions,
-  ResourceDefinitionsShape
->()("@mend/sessions/resources/ResourceDefinitions") {}
-
-type DefinitionsNeeds =
-  | ResourceTableWrites
-  | ResourcesRepo
-  | WorktreesRepo
-  | WorktreeReads
-  | ResourceTableReads
-  | ResourceRuntime
-  | ResourceStatusReads;
-
 const makeResourceDefinitions: Effect.Effect<ResourceDefinitionsShape, never, DefinitionsNeeds> =
   Effect.gen(function* () {
     const writes = yield* ResourceTableWrites;
@@ -261,6 +247,22 @@ const makeResourceDefinitions: Effect.Effect<ResourceDefinitionsShape, never, De
     return { add, list, env };
   });
 
-/** Start reads the chosen worktree; the page reads the default branch beside remembered instances. */
-export const ResourceDefinitionsLive: Layer.Layer<ResourceDefinitions, never, DefinitionsNeeds> =
-  Layer.effect(ResourceDefinitions, makeResourceDefinitions);
+export class ResourceDefinitions extends Context.Service<
+  ResourceDefinitions,
+  ResourceDefinitionsShape
+>()("@mend/sessions/resources/ResourceDefinitions") {
+  /** Start reads the chosen worktree; the page reads the default branch beside remembered instances. */
+  static readonly layer: Layer.Layer<ResourceDefinitions, never, DefinitionsNeeds> = Layer.effect(
+    ResourceDefinitions,
+    makeResourceDefinitions,
+  );
+}
+
+type DefinitionsNeeds =
+  | ResourceTableWrites
+  | ResourcesRepo
+  | WorktreesRepo
+  | WorktreeReads
+  | ResourceTableReads
+  | ResourceRuntime
+  | ResourceStatusReads;

@@ -85,7 +85,85 @@ export class ConnectionRegistry extends Context.Service<
       ownerUserId: string | null,
     ) => Effect.Effect<number>;
   }
->()("@mend/api/ConnectionRegistry") {}
+>()("@mend/api/ConnectionRegistry") {
+  /**
+   * Every process closes on the removed account's `access` event, so a socket held by another
+   * replica closes too. After a lost listen connection the event may be gone, so a resync
+   * re-checks every account holding connections.
+   */
+  static readonly layer: Layer.Layer<
+    ConnectionRegistry,
+    never,
+    EventBus | OrganizationMembersRepo
+  > = Layer.effect(
+    ConnectionRegistry,
+    Effect.gen(function* () {
+      const registry = yield* makeConnectionRegistry;
+      const bus = yield* EventBus;
+      const organizations = yield* OrganizationMembersRepo;
+      const subscription = yield* bus.subscribe;
+      const handle = (signal: BusSignal) => {
+        if (signal.kind === "resync") {
+          return Effect.forEach(
+            registry.holders(),
+            (holder) =>
+              organizations.activeMembership(holder).pipe(
+                Effect.flatMap((membership) =>
+                  membership === null ||
+                  (holder.organizationId !== null &&
+                    membership.organization.id !== holder.organizationId)
+                    ? registry.closeForHolder(holder)
+                    : Effect.void,
+                ),
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("connection registry: membership unreadable at resync").pipe(
+                    Effect.annotateLogs({ userId: holder.userId, cause: String(cause) }),
+                  ),
+                ),
+              ),
+            { discard: true },
+          );
+        }
+        const event = signal.event;
+        if (event.type === "shared-control-off") {
+          return event.userId === undefined
+            ? registry.closeForSession(event.sessionId, event.ownerUserId)
+            : registry.closeForSessionPerson(event.sessionId, event.userId);
+        }
+        if (event.type === "sign-in-organization")
+          return registry.closeForCredential(event.credential);
+        if (event.type !== "user" || event.facet !== "access") return Effect.void;
+        return event.organizationId === undefined
+          ? registry.closeForUser(event.userId)
+          : registry.closeForMembership(event.userId, event.organizationId);
+      };
+      // A resync arrives right after the database connection dropped, so its membership reads can
+      // fail. One failed signal is logged; the subscriber keeps closing on later ones.
+      yield* Stream.fromSubscription(subscription).pipe(
+        Stream.runForEach((signal) =>
+          handle(signal).pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning("connection registry: a signal could not be handled").pipe(
+                Effect.annotateLogs({ signal: signal.kind, cause: String(cause) }),
+              ),
+            ),
+          ),
+        ),
+        Effect.forkScoped,
+      );
+      return {
+        register: registry.register,
+        reserve: registry.reserve,
+        closeForUser: registry.closeForUser,
+        closeForMembership: registry.closeForMembership,
+        closeForCredential: registry.closeForCredential,
+        closeForSession: registry.closeForSession,
+        countFor: registry.countFor,
+        countOnSession: registry.countOnSession,
+      };
+    }),
+  );
+}
 
 /** How long one connection's close may take before removal stops waiting on it. */
 const CLOSE_TIMEOUT = "5 seconds";
@@ -313,81 +391,3 @@ export const makeConnectionRegistry = Effect.sync(() => {
     holders,
   };
 });
-
-/**
- * Every process closes on the removed account's `access` event, so a socket held by another
- * replica closes too. After a lost listen connection the event may be gone, so a resync
- * re-checks every account holding connections.
- */
-export const ConnectionRegistryLive: Layer.Layer<
-  ConnectionRegistry,
-  never,
-  EventBus | OrganizationMembersRepo
-> = Layer.effect(
-  ConnectionRegistry,
-  Effect.gen(function* () {
-    const registry = yield* makeConnectionRegistry;
-    const bus = yield* EventBus;
-    const organizations = yield* OrganizationMembersRepo;
-    const subscription = yield* bus.subscribe;
-    const handle = (signal: BusSignal) => {
-      if (signal.kind === "resync") {
-        return Effect.forEach(
-          registry.holders(),
-          (holder) =>
-            organizations.activeMembership(holder).pipe(
-              Effect.flatMap((membership) =>
-                membership === null ||
-                (holder.organizationId !== null &&
-                  membership.organization.id !== holder.organizationId)
-                  ? registry.closeForHolder(holder)
-                  : Effect.void,
-              ),
-              Effect.catchCause((cause) =>
-                Effect.logWarning("connection registry: membership unreadable at resync").pipe(
-                  Effect.annotateLogs({ userId: holder.userId, cause: String(cause) }),
-                ),
-              ),
-            ),
-          { discard: true },
-        );
-      }
-      const event = signal.event;
-      if (event.type === "shared-control-off") {
-        return event.userId === undefined
-          ? registry.closeForSession(event.sessionId, event.ownerUserId)
-          : registry.closeForSessionPerson(event.sessionId, event.userId);
-      }
-      if (event.type === "sign-in-organization")
-        return registry.closeForCredential(event.credential);
-      if (event.type !== "user" || event.facet !== "access") return Effect.void;
-      return event.organizationId === undefined
-        ? registry.closeForUser(event.userId)
-        : registry.closeForMembership(event.userId, event.organizationId);
-    };
-    // A resync arrives right after the database connection dropped, so its membership reads can
-    // fail. One failed signal is logged; the subscriber keeps closing on later ones.
-    yield* Stream.fromSubscription(subscription).pipe(
-      Stream.runForEach((signal) =>
-        handle(signal).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("connection registry: a signal could not be handled").pipe(
-              Effect.annotateLogs({ signal: signal.kind, cause: String(cause) }),
-            ),
-          ),
-        ),
-      ),
-      Effect.forkScoped,
-    );
-    return {
-      register: registry.register,
-      reserve: registry.reserve,
-      closeForUser: registry.closeForUser,
-      closeForMembership: registry.closeForMembership,
-      closeForCredential: registry.closeForCredential,
-      closeForSession: registry.closeForSession,
-      countFor: registry.countFor,
-      countOnSession: registry.countOnSession,
-    };
-  }),
-);

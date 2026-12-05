@@ -22,7 +22,7 @@ import { Effect, Layer, ManagedRuntime, Redacted, Result } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { ResourceRemoval, ResourceRemovalLive } from "../src/resources/removal.ts";
+import { ResourceRemoval } from "../src/resources/removal.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_resource_removal_${process.pid}_${Date.now()}`;
@@ -130,7 +130,7 @@ const repos = Layer.mergeAll(
   ResourceArchivesRepo.layer,
 ).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pg))));
 const runtime = ManagedRuntime.make(
-  ResourceRemovalLive.pipe(Layer.provideMerge(Layer.merge(repos, scopes))),
+  ResourceRemoval.layer.pipe(Layer.provideMerge(Layer.merge(repos, scopes))),
 );
 const adminSql = (statement: string) =>
   Effect.runPromise(

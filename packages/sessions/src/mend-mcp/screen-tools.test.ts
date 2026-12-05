@@ -21,10 +21,10 @@ import { AccessPoliciesStandard } from "../access-policy.ts";
 import { ExecutorCallRelay } from "../executor/call-relay.ts";
 import { ScreenStartError } from "../screen/screen-host.ts";
 import { type ScreenCallAnswer, Screens, type ScreenState } from "../screen/screens.ts";
-import { SessionChannelRegistryLive } from "../session-channel.ts";
+import { SessionChannelRegistry } from "../session-channel.ts";
 import { MEND_MCP_CALL_KEY_HEADER, MEND_MCP_PATH } from "./caller.ts";
 import { ProofCaptures } from "./proof-captures.ts";
-import { MendMcp, MendMcpLive, MendMcpWithoutScreensLive } from "./server.ts";
+import { MendMcp } from "./server.ts";
 import { SessionPages } from "./session-pages.ts";
 
 const SESSION = SessionId.make("s-screen-tools");
@@ -136,13 +136,13 @@ const serve = (
         ),
       ),
   });
-  const layer = (server === "screens" ? MendMcpLive : MendMcpWithoutScreensLive).pipe(
+  const layer = (server === "screens" ? MendMcp.layer : MendMcp.layerWithoutScreens).pipe(
     Layer.provide(
       stub.proof === undefined
         ? Layer.mock(ProofCaptures)({})
         : Layer.succeed(ProofCaptures, stub.proof),
     ),
-    Layer.provide(SessionChannelRegistryLive),
+    Layer.provide(SessionChannelRegistry.layer),
     Layer.provide(screens),
     Layer.provide(users),
     Layer.provide(Layer.mock(ExecutorCallRelay)({})),

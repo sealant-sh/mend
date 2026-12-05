@@ -49,12 +49,11 @@ import {
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ProjectAccessLive } from "./access.ts";
-import { Adoptions, AdoptionsLive } from "./adoptions.ts";
+import { ProjectAccess } from "./access.ts";
+import { Adoptions } from "./adoptions.ts";
 import {
   CLONE_STOPPED_BY_RESTART,
   QueuedSessions,
-  QueuedSessionsLive,
   START_STOPPED_BY_RESTART,
 } from "./queued-sessions.ts";
 import { type CreateSessionInput, SessionStart } from "./session-start.ts";
@@ -159,10 +158,10 @@ const makeProcess = async (options: { readonly refuseCreate?: boolean } = {}) =>
       };
     }),
   );
-  const layer = QueuedSessionsLive.pipe(
-    Layer.provideMerge(Layer.fresh(AdoptionsLive.pipe(Layer.provide(EventPublisher.layer)))),
+  const layer = QueuedSessions.layer.pipe(
+    Layer.provideMerge(Layer.fresh(Adoptions.layer.pipe(Layer.provide(EventPublisher.layer)))),
     Layer.provide(sessionStart),
-    Layer.provide(ProjectAccessLive),
+    Layer.provide(ProjectAccess.layer),
   );
   const runtime = ManagedRuntime.make(layer.pipe(Layer.provideMerge(repos)));
   await runtime.runPromise(Effect.void);

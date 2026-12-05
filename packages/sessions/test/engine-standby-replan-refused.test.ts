@@ -285,7 +285,7 @@ const run = (
       });
     /**
      * The sessions the network channel serves now: registered when the engine starts a session's
-     * socket host and unregistered when it stops it, as `SessionSocketHostLive` does.
+     * socket host and unregistered when it stops it, as `SessionSocketHost.layer` does.
      */
     const live = new Map<SessionId, SessionSocketApi>();
     const socketHostLayer: Layer.Layer<SessionSocketHost> = Layer.succeed(SessionSocketHost, {

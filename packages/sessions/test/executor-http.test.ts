@@ -4,7 +4,7 @@ import { Effect, Redacted } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { requestExecutor } from "../src/executor/http.ts";
-import { ExecutorTransport, ExecutorTransportLive } from "../src/executor/transport.ts";
+import { ExecutorTransport } from "../src/executor/transport.ts";
 
 const serve = async (handle: (request: IncomingMessage, response: ServerResponse) => void) => {
   const server = createServer(handle);
@@ -47,7 +47,7 @@ describe("Executor private routing", () => {
               },
               "app_probe",
             ),
-          ).pipe(Effect.provide(ExecutorTransportLive)),
+          ).pipe(Effect.provide(ExecutorTransport.layer)),
         ),
       ).toMatchObject({ name: "Approval probe", slug: "approval-probe" });
       expect(paths).toEqual(["/api/context", "/api/organizations/fixture-org/apps/app_probe"]);

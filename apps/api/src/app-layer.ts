@@ -209,76 +209,66 @@ import {
   WorkspaceRuntimesReport,
 } from "@mend/sealant";
 import {
-  ProofCapturesLive,
-  CaptureChannelLive,
-  CaptureGitVerifierLive,
-  CaptureRemotesLive,
-  CaptureSourcesLive,
-  CaptureDrainPolicyLive,
-  CaptureRuntimeLive,
-  CaptureUploadPolicyLive,
-  CaptureRuntimeOff,
+  ProofCaptures,
+  CaptureChannel,
+  CaptureGitVerifier,
+  CaptureRemotes,
+  CaptureSources,
+  CaptureDrainPolicy,
+  CaptureRuntime,
+  CaptureUploadPolicy,
   CaptureSeals,
-  CaptureSealsNone,
-  CaptureSealsStoreLive,
-  DotfilesClonerLive,
-  FollowUpDeliveryLive,
-  ForwardAdapterLive,
-  HarnessLayoutConfigLive,
-  FollowUpLauncherLive,
-  OrganizationExecutorLive,
-  OrganizationExecutorServicesLive,
+  DotfilesCloner,
+  FollowUpDelivery,
+  ForwardAdapter,
+  HarnessLayoutConfig,
+  FollowUpLauncher,
+  OrganizationExecutor,
+  OrganizationExecutorServices,
   ExecutorCallRelay,
-  ExecutorCallRelayLive,
-  MendRunExecutorLive,
-  ExecutorTransportLive,
-  type MendMcp,
-  MendMcpLive,
-  MendMcpWithoutScreensLive,
-  ResourceImageResolverLive,
-  ResourceDatabasesLive,
-  ResourceDefinitionsLive,
-  ResourcesChannelLive,
-  ResourcesLive,
-  ResourceTableWritesLive,
-  ResourceTableReadsLive,
-  ResourceStatusReadsLive,
-  ResourceLoadsLive,
-  ResourceLoadsChannelLive,
+  MendRunExecutor,
+  ExecutorTransport,
+  MendMcp,
+  ResourceImageResolver,
+  ResourceDatabases,
+  ResourceDefinitions,
+  ResourcesChannelLayer,
+  Resources,
+  ResourceTableWrites,
+  ResourceTableReads,
+  ResourceStatusReads,
+  ResourceLoadsChannelLayer,
   ResourceLoads,
-  ResourceRemovalLive,
-  ResourceRuntimeLive,
-  WorktreeServiceRestartsLive,
+  ResourceRemoval,
+  ResourceRuntime,
+  WorktreeServiceRestarts,
   ProtocolHost,
   ProtocolTurns,
   type AccessPolicies,
   AccessPoliciesFromDatabase,
   LaunchExecutorSocketsFromEnv,
-  AccessPolicyEnforcementLive,
-  McpAppRequestsLive,
-  ScreenHostLive,
-  type Screens,
-  ScreensLive,
+  AccessPolicyEnforcement,
+  McpAppRequests,
+  ScreenHost,
+  Screens,
   ScreenRecorder,
   ScreenWorkerModule,
-  ScreenWorkersLive,
-  ServiceHostLive,
+  ScreenWorkers,
+  ServiceHost,
   PageCheckWorker,
-  SessionPagesLive,
+  SessionPages,
   SessionEngineLayer as SessionEngineBaseLive,
   SessionScopeRegistry,
-  ProjectLocalWorktreesLive,
-  SessionChannelNetworkHostLive,
-  SessionChannelRegistryLive,
-  SessionSocketHostLive,
-  SessionRepositoryCapturedLive,
-  SessionRepositoryLocalLive,
+  ProjectLocalWorktrees,
+  SessionChannelNetworkHost,
+  SessionChannelRegistry,
+  SessionSocketHost,
+  SessionRepositoryCapturedLayer,
+  SessionRepository,
   SealantPlatformByWorkspaceCreator,
-  WorkspaceCallerLive,
-  WorkspaceGitHooksLive,
-  type WorktreeReads,
-  WorktreeReadsCapturedLive,
-  WorktreeReadsColocatedLive,
+  WorkspaceCaller,
+  WorkspaceGitHooks,
+  WorktreeReads,
   type SessionEngineServices,
 } from "@mend/sessions";
 import { SlackApi } from "@mend/slack/client";
@@ -308,70 +298,66 @@ import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
 import { HttpServerResponse, FetchHttpClient, HttpRouter, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
-import { ProjectAccessLive } from "./access.ts";
-import { AdoptionsLive } from "./adoptions.ts";
-import { AutomaticLandingLive } from "./automatic-landing.ts";
-import { Budgets, BudgetsLive } from "./budgets.ts";
-import { ConnectionRegistryLive } from "./connections.ts";
-import { ConversationImportLive } from "./conversation-import.ts";
-import { ErrorDetail, ErrorDetailLive } from "./error-boundary.ts";
-import { ExposureConfigLive, type ExposureRefused } from "./exposure.ts";
-import { GithubIdentityLive } from "./github-identity.ts";
-import { HandoffStartLive } from "./handoff-start.ts";
+import { ProjectAccess } from "./access.ts";
+import { Adoptions } from "./adoptions.ts";
+import { AutomaticLandingLayer } from "./automatic-landing.ts";
+import { Budgets } from "./budgets.ts";
+import { ConnectionRegistry } from "./connections.ts";
+import { ConversationImport } from "./conversation-import.ts";
+import { ErrorDetail } from "./error-boundary.ts";
+import { ExposureConfig, type ExposureRefused } from "./exposure.ts";
+import { GithubIdentity } from "./github-identity.ts";
+import { HandoffStart } from "./handoff-start.ts";
 import { apiMiddleware } from "./http-middleware.ts";
-import { TourRequestsLive } from "./landing-tours.ts";
-import { MachineBoatReportLive } from "./machine-boat.ts";
-import { MemberRemovalLive } from "./member-removal.ts";
-import { OwnerLandingLive } from "./owner-landing.ts";
-import { PageViewTokensLive } from "./page-view-tokens.ts";
-import {
-  PreviewSetupConfig,
-  PreviewSetupConfigLive,
-  type PreviewConfigRefused,
-} from "./preview-config.ts";
+import { TourRequestsLayer } from "./landing-tours.ts";
+import { MachineBoatReport } from "./machine-boat.ts";
+import { MemberRemoval } from "./member-removal.ts";
+import { OwnerLanding } from "./owner-landing.ts";
+import { PageViewTokens } from "./page-view-tokens.ts";
+import { PreviewSetupConfig, type PreviewConfigRefused } from "./preview-config.ts";
 import type { PreviewListenFailed } from "./preview-gateway.ts";
-import { PreviewIdentityLive } from "./preview-identity.ts";
-import { PreviewPreparationLive } from "./preview-preparation.ts";
-import { SlackPreviewReadsLive } from "./preview-reads.ts";
+import { PreviewIdentity } from "./preview-identity.ts";
+import { PreviewPreparationLayer } from "./preview-preparation.ts";
+import { SlackPreviewReadsLayer } from "./preview-reads.ts";
 import { servePreviews } from "./preview-serving.ts";
-import { PreviewUrlsLive } from "./preview-urls.ts";
-import { ProjectCreationLive, UnsettledRepositorySweepLive } from "./project-creation.ts";
-import { ProjectPreviewsLive } from "./project-previews.ts";
-import { ProjectPullRequestsLive } from "./project-pull-requests.ts";
-import { PullRequestAdoptionLive } from "./pull-request-adoption.ts";
-import { QueuedSessionsLive } from "./queued-sessions.ts";
-import { RegistrationPolicyLive } from "./registration-policy.ts";
-import { RemoteCredentialCheckLive } from "./remote-credential-check.ts";
-import { RemovalLive, RemovedProjectsLive } from "./removal.ts";
+import { PreviewUrlsLayer } from "./preview-urls.ts";
+import { ProjectCreation, UnsettledRepositorySweepLayer } from "./project-creation.ts";
+import { ProjectPreviews } from "./project-previews.ts";
+import { ProjectPullRequests } from "./project-pull-requests.ts";
+import { PullRequestAdoptionLayer } from "./pull-request-adoption.ts";
+import { QueuedSessions } from "./queued-sessions.ts";
+import { RegistrationPolicyLayer } from "./registration-policy.ts";
+import { RemoteCredentialCheckLayer } from "./remote-credential-check.ts";
+import { Removal, RemovedProjects } from "./removal.ts";
 import { boundedWebRequest } from "./request-budgets.ts";
 import { type ReviewPassJob, runReviewPass } from "./review-pass-worker.ts";
-import { MendApiLive } from "./routes/api-live.ts";
+import { MendApiLayer } from "./routes/api-live.ts";
 import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
 import { EventsRoutes } from "./routes/events.ts";
-import { GhLive } from "./routes/github.ts";
-import { WorkspaceHostUserNamespacesLive } from "./routes/machine.ts";
+import { Gh } from "./routes/github.ts";
+import { WorkspaceHostUserNamespacesLayer } from "./routes/machine.ts";
 import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
 import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
-import { TerminalProjectsLive, UrlBearersLive } from "./routes/upgrade-tickets.ts";
+import { TerminalProjects, UrlBearers } from "./routes/upgrade-tickets.ts";
 import { WebSocketRoutes } from "./routes/websocket.ts";
-import { ScreenRecorderLive } from "./screen-recorder.ts";
-import { ScreenRtcLive } from "./screen-rtc.ts";
-import { ScreenVideoSourceLive } from "./screen-video-source.ts";
-import { ScreenWatchLive } from "./screen-watch.ts";
-import { DopplerApiLive } from "./services/doppler.ts";
-import { GithubApiLive } from "./services/github-api.ts";
-import { HostEnvironmentLive } from "./services/host-environment.ts";
+import { ScreenRecorderLayer } from "./screen-recorder.ts";
+import { ScreenRtc } from "./screen-rtc.ts";
+import { ScreenVideoSource } from "./screen-video-source.ts";
+import { ScreenWatch } from "./screen-watch.ts";
+import { DopplerApi } from "./services/doppler.ts";
+import { GithubApi } from "./services/github-api.ts";
+import { HostEnvironment } from "./services/host-environment.ts";
 import { serverImageArchitecture } from "./services/workspace-environment.ts";
 import { nameSession } from "./session-naming.ts";
-import { SessionStartLive } from "./session-start.ts";
-import { SessionStartsLive } from "./session-starts.ts";
-import { SessionSteeringLive } from "./session-steering.ts";
-import { SlackReportEventsLive } from "./slack-report-events.ts";
-import { SlackRunnerLive } from "./slack-runner.ts";
-import { SlackLinkedMentionWorkerLive, SlackSocketsLive } from "./slack-worker.ts";
-import { SshKeyRevocationScheduleLive, SshKeyRevokerLive } from "./ssh-key-revocation.ts";
-import { TenancyConfigLive, type TenancyRefused } from "./tenancy.ts";
-import { WorkspaceLandingLive } from "./workspace-landing.ts";
+import { SessionStart } from "./session-start.ts";
+import { SessionStarts } from "./session-starts.ts";
+import { SessionSteering } from "./session-steering.ts";
+import { SlackReportEventsLayer } from "./slack-report-events.ts";
+import { SlackRunner } from "./slack-runner.ts";
+import { SlackLinkedMentionWorkerLayer, SlackSocketsLayer } from "./slack-worker.ts";
+import { SshKeyRevocationScheduleLayer, SshKeyRevoker } from "./ssh-key-revocation.ts";
+import { TenancyConfig, type TenancyRefused } from "./tenancy.ts";
+import { WorkspaceLandingLayer } from "./workspace-landing.ts";
 
 /**
  * The machine passes over a change run side by side: a tour composing for minutes must not hold
@@ -392,7 +378,7 @@ const REVIEW_PASS_WORK = { localConcurrency: 3 } as const;
 // ─── Data: Postgres, migrated before anything reads it ─────────────────────
 // A Boat server's instance settings start on an environment Boat runs, and only an x86_64 one
 // starts with the agent's screen on (`builtInSettingsFor`).
-const BuiltInSettingsLive: Layer.Layer<never, Config.ConfigError> = Layer.effect(
+const BuiltInSettingsLayer: Layer.Layer<never, Config.ConfigError> = Layer.effect(
   BuiltInSettings,
   Effect.gen(function* () {
     const deployment = yield* DeploymentConfig;
@@ -437,7 +423,7 @@ const RepositoriesLayer = Layer.mergeAll(
   FoldersRepo.layer,
   OrganizationReposLayer,
   // A new organization's row copies the server's image, the built-in one until an operator saves.
-  OrganizationSettingsRepo.layer.pipe(Layer.provide(BuiltInSettingsLive)),
+  OrganizationSettingsRepo.layer.pipe(Layer.provide(BuiltInSettingsLayer)),
   InstanceRolesRepo.layer,
   ProjectReposLayer,
   ProjectClusterBindingsRepo.layer,
@@ -450,7 +436,7 @@ const RepositoriesLayer = Layer.mergeAll(
   ResourcesRepo.layer,
   ResourceLoadsRepo.layer,
   SessionRepositoriesRepo.layer,
-  SettingsRepo.layer.pipe(Layer.provide(BuiltInSettingsLive)),
+  SettingsRepo.layer.pipe(Layer.provide(BuiltInSettingsLayer)),
   SkillsRepo.layer,
   SlackInstallsRepo.layer,
   SlackLinksRepo.layer,
@@ -517,13 +503,13 @@ const DatabaseLayer: Layer.Layer<
   Config.ConfigError | SqlError.SqlError | Migrator.MigrationError
 > = Layer.mergeAll(PgLayer, MendDB.layer.pipe(Layer.provide(PgLayer))).pipe(
   // Migration 0230 copies the server's built-in image, which depends on its runtime.
-  Layer.provide(MigratorLayer.pipe(Layer.provide(BuiltInSettingsLive), Layer.provide(PgLayer))),
+  Layer.provide(MigratorLayer.pipe(Layer.provide(BuiltInSettingsLayer), Layer.provide(PgLayer))),
 );
 
 // ─── The central store (host-side git) + the session engine over it ────────
 // One instance each: the API handlers and the worker share them (memoized —
 // same layer reference, provided once at the root).
-const StoreLive = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layer));
+const StoreLayer = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layer));
 // The per-user dotfiles store shares the same root (bare git repos under _dotfiles/).
 const DotfilesStoreLayer: Layer.Layer<DotfilesStore, Config.ConfigError> = DotfilesStore.layer.pipe(
   Layer.provide(StoreConfig.layer),
@@ -532,7 +518,7 @@ const DotfilesStoreLayer: Layer.Layer<DotfilesStore, Config.ConfigError> = Dotfi
 const FolderStoreLayer: Layer.Layer<FolderStore, Config.ConfigError> = FolderStore.layer.pipe(
   Layer.provide(StoreConfig.layer),
 );
-const KeysLive: Layer.Layer<MendKeys, Config.ConfigError> = MendKeys.layer.pipe(
+const KeysLayer: Layer.Layer<MendKeys, Config.ConfigError> = MendKeys.layer.pipe(
   Layer.provide(MendKeysConfig.layer),
 );
 // Project secrets are sealed at rest with a key beside the deploy key (secrets.key, 0600).
@@ -540,23 +526,23 @@ const SecretCipherLayer: Layer.Layer<SecretCipher, Config.ConfigError> = SecretC
   Layer.provide(MendKeysConfig.layer),
 );
 // One bridge instance: the WS route attaches signers, the API and engine ask it.
-const BridgeLive: Layer.Layer<AgentBridge, Config.ConfigError> = AgentBridge.layer.pipe(
+const BridgeLayer: Layer.Layer<AgentBridge, Config.ConfigError> = AgentBridge.layer.pipe(
   Layer.provide(MendKeysConfig.layer),
 );
-const ServiceHostLayer = ServiceHostLive.pipe(Layer.provide(ForwardAdapterLive));
+const ServiceHostLayer = ServiceHost.layer.pipe(Layer.provide(ForwardAdapter.layer));
 // The processes this server hosts and what is said into their conversations: two services over
 // one map of hosted processes, which both layers build once in this graph.
 const ProtocolHostLayer = Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer);
-const McpAppRequestsLayer = McpAppRequestsLive.pipe(Layer.provide(ProtocolHostLayer));
+const McpAppRequestsLayer = McpAppRequests.layer.pipe(Layer.provide(ProtocolHostLayer));
 // The session channel (docs/KUBERNETES.md): one registry shared by the per-session socket host
 // and the optional network listener; the deployment mode decides whether sockets are created.
-const SessionChannelRegistryLayer = SessionChannelRegistryLive;
-const SessionSocketHostLayer = SessionSocketHostLive.pipe(
+const SessionChannelRegistryLayer = SessionChannelRegistry.layer;
+const SessionSocketHostLayer = SessionSocketHost.layer.pipe(
   Layer.provide(StoreConfig.layer),
   Layer.provide(DeploymentConfig.layer),
   Layer.provide(SessionChannelRegistryLayer),
 );
-const SessionChannelNetworkLayer = SessionChannelNetworkHostLive.pipe(
+const SessionChannelNetworkLayer = SessionChannelNetworkHost.layer.pipe(
   Layer.provide(DeploymentConfig.layer),
   Layer.provide(SessionChannelRegistryLayer),
 );
@@ -572,10 +558,10 @@ const SCREEN_WORKER = new URL(
 );
 // Every screen's input and its hand (ADR 0020). Building it boots what the last process left, so
 // only the process that serves HTTP builds it: one process holds every hand.
-const ScreensLayer = ScreensLive.pipe(
-  Layer.provide(ScreenHostLive),
+const ScreensLayer = Screens.layer.pipe(
+  Layer.provide(ScreenHost.layer),
   Layer.provide(
-    ScreenWorkersLive.pipe(Layer.provide(Layer.succeed(ScreenWorkerModule, SCREEN_WORKER))),
+    ScreenWorkers.layer.pipe(Layer.provide(Layer.succeed(ScreenWorkerModule, SCREEN_WORKER))),
   ),
   Layer.provide(
     Layer.effectDiscard(
@@ -590,7 +576,7 @@ const ScreensLayer = ScreensLive.pipe(
   ),
 );
 // One pages service for both MCP servers below, checking pages on this build's own worker.
-const SessionPagesLayer = SessionPagesLive.pipe(
+const SessionPagesLayer = SessionPages.layer.pipe(
   Layer.provide(Layer.succeed(PageCheckWorker, PAGE_CHECK_WORKER)),
 );
 // Its screen tools ask the one `Screens` beside the HTTP half.
@@ -609,9 +595,9 @@ const MendMcpLayer: Layer.Layer<
   | BlobStore
   | AccessPolicies
   | ConversationTurnsRepo
-> = MendMcpLive.pipe(
+> = MendMcp.layer.pipe(
   Layer.provide(SessionPagesLayer),
-  Layer.provide(ProofCapturesLive),
+  Layer.provide(ProofCaptures.layer),
   Layer.provide(SessionChannelRegistryLayer),
 );
 // A worker-only process builds no `Screens`, and still serves the channel of every session it
@@ -620,7 +606,7 @@ const MendMcpWorkerLayer: Layer.Layer<
   MendMcp,
   Config.ConfigError,
   SessionPagesRepo | ExecutorCallRelay | AccessPolicies
-> = MendMcpWithoutScreensLive.pipe(
+> = MendMcp.layerWithoutScreens.pipe(
   Layer.provide(SessionPagesLayer),
   Layer.provide(SessionChannelRegistryLayer),
 );
@@ -647,15 +633,15 @@ const SessionEngineLayer = SessionEngineBaseLive.pipe(
   Layer.provide(EngineLeaseLayer),
   // docs/adr/0002, "Stop drains, then terminates": MEND_CAPTURE_DRAIN_STALL_SECONDS,
   // MEND_EXECUTOR_MAX_SECONDS and the planning margins.
-  Layer.provide(CaptureDrainPolicyLive),
+  Layer.provide(CaptureDrainPolicy.layer),
   Layer.provide(ProtocolHostLayer),
   Layer.provide(SessionSocketHostLayer),
   Layer.provide(DotfilesStoreLayer),
   Layer.provide(DeploymentConfig.layer),
   // Whether this host's kernel lets workspaces' Docker services start: a launch on one that
   // refuses fails before it builds (the machine view's `userNamespaces`, read the same way).
-  Layer.provide(WorkspaceHostUserNamespacesLive),
-  Layer.provide(PreviewUrlsLive.pipe(Layer.provide(PreviewSetupConfigLive))),
+  Layer.provide(WorkspaceHostUserNamespacesLayer),
+  Layer.provide(PreviewUrlsLayer.pipe(Layer.provide(PreviewSetupConfig.layer))),
 );
 // The capture store (docs/adr/0002-session-capture-store.md): the bucket and the git runner
 // over it, plus the pointer repositories. Built for every install except one that opted back
@@ -682,12 +668,12 @@ const CaptureStoreLayer: Layer.Layer<
 // A project's resources on Sealant (docs/adr/0019): every launch prepares them, and the routes and
 // every session's channel act on the same runtime.
 const ResourceScopesLayer = ResourceScopes.layer.pipe(Layer.provide(SealantEnv.layer));
-const ResourceRuntimeLayer = ResourceRuntimeLive.pipe(
-  Layer.provide(Layer.merge(ResourceImageResolverLive, ResourceScopesLayer)),
+const ResourceRuntimeLayer = ResourceRuntime.layer.pipe(
+  Layer.provide(Layer.merge(ResourceImageResolver.layer, ResourceScopesLayer)),
 );
 // A Postgres resource's databases, on the same scopes; only a person's resource acts reach them.
-const ResourceDatabasesLayer = ResourceDatabasesLive.pipe(Layer.provide(ResourceScopesLayer));
-const FollowUpLauncherLayer = FollowUpLauncherLive.pipe(Layer.provide(SessionEngineLayer));
+const ResourceDatabasesLayer = ResourceDatabases.layer.pipe(Layer.provide(ResourceScopesLayer));
+const FollowUpLauncherLayer = FollowUpLauncher.layer.pipe(Layer.provide(SessionEngineLayer));
 // Landing's pull request step (docs/adr/0007-landing.md, "Where each step runs"): `gh` in the
 // session's live workspace, or in a short-lived one with the owner's GitHub credential only.
 const PullRequestsLayer: Layer.Layer<
@@ -703,7 +689,7 @@ const PullRequestsLayer: Layer.Layer<
   PullRequestWorkspacesLayer,
   PullRequests.layer.pipe(Layer.provide(PullRequestWorkspacesLayer)),
 );
-const FollowUpDeliveryLayer = FollowUpDeliveryLive.pipe(Layer.provide(FollowUpLauncherLayer));
+const FollowUpDeliveryLayer = FollowUpDelivery.layer.pipe(Layer.provide(FollowUpLauncherLayer));
 
 // ─── better-auth mounted under /api/auth ────────────────────────────────────
 const AuthRoutes = HttpRouter.use((router) =>
@@ -722,7 +708,7 @@ const AuthRoutes = HttpRouter.use((router) =>
 );
 
 // ─── HTTP: the API contract + auth + data planes on one port ───────────────
-const ServerLive = Layer.unwrap(
+const ServerLayer = Layer.unwrap(
   Effect.gen(function* () {
     const port = yield* Config.Int("PORT").pipe(Config.orElse(() => Config.succeed(3101)));
     const network = yield* NetworkConfig;
@@ -732,7 +718,7 @@ const ServerLive = Layer.unwrap(
     const { setup: previews } = yield* PreviewSetupConfig;
     const router = serveObserved(
       Layer.mergeAll(
-        MendApiLive,
+        MendApiLayer,
         AuthRoutes,
         EventsRoutes,
         ConversationStreamRoutes,
@@ -752,21 +738,21 @@ const ServerLive = Layer.unwrap(
     ).pipe(
       Layer.provide(sealantProviderLayer),
       Layer.provide(McpAppRequestsLayer),
-      Layer.provide(ProjectCreationLive),
+      Layer.provide(ProjectCreation.layer),
       Layer.provide(PullRequestWorkspacesLayer),
       // Sessions started while their project still clones wait on this process's adoptions, and
       // start through the same SessionStart as every other session.
-      Layer.provide(QueuedSessionsLive),
+      Layer.provide(QueuedSessions.layer),
       // A start from a client makes and launches its session in one request, past the request
       // (SLNT-1239), through the same SessionStart.
-      Layer.provide(SessionStartsLive),
+      Layer.provide(SessionStarts.layer),
       // The adoptions this process runs, read while they clone (GET /adoptions/:id).
-      Layer.provide(AdoptionsLive),
+      Layer.provide(Adoptions.layer),
       // Who may watch a screen, and which viewers are open: one for the routes and the socket.
-      Layer.provide(ScreenRtcLive),
-      Layer.provide(ScreenWatchLive),
+      Layer.provide(ScreenRtc.layer),
+      Layer.provide(ScreenWatch.layer),
       // The machine view reads the host's user namespaces as the session engine does.
-      Layer.provide(WorkspaceHostUserNamespacesLive),
+      Layer.provide(WorkspaceHostUserNamespacesLayer),
       Layer.provide(NodeHttpServer.layer(createServer, { port })),
     );
     const served = servePreviews(router, {
@@ -774,22 +760,22 @@ const ServerLive = Layer.unwrap(
       appUrl: network.appUrl,
       trustedProxies,
       frameAncestors: previewFrameAncestors(network),
-      identity: PreviewIdentityLive,
+      identity: PreviewIdentity.layer,
     }).pipe(
       // Removing a member revokes, closes their connections on every process, stops their sessions.
       Layer.provide(
-        MemberRemovalLive.pipe(
-          Layer.provide(SshKeyRevokerLive),
+        MemberRemoval.layer.pipe(
+          Layer.provide(SshKeyRevoker.layer),
           Layer.provide(MemberRevocationsRepo.layer),
         ),
       ),
-      Layer.provide(ConnectionRegistryLive),
+      Layer.provide(ConnectionRegistry.layer),
       // One LISTEN per process, fanned out to every SSE stream; under MEND_MODE=all the worker's
       // event workers share it (one memoized layer).
       Layer.provide(EventBus.layer),
     );
     // The process that creates projects decides the repositories a crash left unclaimed.
-    return Layer.merge(served, UnsettledRepositorySweepLive);
+    return Layer.merge(served, UnsettledRepositorySweepLayer);
   }),
 );
 
@@ -803,7 +789,7 @@ const decodeSuggestChangeJob = Schema.decodeUnknownEffect(SuggestChangeJob);
 const decodeNameSessionJob = Schema.decodeUnknownEffect(NameSessionJob);
 
 /** The inference job workers: a failed handler dies into the engine's retry. */
-const InferenceWorkersLive = Layer.effectDiscard(
+const InferenceWorkersLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const jobs = yield* JobRunner;
     const compiler = yield* BriefCompiler;
@@ -935,13 +921,13 @@ const InferenceWorkersLive = Layer.effectDiscard(
  * Slack (docs/adr/0006-slack.md): a Socket Mode connection per install, and the mention that
  * waited for a link. One runner serves both, and starts sessions through SessionStart.
  */
-const SlackWorkerLive = Layer.mergeAll(
-  SlackSocketsLive,
-  SlackLinkedMentionWorkerLive,
+const SlackWorkerLayer = Layer.mergeAll(
+  SlackSocketsLayer,
+  SlackLinkedMentionWorkerLayer,
   SlackProofWorkerLayer,
-).pipe(Layer.provide(SlackRunnerLive), Layer.provide(SlackSocket.layer));
+).pipe(Layer.provide(SlackRunner.layer), Layer.provide(SlackSocket.layer));
 
-const WorkerLive = Layer.mergeAll(
+const WorkerLayer = Layer.mergeAll(
   Layer.effectDiscard(
     Effect.gen(function* () {
       const dispatcher = yield* Dispatcher;
@@ -958,7 +944,7 @@ const WorkerLive = Layer.mergeAll(
       }
     }),
   ),
-  InferenceWorkersLive,
+  InferenceWorkersLayer,
   // Constructing the engine resumes supervision of unsettled sessions.
   SessionEngineLayer,
   // Pushes to registered phones when a session settles or waits on the user.
@@ -966,19 +952,19 @@ const WorkerLive = Layer.mergeAll(
     Layer.provide(ExpoPushSenderLayer.pipe(Layer.provide(FetchHttpClient.layer))),
   ),
   // Mentions of Mend in Slack start sessions as the linked person.
-  SlackWorkerLive,
+  SlackWorkerLayer,
   // Sessions started from Slack report into their thread: status, reactions, agent messages.
-  SlackReportEventsLive,
+  SlackReportEventsLayer,
   // Lands a change when a turn completes and automatic landing is on (docs/adr/0007-landing.md).
-  AutomaticLandingLive,
+  AutomaticLandingLayer,
   // Prepares a preview of the change when a turn ends.
-  PreviewPreparationLive,
+  PreviewPreparationLayer,
   // Adopts a pull request the agent opened itself, after its push and when its turn ends.
-  PullRequestAdoptionLive,
+  PullRequestAdoptionLayer,
   // Names the stores whose git config has a login, a token or an include: refused until fixed.
-  RemoteCredentialCheckLive,
+  RemoteCredentialCheckLayer,
   // Answers `mend land` inside a workspace: the change's owner's landing, as the Land panel's.
-  WorkspaceLandingLive,
+  WorkspaceLandingLayer,
   // Queues tour + suggestion passes at settle, per the automation cascade.
   ReviewPrepLayer,
   // Capture mode (ADR-0002 "Review", "Retention"): the observed pass over posted summaries,
@@ -987,7 +973,7 @@ const WorkerLive = Layer.mergeAll(
   CaptureRetentionScheduleLayer.pipe(Layer.provide(CaptureRetention.layer)),
   // Archives a removed member's workspace SSH keys the platform did not take at removal, until
   // none of theirs is active (docs/WORKSPACE-SSH.md).
-  SshKeyRevocationScheduleLive.pipe(Layer.provide(SshKeyRevokerLive)),
+  SshKeyRevocationScheduleLayer.pipe(Layer.provide(SshKeyRevoker.layer)),
   // Stops a protocol agent idle past MEND_PROTOCOL_IDLE_STOP_MINUTES, once across workers.
   ProtocolIdleStopScheduleLayer.pipe(Layer.provide(ProtocolIdleStop.layer)),
   // On Boat, stops a terminal session whose terminals have been quiet as long, the same way.
@@ -1010,14 +996,14 @@ const WorkerLive = Layer.mergeAll(
   Layer.provide(TourComposer.layer),
   Layer.provide(ChangeSuggester.layer),
   // The Slack reporter, which the bus subscription and the Slack runner both ask to report.
-  Layer.provide(SlackReports.layer.pipe(Layer.provide(SlackPreviewReadsLive))),
+  Layer.provide(SlackReports.layer.pipe(Layer.provide(SlackPreviewReadsLayer))),
   // The session namer, the Slack runner's reading of a thread for its project, and the reading
   // of a request's intent that automatic landing asks for.
   Layer.provide(
     Layer.mergeAll(SessionNamer.layer, ThreadProjectReader.layer, RequestIntentReader.layer),
   ),
   // Landing as a session's owner, for automatic landing and Slack's "Push and open pull request".
-  Layer.provide(OwnerLandingLive),
+  Layer.provide(OwnerLanding.layer),
   Layer.provide(liveToolsLayer),
   // start_run: the one tool that reaches the run machinery.
   Layer.provide(startRunToolLayer),
@@ -1053,14 +1039,14 @@ const DataLayer = Layer.mergeAll(
  * the host's environment.
  */
 const HostLayer = Layer.mergeAll(
-  StoreLive,
+  StoreLayer,
   StoreConfig.layer,
   DotfilesStoreLayer,
   FolderStoreLayer,
-  KeysLive,
-  BridgeLive,
-  GhLive,
-  HostEnvironmentLive,
+  KeysLayer,
+  BridgeLayer,
+  Gh.layer,
+  HostEnvironment.layer,
 );
 
 /**
@@ -1073,7 +1059,7 @@ const HostLayer = Layer.mergeAll(
 const SealantClientsLayer = SealantFromEnvLayer.pipe(Layer.provide(SealantIdentityStoreLayer));
 
 /** Where this instance answers, and the forwards and Services it runs for workspaces. */
-const NetworkLayer = Layer.mergeAll(NetworkConfig.layer, ForwardAdapterLive, ServiceHostLayer);
+const NetworkLayer = Layer.mergeAll(NetworkConfig.layer, ForwardAdapter.layer, ServiceHostLayer);
 
 /**
  * Who a request is (better-auth, under the registration policy), and the integrations that act
@@ -1082,24 +1068,24 @@ const NetworkLayer = Layer.mergeAll(NetworkConfig.layer, ForwardAdapterLive, Ser
  * GitHub, over the executor identity and the sealed secrets.
  */
 const IdentityLayer = Layer.mergeAll(
-  Auth.layer.pipe(Layer.provide(RegistrationPolicyLive)),
+  Auth.layer.pipe(Layer.provide(RegistrationPolicyLayer)),
   Layer.mergeAll(
     Layer.mergeAll(
-      OrganizationExecutorLive,
-      OrganizationExecutorServicesLive,
-      ExecutorCallRelayLive,
+      OrganizationExecutor.layer,
+      OrganizationExecutorServices.layer,
+      ExecutorCallRelay.layer,
     ).pipe(
       Layer.provide(
-        MendRunExecutorLive.pipe(
+        MendRunExecutor.layer.pipe(
           Layer.provide(CallerServices.layer.pipe(Layer.provide(SealantEnv.layer))),
           Layer.provide(StoreConfig.layer),
         ),
       ),
-      Layer.provide(ExecutorTransportLive),
+      Layer.provide(ExecutorTransport.layer),
     ),
     SlackApi.layer,
-    DopplerApiLive,
-    GithubApiLive,
+    DopplerApi.layer,
+    GithubApi.layer,
   ),
 );
 
@@ -1112,8 +1098,8 @@ const IdentityLayer = Layer.mergeAll(
 const DeploymentLayer = Layer.mergeAll(
   DeploymentConfig.layer,
   SourcePolicy.layer,
-  DotfilesClonerLive,
-  HarnessLayoutConfigLive,
+  DotfilesCloner.layer,
+  HarnessLayoutConfig.layer,
   PersonLayoutPlatformLayer,
 );
 
@@ -1129,7 +1115,7 @@ const overPlatform = <A, E, R>(upper: Layer.Layer<A, E, R>) =>
     Layer.provide(SecretCipherLayer),
     Layer.provide(NetworkLayer),
     Layer.provide(SealantPlatformByWorkspaceCreator),
-    Layer.provide(WorkspaceCallerLive),
+    Layer.provide(WorkspaceCaller.layer),
     Layer.provide(WorkspaceRuntimesReport.layer),
     Layer.provide(SealantClientsLayer),
     Layer.provide(Layer.merge(DataLayer, HostLayer)),
@@ -1181,24 +1167,24 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   // Each store-kind layer below names what it reads; the repositories and the database it reaches
   // come from the platform's tiers (`overPlatform`).
   const captureStore = CaptureStoreLayer.pipe(
-    Layer.provide(StoreLive),
+    Layer.provide(StoreLayer),
     Layer.provide(StoreConfig.layer),
   );
   // The capture channel (routes + register hub) and the engine's view of the capture store.
-  // Register and plan verify git sections on the runner (`CaptureGitVerifierLive`). Folders and
+  // Register and plan verify git sections on the runner (`CaptureGitVerifier.layer`). Folders and
   // references travel with the plan, since a captured workspace binds no host path.
-  const captureSources = CaptureSourcesLive.pipe(Layer.provide(captureStore));
-  const captureChannel = CaptureChannelLive.pipe(
-    Layer.provide(CaptureGitVerifierLive.pipe(Layer.provide(captureStore))),
+  const captureSources = CaptureSources.layer.pipe(Layer.provide(captureStore));
+  const captureChannel = CaptureChannel.layer.pipe(
+    Layer.provide(CaptureGitVerifier.layer.pipe(Layer.provide(captureStore))),
     Layer.provide(captureStore),
-    Layer.provide(CaptureUploadPolicyLive),
+    Layer.provide(CaptureUploadPolicy.layer),
     Layer.provide(captureSources),
     // A captured repository is built by sealantd and has no remotes until the plan names them.
-    Layer.provide(CaptureRemotesLive),
+    Layer.provide(CaptureRemotes.layer),
   );
   const captureRuntime = captured
-    ? CaptureRuntimeLive.pipe(Layer.provide(captureChannel), Layer.provide(captureStore))
-    : CaptureRuntimeOff;
+    ? CaptureRuntime.layer.pipe(Layer.provide(captureChannel), Layer.provide(captureStore))
+    : CaptureRuntime.layerOff;
   // The store's sealed record of a completed final flush (cross-repo decision 1): with a
   // `complete: true` Mend observed itself, the only evidence the engine reads as saved — and
   // only while nothing the bucket could still replace underlies it (review 2026-09-28 (7) #8).
@@ -1206,28 +1192,28 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     CaptureSeals,
     Layer.Error<typeof captureStore>,
     Layer.Services<typeof captureStore>
-  > = captured ? CaptureSealsStoreLive.pipe(Layer.provide(captureStore)) : CaptureSealsNone;
+  > = captured ? CaptureSeals.layer.pipe(Layer.provide(captureStore)) : CaptureSeals.layerNone;
   // The authority and the reads, by store kind: a directory beside Mend, or the chain head.
   const sessionRepository = captured
-    ? SessionRepositoryCapturedLive.pipe(
+    ? SessionRepositoryCapturedLayer.pipe(
         Layer.provide(captureChannel),
         Layer.provide(captureStore),
-        Layer.provide(StoreLive),
+        Layer.provide(StoreLayer),
       )
-    : SessionRepositoryLocalLive.pipe(Layer.provide(StoreLive));
+    : SessionRepository.layerLocal.pipe(Layer.provide(StoreLayer));
   // Only the API serves raw file reads: it keeps its own unpack cache under the store root, and
   // a worker-only process keeps none, so no two processes share one.
   const rawBlobCache: Layer.Layer<RawBlobCache, Config.ConfigError> =
     mode === "worker"
       ? RawBlobCache.layerOff
       : RawBlobCache.layer.pipe(Layer.provide(StoreConfig.layer));
-  const capturedReads = WorktreeReadsCapturedLive.pipe(
+  const capturedReads = WorktreeReads.layerCaptured.pipe(
     Layer.provide(captureStore),
-    Layer.provide(StoreLive),
+    Layer.provide(StoreLayer),
     Layer.provide(rawBlobCache),
   );
-  const colocatedReads = WorktreeReadsColocatedLive.pipe(
-    Layer.provide(StoreLive),
+  const colocatedReads = WorktreeReads.layerColocated.pipe(
+    Layer.provide(StoreLayer),
     Layer.provide(rawBlobCache),
   );
   const worktreeReads: Layer.Layer<
@@ -1247,7 +1233,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   // Landing, and the worker's description of a pull request once its tour completes. Both read
   // the pull request step and the git half, a tier of their own beneath (`LandingStepsLayer`).
   const landing = Layer.mergeAll(
-    Landing.layer.pipe(Layer.provide(TourRequestsLive)),
+    Landing.layer.pipe(Layer.provide(TourRequestsLayer)),
     LandingPullRequests.layer,
     LandingDescriptions.layer,
   );
@@ -1257,10 +1243,10 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   // What this mode serves. The one Screens goes to the routes that watch and take over screens
   // and to Mend's MCP server; a worker-only process builds none.
   const screens = ScreensLayer.pipe(Layer.provide(captureStore));
-  const video = ScreenVideoSourceLive.pipe(Layer.provide(ScreenHostLive));
-  const recorder = ScreenRecorderLive.pipe(Layer.provide(video));
+  const video = ScreenVideoSource.layer.pipe(Layer.provide(ScreenHost.layer));
+  const recorder = ScreenRecorderLayer.pipe(Layer.provide(video));
   const served = Layer.mergeAll(
-    ServerLive,
+    ServerLayer,
     MendMcpLayer,
     Layer.effectDiscard(Effect.flatMap(ExecutorIdentity, (identity) => identity.listen)),
   ).pipe(Layer.provide(recorder), Layer.provide(video), Layer.provide(screens));
@@ -1268,13 +1254,13 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     mode === "api"
       ? served
       : mode === "worker"
-        ? Layer.merge(WorkerLive, MendMcpWorkerLayer)
-        : Layer.mergeAll(served, WorkerLive);
+        ? Layer.merge(WorkerLayer, MendMcpWorkerLayer)
+        : Layer.mergeAll(served, WorkerLayer);
   const ServingLayer = Layer.mergeAll(
     halves,
     SessionChannelNetworkLayer,
-    ResourcesChannelLive.pipe(Layer.provide(SessionChannelRegistryLayer)),
-    ResourceLoadsChannelLive.pipe(Layer.provide(SessionChannelRegistryLayer)),
+    ResourcesChannelLayer.pipe(Layer.provide(SessionChannelRegistryLayer)),
+    ResourceLoadsChannelLayer.pipe(Layer.provide(SessionChannelRegistryLayer)),
     ...(mode === "worker"
       ? []
       : [Layer.effectDiscard(Effect.flatMap(ResourceLoads, (loads) => loads.recover))]),
@@ -1288,30 +1274,30 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
    * revocation's push to running workspaces (ADR 0025's 2026-11-24 amendment), through sealant.
    */
   const SessionServicesLayer = Layer.mergeAll(
-    SessionStartLive,
-    SessionSteeringLive,
-    ProjectPullRequestsLive.pipe(Layer.provide(PullRequestWorkspacesLayer)),
+    SessionStart.layer,
+    SessionSteering.layer,
+    ProjectPullRequests.layer.pipe(Layer.provide(PullRequestWorkspacesLayer)),
     landing,
-    HandoffStartLive.pipe(Layer.provide(captureStore)),
-    ConversationImportLive,
-    ResourceLoadsLive.pipe(
+    HandoffStart.layer.pipe(Layer.provide(captureStore)),
+    ConversationImport.layer,
+    ResourceLoads.layer.pipe(
       Layer.provide(ResourceScopes.layer.pipe(Layer.provide(SealantEnv.layer))),
     ),
     // The routes write a project's resource table as the runtime does, through one writer.
     Layer.mergeAll(
-      ResourceTableWritesLive,
-      ResourcesLive.pipe(Layer.provide(ResourceDatabasesLayer)),
-      ResourceDefinitionsLive.pipe(Layer.provide(ResourceTableWritesLive)),
-    ).pipe(Layer.provide(Layer.merge(ResourceImageResolverLive, WorktreeServiceRestartsLive))),
-    Layer.mergeAll(RemovalLive, RemovedProjectsLive).pipe(
+      ResourceTableWrites.layer,
+      Resources.layer.pipe(Layer.provide(ResourceDatabasesLayer)),
+      ResourceDefinitions.layer.pipe(Layer.provide(ResourceTableWrites.layer)),
+    ).pipe(Layer.provide(Layer.merge(ResourceImageResolver.layer, WorktreeServiceRestarts.layer))),
+    Layer.mergeAll(Removal.layer, RemovedProjects.layer).pipe(
       Layer.provide(landingGit),
-      Layer.provide(ResourceRemovalLive.pipe(Layer.provide(ResourceScopesLayer))),
+      Layer.provide(ResourceRemoval.layer.pipe(Layer.provide(ResourceScopesLayer))),
     ),
-    TerminalProjectsLive,
+    TerminalProjects.layer,
     // The routes read a project's local worktrees as its previews do, from one service.
-    ProjectLocalWorktreesLive,
-    ProjectPreviewsLive.pipe(Layer.provide(ProjectLocalWorktreesLive)),
-    AccessPolicyEnforcementLive,
+    ProjectLocalWorktrees.layer,
+    ProjectPreviews.layer.pipe(Layer.provide(ProjectLocalWorktrees.layer)),
+    AccessPolicyEnforcement.layer,
   );
 
   /**
@@ -1319,24 +1305,24 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
    * machine view's Boat facts for the operator (SLNT-799).
    */
   const AccessLayer = Layer.mergeAll(
-    ProjectAccessLive,
-    GithubIdentityLive,
-    MachineBoatReportLive.pipe(Layer.provide(BlobStoreConfig.layer)),
+    ProjectAccess.layer,
+    GithubIdentity.layer,
+    MachineBoatReport.layer.pipe(Layer.provide(BlobStoreConfig.layer)),
   );
 
   /**
    * The instance's gates and limits. MEND_TENANCY refuses to build (so nothing serves) when the
-   * mode may not run here; MEND_EXPOSURE (`ExposureConfigLive`, the tier above these) refuses to
+   * mode may not run here; MEND_EXPOSURE (`ExposureConfig.layer`, the tier above these) refuses to
    * build a `public` instance while an observable gate item is open. It reads these settings, and
    * they reach it and everything above.
    */
   const SettingsLayer = Layer.mergeAll(
-    TenancyConfigLive,
-    BudgetsLive,
-    UrlBearersLive,
-    ErrorDetailLive,
-    PreviewSetupConfigLive,
-    PageViewTokensLive,
+    TenancyConfig.layer,
+    Budgets.layer,
+    UrlBearers.layer,
+    ErrorDetail.layer,
+    PreviewSetupConfig.layer,
+    PageViewTokens.layer,
   );
 
   /**
@@ -1345,13 +1331,13 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
    * both hold the same one.
    */
   const StoreKindLayer = Layer.mergeAll(
-    ResourceTableReadsLive.pipe(Layer.provide(Layer.merge(sessionRepository, worktreeReads))),
+    ResourceTableReads.layer.pipe(Layer.provide(Layer.merge(sessionRepository, worktreeReads))),
     sessionRepository,
     worktreeReads,
     captureRuntime,
     captureStore,
     captureSeals,
-    WorkspaceGitHooksLive,
+    WorkspaceGitHooks.layer,
   );
 
   // The process serves: nothing above it reads a service of its own, so what it builds stays
@@ -1362,7 +1348,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       Layer.provide(SessionServicesLayer),
       Layer.provide(LandingStepsLayer),
       Layer.provide(AccessLayer),
-      Layer.provide(ExposureConfigLive),
+      Layer.provide(ExposureConfig.layer),
       Layer.provide(SettingsLayer),
       // The job queue, shared by the API (enqueue on comment) and the workers (one instance),
       // and over it the proof artifacts that queue their Slack delivery.
@@ -1374,7 +1360,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       // runtime under it serves the routes too, as one. So does each session's live scope
       // (`SessionScopeRegistry`): the engine provides the same layer, so both hold one registry.
       Layer.provide(SessionEngineLayer),
-      Layer.provide(ResourceStatusReadsLive),
+      Layer.provide(ResourceStatusReads.layer),
       Layer.provide(ResourceRuntimeLayer),
       Layer.provide(SessionScopeRegistry.layer),
       Layer.provide(StoreKindLayer),

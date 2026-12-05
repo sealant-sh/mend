@@ -17,10 +17,10 @@ import type * as Context from "effect/Context";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { CaptureChannel } from "../src/capture-channel.ts";
-import { CaptureGitVerifier, CaptureGitVerifierLive } from "../src/capture-verify.ts";
-import { SessionRepositoryCapturedLive } from "../src/session-repository-captured.ts";
+import { CaptureGitVerifier } from "../src/capture-verify.ts";
+import { SessionRepositoryCapturedLayer } from "../src/session-repository-captured.ts";
 import { SessionRepository, type WorktreeStart } from "../src/session-repository.ts";
-import { WorktreeReads, WorktreeReadsCapturedLive } from "../src/worktree-reads.ts";
+import { WorktreeReads } from "../src/worktree-reads.ts";
 import { makeCaptureWorld, newWorktreeId } from "./capture-world.ts";
 
 const noFreshen = {
@@ -28,12 +28,12 @@ const noFreshen = {
   fileBytes: 0,
 };
 
-describe("SessionRepositoryCapturedLive with a handoff", () => {
+describe("SessionRepositoryCapturedLayer with a handoff", () => {
   const world = makeCaptureWorld();
   const layer = Layer.mergeAll(
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
-    WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
-    CaptureGitVerifierLive.pipe(Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
+    WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
+    CaptureGitVerifier.layer.pipe(Layer.provide(world.layer)),
     world.layer,
   );
   type Services =

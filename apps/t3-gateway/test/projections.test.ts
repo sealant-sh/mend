@@ -5,9 +5,9 @@ import * as Socket from "effect/socket/Socket";
 
 import { GatewayConfig } from "../src/config.ts";
 import { FindParser } from "../src/find-parser.ts";
-import { Projections, ProjectionsLive } from "../src/hub.ts";
-import { MendClientFetchLive } from "../src/server.ts";
-import { GatewayStateLive } from "../src/state-layer.ts";
+import { Projections } from "../src/hub.ts";
+import { MendClientFetchLayer } from "../src/server.ts";
+import { GatewayStateLayer } from "../src/state-layer.ts";
 import { type BearerSession } from "../src/state.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
@@ -27,11 +27,11 @@ const withGateway = <A, E, R>(test: (mend: FakeMend) => Effect.Effect<A, E, R>) 
 
 /** Hubs that close a moment after their last holder lets go. */
 const projectionsOver = (mendUrl: URL) =>
-  ProjectionsLive.pipe(
+  Projections.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
-        MendClientFetchLive,
-        GatewayStateLive,
+        MendClientFetchLayer,
+        GatewayStateLayer,
         Layer.succeed(FindParser, inlineFindParser),
         Socket.layerWebSocketConstructorGlobal,
       ),

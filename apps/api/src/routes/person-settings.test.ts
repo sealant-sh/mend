@@ -8,8 +8,8 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { describe, expect, it } from "vitest";
 
-import { RemovalFenceLive } from "../removal-refusal.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
 import { PersonSettingsGroupLive } from "./person-settings.ts";
 
 const TOKENS: Readonly<Record<string, string>> = {
@@ -75,9 +75,9 @@ const world = () => {
   ): Promise<{ readonly status: number; readonly body: unknown }> => {
     const apiLayer = HttpApiBuilder.layer(PersonApi).pipe(
       Layer.provide(PersonSettingsGroupLive),
-      Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
+      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
-      Layer.provide(RemovalFenceLive),
+      Layer.provide(RemovalFenceLayer),
     );
     const runtime = ManagedRuntime.make(dependencies);
     const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });

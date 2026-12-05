@@ -38,10 +38,10 @@ import {
   createTenancyWorld,
   type HarnessUser,
 } from "../../test/support/tenancy-harness.ts";
-import { ProjectAccessLive } from "../access.ts";
+import { ProjectAccess } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { ConnectionRegistry, makeConnectionRegistry } from "../connections.ts";
-import { SessionSteeringLive } from "../session-steering.ts";
+import { SessionSteering } from "../session-steering.ts";
 import { TtyRoutes } from "./tty.ts";
 import { scopeOf, UrlBearers } from "./upgrade-tickets.ts";
 
@@ -267,8 +267,8 @@ const startServer = async (
       }),
     ),
   );
-  const authorization = SessionSteeringLive.pipe(
-    Layer.provideMerge(ProjectAccessLive),
+  const authorization = SessionSteering.layer.pipe(
+    Layer.provideMerge(ProjectAccess.layer),
     Layer.provideMerge(dependencies),
   );
   const runtime = ManagedRuntime.make(

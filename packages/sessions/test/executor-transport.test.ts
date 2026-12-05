@@ -3,7 +3,7 @@ import { createServer } from "node:http";
 import { Effect, Redacted } from "effect";
 import { expect, it } from "vitest";
 
-import { ExecutorTransport, ExecutorTransportLive } from "../src/executor/transport.ts";
+import { ExecutorTransport } from "../src/executor/transport.ts";
 
 it("resolves held app ids in the service grant's organization without exposing credentials", async () => {
   const requests: string[] = [];
@@ -44,7 +44,7 @@ it("resolves held app ids in the service grant's organization without exposing c
           _tag: "Failure",
           failure: { message: "Executor refused the request · HTTP 403 · observed" },
         });
-      }).pipe(Effect.provide(ExecutorTransportLive)),
+      }).pipe(Effect.provide(ExecutorTransport.layer)),
     );
     expect(requests).toEqual([
       "/api/context",

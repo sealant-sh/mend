@@ -32,8 +32,8 @@ import { afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { makeProject } from "../../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "../access.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
 import { changedSettings, slackFailure, SlackGroupLive, tokenProblem } from "./slack.ts";
 
 const NOW = new Date("2026-09-22T10:00:00.000Z");
@@ -360,9 +360,9 @@ const dependencies = Layer.mergeAll(
 const api = HttpApi.make("mend").add(slackGroup).prefix("/api");
 const apiLayer = HttpApiBuilder.layer(api).pipe(
   Layer.provide(SlackGroupLive),
-  Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(dependencies))),
+  Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(dependencies))),
   Layer.provide(HttpServer.layerServices),
-  Layer.provide(RemovalFenceLive),
+  Layer.provide(RemovalFenceLayer),
 );
 const runtime = ManagedRuntime.make(dependencies);
 const context = await runtime.runPromise(Effect.context<Layer.Success<typeof dependencies>>());

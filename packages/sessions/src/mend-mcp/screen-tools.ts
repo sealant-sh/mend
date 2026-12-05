@@ -318,7 +318,7 @@ const screenToolsLayer = <R>(
   ).pipe(Layer.provide(McpServer.McpServer.layer));
 
 /** Where `Screens` runs: the process that serves HTTP and holds every hand. */
-export const ScreenToolsLive: Layer.Layer<never, never, Screens | UsersRepo> = screenToolsLayer(
+export const ScreenToolsLayer: Layer.Layer<never, never, Screens | UsersRepo> = screenToolsLayer(
   (caller, call) =>
     Effect.gen(function* () {
       const screens = yield* Screens;
@@ -352,7 +352,7 @@ export const ScreenToolsLive: Layer.Layer<never, never, Screens | UsersRepo> = s
  * A worker-only process (MEND_MODE=worker) builds no `Screens`, yet serves the channel of every
  * session it launched or resumed: its tools say where screens are driven.
  */
-export const ScreenToolsElsewhereLive: Layer.Layer<never> = screenToolsLayer(() => {
+export const ScreenToolsElsewhereLayer: Layer.Layer<never> = screenToolsLayer(() => {
   const answer: ToolAnswer = { _tag: "NotServedHere" };
   return Effect.succeed(
     resultOf(

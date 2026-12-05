@@ -33,7 +33,7 @@ import {
   RecordJson,
   textResult,
 } from "./executor.ts";
-import { ExecutorLinkAccess, ExecutorLinkAccessLive, failure } from "./link-access.ts";
+import { ExecutorLinkAccess, failure } from "./link-access.ts";
 import type { MendRunExecutor } from "./mend-run.ts";
 import { type ExecutorCredentials, type ExecutorFailure, ExecutorTransport } from "./transport.ts";
 
@@ -68,21 +68,6 @@ export interface ExecutorCallRelayShape {
     ExecutorFailure
   >;
 }
-
-export class ExecutorCallRelay extends Context.Service<ExecutorCallRelay, ExecutorCallRelayShape>()(
-  "@mend/sessions/executor/ExecutorCallRelay",
-) {}
-
-type CallRelayNeeds =
-  | ExecutorLinkAccess
-  | ExecutorTransport
-  | ExecutorCallsRepo
-  | ExecutorConfigurationsRepo
-  | ExecutorLinksRepo
-  | SessionsRepo
-  | ProjectsRepo
-  | OrganizationMembersRepo
-  | ConversationTurnsRepo;
 
 const makeExecutorCallRelay: Effect.Effect<ExecutorCallRelayShape, never, CallRelayNeeds> =
   Effect.gen(function* () {
@@ -442,10 +427,25 @@ const makeExecutorCallRelay: Effect.Effect<ExecutorCallRelayShape, never, CallRe
     return { relay, approval, approve };
   });
 
-export const ExecutorCallRelayLive: Layer.Layer<
-  ExecutorCallRelay,
-  never,
-  Exclude<CallRelayNeeds, ExecutorLinkAccess> | MendRunExecutor | SecretCipher
-> = Layer.effect(ExecutorCallRelay, makeExecutorCallRelay).pipe(
-  Layer.provide(ExecutorLinkAccessLive),
-);
+export class ExecutorCallRelay extends Context.Service<ExecutorCallRelay, ExecutorCallRelayShape>()(
+  "@mend/sessions/executor/ExecutorCallRelay",
+) {
+  static readonly layer: Layer.Layer<
+    ExecutorCallRelay,
+    never,
+    Exclude<CallRelayNeeds, ExecutorLinkAccess> | MendRunExecutor | SecretCipher
+  > = Layer.effect(ExecutorCallRelay, makeExecutorCallRelay).pipe(
+    Layer.provide(ExecutorLinkAccess.layer),
+  );
+}
+
+type CallRelayNeeds =
+  | ExecutorLinkAccess
+  | ExecutorTransport
+  | ExecutorCallsRepo
+  | ExecutorConfigurationsRepo
+  | ExecutorLinksRepo
+  | SessionsRepo
+  | ProjectsRepo
+  | OrganizationMembersRepo
+  | ConversationTurnsRepo;

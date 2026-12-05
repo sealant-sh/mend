@@ -53,15 +53,15 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { expect, vi } from "vitest";
 
-import { ProjectAccess, ProjectAccessLive } from "../../src/access.ts";
+import { ProjectAccess } from "../../src/access.ts";
 import { PreviewSetupConfig } from "../../src/preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "../../src/preview-gateway-settings.ts";
-import { PreviewIdentityLive, PreviewConfig, PreviewIdentity } from "../../src/preview-identity.ts";
+import { PreviewConfig, PreviewIdentity } from "../../src/preview-identity.ts";
 import { previewOriginOf, type PreviewRouting } from "../../src/preview-routing.ts";
 import { ProjectPreviews } from "../../src/project-previews.ts";
 import { publicNetworkPolicy } from "../../src/public-network-policy.ts";
-import { RemovalFenceLive } from "../../src/removal-refusal.ts";
-import { AuthMiddlewareLive } from "../../src/routes/api-live.ts";
+import { RemovalFenceLayer } from "../../src/removal-refusal.ts";
+import { AuthMiddlewareLayer } from "../../src/routes/api-live.ts";
 import { PreviewAuthRoutes } from "../../src/routes/preview-auth.ts";
 import { PreviewsGroupLive } from "../../src/routes/previews.ts";
 import { PREVIEW_REQUEST_SPAN, startPreviewListener } from "./preview-listener.ts";
@@ -144,7 +144,7 @@ export const repos = Layer.mergeAll(
       ),
     ),
   ),
-  ProjectAccessLive.pipe(
+  ProjectAccess.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         InstanceRolesRepo.layer,
@@ -172,9 +172,9 @@ export const previewsApi = HttpApiBuilder.layer(
   HttpApi.make("mend").add(previewsGroup).prefix("/api"),
 ).pipe(
   Layer.provide(PreviewsGroupLive),
-  Layer.provide(AuthMiddlewareLive),
+  Layer.provide(AuthMiddlewareLayer),
   Layer.provide(HttpServer.layerServices),
-  Layer.provide(RemovalFenceLive),
+  Layer.provide(RemovalFenceLayer),
 );
 
 export const statements: Array<string> = [];
@@ -193,7 +193,7 @@ export const countingTracer = Layer.succeed(
 );
 export const runtime = ManagedRuntime.make(
   Layer.mergeAll(
-    PreviewIdentityLive.pipe(
+    PreviewIdentity.layer.pipe(
       Layer.provideMerge(previewConfig),
       Layer.provide(previewTimingConfig(TIMING)),
     ),

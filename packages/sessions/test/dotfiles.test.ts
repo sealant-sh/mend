@@ -27,7 +27,6 @@ import {
   dotfilesCloneAccess,
   dotfilesCloneEnv,
   dotfilesCloneIdentity,
-  DotfilesClonerLive,
   resolveRepositoryArchive,
   snapshotArchive,
 } from "../src/dotfiles.ts";
@@ -779,7 +778,7 @@ const clonerLayer = (options: {
   readonly bridge?: Layer.Layer<AgentBridge>;
   readonly asked?: Array<string>;
 }): Layer.Layer<DotfilesCloner, Config.ConfigError> =>
-  DotfilesClonerLive.pipe(
+  DotfilesCloner.layer.pipe(
     // The tenancy is `MEND_TENANCY`, as the server reads it.
     Layer.provide(
       ConfigProvider.layerAdd(ConfigProvider.fromUnknown({ MEND_TENANCY: options.tenancy }), {

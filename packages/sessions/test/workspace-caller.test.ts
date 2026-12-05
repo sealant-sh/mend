@@ -20,11 +20,7 @@ import { claudeCode } from "@sealant/sdk";
 import { Effect, Layer, ManagedRuntime, Result, Stream } from "effect";
 import { describe, expect, it } from "vitest";
 
-import {
-  SealantPlatformByWorkspaceCreator,
-  WorkspaceCaller,
-  WorkspaceCallerLive,
-} from "../src/workspace-caller.ts";
+import { SealantPlatformByWorkspaceCreator, WorkspaceCaller } from "../src/workspace-caller.ts";
 
 const now = () => new Date("2026-10-06T10:00:00.000Z");
 const WORKTREE = WorktreeId.make("wt-1");
@@ -162,7 +158,7 @@ const world = (
     }),
   );
   const layer = SealantPlatformByWorkspaceCreator.pipe(
-    Layer.provideMerge(WorkspaceCallerLive),
+    Layer.provideMerge(WorkspaceCaller.layer),
     Layer.provide(platform),
     Layer.provide(repos),
   );

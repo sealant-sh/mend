@@ -28,39 +28,6 @@ export class ImageUploadRefused extends Schema.TaggedError<ImageUploadRefused>()
   { status: Schema.Number, message: Schema.String },
 ) {}
 
-/** Owns bounded, single-use upload capabilities. Completed images belong to the person's hub. */
-export class AttachmentUploads extends Context.Service<
-  AttachmentUploads,
-  {
-    readonly issue: (
-      sessionId: AuthSessionId,
-      input: AttachmentCreateUploadUrlInput,
-    ) => Effect.Effect<AttachmentCreateUploadUrlResult, ImageUploadRefused>;
-    readonly receive: (
-      token: string,
-      contentType: string | undefined,
-      body: Stream.Stream<Uint8Array, ImageUploadRefused>,
-    ) => Effect.Effect<void, ImageUploadRefused>;
-    readonly remove: (
-      sessionId: AuthSessionId,
-      attachmentId: string,
-    ) => Effect.Effect<void, ImageUploadRefused>;
-  }
->()("@mend/t3-gateway/AttachmentUploads") {}
-
-type Grant = {
-  readonly sessionId: AuthSessionId;
-  readonly person: string;
-  readonly attachmentId: string;
-  readonly name: string;
-  readonly mimeType: string;
-  readonly sizeBytes: number;
-  readonly expiresAt: number;
-  cancelled: boolean;
-};
-
-const refused = (status: number, message: string) => new ImageUploadRefused({ status, message });
-
 const make: Effect.Effect<AttachmentUploads["Service"], never, GatewayAuth | Projections> =
   Effect.gen(function* () {
     const auth = yield* GatewayAuth;
@@ -235,14 +202,44 @@ const make: Effect.Effect<AttachmentUploads["Service"], never, GatewayAuth | Pro
     return AttachmentUploads.of({ issue, receive, remove });
   });
 
-export const AttachmentUploadsLive: Layer.Layer<
+/** Owns bounded, single-use upload capabilities. Completed images belong to the person's hub. */
+export class AttachmentUploads extends Context.Service<
   AttachmentUploads,
-  never,
-  GatewayAuth | Projections
-> = Layer.effect(AttachmentUploads, make);
+  {
+    readonly issue: (
+      sessionId: AuthSessionId,
+      input: AttachmentCreateUploadUrlInput,
+    ) => Effect.Effect<AttachmentCreateUploadUrlResult, ImageUploadRefused>;
+    readonly receive: (
+      token: string,
+      contentType: string | undefined,
+      body: Stream.Stream<Uint8Array, ImageUploadRefused>,
+    ) => Effect.Effect<void, ImageUploadRefused>;
+    readonly remove: (
+      sessionId: AuthSessionId,
+      attachmentId: string,
+    ) => Effect.Effect<void, ImageUploadRefused>;
+  }
+>()("@mend/t3-gateway/AttachmentUploads") {
+  static readonly layer: Layer.Layer<AttachmentUploads, never, GatewayAuth | Projections> =
+    Layer.effect(AttachmentUploads, make);
+}
+
+type Grant = {
+  readonly sessionId: AuthSessionId;
+  readonly person: string;
+  readonly attachmentId: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly expiresAt: number;
+  cancelled: boolean;
+};
+
+const refused = (status: number, message: string) => new ImageUploadRefused({ status, message });
 
 /** The desktop and web clients POST raw image bytes without a bearer to the minted capability. */
-export const AttachmentUploadRouteLive: Layer.Layer<
+export const AttachmentUploadRouteLayer: Layer.Layer<
   never,
   never,
   HttpRouter.HttpRouter | AttachmentUploads

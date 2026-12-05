@@ -348,7 +348,7 @@ export const missingScope = (requiredScope: AuthEnvironmentScope) =>
   });
 
 /** Authorizes every RPC on one socket against the scopes its bearer was granted. */
-export const RpcScopeAuthorizationLive: Layer.Layer<RpcScopeAuthorization, never, SocketBearer> =
+export const RpcScopeAuthorizationLayer: Layer.Layer<RpcScopeAuthorization, never, SocketBearer> =
   Layer.effect(
     RpcScopeAuthorization,
     Effect.map(SocketBearer, ({ session: { scopes } }) => (effect, { rpc, payload }) => {

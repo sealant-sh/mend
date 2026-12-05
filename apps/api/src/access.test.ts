@@ -22,7 +22,7 @@ import { Effect, Layer } from "effect";
 import { HttpServerRequest } from "effect/http";
 
 import { makeProject } from "../test/support/tenancy-harness.ts";
-import { ProjectAccess, ProjectAccessLive } from "./access.ts";
+import { ProjectAccess } from "./access.ts";
 
 /**
  * A removed project's refusal is a typed failure of `ProjectAccess`, `RemovalInProgress` (409),
@@ -58,7 +58,7 @@ const retained = (state: RetainedProject["state"]): RetainedProject => ({
 
 /** `ProjectAccess` over a world with one member, alice, and one removed project in `state`. */
 const accessOver = (state: RetainedProject["state"]) =>
-  ProjectAccessLive.pipe(
+  ProjectAccess.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(OrganizationMembersRepo, {

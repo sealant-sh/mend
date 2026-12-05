@@ -4,10 +4,10 @@ import { getHeapStatistics } from "node:v8";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 
-import { GatewayConfigFromEnv } from "../apps/t3-gateway/src/config.ts";
-import { FindParser, FindParserLive } from "../apps/t3-gateway/src/find-parser.ts";
+import { GatewayConfig } from "../apps/t3-gateway/src/config.ts";
+import { FindParser } from "../apps/t3-gateway/src/find-parser.ts";
 import { highlightLines } from "../apps/t3-gateway/src/highlight.ts";
-import { GatewayServerLive } from "../apps/t3-gateway/src/server.ts";
+import { GatewayServerLayer } from "../apps/t3-gateway/src/server.ts";
 
 const bufferMiB = Number(process.argv[2] ?? "256");
 const highlights = Number(process.argv[3] ?? "1");
@@ -50,7 +50,7 @@ const result = await Effect.runPromise(
     return results;
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(FindParserLive, GatewayServerLive.pipe(Layer.provide(GatewayConfigFromEnv))),
+      Layer.mergeAll(FindParser.layer, GatewayServerLayer.pipe(Layer.provide(GatewayConfig.layer))),
     ),
   ),
 );

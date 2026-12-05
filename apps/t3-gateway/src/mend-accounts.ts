@@ -63,11 +63,6 @@ export interface MendAccountsShape {
   ) => Effect.Effect<ReadonlyArray<MendHarnessCatalog>, MendDeviceRefused | MendUnavailable>;
 }
 
-/** Pairing a device, checking it, and a person's connected accounts, settings and harness models in Mend. */
-export class MendAccounts extends Context.Service<MendAccounts, MendAccountsShape>()(
-  "@mend/t3-gateway/MendAccounts",
-) {}
-
 export const makeMendAccounts: Effect.Effect<MendAccountsShape, never, MendHttp> = Effect.gen(
   function* () {
     const { url, send, read } = yield* MendHttp;
@@ -224,7 +219,12 @@ export const makeMendAccounts: Effect.Effect<MendAccountsShape, never, MendHttp>
   },
 );
 
-export const MendAccountsLive: Layer.Layer<MendAccounts, never, MendHttp> = Layer.effect(
-  MendAccounts,
-  makeMendAccounts,
-);
+/** Pairing a device, checking it, and a person's connected accounts, settings and harness models in Mend. */
+export class MendAccounts extends Context.Service<MendAccounts, MendAccountsShape>()(
+  "@mend/t3-gateway/MendAccounts",
+) {
+  static readonly layer: Layer.Layer<MendAccounts, never, MendHttp> = Layer.effect(
+    MendAccounts,
+    makeMendAccounts,
+  );
+}

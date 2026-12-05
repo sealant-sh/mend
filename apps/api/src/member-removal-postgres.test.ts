@@ -34,7 +34,7 @@ import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
 import { ConnectionRegistry } from "./connections.ts";
-import { MemberRemoval, MemberRemovalLive } from "./member-removal.ts";
+import { MemberRemoval } from "./member-removal.ts";
 import { SshKeyRevoker } from "./ssh-key-revocation.ts";
 
 const postgres = postgresTestConfig();
@@ -188,7 +188,7 @@ const controlledRemoval = Layer.effect(
     };
   }),
 ).pipe(Layer.provide(MemberRevocationsRepo.layer.pipe(Layer.provide(controlledDevices))));
-const layer = MemberRemovalLive.pipe(
+const layer = MemberRemoval.layer.pipe(
   Layer.provide(controlledRemoval),
   Layer.provide(externalLayer),
   Layer.provideMerge(reposLayer),

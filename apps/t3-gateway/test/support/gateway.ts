@@ -12,8 +12,8 @@ import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 
 import { GatewayConfig } from "../../src/config.ts";
-import { GatewayEnvironmentLive } from "../../src/environment.ts";
-import { FindParser, FindParserLive } from "../../src/find-parser.ts";
+import { GatewayEnvironment } from "../../src/environment.ts";
+import { FindParser } from "../../src/find-parser.ts";
 import { type MendCommand } from "../../src/mend-client.ts";
 import { type MendClients } from "../../src/mend-clients.ts";
 import type { MendEventPointer } from "../../src/mend-workbench.ts";
@@ -21,11 +21,11 @@ import type { QueueTimings } from "../../src/queue.ts";
 import {
   GatewayPlatformLayer,
   GatewayRoutesNoDeps,
-  MendClientFetchLive,
+  MendClientFetchLayer,
   gatewayHttpServerLayer,
 } from "../../src/server.ts";
-import { GatewayStateLive } from "../../src/state-layer.ts";
-import { WebSocketTicketsLive } from "../../src/tickets.ts";
+import { GatewayStateLayer } from "../../src/state-layer.ts";
+import { WebSocketTickets } from "../../src/tickets.ts";
 import { mendClient, mendClientFrom } from "./mend-clients.ts";
 
 /** Observes the real launch caller fiber and the refusal its live HTTP client decoded. */
@@ -90,19 +90,19 @@ const gatewayWithClientObservers = (observers: ClientObservers) => {
               ),
             ),
     })),
-  ).pipe(Layer.provide(MendClientFetchLive));
+  ).pipe(Layer.provide(MendClientFetchLayer));
   return gatewayAssembly(client);
 };
 
 /**
- * The gateway's routes over its shared services, as `GatewayAppLive` builds them, with those
+ * The gateway's routes over its shared services, as `GatewayAppLayer` builds them, with those
  * services merged in: tests yield the tickets, the environment, the Mend client and the state.
  */
 const gatewayAssembly = (client: Layer.Layer<MendClients, never, GatewayConfig>) =>
   GatewayRoutesNoDeps.pipe(
-    Layer.provideMerge(Layer.mergeAll(WebSocketTicketsLive, GatewayEnvironmentLive)),
+    Layer.provideMerge(Layer.mergeAll(WebSocketTickets.layer, GatewayEnvironment.layer)),
     Layer.provideMerge(client),
-    Layer.provideMerge(GatewayStateLive),
+    Layer.provideMerge(GatewayStateLayer),
     Layer.provide(GatewayPlatformLayer),
   );
 
@@ -132,12 +132,12 @@ export const gatewayTestLayer = (
     options.launchObserver === undefined &&
       options.eventConsumed === undefined &&
       options.deviceCheckObserver === undefined
-      ? gatewayAssembly(MendClientFetchLive)
+      ? gatewayAssembly(MendClientFetchLayer)
       : gatewayWithClientObservers(options),
     { disableListenLog: true },
   ).pipe(
     Layer.provide(
-      options.parser === undefined ? FindParserLive : Layer.succeed(FindParser, options.parser),
+      options.parser === undefined ? FindParser.layer : Layer.succeed(FindParser, options.parser),
     ),
     Layer.provideMerge(
       HttpServer.layerTestClient.pipe(

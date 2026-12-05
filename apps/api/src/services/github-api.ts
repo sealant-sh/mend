@@ -55,7 +55,21 @@ export class GithubApi extends Context.Service<
       words: string,
     ) => Effect.Effect<ReadonlyArray<GhRepoView>, GithubApiFailure>;
   }
->()("@mend/api/GithubApi") {}
+>()("@mend/api/GithubApi") {
+  /**
+   * GitHub's API at `MEND_GITHUB_API_URL`, `https://api.github.com` unless it says otherwise: a
+   * stand-in in tests, GitHub Enterprise, or GitHub itself.
+   */
+  static readonly layer: Layer.Layer<GithubApi, Config.ConfigError> = Layer.effect(
+    GithubApi,
+    Effect.gen(function* () {
+      const baseUrl = yield* Config.URL("MEND_GITHUB_API_URL").pipe(
+        Config.withDefault(new URL("https://api.github.com")),
+      );
+      return makeGithubApi(baseUrl);
+    }),
+  );
+}
 
 /** How many repositories one list or search returns (the picker shows up to this many). */
 export const REPOSITORY_LIMIT = 30;
@@ -275,17 +289,3 @@ export const makeGithubApi = (baseUrl: URL): GithubApi["Service"] => {
     },
   });
 };
-
-/**
- * GitHub's API at `MEND_GITHUB_API_URL`, `https://api.github.com` unless it says otherwise: a
- * stand-in in tests, GitHub Enterprise, or GitHub itself.
- */
-export const GithubApiLive: Layer.Layer<GithubApi, Config.ConfigError> = Layer.effect(
-  GithubApi,
-  Effect.gen(function* () {
-    const baseUrl = yield* Config.URL("MEND_GITHUB_API_URL").pipe(
-      Config.withDefault(new URL("https://api.github.com")),
-    );
-    return makeGithubApi(baseUrl);
-  }),
-);

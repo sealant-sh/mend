@@ -57,37 +57,6 @@ const route = (instance: ScopeInstance): ExecutorTarget | null =>
     ? null
     : { origin, endpoint: instance.endpoint };
 
-/** Owns one organization's retained gateway, independently of any workspace or session. */
-export class MendRunExecutor extends Context.Service<
-  MendRunExecutor,
-  {
-    readonly status: (
-      organizationId: OrganizationId,
-    ) => Effect.Effect<typeof ExecutorManagedStatus.Type>;
-    readonly act: (
-      organizationId: OrganizationId,
-      action: typeof ExecutorManagedAction.Type,
-    ) => Effect.Effect<void, ExecutorFailure>;
-    readonly link: (
-      organizationId: OrganizationId,
-      userId: string,
-    ) => Effect.Effect<void, ExecutorFailure>;
-    readonly target: (
-      organizationId: OrganizationId,
-    ) => Effect.Effect<ExecutorTarget, ExecutorFailure>;
-  }
->()("@mend/sessions/MendRunExecutor") {}
-
-type Dependencies =
-  | ExecutorInstancesRepo
-  | ExecutorConfigurationsRepo
-  | ExecutorLinksRepo
-  | CallerServices
-  | ExecutorTransport
-  | SecretCipher
-  | StoreConfig
-  | NetworkConfig
-  | ExecutorIdentity;
 const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Dependencies> =
   Effect.gen(function* () {
     const instances = yield* ExecutorInstancesRepo;
@@ -498,6 +467,38 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
     return MendRunExecutor.of({ status, act, target, link });
   });
 
-/** Deployment configuration can offer Docker; unsupported runtimes remain an explicit refusal. */
-export const MendRunExecutorLive: Layer.Layer<MendRunExecutor, Config.ConfigError, Dependencies> =
-  Layer.effect(MendRunExecutor, make);
+/** Owns one organization's retained gateway, independently of any workspace or session. */
+export class MendRunExecutor extends Context.Service<
+  MendRunExecutor,
+  {
+    readonly status: (
+      organizationId: OrganizationId,
+    ) => Effect.Effect<typeof ExecutorManagedStatus.Type>;
+    readonly act: (
+      organizationId: OrganizationId,
+      action: typeof ExecutorManagedAction.Type,
+    ) => Effect.Effect<void, ExecutorFailure>;
+    readonly link: (
+      organizationId: OrganizationId,
+      userId: string,
+    ) => Effect.Effect<void, ExecutorFailure>;
+    readonly target: (
+      organizationId: OrganizationId,
+    ) => Effect.Effect<ExecutorTarget, ExecutorFailure>;
+  }
+>()("@mend/sessions/MendRunExecutor") {
+  /** Deployment configuration can offer Docker; unsupported runtimes remain an explicit refusal. */
+  static readonly layer: Layer.Layer<MendRunExecutor, Config.ConfigError, Dependencies> =
+    Layer.effect(MendRunExecutor, make);
+}
+
+type Dependencies =
+  | ExecutorInstancesRepo
+  | ExecutorConfigurationsRepo
+  | ExecutorLinksRepo
+  | CallerServices
+  | ExecutorTransport
+  | SecretCipher
+  | StoreConfig
+  | NetworkConfig
+  | ExecutorIdentity;

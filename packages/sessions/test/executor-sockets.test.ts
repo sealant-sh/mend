@@ -26,7 +26,7 @@ import {
   SESSION_SOCKET_NAME,
 } from "../src/executor-sockets.ts";
 import { SCRIPT_TRANSPORT_PRELUDE } from "../src/script-transport.ts";
-import { SessionChannelRegistry, SessionChannelRegistryLive } from "../src/session-channel.ts";
+import { SessionChannelRegistry } from "../src/session-channel.ts";
 import type { SessionSocketApi } from "../src/session-socket.ts";
 
 /**
@@ -162,7 +162,7 @@ beforeAll(async () => {
     executorSocketsAt(root).pipe(
       Layer.provideMerge(
         Layer.mergeAll(
-          SessionChannelRegistryLive,
+          SessionChannelRegistry.layer,
           SessionChannelTokensRepo.layerMemory,
           BlobStoreConfig.layerFor(
             { kind: "dir", root: path.join(root, "blobs") },
@@ -656,7 +656,7 @@ describe("capture.sock in front of an https object store", () => {
       executorSocketsAt(path.join(dir, "sockets")).pipe(
         Layer.provide(
           Layer.mergeAll(
-            SessionChannelRegistryLive,
+            SessionChannelRegistry.layer,
             SessionChannelTokensRepo.layerMemory,
             BlobStoreConfig.layerFor(
               { kind: "dir", root: path.join(dir, "blobs") },
@@ -871,7 +871,7 @@ describe("the store capture.sock relays to, from the configuration", () => {
       executorSocketsAt(internalDir).pipe(
         Layer.provideMerge(
           Layer.mergeAll(
-            SessionChannelRegistryLive,
+            SessionChannelRegistry.layer,
             SessionChannelTokensRepo.layerMemory,
             BlobStoreConfig.layerFor(
               {

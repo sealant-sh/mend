@@ -163,7 +163,7 @@ import {
   AccessPolicyEnforcement,
   type ConversationFeed,
   McpAppConnections,
-  McpAppRequestsLive,
+  McpAppRequests,
   OrganizationExecutor,
   OrganizationExecutorServices,
   ExecutorCallRelay,
@@ -172,7 +172,6 @@ import {
   readWorktreeTables,
   ResourceTableReads,
   ResourceStatusReads,
-  ResourceStatusReadsLive,
   CaptureRuntime,
   DotfilesCloner,
   FollowUpDelivery,
@@ -181,13 +180,13 @@ import {
   ResourceRemoval,
   ResourceRuntime,
   ResourceDatabases,
-  ResourceDefinitionsLive,
-  ResourcesLive,
+  ResourceDefinitions,
+  Resources,
   ResourceTableWrites,
   ResourceLoads,
   Screens,
   ServiceHost,
-  ProjectLocalWorktreesLive,
+  ProjectLocalWorktrees,
   WorkspaceCaller,
   WorktreeReads,
   WORKTREE_STAMP,
@@ -200,7 +199,7 @@ import {
   TerminalActions,
   ServiceActions,
   MaintenanceActions,
-  WorkspaceHostUserNamespacesUnobserved,
+  WorkspaceHostUserNamespaces,
 } from "@mend/sessions";
 import { SlackApi } from "@mend/slack/client";
 import {
@@ -240,8 +239,8 @@ import {
 } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 
-import { ProjectAccessLive } from "../../src/access.ts";
-import { AdoptionsLive } from "../../src/adoptions.ts";
+import { ProjectAccess } from "../../src/access.ts";
+import { Adoptions } from "../../src/adoptions.ts";
 import {
   Budgets,
   DEFAULT_BUDGET_LIMITS,
@@ -253,45 +252,41 @@ import {
   makeConnectionRegistry,
   type ConnectionKind,
 } from "../../src/connections.ts";
-import { ConversationImportLive } from "../../src/conversation-import.ts";
+import { ConversationImport } from "../../src/conversation-import.ts";
 import { errorBoundary, type ErrorDetail } from "../../src/error-boundary.ts";
 import { ExposureConfig, type ExposureOutcome } from "../../src/exposure.ts";
-import { GithubIdentityLive } from "../../src/github-identity.ts";
-import { HandoffStartLive } from "../../src/handoff-start.ts";
+import { GithubIdentity } from "../../src/github-identity.ts";
+import { HandoffStart } from "../../src/handoff-start.ts";
 import { LIVE_STATES } from "../../src/live-states.ts";
 import { MachineBoatReport } from "../../src/machine-boat.ts";
-import { MemberRemovalLive } from "../../src/member-removal.ts";
+import { MemberRemoval } from "../../src/member-removal.ts";
 import { PageViewTokens } from "../../src/page-view-tokens.ts";
 import { type PreviewSetup, PreviewSetupConfig } from "../../src/preview-config.ts";
 import { PreviewIdentity } from "../../src/preview-identity.ts";
-import { ProjectCreationLive } from "../../src/project-creation.ts";
+import { ProjectCreation } from "../../src/project-creation.ts";
 import { ProjectPreviews } from "../../src/project-previews.ts";
 import { ProjectPullRequests } from "../../src/project-pull-requests.ts";
 import { QueuedSessions } from "../../src/queued-sessions.ts";
-import { RemovalLive, RemovedProjectsLive } from "../../src/removal.ts";
+import { Removal, RemovedProjects } from "../../src/removal.ts";
 import { apiResponseHeaders } from "../../src/response-headers.ts";
-import { MendApiLive } from "../../src/routes/api-live.ts";
+import { MendApiLayer } from "../../src/routes/api-live.ts";
 import { BoatKeyRemovalWait, type RemovalWait } from "../../src/routes/boat-key.ts";
 import { ConversationStreamRoutes } from "../../src/routes/conversation-stream.ts";
 import { EventsRoutes } from "../../src/routes/events.ts";
 import { Gh } from "../../src/routes/github.ts";
 import { ServiceTunnelRoutes } from "../../src/routes/service-tunnel.ts";
 import { TtyRoutes } from "../../src/routes/tty.ts";
-import {
-  TerminalProjects,
-  TerminalProjectsLive,
-  UrlBearers,
-} from "../../src/routes/upgrade-tickets.ts";
+import { TerminalProjects, UrlBearers } from "../../src/routes/upgrade-tickets.ts";
 import { CheckpointRequestLimit } from "../../src/routes/workbench.ts";
 import { RawReadStallLimit } from "../../src/routes/worktrees.ts";
 import { ScreenRtc } from "../../src/screen-rtc.ts";
-import { ScreenWatchLive } from "../../src/screen-watch.ts";
+import { ScreenWatch } from "../../src/screen-watch.ts";
 import { DopplerApi } from "../../src/services/doppler.ts";
 import { GithubApi } from "../../src/services/github-api.ts";
 import { HostEnvironment } from "../../src/services/host-environment.ts";
-import { SessionStartLive } from "../../src/session-start.ts";
+import { SessionStart } from "../../src/session-start.ts";
 import { SessionStarts } from "../../src/session-starts.ts";
-import { SessionSteeringLive } from "../../src/session-steering.ts";
+import { SessionSteering } from "../../src/session-steering.ts";
 import { SshKeyRevoker } from "../../src/ssh-key-revocation.ts";
 import { TenancyConfig } from "../../src/tenancy.ts";
 import {
@@ -1481,7 +1476,7 @@ export const createTenancyApi = async (
     Layer.mock(CaptureRetentionRepo, {}),
     Layer.mock(GitOpsRunner, {}),
     mcpAppDependencies,
-    McpAppRequestsLive.pipe(Layer.provide(mcpAppDependencies)),
+    McpAppRequests.layer.pipe(Layer.provide(mcpAppDependencies)),
     Layer.mock(ProofArtifactsRepo, {
       listForChange: () => Effect.succeed([]),
       byId: () => Effect.succeed(null),
@@ -1520,15 +1515,15 @@ export const createTenancyApi = async (
     countOnSession: registry.countOnSession,
   });
   const authorization = Layer.mergeAll(
-    ProjectAccessLive,
+    ProjectAccess.layer,
     // The one SessionStart the session and worktree routes start through, as the root provides it.
-    SessionStartLive,
-    SessionSteeringLive,
-    GithubIdentityLive,
-    MemberRemovalLive,
-    HandoffStartLive,
-    ConversationImportLive,
-    Layer.mergeAll(ResourcesLive, ResourceDefinitionsLive).pipe(
+    SessionStart.layer,
+    SessionSteering.layer,
+    GithubIdentity.layer,
+    MemberRemoval.layer,
+    HandoffStart.layer,
+    ConversationImport.layer,
+    Layer.mergeAll(Resources.layer, ResourceDefinitions.layer).pipe(
       // Nothing runs on Sealant here: an archive finds no own database to save.
       Layer.provide(
         recording(
@@ -1552,7 +1547,7 @@ export const createTenancyApi = async (
       ),
       Layer.provideMerge(
         options.implement?.resourceStatus === undefined
-          ? ResourceStatusReadsLive
+          ? ResourceStatusReads.layer
           : Layer.mock(ResourceStatusReads, {
               forWorktree: options.implement.resourceStatus,
               forWorktrees: (projectId, worktreeIds) =>
@@ -1566,22 +1561,22 @@ export const createTenancyApi = async (
             }),
       ),
     ),
-    ProjectCreationLive,
-    ProjectLocalWorktreesLive,
-    AdoptionsLive,
+    ProjectCreation.layer,
+    ProjectLocalWorktrees.layer,
+    Adoptions.layer,
     // Their routes only forward to the service, which queued-sessions.test.ts runs on Postgres.
     Layer.mock(QueuedSessions, {}),
     Layer.mock(SessionStarts, {}),
-    RemovalLive,
-    RemovedProjectsLive,
+    Removal.layer,
+    RemovedProjects.layer,
     // The machine view reads no host here.
-    WorkspaceHostUserNamespacesUnobserved,
+    WorkspaceHostUserNamespaces.layerUnobserved,
     options.terminalProjects === undefined
-      ? TerminalProjectsLive
+      ? TerminalProjects.layer
       : Layer.succeed(TerminalProjects, options.terminalProjects),
     // Screen viewers' recheck listens to a bus of its own: nothing here publishes to it, and the
     // event routes' listen counters stay theirs.
-    ScreenWatchLive.pipe(
+    ScreenWatch.layer.pipe(
       Layer.provide(
         Layer.effect(
           EventBus,
@@ -1592,7 +1587,7 @@ export const createTenancyApi = async (
       ),
     ),
   ).pipe(
-    Layer.provideMerge(ProjectAccessLive),
+    Layer.provideMerge(ProjectAccess.layer),
     Layer.provideMerge(connections),
     Layer.provideMerge(budgetsLayer),
     Layer.provideMerge(ticketsLayer),
@@ -1607,7 +1602,7 @@ export const createTenancyApi = async (
     Layer.provideMerge(dependencies),
   );
   const apiLayer = Layer.mergeAll(
-    MendApiLive,
+    MendApiLayer,
     options.browserHeaders ? apiResponseHeaders : Layer.empty,
     options.errorDetail === undefined ? Layer.empty : errorBoundary(options.errorDetail),
   ).pipe(Layer.provide(authorization), Layer.provide(HttpServer.layerServices));

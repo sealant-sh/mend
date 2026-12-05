@@ -15,7 +15,7 @@ import { Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { McpAppRequests, McpAppRequestsLive } from "../src/mcp-app-requests.ts";
+import { McpAppRequests } from "../src/mcp-app-requests.ts";
 import { ProtocolHost } from "../src/protocol-host.ts";
 import { makePipe } from "./support/codex-peer.ts";
 
@@ -44,7 +44,7 @@ const hostLayer = Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer).pipe(
 const layer = Layer.mergeAll(
   repos,
   hostLayer,
-  McpAppRequestsLive.pipe(Layer.provide(hostLayer), Layer.provide(repos)),
+  McpAppRequests.layer.pipe(Layer.provide(hostLayer), Layer.provide(repos)),
 ).pipe(
   Layer.provideMerge(
     MendDB.layer.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) }))),

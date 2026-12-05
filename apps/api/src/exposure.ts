@@ -97,7 +97,129 @@ export class ExposureConfig extends Context.Service<
     /** The t3code gateway as configured, when it is enabled: what `/api/machine` reports. */
     readonly t3Gateway: T3GatewayFacts | undefined;
   }
->()("@mend/api/ExposureConfig") {}
+>()("@mend/api/ExposureConfig") {
+  static readonly layer: Layer.Layer<
+    ExposureConfig,
+    ExposureRefused | Config.ConfigError,
+    | NetworkConfig
+    | TenancyConfig
+    | Budgets
+    | UrlBearers
+    | ErrorDetail
+    | DeploymentConfig
+    | PreviewSetupConfig
+  > = Layer.effect(
+    ExposureConfig,
+    Effect.gen(function* () {
+      const exposure = yield* Config.schema(Exposure, "MEND_EXPOSURE").pipe(
+        // `private`, not `loopback`: an unset variable is far more often a tailnet or LAN install
+        // than one reached from its own machine, and the two differ only in what the report says.
+        Config.withDefault("private" as const),
+      );
+      const declaredRaw = yield* Config.String("MEND_EXPOSURE_DECLARED").pipe(
+        Config.withDefault(""),
+      );
+      const stated = declaredRaw
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry !== "");
+      const unknown = stated.filter((entry) => !DECLARABLE.some((id) => id === entry));
+      if (unknown.length > 0) {
+        return yield* new ExposureRefused({
+          message: `MEND_EXPOSURE_DECLARED names ${unknown.join(", ")}: only ${DECLARABLE.join(", ")} can be declared; every other item is observed by this process or not at all.`,
+        });
+      }
+      const reassessed = yield* Config.String("MEND_EXPOSURE_REASSESSED").pipe(Config.option);
+      const version = yield* Config.String("MEND_VERSION").pipe(Config.withDefault("dev"));
+      // The switch the bundle starts the gateway by (scripts/bundle-supervisor.mjs).
+      const t3Gateway = ["1", "true"].includes(
+        (yield* Config.String("MEND_T3_GATEWAY_ENABLED").pipe(Config.withDefault("")))
+          .trim()
+          .toLowerCase(),
+      );
+      const t3GatewayPublished = t3Gateway
+        ? yield* optionalString("MEND_T3_GATEWAY_PUBLISHED")
+        : undefined;
+      const t3GatewayUrl = t3Gateway ? yield* optionalString("MEND_T3_GATEWAY_URL") : undefined;
+      const network = yield* NetworkConfig;
+      const deployment = yield* DeploymentConfig;
+      const mirrorHosts = [
+        yield* Config.String("MEND_NPM_MIRROR_URL").pipe(Config.withDefault("")),
+        ...(yield* Config.String("SEALANT_DOCKER_REGISTRY_MIRRORS").pipe(
+          Config.withDefault(""),
+        )).split(","),
+      ].flatMap((value) => {
+        try {
+          return value.trim() === "" ? [] : [new URL(value.trim()).host];
+        } catch {
+          return [];
+        }
+      });
+      const tenancy = yield* TenancyConfig;
+      const { setup: previews } = yield* PreviewSetupConfig;
+      // The container cannot see what its host publishes.
+      const previewPublished =
+        previews._tag === "On" ? yield* optionalString("MEND_PREVIEW_PUBLISHED") : undefined;
+      const posture: Omit<ExposurePosture, "tenancyGate"> = {
+        exposure,
+        appUrl: network.appUrl,
+        allowedOrigins: network.allowedOrigins,
+        trustedProxies: yield* trustedProxyCidrs,
+        budgetsOff: budgetsOff((yield* Budgets).limits),
+        urlBearers: (yield* UrlBearers).mode,
+        errorDetail: (yield* ErrorDetail).mode,
+        sessionChannelUrl: deployment.sessionEndpoint?.url,
+        // The same statement the session engine sends to every capture launch as
+        // `source.transport.plaintext`: one variable, read once (`DeploymentConfig`).
+        executorNetwork: deployment.executorTransport?.plaintext === true ? "private" : undefined,
+        sshPublished: Option.getOrUndefined(
+          yield* Config.String("MEND_SSH_PUBLISHED").pipe(Config.option),
+        ),
+        declared: DECLARABLE.filter((id) => stated.includes(id)),
+        reassessedVersion: reassessed._tag === "Some" ? reassessed.value : undefined,
+        version,
+        mirrors: mirrorHosts,
+        t3Gateway,
+        ...(t3GatewayPublished === undefined ? {} : { t3GatewayPublished }),
+        ...(t3GatewayUrl === undefined ? {} : { t3GatewayUrl }),
+        ...(previews._tag === "Off"
+          ? {}
+          : {
+              preview: {
+                routing: previews.routing,
+                bind: previews.gateway.bind,
+                port: previews.gateway.port,
+                ...(previewPublished === undefined ? {} : { published: previewPublished }),
+              },
+            }),
+      };
+      const gateWith = (tenancyGate: ReadonlyArray<GateOutcome>) =>
+        evaluateExposureGate({ ...posture, tenancyGate });
+      const currentGate = tenancy.gate.pipe(Effect.map(gateWith));
+      const gate = yield* currentGate;
+      const refusal = exposureRefusal(exposure, gate);
+      if (refusal !== null) return yield* new ExposureRefused({ message: refusal });
+      yield* Effect.logInfo("exposure").pipe(
+        Effect.annotateLogs({
+          declared: exposure,
+          gate: exposureGatePasses(gate) ? "nothing open" : "open items",
+          open: gate
+            .filter((outcome) => outcome.established === "open")
+            .map((outcome) => outcome.id)
+            .join(","),
+        }),
+      );
+      return {
+        exposure,
+        gate: currentGate,
+        gateWith,
+        t3Gateway: t3Gateway
+          ? { url: t3GatewayUrl ?? null, published: t3GatewayPublished ?? null }
+          : undefined,
+      };
+    }),
+  );
+}
 
 /**
  * The t3code gateway as the deployment configured it (ADR 0012): what a T3 Code client enters in
@@ -822,123 +944,3 @@ const optionalString = (name: string) =>
     Config.option,
     Effect.map((value) => Option.getOrUndefined(Option.filter(value, (text) => text !== ""))),
   );
-
-export const ExposureConfigLive: Layer.Layer<
-  ExposureConfig,
-  ExposureRefused | Config.ConfigError,
-  | NetworkConfig
-  | TenancyConfig
-  | Budgets
-  | UrlBearers
-  | ErrorDetail
-  | DeploymentConfig
-  | PreviewSetupConfig
-> = Layer.effect(
-  ExposureConfig,
-  Effect.gen(function* () {
-    const exposure = yield* Config.schema(Exposure, "MEND_EXPOSURE").pipe(
-      // `private`, not `loopback`: an unset variable is far more often a tailnet or LAN install
-      // than one reached from its own machine, and the two differ only in what the report says.
-      Config.withDefault("private" as const),
-    );
-    const declaredRaw = yield* Config.String("MEND_EXPOSURE_DECLARED").pipe(Config.withDefault(""));
-    const stated = declaredRaw
-      .split(",")
-      .map((entry) => entry.trim())
-      .filter((entry) => entry !== "");
-    const unknown = stated.filter((entry) => !DECLARABLE.some((id) => id === entry));
-    if (unknown.length > 0) {
-      return yield* new ExposureRefused({
-        message: `MEND_EXPOSURE_DECLARED names ${unknown.join(", ")}: only ${DECLARABLE.join(", ")} can be declared; every other item is observed by this process or not at all.`,
-      });
-    }
-    const reassessed = yield* Config.String("MEND_EXPOSURE_REASSESSED").pipe(Config.option);
-    const version = yield* Config.String("MEND_VERSION").pipe(Config.withDefault("dev"));
-    // The switch the bundle starts the gateway by (scripts/bundle-supervisor.mjs).
-    const t3Gateway = ["1", "true"].includes(
-      (yield* Config.String("MEND_T3_GATEWAY_ENABLED").pipe(Config.withDefault("")))
-        .trim()
-        .toLowerCase(),
-    );
-    const t3GatewayPublished = t3Gateway
-      ? yield* optionalString("MEND_T3_GATEWAY_PUBLISHED")
-      : undefined;
-    const t3GatewayUrl = t3Gateway ? yield* optionalString("MEND_T3_GATEWAY_URL") : undefined;
-    const network = yield* NetworkConfig;
-    const deployment = yield* DeploymentConfig;
-    const mirrorHosts = [
-      yield* Config.String("MEND_NPM_MIRROR_URL").pipe(Config.withDefault("")),
-      ...(yield* Config.String("SEALANT_DOCKER_REGISTRY_MIRRORS").pipe(
-        Config.withDefault(""),
-      )).split(","),
-    ].flatMap((value) => {
-      try {
-        return value.trim() === "" ? [] : [new URL(value.trim()).host];
-      } catch {
-        return [];
-      }
-    });
-    const tenancy = yield* TenancyConfig;
-    const { setup: previews } = yield* PreviewSetupConfig;
-    // The container cannot see what its host publishes.
-    const previewPublished =
-      previews._tag === "On" ? yield* optionalString("MEND_PREVIEW_PUBLISHED") : undefined;
-    const posture: Omit<ExposurePosture, "tenancyGate"> = {
-      exposure,
-      appUrl: network.appUrl,
-      allowedOrigins: network.allowedOrigins,
-      trustedProxies: yield* trustedProxyCidrs,
-      budgetsOff: budgetsOff((yield* Budgets).limits),
-      urlBearers: (yield* UrlBearers).mode,
-      errorDetail: (yield* ErrorDetail).mode,
-      sessionChannelUrl: deployment.sessionEndpoint?.url,
-      // The same statement the session engine sends to every capture launch as
-      // `source.transport.plaintext`: one variable, read once (`DeploymentConfig`).
-      executorNetwork: deployment.executorTransport?.plaintext === true ? "private" : undefined,
-      sshPublished: Option.getOrUndefined(
-        yield* Config.String("MEND_SSH_PUBLISHED").pipe(Config.option),
-      ),
-      declared: DECLARABLE.filter((id) => stated.includes(id)),
-      reassessedVersion: reassessed._tag === "Some" ? reassessed.value : undefined,
-      version,
-      mirrors: mirrorHosts,
-      t3Gateway,
-      ...(t3GatewayPublished === undefined ? {} : { t3GatewayPublished }),
-      ...(t3GatewayUrl === undefined ? {} : { t3GatewayUrl }),
-      ...(previews._tag === "Off"
-        ? {}
-        : {
-            preview: {
-              routing: previews.routing,
-              bind: previews.gateway.bind,
-              port: previews.gateway.port,
-              ...(previewPublished === undefined ? {} : { published: previewPublished }),
-            },
-          }),
-    };
-    const gateWith = (tenancyGate: ReadonlyArray<GateOutcome>) =>
-      evaluateExposureGate({ ...posture, tenancyGate });
-    const currentGate = tenancy.gate.pipe(Effect.map(gateWith));
-    const gate = yield* currentGate;
-    const refusal = exposureRefusal(exposure, gate);
-    if (refusal !== null) return yield* new ExposureRefused({ message: refusal });
-    yield* Effect.logInfo("exposure").pipe(
-      Effect.annotateLogs({
-        declared: exposure,
-        gate: exposureGatePasses(gate) ? "nothing open" : "open items",
-        open: gate
-          .filter((outcome) => outcome.established === "open")
-          .map((outcome) => outcome.id)
-          .join(","),
-      }),
-    );
-    return {
-      exposure,
-      gate: currentGate,
-      gateWith,
-      t3Gateway: t3Gateway
-        ? { url: t3GatewayUrl ?? null, published: t3GatewayPublished ?? null }
-        : undefined,
-    };
-  }),
-);

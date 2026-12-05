@@ -147,7 +147,7 @@ const decodeLinkedMention = Schema.decodeUnknownEffect(SlackLinkedMentionJob);
  * The mention that waited for its author to link (the confirm route enqueues it, once per code).
  * A payload that does not decode is a defect, and the job, like a claimed event, is not retried.
  */
-export const SlackLinkedMentionWorkerLive: Layer.Layer<never, never, JobRunner | SlackRunner> =
+export const SlackLinkedMentionWorkerLayer: Layer.Layer<never, never, JobRunner | SlackRunner> =
   Layer.effectDiscard(
     Effect.gen(function* () {
       const jobs = yield* JobRunner;
@@ -159,7 +159,7 @@ export const SlackLinkedMentionWorkerLive: Layer.Layer<never, never, JobRunner |
   );
 
 /** The worker's Slack sockets, the reconcile loop and the claim sweep. */
-export const SlackSocketsLive: Layer.Layer<
+export const SlackSocketsLayer: Layer.Layer<
   never,
   never,
   SecretCipher | SlackEventClaimsRepo | SlackInstallsRepo | SlackRunner | SlackSocket

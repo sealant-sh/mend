@@ -109,11 +109,6 @@ export interface GatewayQueueStateShape {
   >;
 }
 
-/** Each person's queued messages, sent steers, message contexts and thread planning, and the sequence numbers the hub stamps. */
-export class GatewayQueueState extends Context.Service<GatewayQueueState, GatewayQueueStateShape>()(
-  "@mend/t3-gateway/GatewayQueueState",
-) {}
-
 export const makeGatewayQueueState: Effect.Effect<GatewayQueueStateShape, never, GatewayDatabase> =
   Effect.gen(function* () {
     const { database, run, transaction, decoded, writeLifecycleReceipt } = yield* GatewayDatabase;
@@ -483,5 +478,12 @@ export const makeGatewayQueueState: Effect.Effect<GatewayQueueStateShape, never,
     });
   });
 
-export const GatewayQueueStateLive: Layer.Layer<GatewayQueueState, never, GatewayDatabase> =
-  Layer.effect(GatewayQueueState, makeGatewayQueueState);
+/** Each person's queued messages, sent steers, message contexts and thread planning, and the sequence numbers the hub stamps. */
+export class GatewayQueueState extends Context.Service<GatewayQueueState, GatewayQueueStateShape>()(
+  "@mend/t3-gateway/GatewayQueueState",
+) {
+  static readonly layer: Layer.Layer<GatewayQueueState, never, GatewayDatabase> = Layer.effect(
+    GatewayQueueState,
+    makeGatewayQueueState,
+  );
+}

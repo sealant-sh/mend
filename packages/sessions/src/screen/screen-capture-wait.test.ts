@@ -9,7 +9,7 @@ import { expect } from "vitest";
 import { ForwardAdapter } from "../forward.ts";
 import { ScreenHost, ScreenStartError } from "./screen-host.ts";
 import { ScreenWorkers } from "./screen-workers.ts";
-import { Screens, ScreensLive, type ScreenCaller } from "./screens.ts";
+import { Screens, type ScreenCaller } from "./screens.ts";
 
 const caller: ScreenCaller = {
   sessionId: SessionId.make("first"),
@@ -28,7 +28,7 @@ const world = Effect.gen(function* () {
     workspaceId: first.workspaceId,
   });
   const starts = yield* Queue.unbounded<Deferred.Deferred<void>>();
-  const layer = ScreensLive.pipe(
+  const layer = Screens.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(ScreensRepo, repo),

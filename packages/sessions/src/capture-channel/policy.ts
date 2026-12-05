@@ -159,20 +159,35 @@ export class CaptureUploadPolicy extends Context.Service<
      */
     readonly manifestFormat: SectionFormat;
   }
->()("@mend/sessions/CaptureUploadPolicy") {}
+>()("@mend/sessions/CaptureUploadPolicy") {
+  static readonly layerDefaults: Layer.Layer<CaptureUploadPolicy> = Layer.succeed(
+    CaptureUploadPolicy,
+    {
+      multipartThresholdBytes: MULTIPART_THRESHOLD_BYTES,
+      partSizeBytes: MULTIPART_PART_SIZE_BYTES,
+      callsPerHour: UPLOAD_CALLS_PER_HOUR,
+      keysPerCall: UPLOAD_KEYS_PER_CALL,
+      byteQuotaFloorBytes: BYTE_QUOTA_FLOOR,
+      requireSizes: false,
+      manifestFormat: MAX_SECTION_FORMAT,
+    },
+  );
 
-export const CaptureUploadPolicyDefault: Layer.Layer<CaptureUploadPolicy> = Layer.succeed(
-  CaptureUploadPolicy,
-  {
-    multipartThresholdBytes: MULTIPART_THRESHOLD_BYTES,
-    partSizeBytes: MULTIPART_PART_SIZE_BYTES,
-    callsPerHour: UPLOAD_CALLS_PER_HOUR,
-    keysPerCall: UPLOAD_KEYS_PER_CALL,
-    byteQuotaFloorBytes: BYTE_QUOTA_FLOOR,
-    requireSizes: false,
-    manifestFormat: MAX_SECTION_FORMAT,
-  },
-);
+  /** `MEND_CAPTURE_*`, read through the current `ConfigProvider`. */
+  static readonly layer: Layer.Layer<CaptureUploadPolicy, Config.ConfigError> = Layer.effect(
+    CaptureUploadPolicy,
+    Effect.gen(function* () {
+      const env = yield* envRecordConfig([
+        "MEND_CAPTURE_MULTIPART_THRESHOLD",
+        "MEND_CAPTURE_MULTIPART_PART_SIZE",
+        "MEND_CAPTURE_BYTE_QUOTA_FLOOR",
+        "MEND_CAPTURE_REQUIRE_SIZES",
+        "MEND_CAPTURE_MANIFEST_FORMAT",
+      ]);
+      return resolveCaptureUploadPolicy(env);
+    }),
+  );
+}
 
 export class CaptureUploadPolicyError extends Error {
   override readonly name = "CaptureUploadPolicyError";
@@ -249,19 +264,3 @@ export const resolveCaptureUploadPolicy = (
     manifestFormat: manifestFormatOf(env.MEND_CAPTURE_MANIFEST_FORMAT),
   };
 };
-
-/** `MEND_CAPTURE_*`, read through the current `ConfigProvider`. */
-export const CaptureUploadPolicyLive: Layer.Layer<CaptureUploadPolicy, Config.ConfigError> =
-  Layer.effect(
-    CaptureUploadPolicy,
-    Effect.gen(function* () {
-      const env = yield* envRecordConfig([
-        "MEND_CAPTURE_MULTIPART_THRESHOLD",
-        "MEND_CAPTURE_MULTIPART_PART_SIZE",
-        "MEND_CAPTURE_BYTE_QUOTA_FLOOR",
-        "MEND_CAPTURE_REQUIRE_SIZES",
-        "MEND_CAPTURE_MANIFEST_FORMAT",
-      ]);
-      return resolveCaptureUploadPolicy(env);
-    }),
-  );

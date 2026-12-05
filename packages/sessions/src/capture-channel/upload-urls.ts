@@ -125,7 +125,7 @@ export const makeUploadUrls = (session: SessionContext) => {
         // (`If-None-Match: *`: a bucket that honours it answers 412, which such a daemon reads as
         // uploaded). On a bucket that ignores `If-None-Match` (Garage) that URL could replace the
         // verified bytes until it expires: its expiry is recorded, and no seal stands while it
-        // lives (`CaptureSealsStoreLive`, review 2026-09-28 (7) #8).
+        // lives (`CaptureSeals.layer`, review 2026-09-28 (7) #8).
         yield* recallUploadAnswers(launchId);
         const answersPresent = readsPresent.get(launchId) === true;
         // Before any bucket read: an index binding judged live at this moment stays judged so
@@ -330,7 +330,7 @@ export const makeUploadUrls = (session: SessionContext) => {
         // Write authority is recorded before it leaves Mend (review 2026-09-28 (7) #8): on a
         // bucket that ignores `If-None-Match` a URL handed out now could replace an object of
         // this epoch until it expires, and no seal whose objects live under the epoch stands
-        // before then (`CaptureSealsStoreLive`). The bucket judges expiry by its own clock:
+        // before then (`CaptureSeals.layer`). The bucket judges expiry by its own clock:
         // allowed a margin. Recording it is serialized with a seal's acceptance on the epoch's
         // authority row (cross-repo decision 26, review 2026-09-28 (9) #6), and made only while
         // the lease is still this launch's, under this epoch (cross-repo decision 31, review

@@ -56,13 +56,13 @@ import { ProjectAccess } from "./access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "./budgets.ts";
 import { ConnectionRegistry, makeConnectionRegistry } from "./connections.ts";
 import { publicNetworkPolicy } from "./public-network-policy.ts";
-import { RemovalFenceLive } from "./removal-refusal.ts";
-import { AuthMiddlewareLive } from "./routes/api-live.ts";
+import { RemovalFenceLayer } from "./removal-refusal.ts";
+import { AuthMiddlewareLayer } from "./routes/api-live.ts";
 import { UrlBearers } from "./routes/upgrade-tickets.ts";
 import { WebSocketRoutes } from "./routes/websocket.ts";
 import { GitKeysGroupLive } from "./routes/workbench.ts";
 import { ScreenWatch } from "./screen-watch.ts";
-import { SessionSteeringLive } from "./session-steering.ts";
+import { SessionSteering } from "./session-steering.ts";
 
 const network = makePublicNetwork(PublicOrigin.make("http://localhost:3105"), [
   PublicOrigin.make("http://mac-mini.local:3105"),
@@ -172,8 +172,8 @@ const startServer = async () => {
   );
   const api = HttpApiBuilder.layer(HttpApi.make("mend").add(gitKeysGroup).prefix("/api")).pipe(
     Layer.provide(GitKeysGroupLive),
-    Layer.provide(AuthMiddlewareLive),
-    Layer.provide(RemovalFenceLive),
+    Layer.provide(AuthMiddlewareLayer),
+    Layer.provide(RemovalFenceLayer),
   );
   const connections = Layer.effect(
     ConnectionRegistry,
@@ -193,7 +193,7 @@ const startServer = async () => {
     Layer.provide(Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS))),
     Layer.provide(Layer.succeed(UrlBearers, { mode: "accept" as const })),
     Layer.provide(Layer.mock(UpgradeTicketsRepo, {})),
-    Layer.provide(SessionSteeringLive),
+    Layer.provide(SessionSteering.layer),
     // One stand-in each, below steering: they serve it and the routes above it.
     Layer.provide(
       Layer.mock(OrganizationMembersRepo, {

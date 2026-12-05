@@ -1,9 +1,7 @@
 import { SessionChannelTokensRepo } from "@mend/db";
 import {
   SessionChannelNetworkHost,
-  SessionChannelNetworkHostLive,
   SessionChannelRegistry,
-  SessionChannelRegistryLive,
   SessionCreateActions,
   LaunchActions,
   TerminalActions,
@@ -17,12 +15,12 @@ import { servedSocketApis } from "./engine/fixture.ts";
 import { withScreens } from "./engine/screen-fixture.ts";
 
 const channelLayer = Layer.mergeAll(
-  SessionChannelRegistryLive,
+  SessionChannelRegistry.layer,
   SessionChannelTokensRepo.layerMemory,
-  SessionChannelNetworkHostLive.pipe(
+  SessionChannelNetworkHost.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        SessionChannelRegistryLive,
+        SessionChannelRegistry.layer,
         SessionChannelTokensRepo.layerMemory,
         Layer.succeed(DeploymentConfig, {
           mode: "kubernetes",

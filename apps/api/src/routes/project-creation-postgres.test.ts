@@ -40,7 +40,6 @@ import { JobRunner } from "@mend/jobs";
 import { workspaceRuntimesReportOf } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
-  ResourceStatusReadsNone,
   ResourceStatusReads,
   WorktreeReads,
   LaunchActions,
@@ -62,16 +61,16 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ProjectAccessLive } from "../access.ts";
-import { AdoptionsLive } from "../adoptions.ts";
+import { ProjectAccess } from "../access.ts";
+import { Adoptions } from "../adoptions.ts";
 import { Budgets, makeBudgets, DEFAULT_BUDGET_LIMITS } from "../budgets.ts";
 import { errorBoundary } from "../error-boundary.ts";
 import { GithubIdentity } from "../github-identity.ts";
-import { ProjectCreationLive } from "../project-creation.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
+import { ProjectCreation } from "../project-creation.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { Removal, RemovedProjects } from "../removal.ts";
 import { TenancyConfig } from "../tenancy.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
 import { Gh } from "./github.ts";
 import { ProjectsGroupLive } from "./workbench.ts";
 
@@ -155,7 +154,7 @@ const unused = Layer.mergeAll(
   Layer.mock(MendKeys, {}),
   Layer.mock(ServiceForwardsRepo, {}),
   Layer.mock(ResourcesRepo, {}),
-  ResourceStatusReadsNone,
+  ResourceStatusReads.layerNone,
   Layer.mergeAll(
     Layer.mock(LaunchActions, {
       launchUnderWay: () => false,
@@ -188,9 +187,9 @@ const unused = Layer.mergeAll(
 const dependencies = (startupParameters?: Readonly<Record<string, string>>) =>
   Layer.mergeAll(
     Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
-    ProjectAccessLive,
-    ProjectCreationLive,
-    AdoptionsLive.pipe(Layer.provide(EventPublisher.layer)),
+    ProjectAccess.layer,
+    ProjectCreation.layer,
+    Adoptions.layer.pipe(Layer.provide(EventPublisher.layer)),
   ).pipe(
     Layer.provideMerge(
       Layer.mergeAll(
@@ -211,8 +210,8 @@ const notifyRefusingRuntime = ManagedRuntime.make(
 const api = Layer.mergeAll(
   HttpApiBuilder.layer(HttpApi.make("mend").add(projectsGroup).prefix("/api")).pipe(
     Layer.provide(ProjectsGroupLive),
-    Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
-    Layer.provide(RemovalFenceLive),
+    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
+    Layer.provide(RemovalFenceLayer),
   ),
   errorBoundary({ mode: "redacted" }),
 ).pipe(Layer.provide(HttpServer.layerServices));

@@ -7,7 +7,6 @@ import {
   exposedServiceHosts,
   peopleCreateOrganizations,
   TenancyConfig,
-  TenancyConfigLive,
   tenancyRefusal,
   type TenancyPosture,
 } from "./tenancy.ts";
@@ -27,7 +26,7 @@ const build = (
       return tenancy;
     }).pipe(
       Effect.provide(
-        TenancyConfigLive.pipe(
+        TenancyConfig.layer.pipe(
           Layer.provide(
             Layer.mock(OrganizationsRepo, {
               count: () => Effect.succeed(organizationCount),

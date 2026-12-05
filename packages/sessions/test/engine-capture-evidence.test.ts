@@ -7,9 +7,7 @@ import { SealantPlatformError, type WorkspaceStopOptions } from "@mend/sealant";
 import {
   type CaptureCompletionSeal,
   SessionChannelNetworkHost,
-  SessionChannelNetworkHostLive,
   SessionChannelRegistry,
-  SessionChannelRegistryLive,
   SessionSocketHost,
 } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
@@ -383,7 +381,7 @@ describe("SessionEngine launch-bound capture routes through the network channel 
       const createKeys: Array<string | undefined> = [];
       const registry = Effect.runSync(
         Effect.scoped(
-          Layer.build(SessionChannelRegistryLive).pipe(
+          Layer.build(SessionChannelRegistry.layer).pipe(
             Effect.map((context) => Context.get(context, SessionChannelRegistry)),
           ),
         ),
@@ -407,7 +405,7 @@ describe("SessionEngine launch-bound capture routes through the network channel 
         (world, tmp) =>
           Effect.gen(function* () {
             const host = yield* Layer.build(
-              SessionChannelNetworkHostLive.pipe(
+              SessionChannelNetworkHost.layer.pipe(
                 Layer.provide(Layer.succeed(SessionChannelRegistry, registry)),
                 Layer.provide(tokensLayer),
                 Layer.provide(

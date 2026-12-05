@@ -247,23 +247,6 @@ export const importedTurnsOf = (
 ): ReadonlyArray<BackfillTurnInput> =>
   backfillFromNative(harness, nativeId, transcript, null)?.turns ?? [];
 
-export class ConversationImport extends Context.Service<
-  ConversationImport,
-  {
-    readonly lookupAs: (
-      caller: SignIn,
-      projectId: ProjectId,
-      query: { readonly harness: ImportedHarness; readonly nativeId: string },
-    ) => Effect.Effect<ConversationImportLookup, ProjectRefusal>;
-    readonly importAs: (
-      caller: SignIn,
-      projectId: ProjectId,
-      query: ConversationImportQueryInput,
-      body: Uint8Array,
-    ) => Effect.Effect<ConversationImported, ImportError>;
-  }
->()("@mend/api/ConversationImport") {}
-
 export const makeConversationImport = Effect.gen(function* () {
   const access = yield* ProjectAccess;
   const sessionCreateActions = yield* SessionCreateActions;
@@ -510,20 +493,37 @@ export const makeConversationImport = Effect.gen(function* () {
   return { lookupAs, importAs };
 });
 
-export const ConversationImportLive: Layer.Layer<
+export class ConversationImport extends Context.Service<
   ConversationImport,
-  never,
-  | AuditEventsRepo
-  | Budgets
-  | RemovalFencesRepo
-  | ImportedConversationsRepo
-  | ProjectAccess
-  | SessionCreateActions
-  | LaunchActions
-  | WorktreesRepo
-  | SessionLaunchRecordsRepo
-  | SessionsRepo
-  | SessionListsRepo
-  | ConversationTurnsRepo
-  | SessionProcessesRepo
-> = Layer.effect(ConversationImport, makeConversationImport);
+  {
+    readonly lookupAs: (
+      caller: SignIn,
+      projectId: ProjectId,
+      query: { readonly harness: ImportedHarness; readonly nativeId: string },
+    ) => Effect.Effect<ConversationImportLookup, ProjectRefusal>;
+    readonly importAs: (
+      caller: SignIn,
+      projectId: ProjectId,
+      query: ConversationImportQueryInput,
+      body: Uint8Array,
+    ) => Effect.Effect<ConversationImported, ImportError>;
+  }
+>()("@mend/api/ConversationImport") {
+  static readonly layer: Layer.Layer<
+    ConversationImport,
+    never,
+    | AuditEventsRepo
+    | Budgets
+    | RemovalFencesRepo
+    | ImportedConversationsRepo
+    | ProjectAccess
+    | SessionCreateActions
+    | LaunchActions
+    | WorktreesRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
+  > = Layer.effect(ConversationImport, makeConversationImport);
+}

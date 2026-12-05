@@ -5,12 +5,12 @@ import * as path from "node:path";
 import { CaptureRetentionRepo, WorktreesRepo, type CaptureRow } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import {
-  CaptureChannelLive,
-  CaptureGitVerifierOff,
-  CaptureRemotesOff,
-  CaptureSourcesOff,
-  CaptureRuntimeLive,
-  CaptureUploadPolicyDefault,
+  CaptureChannel,
+  CaptureGitVerifier,
+  CaptureRemotes,
+  CaptureSources,
+  CaptureRuntime,
+  CaptureUploadPolicy,
 } from "@mend/sessions";
 import { makeMemoryCaptureStore } from "@mend/sessions/testing";
 import { BlobStore, captureKeys, packIdxKeyOf } from "@mend/store";
@@ -199,15 +199,15 @@ const makeRetentionFixture = () => {
   const blobRoot = path.join(scratch, "blobs");
   const memory = makeMemoryCaptureStore();
   const blobs = BlobStore.layerFs(blobRoot);
-  const channel = CaptureChannelLive.pipe(
-    Layer.provide(CaptureGitVerifierOff),
-    Layer.provide(CaptureSourcesOff),
-    Layer.provide(CaptureRemotesOff),
+  const channel = CaptureChannel.layer.pipe(
+    Layer.provide(CaptureGitVerifier.layerOff),
+    Layer.provide(CaptureSources.layerOff),
+    Layer.provide(CaptureRemotes.layerOff),
     Layer.provide(memory.layer),
     Layer.provide(blobs),
-    Layer.provide(CaptureUploadPolicyDefault),
+    Layer.provide(CaptureUploadPolicy.layerDefaults),
   );
-  const runtime = CaptureRuntimeLive.pipe(
+  const runtime = CaptureRuntime.layer.pipe(
     Layer.provide(channel),
     Layer.provide(memory.layer),
     Layer.provide(blobs),

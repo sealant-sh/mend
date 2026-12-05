@@ -293,7 +293,203 @@ export class GatewayAuth extends Context.Service<
       authorization: string | undefined,
     ) => Effect.Effect<AuthSessionState, GatewayStateError | MendUnavailable>;
   }
->()("@mend/t3-gateway/GatewayAuth") {}
+>()("@mend/t3-gateway/GatewayAuth") {
+  static readonly layer: Layer.Layer<
+    GatewayAuth,
+    never,
+    GatewayStateServices | MendAccounts | GatewayEnvironment | Projections
+  > = Layer.effect(
+    GatewayAuth,
+    Effect.gen(function* () {
+      const stateAuth = yield* GatewayAuthState;
+      const mend = yield* MendAccounts;
+      const environment = yield* GatewayEnvironment;
+      const projections = yield* Projections;
+
+      const exchange = Effect.fn("GatewayAuth.exchange")(function* (input: TokenExchangeInput) {
+        const requested =
+          input.scope === undefined ? GRANTED_SCOPES : parseRequestedScopes(input.scope);
+        if (requested === null)
+          return yield* new GatewayRequestInvalid({ reason: "invalid_scope" });
+        // Checked before the code is claimed, so a client asking for nothing it can have keeps its code.
+        const granted = grantFor(requested);
+        // Nothing, or only the mark, which grants nothing by itself: t3code answers the same.
+        if (granted.every((scope) => scope === LEGACY_GRANT_MARK)) {
+          return yield* new GatewayRequestInvalid({ reason: "scope_not_granted" });
+        }
+        if (input.dpop) {
+          return yield* new GatewayCredentialInvalid({ dpopFailureReason: "invalid_proof" });
+        }
+
+        const claim = yield* mend
+          .claimPairing({
+            code: input.credential,
+            name: mendDeviceNameFor(input.client),
+            platform: mendPlatformFor(input.client),
+            forwardedFor: input.forwardedFor,
+          })
+          .pipe(
+            // Unknown or spent: to t3code, the pairing credential is not accepted. Rate limited says
+            // nothing about the code, so it is not reported as a wrong one.
+            Effect.catchTags({
+              MendPairingRefused: () => Effect.fail(new GatewayCredentialInvalid({})),
+              MendPairingRateLimited: ({ retryAfterSeconds }) =>
+                Effect.fail(new GatewayPairingRateLimited({ retryAfterSeconds })),
+            }),
+          );
+
+        const now = yield* Clock.currentTimeMillis;
+        const token = randomBytes(32).toString("base64url");
+        const session: BearerSession = {
+          sessionId: AuthSessionId.make(randomUUID()),
+          tokenHash: hashBearer(token),
+          deviceToken: claim.token,
+          mendUser: claim.user,
+          mendDeviceId: claim.device.id,
+          scopes: granted,
+          client: {
+            label: input.client.label ?? null,
+            deviceType: input.client.deviceType ?? "unknown",
+            os: input.client.os ?? null,
+          },
+          issuedAt: now,
+          expiresAt: now + BEARER_TTL_MS,
+          revokedAt: null,
+        };
+        yield* stateAuth.insertSession(session);
+        return {
+          access_token: token,
+          issued_token_type: AuthAccessTokenType,
+          token_type: "Bearer" as const,
+          expires_in: Math.floor(BEARER_TTL_MS / 1000),
+          scope: granted.join(" "),
+        };
+      });
+
+      /**
+       * A stored session that is neither revoked nor expired, for a device Mend has not refused. A
+       * refusal whose revocation the state file could not write still ends the bearer; the write is
+       * tried again here.
+       */
+      const live = (found: Option.Option<BearerSession>) =>
+        Effect.gen(function* () {
+          if (Option.isNone(found)) return yield* new GatewayCredentialInvalid({});
+          const session = found.value;
+          const now = yield* Clock.currentTimeMillis;
+          if (session.revokedAt !== null || session.expiresAt <= now) {
+            return yield* new GatewayCredentialInvalid({});
+          }
+          if (projections.isDeviceRefused(session.deviceToken)) {
+            yield* stateAuth.revokeSessionsForDevice(session.deviceToken, now).pipe(
+              Effect.catch((error) =>
+                Effect.logError("t3 gateway could not revoke a refused device's bearers", {
+                  cause: error.message,
+                }),
+              ),
+            );
+            return yield* new GatewayCredentialInvalid({});
+          }
+          const bearer: AuthenticatedBearer = {
+            session: { ...session, scopes: grantedScopesOf(session.scopes) },
+            expiresAt: DateTime.makeUnsafe(session.expiresAt),
+          };
+          return bearer;
+        });
+
+      const authenticate = Effect.fn("GatewayAuth.authenticate")(function* (
+        authorization: string | undefined,
+      ) {
+        if (authorization === undefined) return yield* new GatewayCredentialMissing({});
+        if (authorization.startsWith(DPOP_PREFIX)) {
+          // No gateway token is proof-bound, which is how t3code answers DPoP for a bearer token.
+          return yield* new GatewayCredentialInvalid({ dpopFailureReason: "invalid_proof" });
+        }
+        if (!authorization.startsWith(BEARER_PREFIX))
+          return yield* new GatewayCredentialMissing({});
+        const token = authorization.slice(BEARER_PREFIX.length).trim();
+        if (token.length === 0) return yield* new GatewayCredentialMissing({});
+
+        return yield* live(yield* stateAuth.findSession(hashBearer(token)));
+      });
+
+      const authenticateSession = Effect.fnUntraced(function* (sessionId: AuthSessionId) {
+        return yield* live(yield* stateAuth.findSessionById(sessionId));
+      });
+
+      /** Device token → when Mend last said it is paired. */
+      const confirmedAt = new Map<string, number>();
+      /** Device token → the answer a request is already waiting for: concurrent ones share it. */
+      const asking = new Map<string, Deferred.Deferred<DeviceVerdict>>();
+
+      const askMend = (deviceToken: string): Effect.Effect<DeviceVerdict> =>
+        Effect.suspend(() => {
+          const pending = asking.get(deviceToken);
+          if (pending !== undefined) return Deferred.await(pending);
+          const answer = Deferred.makeUnsafe<DeviceVerdict>();
+          asking.set(deviceToken, answer);
+          return mend.checkDevice(deviceToken).pipe(
+            Effect.timeoutOption(DEVICE_CHECK_DEADLINE),
+            Effect.map((verdict): DeviceVerdict => Option.getOrElse(verdict, () => "unanswered")),
+            Effect.catchTag("MendUnavailable", () => Effect.succeed<DeviceVerdict>("unanswered")),
+            Effect.tap((verdict) => Deferred.succeed(answer, verdict)),
+            // An interrupted ask leaves no one waiting on it.
+            Effect.ensuring(
+              Effect.sync(() => asking.delete(deviceToken)).pipe(
+                Effect.andThen(Deferred.succeed(answer, "unanswered")),
+              ),
+            ),
+          );
+        });
+
+      const confirmDevice = Effect.fnUntraced(function* (bearer: AuthenticatedBearer) {
+        const { session } = bearer;
+        const now = yield* Clock.currentTimeMillis;
+        const last = confirmedAt.get(session.deviceToken);
+        if (last !== undefined && now - last < DEVICE_CONFIRMED_FOR_MS) return;
+        const verdict = yield* askMend(session.deviceToken);
+        if (verdict === "accepted") {
+          confirmedAt.set(session.deviceToken, yield* Clock.currentTimeMillis);
+          return;
+        }
+        confirmedAt.delete(session.deviceToken);
+        if (verdict === "unanswered") return yield* new GatewayDeviceUnconfirmed({});
+        // As the device gate refuses a token: its bearers are revoked and its sockets close.
+        yield* projections.refuseDevice(session.mendUser.id, session.deviceToken);
+        return yield* new GatewayCredentialInvalid({});
+      });
+
+      const sessionState = Effect.fnUntraced(function* (authorization: string | undefined) {
+        const unauthenticated: AuthSessionState = { authenticated: false, auth: environment.auth };
+        const bearer = yield* authenticate(authorization).pipe(
+          Effect.map(Option.some),
+          Effect.catchTags({
+            GatewayCredentialMissing: () => Effect.succeed(Option.none<AuthenticatedBearer>()),
+            GatewayCredentialInvalid: () => Effect.succeed(Option.none<AuthenticatedBearer>()),
+          }),
+        );
+        if (Option.isNone(bearer)) return unauthenticated;
+        const { session, expiresAt } = bearer.value;
+
+        const verdict = yield* mend.checkDevice(session.deviceToken);
+        if (verdict === "refused") {
+          // As the device gate refuses a token: its bearers are revoked and its sockets close.
+          yield* projections.refuseDevice(session.mendUser.id, session.deviceToken);
+          return unauthenticated;
+        }
+        const authenticated: AuthSessionState = {
+          authenticated: true,
+          auth: environment.auth,
+          ...authScopeResponse(session.scopes),
+          sessionMethod: "bearer-access-token",
+          expiresAt,
+        };
+        return authenticated;
+      });
+
+      return { exchange, authenticate, authenticateSession, confirmDevice, sessionState };
+    }),
+  );
+}
 
 /** Mend's device platform for a t3code client, from what it says about itself. */
 export const mendPlatformFor = (client: TokenExchangeInput["client"]): MendDevicePlatform => {
@@ -307,197 +503,3 @@ export const mendPlatformFor = (client: TokenExchangeInput["client"]): MendDevic
 /** What Mend lists the device as: t3code, and the client's own label when it sends one. */
 export const mendDeviceNameFor = (client: TokenExchangeInput["client"]): string =>
   client.label === undefined ? "t3code" : `t3code · ${client.label}`;
-
-export const GatewayAuthLive: Layer.Layer<
-  GatewayAuth,
-  never,
-  GatewayStateServices | MendAccounts | GatewayEnvironment | Projections
-> = Layer.effect(
-  GatewayAuth,
-  Effect.gen(function* () {
-    const stateAuth = yield* GatewayAuthState;
-    const mend = yield* MendAccounts;
-    const environment = yield* GatewayEnvironment;
-    const projections = yield* Projections;
-
-    const exchange = Effect.fn("GatewayAuth.exchange")(function* (input: TokenExchangeInput) {
-      const requested =
-        input.scope === undefined ? GRANTED_SCOPES : parseRequestedScopes(input.scope);
-      if (requested === null) return yield* new GatewayRequestInvalid({ reason: "invalid_scope" });
-      // Checked before the code is claimed, so a client asking for nothing it can have keeps its code.
-      const granted = grantFor(requested);
-      // Nothing, or only the mark, which grants nothing by itself: t3code answers the same.
-      if (granted.every((scope) => scope === LEGACY_GRANT_MARK)) {
-        return yield* new GatewayRequestInvalid({ reason: "scope_not_granted" });
-      }
-      if (input.dpop) {
-        return yield* new GatewayCredentialInvalid({ dpopFailureReason: "invalid_proof" });
-      }
-
-      const claim = yield* mend
-        .claimPairing({
-          code: input.credential,
-          name: mendDeviceNameFor(input.client),
-          platform: mendPlatformFor(input.client),
-          forwardedFor: input.forwardedFor,
-        })
-        .pipe(
-          // Unknown or spent: to t3code, the pairing credential is not accepted. Rate limited says
-          // nothing about the code, so it is not reported as a wrong one.
-          Effect.catchTags({
-            MendPairingRefused: () => Effect.fail(new GatewayCredentialInvalid({})),
-            MendPairingRateLimited: ({ retryAfterSeconds }) =>
-              Effect.fail(new GatewayPairingRateLimited({ retryAfterSeconds })),
-          }),
-        );
-
-      const now = yield* Clock.currentTimeMillis;
-      const token = randomBytes(32).toString("base64url");
-      const session: BearerSession = {
-        sessionId: AuthSessionId.make(randomUUID()),
-        tokenHash: hashBearer(token),
-        deviceToken: claim.token,
-        mendUser: claim.user,
-        mendDeviceId: claim.device.id,
-        scopes: granted,
-        client: {
-          label: input.client.label ?? null,
-          deviceType: input.client.deviceType ?? "unknown",
-          os: input.client.os ?? null,
-        },
-        issuedAt: now,
-        expiresAt: now + BEARER_TTL_MS,
-        revokedAt: null,
-      };
-      yield* stateAuth.insertSession(session);
-      return {
-        access_token: token,
-        issued_token_type: AuthAccessTokenType,
-        token_type: "Bearer" as const,
-        expires_in: Math.floor(BEARER_TTL_MS / 1000),
-        scope: granted.join(" "),
-      };
-    });
-
-    /**
-     * A stored session that is neither revoked nor expired, for a device Mend has not refused. A
-     * refusal whose revocation the state file could not write still ends the bearer; the write is
-     * tried again here.
-     */
-    const live = (found: Option.Option<BearerSession>) =>
-      Effect.gen(function* () {
-        if (Option.isNone(found)) return yield* new GatewayCredentialInvalid({});
-        const session = found.value;
-        const now = yield* Clock.currentTimeMillis;
-        if (session.revokedAt !== null || session.expiresAt <= now) {
-          return yield* new GatewayCredentialInvalid({});
-        }
-        if (projections.isDeviceRefused(session.deviceToken)) {
-          yield* stateAuth.revokeSessionsForDevice(session.deviceToken, now).pipe(
-            Effect.catch((error) =>
-              Effect.logError("t3 gateway could not revoke a refused device's bearers", {
-                cause: error.message,
-              }),
-            ),
-          );
-          return yield* new GatewayCredentialInvalid({});
-        }
-        const bearer: AuthenticatedBearer = {
-          session: { ...session, scopes: grantedScopesOf(session.scopes) },
-          expiresAt: DateTime.makeUnsafe(session.expiresAt),
-        };
-        return bearer;
-      });
-
-    const authenticate = Effect.fn("GatewayAuth.authenticate")(function* (
-      authorization: string | undefined,
-    ) {
-      if (authorization === undefined) return yield* new GatewayCredentialMissing({});
-      if (authorization.startsWith(DPOP_PREFIX)) {
-        // No gateway token is proof-bound, which is how t3code answers DPoP for a bearer token.
-        return yield* new GatewayCredentialInvalid({ dpopFailureReason: "invalid_proof" });
-      }
-      if (!authorization.startsWith(BEARER_PREFIX)) return yield* new GatewayCredentialMissing({});
-      const token = authorization.slice(BEARER_PREFIX.length).trim();
-      if (token.length === 0) return yield* new GatewayCredentialMissing({});
-
-      return yield* live(yield* stateAuth.findSession(hashBearer(token)));
-    });
-
-    const authenticateSession = Effect.fnUntraced(function* (sessionId: AuthSessionId) {
-      return yield* live(yield* stateAuth.findSessionById(sessionId));
-    });
-
-    /** Device token → when Mend last said it is paired. */
-    const confirmedAt = new Map<string, number>();
-    /** Device token → the answer a request is already waiting for: concurrent ones share it. */
-    const asking = new Map<string, Deferred.Deferred<DeviceVerdict>>();
-
-    const askMend = (deviceToken: string): Effect.Effect<DeviceVerdict> =>
-      Effect.suspend(() => {
-        const pending = asking.get(deviceToken);
-        if (pending !== undefined) return Deferred.await(pending);
-        const answer = Deferred.makeUnsafe<DeviceVerdict>();
-        asking.set(deviceToken, answer);
-        return mend.checkDevice(deviceToken).pipe(
-          Effect.timeoutOption(DEVICE_CHECK_DEADLINE),
-          Effect.map((verdict): DeviceVerdict => Option.getOrElse(verdict, () => "unanswered")),
-          Effect.catchTag("MendUnavailable", () => Effect.succeed<DeviceVerdict>("unanswered")),
-          Effect.tap((verdict) => Deferred.succeed(answer, verdict)),
-          // An interrupted ask leaves no one waiting on it.
-          Effect.ensuring(
-            Effect.sync(() => asking.delete(deviceToken)).pipe(
-              Effect.andThen(Deferred.succeed(answer, "unanswered")),
-            ),
-          ),
-        );
-      });
-
-    const confirmDevice = Effect.fnUntraced(function* (bearer: AuthenticatedBearer) {
-      const { session } = bearer;
-      const now = yield* Clock.currentTimeMillis;
-      const last = confirmedAt.get(session.deviceToken);
-      if (last !== undefined && now - last < DEVICE_CONFIRMED_FOR_MS) return;
-      const verdict = yield* askMend(session.deviceToken);
-      if (verdict === "accepted") {
-        confirmedAt.set(session.deviceToken, yield* Clock.currentTimeMillis);
-        return;
-      }
-      confirmedAt.delete(session.deviceToken);
-      if (verdict === "unanswered") return yield* new GatewayDeviceUnconfirmed({});
-      // As the device gate refuses a token: its bearers are revoked and its sockets close.
-      yield* projections.refuseDevice(session.mendUser.id, session.deviceToken);
-      return yield* new GatewayCredentialInvalid({});
-    });
-
-    const sessionState = Effect.fnUntraced(function* (authorization: string | undefined) {
-      const unauthenticated: AuthSessionState = { authenticated: false, auth: environment.auth };
-      const bearer = yield* authenticate(authorization).pipe(
-        Effect.map(Option.some),
-        Effect.catchTags({
-          GatewayCredentialMissing: () => Effect.succeed(Option.none<AuthenticatedBearer>()),
-          GatewayCredentialInvalid: () => Effect.succeed(Option.none<AuthenticatedBearer>()),
-        }),
-      );
-      if (Option.isNone(bearer)) return unauthenticated;
-      const { session, expiresAt } = bearer.value;
-
-      const verdict = yield* mend.checkDevice(session.deviceToken);
-      if (verdict === "refused") {
-        // As the device gate refuses a token: its bearers are revoked and its sockets close.
-        yield* projections.refuseDevice(session.mendUser.id, session.deviceToken);
-        return unauthenticated;
-      }
-      const authenticated: AuthSessionState = {
-        authenticated: true,
-        auth: environment.auth,
-        ...authScopeResponse(session.scopes),
-        sessionMethod: "bearer-access-token",
-        expiresAt,
-      };
-      return authenticated;
-    });
-
-    return { exchange, authenticate, authenticateSession, confirmDevice, sessionState };
-  }),
-);

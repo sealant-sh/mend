@@ -3,7 +3,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
-import { WEBSOCKET_TICKET_TTL_MS, WebSocketTickets, WebSocketTicketsLive } from "../src/tickets.ts";
+import { WEBSOCKET_TICKET_TTL_MS, WebSocketTickets } from "../src/tickets.ts";
 import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { bearer, gatewayTestLayer, pairedClient, PERSON } from "./support/gateway.ts";
@@ -17,7 +17,7 @@ describe("WebSocket tickets", () => {
       const issued = yield* tickets.issue(SESSION);
       assert.deepStrictEqual(yield* tickets.consume(issued.ticket), Option.some(SESSION));
       assert.deepStrictEqual(yield* tickets.consume(issued.ticket), Option.none());
-    }).pipe(Effect.provide(WebSocketTicketsLive)),
+    }).pipe(Effect.provide(WebSocketTickets.layer)),
   );
 
   it.effect("last thirty seconds", () =>
@@ -33,14 +33,14 @@ describe("WebSocket tickets", () => {
       const late = yield* tickets.issue(SESSION);
       yield* TestClock.adjust("30 seconds");
       assert.deepStrictEqual(yield* tickets.consume(late.ticket), Option.none());
-    }).pipe(Effect.provide(WebSocketTicketsLive)),
+    }).pipe(Effect.provide(WebSocketTickets.layer)),
   );
 
   it.effect("never answer a ticket they did not issue", () =>
     Effect.gen(function* () {
       const tickets = yield* WebSocketTickets;
       assert.deepStrictEqual(yield* tickets.consume("wst_made-up"), Option.none());
-    }).pipe(Effect.provide(WebSocketTicketsLive)),
+    }).pipe(Effect.provide(WebSocketTickets.layer)),
   );
 
   it.live("are issued over HTTP for the bearer's session, once per request", () =>

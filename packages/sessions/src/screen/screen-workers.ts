@@ -57,7 +57,49 @@ export class ScreenWorkers extends Context.Service<
       pixels: Uint8Array<ArrayBuffer>,
     ) => Effect.Effect<Uint8Array, WorkerStopped>;
   }
->()("@mend/sessions/ScreenWorkers") {}
+>()("@mend/sessions/ScreenWorkers") {
+  static readonly layer: Layer.Layer<ScreenWorkers> = Layer.effect(
+    ScreenWorkers,
+    Effect.gen(function* () {
+      const url = yield* ScreenWorkerModule;
+      const decodes = yield* Semaphore.make(SCREEN_WORKERS_AT_ONCE);
+      const encodes = yield* Semaphore.make(SCREEN_WORKERS_AT_ONCE);
+      const idle: Array<Thread> = [];
+      yield* Effect.addFinalizer(() => Effect.forEach(idle.splice(0), (thread) => thread.stop));
+      return {
+        decoder: Effect.acquireRelease(
+          Effect.sync(() => threadOf(url)),
+          (thread) => thread.stop,
+        ).pipe(
+          Effect.map((thread) => ({
+            decode: (bytes) =>
+              decodes.withPermit(
+                thread
+                  .ask({ _tag: "Decode", bytes: new Uint8Array(bytes) }, "Decoded", DECODE_DEADLINE)
+                  .pipe(Effect.map((reply) => reply.read)),
+              ),
+            copy: thread
+              .ask({ _tag: "Copy" }, "Pixels", DECODE_DEADLINE)
+              .pipe(Effect.map((reply) => reply.pixels)),
+            stopped: thread.stopped,
+          })),
+        ),
+        encodePng: (pixels) =>
+          encodes.withPermit(
+            Effect.suspend(() => {
+              const thread = idle.pop() ?? threadOf(url);
+              return thread.ask({ _tag: "Encode", bytes: pixels }, "Png", ENCODE_DEADLINE).pipe(
+                Effect.onExit((exit) =>
+                  Exit.isSuccess(exit) ? Effect.sync(() => idle.push(thread)) : thread.stop,
+                ),
+                Effect.map((reply) => reply.png),
+              );
+            }),
+          ),
+      };
+    }),
+  );
+}
 
 interface Thread {
   readonly ask: <Tag extends WorkerReply["_tag"]>(
@@ -154,45 +196,3 @@ const threadOf = (url: URL): Thread => {
       ),
   };
 };
-
-export const ScreenWorkersLive: Layer.Layer<ScreenWorkers> = Layer.effect(
-  ScreenWorkers,
-  Effect.gen(function* () {
-    const url = yield* ScreenWorkerModule;
-    const decodes = yield* Semaphore.make(SCREEN_WORKERS_AT_ONCE);
-    const encodes = yield* Semaphore.make(SCREEN_WORKERS_AT_ONCE);
-    const idle: Array<Thread> = [];
-    yield* Effect.addFinalizer(() => Effect.forEach(idle.splice(0), (thread) => thread.stop));
-    return {
-      decoder: Effect.acquireRelease(
-        Effect.sync(() => threadOf(url)),
-        (thread) => thread.stop,
-      ).pipe(
-        Effect.map((thread) => ({
-          decode: (bytes) =>
-            decodes.withPermit(
-              thread
-                .ask({ _tag: "Decode", bytes: new Uint8Array(bytes) }, "Decoded", DECODE_DEADLINE)
-                .pipe(Effect.map((reply) => reply.read)),
-            ),
-          copy: thread
-            .ask({ _tag: "Copy" }, "Pixels", DECODE_DEADLINE)
-            .pipe(Effect.map((reply) => reply.pixels)),
-          stopped: thread.stopped,
-        })),
-      ),
-      encodePng: (pixels) =>
-        encodes.withPermit(
-          Effect.suspend(() => {
-            const thread = idle.pop() ?? threadOf(url);
-            return thread.ask({ _tag: "Encode", bytes: pixels }, "Png", ENCODE_DEADLINE).pipe(
-              Effect.onExit((exit) =>
-                Exit.isSuccess(exit) ? Effect.sync(() => idle.push(thread)) : thread.stop,
-              ),
-              Effect.map((reply) => reply.png),
-            );
-          }),
-        ),
-    };
-  }),
-);

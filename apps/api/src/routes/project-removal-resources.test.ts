@@ -19,7 +19,7 @@ import {
   withPresetCommand,
 } from "@mend/domain/workbench";
 import { ResourceScopes, type ResourceScope } from "@mend/sealant";
-import { WORKTREE_STAMP, ResourceRemoval, ResourceRemovalLive } from "@mend/sessions";
+import { WORKTREE_STAMP, ResourceRemoval } from "@mend/sessions";
 import { Effect, Layer, ManagedRuntime, Redacted, Result, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterEach, describe, expect, it } from "vitest";
@@ -148,7 +148,7 @@ const scratchDatabase = async () => {
     ResourceArchivesRepo.layer,
   ).pipe(Layer.provideMerge(MendDB.layer), Layer.provideMerge(pgLayer(url.toString())));
   const runtime = ManagedRuntime.make(
-    ResourceRemovalLive.pipe(
+    ResourceRemoval.layer.pipe(
       Layer.provideMerge(
         Layer.merge(
           repos,

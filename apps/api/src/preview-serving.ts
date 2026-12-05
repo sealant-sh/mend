@@ -21,9 +21,9 @@ import type { Budgets } from "./budgets.ts";
 import type { ConnectionRegistry } from "./connections.ts";
 import type { PreviewSetup } from "./preview-config.ts";
 import { PreviewGatewayOptions } from "./preview-gateway-settings.ts";
-import { PreviewGatewayLive, type PreviewListenFailed } from "./preview-gateway.ts";
+import { PreviewGatewayLayer, type PreviewListenFailed } from "./preview-gateway.ts";
 import { PreviewConfig, type PreviewIdentity } from "./preview-identity.ts";
-import { PreviewTargetsLive } from "./preview-targets.ts";
+import { PreviewTargets } from "./preview-targets.ts";
 
 type GatewayNeeds =
   | ResourceRuntime
@@ -47,8 +47,8 @@ const gatewayOf = (
 ): Layer.Layer<never, PreviewListenFailed, GatewayNeeds> =>
   setup._tag === "Off"
     ? Layer.empty
-    : PreviewGatewayLive.pipe(
-        Layer.provide(PreviewTargetsLive),
+    : PreviewGatewayLayer.pipe(
+        Layer.provide(PreviewTargets.layer),
         Layer.provide(
           Layer.succeed(PreviewGatewayOptions, {
             ...setup.gateway,

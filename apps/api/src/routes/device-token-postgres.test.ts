@@ -32,9 +32,9 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { RemovalFenceLive } from "../removal-refusal.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
-import { DevicePairingLive } from "./devices.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
+import { DevicePairingLayer } from "./devices.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_device_token_${process.pid}_${Date.now()}`;
@@ -81,11 +81,11 @@ const admin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
 const api = HttpApiBuilder.layer(
   HttpApi.make("mend").add(userDevicesGroup).add(pairGroup).add(cliAuthGroup).prefix("/api"),
 ).pipe(
-  Layer.provide(DevicePairingLive),
-  Layer.provide(AuthMiddlewareLive),
+  Layer.provide(DevicePairingLayer),
+  Layer.provide(AuthMiddlewareLayer),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(config),
-  Layer.provide(RemovalFenceLive),
+  Layer.provide(RemovalFenceLayer),
 );
 let databaseCreated = false;
 

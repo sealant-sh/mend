@@ -12,7 +12,7 @@ import {
 import { Duration } from "effect";
 
 /**
- * The capture-store adapter of the session authority (ADR-0002 "SessionRepositoryCapturedLive"):
+ * The capture-store adapter of the session authority (ADR-0002 "SessionRepositoryCapturedLayer"):
  * the same port as `session-repository.ts`, served without a directory. Identities resolve to
  * chain heads in Postgres and objects in the bucket; git runs on the runner's cache when Mend
  * itself has to compute something.

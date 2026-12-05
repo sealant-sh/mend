@@ -30,15 +30,15 @@ import {
 } from "@mend/domain/workbench";
 import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { WorkspaceGitHooks, WorkspaceGitHooksLive } from "@mend/sessions";
+import { WorkspaceGitHooks } from "@mend/sessions";
 import { AgentBridge, makeSourcePolicy, MendKeys, SourcePolicy } from "@mend/store";
 import { Effect, Layer, Schema } from "effect";
 import { beforeEach, describe, expect, it } from "vitest";
 
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
-import { OwnerLandingLive } from "./owner-landing.ts";
-import { WorkspaceLandingLive } from "./workspace-landing.ts";
+import { OwnerLanding } from "./owner-landing.ts";
+import { WorkspaceLandingLayer } from "./workspace-landing.ts";
 
 /**
  * `mend land` inside a workspace (docs/adr/0007-landing.md, "Surfaces"), from the engine's hook to
@@ -115,7 +115,7 @@ const pullRequest = {
 };
 
 const layer = Layer.mergeAll(
-  WorkspaceGitHooksLive,
+  WorkspaceGitHooks.layer,
   Layer.mergeAll(
     Layer.mock(SessionsRepo, {
       byId: (id) =>
@@ -196,8 +196,8 @@ const askToLand = (register = true, requestedBy: string | null = null) =>
     }).pipe(
       Effect.provide(
         register
-          ? WorkspaceLandingLive.pipe(
-              Layer.provideMerge(OwnerLandingLive.pipe(Layer.provideMerge(layer))),
+          ? WorkspaceLandingLayer.pipe(
+              Layer.provideMerge(OwnerLanding.layer.pipe(Layer.provideMerge(layer))),
             )
           : layer,
       ),

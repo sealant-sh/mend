@@ -15,7 +15,7 @@ import { Effect, Exit, Layer, Scope } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
 import { CaptureChannel, MANIFEST_FEATURES } from "../src/capture-channel.ts";
-import { CaptureSeals, CaptureSealsStoreLive } from "../src/capture-seals.ts";
+import { CaptureSeals } from "../src/capture-seals.ts";
 import { makeCaptureWorld } from "./capture-world.ts";
 
 // sealantd round 10 (4c94bd4; cross-repo decision 29, review 2026-09-28 (10) #1–#2, review 9 #3):
@@ -77,7 +77,7 @@ const registered = async (name: string) => {
   const scope = Scope.makeUnsafe();
   const context = await Effect.runPromise(
     Layer.build(
-      Layer.mergeAll(world.layer, CaptureSealsStoreLive.pipe(Layer.provide(world.layer))),
+      Layer.mergeAll(world.layer, CaptureSeals.layer.pipe(Layer.provide(world.layer))),
     ).pipe(Effect.provideService(Scope.Scope, scope)),
   );
   const run = <A, E>(

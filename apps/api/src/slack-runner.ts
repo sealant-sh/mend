@@ -82,7 +82,42 @@ export class SlackRunner extends Context.Service<
     /** Until every envelope handed off so far is done: for tests and shutdown. */
     readonly idle: Effect.Effect<void>;
   }
->()("@mend/api/SlackRunner") {}
+>()("@mend/api/SlackRunner") {
+  static readonly layer: Layer.Layer<
+    SlackRunner,
+    Config.ConfigError,
+    | AuditEventsRepo
+    | OwnerLanding
+    | ProjectAccess
+    | SealantClients
+    | SecretCipher
+    | SessionControlEventsRepo
+    | ConversationActions
+    | LaunchActions
+    | ResourceStatusReads
+    | SessionStart
+    | SessionSteering
+    | SlackApi
+    | SlackDefaultsRepo
+    | SlackEventClaimsRepo
+    | SlackInstallsRepo
+    | SlackLinksRepo
+    | SlackReports
+    | SlackThreadsRepo
+    | StoreServices
+    | ThreadProjectReader
+    | WorktreesRepo
+    | SessionsRepo
+    | ConversationRequestsRepo
+    | ConversationTurnsRepo
+    | SessionProcessesRepo
+  > = Layer.effect(
+    SlackRunner,
+    Effect.gen(function* () {
+      return yield* makeSlackRunner(yield* runnerOptions);
+    }),
+  );
+}
 
 export const makeSlackRunner = (options: SlackRunnerOptions) =>
   Effect.gen(function* () {
@@ -480,38 +515,3 @@ const runnerOptions = Config.all({
     Config.withDefault(SLACK_INFERENCES_PER_HOUR),
   ),
 });
-
-export const SlackRunnerLive: Layer.Layer<
-  SlackRunner,
-  Config.ConfigError,
-  | AuditEventsRepo
-  | OwnerLanding
-  | ProjectAccess
-  | SealantClients
-  | SecretCipher
-  | SessionControlEventsRepo
-  | ConversationActions
-  | LaunchActions
-  | ResourceStatusReads
-  | SessionStart
-  | SessionSteering
-  | SlackApi
-  | SlackDefaultsRepo
-  | SlackEventClaimsRepo
-  | SlackInstallsRepo
-  | SlackLinksRepo
-  | SlackReports
-  | SlackThreadsRepo
-  | StoreServices
-  | ThreadProjectReader
-  | WorktreesRepo
-  | SessionsRepo
-  | ConversationRequestsRepo
-  | ConversationTurnsRepo
-  | SessionProcessesRepo
-> = Layer.effect(
-  SlackRunner,
-  Effect.gen(function* () {
-    return yield* makeSlackRunner(yield* runnerOptions);
-  }),
-);

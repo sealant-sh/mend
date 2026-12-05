@@ -24,7 +24,15 @@ export class PageViewTokens extends Context.Service<
     readonly issue: (grant: PageViewGrant) => Effect.Effect<IssuedPageView>;
     readonly read: (token: Redacted.Redacted) => Effect.Effect<PageViewGrant | null>;
   }
->()("@mend/api/PageViewTokens") {}
+>()("@mend/api/PageViewTokens") {
+  static readonly layer: Layer.Layer<PageViewTokens, Config.ConfigError> = Layer.effect(
+    PageViewTokens,
+    Effect.gen(function* () {
+      const secret = yield* authSecret;
+      return pageViewTokensOf(pageViewKeyOf(Redacted.value(secret)));
+    }),
+  );
+}
 
 export const pageViewKeyOf = (betterAuthSecret: string): Buffer =>
   createHmac("sha256", betterAuthSecret).update("mend page view key").digest();
@@ -83,11 +91,3 @@ export const pageViewTokensOf = (
 
   return { issue, read };
 };
-
-export const PageViewTokensLive: Layer.Layer<PageViewTokens, Config.ConfigError> = Layer.effect(
-  PageViewTokens,
-  Effect.gen(function* () {
-    const secret = yield* authSecret;
-    return pageViewTokensOf(pageViewKeyOf(Redacted.value(secret)));
-  }),
-);

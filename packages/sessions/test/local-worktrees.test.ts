@@ -6,7 +6,7 @@ import { WorktreeId } from "@mend/domain";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { ProjectLocalWorktrees, ProjectLocalWorktreesLive } from "../src/local-worktrees.ts";
+import { ProjectLocalWorktrees } from "../src/local-worktrees.ts";
 import { projectsLayer, setup, withPreparedEngineEffect } from "./engine/fixture.ts";
 
 describe("the project's shared Local worktree", () => {
@@ -20,7 +20,7 @@ describe("the project's shared Local worktree", () => {
             find: () => Effect.succeed(allocated),
             reserve: () => Effect.sync(() => (allocated ??= WorktreeId.make(crypto.randomUUID()))),
           });
-          const service = ProjectLocalWorktreesLive.pipe(
+          const service = ProjectLocalWorktrees.layer.pipe(
             Layer.provide(allocations),
             Layer.provide(projectsLayer(world)),
           );

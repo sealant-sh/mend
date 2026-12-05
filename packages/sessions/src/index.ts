@@ -140,7 +140,7 @@ export {
   type WatchEnd,
   type Watcher,
 } from "./screen/viewer.ts";
-export { ScreenWorkerModule, ScreenWorkersLive } from "./screen/screen-workers.ts";
+export { ScreenWorkerModule, ScreenWorkers } from "./screen/screen-workers.ts";
 export * from "./forward-node.ts";
 export * from "./service-host.ts";
 export * from "./service-launch.ts";
@@ -174,8 +174,4 @@ export * from "./resources/removal.ts";
 
 export * from "./resources/status-reads.ts";
 
-export {
-  readWorktreeTables,
-  ResourceTableReads,
-  ResourceTableReadsLive,
-} from "./resources/worktree-tables.ts";
+export { readWorktreeTables, ResourceTableReads } from "./resources/worktree-tables.ts";

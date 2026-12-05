@@ -15,7 +15,7 @@ import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Redacted } from "
 
 import { GatewayConfig } from "../src/config.ts";
 import { MendChanges } from "../src/mend-changes.ts";
-import { MendClientFetchLive } from "../src/server.ts";
+import { MendClientFetchLayer } from "../src/server.ts";
 import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { pageItem } from "./support/fake-workbench.ts";
@@ -420,7 +420,7 @@ describe("pages in the pinned t3code client", () => {
       const address = server.address();
       if (address === null || typeof address === "string") throw new Error("Expected a port");
       const services = yield* Layer.build(
-        MendClientFetchLive.pipe(
+        MendClientFetchLayer.pipe(
           Layer.provide(
             Layer.succeed(GatewayConfig, {
               mendUrl: new URL(`http://127.0.0.1:${address.port}`),

@@ -11,7 +11,6 @@ import {
 } from "@mend/domain/workbench";
 import {
   AccessPolicyEnforcement,
-  AccessPolicyEnforcementLive,
   AccessPolicyStore,
   SessionCreateActions,
   LaunchActions,
@@ -305,7 +304,7 @@ describe("Apply updated policy", () => {
             return yield* enforcement.applyUpdatedPolicy(worktree.id);
           }).pipe(
             Effect.provide(
-              AccessPolicyEnforcementLive.pipe(
+              AccessPolicyEnforcement.layer.pipe(
                 Layer.provide(
                   Layer.mergeAll(
                     projectsLayer(world),

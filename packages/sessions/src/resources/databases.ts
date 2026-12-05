@@ -68,12 +68,6 @@ export interface ResourceDatabasesShape {
   }) => Effect.Effect<ResetOutcome>;
 }
 
-export class ResourceDatabases extends Context.Service<ResourceDatabases, ResourceDatabasesShape>()(
-  "@mend/sessions/resources/ResourceDatabases",
-) {}
-
-type DatabasesNeeds = ResourcesRepo | ResourceArchivesRepo | ResourceScopes;
-
 const makeResourceDatabases: Effect.Effect<
   ResourceDatabasesShape,
   Config.ConfigError,
@@ -286,9 +280,12 @@ const makeResourceDatabases: Effect.Effect<
   return { ensureOwnDatabase, archive, reset };
 });
 
-/** The databases of a project's Postgres resources, on the Sealant scopes the runtime uses. */
-export const ResourceDatabasesLive: Layer.Layer<
-  ResourceDatabases,
-  Config.ConfigError,
-  DatabasesNeeds
-> = Layer.effect(ResourceDatabases, makeResourceDatabases);
+export class ResourceDatabases extends Context.Service<ResourceDatabases, ResourceDatabasesShape>()(
+  "@mend/sessions/resources/ResourceDatabases",
+) {
+  /** The databases of a project's Postgres resources, on the Sealant scopes the runtime uses. */
+  static readonly layer: Layer.Layer<ResourceDatabases, Config.ConfigError, DatabasesNeeds> =
+    Layer.effect(ResourceDatabases, makeResourceDatabases);
+}
+
+type DatabasesNeeds = ResourcesRepo | ResourceArchivesRepo | ResourceScopes;

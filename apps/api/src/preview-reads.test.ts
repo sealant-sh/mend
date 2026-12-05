@@ -29,7 +29,7 @@ import { describe, expect, it } from "vitest";
 
 import { type PreviewSetup, PreviewSetupConfig } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
-import { describeWorktreePreviews, SlackPreviewReadsLive } from "./preview-reads.ts";
+import { describeWorktreePreviews, SlackPreviewReadsLayer } from "./preview-reads.ts";
 
 const WORKTREE = WorktreeId.make("wt-1");
 const ON: PreviewSetup = {
@@ -41,7 +41,7 @@ const read = (setup: PreviewSetup, previews: Layer.PartialEffectful<PreviewsRepo
   Effect.runPromise(
     Effect.flatMap(SlackPreviewReads, (reads) => Effect.result(reads.forWorktree(WORKTREE))).pipe(
       Effect.provide(
-        SlackPreviewReadsLive.pipe(
+        SlackPreviewReadsLayer.pipe(
           Layer.provide(
             Layer.mergeAll(
               Layer.mock(PreviewsRepo, previews),
@@ -161,7 +161,7 @@ it("withholds Open from every worktree reader after an explicit stop, preserving
         return { described, slack };
       }).pipe(
         Effect.provide(
-          SlackPreviewReadsLive.pipe(
+          SlackPreviewReadsLayer.pipe(
             Layer.provideMerge(
               Layer.mergeAll(
                 repos,

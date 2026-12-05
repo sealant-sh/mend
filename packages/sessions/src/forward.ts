@@ -136,72 +136,6 @@ export interface ForwardAdapterShape {
   ) => Effect.Effect<ForwardDialRecord>;
 }
 
-export class ForwardAdapter extends Context.Service<ForwardAdapter, ForwardAdapterShape>()(
-  "@mend/sessions/ForwardAdapter",
-) {}
-
-/**
- * A session-bound dial never falls back to the sidecar: the sidecar cannot prove the session
- * (ADR 0017, decided by Yiannis, 2026-10-25).
- */
-export const dockerAfterLoopback = (requested: ForwardBinding, loopback: ForwardIssue): boolean =>
-  loopback.reason === "connection-refused" && requested.kind === "port";
-
-/**
- * The refusal to report after both attempts: the loopback one when the sidecar is absent or holds
- * nothing on the port ("nothing listens on 127.0.0.1:port"), the sidecar's when it says more.
- */
-export const reportedIssue = (loopback: ForwardIssue, docker: ForwardIssue): ForwardIssue =>
-  docker.reason === "name-unresolved" || docker.reason === "connection-refused" ? loopback : docker;
-
-/** What a readiness wait does with a refusal: poll again within its deadline, or stop now. */
-export type ForwardStartupAction = "retry" | "stop";
-
-const STARTUP_ACTION = {
-  "connection-refused": "retry",
-  "name-unresolved": "retry",
-  "network-unreachable": "retry",
-  "dial-failed": "retry",
-  "dial-timeout": "retry",
-  "workspace-not-ready": "retry",
-  "runtime-unreachable": "retry",
-  "runtime-untargetable": "retry",
-  "transport-unavailable": "retry",
-  "budget-exceeded": "retry",
-  "deadline-exceeded": "retry",
-  internal: "retry",
-  "platform-failed": "retry",
-  "not-found": "stop",
-  unauthorized: "stop",
-  forbidden: "stop",
-  no_standing: "stop",
-  creator_no_access: "stop",
-  NO_PRINCIPAL: "stop",
-  UNKNOWN_USER: "stop",
-  "owner-exited": "stop",
-  "owner-required": "stop",
-  "invalid-target": "stop",
-  "peer-mismatch": "stop",
-  "binding-unverifiable": "stop",
-  "binding-unsupported": "stop",
-  "protocol-unsupported": "stop",
-  "not-a-person": "stop",
-  "unrecognized-refusal": "stop",
-  cancelled: "stop",
-} as const satisfies Record<ForwardIssueReason, ForwardStartupAction>;
-
-export const forwardStartupAction = (issue: ForwardIssue): ForwardStartupAction =>
-  STARTUP_ACTION[issue.reason];
-
-const issue = (reason: "cancelled" | "deadline-exceeded", message: string): ForwardIssue => ({
-  reason,
-  message,
-});
-
-type Phase<A> =
-  | { readonly ok: true; readonly value: A }
-  | { readonly ok: false; readonly issue: ForwardIssue };
-
 const makeForwardAdapter: Effect.Effect<ForwardAdapter["Service"], never, SealantPlatformServices> =
   Effect.gen(function* () {
     const sealantProcesses = yield* SealantProcesses;
@@ -424,11 +358,79 @@ const makeForwardAdapter: Effect.Effect<ForwardAdapter["Service"], never, Sealan
     return { open, probe } satisfies ForwardAdapterShape;
   });
 
+export class ForwardAdapter extends Context.Service<ForwardAdapter, ForwardAdapterShape>()(
+  "@mend/sessions/ForwardAdapter",
+) {
+  static readonly layer: Layer.Layer<ForwardAdapter, never, SealantPlatformServices> = Layer.effect(
+    ForwardAdapter,
+    makeForwardAdapter,
+  );
+}
+
+/**
+ * A session-bound dial never falls back to the sidecar: the sidecar cannot prove the session
+ * (ADR 0017, decided by Yiannis, 2026-10-25).
+ */
+export const dockerAfterLoopback = (requested: ForwardBinding, loopback: ForwardIssue): boolean =>
+  loopback.reason === "connection-refused" && requested.kind === "port";
+
+/**
+ * The refusal to report after both attempts: the loopback one when the sidecar is absent or holds
+ * nothing on the port ("nothing listens on 127.0.0.1:port"), the sidecar's when it says more.
+ */
+export const reportedIssue = (loopback: ForwardIssue, docker: ForwardIssue): ForwardIssue =>
+  docker.reason === "name-unresolved" || docker.reason === "connection-refused" ? loopback : docker;
+
+/** What a readiness wait does with a refusal: poll again within its deadline, or stop now. */
+export type ForwardStartupAction = "retry" | "stop";
+
+const STARTUP_ACTION = {
+  "connection-refused": "retry",
+  "name-unresolved": "retry",
+  "network-unreachable": "retry",
+  "dial-failed": "retry",
+  "dial-timeout": "retry",
+  "workspace-not-ready": "retry",
+  "runtime-unreachable": "retry",
+  "runtime-untargetable": "retry",
+  "transport-unavailable": "retry",
+  "budget-exceeded": "retry",
+  "deadline-exceeded": "retry",
+  internal: "retry",
+  "platform-failed": "retry",
+  "not-found": "stop",
+  unauthorized: "stop",
+  forbidden: "stop",
+  no_standing: "stop",
+  creator_no_access: "stop",
+  NO_PRINCIPAL: "stop",
+  UNKNOWN_USER: "stop",
+  "owner-exited": "stop",
+  "owner-required": "stop",
+  "invalid-target": "stop",
+  "peer-mismatch": "stop",
+  "binding-unverifiable": "stop",
+  "binding-unsupported": "stop",
+  "protocol-unsupported": "stop",
+  "not-a-person": "stop",
+  "unrecognized-refusal": "stop",
+  cancelled: "stop",
+} as const satisfies Record<ForwardIssueReason, ForwardStartupAction>;
+
+export const forwardStartupAction = (issue: ForwardIssue): ForwardStartupAction =>
+  STARTUP_ACTION[issue.reason];
+
+const issue = (reason: "cancelled" | "deadline-exceeded", message: string): ForwardIssue => ({
+  reason,
+  message,
+});
+
+type Phase<A> =
+  | { readonly ok: true; readonly value: A }
+  | { readonly ok: false; readonly issue: ForwardIssue };
+
 const logDial = (record: ForwardDialRecord) =>
   (record.purpose === "readiness"
     ? Effect.logDebug("forward.dial")
     : Effect.logInfo("forward.dial")
   ).pipe(Effect.annotateLogs({ dial: JSON.stringify(record) }));
-
-export const ForwardAdapterLive: Layer.Layer<ForwardAdapter, never, SealantPlatformServices> =
-  Layer.effect(ForwardAdapter, makeForwardAdapter);

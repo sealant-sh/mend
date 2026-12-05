@@ -19,8 +19,8 @@ import * as HttpServerResponse from "effect/http/HttpServerResponse";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
-import { AssetRouteLive } from "./assets.ts";
-import { AttachmentUploadRouteLive } from "./attachment-uploads.ts";
+import { AssetRouteLayer } from "./assets.ts";
+import { AttachmentUploadRouteLayer } from "./attachment-uploads.ts";
 import {
   GatewayAuth,
   type GatewayCredentialInvalid,
@@ -32,7 +32,7 @@ import { authInvalid, internal, notFound, requestInvalid, scopeRequired } from "
 import { Projections } from "./hub.ts";
 import { latestLocalTurnOrdinalOf } from "./thread-projection.ts";
 import { WebSocketTickets } from "./tickets.ts";
-import { WebSocketRouteLive } from "./ws.ts";
+import { WebSocketRouteLayer } from "./ws.ts";
 
 /**
  * The HTTP half of a t3code environment, on t3code's own contract (`EnvironmentHttpApi` in the
@@ -125,7 +125,7 @@ const noStore = HttpEffect.appendPreResponseHandler((_request, response) =>
 
 // ─── Authentication middleware ───────────────────────────────────────────────
 
-export const EnvironmentAuthenticatedAuthLive: Layer.Layer<
+export const EnvironmentAuthenticatedAuthLayer: Layer.Layer<
   EnvironmentAuthenticatedAuth,
   never,
   GatewayAuth
@@ -158,14 +158,14 @@ export const EnvironmentAuthenticatedAuthLive: Layer.Layer<
 
 // ─── Groups ──────────────────────────────────────────────────────────────────
 
-export const MetadataGroupLive = HttpApiBuilder.group(GatewayHttpApi, "metadata", (handlers) =>
+export const MetadataHandlers = HttpApiBuilder.group(GatewayHttpApi, "metadata", (handlers) =>
   Effect.gen(function* () {
     const environment = yield* GatewayEnvironment;
     return handlers.handle("descriptor", () => Effect.succeed(environment.descriptor));
   }),
 );
 
-export const AuthGroupLive = HttpApiBuilder.group(GatewayHttpApi, "auth", (handlers) =>
+export const AuthHandlers = HttpApiBuilder.group(GatewayHttpApi, "auth", (handlers) =>
   Effect.gen(function* () {
     const auth = yield* GatewayAuth;
     const tickets = yield* WebSocketTickets;
@@ -244,7 +244,7 @@ export const AuthGroupLive = HttpApiBuilder.group(GatewayHttpApi, "auth", (handl
  * The shell over HTTP, as a client loads it before it subscribes: the person's projection hub,
  * the same one their sockets read (ADR 0012, "Projection").
  */
-export const OrchestrationGroupLive = HttpApiBuilder.group(
+export const OrchestrationHandlers = HttpApiBuilder.group(
   GatewayHttpApi,
   "orchestration",
   (handlers) =>
@@ -415,7 +415,7 @@ export const OrchestrationGroupLive = HttpApiBuilder.group(
  * call the environment cross-origin. A browser's trace headers too (SLNT-1349): W3C's, the
  * `sentry-*` baggage Sentry forwards beside them, and Sentry's own.
  */
-export const GatewayCorsLive: Layer.Layer<never, never, HttpRouter.HttpRouter> = HttpRouter.cors({
+export const GatewayCorsLayer: Layer.Layer<never, never, HttpRouter.HttpRouter> = HttpRouter.cors({
   allowedMethods: ["GET", "HEAD", "POST", "OPTIONS"],
   allowedHeaders: [
     "authorization",
@@ -434,15 +434,15 @@ export const GatewayCorsLive: Layer.Layer<never, never, HttpRouter.HttpRouter> =
   maxAge: 600,
 });
 
-export const GatewayRoutesLive = Layer.mergeAll(
+export const GatewayRoutesLayer = Layer.mergeAll(
   HttpApiBuilder.layer(GatewayHttpApi).pipe(
-    Layer.provide(MetadataGroupLive),
-    Layer.provide(AuthGroupLive),
-    Layer.provide(OrchestrationGroupLive),
-    Layer.provide(EnvironmentAuthenticatedAuthLive),
+    Layer.provide(MetadataHandlers),
+    Layer.provide(AuthHandlers),
+    Layer.provide(OrchestrationHandlers),
+    Layer.provide(EnvironmentAuthenticatedAuthLayer),
   ),
-  WebSocketRouteLive,
-  AssetRouteLive,
-  AttachmentUploadRouteLive,
-  GatewayCorsLive,
+  WebSocketRouteLayer,
+  AssetRouteLayer,
+  AttachmentUploadRouteLayer,
+  GatewayCorsLayer,
 );

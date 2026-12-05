@@ -11,7 +11,7 @@ export const SessionLoadInput = Schema.Struct({
   target: Schema.NullOr(Schema.Literals(["shared", "own"])),
   source: ResourceLoadSource,
 });
-export const ResourceLoadsChannelLive: Layer.Layer<
+export const ResourceLoadsChannelLayer: Layer.Layer<
   never,
   never,
   ResourceLoads | SessionChannelRegistry

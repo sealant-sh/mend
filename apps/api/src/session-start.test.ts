@@ -68,7 +68,7 @@ import {
 } from "./budgets.ts";
 import { PreviewSetupConfig, type PreviewSetup } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
-import { SessionStart, SessionStartLive, type StartSessionInput } from "./session-start.ts";
+import { SessionStart, type StartSessionInput } from "./session-start.ts";
 
 const ACME = OrganizationId.make("org-acme");
 const PROJECT = ProjectId.make("project-acme");
@@ -195,7 +195,7 @@ const startWorld = (
       : options.initial;
   const budgets = makeBudgets({ ...DEFAULT_BUDGET_LIMITS, ...options.limits });
   const note = (entry: string) => Effect.sync(() => void effects.push(entry));
-  const layer = SessionStartLive.pipe(
+  const layer = SessionStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProjectAccess, {

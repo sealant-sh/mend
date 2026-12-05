@@ -8,12 +8,7 @@ import { decodePng } from "../../test/png.ts";
 import { PASSWORD, RELAYED_CANVAS, RELAYED_SERVER, queueOf } from "../../test/rfb-fixtures.ts";
 import { SLOW_DECODE_CHANNEL } from "../../test/screen-worker-slow-decode.ts";
 import { VncSignIn } from "./rfb-sign-in.ts";
-import {
-  ScreenWorkers,
-  WorkerStopped,
-  ScreenWorkerModule,
-  ScreenWorkersLive,
-} from "./screen-workers.ts";
+import { ScreenWorkers, WorkerStopped, ScreenWorkerModule } from "./screen-workers.ts";
 
 const SLOW_STARTING_WORKER = new URL("../../test/screen-worker-slow-start.ts", import.meta.url);
 const SLOW_DECODING_WORKER = new URL("../../test/screen-worker-slow-decode.ts", import.meta.url);
@@ -41,7 +36,7 @@ describe("screen frames off the server's thread", () => {
       const rgb = RELAYED_CANVAS.filter((_, index) => index % 4 !== 3);
       expect([png.width, png.height]).toEqual([1280, 800]);
       expect(digest(png.rgb)).toBe(digest(rgb));
-    }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
+    }).pipe(Effect.scoped, Effect.provide(ScreenWorkers.layer)),
   );
 
   it.live(
@@ -56,7 +51,7 @@ describe("screen frames off the server's thread", () => {
       }).pipe(
         Effect.scoped,
         Effect.provide(
-          ScreenWorkersLive.pipe(
+          ScreenWorkers.layer.pipe(
             Layer.provide(Layer.succeed(ScreenWorkerModule, SLOW_STARTING_WORKER)),
           ),
         ),
@@ -71,7 +66,7 @@ describe("screen frames off the server's thread", () => {
       tooWide.writeUInt16BE(1281, 0);
       tooWide.writeUInt16BE(800, 2);
       expect(yield* decoder.decode(tooWide)).toEqual({ _tag: "Refused", reason: "screen-size" });
-    }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
+    }).pipe(Effect.scoped, Effect.provide(ScreenWorkers.layer)),
   );
 
   it.live(
@@ -89,7 +84,7 @@ describe("screen frames off the server's thread", () => {
       }).pipe(
         Effect.scoped,
         Effect.provide(
-          ScreenWorkersLive.pipe(
+          ScreenWorkers.layer.pipe(
             Layer.provide(Layer.succeed(ScreenWorkerModule, SLOW_DECODING_WORKER)),
           ),
         ),

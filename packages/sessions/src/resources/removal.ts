@@ -28,22 +28,6 @@ export class ResourceRemovalRefused extends Schema.TaggedError<ResourceRemovalRe
   { message: Schema.String },
 ) {}
 
-/** Preserves resource data under the caller's removal fence, before any store deletion. */
-export class ResourceRemoval extends Context.Service<
-  ResourceRemoval,
-  {
-    /** Checks every dump before dropping any own database, then archives worktree instances. */
-    readonly worktree: (
-      project: Project,
-      worktreeId: WorktreeId,
-    ) => Effect.Effect<ReadonlyArray<string>, ResourceRemovalRefused>;
-    /** Saves an archive inventory and archives the whole scope before allowing purge. */
-    readonly project: (
-      project: Project,
-    ) => Effect.Effect<ReadonlyArray<string>, ResourceRemovalRefused>;
-  }
->()("@mend/sessions/ResourceRemoval") {}
-
 const make: Effect.Effect<
   ResourceRemoval["Service"],
   never,
@@ -339,9 +323,25 @@ const make: Effect.Effect<
   return { worktree, project: archiveProject };
 });
 
-/** Resource preservation shares the server's database and public SDK scope adapter. */
-export const ResourceRemovalLive: Layer.Layer<
+/** Preserves resource data under the caller's removal fence, before any store deletion. */
+export class ResourceRemoval extends Context.Service<
   ResourceRemoval,
-  never,
-  ResourcesRepo | ResourceArchivesRepo | ResourceScopes
-> = Layer.effect(ResourceRemoval, make);
+  {
+    /** Checks every dump before dropping any own database, then archives worktree instances. */
+    readonly worktree: (
+      project: Project,
+      worktreeId: WorktreeId,
+    ) => Effect.Effect<ReadonlyArray<string>, ResourceRemovalRefused>;
+    /** Saves an archive inventory and archives the whole scope before allowing purge. */
+    readonly project: (
+      project: Project,
+    ) => Effect.Effect<ReadonlyArray<string>, ResourceRemovalRefused>;
+  }
+>()("@mend/sessions/ResourceRemoval") {
+  /** Resource preservation shares the server's database and public SDK scope adapter. */
+  static readonly layer: Layer.Layer<
+    ResourceRemoval,
+    never,
+    ResourcesRepo | ResourceArchivesRepo | ResourceScopes
+  > = Layer.effect(ResourceRemoval, make);
+}

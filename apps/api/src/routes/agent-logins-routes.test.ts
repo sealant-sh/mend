@@ -11,8 +11,8 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { describe, expect, it } from "vitest";
 
-import { RemovalFenceLive } from "../removal-refusal.ts";
-import { AccountsGroupLive, AuthMiddlewareLive } from "./api-live.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
+import { AccountsHandlers, AuthMiddlewareLayer } from "./api-live.ts";
 
 /**
  * Which of the signed-in account's own logins its Claude and Codex sessions receive, over
@@ -89,10 +89,10 @@ const world = () => {
     body?: unknown,
   ): Promise<{ readonly status: number; readonly body: unknown }> => {
     const apiLayer = HttpApiBuilder.layer(AccountsApi).pipe(
-      Layer.provide(AccountsGroupLive),
-      Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
+      Layer.provide(AccountsHandlers),
+      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
-      Layer.provide(RemovalFenceLive),
+      Layer.provide(RemovalFenceLayer),
     );
     const runtime = ManagedRuntime.make(dependencies);
     const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });

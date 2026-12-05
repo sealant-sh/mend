@@ -44,23 +44,23 @@ import { removalInProgressOf } from "./removal-refusal.ts";
 export class ErrorDetail extends Context.Service<
   ErrorDetail,
   { readonly mode: "redacted" | "verbose" }
->()("@mend/api/ErrorDetail") {}
-
-export const ErrorDetailLive: Layer.Layer<ErrorDetail, Config.ConfigError> = Layer.effect(
-  ErrorDetail,
-  Effect.gen(function* () {
-    const mode = yield* Config.schema(
-      Schema.Literals(["redacted", "verbose"]),
-      "MEND_ERROR_DETAIL",
-    ).pipe(Config.withDefault("redacted" as const));
-    if (mode === "verbose") {
-      yield* Effect.logWarning(
-        "MEND_ERROR_DETAIL=verbose: error responses carry upstream detail (paths, hosts, platform text)",
-      );
-    }
-    return { mode };
-  }),
-);
+>()("@mend/api/ErrorDetail") {
+  static readonly layer: Layer.Layer<ErrorDetail, Config.ConfigError> = Layer.effect(
+    ErrorDetail,
+    Effect.gen(function* () {
+      const mode = yield* Config.schema(
+        Schema.Literals(["redacted", "verbose"]),
+        "MEND_ERROR_DETAIL",
+      ).pipe(Config.withDefault("redacted" as const));
+      if (mode === "verbose") {
+        yield* Effect.logWarning(
+          "MEND_ERROR_DETAIL=verbose: error responses carry upstream detail (paths, hosts, platform text)",
+        );
+      }
+      return { mode };
+    }),
+  );
+}
 
 /** Eight bytes, hex: short enough to read out, long enough to find one line in a day of logs. */
 export const makeReference = (): string => randomBytes(8).toString("hex");

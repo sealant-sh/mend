@@ -35,7 +35,7 @@ const AFTER_PUSH_SECONDS = 45;
 const AdoptPullRequestJob = Schema.Struct({ changeId: ChangeId });
 const decodeJob = Schema.decodeUnknownEffect(AdoptPullRequestJob);
 
-export const PullRequestAdoptionLive: Layer.Layer<
+export const PullRequestAdoptionLayer: Layer.Layer<
   never,
   never,
   | WorkspaceGitHooks

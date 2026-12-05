@@ -217,22 +217,16 @@ import {
 } from "@mend/sealant/test-client";
 import {
   CaptureChannel,
-  CaptureChannelLive,
   CaptureDrainPolicy,
   type CaptureDrainPolicyShape,
   CaptureGitVerifier,
-  CaptureGitVerifierOff,
-  CaptureRemotesOff,
-  CaptureSourcesOff,
-  CaptureRuntimeLive,
+  CaptureRemotes,
+  CaptureSources,
+  CaptureRuntime,
   CaptureSeals,
-  CaptureSealsNone,
-  type PreviewUrls,
-  PreviewUrlsNone,
-  CaptureRuntimeOff,
-  CaptureUploadPolicyDefault,
+  PreviewUrls,
+  CaptureUploadPolicy,
   DotfilesCloner,
-  DotfilesClonerLive,
   HARNESS_HOME_MOUNT_PATH,
   HARNESS_STATE,
   harvestHarnessStateScript,
@@ -240,20 +234,16 @@ import {
   ForwardAdapter,
   ServiceHost,
   SessionEngineLayer,
-  ResourceRuntimeNone,
-  type ResourceRuntime,
+  ResourceRuntime,
   SealantPlatformByWorkspaceCreator,
-  SessionRepositoryCapturedLive,
-  SessionRepositoryLocalLive,
+  SessionRepositoryCapturedLayer,
+  SessionRepository,
   type LaunchSlot,
   type SessionSocketApi,
   SessionSocketHost,
   WorkspaceCaller,
-  WorkspaceCallerLive,
   WorkspaceGitHooks,
-  WorkspaceGitHooksLive,
   WorkspaceHostUserNamespaces,
-  WorkspaceHostUserNamespacesUnobserved,
   secretFilesDeliveredExec,
   type SessionEngineServices,
 } from "@mend/sessions";
@@ -313,7 +303,7 @@ import {
 import { type ExecutorSockets, LaunchExecutorSockets } from "../../src/executor-sockets.ts";
 import { HarnessLayoutConfig } from "../../src/harness-layout-steps.ts";
 import { ProtocolTurns } from "../../src/protocol-host/turns.ts";
-import { ResourceStatusReads, ResourceStatusReadsNone } from "../../src/resources/status-reads.ts";
+import { ResourceStatusReads } from "../../src/resources/status-reads.ts";
 import { WORKTREE_STAMP, WorktreeReads } from "../../src/worktree-reads.ts";
 import type { MemoryCaptureStore } from ".././capture-store-memory.ts";
 import { memoryStoreRefs } from ".././capture-world.ts";
@@ -1684,7 +1674,7 @@ export const dotfilesClonerLayer = (
     readonly asked?: Array<string>;
   } = {},
 ): Layer.Layer<DotfilesCloner, Config.ConfigError> =>
-  DotfilesClonerLive.pipe(
+  DotfilesCloner.layer.pipe(
     // The tenancy is `MEND_TENANCY`, as the server reads it.
     Layer.provide(
       ConfigProvider.layerAdd(
@@ -4281,7 +4271,7 @@ export const byWorkspaceCreatorIn = (
 ): Layer.Layer<SealantPlatformServices | WorkspaceCaller> =>
   SealantPlatformByWorkspaceCreator.pipe(
     // One caller for the client and the engine, as on the server: its caches are shared.
-    Layer.provideMerge(WorkspaceCallerLive),
+    Layer.provideMerge(WorkspaceCaller.layer),
     Layer.provide(principalSealantPlatformFrom(sealantPlatform).pipe(Layer.provide(inner))),
     Layer.provide(Layer.mergeAll(sessionsLayer(world), sessionRunsLayer(world))),
   );
@@ -4618,24 +4608,24 @@ export const withPreparedEngineEffect = <B, A, E>(
               Layer.provide(blobsLayer),
             ),
             observeCaptureChannel(
-              CaptureChannelLive.pipe(
-                Layer.provide(options.verifier ?? CaptureGitVerifierOff),
-                Layer.provide(CaptureSourcesOff),
-                Layer.provide(CaptureRemotesOff),
+              CaptureChannel.layer.pipe(
+                Layer.provide(options.verifier ?? CaptureGitVerifier.layerOff),
+                Layer.provide(CaptureSources.layerOff),
+                Layer.provide(CaptureRemotes.layerOff),
                 Layer.provide(options.captured.layer),
                 Layer.provide(blobsLayer),
-                Layer.provide(CaptureUploadPolicyDefault),
+                Layer.provide(CaptureUploadPolicy.layerDefaults),
               ),
             ),
           );
     const historyLayer = (options.history ?? makeHistoryMemory()).layer;
     const sessionRepositoryLayer =
       captureLayers === null
-        ? SessionRepositoryLocalLive.pipe(
+        ? SessionRepository.layerLocal.pipe(
             Layer.provide(storeLayer),
             Layer.provide(projectsLayer(world)),
           )
-        : SessionRepositoryCapturedLive.pipe(
+        : SessionRepositoryCapturedLayer.pipe(
             Layer.provide(storeLayer),
             Layer.provide(projectsLayer(world)),
             Layer.provide(worktreesLayer(world)),
@@ -4644,8 +4634,8 @@ export const withPreparedEngineEffect = <B, A, E>(
           );
     const captureRuntimeLayer =
       captureLayers === null
-        ? CaptureRuntimeOff
-        : CaptureRuntimeLive.pipe(Layer.provide(captureLayers));
+        ? CaptureRuntime.layerOff
+        : CaptureRuntime.layer.pipe(Layer.provide(captureLayers));
     const offer =
       options.sessionRuntimes !== undefined
         ? { sessionRuntimes: options.sessionRuntimes }
@@ -4813,9 +4803,9 @@ export const withPreparedEngineEffect = <B, A, E>(
           options.hotWorkspacesLayer ?? hotWorkspacesEmptyLayer,
           boatKeysLayer(options.boatAccounts, options.personBoatAccounts),
           organizationRuntimesLayer(options.organizationRuntimes),
-          options.seals ?? CaptureSealsNone,
-          options.hostUserNamespaces ?? WorkspaceHostUserNamespacesUnobserved,
-          options.previewUrls ?? PreviewUrlsNone,
+          options.seals ?? CaptureSeals.layerNone,
+          options.hostUserNamespaces ?? WorkspaceHostUserNamespaces.layerUnobserved,
+          options.previewUrls ?? PreviewUrls.layerNone,
           networkConfigLayer,
           Layer.succeed(ScreensRepo, world.screens),
           makeEventPublisherMemory().layer,
@@ -4830,7 +4820,7 @@ export const withPreparedEngineEffect = <B, A, E>(
           options.userDotfilesLayer ?? userDotfilesStubLayer,
           options.gitAuthorLayer ?? gitAuthorStubLayer,
           agentLoginsLayerOf(options.selectedOnly),
-          options.gitHooksLayer ?? WorkspaceGitHooksLive,
+          options.gitHooksLayer ?? WorkspaceGitHooks.layer,
           options.dotfilesStoreLayer ?? dotfilesStoreStubLayer,
           options.dotfilesClonerLayer ?? dotfilesClonerLayer(),
           options.skillsLayer ?? skillsStubLayer,
@@ -4861,8 +4851,8 @@ export const withPreparedEngineEffect = <B, A, E>(
                   options.harnessLayout?.afterRequest,
                 ),
           options.harnessLayout?.platform ?? PersonLayoutPlatform.layerNone,
-          options.resourceRuntime ?? ResourceRuntimeNone,
-          options.resourceStatus ?? ResourceStatusReadsNone,
+          options.resourceRuntime ?? ResourceRuntime.layerNone,
+          options.resourceStatus ?? ResourceStatusReads.layerNone,
           worktreeReadsLayer(world),
           Layer.succeed(HarnessLayoutConfig, {
             flag: options.harnessLayout?.flag ?? "shared",

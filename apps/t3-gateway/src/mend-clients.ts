@@ -4,14 +4,14 @@ import * as Layer from "effect/Layer";
 
 import type { GatewayConfig } from "./config.ts";
 import type { MendMcpApps } from "./mcp-app-client.ts";
-import { MendAccounts, MendAccountsLive, type MendAccountsShape } from "./mend-accounts.ts";
-import { MendChanges, MendChangesLive, type MendChangesShape } from "./mend-changes.ts";
-import { MendHttpLive } from "./mend-client.ts";
-import { MendMcpAppsClient, MendMcpAppsClientLive } from "./mend-mcp-apps.ts";
-import { MendProjects, MendProjectsLive, type MendProjectsShape } from "./mend-projects.ts";
-import { MendSessions, MendSessionsLive, type MendSessionsShape } from "./mend-sessions.ts";
-import { MendTurns, MendTurnsLive, type MendTurnsShape } from "./mend-turns.ts";
-import { MendWorktrees, MendWorktreesLive, type MendWorktreesShape } from "./mend-worktrees.ts";
+import { MendAccounts, type MendAccountsShape } from "./mend-accounts.ts";
+import { MendChanges, type MendChangesShape } from "./mend-changes.ts";
+import { MendHttp } from "./mend-client.ts";
+import { MendMcpAppsClient } from "./mend-mcp-apps.ts";
+import { MendProjects, type MendProjectsShape } from "./mend-projects.ts";
+import { MendSessions, type MendSessionsShape } from "./mend-sessions.ts";
+import { MendTurns, type MendTurnsShape } from "./mend-turns.ts";
+import { MendWorktrees, type MendWorktreesShape } from "./mend-worktrees.ts";
 
 /** Every Mend client: what the gateway reaches Mend through. */
 export type MendClients =
@@ -36,19 +36,19 @@ export type MendClientShape = MendAccountsShape &
   MendMcpApps;
 
 /** Every Mend client over one `HttpClient` to the configured Mend. */
-export const MendClientsLive: Layer.Layer<
+export const MendClientsLayer: Layer.Layer<
   MendClients,
   never,
   GatewayConfig | HttpClient.HttpClient
 > = Layer.mergeAll(
-  MendAccountsLive,
-  MendProjectsLive,
-  MendSessionsLive,
-  MendTurnsLive,
-  MendWorktreesLive,
-  MendChangesLive,
-  MendMcpAppsClientLive,
-).pipe(Layer.provide(MendHttpLive));
+  MendAccounts.layer,
+  MendProjects.layer,
+  MendSessions.layer,
+  MendTurns.layer,
+  MendWorktrees.layer,
+  MendChanges.layer,
+  MendMcpAppsClient.layer,
+).pipe(Layer.provide(MendHttp.layer));
 
 /** Every Mend client, each by its name: what the device gate wraps (`gateDeviceCalls`). */
 export interface MendClientPieces {

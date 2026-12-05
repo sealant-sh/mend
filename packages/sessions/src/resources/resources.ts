@@ -145,69 +145,6 @@ export interface ResourcesShape {
   ) => Effect.Effect<ResourceControlled, ResourceActRefusedError | ResourceNameNotFoundError>;
 }
 
-/** Resource operations authenticated at their common application boundary. */
-export class Resources extends Context.Service<Resources, ResourcesShape>()(
-  "@mend/sessions/Resources",
-) {}
-
-export const refused = (message: string) => new ResourceActRefusedError({ message });
-export const decide = (project: ResourceProject, viewer: Viewer, act: ResourceAct) => {
-  const refusal = resourceActRefusal(project, viewer, act);
-  return refusal === null ? Effect.void : Effect.fail(refused(refusal));
-};
-
-/** The worktree, when it is the project's; refused as not found otherwise. */
-export const checkedWorktree = (
-  worktrees: WorktreesRepo["Service"],
-  project: ResourceProject,
-  worktreeId: WorktreeId,
-) =>
-  worktrees.byId(worktreeId).pipe(
-    Effect.mapError(() => refused("worktree not found")),
-    Effect.flatMap((worktree) =>
-      worktree.projectId === project.id
-        ? Effect.succeed(worktree)
-        : Effect.fail(refused("worktree not found")),
-    ),
-  );
-
-const controlled = (
-  definition: StoredResourceInstance,
-  level: ResourceLevel,
-  seen: InstanceObserved,
-  clock: ReaderClock,
-  message: string | null = null,
-): ResourceControlled => ({
-  instance: seen.instance.kind,
-  statusLine: resourceStatusLine(
-    {
-      kind: "observed",
-      definition: definition.spec,
-      level,
-      use:
-        definition.spec.preset === "postgres"
-          ? level === "worktree"
-            ? { kind: "own", origin: null, available: true }
-            : { kind: "shared" }
-          : { kind: "worktree" },
-      instance: seen.instance,
-      observedAt: seen.observedAt,
-    },
-    clock,
-  ),
-  message,
-});
-
-type ResourcesNeeds =
-  | ResourcesRepo
-  | WorktreesRepo
-  | ResourceTableReads
-  | ResourceImageResolver
-  | ResourceRuntime
-  | ResourceDatabases
-  | WorktreeServiceRestarts
-  | UsersRepo;
-
 const makeResources: Effect.Effect<ResourcesShape, never, ResourcesNeeds> = Effect.gen(
   function* () {
     const repo = yield* ResourcesRepo;
@@ -662,8 +599,71 @@ const makeResources: Effect.Effect<ResourcesShape, never, ResourcesNeeds> = Effe
   },
 );
 
-/** A person's acts on resource instances; the runtime and the databases are the root's to give. */
-export const ResourcesLive: Layer.Layer<Resources, never, ResourcesNeeds> = Layer.effect(
-  Resources,
-  makeResources,
-);
+/** Resource operations authenticated at their common application boundary. */
+export class Resources extends Context.Service<Resources, ResourcesShape>()(
+  "@mend/sessions/Resources",
+) {
+  /** A person's acts on resource instances; the runtime and the databases are the root's to give. */
+  static readonly layer: Layer.Layer<Resources, never, ResourcesNeeds> = Layer.effect(
+    Resources,
+    makeResources,
+  );
+}
+
+export const refused = (message: string) => new ResourceActRefusedError({ message });
+export const decide = (project: ResourceProject, viewer: Viewer, act: ResourceAct) => {
+  const refusal = resourceActRefusal(project, viewer, act);
+  return refusal === null ? Effect.void : Effect.fail(refused(refusal));
+};
+
+/** The worktree, when it is the project's; refused as not found otherwise. */
+export const checkedWorktree = (
+  worktrees: WorktreesRepo["Service"],
+  project: ResourceProject,
+  worktreeId: WorktreeId,
+) =>
+  worktrees.byId(worktreeId).pipe(
+    Effect.mapError(() => refused("worktree not found")),
+    Effect.flatMap((worktree) =>
+      worktree.projectId === project.id
+        ? Effect.succeed(worktree)
+        : Effect.fail(refused("worktree not found")),
+    ),
+  );
+
+const controlled = (
+  definition: StoredResourceInstance,
+  level: ResourceLevel,
+  seen: InstanceObserved,
+  clock: ReaderClock,
+  message: string | null = null,
+): ResourceControlled => ({
+  instance: seen.instance.kind,
+  statusLine: resourceStatusLine(
+    {
+      kind: "observed",
+      definition: definition.spec,
+      level,
+      use:
+        definition.spec.preset === "postgres"
+          ? level === "worktree"
+            ? { kind: "own", origin: null, available: true }
+            : { kind: "shared" }
+          : { kind: "worktree" },
+      instance: seen.instance,
+      observedAt: seen.observedAt,
+    },
+    clock,
+  ),
+  message,
+});
+
+type ResourcesNeeds =
+  | ResourcesRepo
+  | WorktreesRepo
+  | ResourceTableReads
+  | ResourceImageResolver
+  | ResourceRuntime
+  | ResourceDatabases
+  | WorktreeServiceRestarts
+  | UsersRepo;

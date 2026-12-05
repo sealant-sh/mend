@@ -36,5 +36,5 @@ export {
 } from "./hub/errors.ts";
 export { HUB_IDLE_TTL } from "./hub/limits.ts";
 export { makePersonHub } from "./hub/person-hub.ts";
-export { Projections, ProjectionsLive } from "./hub/projections.ts";
+export { Projections } from "./hub/projections.ts";
 export { refreshKeyOf } from "./hub/refresh-keys.ts";

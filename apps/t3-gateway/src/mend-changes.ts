@@ -146,11 +146,6 @@ export interface MendChangesShape {
   readonly refreshLanding: (deviceToken: string, landingId: string) => MendCommand<MendLanding>;
 }
 
-/** A change in Mend: its stats, diff, tour, passes, landings, pull requests and merges, and the proof media and pages beside it. */
-export class MendChanges extends Context.Service<MendChanges, MendChangesShape>()(
-  "@mend/t3-gateway/MendChanges",
-) {}
-
 export const makeMendChanges: Effect.Effect<MendChangesShape, never, MendHttp> = Effect.gen(
   function* () {
     const { http, url, read, command, mendUrl } = yield* MendHttp;
@@ -404,7 +399,12 @@ export const makeMendChanges: Effect.Effect<MendChangesShape, never, MendHttp> =
   },
 );
 
-export const MendChangesLive: Layer.Layer<MendChanges, never, MendHttp> = Layer.effect(
-  MendChanges,
-  makeMendChanges,
-);
+/** A change in Mend: its stats, diff, tour, passes, landings, pull requests and merges, and the proof media and pages beside it. */
+export class MendChanges extends Context.Service<MendChanges, MendChangesShape>()(
+  "@mend/t3-gateway/MendChanges",
+) {
+  static readonly layer: Layer.Layer<MendChanges, never, MendHttp> = Layer.effect(
+    MendChanges,
+    makeMendChanges,
+  );
+}

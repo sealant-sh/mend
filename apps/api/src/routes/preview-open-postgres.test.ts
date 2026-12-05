@@ -34,7 +34,7 @@ import {
   whoami,
 } from "../../test/support/preview-auth-fixture.ts";
 import { PreviewSetupConfig } from "../preview-config.ts";
-import { describeWorktreePreviews, SlackPreviewReadsLive } from "../preview-reads.ts";
+import { describeWorktreePreviews, SlackPreviewReadsLayer } from "../preview-reads.ts";
 
 const SHARED_WORKTREE = WorktreeId.make("wt-p-shared");
 const previewReads = Layer.mergeAll(
@@ -47,7 +47,7 @@ const previewReads = Layer.mergeAll(
 const slackRead = () =>
   runtime.runPromise(
     Effect.flatMap(SlackPreviewReads, (reads) => reads.forWorktree(SHARED_WORKTREE)).pipe(
-      Effect.provide(SlackPreviewReadsLive.pipe(Layer.provide(previewReads))),
+      Effect.provide(SlackPreviewReadsLayer.pipe(Layer.provide(previewReads))),
     ),
   );
 /** The web's read: allocating, then the same assembly. */

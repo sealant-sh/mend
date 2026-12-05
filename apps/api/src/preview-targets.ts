@@ -61,7 +61,86 @@ export class PreviewTargets extends Context.Service<
       claim: Effect.Effect<void, PreviewStartDeclined, Scope.Scope>,
     ) => Effect.Effect<SessionProcessId, PreviewStartFailed | PreviewStartDeclined>;
   }
->()("@mend/api/PreviewTargets") {}
+>()("@mend/api/PreviewTargets") {
+  static readonly layer: Layer.Layer<
+    PreviewTargets,
+    never,
+    | ServiceActions
+    | ResourceRuntime
+    | PreviewControlsRepo
+    | PreviewsRepo
+    | SessionsRepo
+    | SessionProcessesRepo
+  > = Layer.effect(
+    PreviewTargets,
+    Effect.gen(function* () {
+      const previewControls = yield* PreviewControlsRepo;
+      const previews = yield* PreviewsRepo;
+      const engineServiceActions = yield* ServiceActions;
+      const serviceActions = yield* ServiceActions;
+      const processes = yield* SessionProcessesRepo;
+      const sessions = yield* SessionsRepo;
+      const resources = yield* ResourceRuntime;
+      return {
+        resourceStopOf: (attemptId) =>
+          Effect.gen(function* () {
+            const launch = yield* processes.launchOf(attemptId);
+            if (launch === null) return null;
+            const attempt = yield* processes.byId(attemptId);
+            if (attempt === null) return null;
+            const session = yield* sessions
+              .byId(attempt.sessionId)
+              .pipe(Effect.orElseSucceed(() => null));
+            return session === null
+              ? null
+              : yield* resources.stoppedDependency(
+                  session.projectId,
+                  session.worktreeId,
+                  launch.depends,
+                );
+          }),
+        touchActivity: previewControls.touchActivity,
+        idleCandidates: previewControls.idleCandidates,
+        stopIdle: engineServiceActions.stopIdlePreview,
+        snapshot: (id) =>
+          previews
+            .gatewaySnapshot(id)
+            .pipe(
+              Effect.map((read) =>
+                read === null || read.preview.state !== "kept" ? null : read.resolution,
+              ),
+            ),
+        snapshots: (ids) =>
+          previews
+            .gatewaySnapshots(ids)
+            .pipe(
+              Effect.map(
+                (read) =>
+                  new Map(
+                    [...read].flatMap(([id, found]) =>
+                      found.preview.state !== "kept" ? [] : [[id, found.resolution] as const],
+                    ),
+                  ),
+              ),
+            ),
+        ensureRunning: (request, claim) =>
+          serviceActions.ensurePreviewRunning(request, claim).pipe(
+            withSealantRequestPriority("interactive"),
+            Effect.catchTag("PreviewStartRefused", (refused) =>
+              Effect.logWarning("preview: a request-triggered start was refused").pipe(
+                Effect.annotateLogs({
+                  previewId: request.previewId,
+                  reason: refused.reason,
+                  detail: refused.detail ?? "",
+                }),
+                Effect.andThen(Effect.fail(previewStartFailure(refused))),
+              ),
+            ),
+          ),
+      };
+    }),
+  );
+}
 
 /** Drops `detail`: it is for logs, never for a browser. */
 export const previewStartFailure = (refused: PreviewStartRefused): PreviewStartFailed =>
@@ -69,82 +148,3 @@ export const previewStartFailure = (refused: PreviewStartRefused): PreviewStartF
     reason: refused.reason,
     ...(refused.resourceStopped === undefined ? {} : { resourceStopped: refused.resourceStopped }),
   });
-
-export const PreviewTargetsLive: Layer.Layer<
-  PreviewTargets,
-  never,
-  | ServiceActions
-  | ResourceRuntime
-  | PreviewControlsRepo
-  | PreviewsRepo
-  | SessionsRepo
-  | SessionProcessesRepo
-> = Layer.effect(
-  PreviewTargets,
-  Effect.gen(function* () {
-    const previewControls = yield* PreviewControlsRepo;
-    const previews = yield* PreviewsRepo;
-    const engineServiceActions = yield* ServiceActions;
-    const serviceActions = yield* ServiceActions;
-    const processes = yield* SessionProcessesRepo;
-    const sessions = yield* SessionsRepo;
-    const resources = yield* ResourceRuntime;
-    return {
-      resourceStopOf: (attemptId) =>
-        Effect.gen(function* () {
-          const launch = yield* processes.launchOf(attemptId);
-          if (launch === null) return null;
-          const attempt = yield* processes.byId(attemptId);
-          if (attempt === null) return null;
-          const session = yield* sessions
-            .byId(attempt.sessionId)
-            .pipe(Effect.orElseSucceed(() => null));
-          return session === null
-            ? null
-            : yield* resources.stoppedDependency(
-                session.projectId,
-                session.worktreeId,
-                launch.depends,
-              );
-        }),
-      touchActivity: previewControls.touchActivity,
-      idleCandidates: previewControls.idleCandidates,
-      stopIdle: engineServiceActions.stopIdlePreview,
-      snapshot: (id) =>
-        previews
-          .gatewaySnapshot(id)
-          .pipe(
-            Effect.map((read) =>
-              read === null || read.preview.state !== "kept" ? null : read.resolution,
-            ),
-          ),
-      snapshots: (ids) =>
-        previews
-          .gatewaySnapshots(ids)
-          .pipe(
-            Effect.map(
-              (read) =>
-                new Map(
-                  [...read].flatMap(([id, found]) =>
-                    found.preview.state !== "kept" ? [] : [[id, found.resolution] as const],
-                  ),
-                ),
-            ),
-          ),
-      ensureRunning: (request, claim) =>
-        serviceActions.ensurePreviewRunning(request, claim).pipe(
-          withSealantRequestPriority("interactive"),
-          Effect.catchTag("PreviewStartRefused", (refused) =>
-            Effect.logWarning("preview: a request-triggered start was refused").pipe(
-              Effect.annotateLogs({
-                previewId: request.previewId,
-                reason: refused.reason,
-                detail: refused.detail ?? "",
-              }),
-              Effect.andThen(Effect.fail(previewStartFailure(refused))),
-            ),
-          ),
-        ),
-    };
-  }),
-);

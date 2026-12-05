@@ -27,12 +27,7 @@ import { Sealant } from "@sealant/sdk";
 import { Effect, Layer } from "effect";
 
 import { ForwardAgent, forwardSockets } from "../src/forward-node.ts";
-import {
-  ForwardAdapter,
-  ForwardAdapterLive,
-  type ForwardDialRecord,
-  type ForwardTarget,
-} from "../src/forward.ts";
+import { ForwardAdapter, type ForwardDialRecord, type ForwardTarget } from "../src/forward.ts";
 
 const { positionals, values } = parseArgs({
   allowPositionals: true,
@@ -88,7 +83,7 @@ const platform = sealantPlatformMock({
       })),
     ),
 });
-const adapter = ForwardAdapterLive.pipe(Layer.provide(platform));
+const adapter = ForwardAdapter.layer.pipe(Layer.provide(platform));
 
 const write = (line: object) => appendFileSync(out, `${JSON.stringify({ series, ...line })}\n`);
 const dialLine = (record: ForwardDialRecord) => write(record);

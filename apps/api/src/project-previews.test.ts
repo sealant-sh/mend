@@ -39,7 +39,7 @@ import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "./budgets.ts";
 import { PreviewSetupConfig } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
-import { ProjectPreviews, ProjectPreviewsLive } from "./project-previews.ts";
+import { ProjectPreviews } from "./project-previews.ts";
 
 const PROJECT = ProjectId.make("fixed-project");
 const CHECKOUT = new Worktree({
@@ -81,7 +81,7 @@ const world = () => {
     storePath: "/store/project",
   });
   const runtime = ManagedRuntime.make(
-    ProjectPreviewsLive.pipe(
+    ProjectPreviews.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.mergeAll(

@@ -12,7 +12,7 @@ import {
   makeSlackSockets,
   reconnectDelayMs,
   SLACK_CLAIM_SWEEP_INTERVAL,
-  SlackSocketsLive,
+  SlackSocketsLayer,
 } from "./slack-worker.ts";
 
 const NOW = new Date("2026-09-23T10:00:00.000Z");
@@ -293,7 +293,7 @@ describe("the worker's Slack sockets", () => {
         });
         yield* Effect.gen(function* () {
           yield* Layer.build(
-            SlackSocketsLive.pipe(Layer.provide(Layer.merge(world.layer, claims))),
+            SlackSocketsLayer.pipe(Layer.provide(Layer.merge(world.layer, claims))),
           );
           yield* TestClock.adjust(0);
           expect(swept).toHaveLength(1);

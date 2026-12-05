@@ -58,6 +58,6 @@ export const refusedWhileRemoving = <A, E, R>(
  * each request as it is. The refusal is raised where the removal is met (`ProjectAccess`, or the
  * database's fence the error boundary reads).
  */
-export const RemovalFenceLive: Layer.Layer<RemovalFence> = Layer.succeed(RemovalFence)(
+export const RemovalFenceLayer: Layer.Layer<RemovalFence> = Layer.succeed(RemovalFence)(
   (httpEffect) => httpEffect,
 );

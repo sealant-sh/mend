@@ -12,7 +12,7 @@ import {
   UpgradeTicketsRepo,
 } from "@mend/db";
 import { tunnelListener } from "@mend/network/tunnel-client";
-import { ServiceHost, ServiceHostLive, WorkspaceCaller, LaunchActions } from "@mend/sessions";
+import { ServiceHost, WorkspaceCaller, LaunchActions } from "@mend/sessions";
 import {
   adapterLayer,
   type DialScript,
@@ -29,10 +29,10 @@ import { HttpRouter } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createTenancyWorld, ids } from "../../test/support/tenancy-harness.ts";
-import { ProjectAccessLive } from "../access.ts";
+import { ProjectAccess } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { ConnectionRegistry, makeConnectionRegistry } from "../connections.ts";
-import { SessionSteeringLive } from "../session-steering.ts";
+import { SessionSteering } from "../session-steering.ts";
 import { ServiceTunnelRoutes } from "./service-tunnel.ts";
 import { scopeOf, UrlBearers } from "./upgrade-tickets.ts";
 
@@ -68,7 +68,7 @@ const startTunnel = async (script: DialScript) => {
   });
   const adapter = adapterLayer(sealant.layer);
   const forwards = Layer.mock(ServiceForwardsRepo, { byId: () => Effect.succeed(null) });
-  const host = ServiceHostLive.pipe(
+  const host = ServiceHost.layer.pipe(
     Layer.provide(
       Layer.mergeAll(adapter, sealant.layer, forwards, Layer.mock(ServiceObservationsRepo, {})),
     ),
@@ -94,8 +94,8 @@ const startTunnel = async (script: DialScript) => {
       launchUnderWay: () => false,
     }),
   );
-  const authorization = SessionSteeringLive.pipe(
-    Layer.provideMerge(ProjectAccessLive),
+  const authorization = SessionSteering.layer.pipe(
+    Layer.provideMerge(ProjectAccess.layer),
     Layer.provideMerge(dependencies),
   );
   const server = createServer();

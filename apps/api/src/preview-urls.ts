@@ -6,7 +6,7 @@ import { Effect, Layer } from "effect";
 import { PreviewSetupConfig } from "./preview-config.ts";
 import { previewOriginOf } from "./preview-routing.ts";
 
-export const PreviewUrlsLive: Layer.Layer<
+export const PreviewUrlsLayer: Layer.Layer<
   PreviewUrls,
   never,
   PreviewSetupConfig | PreviewTailnetPortsRepo | PreviewsRepo

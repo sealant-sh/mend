@@ -311,13 +311,13 @@ export const loadPreviewSetup: Effect.Effect<
 export class PreviewSetupConfig extends Context.Service<
   PreviewSetupConfig,
   { readonly setup: PreviewSetup }
->()("@mend/api/PreviewSetupConfig") {}
-
-export const PreviewSetupConfigLive: Layer.Layer<
-  PreviewSetupConfig,
-  PreviewConfigRefused | Config.ConfigError,
-  NetworkConfig
-> = Layer.effect(
-  PreviewSetupConfig,
-  Effect.map(loadPreviewSetup, (setup) => ({ setup })),
-);
+>()("@mend/api/PreviewSetupConfig") {
+  static readonly layer: Layer.Layer<
+    PreviewSetupConfig,
+    PreviewConfigRefused | Config.ConfigError,
+    NetworkConfig
+  > = Layer.effect(
+    PreviewSetupConfig,
+    Effect.map(loadPreviewSetup, (setup) => ({ setup })),
+  );
+}

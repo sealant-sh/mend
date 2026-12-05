@@ -75,32 +75,32 @@ export class WorkspaceGitHooks extends Context.Service<
     /** Replaces whatever answered `mend land` before. */
     readonly registerLanding: (handler: WorkspaceLandHandler) => Effect.Effect<void>;
   }
->()("@mend/sessions/WorkspaceGitHooks") {}
-
-export const WorkspaceGitHooksLive: Layer.Layer<WorkspaceGitHooks> = Layer.effect(
-  WorkspaceGitHooks,
-  Effect.gen(function* () {
-    const registered = yield* Ref.make<WorkspaceGitHandlers | null>(null);
-    const landing = yield* Ref.make<WorkspaceLandHandler | null>(null);
-    return {
-      branchesPushed: (event) =>
-        Effect.flatMap(Ref.get(registered), (handlers) =>
-          handlers === null ? Effect.void : handlers.branchesPushed(event),
-        ),
-      agentEnded: (event) =>
-        Effect.flatMap(Ref.get(registered), (handlers) =>
-          handlers === null ? Effect.void : handlers.agentEnded(event),
-        ),
-      pullRequestOpened: (event) =>
-        Effect.flatMap(Ref.get(registered), (handlers) =>
-          handlers === null ? Effect.void : handlers.pullRequestOpened(event),
-        ),
-      register: (handlers) => Ref.set(registered, handlers),
-      landRequested: (sessionId, requestedBy) =>
-        Effect.flatMap(Ref.get(landing), (handler) =>
-          handler === null ? Effect.succeed(NO_LANDING) : handler(sessionId, requestedBy ?? null),
-        ),
-      registerLanding: (handler) => Ref.set(landing, handler),
-    };
-  }),
-);
+>()("@mend/sessions/WorkspaceGitHooks") {
+  static readonly layer: Layer.Layer<WorkspaceGitHooks> = Layer.effect(
+    WorkspaceGitHooks,
+    Effect.gen(function* () {
+      const registered = yield* Ref.make<WorkspaceGitHandlers | null>(null);
+      const landing = yield* Ref.make<WorkspaceLandHandler | null>(null);
+      return {
+        branchesPushed: (event) =>
+          Effect.flatMap(Ref.get(registered), (handlers) =>
+            handlers === null ? Effect.void : handlers.branchesPushed(event),
+          ),
+        agentEnded: (event) =>
+          Effect.flatMap(Ref.get(registered), (handlers) =>
+            handlers === null ? Effect.void : handlers.agentEnded(event),
+          ),
+        pullRequestOpened: (event) =>
+          Effect.flatMap(Ref.get(registered), (handlers) =>
+            handlers === null ? Effect.void : handlers.pullRequestOpened(event),
+          ),
+        register: (handlers) => Ref.set(registered, handlers),
+        landRequested: (sessionId, requestedBy) =>
+          Effect.flatMap(Ref.get(landing), (handler) =>
+            handler === null ? Effect.succeed(NO_LANDING) : handler(sessionId, requestedBy ?? null),
+          ),
+        registerLanding: (handler) => Ref.set(landing, handler),
+      };
+    }),
+  );
+}

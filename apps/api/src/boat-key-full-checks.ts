@@ -31,72 +31,69 @@ export class BoatKeyFullChecks extends Context.Service<
     /** When the check of the account this server is running started; null when none is. */
     readonly runningSince: (sealantBoatAccountId: string) => Effect.Effect<Date | null>;
   }
->()("@mend/api/BoatKeyFullChecks") {}
+>()("@mend/api/BoatKeyFullChecks") {
+  static readonly layer: Layer.Layer<BoatKeyFullChecks, never, SealantClients | EventPublisher> =
+    Layer.effect(
+      BoatKeyFullChecks,
+      Effect.gen(function* () {
+        const clients = yield* SealantClients;
+        const publisher = yield* EventPublisher;
+        const fibers = yield* FiberMap.make<
+          string,
+          BoatKeyProof,
+          BoatAccountRefusal | SealantPlatformError
+        >();
+        const started = new Map<string, Date>();
+
+        const fiberFor = Effect.fnUntraced(function* (account: string, organizationId: string) {
+          const running = yield* FiberMap.get(fibers, account);
+          if (Option.isSome(running)) return running.value;
+          const announce = publisher.publish({ type: "boat-key", organizationId });
+          started.set(account, yield* DateTime.nowAsDate);
+          const fiber = yield* FiberMap.run(
+            fibers,
+            account,
+            clients.proveBoatAccount(account).pipe(
+              Effect.tapError((error) =>
+                Effect.logInfo(
+                  `boat key: full check of Sealant account ${account} not run · ${error._tag} · ${error.message}`,
+                ),
+              ),
+              Effect.ensuring(
+                Effect.sync(() => started.delete(account)).pipe(Effect.andThen(announce)),
+              ),
+            ),
+          );
+          yield* announce;
+          return fiber;
+        });
+
+        const run = Effect.fn("BoatKeyFullChecks.run")(function* (
+          account: string,
+          organizationId: string,
+        ) {
+          const fiber = yield* fiberFor(account, organizationId);
+          const answered = yield* Fiber.await(fiber).pipe(
+            Effect.timeoutOption(yield* FullCheckAnswerWait),
+          );
+          if (Option.isNone(answered)) {
+            const since = started.get(account) ?? (yield* DateTime.nowAsDate);
+            return { _tag: "running", since } satisfies BoatFullCheckRun;
+          }
+          const exit = answered.value;
+          if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
+          return { _tag: "finished", proof: exit.value } satisfies BoatFullCheckRun;
+        });
+
+        const runningSince = (account: string) => Effect.sync(() => started.get(account) ?? null);
+
+        return { run, runningSince };
+      }),
+    );
+}
 
 /** How long a request waits for a full check's answer before answering it as running. */
 export const FullCheckAnswerWait = Context.Reference<Duration.Input>(
   "@mend/api/FullCheckAnswerWait",
   { defaultValue: () => Duration.seconds(3) },
-);
-
-export const BoatKeyFullChecksLive: Layer.Layer<
-  BoatKeyFullChecks,
-  never,
-  SealantClients | EventPublisher
-> = Layer.effect(
-  BoatKeyFullChecks,
-  Effect.gen(function* () {
-    const clients = yield* SealantClients;
-    const publisher = yield* EventPublisher;
-    const fibers = yield* FiberMap.make<
-      string,
-      BoatKeyProof,
-      BoatAccountRefusal | SealantPlatformError
-    >();
-    const started = new Map<string, Date>();
-
-    const fiberFor = Effect.fnUntraced(function* (account: string, organizationId: string) {
-      const running = yield* FiberMap.get(fibers, account);
-      if (Option.isSome(running)) return running.value;
-      const announce = publisher.publish({ type: "boat-key", organizationId });
-      started.set(account, yield* DateTime.nowAsDate);
-      const fiber = yield* FiberMap.run(
-        fibers,
-        account,
-        clients.proveBoatAccount(account).pipe(
-          Effect.tapError((error) =>
-            Effect.logInfo(
-              `boat key: full check of Sealant account ${account} not run · ${error._tag} · ${error.message}`,
-            ),
-          ),
-          Effect.ensuring(
-            Effect.sync(() => started.delete(account)).pipe(Effect.andThen(announce)),
-          ),
-        ),
-      );
-      yield* announce;
-      return fiber;
-    });
-
-    const run = Effect.fn("BoatKeyFullChecks.run")(function* (
-      account: string,
-      organizationId: string,
-    ) {
-      const fiber = yield* fiberFor(account, organizationId);
-      const answered = yield* Fiber.await(fiber).pipe(
-        Effect.timeoutOption(yield* FullCheckAnswerWait),
-      );
-      if (Option.isNone(answered)) {
-        const since = started.get(account) ?? (yield* DateTime.nowAsDate);
-        return { _tag: "running", since } satisfies BoatFullCheckRun;
-      }
-      const exit = answered.value;
-      if (Exit.isFailure(exit)) return yield* Effect.failCause(exit.cause);
-      return { _tag: "finished", proof: exit.value } satisfies BoatFullCheckRun;
-    });
-
-    const runningSince = (account: string) => Effect.sync(() => started.get(account) ?? null);
-
-    return { run, runningSince };
-  }),
 );

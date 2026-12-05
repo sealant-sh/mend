@@ -34,14 +34,13 @@ import {
 import { SealantPlatformError, PersonLayoutPlatform } from "@mend/sealant";
 import {
   AccessPoliciesStandard,
-  CaptureRuntimeOff,
+  CaptureRuntime,
   HarnessStateNotFoundError,
-  PreviewUrlsNone,
+  PreviewUrls,
   SessionEngineLayer,
-  SessionRepositoryLocalLive,
+  SessionRepository,
   WorkspaceGitHooks,
-  WorkspaceGitHooksLive,
-  WorkspaceHostUserNamespacesUnobserved,
+  WorkspaceHostUserNamespaces,
   SessionCreateActions,
   LaunchActions,
   TerminalActions,
@@ -61,10 +60,10 @@ import { Deferred, Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
 import { MaintenanceActions } from "../src/engine/actions/maintenance-actions.ts";
-import { HarnessLayoutConfigShared } from "../src/harness-layout-steps.ts";
+import { HarnessLayoutConfig } from "../src/harness-layout-steps.ts";
 import { HARNESS_UPDATES_OFF_ENV, NO_PAGER_ENV } from "../src/harness-seeds.ts";
-import { ResourceRuntimeNone } from "../src/resources/runtime.ts";
-import { ResourceStatusReadsNone } from "../src/resources/status-reads.ts";
+import { ResourceRuntime } from "../src/resources/runtime.ts";
+import { ResourceStatusReads } from "../src/resources/status-reads.ts";
 import { WorktreeReads } from "../src/worktree-reads.ts";
 import { engineServices } from "./engine/engine-services.ts";
 import {
@@ -356,7 +355,7 @@ describe("SessionEngine", () => {
           agentEnded: (event) =>
             inner.agentEnded(event).pipe(Effect.andThen(Deferred.succeed(ended, undefined))),
         })),
-      ).pipe(Layer.provide(WorkspaceGitHooksLive));
+      ).pipe(Layer.provide(WorkspaceGitHooks.layer));
       yield* withPreparedEngineEffect(
         (world, tmp) => setup(tmp, world),
         (world, tmp, project) =>
@@ -1115,7 +1114,7 @@ describe("SessionEngine", () => {
       ),
       Layer.provide(testDrainPolicy()),
       Layer.provide(
-        SessionRepositoryLocalLive.pipe(
+        SessionRepository.layerLocal.pipe(
           Layer.provide(storeLayer),
           Layer.provide(projectsLayer(world)),
         ),
@@ -1135,11 +1134,11 @@ describe("SessionEngine", () => {
         ),
       ),
       Layer.provide(Layer.merge(serviceHostStubLayer, forwardAdapterReadyLayer)),
-      Layer.provide(Layer.merge(PreviewUrlsNone, networkConfigLayer)),
+      Layer.provide(Layer.merge(PreviewUrls.layerNone, networkConfigLayer)),
       Layer.provide(sessionSocketStubLayer),
       Layer.provide(SessionChannelTokensRepo.layerMemory),
       Layer.provide(DeploymentConfig.layerColocated),
-      Layer.provide(Layer.merge(CaptureRuntimeOff, Layer.mock(CaptureRetentionRepo, {}))),
+      Layer.provide(Layer.merge(CaptureRuntime.layerOff, Layer.mock(CaptureRetentionRepo, {}))),
       Layer.provide(mendKeysStubLayer),
       Layer.provide(
         // One merged provide: `pipe` is typed to 20 operators and this list outgrew it.
@@ -1163,7 +1162,7 @@ describe("SessionEngine", () => {
           hotWorkspacesEmptyLayer,
           boatKeysLayer(),
           organizationRuntimesLayer(),
-          WorkspaceHostUserNamespacesUnobserved,
+          WorkspaceHostUserNamespaces.layerUnobserved,
         ),
       ),
       Layer.provide(
@@ -1176,7 +1175,7 @@ describe("SessionEngine", () => {
           userDotfilesStubLayer,
           gitAuthorStubLayer,
           agentLoginsLayerOf(),
-          WorkspaceGitHooksLive,
+          WorkspaceGitHooks.layer,
           dotfilesStoreStubLayer,
           dotfilesClonerLayer(),
           skillsStubLayer,
@@ -1195,9 +1194,9 @@ describe("SessionEngine", () => {
           makeImportedConversationsMemory().layer,
           harnessLayoutReposMemory(),
           PersonLayoutPlatform.layerNone,
-          HarnessLayoutConfigShared,
-          ResourceRuntimeNone,
-          ResourceStatusReadsNone,
+          HarnessLayoutConfig.layerShared,
+          ResourceRuntime.layerNone,
+          ResourceStatusReads.layerNone,
           Layer.mock(WorktreeReads, {}),
         ),
       ),

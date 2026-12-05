@@ -14,7 +14,6 @@ import {
   STOPPED_NOT_MEMBER,
   EXECUTOR_RETIRED,
   WorkspaceGitHooks,
-  WorkspaceGitHooksLive,
   type SessionEngineServices,
 } from "@mend/sessions";
 import { type StoreServices } from "@mend/store";
@@ -177,7 +176,7 @@ const joinByAnotherPersonEffect = (
             ),
           ),
       })),
-    ).pipe(Layer.provide(WorkspaceGitHooksLive));
+    ).pipe(Layer.provide(WorkspaceGitHooks.layer));
     const workspaceLayer: Layer.Layer<SealantPlatformServices> = sealantPlatformFrom(
       Effect.map(sealantPlatform, (inner) => ({
         ...inner,

@@ -43,7 +43,7 @@ const SESSION_USAGE =
   "mend resource list · add <name> --preset <p> --version <v> or --image <ref> --port name=port[/udp] · start <name> --project|--worktree [--restart] · stop <name> [--project|--worktree] · use <name> project|worktree|off · remove <name> --project|--worktree · reset <name> [--target shared|own] · load <name> · env";
 
 /** Serve the helper through its authenticated session channel. */
-export const ResourcesChannelLive: Layer.Layer<
+export const ResourcesChannelLayer: Layer.Layer<
   never,
   never,
   | Resources

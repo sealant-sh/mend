@@ -20,7 +20,7 @@ const SPENT: Record<"accepted" | "revoked" | "expired", string> = {
  * its first account, which becomes the organization's owner and the operator. Everyone after
  * registers through an open invitation link, bound to an email when the owner chose one.
  */
-export const RegistrationPolicyLive: Layer.Layer<
+export const RegistrationPolicyLayer: Layer.Layer<
   RegistrationPolicy,
   never,
   AuditEventsRepo | UsersRepo | OrganizationInvitationsRepo | OrganizationsRepo

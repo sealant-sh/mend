@@ -41,8 +41,8 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ProjectAccessLive } from "../access.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
+import { ProjectAccess } from "../access.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { ProofArtifactsGroupLive } from "./proof-artifacts.ts";
 
 const postgres = postgresTestConfig();
@@ -66,7 +66,7 @@ const repos = Layer.mergeAll(
 ).pipe(Layer.provideMerge(db));
 const root = await mkdtemp(join(tmpdir(), "mend-proof-http-"));
 const services = Layer.mergeAll(
-  ProjectAccessLive.pipe(Layer.provideMerge(repos)),
+  ProjectAccess.layer.pipe(Layer.provideMerge(repos)),
   BlobStore.layerFs(root),
 );
 const runtime = ManagedRuntime.make(services);
@@ -86,7 +86,7 @@ const app = HttpApiBuilder.layer(HttpApi.make("mend").add(proofArtifactsGroup).p
   Layer.provide(auth),
   Layer.provide(services),
   Layer.provide(HttpServer.layerServices),
-  Layer.provide(RemovalFenceLive),
+  Layer.provide(RemovalFenceLayer),
 );
 const { handler, dispose } = HttpRouter.toWebHandler(app, { disableLogger: true });
 const request = async (path: string, account = "proof-reader", method = "GET", range?: string) =>

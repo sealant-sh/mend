@@ -22,7 +22,7 @@ import { ConfigProvider, Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { MendRunExecutor, MendRunExecutorLive } from "../src/executor/mend-run.ts";
+import { MendRunExecutor } from "../src/executor/mend-run.ts";
 import { ExecutorTransport } from "../src/executor/transport.ts";
 
 const pg = postgresTestConfig();
@@ -104,7 +104,7 @@ const transport = Layer.succeed(ExecutorTransport, {
   revoke: () => Effect.die("Purge deletes grants with the volume"),
   mcp: () => Effect.die("Remove must not call tools"),
 });
-const services = MendRunExecutorLive.pipe(
+const services = MendRunExecutor.layer.pipe(
   Layer.provide(
     Layer.succeed(ExecutorIdentity, {
       prepare: () => Effect.die("Remove must not prepare SSO"),

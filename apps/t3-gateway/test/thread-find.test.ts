@@ -28,14 +28,14 @@ import { AttachmentUploads } from "../src/attachment-uploads.ts";
 import { GRANTED_SCOPES } from "../src/auth.ts";
 import { GatewayConfig } from "../src/config.ts";
 import { GatewayEnvironment, makeGatewayEnvironment } from "../src/environment.ts";
-import { FindParser, FindParserLive, PARSED_TEXT_LIMIT } from "../src/find-parser.ts";
-import { Projections, ProjectionsLive, type PersonHub, type ThreadSnapshot } from "../src/hub.ts";
-import { RpcScopeAuthorizationLive } from "../src/rpc-scopes.ts";
+import { FindParser, PARSED_TEXT_LIMIT } from "../src/find-parser.ts";
+import { Projections, type PersonHub, type ThreadSnapshot } from "../src/hub.ts";
+import { RpcScopeAuthorizationLayer } from "../src/rpc-scopes.ts";
 import { GatewayRpcHandlers } from "../src/rpc.ts";
 import { findsInThread } from "../src/server-config.ts";
-import { MendClientFetchLive } from "../src/server.ts";
+import { MendClientFetchLayer } from "../src/server.ts";
 import { SocketBearer } from "../src/socket-bearer.ts";
-import { GatewayStateLive } from "../src/state-layer.ts";
+import { GatewayStateLayer } from "../src/state-layer.ts";
 import { type BearerSession } from "../src/state.ts";
 import { FIND_CACHE_LIMITS, makeThreadFinder } from "../src/thread-find.ts";
 import { afterAll, assert, describe, it, vi } from "./support/effect-vitest.ts";
@@ -47,7 +47,7 @@ import { testBearerSession } from "./support/stubs.ts";
 
 // One pool for the file: a pool's first parse boots a worker that loads the parser's whole module
 // graph, which costs more than most of these tests.
-const parsers = ManagedRuntime.make(FindParserLive);
+const parsers = ManagedRuntime.make(FindParser.layer);
 afterAll(() => parsers.dispose());
 const findParser = await parsers.runPromise(FindParser);
 const sharedParser = Layer.succeed(FindParser, findParser);
@@ -664,11 +664,11 @@ const assetUrls: AssetUrls["Service"] = {
 };
 
 const projectionsOver = (mendUrl: URL) =>
-  ProjectionsLive.pipe(
+  Projections.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
-        MendClientFetchLive,
-        GatewayStateLive,
+        MendClientFetchLayer,
+        GatewayStateLayer,
         sharedParser,
         Socket.layerWebSocketConstructorGlobal,
       ),
@@ -687,7 +687,7 @@ const projectionsOver = (mendUrl: URL) =>
 const deviceClient = (session: BearerSession, hub: PersonHub) =>
   RpcTest.makeClient(WsRpcGroup).pipe(
     Effect.provide(
-      Layer.mergeAll(GatewayRpcHandlers, RpcScopeAuthorizationLive).pipe(
+      Layer.mergeAll(GatewayRpcHandlers, RpcScopeAuthorizationLayer).pipe(
         Layer.provide(
           Layer.mergeAll(
             // A device the gateway granted every scope it grants.

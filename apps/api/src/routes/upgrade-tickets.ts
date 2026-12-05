@@ -89,7 +89,7 @@ const addressed = (request: UpgradeTicketRequest): boolean => {
   }
 };
 
-export const UpgradeTicketsGroupLive = HttpApiBuilder.group(MendApi, "upgradeTickets", (handlers) =>
+export const UpgradeTicketsHandlers = HttpApiBuilder.group(MendApi, "upgradeTickets", (handlers) =>
   handlers.handle("mint", ({ payload }) =>
     Effect.gen(function* () {
       if (!addressed(payload)) {
@@ -135,40 +135,40 @@ interface TerminalAddress {
 export class TerminalProjects extends Context.Service<
   TerminalProjects,
   { readonly listed: (address: TerminalAddress) => Effect.Effect<boolean> }
->()("@mend/api/TerminalProjects") {}
+>()("@mend/api/TerminalProjects") {
+  static readonly layer: Layer.Layer<
+    TerminalProjects,
+    never,
+    SessionsRepo | ProjectsRepo | SessionProcessesRepo
+  > = Layer.effect(
+    TerminalProjects,
+    Effect.gen(function* () {
+      const projects = yield* ProjectsRepo;
+      const processes = yield* SessionProcessesRepo;
+      const sessions = yield* SessionsRepo;
+      const listed = Effect.fnUntraced(function* (address: TerminalAddress) {
+        const sessionId =
+          address.session !== undefined
+            ? SessionId.make(address.session)
+            : address.process !== undefined
+              ? ((yield* processes.byId(SessionProcessId.make(address.process)))?.sessionId ?? null)
+              : null;
+        if (sessionId === null) return false;
+        const session = yield* sessions
+          .byId(sessionId)
+          .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
+        if (session === null) return false;
+        return yield* projects.byId(session.projectId).pipe(
+          Effect.as(true),
+          Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(false)),
+        );
+      });
+      return { listed };
+    }),
+  );
+}
 
-export const TerminalProjectsLive: Layer.Layer<
-  TerminalProjects,
-  never,
-  SessionsRepo | ProjectsRepo | SessionProcessesRepo
-> = Layer.effect(
-  TerminalProjects,
-  Effect.gen(function* () {
-    const projects = yield* ProjectsRepo;
-    const processes = yield* SessionProcessesRepo;
-    const sessions = yield* SessionsRepo;
-    const listed = Effect.fnUntraced(function* (address: TerminalAddress) {
-      const sessionId =
-        address.session !== undefined
-          ? SessionId.make(address.session)
-          : address.process !== undefined
-            ? ((yield* processes.byId(SessionProcessId.make(address.process)))?.sessionId ?? null)
-            : null;
-      if (sessionId === null) return false;
-      const session = yield* sessions
-        .byId(sessionId)
-        .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
-      if (session === null) return false;
-      return yield* projects.byId(session.projectId).pipe(
-        Effect.as(true),
-        Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(false)),
-      );
-    });
-    return { listed };
-  }),
-);
-
-export const UpgradeTicketExchangeGroupLive = HttpApiBuilder.group(
+export const UpgradeTicketExchangeHandlers = HttpApiBuilder.group(
   MendApi,
   "upgradeTicketExchange",
   (handlers) =>
@@ -236,18 +236,18 @@ export const UpgradeTicketExchangeGroupLive = HttpApiBuilder.group(
 export class UrlBearers extends Context.Service<
   UrlBearers,
   { readonly mode: "accept" | "refuse" }
->()("@mend/api/UrlBearers") {}
-
-export const UrlBearersLive: Layer.Layer<UrlBearers, Config.ConfigError> = Layer.effect(
-  UrlBearers,
-  Effect.gen(function* () {
-    const mode = yield* Config.schema(
-      Schema.Literals(["accept", "refuse"]),
-      "MEND_URL_BEARERS",
-    ).pipe(Config.withDefault("accept" as const));
-    return { mode };
-  }),
-);
+>()("@mend/api/UrlBearers") {
+  static readonly layer: Layer.Layer<UrlBearers, Config.ConfigError> = Layer.effect(
+    UrlBearers,
+    Effect.gen(function* () {
+      const mode = yield* Config.schema(
+        Schema.Literals(["accept", "refuse"]),
+        "MEND_URL_BEARERS",
+      ).pipe(Config.withDefault("accept" as const));
+      return { mode };
+    }),
+  );
+}
 
 export interface UpgradeCaller {
   readonly userId: string;

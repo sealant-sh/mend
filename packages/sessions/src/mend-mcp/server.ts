@@ -19,28 +19,10 @@ import {
 import type { SessionPages } from "./session-pages.ts";
 import { MEND_TOOLKITS, MEND_TOOLKITS_WITHOUT_SCREENS, type MendMcpServices } from "./toolkits.ts";
 
-export class MendMcp extends Context.Service<
-  MendMcp,
-  {
-    readonly handle: (request: Request, caller: ChannelCaller) => Effect.Effect<Response>;
-    readonly endSession: (sessionId: SessionId) => Effect.Effect<void>;
-  }
->()("@mend/sessions/MendMcp") {}
-
-// Effect's HTTP MCP transport keeps every session until a DELETE, and a killed bridge sends none.
-export const MCP_SESSION_IDLE = Duration.minutes(30);
-
-const MCP_SESSION_HEADER = "mcp-session-id";
-
-/** How long an MCP session may go unheard before Mend ends it: `MEND_MCP_SESSION_IDLE`. */
-const SessionIdleConfig = Config.Duration("MEND_MCP_SESSION_IDLE").pipe(
-  Config.withDefault(MCP_SESSION_IDLE),
-);
-
 /**
  * Mend's MCP server over one set of toolkits. Which toolkits it serves is the implementation's
- * choice, not configuration: production has two, {@link MendMcpLive} and
- * {@link MendMcpWithoutScreensLive}, and a test may serve its own beside them.
+ * choice, not configuration: production has two, {@link MendMcp.layer} and
+ * {@link MendMcp.layerWithoutScreens}, and a test may serve its own beside them.
  */
 export const mendMcpServing = <R>(
   toolkits: Layer.Layer<never, never, R>,
@@ -152,15 +134,33 @@ export const mendMcpServing = <R>(
     }),
   );
 
-export const MendMcpLive: Layer.Layer<
+export class MendMcp extends Context.Service<
   MendMcp,
-  Config.ConfigError,
-  SessionChannelRegistry | MendMcpServices
-> = mendMcpServing(MEND_TOOLKITS);
+  {
+    readonly handle: (request: Request, caller: ChannelCaller) => Effect.Effect<Response>;
+    readonly endSession: (sessionId: SessionId) => Effect.Effect<void>;
+  }
+>()("@mend/sessions/MendMcp") {
+  static readonly layer: Layer.Layer<
+    MendMcp,
+    Config.ConfigError,
+    SessionChannelRegistry | MendMcpServices
+  > = mendMcpServing(MEND_TOOLKITS);
 
-/** Mend's MCP server in a process that builds no `Screens` (MEND_MODE=worker). */
-export const MendMcpWithoutScreensLive: Layer.Layer<
-  MendMcp,
-  Config.ConfigError,
-  SessionChannelRegistry | SessionPages | ExecutorCallRelay | AccessPolicies
-> = mendMcpServing(MEND_TOOLKITS_WITHOUT_SCREENS);
+  /** Mend's MCP server in a process that builds no `Screens` (MEND_MODE=worker). */
+  static readonly layerWithoutScreens: Layer.Layer<
+    MendMcp,
+    Config.ConfigError,
+    SessionChannelRegistry | SessionPages | ExecutorCallRelay | AccessPolicies
+  > = mendMcpServing(MEND_TOOLKITS_WITHOUT_SCREENS);
+}
+
+// Effect's HTTP MCP transport keeps every session until a DELETE, and a killed bridge sends none.
+export const MCP_SESSION_IDLE = Duration.minutes(30);
+
+const MCP_SESSION_HEADER = "mcp-session-id";
+
+/** How long an MCP session may go unheard before Mend ends it: `MEND_MCP_SESSION_IDLE`. */
+const SessionIdleConfig = Config.Duration("MEND_MCP_SESSION_IDLE").pipe(
+  Config.withDefault(MCP_SESSION_IDLE),
+);

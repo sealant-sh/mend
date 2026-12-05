@@ -65,11 +65,11 @@ import { HttpServerRequest } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
-import { BoatKeyFullChecksLive } from "../boat-key-full-checks.ts";
+import { BoatKeyFullChecks } from "../boat-key-full-checks.ts";
 import { ExposureConfig } from "../exposure.ts";
 import { loginOf } from "../github-identity.ts";
 import { instanceIdOf } from "../instance-id.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AccessKeysGroupLive } from "./access-keys.ts";
 import {
@@ -80,16 +80,16 @@ import {
 import { AgentMemoryGroupLive } from "./agent-memory.ts";
 import { BoatKeyGroupLive, PersonBoatKeyGroupLive } from "./boat-key.ts";
 import { ConversationsGroupLive } from "./conversations.ts";
-import { DevicePairingLive } from "./devices.ts";
+import { DevicePairingLayer } from "./devices.ts";
 import { DopplerGroupLive } from "./doppler.ts";
 import { ExecutorGroupLive } from "./executor.ts";
 import { FoldersGroupLive } from "./folders.ts";
-import { GithubGroupLive } from "./github.ts";
+import { GithubHandlers } from "./github.ts";
 import { HandoffsGroupLive } from "./handoffs.ts";
 import { HarnessModelsGroupLive } from "./harness-models.ts";
 import { LandingsGroupLive } from "./landing.ts";
 import { ProjectLocalWorktreesGroupLive } from "./local-worktrees.ts";
-import { MachineGroupLive, ServerBoatKeyGroupLive } from "./machine.ts";
+import { MachineHandlers, ServerBoatKeyHandlers } from "./machine.ts";
 import { McpAppsGroupLive } from "./mcp-apps.ts";
 import { McpServersGroupLive } from "./mcp-servers.ts";
 import { OperatorGroupLive } from "./operator.ts";
@@ -113,7 +113,7 @@ import { SecretFilesGroupLive } from "./secret-files.ts";
 import { SessionStartsGroupLive } from "./session-starts.ts";
 import { SkillsGroupLive } from "./skills.ts";
 import { SlackGroupLive } from "./slack.ts";
-import { UpgradeTicketExchangeGroupLive, UpgradeTicketsGroupLive } from "./upgrade-tickets.ts";
+import { UpgradeTicketExchangeHandlers, UpgradeTicketsHandlers } from "./upgrade-tickets.ts";
 import {
   DotfilesGroupLive,
   GitKeysGroupLive,
@@ -136,7 +136,7 @@ import { WorktreesGroupLive } from "./worktrees.ts";
  * Resolves the caller (a sign-in, a paired device or an access key) and provides CurrentUser. A
  * request made with an access key also provides it to the audit log (docs/adr/0023, "Audit").
  */
-const AuthenticationLive = Layer.effect(AuthMiddleware)(
+const AuthenticationLayer = Layer.effect(AuthMiddleware)(
   Effect.gen(function* () {
     const auth = yield* Auth;
     return (httpEffect) =>
@@ -165,7 +165,7 @@ const AuthenticationLive = Layer.effect(AuthMiddleware)(
 );
 
 /** docs/adr/0023-access-keys.md, decision 6: an access key never creates or manages credentials. */
-const PersonCredentialOnlyLive = Layer.succeed(PersonCredentialOnly)((httpEffect) =>
+const PersonCredentialOnlyLayer = Layer.succeed(PersonCredentialOnly)((httpEffect) =>
   Effect.gen(function* () {
     if (accessKeyIdOf((yield* CurrentUser).credential) !== undefined) {
       return yield* new AccessKeyRefused({
@@ -178,27 +178,32 @@ const PersonCredentialOnlyLive = Layer.succeed(PersonCredentialOnly)((httpEffect
 );
 
 /** docs/adr/0023-access-keys.md, decision 10: an access key never acts as the operator. */
-const OperatorPersonCredentialOnlyLive = Layer.succeed(OperatorPersonCredentialOnly)((httpEffect) =>
-  Effect.gen(function* () {
-    if (accessKeyIdOf((yield* CurrentUser).credential) !== undefined) {
-      return yield* new AccessKeyRefused({
-        message:
-          "An access key cannot perform operator actions. Sign in to Mend, or use a CLI signed in with mend login.",
-      });
-    }
-    return yield* httpEffect;
-  }),
+const OperatorPersonCredentialOnlyLayer = Layer.succeed(OperatorPersonCredentialOnly)(
+  (httpEffect) =>
+    Effect.gen(function* () {
+      if (accessKeyIdOf((yield* CurrentUser).credential) !== undefined) {
+        return yield* new AccessKeyRefused({
+          message:
+            "An access key cannot perform operator actions. Sign in to Mend, or use a CLI signed in with mend login.",
+        });
+      }
+      return yield* httpEffect;
+    }),
 );
 
 /** Every middleware a protected endpoint can declare, provided together wherever one is. */
-export const AuthMiddlewareLive: Layer.Layer<
+export const AuthMiddlewareLayer: Layer.Layer<
   AuthMiddleware | PersonCredentialOnly | OperatorPersonCredentialOnly,
   never,
   Auth
-> = Layer.mergeAll(AuthenticationLive, PersonCredentialOnlyLive, OperatorPersonCredentialOnlyLive);
+> = Layer.mergeAll(
+  AuthenticationLayer,
+  PersonCredentialOnlyLayer,
+  OperatorPersonCredentialOnlyLayer,
+);
 
 /** The version and instance it reports are read once, when the server builds: a bad value stops it. */
-export const HealthGroupLive = HttpApiBuilder.group(MendApi, "health", (handlers) =>
+export const HealthHandlers = HttpApiBuilder.group(MendApi, "health", (handlers) =>
   Effect.gen(function* () {
     const version = yield* Config.String("MEND_VERSION").pipe(
       Config.orElse(() => Config.succeed("dev")),
@@ -249,7 +254,7 @@ export const HealthGroupLive = HttpApiBuilder.group(MendApi, "health", (handlers
 );
 
 /** Public by design: the login page asks this before anyone is signed in. */
-export const InstanceGroupLive = HttpApiBuilder.group(MendApi, "instance", (handlers) =>
+export const InstanceHandlers = HttpApiBuilder.group(MendApi, "instance", (handlers) =>
   handlers.handle("get", () =>
     Effect.gen(function* () {
       const users = yield* UsersRepo;
@@ -262,7 +267,7 @@ export const InstanceGroupLive = HttpApiBuilder.group(MendApi, "instance", (hand
   ),
 );
 
-export const SealantGroupLive = HttpApiBuilder.group(MendApi, "sealant", (handlers) =>
+export const SealantHandlers = HttpApiBuilder.group(MendApi, "sealant", (handlers) =>
   handlers.handle("connection", () =>
     Effect.gen(function* () {
       const sealantControlPlane = yield* SealantControlPlane;
@@ -305,7 +310,7 @@ const keepGithubLogin = (userId: string, account: ConnectedAccount, secret: stri
     ),
   );
 
-export const AccountsGroupLive = HttpApiBuilder.group(MendApi, "accounts", (handlers) =>
+export const AccountsHandlers = HttpApiBuilder.group(MendApi, "accounts", (handlers) =>
   handlers
     .handle("identity", () =>
       Effect.gen(function* () {
@@ -442,7 +447,7 @@ export const AccountsGroupLive = HttpApiBuilder.group(MendApi, "accounts", (hand
     ),
 );
 
-export const IssuesGroupLive = HttpApiBuilder.group(MendApi, "issues", (handlers) =>
+export const IssuesHandlers = HttpApiBuilder.group(MendApi, "issues", (handlers) =>
   handlers
     .handle("list", () =>
       Effect.gen(function* () {
@@ -497,7 +502,7 @@ const briefOfIssue = (id: (typeof IssueDetail.Type)["issue"]["id"]) =>
     return { brief, change };
   });
 
-export const BriefsGroupLive = HttpApiBuilder.group(MendApi, "briefs", (handlers) =>
+export const BriefsHandlers = HttpApiBuilder.group(MendApi, "briefs", (handlers) =>
   handlers
     .handle("byIssue", ({ params }) =>
       Effect.gen(function* () {
@@ -594,7 +599,7 @@ const asCaller = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
     return yield* effect.pipe(asSealantUser(caller.user.id));
   });
 
-export const RunsGroupLive = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
+export const RunsHandlers = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
   handlers
     .handle("detail", ({ params }) =>
       asCaller(
@@ -763,7 +768,7 @@ const forgetCallingDevice = Effect.gen(function* () {
   if (deviceTokenId !== undefined) yield* (yield* PushDevicesRepo).forget(deviceTokenId);
 });
 
-export const DevicesGroupLive = HttpApiBuilder.group(MendApi, "devices", (handlers) =>
+export const DevicesHandlers = HttpApiBuilder.group(MendApi, "devices", (handlers) =>
   handlers
     .handle("register", ({ payload }) =>
       Effect.gen(function* () {
@@ -801,16 +806,16 @@ export const DevicesGroupLive = HttpApiBuilder.group(MendApi, "devices", (handle
 );
 
 /** Every group implementation plus the API registration, ready for the boundary. */
-export const MendApiLive = HttpApiBuilder.layer(MendApi).pipe(
+export const MendApiLayer = HttpApiBuilder.layer(MendApi).pipe(
   // `pipe` takes at most twenty steps; the identity groups ride one merged layer.
   Layer.provide(
     Layer.mergeAll(
-      HealthGroupLive,
-      InstanceGroupLive,
-      MachineGroupLive,
-      ServerBoatKeyGroupLive,
-      SealantGroupLive,
-      AccountsGroupLive,
+      HealthHandlers,
+      InstanceHandlers,
+      MachineHandlers,
+      ServerBoatKeyHandlers,
+      SealantHandlers,
+      AccountsHandlers,
       PersonSettingsGroupLive,
       WorkspaceSshGroupLive,
       OrganizationGroupLive,
@@ -819,7 +824,7 @@ export const MendApiLive = HttpApiBuilder.layer(MendApi).pipe(
       SlackGroupLive,
       // One set of running full checks for the organization's keys and people's own (SLNT-784).
       Layer.merge(BoatKeyGroupLive, PersonBoatKeyGroupLive).pipe(
-        Layer.provide(BoatKeyFullChecksLive),
+        Layer.provide(BoatKeyFullChecks.layer),
       ),
       FoldersGroupLive,
       OperatorGroupLive,
@@ -840,9 +845,9 @@ export const MendApiLive = HttpApiBuilder.layer(MendApi).pipe(
       HarnessModelsGroupLive,
     ),
   ),
-  Layer.provide(IssuesGroupLive),
-  Layer.provide(BriefsGroupLive),
-  Layer.provide(RunsGroupLive),
+  Layer.provide(IssuesHandlers),
+  Layer.provide(BriefsHandlers),
+  Layer.provide(RunsHandlers),
   Layer.provide(ProjectsGroupLive),
   Layer.provide(GitKeysGroupLive),
   Layer.provide(ProjectEnvironmentGroupLive),
@@ -887,15 +892,15 @@ export const MendApiLive = HttpApiBuilder.layer(MendApi).pipe(
       ConversationsGroupLive,
     ),
   ),
-  Layer.provide(Layer.mergeAll(GithubGroupLive, PullRequestMergeGroupLive, PullRequestsGroupLive)),
-  Layer.provide(DevicesGroupLive),
+  Layer.provide(Layer.mergeAll(GithubHandlers, PullRequestMergeGroupLive, PullRequestsGroupLive)),
+  Layer.provide(DevicesHandlers),
   Layer.provide(
     Layer.mergeAll(
-      DevicePairingLive,
+      DevicePairingLayer,
       AccessKeysGroupLive,
-      UpgradeTicketsGroupLive,
-      UpgradeTicketExchangeGroupLive,
+      UpgradeTicketsHandlers,
+      UpgradeTicketExchangeHandlers,
     ),
   ),
-  Layer.provide(Layer.merge(AuthMiddlewareLive, RemovalFenceLive)),
+  Layer.provide(Layer.merge(AuthMiddlewareLayer, RemovalFenceLayer)),
 );

@@ -4,7 +4,7 @@ import { PreviewId, SessionProcessId } from "@mend/domain";
 import { PreviewStartRefusal, type PreviewStartRequest } from "@mend/domain/workbench";
 import {
   PreviewStartRefused,
-  ResourceRuntimeNone,
+  ResourceRuntime,
   LaunchActions,
   ServiceActions,
 } from "@mend/sessions";
@@ -17,7 +17,7 @@ import {
   type PreviewDatabase,
   previewReposLayer,
 } from "../test/support/preview-database.ts";
-import { PreviewStartFailed, PreviewTargets, PreviewTargetsLive } from "./preview-targets.ts";
+import { PreviewStartFailed, PreviewTargets } from "./preview-targets.ts";
 
 const postgres = postgresTestConfig();
 
@@ -51,8 +51,8 @@ const run = <A, E>(
   return Effect.runPromise(
     effect.pipe(
       Effect.provide(
-        PreviewTargetsLive.pipe(
-          Layer.provideMerge(Layer.mergeAll(repos, engine, ResourceRuntimeNone)),
+        PreviewTargets.layer.pipe(
+          Layer.provideMerge(Layer.mergeAll(repos, engine, ResourceRuntime.layerNone)),
         ),
       ),
       Effect.scoped,

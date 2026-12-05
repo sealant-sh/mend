@@ -27,9 +27,9 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ProjectAccess, ProjectAccessLive } from "../access.ts";
+import { ProjectAccess } from "../access.ts";
 import { pageViewKeyOf, pageViewTokensOf, PageViewTokens } from "../page-view-tokens.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { apiResponseHeaders } from "../response-headers.ts";
 import { PageViewGroupLive, PagesGroupLive } from "./pages.ts";
 
@@ -54,7 +54,7 @@ const repos = Layer.mergeAll(
 ).pipe(Layer.provideMerge(db));
 const services = Layer.mergeAll(
   Layer.succeed(PageViewTokens, pageViewTokensOf(pageViewKeyOf("pages-postgres-test-secret"))),
-  ProjectAccessLive,
+  ProjectAccess.layer,
 ).pipe(Layer.provideMerge(repos));
 const runtime = ManagedRuntime.make(services);
 const auth = Layer.succeed(AuthMiddleware, (httpEffect) =>
@@ -72,7 +72,7 @@ const routes = Layer.mergeAll(
   HttpApiBuilder.layer(api).pipe(
     Layer.provide(Layer.mergeAll(PagesGroupLive, PageViewGroupLive)),
     Layer.provide(auth),
-    Layer.provide(RemovalFenceLive),
+    Layer.provide(RemovalFenceLayer),
   ),
   apiResponseHeaders,
 );

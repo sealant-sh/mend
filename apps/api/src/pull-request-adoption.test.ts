@@ -12,11 +12,11 @@ import {
 import { Change, ChangeLanding, Project } from "@mend/domain/workbench";
 import { type JobSpec, JobRunner } from "@mend/jobs";
 import { type AdoptInput, type Adoption, LandingPullRequests } from "@mend/landing";
-import { WorkspaceGitHooks, WorkspaceGitHooksLive } from "@mend/sessions";
+import { WorkspaceGitHooks } from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { ADOPT_PULL_REQUEST_JOB, PullRequestAdoptionLive } from "./pull-request-adoption.ts";
+import { ADOPT_PULL_REQUEST_JOB, PullRequestAdoptionLayer } from "./pull-request-adoption.ts";
 
 const NOW = new Date("2026-09-25T10:00:00.000Z");
 const WORKTREE = WorktreeId.make("wt-1");
@@ -56,7 +56,7 @@ const world = (adoption: Adoption, currentChange: ChangeId | null = CHANGE) => {
   const audited: Array<NewAuditEvent> = [];
   const workers = new Map<string, (payload: unknown) => Effect.Effect<void>>();
   const dependencies = Layer.mergeAll(
-    WorkspaceGitHooksLive,
+    WorkspaceGitHooks.layer,
     Layer.succeed(JobRunner, {
       enqueue: (job) => Effect.sync(() => (enqueued.push(job), { _tag: "Queued", id: "job-1" })),
       work: (name, handler) => Effect.sync(() => void workers.set(name, handler)),
@@ -123,14 +123,14 @@ const world = (adoption: Adoption, currentChange: ChangeId | null = CHANGE) => {
       Effect.gen(function* () {
         return yield* effect;
       }).pipe(
-        Effect.provide(PullRequestAdoptionLive.pipe(Layer.provideMerge(dependencies))),
+        Effect.provide(PullRequestAdoptionLayer.pipe(Layer.provideMerge(dependencies))),
         Effect.scoped,
       ),
     );
   return { enqueued, adopts, audited, workers, lookedUp, run };
 };
 
-describe("PullRequestAdoptionLive", () => {
+describe("PullRequestAdoptionLayer", () => {
   it("queues a look 45 s after a push that moved a branch, one per change while it waits", async () => {
     const w = world({ _tag: "none" });
     await w.run(

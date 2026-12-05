@@ -18,12 +18,11 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import {
   CaptureChannel,
-  CaptureChannelLive,
-  CaptureGitVerifierOff,
-  CaptureRemotesOff,
-  CaptureRuntimeLive,
-  CaptureSourcesOff,
-  CaptureUploadPolicyDefault,
+  CaptureGitVerifier,
+  CaptureRemotes,
+  CaptureRuntime,
+  CaptureSources,
+  CaptureUploadPolicy,
 } from "@mend/sessions";
 import { makeMemoryCaptureStore } from "@mend/sessions/testing";
 import { BlobStore, captureKeys, readCaptureFileBytes } from "@mend/store";
@@ -39,7 +38,7 @@ import { CaptureRetention } from "../src/capture-retention.ts";
  * Retention against registers that land while it runs (review 2026-09-27 #4). A final capture
  * names packs only a capture retention is thinning named; whichever of the two writes first,
  * the capture that registers must read back — and a capture whose objects retention is deleting
- * is refused, never acknowledged. Driven through the real register (`CaptureChannelLive`) and
+ * is refused, never acknowledged. Driven through the real register (`CaptureChannel.layer`) and
  * the real pass, over the in-memory pointer store and over Postgres.
  */
 
@@ -138,15 +137,15 @@ const worldOf = (
   const blobs = Layer.effect(BlobStore, Effect.map(BlobStore, blobHook)).pipe(
     Layer.provide(BlobStore.layerFs(blobRoot)),
   );
-  const channel = CaptureChannelLive.pipe(
+  const channel = CaptureChannel.layer.pipe(
     Layer.provide(repoLayer),
     Layer.provide(blobs),
-    Layer.provide(CaptureGitVerifierOff),
-    Layer.provide(CaptureSourcesOff),
-    Layer.provide(CaptureRemotesOff),
-    Layer.provide(CaptureUploadPolicyDefault),
+    Layer.provide(CaptureGitVerifier.layerOff),
+    Layer.provide(CaptureSources.layerOff),
+    Layer.provide(CaptureRemotes.layerOff),
+    Layer.provide(CaptureUploadPolicy.layerDefaults),
   );
-  const runtime = CaptureRuntimeLive.pipe(
+  const runtime = CaptureRuntime.layer.pipe(
     Layer.provide(channel),
     Layer.provide(repoLayer),
     Layer.provide(blobs),

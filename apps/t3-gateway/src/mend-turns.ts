@@ -92,11 +92,6 @@ export interface MendTurnsShape {
   ) => MendCommand<MendRequest>;
 }
 
-/** What a person says into a session in Mend: turns, steers, interrupts, answers, pasted images and shells. */
-export class MendTurns extends Context.Service<MendTurns, MendTurnsShape>()(
-  "@mend/t3-gateway/MendTurns",
-) {}
-
 export const makeMendTurns: Effect.Effect<MendTurnsShape, never, MendHttp> = Effect.gen(
   function* () {
     const { command } = yield* MendHttp;
@@ -239,7 +234,12 @@ export const makeMendTurns: Effect.Effect<MendTurnsShape, never, MendHttp> = Eff
   },
 );
 
-export const MendTurnsLive: Layer.Layer<MendTurns, never, MendHttp> = Layer.effect(
-  MendTurns,
-  makeMendTurns,
-);
+/** What a person says into a session in Mend: turns, steers, interrupts, answers, pasted images and shells. */
+export class MendTurns extends Context.Service<MendTurns, MendTurnsShape>()(
+  "@mend/t3-gateway/MendTurns",
+) {
+  static readonly layer: Layer.Layer<MendTurns, never, MendHttp> = Layer.effect(
+    MendTurns,
+    makeMendTurns,
+  );
+}

@@ -578,58 +578,58 @@ export class DotfilesCloner extends Context.Service<
       },
     ) => Effect.Effect<ResolvedDotfilesArchive, DotfilesResolveError>;
   }
->()("@mend/sessions/DotfilesCloner") {}
-
-/** The cloner under the server's tenancy, `MEND_TENANCY` (single unless it says otherwise). */
-export const DotfilesClonerLive: Layer.Layer<
-  DotfilesCloner,
-  Config.ConfigError,
-  MendKeys | AgentBridge | UserGitAccessRepo | InstanceRolesRepo
-> = Layer.effect(
-  DotfilesCloner,
-  Effect.gen(function* () {
-    // The same variable the tenancy gate reads; that gate refuses to start a mode it may not run.
-    const tenancy = yield* Config.schema(TenancyMode, "MEND_TENANCY").pipe(
-      Config.withDefault("single"),
-    );
-    const keys = yield* MendKeys;
-    const bridge = yield* AgentBridge;
-    const gitAccess = yield* UserGitAccessRepo;
-    const roles = yield* InstanceRolesRepo;
-    const archive = Effect.fn("DotfilesCloner.archive")(function* (
-      ownerUserId: string,
-      repository: DotfilesRepository,
-      options: {
-        readonly pinCloneEnv?: (env: Readonly<Record<string, string>>) => Record<string, string>;
-        readonly prepareCloneEnv?: PrepareDotfilesClone;
-      } = {},
-    ) {
-      const identity = dotfilesCloneIdentity({
-        url: repository.url,
-        tenancy,
-        // Only single tenancy has a host identity to lend, so only it asks for the role.
-        ownerIsOperator: tenancy === "single" && (yield* roles.isOperator(ownerUserId)),
-        ownerGitAccess: yield* gitAccess.mode(ownerUserId),
-      });
-      const access = yield* dotfilesCloneAccess(identity, ownerUserId).pipe(
-        Effect.provideService(MendKeys, keys),
-        Effect.provideService(AgentBridge, bridge),
+>()("@mend/sessions/DotfilesCloner") {
+  /** The cloner under the server's tenancy, `MEND_TENANCY` (single unless it says otherwise). */
+  static readonly layer: Layer.Layer<
+    DotfilesCloner,
+    Config.ConfigError,
+    MendKeys | AgentBridge | UserGitAccessRepo | InstanceRolesRepo
+  > = Layer.effect(
+    DotfilesCloner,
+    Effect.gen(function* () {
+      // The same variable the tenancy gate reads; that gate refuses to start a mode it may not run.
+      const tenancy = yield* Config.schema(TenancyMode, "MEND_TENANCY").pipe(
+        Config.withDefault("single"),
       );
-      const clone = resolveRepositoryArchive(repository, {
-        access,
-        ...(options.pinCloneEnv === undefined ? {} : { pinCloneEnv: options.pinCloneEnv }),
-        ...(options.prepareCloneEnv === undefined
-          ? {}
-          : { prepareCloneEnv: options.prepareCloneEnv }),
+      const keys = yield* MendKeys;
+      const bridge = yield* AgentBridge;
+      const gitAccess = yield* UserGitAccessRepo;
+      const roles = yield* InstanceRolesRepo;
+      const archive = Effect.fn("DotfilesCloner.archive")(function* (
+        ownerUserId: string,
+        repository: DotfilesRepository,
+        options: {
+          readonly pinCloneEnv?: (env: Readonly<Record<string, string>>) => Record<string, string>;
+          readonly prepareCloneEnv?: PrepareDotfilesClone;
+        } = {},
+      ) {
+        const identity = dotfilesCloneIdentity({
+          url: repository.url,
+          tenancy,
+          // Only single tenancy has a host identity to lend, so only it asks for the role.
+          ownerIsOperator: tenancy === "single" && (yield* roles.isOperator(ownerUserId)),
+          ownerGitAccess: yield* gitAccess.mode(ownerUserId),
+        });
+        const access = yield* dotfilesCloneAccess(identity, ownerUserId).pipe(
+          Effect.provideService(MendKeys, keys),
+          Effect.provideService(AgentBridge, bridge),
+        );
+        const clone = resolveRepositoryArchive(repository, {
+          access,
+          ...(options.pinCloneEnv === undefined ? {} : { pinCloneEnv: options.pinCloneEnv }),
+          ...(options.prepareCloneEnv === undefined
+            ? {}
+            : { prepareCloneEnv: options.prepareCloneEnv }),
+        });
+        if (identity.kind !== "owner-ssh" || identity.mode !== "bridge") return yield* clone;
+        // The share client says what asked for the signature.
+        const end = yield* bridge.begin(ownerUserId, `dotfiles clone → ${repository.url}`);
+        return yield* clone.pipe(Effect.ensuring(Effect.sync(() => end())));
       });
-      if (identity.kind !== "owner-ssh" || identity.mode !== "bridge") return yield* clone;
-      // The share client says what asked for the signature.
-      const end = yield* bridge.begin(ownerUserId, `dotfiles clone → ${repository.url}`);
-      return yield* clone.pipe(Effect.ensuring(Effect.sync(() => end())));
-    });
-    return { archive };
-  }),
-);
+      return { archive };
+    }),
+  );
+}
 
 /**
  * The dotfiles STORE snapshot as a launch archive. It is already a packed `.tar.gz` from the

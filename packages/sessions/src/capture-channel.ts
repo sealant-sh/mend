@@ -67,10 +67,8 @@ export {
   BYTE_QUOTA_MULTIPLIER,
   CaptureRegisterBudget,
   CaptureUploadPolicy,
-  CaptureUploadPolicyDefault,
   CaptureUploadPolicyError,
   type CaptureUploadPolicyEnvLike,
-  CaptureUploadPolicyLive,
   LAUNCH_CLAIM_TTL_SECONDS,
   LEASE_EXPIRES_IN_SECS,
   LEDGERS_KEPT,
@@ -118,29 +116,6 @@ export {
   UploadUrlsRequest,
   type UploadUrlsResponse,
 } from "./capture-channel/wire.ts";
-
-// ─── Register events (the checkpoint wait) ──────────────────────────────────
-
-/**
- * One in-process hub both listeners share: a register on any worktree wakes whoever is waiting
- * for it. `awaitRegister` is how `SessionRepositoryCapturedLive.checkpoint` learns that the
- * executor's `checkpoint` capture landed — until the runtime client grows a `capture.now`
- * control command, waiting is the only ask Mend can make.
- */
-export class CaptureChannel extends Context.Service<
-  CaptureChannel,
-  {
-    readonly apiFor: (scope: CaptureScope) => SessionCaptureApi;
-    readonly standbyApiFor: (scope: StandbyScope) => SessionCaptureApi;
-    readonly awaitRegister: (
-      worktreeId: WorktreeId,
-      accept: (row: CaptureRow) => boolean,
-      timeout: Duration.Duration,
-    ) => Effect.Effect<CaptureRow | null>;
-    /** Tests and the reaper: wake listeners for a register that happened elsewhere. */
-    readonly publish: (row: CaptureRow) => void;
-  }
->()("@mend/sessions/CaptureChannel") {}
 
 /**
  * The channel: its dependencies and in-memory state, read once, and each session's routes built
@@ -209,17 +184,40 @@ const make: Effect.Effect<
   });
 });
 
-export const CaptureChannelLive: Layer.Layer<
+// ─── Register events (the checkpoint wait) ──────────────────────────────────
+
+/**
+ * One in-process hub both listeners share: a register on any worktree wakes whoever is waiting
+ * for it. `awaitRegister` is how `SessionRepositoryCapturedLayer.checkpoint` learns that the
+ * executor's `checkpoint` capture landed — until the runtime client grows a `capture.now`
+ * control command, waiting is the only ask Mend can make.
+ */
+export class CaptureChannel extends Context.Service<
   CaptureChannel,
-  never,
-  | BlobStore
-  | CaptureUploadPolicy
-  | CaptureGitVerifier
-  | CaptureSources
-  | CaptureRemotes
-  | CaptureChainsRepo
-  | CaptureRetentionRepo
-  | CaptureSealsRepo
-  | CaptureSummariesRepo
-  | CaptureUploadAuthorityRepo
-> = Layer.effect(CaptureChannel, make);
+  {
+    readonly apiFor: (scope: CaptureScope) => SessionCaptureApi;
+    readonly standbyApiFor: (scope: StandbyScope) => SessionCaptureApi;
+    readonly awaitRegister: (
+      worktreeId: WorktreeId,
+      accept: (row: CaptureRow) => boolean,
+      timeout: Duration.Duration,
+    ) => Effect.Effect<CaptureRow | null>;
+    /** Tests and the reaper: wake listeners for a register that happened elsewhere. */
+    readonly publish: (row: CaptureRow) => void;
+  }
+>()("@mend/sessions/CaptureChannel") {
+  static readonly layer: Layer.Layer<
+    CaptureChannel,
+    never,
+    | BlobStore
+    | CaptureUploadPolicy
+    | CaptureGitVerifier
+    | CaptureSources
+    | CaptureRemotes
+    | CaptureChainsRepo
+    | CaptureRetentionRepo
+    | CaptureSealsRepo
+    | CaptureSummariesRepo
+    | CaptureUploadAuthorityRepo
+  > = Layer.effect(CaptureChannel, make);
+}

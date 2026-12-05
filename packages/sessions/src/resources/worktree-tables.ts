@@ -103,17 +103,6 @@ export const readDefaultBranchTables = (
     "the default branch is not available on this server",
   );
 
-/** Current resource declarations for actions and status; review reads retain their capture stamp. */
-export class ResourceTableReads extends Context.Service<
-  ResourceTableReads,
-  {
-    readonly forWorktree: (
-      projectId: ProjectId,
-      worktreeId: WorktreeId,
-    ) => Effect.Effect<WorktreeTablesRead>;
-  }
->()("@mend/sessions/resources/ResourceTableReads") {}
-
 const make: Effect.Effect<
   ResourceTableReads["Service"],
   never,
@@ -189,13 +178,24 @@ const make: Effect.Effect<
   return ResourceTableReads.of({ forWorktree });
 });
 
-export const ResourceTableReadsLive: Layer.Layer<
+/** Current resource declarations for actions and status; review reads retain their capture stamp. */
+export class ResourceTableReads extends Context.Service<
   ResourceTableReads,
-  never,
-  | WorktreeReads
-  | SessionRepository
-  | WorktreesRepo
-  | SealantPlatformServices
-  | SessionCaptureDrainsRepo
-  | SessionListsRepo
-> = Layer.effect(ResourceTableReads, make);
+  {
+    readonly forWorktree: (
+      projectId: ProjectId,
+      worktreeId: WorktreeId,
+    ) => Effect.Effect<WorktreeTablesRead>;
+  }
+>()("@mend/sessions/resources/ResourceTableReads") {
+  static readonly layer: Layer.Layer<
+    ResourceTableReads,
+    never,
+    | WorktreeReads
+    | SessionRepository
+    | WorktreesRepo
+    | SealantPlatformServices
+    | SessionCaptureDrainsRepo
+    | SessionListsRepo
+  > = Layer.effect(ResourceTableReads, make);
+}

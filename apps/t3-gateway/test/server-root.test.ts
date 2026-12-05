@@ -9,11 +9,11 @@ import * as Layer from "effect/Layer";
 import * as Scope from "effect/Scope";
 
 import { GatewayConfig } from "../src/config.ts";
-import { GatewayServerLive } from "../src/server.ts";
+import { GatewayServerLayer } from "../src/server.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
 
 /**
- * The composition root `bin.ts` launches builds and closes: the very `GatewayServerLive`, with a
+ * The composition root `bin.ts` launches builds and closes: the very `GatewayServerLayer`, with a
  * config on an ephemeral port and a scratch state file, so every layer under it (state, find's
  * worker pool, the platform layer, the listener) is acquired and every finalizer runs. Nothing is
  * asked of Mend while it builds, so its URL answers nothing.
@@ -26,7 +26,7 @@ describe("the gateway's root layer", () => {
         Effect.sync(() => fs.rmSync(home, { recursive: true, force: true })),
       );
       const statePath = path.join(home, "state.sqlite");
-      const root = GatewayServerLive.pipe(
+      const root = GatewayServerLayer.pipe(
         Layer.provide(
           Layer.succeed(GatewayConfig, {
             mendUrl: new URL("http://127.0.0.1:9"),

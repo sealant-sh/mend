@@ -251,7 +251,111 @@ export class SessionSocketHost extends Context.Service<
     /** Close the socket and remove the session's run dir. Idempotent. */
     readonly stop: (sessionId: SessionId) => Effect.Effect<void>;
   }
->()("@mend/sessions/SessionSocketHost") {}
+>()("@mend/sessions/SessionSocketHost") {
+  static readonly layer: Layer.Layer<
+    SessionSocketHost,
+    Config.ConfigError,
+    StoreConfig | DeploymentConfig | SessionChannelRegistry
+  > = Layer.effect(
+    SessionSocketHost,
+    Effect.gen(function* () {
+      const storeConfig = yield* StoreConfig;
+      const deployment = yield* DeploymentConfig;
+      const registry = yield* SessionChannelRegistry;
+      const runtime = yield* makeChannelRuntime;
+      const runRoot = yield* sessionRunRoot(storeConfig.root);
+      const active = new Map<SessionId, ActiveSocket>();
+
+      const closeSocket = (sessionId: SessionId): Promise<void> => {
+        const entry = active.get(sessionId);
+        if (entry !== undefined) {
+          active.delete(sessionId);
+          entry.server.close();
+        }
+        registry.unregister(sessionId);
+        return fsp.rm(path.join(runRoot, sessionId), { recursive: true, force: true });
+      };
+
+      // Shutdown: close every socket or the process cannot exit gracefully.
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const sessionId of Array.from(active.keys())) {
+            const entry = active.get(sessionId);
+            active.delete(sessionId);
+            entry?.server.close();
+          }
+        }),
+      );
+
+      const start = Effect.fnUntraced(function* (sessionId: SessionId, api: SessionSocketApi) {
+        // Idempotent re-bind, IN PLACE: a live workspace bind-mounts this
+        // directory, and a bind mount follows the inode — rm -rf + mkdir here
+        // would leave every running container staring at a dangling, empty
+        // /run/mend after a Mend restart (observed live: the helper and the git
+        // shim vanished from the workspace). Close the old server, unlink only
+        // the socket file, rewrite the scripts; the directory survives.
+        const entry = active.get(sessionId);
+        if (entry !== undefined) {
+          active.delete(sessionId);
+          entry.server.close();
+        }
+        const dir = path.join(runRoot, sessionId);
+        const socketPath = path.join(dir, "mend.sock");
+        // The network channel (when configured) serves this session from now on, whichever
+        // listener the workspace ends up using.
+        registry.register(sessionId, api);
+        yield* Effect.promise(async () => {
+          await stageScripts(dir);
+          await fsp.rm(socketPath, { force: true });
+          if (deployment.mode === "kubernetes") {
+            // No socket on a shared RWX claim: the helper finds none and uses the endpoint.
+            return;
+          }
+          if (deployment.sessionStore === "captured") {
+            // Capture mode mounts nothing into the executor (ADR-0002), so a socket here would
+            // reach no workspace; and a token-less socket is what a person executor must never
+            // have (docs/adr/0016, decision 4). The executor speaks over the network channel with
+            // a token, always.
+            return;
+          }
+          // No capture routes on the socket: nothing authenticates a launch there, and the
+          // executor reaches them over the network channel with its launch's token (review
+          // 2026-09-28 (4) #10).
+          const local: SessionSocketApi = { ...api, capture: undefined, captureAs: undefined };
+          const server = http.createServer((request, response) => {
+            void handleSessionRequest(local, request, response, registry, runtime);
+          });
+          // Node hands "connect" a net.Socket unless the server was given another socket type.
+          server.on(
+            "connect",
+            (request: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
+              void handleGitConnect(local, request, socket, head, runtime);
+            },
+          );
+          await new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(socketPath, () => {
+              server.removeListener("error", reject);
+              resolve();
+            });
+          });
+          // The workspace user must reach the socket through the bind mount.
+          await fsp.chmod(socketPath, 0o766);
+          active.set(sessionId, { server });
+        });
+        return dir;
+      });
+
+      const stop = Effect.fnUntraced(function* (sessionId: SessionId) {
+        yield* Effect.promise(() => closeSocket(sessionId));
+        const mcp = registry.mcp();
+        if (mcp !== undefined) yield* mcp.endSession(sessionId);
+      });
+
+      return { start, stop };
+    }),
+  );
+}
 
 /**
  * Where per-session run dirs live: `MEND_RUN_DIR`, else `<store root>/_run/sessions`. Derived
@@ -1103,104 +1207,3 @@ export const workspaceScriptStaging = (
     `${quoted(dir)} ${quoted(options.home ?? WORKSPACE_SCRIPT_HOME)} ${scripts.map(encoded).join(" ")}`
   );
 };
-
-export const SessionSocketHostLive: Layer.Layer<
-  SessionSocketHost,
-  Config.ConfigError,
-  StoreConfig | DeploymentConfig | SessionChannelRegistry
-> = Layer.effect(
-  SessionSocketHost,
-  Effect.gen(function* () {
-    const storeConfig = yield* StoreConfig;
-    const deployment = yield* DeploymentConfig;
-    const registry = yield* SessionChannelRegistry;
-    const runtime = yield* makeChannelRuntime;
-    const runRoot = yield* sessionRunRoot(storeConfig.root);
-    const active = new Map<SessionId, ActiveSocket>();
-
-    const closeSocket = (sessionId: SessionId): Promise<void> => {
-      const entry = active.get(sessionId);
-      if (entry !== undefined) {
-        active.delete(sessionId);
-        entry.server.close();
-      }
-      registry.unregister(sessionId);
-      return fsp.rm(path.join(runRoot, sessionId), { recursive: true, force: true });
-    };
-
-    // Shutdown: close every socket or the process cannot exit gracefully.
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        for (const sessionId of Array.from(active.keys())) {
-          const entry = active.get(sessionId);
-          active.delete(sessionId);
-          entry?.server.close();
-        }
-      }),
-    );
-
-    const start = Effect.fnUntraced(function* (sessionId: SessionId, api: SessionSocketApi) {
-      // Idempotent re-bind, IN PLACE: a live workspace bind-mounts this
-      // directory, and a bind mount follows the inode — rm -rf + mkdir here
-      // would leave every running container staring at a dangling, empty
-      // /run/mend after a Mend restart (observed live: the helper and the git
-      // shim vanished from the workspace). Close the old server, unlink only
-      // the socket file, rewrite the scripts; the directory survives.
-      const entry = active.get(sessionId);
-      if (entry !== undefined) {
-        active.delete(sessionId);
-        entry.server.close();
-      }
-      const dir = path.join(runRoot, sessionId);
-      const socketPath = path.join(dir, "mend.sock");
-      // The network channel (when configured) serves this session from now on, whichever
-      // listener the workspace ends up using.
-      registry.register(sessionId, api);
-      yield* Effect.promise(async () => {
-        await stageScripts(dir);
-        await fsp.rm(socketPath, { force: true });
-        if (deployment.mode === "kubernetes") {
-          // No socket on a shared RWX claim: the helper finds none and uses the endpoint.
-          return;
-        }
-        if (deployment.sessionStore === "captured") {
-          // Capture mode mounts nothing into the executor (ADR-0002), so a socket here would
-          // reach no workspace; and a token-less socket is what a person executor must never
-          // have (docs/adr/0016, decision 4). The executor speaks over the network channel with
-          // a token, always.
-          return;
-        }
-        // No capture routes on the socket: nothing authenticates a launch there, and the
-        // executor reaches them over the network channel with its launch's token (review
-        // 2026-09-28 (4) #10).
-        const local: SessionSocketApi = { ...api, capture: undefined, captureAs: undefined };
-        const server = http.createServer((request, response) => {
-          void handleSessionRequest(local, request, response, registry, runtime);
-        });
-        // Node hands "connect" a net.Socket unless the server was given another socket type.
-        server.on("connect", (request: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
-          void handleGitConnect(local, request, socket, head, runtime);
-        });
-        await new Promise<void>((resolve, reject) => {
-          server.once("error", reject);
-          server.listen(socketPath, () => {
-            server.removeListener("error", reject);
-            resolve();
-          });
-        });
-        // The workspace user must reach the socket through the bind mount.
-        await fsp.chmod(socketPath, 0o766);
-        active.set(sessionId, { server });
-      });
-      return dir;
-    });
-
-    const stop = Effect.fnUntraced(function* (sessionId: SessionId) {
-      yield* Effect.promise(() => closeSocket(sessionId));
-      const mcp = registry.mcp();
-      if (mcp !== undefined) yield* mcp.endSession(sessionId);
-    });
-
-    return { start, stop };
-  }),
-);

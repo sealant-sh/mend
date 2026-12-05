@@ -16,13 +16,10 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import {
   CaptureChannel,
-  CaptureChannelLive,
   CaptureGitVerifier,
-  CaptureGitVerifierOff,
-  CaptureRemotesOff,
-  CaptureSourcesOff,
+  CaptureRemotes,
+  CaptureSources,
   CaptureUploadPolicy,
-  CaptureUploadPolicyDefault,
   MANIFEST_FEATURES,
   UPLOAD_ANSWER_PRESENT,
   UPLOAD_ANSWER_SHA256,
@@ -175,7 +172,7 @@ const policy = Layer.effect(
     multipartThresholdBytes: 16,
     partSizeBytes: 16,
   })),
-).pipe(Layer.provide(CaptureUploadPolicyDefault));
+).pipe(Layer.provide(CaptureUploadPolicy.layerDefaults));
 const verifier = Layer.effect(
   CaptureGitVerifier,
   Effect.map(CaptureGitVerifier, (actual) => ({
@@ -190,14 +187,14 @@ const verifier = Layer.effect(
         );
       }),
   })),
-).pipe(Layer.provide(CaptureGitVerifierOff));
-const layer = CaptureChannelLive.pipe(
+).pipe(Layer.provide(CaptureGitVerifier.layerOff));
+const layer = CaptureChannel.layer.pipe(
   Layer.provideMerge(repoLayer),
   Layer.provideMerge(blobs),
   Layer.provide(policy),
   Layer.provide(verifier),
-  Layer.provide(CaptureRemotesOff),
-  Layer.provide(CaptureSourcesOff),
+  Layer.provide(CaptureRemotes.layerOff),
+  Layer.provide(CaptureSources.layerOff),
 );
 const runtime = ManagedRuntime.make(layer);
 const admin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

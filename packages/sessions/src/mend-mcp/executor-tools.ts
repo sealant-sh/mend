@@ -61,7 +61,7 @@ export const EXECUTOR_MCP_TOOLS = [
   },
 ] as const;
 
-export const ExecutorToolsLive: Layer.Layer<never, never, ExecutorCallRelay | AccessPolicies> =
+export const ExecutorToolsLayer: Layer.Layer<never, never, ExecutorCallRelay | AccessPolicies> =
   Layer.effectDiscard(
     Effect.gen(function* () {
       const server = yield* McpServer.McpServer;

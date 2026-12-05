@@ -63,20 +63,17 @@ import {
   type AppendResourceTableResult,
   ResourceTableWrites,
 } from "../src/resources/append-table.ts";
-import { ResourceDatabasesLive } from "../src/resources/databases.ts";
-import { ResourceDefinitions, ResourceDefinitionsLive } from "../src/resources/definitions.ts";
+import { ResourceDatabases } from "../src/resources/databases.ts";
+import { ResourceDefinitions } from "../src/resources/definitions.ts";
 import { ResourceImageResolver } from "../src/resources/image-resolver.ts";
-import { ResourceRemoval, ResourceRemovalLive } from "../src/resources/removal.ts";
-import { Resources, ResourcesLive } from "../src/resources/resources.ts";
-import { ResourceRuntime, ResourceRuntimeLive } from "../src/resources/runtime.ts";
-import {
-  WorktreeServiceRestartsLive,
-  WorktreeServiceRestarts,
-} from "../src/resources/service-restarts.ts";
-import { ResourcesChannelLive } from "../src/resources/session-commands.ts";
-import { ResourceStatusReads, ResourceStatusReadsLive } from "../src/resources/status-reads.ts";
-import { ResourceTableReadsLive } from "../src/resources/worktree-tables.ts";
-import { SessionChannelRegistry, SessionChannelRegistryLive } from "../src/session-channel.ts";
+import { ResourceRemoval } from "../src/resources/removal.ts";
+import { Resources } from "../src/resources/resources.ts";
+import { ResourceRuntime } from "../src/resources/runtime.ts";
+import { WorktreeServiceRestarts } from "../src/resources/service-restarts.ts";
+import { ResourcesChannelLayer } from "../src/resources/session-commands.ts";
+import { ResourceStatusReads } from "../src/resources/status-reads.ts";
+import { ResourceTableReads } from "../src/resources/worktree-tables.ts";
+import { SessionChannelRegistry } from "../src/session-channel.ts";
 import { SessionRepository } from "../src/session-repository.ts";
 import { WORKTREE_STAMP, WorktreeReads } from "../src/worktree-reads.ts";
 import { execAnswer } from "./fake-workspace.ts";
@@ -253,7 +250,7 @@ const repos = Layer.mergeAll(
 const images = Layer.succeed(ResourceImageResolver, {
   resolve: () => Effect.succeed({ digest: DIGEST, resolvedBy: "registry.example" }),
 });
-const tableReads = ResourceTableReadsLive.pipe(
+const tableReads = ResourceTableReads.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
       repos,
@@ -271,7 +268,7 @@ const tableReads = ResourceTableReadsLive.pipe(
     ),
   ),
 );
-const runtimeLayer = ResourceRuntimeLive.pipe(
+const runtimeLayer = ResourceRuntime.layer.pipe(
   Layer.provide(
     ConfigProvider.layerAdd(
       ConfigProvider.fromUnknown({ MEND_RESOURCE_PREPARE_BOUND: "300 millis" }),
@@ -300,8 +297,8 @@ const restarts = Layer.succeed(WorktreeServiceRestarts, {
 });
 let appended: { readonly name: string; readonly table: string } | null = null;
 let writeResult: AppendResourceTableResult = { kind: "written", path: ".mend/mend.toml" };
-const databasesLayer = ResourceDatabasesLive.pipe(Layer.provide(Layer.merge(repos, scopes)));
-const resources = Layer.mergeAll(ResourcesLive, ResourceDefinitionsLive).pipe(
+const databasesLayer = ResourceDatabases.layer.pipe(Layer.provide(Layer.merge(repos, scopes)));
+const resources = Layer.mergeAll(Resources.layer, ResourceDefinitions.layer).pipe(
   Layer.provide(
     Layer.mock(ResourceTableWrites, {
       appendResourceTable: (input) =>
@@ -311,14 +308,14 @@ const resources = Layer.mergeAll(ResourcesLive, ResourceDefinitionsLive).pipe(
         }),
     }),
   ),
-  Layer.provideMerge(ResourceStatusReadsLive),
+  Layer.provideMerge(ResourceStatusReads.layer),
   Layer.provide(tableReads),
   Layer.provide(Layer.mock(ResourceLoadsRepo, { latest: () => Effect.sync(() => loadRows) })),
   Layer.provideMerge(Layer.mergeAll(runtimeLayer, databasesLayer, restarts)),
 );
-const removalLayer = ResourceRemovalLive.pipe(Layer.provideMerge(Layer.merge(repos, scopes)));
-const channel = ResourcesChannelLive.pipe(
-  Layer.provideMerge(Layer.mergeAll(resources, removalLayer, SessionChannelRegistryLive)),
+const removalLayer = ResourceRemoval.layer.pipe(Layer.provideMerge(Layer.merge(repos, scopes)));
+const channel = ResourcesChannelLayer.pipe(
+  Layer.provideMerge(Layer.mergeAll(resources, removalLayer, SessionChannelRegistry.layer)),
 );
 
 const runtime = ManagedRuntime.make(channel);
@@ -1261,7 +1258,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
               yield* (yield* SessionProcessesRepo).markExited(process.id, "exited", 0);
           }
           yield* sessionLifecycle.setStatus(SESSION, "running", SessionStatus.literals);
-          const live = WorktreeServiceRestartsLive.pipe(
+          const live = WorktreeServiceRestarts.layer.pipe(
             Layer.provide(
               Layer.mergeAll(
                 Layer.mock(ServiceActions, {}),

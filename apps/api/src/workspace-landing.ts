@@ -98,7 +98,7 @@ export const makeWorkspaceLanding = Effect.gen(function* () {
 });
 
 /** Registers the answer to `mend land` with the engine's workspace hooks. */
-export const WorkspaceLandingLive: Layer.Layer<
+export const WorkspaceLandingLayer: Layer.Layer<
   never,
   never,
   | WorkspaceGitHooks

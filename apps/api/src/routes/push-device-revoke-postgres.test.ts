@@ -32,9 +32,9 @@ import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { RemovalFenceLive } from "../removal-refusal.ts";
-import { AuthMiddlewareLive, DevicesGroupLive } from "./api-live.ts";
-import { DevicePairingLive } from "./devices.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
+import { AuthMiddlewareLayer, DevicesHandlers } from "./api-live.ts";
+import { DevicePairingLayer } from "./devices.ts";
 
 const postgres = postgresTestConfig();
 const database = `mend_push_revoke_${process.pid}_${Date.now()}`;
@@ -89,12 +89,12 @@ const query = <A>(statement: (sql: SqlClient.SqlClient) => Effect.Effect<A, SqlE
 const api = HttpApiBuilder.layer(
   HttpApi.make("mend").add(userDevicesGroup).add(pairGroup).add(devicesGroup).prefix("/api"),
 ).pipe(
-  Layer.provide(DevicePairingLive),
-  Layer.provide(DevicesGroupLive),
-  Layer.provide(AuthMiddlewareLive),
+  Layer.provide(DevicePairingLayer),
+  Layer.provide(DevicesHandlers),
+  Layer.provide(AuthMiddlewareLayer),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(config),
-  Layer.provide(RemovalFenceLive),
+  Layer.provide(RemovalFenceLayer),
 );
 let databaseCreated = false;
 let send: (bearer: string, method: string, path: string, body?: unknown) => Promise<Response>;
