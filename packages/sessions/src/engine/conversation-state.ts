@@ -1182,39 +1182,28 @@ const build = Effect.gen(function* () {
 
 /** What ConversationState offers the rest of the engine. */
 export interface ConversationStateShape {
-  readonly serviceIsLive: (service: Service) => Effect.Effect<boolean, never, never>;
+  readonly serviceIsLive: (service: Service) => Effect.Effect<boolean>;
   readonly OWNERS_PROCESS_ONLY: string;
   readonly STEERED_AFTER_SHARING_OFF: string;
   readonly recordConversationWait: (
     wait: HostedConversationWait | null,
     sessionId: SessionId,
-  ) => Effect.Effect<void, never, never>;
+  ) => Effect.Effect<void>;
   readonly failedHandOvers: Map<string, { readonly at: number; readonly words: string }>;
   readonly activeLogins: Map<string, number>;
-  readonly steeringRefusal: (
-    session: Session,
-    sender: string,
-  ) => Effect.Effect<string | null, never, never>;
+  readonly steeringRefusal: (session: Session, sender: string) => Effect.Effect<string | null>;
   readonly namesFor: (
     sessionId: SessionId,
   ) => Effect.Effect<
     (userId: string | null) => string,
-    SessionNotFoundError | ProjectNotFoundError,
-    never
+    SessionNotFoundError | ProjectNotFoundError
   >;
-  readonly sealSessionOrigin: (
-    agent: SessionProcess,
-    fresh: boolean,
-  ) => Effect.Effect<void, never, never>;
+  readonly sealSessionOrigin: (agent: SessionProcess, fresh: boolean) => Effect.Effect<void>;
   readonly reloginAfterFailure: (agentProcess: SessionProcess) => Effect.Effect<void>;
   readonly sayForeignReasoning: (
     turn: AgentTurn,
     agentProcess: SessionProcess,
-  ) => Effect.Effect<
-    void,
-    SessionNotFoundError | ProjectNotFoundError | AgentTurnNotFoundError,
-    never
-  >;
+  ) => Effect.Effect<void, SessionNotFoundError | ProjectNotFoundError | AgentTurnNotFoundError>;
   readonly sealTurnBoundary: (
     session: Session,
     agent: SessionProcess,
@@ -1237,15 +1226,15 @@ export interface ConversationStateShape {
         }
       | undefined,
     cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
-  ) => Effect.Effect<void, never, never>;
+  ) => Effect.Effect<void>;
   readonly refuseSteeringAt: (
     session: Session,
     author: string | null,
-  ) => Effect.Effect<void, LaunchRefusedError, never>;
+  ) => Effect.Effect<void, LaunchRefusedError>;
   readonly retainedWorkspaceAvailable: (
     session: Session,
     handedOver?: boolean,
-  ) => Effect.Effect<boolean, never, never>;
+  ) => Effect.Effect<boolean>;
   readonly forkSelectionFor: (
     sessionId: SessionId,
     selected:
@@ -1267,53 +1256,41 @@ export interface ConversationStateShape {
         readonly permissionMode?: "bypass" | "ask";
         readonly speed?: "standard" | "fast";
       }
-    | undefined,
-    never,
-    never
+    | undefined
   >;
   readonly agentIsLive: (
     session: Session,
-    workbench?: "counts" | "replaceable" | undefined,
-  ) => Effect.Effect<boolean, never, never>;
+    workbench?: "counts" | "replaceable",
+  ) => Effect.Effect<boolean>;
   readonly stopSessionReachOf: (
     session: Session,
   ) => Effect.Effect<
     | { workspace: "none"; runningSessions: never[]; services: never[] }
     | { workspace: "keeps-running"; runningSessions: SessionId[]; services: Service[] }
-    | { workspace: "stops"; runningSessions: never[]; services: Service[] },
-    never,
-    never
+    | { workspace: "stops"; runningSessions: never[]; services: Service[] }
   >;
   readonly letGoForSwitch: (
     args_0: SwitchStep,
     agent: SessionProcess,
     to: "protocol" | "pty",
     shared: boolean,
-  ) => Effect.Effect<void, SessionBusyError, never>;
+  ) => Effect.Effect<void, SessionBusyError>;
   readonly probeConversation: (
     session: Session,
     conversation: SessionProcess,
-  ) => Effect.Effect<
-    { providerSessionId: string },
-    ProjectNotFoundError | ModeSwitchFailedError,
-    never
-  >;
+  ) => Effect.Effect<{ providerSessionId: string }, ProjectNotFoundError | ModeSwitchFailedError>;
   readonly sharedConversationIn: (
     sessionId: SessionId,
     agents: ReadonlyArray<SessionProcess>,
-  ) => Effect.Effect<boolean, never, never>;
+  ) => Effect.Effect<boolean>;
   readonly backfillNativeHistory: (
     session: Session,
     sourceAgent: SessionProcess | null,
-  ) => Effect.Effect<void, ProjectNotFoundError, never>;
+  ) => Effect.Effect<void, ProjectNotFoundError>;
   readonly steeringRefusalOf: (
     session: Session,
     sender: string,
-  ) => Effect.Effect<
-    { readonly words: string; readonly login?: SteererLogin } | null,
-    never,
-    never
-  >;
+  ) => Effect.Effect<{ readonly words: string; readonly login?: SteererLogin } | null>;
   readonly conversationWaits: Map<SessionId, ConversationWait>;
 }
 

@@ -1,5 +1,4 @@
 import { createHash } from "node:crypto";
-import * as path from "node:path";
 
 import { type AgentStartOptions, nativeBootstrapArgv } from "@mend/agent-protocol";
 import { SessionProcessesRepo, SessionHistoryRepo, HarnessLayoutsRepo } from "@mend/db";
@@ -49,8 +48,7 @@ export interface RollbackNativesShape {
       provider: ConversationHarness;
       providerSessionId: string;
     },
-    RollbackRefusedError,
-    never
+    RollbackRefusedError
   >;
 }
 
@@ -71,18 +69,14 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | WorkspaceProvisioning
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-
     const protocolHost = yield* ProtocolHost;
-
     const processes = yield* SessionProcessesRepo;
-
     const history = yield* SessionHistoryRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
-
     const personPlatform = yield* PersonLayoutPlatform;
 
     const { layoutSteps, requireSharedLoginHolder, bindConversationProcess } =
@@ -118,7 +112,6 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
         liveSession,
         binding,
         stopWriters,
-        flush,
         setCandidate,
       } = run;
       return Effect.gen(function* () {

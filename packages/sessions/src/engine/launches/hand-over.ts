@@ -53,7 +53,9 @@ import {
   type EngineRefusal,
 } from "../refusals.ts";
 import { SessionWords } from "../session-words.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
+import { SessionAgentAccess } from "../workspace-services/session-agent-access.ts";
+import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
 import type { Gating } from "./gate.ts";
 import {
   type ConversationStart,
@@ -135,7 +137,9 @@ export const makeHandOvers = (deps: HandOversDeps) =>
       sealTurnBoundary,
     } = yield* ConversationState;
 
-    const { closeProcessPty, restoreNotesOf, launchLoginOfProcess } = yield* WorkspaceServices;
+    const { closeProcessPty } = yield* ProcessExits;
+    const { restoreNotesOf } = yield* TerminalTurns;
+    const { launchLoginOfProcess } = yield* SessionAgentAccess;
 
     const { reconcileSession } = yield* SessionReconciles;
     const { endAgentProcess, finishAgentProcess } = yield* AgentEnds;

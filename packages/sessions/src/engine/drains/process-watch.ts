@@ -98,7 +98,7 @@ import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { WorkspaceRetiringError, LaunchRefusedError } from "../refusals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { AgentEnds } from "./agent-ends.ts";
 import { SessionReconcileLink } from "./reconcile-link.ts";
 
@@ -143,7 +143,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SealantClient
     | SessionProcessesRepo
     | LaunchRegistry
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
     | AgentConversationRepo
@@ -170,7 +170,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     const { owned } = yield* SessionPrincipals;
     const { workspaceForSupportingProcess, startAsPerson } = yield* WorkspaceProvisioning;
     const { closeFailed, markProcessExited, closeProcessPty, notStopped, stoppedAfterAll } =
-      yield* WorkspaceServices;
+      yield* ProcessExits;
     const { endWaitingOfSettled, settleRunsOfSettled, betweenLaunches } = yield* SessionRunWrites;
     const { observeAgentEnd, finishIfRecorded } = yield* AgentEnds;
     const { endServiceAttempt } = yield* ServiceLifecycles;
@@ -514,7 +514,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SealantClient
     | SessionProcessesRepo
     | LaunchRegistry
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
     | AgentConversationRepo
@@ -605,7 +605,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
         Layer.mergeAll(
           SessionPrincipals.layer,
           LaunchRegistry.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
           ExecutorEnds.layer,
           SessionReconcileLink.layer,
           WorkspaceProvisioning.layer,

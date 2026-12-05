@@ -911,7 +911,7 @@ const build = Effect.gen(function* () {
 /** What SessionProvisioning offers the rest of the engine. */
 export interface SessionProvisioningShape {
   readonly withWorktreeGit: WorktreeGitGate;
-  readonly reconcileStaleRuns: () => Effect.Effect<void, never, never>;
+  readonly reconcileStaleRuns: () => Effect.Effect<void>;
   readonly reconcileLoginsAtStartup: () => Effect.Effect<void>;
   readonly forkSession: (input: {
     readonly actor: string;
@@ -951,8 +951,7 @@ export interface SessionProvisioningShape {
       readonly createdAt: Date;
       readonly updatedAt: Date;
     },
-    SessionHistoryRefusedError,
-    never
+    SessionHistoryRefusedError
   >;
   readonly provision: (
     input: ProvisionInput,
@@ -963,8 +962,7 @@ export interface SessionProvisioningShape {
     | WorktreeNameTakenError
     | WorktreeStartUnsupportedError
     | HandoffReplayedError
-    | WorktreeBaseConflictError,
-    never
+    | WorktreeBaseConflictError
   >;
   readonly ensureWorktreeIn: (
     project: Project,
@@ -976,8 +974,7 @@ export interface SessionProvisioningShape {
     | WorktreeNameTakenError
     | WorktreeStartUnsupportedError
     | HandoffReplayedError
-    | WorktreeBaseConflictError,
-    never
+    | WorktreeBaseConflictError
   >;
   readonly provisionInWorktree: (
     project: Project,
@@ -990,12 +987,12 @@ export interface SessionProvisioningShape {
       readonly autoLand?: boolean | null;
       readonly purpose?: SessionPurpose | null;
     },
-  ) => Effect.Effect<Session, never, never>;
+  ) => Effect.Effect<Session>;
   readonly attachRun: (
     sessionId: SessionId,
     sealantRunId: SealantRunId,
     workspaceId: SealantWorkspaceId,
-  ) => Effect.Effect<void, SessionNotFoundError, never>;
+  ) => Effect.Effect<void, SessionNotFoundError>;
   readonly acceptStart: (cause: ServiceStartCause) => Effect.Effect<AcceptedStart>;
 }
 

@@ -105,7 +105,8 @@ import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
-import { refusalWordsIn, WorkspaceServices } from "../workspace-services.ts";
+import { refusalWordsIn } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { DrainPasses } from "./drain-passes.ts";
 import { ProcessWatch } from "./process-watch.ts";
 import { SessionReconcileLink } from "./reconcile-link.ts";
@@ -164,7 +165,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | SessionGates
     | WorkspaceLookups
     | SessionRunsRepo
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
     | Harvests
@@ -185,7 +186,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     const serviceForwards = yield* ServiceForwardsRepo;
     const socketHost = yield* SessionSocketHost;
     const { capture } = yield* SessionPrincipals;
-    const { closeFailed, markProcessExited } = yield* WorkspaceServices;
+    const { closeFailed, markProcessExited } = yield* ProcessExits;
     const { workspaceState, lookupWorkspace } = yield* WorkspaceLookups;
     const {
       executorEndOfSession,
@@ -622,7 +623,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | SessionGates
     | WorkspaceLookups
     | SessionRunsRepo
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
     | Harvests
@@ -717,7 +718,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
           WorktreeLeases.layer,
           SessionGates.layer,
           WorkspaceLookups.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
           ExecutorEnds.layer,
           SessionReconcileLink.layer,
           Harvests.layer,

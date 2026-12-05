@@ -63,7 +63,7 @@ import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { WORKSPACE_STOP, ServiceStarts } from "../service-starts.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { ChangeCheckpoints } from "./change-checkpoints.ts";
 import { RollbackNatives } from "./rollback-natives.ts";
 
@@ -73,212 +73,208 @@ export interface RollbackRunsShape {
     claimed: RollbackOperation,
     token: string,
     actor: string,
-  ) => Effect.Effect<
-    {
-      readonly createdAt: Date;
-      readonly updatedAt: Date;
-      readonly id: HistoryOperationId;
-      readonly organizationId: OrganizationId;
-      readonly intent: {
-        readonly kind: "rollback";
-        readonly sessionId: SessionId;
-        readonly projectId: ProjectId;
-        readonly worktreeId: WorktreeId;
-        readonly targetBoundaryId: TurnBoundaryId;
-        readonly from: { readonly historyRevision: number; readonly worktreeEpoch: number };
-        readonly toRevision: number;
-        readonly restoreFiles: boolean;
-        readonly removedTurnIds: readonly AgentTurnId[];
-        readonly candidateKey: string;
-      };
-      readonly actorId: string;
-      readonly generation: number;
-      readonly commandId: string;
-      readonly intentDigest: string;
-      readonly request: {
-        readonly sessionId: SessionId;
-        readonly at: { readonly checkpointId: CheckpointId; readonly boundaryId: TurnBoundaryId };
-        readonly expected: { readonly historyRevision: number; readonly worktreeEpoch: number };
-        readonly restoreFiles?: boolean | undefined;
-      };
-      readonly progress:
-        | { readonly kind: "admitted" }
-        | { readonly kind: "saving" }
-        | { readonly recoveryId: RollbackRecoveryId; readonly kind: "saved" }
-        | { readonly recoveryId: RollbackRecoveryId; readonly kind: "preparingNative" }
-        | {
-            readonly candidate: {
-              readonly provider: "codex" | "claude";
-              readonly providerSessionId: string;
-              readonly ownerId: string;
-              readonly key: string;
-              readonly location: "holderHome" | "revisionHome";
-              readonly verifiedDigest: string;
-            };
-            readonly recoveryId: RollbackRecoveryId;
-            readonly kind: "nativeReady";
-          }
-        | {
-            readonly candidate: {
-              readonly provider: "codex" | "claude";
-              readonly providerSessionId: string;
-              readonly ownerId: string;
-              readonly key: string;
-              readonly location: "holderHome" | "revisionHome";
-              readonly verifiedDigest: string;
-            };
-            readonly recoveryId: RollbackRecoveryId;
-            readonly kind: "restoringFiles";
-          }
-        | {
-            readonly evidenceDigest: string;
-            readonly evidence: {
-              readonly key: string;
-              readonly sha256: string;
-              readonly byteLength: number;
-            };
-            readonly filesChanged: boolean;
-            readonly candidate: {
-              readonly provider: "codex" | "claude";
-              readonly providerSessionId: string;
-              readonly ownerId: string;
-              readonly key: string;
-              readonly location: "holderHome" | "revisionHome";
-              readonly verifiedDigest: string;
-            };
-            readonly recoveryId: RollbackRecoveryId;
-            readonly kind: "readyToPublish";
-          }
-        | {
-            readonly kind: "complete";
-            readonly result: {
-              readonly recoveryId: RollbackRecoveryId;
-              readonly targetBoundaryId: TurnBoundaryId;
-              readonly position: {
-                readonly historyRevision: number;
-                readonly worktreeEpoch: number;
-              };
-              readonly files: "restored" | "unchanged";
-              readonly native: "replaced" | "already_at_boundary";
-              readonly publishedAt: Date;
-            };
-          }
-        | {
-            readonly reason: {
-              readonly code:
-                | "boundary_unavailable"
-                | "stale_revision"
-                | "busy"
-                | "queued_work"
-                | "forbidden"
-                | "login_required"
-                | "unsupported_native_format"
-                | "unsupported_file_state"
-                | "file_conflict"
-                | "save_incomplete"
-                | "native_preparation_failed"
-                | "authority_uncertain"
-                | "actor_revoked"
-                | "command_conflict"
-                | "recovery_required";
-              readonly message: string;
-            };
-            readonly kind: "failed";
-            readonly recoveryId: RollbackRecoveryId | null;
-            readonly originalStateEvidence?:
-              | { readonly key: string; readonly sha256: string; readonly byteLength: number }
-              | undefined;
-          }
-        | {
-            readonly reason: {
-              readonly code:
-                | "boundary_unavailable"
-                | "stale_revision"
-                | "busy"
-                | "queued_work"
-                | "forbidden"
-                | "login_required"
-                | "unsupported_native_format"
-                | "unsupported_file_state"
-                | "file_conflict"
-                | "save_incomplete"
-                | "native_preparation_failed"
-                | "authority_uncertain"
-                | "actor_revoked"
-                | "command_conflict"
-                | "recovery_required";
-              readonly message: string;
-            };
-            readonly kind: "recoveryRequired";
-            readonly recoveryId: RollbackRecoveryId | null;
-            readonly resume?:
-              | { readonly kind: "admitted" }
-              | { readonly kind: "saving" }
-              | { readonly recoveryId: RollbackRecoveryId; readonly kind: "saved" }
-              | { readonly recoveryId: RollbackRecoveryId; readonly kind: "preparingNative" }
-              | {
-                  readonly candidate: {
-                    readonly provider: "codex" | "claude";
-                    readonly providerSessionId: string;
-                    readonly ownerId: string;
-                    readonly key: string;
-                    readonly location: "holderHome" | "revisionHome";
-                    readonly verifiedDigest: string;
-                  };
-                  readonly recoveryId: RollbackRecoveryId;
-                  readonly kind: "nativeReady";
-                }
-              | {
-                  readonly candidate: {
-                    readonly provider: "codex" | "claude";
-                    readonly providerSessionId: string;
-                    readonly ownerId: string;
-                    readonly key: string;
-                    readonly location: "holderHome" | "revisionHome";
-                    readonly verifiedDigest: string;
-                  };
-                  readonly recoveryId: RollbackRecoveryId;
-                  readonly kind: "restoringFiles";
-                }
-              | {
-                  readonly evidenceDigest: string;
-                  readonly evidence: {
-                    readonly key: string;
-                    readonly sha256: string;
-                    readonly byteLength: number;
-                  };
-                  readonly filesChanged: boolean;
-                  readonly candidate: {
-                    readonly provider: "codex" | "claude";
-                    readonly providerSessionId: string;
-                    readonly ownerId: string;
-                    readonly key: string;
-                    readonly location: "holderHome" | "revisionHome";
-                    readonly verifiedDigest: string;
-                  };
-                  readonly recoveryId: RollbackRecoveryId;
-                  readonly kind: "readyToPublish";
-                }
-              | undefined;
-            readonly observedEvidence?:
-              | { readonly key: string; readonly sha256: string; readonly byteLength: number }
-              | undefined;
+  ) => Effect.Effect<{
+    readonly createdAt: Date;
+    readonly updatedAt: Date;
+    readonly id: HistoryOperationId;
+    readonly organizationId: OrganizationId;
+    readonly intent: {
+      readonly kind: "rollback";
+      readonly sessionId: SessionId;
+      readonly projectId: ProjectId;
+      readonly worktreeId: WorktreeId;
+      readonly targetBoundaryId: TurnBoundaryId;
+      readonly from: { readonly historyRevision: number; readonly worktreeEpoch: number };
+      readonly toRevision: number;
+      readonly restoreFiles: boolean;
+      readonly removedTurnIds: readonly AgentTurnId[];
+      readonly candidateKey: string;
+    };
+    readonly actorId: string;
+    readonly generation: number;
+    readonly commandId: string;
+    readonly intentDigest: string;
+    readonly request: {
+      readonly sessionId: SessionId;
+      readonly at: { readonly checkpointId: CheckpointId; readonly boundaryId: TurnBoundaryId };
+      readonly expected: { readonly historyRevision: number; readonly worktreeEpoch: number };
+      readonly restoreFiles?: boolean | undefined;
+    };
+    readonly progress:
+      | { readonly kind: "admitted" }
+      | { readonly kind: "saving" }
+      | { readonly recoveryId: RollbackRecoveryId; readonly kind: "saved" }
+      | { readonly recoveryId: RollbackRecoveryId; readonly kind: "preparingNative" }
+      | {
+          readonly candidate: {
+            readonly provider: "codex" | "claude";
+            readonly providerSessionId: string;
+            readonly ownerId: string;
+            readonly key: string;
+            readonly location: "holderHome" | "revisionHome";
+            readonly verifiedDigest: string;
           };
-      readonly version: number;
-      readonly nativeAttempts?:
-        | readonly { readonly key: string; readonly actorId: string; readonly generation: number }[]
-        | undefined;
-      readonly recoveryAttempt?:
-        | {
-            readonly actorId: string;
-            readonly action: "finish" | "restoreSaved";
-            readonly requestedAt: Date;
-          }
-        | undefined;
-    },
-    never,
-    never
-  >;
+          readonly recoveryId: RollbackRecoveryId;
+          readonly kind: "nativeReady";
+        }
+      | {
+          readonly candidate: {
+            readonly provider: "codex" | "claude";
+            readonly providerSessionId: string;
+            readonly ownerId: string;
+            readonly key: string;
+            readonly location: "holderHome" | "revisionHome";
+            readonly verifiedDigest: string;
+          };
+          readonly recoveryId: RollbackRecoveryId;
+          readonly kind: "restoringFiles";
+        }
+      | {
+          readonly evidenceDigest: string;
+          readonly evidence: {
+            readonly key: string;
+            readonly sha256: string;
+            readonly byteLength: number;
+          };
+          readonly filesChanged: boolean;
+          readonly candidate: {
+            readonly provider: "codex" | "claude";
+            readonly providerSessionId: string;
+            readonly ownerId: string;
+            readonly key: string;
+            readonly location: "holderHome" | "revisionHome";
+            readonly verifiedDigest: string;
+          };
+          readonly recoveryId: RollbackRecoveryId;
+          readonly kind: "readyToPublish";
+        }
+      | {
+          readonly kind: "complete";
+          readonly result: {
+            readonly recoveryId: RollbackRecoveryId;
+            readonly targetBoundaryId: TurnBoundaryId;
+            readonly position: {
+              readonly historyRevision: number;
+              readonly worktreeEpoch: number;
+            };
+            readonly files: "restored" | "unchanged";
+            readonly native: "replaced" | "already_at_boundary";
+            readonly publishedAt: Date;
+          };
+        }
+      | {
+          readonly reason: {
+            readonly code:
+              | "boundary_unavailable"
+              | "stale_revision"
+              | "busy"
+              | "queued_work"
+              | "forbidden"
+              | "login_required"
+              | "unsupported_native_format"
+              | "unsupported_file_state"
+              | "file_conflict"
+              | "save_incomplete"
+              | "native_preparation_failed"
+              | "authority_uncertain"
+              | "actor_revoked"
+              | "command_conflict"
+              | "recovery_required";
+            readonly message: string;
+          };
+          readonly kind: "failed";
+          readonly recoveryId: RollbackRecoveryId | null;
+          readonly originalStateEvidence?:
+            | { readonly key: string; readonly sha256: string; readonly byteLength: number }
+            | undefined;
+        }
+      | {
+          readonly reason: {
+            readonly code:
+              | "boundary_unavailable"
+              | "stale_revision"
+              | "busy"
+              | "queued_work"
+              | "forbidden"
+              | "login_required"
+              | "unsupported_native_format"
+              | "unsupported_file_state"
+              | "file_conflict"
+              | "save_incomplete"
+              | "native_preparation_failed"
+              | "authority_uncertain"
+              | "actor_revoked"
+              | "command_conflict"
+              | "recovery_required";
+            readonly message: string;
+          };
+          readonly kind: "recoveryRequired";
+          readonly recoveryId: RollbackRecoveryId | null;
+          readonly resume?:
+            | { readonly kind: "admitted" }
+            | { readonly kind: "saving" }
+            | { readonly recoveryId: RollbackRecoveryId; readonly kind: "saved" }
+            | { readonly recoveryId: RollbackRecoveryId; readonly kind: "preparingNative" }
+            | {
+                readonly candidate: {
+                  readonly provider: "codex" | "claude";
+                  readonly providerSessionId: string;
+                  readonly ownerId: string;
+                  readonly key: string;
+                  readonly location: "holderHome" | "revisionHome";
+                  readonly verifiedDigest: string;
+                };
+                readonly recoveryId: RollbackRecoveryId;
+                readonly kind: "nativeReady";
+              }
+            | {
+                readonly candidate: {
+                  readonly provider: "codex" | "claude";
+                  readonly providerSessionId: string;
+                  readonly ownerId: string;
+                  readonly key: string;
+                  readonly location: "holderHome" | "revisionHome";
+                  readonly verifiedDigest: string;
+                };
+                readonly recoveryId: RollbackRecoveryId;
+                readonly kind: "restoringFiles";
+              }
+            | {
+                readonly evidenceDigest: string;
+                readonly evidence: {
+                  readonly key: string;
+                  readonly sha256: string;
+                  readonly byteLength: number;
+                };
+                readonly filesChanged: boolean;
+                readonly candidate: {
+                  readonly provider: "codex" | "claude";
+                  readonly providerSessionId: string;
+                  readonly ownerId: string;
+                  readonly key: string;
+                  readonly location: "holderHome" | "revisionHome";
+                  readonly verifiedDigest: string;
+                };
+                readonly recoveryId: RollbackRecoveryId;
+                readonly kind: "readyToPublish";
+              }
+            | undefined;
+          readonly observedEvidence?:
+            | { readonly key: string; readonly sha256: string; readonly byteLength: number }
+            | undefined;
+        };
+    readonly version: number;
+    readonly nativeAttempts?:
+      | readonly { readonly key: string; readonly actorId: string; readonly generation: number }[]
+      | undefined;
+    readonly recoveryAttempt?:
+      | {
+          readonly actorId: string;
+          readonly action: "finish" | "restoreSaved";
+          readonly requestedAt: Date;
+        }
+      | undefined;
+  }>;
   readonly liveRollbacks: Set<string>;
 }
 
@@ -307,7 +303,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ExecutorLayouts
     | Checkpoints
     | WorkspaceProvisioning
-    | WorkspaceServices
+    | ProcessExits
     | ProcessWatch
     | ServiceStarts
     | Conversations
@@ -315,36 +311,23 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | RollbackNatives
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-
     const protocolHost = yield* ProtocolHost;
-
     const sessions = yield* SessionsRepo;
-
     const processes = yield* SessionProcessesRepo;
-
     const services = yield* ServicesRepo;
-
     const projects = yield* ProjectsRepo;
-
     const checkpoints = yield* CheckpointsRepo;
-
     const history = yield* SessionHistoryRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
-
     const personPlatform = yield* PersonLayoutPlatform;
-
     const { capture } = yield* SessionPrincipals;
-
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
-
     const { revokeExecutorTokens } = yield* ExecutorEndWrites;
-
     const { releaseLeaseOfWorkspace } = yield* WorktreeLeases;
-
     const { adjustHold } = yield* DrainRegistry;
 
     const { requireSharedLoginHolder, executorLayoutOf, conversationSteps } =
@@ -359,16 +342,11 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
       boundNativePaths,
     } = yield* WorkspaceProvisioning;
 
-    const { closeProcessPty } = yield* WorkspaceServices;
-
+    const { closeProcessPty } = yield* ProcessExits;
     const { reapWorkspaceProcesses } = yield* ProcessWatch;
-
     const { stopService, restartService } = yield* ServiceStarts;
-
     const { wakeWorkspace } = yield* Conversations;
-
     const { flushCaptures } = yield* ChangeCheckpoints;
-
     const { prepareRollbackNative } = yield* RollbackNatives;
 
     const liveRollbacks = new Set<string>();
@@ -690,7 +668,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
                           liveSession,
                           binding,
                           stopWriters,
-                          flush,
                           setCandidate: (process) => {
                             candidateProcess = process;
                           },
@@ -815,7 +792,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ExecutorLayouts
     | Checkpoints
     | WorkspaceProvisioning
-    | WorkspaceServices
+    | ProcessExits
     | ProcessWatch
     | ServiceStarts
     | Conversations
@@ -835,7 +812,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
           DrainRegistry.layer,
           ExecutorIdentity.layer,
           SessionPrincipals.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
           ServiceStarts.layer,
           Checkpoints.layer,
           ChangeCheckpoints.layer,

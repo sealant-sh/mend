@@ -95,7 +95,7 @@ import type { LaunchCancelledError } from "../refusals.ts";
 import type { LaunchRefusedError } from "../refusals.ts";
 import type { ProtocolProcessError } from "../refusals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 
 /** What BootRepairs offers the rest of the engine. */
 export interface BootRepairsShape {
@@ -126,7 +126,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorWiring
     | ProjectsRepo
     | AgentConversationRepo
@@ -142,7 +142,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture, owned } = yield* SessionPrincipals;
-    const { closeProcessPty, notStopped } = yield* WorkspaceServices;
+    const { closeProcessPty, notStopped } = yield* ProcessExits;
     const { queuedLaunch, rehydrateInputOf, launchProtocol } = yield* SessionLaunches;
     const { renewWorkspaceLease } = yield* ExecutorWiring;
     const { finishAgentProcess, observeAgentEnd } = yield* AgentEnds;
@@ -425,7 +425,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorWiring
     | ProjectsRepo
     | AgentConversationRepo
@@ -515,7 +515,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
           ExecutorWiring.layer,
           AgentEnds.layer,
           CaptureHarvests.layer,

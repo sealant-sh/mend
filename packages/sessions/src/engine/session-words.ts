@@ -359,32 +359,29 @@ export interface SessionWordsShape {
     workspace: WorkspaceRef,
     launcher: string | null,
     say: boolean,
-  ) => Effect.Effect<Readonly<Record<string, string>>, never, never>;
-  readonly sayLaunchPhase: (
-    sessionId: SessionId,
-    words: string,
-  ) => Effect.Effect<void, never, never>;
+  ) => Effect.Effect<Readonly<Record<string, string>>>;
+  readonly sayLaunchPhase: (sessionId: SessionId, words: string) => Effect.Effect<void>;
   readonly clearAgentStartingWords: (
     sessionId: SessionId,
-  ) => Effect.Effect<void, SessionNotFoundError, never>;
+  ) => Effect.Effect<void, SessionNotFoundError>;
   readonly launchLoginOfWorkspace: (
     session: Session,
     workspaceId: SealantWorkspaceId,
-  ) => Effect.Effect<string | null, never, never>;
+  ) => Effect.Effect<string | null>;
   readonly remoteSshResetLine: (sessionId: SessionId) => (resolved: boolean) => Effect.Effect<void>;
   readonly noteLaunchWords: (
     sessionId: SessionId,
     words: string,
-  ) => Effect.Effect<void, SessionNotFoundError, never>;
+  ) => Effect.Effect<void, SessionNotFoundError>;
   readonly replaceLaunchWords: (
     sessionId: SessionId,
     from: string,
     to: string,
-  ) => Effect.Effect<void, SessionNotFoundError, never>;
+  ) => Effect.Effect<void, SessionNotFoundError>;
   readonly watchLaunchPhase: (sessionId: SessionId) => (workspaceId: string) => Effect.Effect<void>;
   readonly clearStaleStartSummary: (
     sessionId: SessionId,
-  ) => Effect.Effect<void, SessionNotFoundError, never>;
+  ) => Effect.Effect<void, SessionNotFoundError>;
   readonly ACTIVE_STATUSES: Set<string>;
 }
 

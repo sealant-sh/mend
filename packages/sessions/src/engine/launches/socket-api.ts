@@ -51,7 +51,9 @@ import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { WORKSPACE_STOP, ServiceStarts } from "../service-starts.ts";
 import { SessionWords } from "../session-words.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ServiceRecipes } from "../workspace-services/service-recipes.ts";
+import { ServiceRecords } from "../workspace-services/service-records.ts";
+import { SessionAgentAccess } from "../workspace-services/session-agent-access.ts";
 import type { ModeSwitches } from "./mode-switch.ts";
 import type { Stops } from "./stop.ts";
 
@@ -116,8 +118,9 @@ export const makeSocketApis = (deps: SocketApisDeps) =>
       sessionRepositoryOrigins,
     } = yield* WorkspaceProvisioning;
 
-    const { sessionDoppler, listServiceRecipes, mayRunCommand, addService } =
-      yield* WorkspaceServices;
+    const { sessionDoppler, mayRunCommand } = yield* SessionAgentAccess;
+    const { listServiceRecipes } = yield* ServiceRecipes;
+    const { addService } = yield* ServiceRecords;
 
     const { runServiceRecipe, runService, stopService, restartService } = yield* ServiceStarts;
 

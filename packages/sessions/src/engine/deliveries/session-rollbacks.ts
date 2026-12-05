@@ -240,8 +240,7 @@ export interface SessionRollbacksShape {
           }
         | undefined;
     },
-    RollbackRefusedError,
-    never
+    RollbackRefusedError
   >;
   readonly recoverRollback: (input: {
     readonly actor: string;
@@ -451,8 +450,7 @@ export interface SessionRollbacksShape {
           }
         | undefined;
     },
-    RollbackRefusedError,
-    never
+    RollbackRefusedError
   >;
 }
 
@@ -478,29 +476,17 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | RollbackRuns
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-
     const drainPolicy = yield* CaptureDrainPolicy;
-
     const sessions = yield* SessionsRepo;
-
     const projects = yield* ProjectsRepo;
-
     const history = yield* SessionHistoryRepo;
-
     const organizations = yield* OrganizationsRepo;
-
     const personPlatform = yield* PersonLayoutPlatform;
-
     const { capture, owned } = yield* SessionPrincipals;
-
     const { lookupWorkspace } = yield* WorkspaceLookups;
-
     const { observeCaptureFlush } = yield* CaptureObservations;
-
     const { stopOptionsFor } = yield* EvidenceFences;
-
     const { requireSharedLoginHolder } = yield* ExecutorLayouts;
-
     const { runRollback, liveRollbacks } = yield* RollbackRuns;
 
     /** A request owns one continuation. Replayed requests read the durable original receipt. */

@@ -14,7 +14,7 @@ import { launchCancelled } from "../capture.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { ConversationState } from "../conversation-state.ts";
 import { LaunchCancelledError, launchUnderWayError } from "../refusals.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 import type { Stops } from "./stop.ts";
 
 export type GatingDeps = Pick<Stops, "stopAfterStoppedLaunch">;
@@ -37,7 +37,7 @@ export const makeGating = (deps: GatingDeps) =>
 
     const { agentIsLive } = yield* ConversationState;
 
-    const { holdingLaunch } = yield* WorkspaceServices;
+    const { holdingLaunch } = yield* ProcessExits;
 
     const stoppedLaunch =
       (sessionId: SessionId) =>

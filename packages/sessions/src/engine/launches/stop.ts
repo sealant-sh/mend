@@ -42,7 +42,7 @@ import {
   SessionScopeRegistry,
 } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { isEngineAgentProcess } from "./launch-plan.ts";
 
 /** Between two looks at whether a Stop under way has settled. */
@@ -97,8 +97,7 @@ export const makeStops = Effect.gen(function* () {
 
   const { stopSessionReachOf } = yield* ConversationState;
 
-  const { closeProcessPty, notStopped, stoppedAfterAll, markProcessExited } =
-    yield* WorkspaceServices;
+  const { closeProcessPty, notStopped, stoppedAfterAll, markProcessExited } = yield* ProcessExits;
 
   const { settleSession, screenProcess, stopShell } = yield* ProcessWatch;
   const { stopWorkspaceIfUnleased, sweepWorkspace } = yield* SessionReconciles;

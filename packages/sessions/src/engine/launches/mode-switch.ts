@@ -36,7 +36,9 @@ import { SessionPrincipals } from "../principals.ts";
 import { type TakenAhead, TakenAheadRef } from "../provisioning/conversation-start.ts";
 import { ModeSwitchFailedError, launchUnderWayError } from "../refusals.ts";
 import { SessionWords } from "../session-words.ts";
-import { isLegacyBench, WorkspaceServices } from "../workspace-services.ts";
+import { isLegacyBench } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
+import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
 import type { HandOvers } from "./hand-over.ts";
 import { causeWords, conversationStartOf } from "./launch-plan.ts";
 import type { ProtocolLaunches } from "./protocol-launch.ts";
@@ -137,9 +139,8 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
     const { letGoForSwitch, probeConversation, sharedConversationIn, backfillNativeHistory } =
       yield* ConversationState;
 
+    const { closeProcessPty, notStopped } = yield* ProcessExits;
     const {
-      closeProcessPty,
-      notStopped,
       terminalClients,
       returnsPending,
       terminalClosedAt,
@@ -149,7 +150,7 @@ export const makeModeSwitches = (deps: ModeSwitchesDeps) =>
       deliverTerminalTurns,
       noOp,
       agentWaitChanges,
-    } = yield* WorkspaceServices;
+    } = yield* TerminalTurns;
 
     const { reconcileSession } = yield* SessionReconciles;
     const { endAgentProcess } = yield* AgentEnds;

@@ -162,8 +162,11 @@ import {
   type PlanFollower,
   type StartOutcome,
   type PlanRefusal,
-  WorkspaceServices,
 } from "./workspace-services.ts";
+import { ProcessExits } from "./workspace-services/process-exits.ts";
+import { ServicePlanRegistry } from "./workspace-services/service-plan-registry.ts";
+import { ServiceRecipes } from "./workspace-services/service-recipes.ts";
+import { ServiceRecords } from "./workspace-services/service-records.ts";
 
 /**
  * A dead command's last words — the PTY record replays after settle. Bounded to three seconds
@@ -281,7 +284,10 @@ type ServiceStartsRequirementsNoDeps =
   | ServiceLifecycles
   | WorkspaceProvisioning
   | ConversationState
-  | WorkspaceServices
+  | ProcessExits
+  | ServiceRecipes
+  | ServiceRecords
+  | ServicePlanRegistry
   | SessionReconciles
   | ProcessWatch;
 /** The infrastructure the composition root provides. */
@@ -387,9 +393,9 @@ const build = Effect.gen(function* () {
   const { clearStop, readServiceView, withServiceLifecycle, recordStop } = yield* ServiceLifecycles;
   const { startAsPerson, workspaceForSupportingProcess } = yield* WorkspaceProvisioning;
   const { serviceIsLive } = yield* ConversationState;
+  const { markProcessExited, closeProcessPty, notStopped } = yield* ProcessExits;
+  const { previewUrlFor, recipePlanFrom, recipePlanOf, filePreviewOf } = yield* ServiceRecipes;
   const {
-    markProcessExited,
-    previewUrlFor,
     getOrCreateService,
     bindServiceForward,
     recordReadiness,
@@ -399,16 +405,8 @@ const build = Effect.gen(function* () {
     attemptReadyOf,
     dependencyAddressesOf,
     beginAdoption,
-    dependencyLaunches,
-    runPlanSetup,
-    recipePlanFrom,
-    servicePlans,
-    recipePlanOf,
-    closeProcessPty,
-    notStopped,
-    filePreviewOf,
-    stopPlans,
-  } = yield* WorkspaceServices;
+  } = yield* ServiceRecords;
+  const { dependencyLaunches, runPlanSetup, servicePlans, stopPlans } = yield* ServicePlanRegistry;
   const { reconcileSession } = yield* SessionReconciles;
   const { watchProcess } = yield* ProcessWatch;
 
@@ -1443,14 +1441,14 @@ export interface ServiceStartsShape {
   readonly stopServices: (
     sessionId: SessionId,
     cause: ServiceStopCause,
-  ) => Effect.Effect<number, SessionNotFoundError, never>;
+  ) => Effect.Effect<number, SessionNotFoundError>;
   readonly runServiceRecipe: (
     sessionId: SessionId,
     name: string,
     cause: AcceptedStart,
     startId: string | null,
     setupAgain?: boolean,
-  ) => Effect.Effect<ServiceView, PlanFailure | ServiceStartUnderWayError, never>;
+  ) => Effect.Effect<ServiceView, PlanFailure | ServiceStartUnderWayError>;
   readonly runService: (
     sessionId: SessionId,
     argv: ReadonlyArray<string>,
@@ -1469,13 +1467,12 @@ export interface ServiceStartsShape {
     | SessionNotLiveError
     | EngineRefusal
     | LegacyBenchReadOnlyError
-    | ServiceStartError,
-    never
+    | ServiceStartError
   >;
   readonly stopService: (
     serviceId: ServiceId,
     cause: ServiceStopCause,
-  ) => Effect.Effect<ServiceView, ServiceNotFoundError, never>;
+  ) => Effect.Effect<ServiceView, ServiceNotFoundError>;
   readonly restartService: (
     serviceId: ServiceId,
     cause: AcceptedStart,
@@ -1486,8 +1483,7 @@ export interface ServiceStartsShape {
     | SealantPlatformError
     | EngineRefusal
     | ServiceStartError
-    | ServiceNotFoundError,
-    never
+    | ServiceNotFoundError
   >;
   readonly beginRecipePlan: (
     session: Session,
@@ -1505,10 +1501,10 @@ export interface ServiceStartsShape {
     },
     setupAgain: boolean,
     follower: PlanFollower | null,
-  ) => Effect.Effect<ServicePlan, ServiceBindError | ServiceStartError, never>;
+  ) => Effect.Effect<ServicePlan, ServiceBindError | ServiceStartError>;
   readonly stopServiceUnlocked: (
     serviceId: ServiceId,
-  ) => Effect.Effect<ServiceView, ServiceNotFoundError, never>;
+  ) => Effect.Effect<ServiceView, ServiceNotFoundError>;
   readonly openServiceAttemptAsOwner: (
     start: Parameters<
       (start: {
@@ -1529,8 +1525,7 @@ export interface ServiceStartsShape {
           workspaceId: SealantWorkspaceId;
           ready: { timeoutMs: number; check: ReadyCheck };
         },
-        SealantPlatformError | EngineRefusal | ServiceStartError,
-        never
+        SealantPlatformError | EngineRefusal | ServiceStartError
       >
     >[0],
   ) => Effect.Effect<
@@ -1540,13 +1535,12 @@ export interface ServiceStartsShape {
       workspaceId: SealantWorkspaceId;
       ready: { timeoutMs: number; check: ReadyCheck };
     },
-    SealantPlatformError | EngineRefusal | ServiceStartError,
-    never
+    SealantPlatformError | EngineRefusal | ServiceStartError
   >;
   readonly attemptDependencyAddressesOf: (
     attemptId: SessionProcessId | null,
     sessionId: SessionId,
-  ) => Effect.Effect<DependencyAddress[], ServiceStartError, never>;
+  ) => Effect.Effect<DependencyAddress[], ServiceStartError>;
   readonly awaitServicePort: (
     ptyId: string,
     workspaceId: SealantWorkspaceId,
@@ -1583,7 +1577,10 @@ export class ServiceStarts extends Context.Service<ServiceStarts, ServiceStartsS
           ServiceLifecycles.layer,
           WorkspaceProvisioning.layer,
           ConversationState.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
+          ServiceRecipes.layer,
+          ServiceRecords.layer,
+          ServicePlanRegistry.layer,
           SessionReconciles.layer,
           ProcessWatch.layer,
         ),

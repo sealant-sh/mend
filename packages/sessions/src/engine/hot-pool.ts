@@ -1164,14 +1164,10 @@ export interface HotPoolShape {
       readonly autoLand?: boolean | null;
       readonly purpose?: SessionPurpose | null;
     },
-  ) => Effect.Effect<
-    Session | null,
-    ProjectNotFoundError | ProjectEnvironmentCorruptRecordError,
-    never
-  >;
-  readonly requestHotReconcile: (projectId: ProjectId) => Effect.Effect<void, never, never>;
-  readonly rebindExecutorScopes: () => Effect.Effect<void, never, never>;
-  readonly hotPoolSweep: () => Effect.Effect<void, never, never>;
+  ) => Effect.Effect<Session | null, ProjectNotFoundError | ProjectEnvironmentCorruptRecordError>;
+  readonly requestHotReconcile: (projectId: ProjectId) => Effect.Effect<void>;
+  readonly rebindExecutorScopes: () => Effect.Effect<void>;
+  readonly hotPoolSweep: () => Effect.Effect<void>;
   readonly changingBoatKey: <A, E, R>(
     organizationId: OrganizationId,
     use: (standbys: BoatAccountStandbys) => Effect.Effect<A, E, R>,

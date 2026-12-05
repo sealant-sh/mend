@@ -168,8 +168,12 @@ import {
   type PlanEnd,
   type PlanFailure,
   type PlanFollower,
-  WorkspaceServices,
 } from "./workspace-services.ts";
+import { ProcessExits } from "./workspace-services/process-exits.ts";
+import { ServicePlanRegistry } from "./workspace-services/service-plan-registry.ts";
+import { ServiceRecipes } from "./workspace-services/service-recipes.ts";
+import { ServiceRecords } from "./workspace-services/service-records.ts";
+import { TerminalTurns } from "./workspace-services/terminal-turns.ts";
 
 const firstPhaseOf = (gated: {
   readonly steps: ReadonlyArray<unknown>;
@@ -260,7 +264,11 @@ type ServicesAndPreviewsRequirementsNoDeps =
   | ExecutorWiring
   | ServiceLifecycles
   | WorkspaceProvisioning
-  | WorkspaceServices
+  | ServiceRecipes
+  | ProcessExits
+  | ServiceRecords
+  | TerminalTurns
+  | ServicePlanRegistry
   | SessionReconciles
   | ProcessWatch
   | ServiceStarts
@@ -383,24 +391,13 @@ const build = Effect.gen(function* () {
   const { renewWorkspaceLease, setupRunner } = yield* ExecutorWiring;
   const { withServiceLifecycle, recordStop } = yield* ServiceLifecycles;
   const { workspaceForSupportingProcess, startAsPerson } = yield* WorkspaceProvisioning;
-  const {
-    declarationsOf,
-    closeProcessPty,
-    liveServiceNamed,
-    mendTomlOf,
-    recipePlanFrom,
-    worktreeCopyOf,
-    terminalClients,
-    terminalClosedAt,
-    returnsPending,
-    terminalTypedAt,
-    servicePlans,
-    notStopped,
-    markProcessExited,
-    bindServiceForward,
-    recordReadiness,
-    recipePlanOf,
-  } = yield* WorkspaceServices;
+  const { declarationsOf, mendTomlOf, recipePlanFrom, worktreeCopyOf, recipePlanOf } =
+    yield* ServiceRecipes;
+  const { closeProcessPty, notStopped, markProcessExited } = yield* ProcessExits;
+  const { liveServiceNamed, bindServiceForward, recordReadiness } = yield* ServiceRecords;
+  const { terminalClients, terminalClosedAt, returnsPending, terminalTypedAt } =
+    yield* TerminalTurns;
+  const { servicePlans } = yield* ServicePlanRegistry;
   const { reconcileSession } = yield* SessionReconciles;
   const { watchProcess, screenProcess } = yield* ProcessWatch;
   const {
@@ -1373,18 +1370,17 @@ export interface ServicesAndPreviewsShape {
   readonly restartReplacedServices: (
     holder: Session,
     names: readonly string[],
-  ) => Effect.Effect<void, never, never>;
+  ) => Effect.Effect<void>;
   readonly openShell: (
     sessionId: SessionId,
-    openedBy?: string | undefined,
+    openedBy?: string,
   ) => Effect.Effect<
     SessionProcess,
     | SessionNotFoundError
     | SealantPlatformError
     | SessionNotLiveError
     | EngineRefusal
-    | LegacyBenchReadOnlyError,
-    never
+    | LegacyBenchReadOnlyError
   >;
   readonly wakeScreen: (
     sessionId: SessionId,
@@ -1403,35 +1399,30 @@ export interface ServicesAndPreviewsShape {
     | SessionLaunchSetupError
     | ScreenDisplaysFullError
     | LegacyBenchReadOnlyError
-    | ScreenNeedsPersonError,
-    never
+    | ScreenNeedsPersonError
   >;
   readonly renameShell: (
     processId: SessionProcessId,
     requestedLabel: string,
-  ) => Effect.Effect<SessionProcess, ShellProcessNotFoundError | ShellLabelError, never>;
+  ) => Effect.Effect<SessionProcess, ShellProcessNotFoundError | ShellLabelError>;
   readonly terminalClient: (processId: SessionProcessId) => Effect.Effect<void, never, Scope.Scope>;
-  readonly personTyped: (
-    processId: SessionProcessId,
-    typedAt: Date,
-  ) => Effect.Effect<boolean, never, never>;
+  readonly personTyped: (processId: SessionProcessId, typedAt: Date) => Effect.Effect<boolean>;
   readonly serviceDeclarations: (
     sessionId: SessionId,
   ) => Effect.Effect<
     ServiceDeclarations,
-    SessionNotFoundError | ProjectNotFoundError | SealantPlatformError | RecipeFileError,
-    never
+    SessionNotFoundError | ProjectNotFoundError | SealantPlatformError | RecipeFileError
   >;
   readonly stopIdlePreview: (
     previewId: PreviewId,
     attemptId: SessionProcessId,
     idleMs: number,
     beforeStop: Effect.Effect<void>,
-  ) => Effect.Effect<boolean, never, never>;
+  ) => Effect.Effect<boolean>;
   readonly ensurePreviewRunning: (
     request: PreviewStartRequest,
     claim: Effect.Effect<void, PreviewStartDeclined, Scope.Scope>,
-  ) => Effect.Effect<SessionProcessId, PreviewStartRefused | PreviewStartDeclined, never>;
+  ) => Effect.Effect<SessionProcessId, PreviewStartRefused | PreviewStartDeclined>;
   readonly preparePreview: (
     sessionId: SessionId,
     turnId: AgentTurnId,
@@ -1485,8 +1476,7 @@ export interface ServicesAndPreviewsShape {
         note: "setup-inputs-changed" | null;
         readonly reason?: never;
       },
-    SessionNotFoundError | ProjectNotFoundError | SealantPlatformError,
-    never
+    SessionNotFoundError | ProjectNotFoundError | SealantPlatformError
   >;
 }
 
@@ -1520,7 +1510,11 @@ export class ServicesAndPreviews extends Context.Service<
           ExecutorWiring.layer,
           ServiceLifecycles.layer,
           WorkspaceProvisioning.layer,
-          WorkspaceServices.layer,
+          ServiceRecipes.layer,
+          ProcessExits.layer,
+          ServiceRecords.layer,
+          TerminalTurns.layer,
+          ServicePlanRegistry.layer,
           SessionReconciles.layer,
           ProcessWatch.layer,
           ServiceStarts.layer,

@@ -85,7 +85,7 @@ import { Checkpoints } from "../executors/checkpoints.ts";
 import { SessionLaunches } from "../launches.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { type CaptureFlushObservation, SessionEngine } from "../service.ts";
+import { type CaptureFlushObservation } from "../service.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** The checkpoints a session's change takes on request, and the capture flush before them. */
@@ -93,7 +93,7 @@ export interface ChangeCheckpointsShape {
   readonly checkpointNow: (
     sessionId: SessionId,
     trigger: CheckpointTrigger,
-  ) => Effect.Effect<Checkpoint, SessionNotFoundError | GitError | ProjectNotFoundError, never>;
+  ) => Effect.Effect<Checkpoint, SessionNotFoundError | GitError | ProjectNotFoundError>;
   /**
    * A landing's step 1 in capture mode: the checkpoint is taken only once the registered head
    * has caught up with the executor (`requireCaughtUp`), asked again after a pause while it has
@@ -109,8 +109,7 @@ export interface ChangeCheckpointsShape {
       readonly captureId: string | null;
       readonly gitHead: Sha | null;
     },
-    SessionNotFoundError | GitError | ProjectNotFoundError | CapturesBehindError,
-    never
+    SessionNotFoundError | GitError | ProjectNotFoundError | CapturesBehindError
   >;
   /**
    * Bring the worktree's registered captures up to its disk: the lease holder's flush, after
@@ -120,7 +119,7 @@ export interface ChangeCheckpointsShape {
   readonly flushCaptures: (
     sessionId: SessionId,
     why: string,
-  ) => Effect.Effect<CaptureFlushObservation, SessionNotFoundError, never>;
+  ) => Effect.Effect<CaptureFlushObservation, SessionNotFoundError>;
 }
 
 /** The checkpoints a session's change takes on request, and the capture flush before them. */
@@ -140,15 +139,10 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | SessionLaunches
   > = Effect.gen(function* () {
     const drainPolicy = yield* CaptureDrainPolicy;
-
     const sessions = yield* SessionsRepo;
-
     const sessionRuns = yield* SessionRunsRepo;
-
     const worktreesRepo = yield* WorktreesRepo;
-
     const { capture } = yield* SessionPrincipals;
-
     const { flushLeaseHolder } = yield* LeaseHolderFlushes;
 
     const { withCheckpointWriter, takeWorktreeSnapshot, refreshChangeHead, takeCheckpoint } =

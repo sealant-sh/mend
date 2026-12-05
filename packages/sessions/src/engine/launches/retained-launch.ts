@@ -65,7 +65,7 @@ import { WorkspaceProvisioning } from "../provisioning.ts";
 import { WorkspaceRetiringError, LaunchRefusedError, ProtocolProcessError } from "../refusals.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
 import { failureWords, onFailureOrDefect, untilRecorded } from "../unrecorded.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 import {
   type LaunchPlan,
   OPENCODE_SNAPSHOT_MISSING,
@@ -183,7 +183,7 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
 
     const { forkSelectionFor } = yield* ConversationState;
 
-    const { closeProcessPty } = yield* WorkspaceServices;
+    const { closeProcessPty } = yield* ProcessExits;
 
     const { settleSession, endBrokenStart, watchProcess } = yield* ProcessWatch;
     const { finishIfRecorded } = yield* AgentEnds;

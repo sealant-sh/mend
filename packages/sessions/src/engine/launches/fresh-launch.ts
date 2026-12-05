@@ -138,7 +138,8 @@ import {
   untilRecorded,
   warnUnlessInterrupted,
 } from "../unrecorded.ts";
-import { isLegacyBench, WorkspaceServices } from "../workspace-services.ts";
+import { isLegacyBench } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 import type { ExecutorCreates } from "./executor-create.ts";
 import {
   type LaunchPlan,
@@ -386,7 +387,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
 
     const { drainHotWorkspace, adoptClaimedWorkspace, replanClaimedStandby } = yield* Standbys;
 
-    const { closeProcessPty } = yield* WorkspaceServices;
+    const { closeProcessPty } = yield* ProcessExits;
 
     const { settleSession, endBrokenStart, watchProcess } = yield* ProcessWatch;
     const { stopWorkspaceIfUnleased, stopWorkspaceQuietly } = yield* SessionReconciles;

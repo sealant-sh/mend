@@ -161,7 +161,12 @@ import { ServiceStarts } from "./service-starts.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 import { SessionWords } from "./session-words.ts";
 import { Standbys } from "./standbys.ts";
-import { WorkspaceServices } from "./workspace-services.ts";
+import { ProcessExits } from "./workspace-services/process-exits.ts";
+import { ServicePlanRegistry } from "./workspace-services/service-plan-registry.ts";
+import { ServiceRecipes } from "./workspace-services/service-recipes.ts";
+import { ServiceRecords } from "./workspace-services/service-records.ts";
+import { SessionAgentAccess } from "./workspace-services/session-agent-access.ts";
+import { TerminalTurns } from "./workspace-services/terminal-turns.ts";
 
 /** What the service yields itself, its sibling services included. */
 type SessionLaunchesRequirementsNoDeps =
@@ -223,7 +228,12 @@ type SessionLaunchesRequirementsNoDeps =
   | WorkspaceProvisioning
   | Standbys
   | ConversationState
-  | WorkspaceServices
+  | ProcessExits
+  | ServiceRecipes
+  | ServiceRecords
+  | ServicePlanRegistry
+  | TerminalTurns
+  | SessionAgentAccess
   | ProcessWatch
   | AgentEnds
   | SessionReconciles
@@ -418,16 +428,16 @@ const build = Effect.gen(function* () {
 /** What SessionLaunches offers the rest of the engine. */
 export interface SessionLaunchesShape {
   readonly socketApiFor: (sessionId: SessionId) => SessionSocketApi;
-  readonly detached: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E, never>;
+  readonly detached: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<A, E>;
   readonly forkSupervision: (
     sessionId: SessionId,
     sealantRunId: SealantRunId,
-  ) => Effect.Effect<Option.Option<Fiber.Fiber<void, never>>, never, never>;
+  ) => Effect.Effect<Option.Option<Fiber.Fiber<void>>>;
   readonly launchProtocol: (
     sessionId: SessionId,
     requested: LaunchStart,
     author: string | null,
-    launchCorrelationId?: string | null | undefined,
+    launchCorrelationId?: string | null,
     forceFreshWorkspace?: boolean,
     handedOver?: boolean,
   ) => Effect.Effect<
@@ -443,13 +453,12 @@ export interface SessionLaunchesShape {
     | EngineRefusal
     | SessionLaunchSetupError
     | LegacyBenchReadOnlyError
-    | ProtocolHarnessUnsupportedError,
-    never
+    | ProtocolHarnessUnsupportedError
   >;
   readonly launchInRetainedWorkspace: (
     sessionId: SessionId,
     plan: LaunchPlan,
-    retained?: RetainedLaunch | undefined,
+    retained?: RetainedLaunch,
   ) => Effect.Effect<
     Session,
     | SessionNotFoundError
@@ -458,8 +467,7 @@ export interface SessionLaunchesShape {
     | SealantPlatformError
     | SessionNotLiveError
     | HarnessStateCommandError
-    | EngineRefusal,
-    never
+    | EngineRefusal
   >;
   readonly launchInternal: (
     sessionId: SessionId,
@@ -476,8 +484,7 @@ export interface SessionLaunchesShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
-    | LegacyBenchReadOnlyError,
-    never
+    | LegacyBenchReadOnlyError
   >;
   readonly oneLaunch: (
     sessionId: SessionId,
@@ -487,10 +494,8 @@ export interface SessionLaunchesShape {
   readonly awaitStopSettled: (
     worktreeId: WorktreeId,
     wait: Duration.Duration,
-  ) => Effect.Effect<boolean, never, never>;
-  readonly executorStopping: (
-    worktreeId: WorktreeId,
-  ) => Effect.Effect<SealantWorkspaceId | null, never, never>;
+  ) => Effect.Effect<boolean>;
+  readonly executorStopping: (worktreeId: WorktreeId) => Effect.Effect<SealantWorkspaceId | null>;
   readonly returnLater: (processId: SessionProcessId) => Effect.Effect<void>;
   readonly ownedByProcess: (
     processId: SessionProcessId,
@@ -503,16 +508,12 @@ export interface SessionLaunchesShape {
     sessionId: SessionId,
     key: string,
     options?: { readonly drain?: boolean },
-  ) => Effect.Effect<
-    "gone" | "reserved" | "cancelled" | "unsupported" | "unknown" | "adopted",
-    never,
-    never
-  >;
+  ) => Effect.Effect<"gone" | "reserved" | "cancelled" | "unsupported" | "unknown" | "adopted">;
   readonly resumeSession: (
     sessionId: SessionId,
     harness: string | null,
     fresh?: boolean,
-    switched?: TerminalSwitch | null | undefined,
+    switched?: TerminalSwitch | null,
   ) => Effect.Effect<
     Session,
     | SessionNotFoundError
@@ -526,8 +527,7 @@ export interface SessionLaunchesShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
-    | LegacyBenchReadOnlyError,
-    never
+    | LegacyBenchReadOnlyError
   >;
   readonly launchInternalBody: (
     sessionId: SessionId,
@@ -544,14 +544,13 @@ export interface SessionLaunchesShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
-    | LegacyBenchReadOnlyError,
-    never
+    | LegacyBenchReadOnlyError
   >;
   readonly settleInterruptedLaunch: (
     sessionId: SessionId,
     workspaceId: SealantWorkspaceId,
     outcome: DrainOutcome | "none",
-  ) => Effect.Effect<void, never, never>;
+  ) => Effect.Effect<void>;
   readonly queuedLaunch: (
     sessionId: SessionId,
   ) => <A, E, R>(effect: Effect.Effect<A, E, R>) => Effect.Effect<A, LaunchCancelledError | E, R>;
@@ -573,10 +572,9 @@ export interface SessionLaunchesShape {
       launchedWithLoginOf: string | null;
       runsAs: string | null;
     },
-    SessionNotFoundError | LaunchRefusedError,
-    never
+    SessionNotFoundError | LaunchRefusedError
   >;
-  readonly screenBesideAgent: (sessionId: SessionId) => Effect.Effect<void, never, never>;
+  readonly screenBesideAgent: (sessionId: SessionId) => Effect.Effect<void>;
   readonly ownedByService: (
     serviceId: ServiceId,
   ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
@@ -597,8 +595,7 @@ export interface SessionLaunchesShape {
     | SessionLaunchSetupError
     | LegacyBenchReadOnlyError
     | ProtocolHarnessUnsupportedError
-    | ModeSwitchUnsupportedError,
-    never
+    | ModeSwitchUnsupportedError
   >;
   readonly admittedLaunch: (
     sessionId: SessionId,
@@ -625,8 +622,7 @@ export interface SessionLaunchesShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
-    | LegacyBenchReadOnlyError,
-    never
+    | LegacyBenchReadOnlyError
   >;
   readonly stopSession: (
     sessionId: SessionId,
@@ -635,8 +631,7 @@ export interface SessionLaunchesShape {
     | { workspace: "none"; runningSessions: never[]; services: never[] }
     | { workspace: "keeps-running"; runningSessions: SessionId[]; services: Service[] }
     | { workspace: "stops"; runningSessions: never[]; services: Service[] },
-    SessionNotFoundError,
-    never
+    SessionNotFoundError
   >;
   readonly gatedLaunch: <A2, E2, R2>(
     sessionId: SessionId,
@@ -664,8 +659,7 @@ export interface SessionLaunchesShape {
     | SessionLaunchSetupError
     | LegacyBenchReadOnlyError
     | ProtocolHarnessUnsupportedError
-    | ModeSwitchUnsupportedError,
-    never
+    | ModeSwitchUnsupportedError
   >;
 }
 
@@ -716,7 +710,12 @@ export class SessionLaunches extends Context.Service<SessionLaunches, SessionLau
           WorkspaceProvisioning.layer,
           Standbys.layer,
           ConversationState.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
+          ServiceRecipes.layer,
+          ServiceRecords.layer,
+          ServicePlanRegistry.layer,
+          TerminalTurns.layer,
+          SessionAgentAccess.layer,
           ProcessWatch.layer,
           AgentEnds.layer,
           SessionReconciles.layer,

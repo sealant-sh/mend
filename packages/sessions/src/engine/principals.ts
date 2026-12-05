@@ -201,12 +201,10 @@ export interface SessionPrincipalsShape {
   readonly mendOrigin: PublicOrigin;
   readonly newWorktreeRuntime: (
     organizationId: OrganizationId,
-  ) => Effect.Effect<"docker" | "host-vm" | "boat" | null, never, never>;
+  ) => Effect.Effect<"docker" | "host-vm" | "boat" | null>;
   readonly helperStagedIn: Set<string>;
   readonly captureStoreOn: boolean;
-  readonly detach: <A, E>(
-    effect: Effect.Effect<A, E>,
-  ) => Effect.Effect<Fiber.Fiber<A, E>, never, never>;
+  readonly detach: <A, E>(effect: Effect.Effect<A, E>) => Effect.Effect<Fiber.Fiber<A, E>>;
   readonly owned: (
     sessionId: SessionId,
   ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;

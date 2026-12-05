@@ -99,7 +99,7 @@ import {
 import type { DeploymentConfig, MendKeys, AgentBridge } from "@mend/store";
 import { SourcePolicy, DotfilesStore, SecretCipher } from "@mend/store";
 import { type WorkspaceCredentialsOptions } from "@sealant/sdk";
-import { Effect, Clock, Layer, Scope, type Brand } from "effect";
+import { Effect, Clock, Layer, Scope } from "effect";
 import * as Context from "effect/Context";
 
 import { AccessPolicyStore } from "../access-policy.ts";
@@ -513,13 +513,13 @@ export interface WorkspaceProvisioningShape {
     sessionId: SessionId,
     launchId: string,
     replacedProcess: string | null,
-  ) => Effect.Effect<number, SessionBusyError, never>;
+  ) => Effect.Effect<number, SessionBusyError>;
   readonly workspaceForSupportingProcess: (
     session: Session,
-  ) => Effect.Effect<WorkspaceRef, SealantPlatformError | SessionNotLiveError, never>;
+  ) => Effect.Effect<WorkspaceRef, SealantPlatformError | SessionNotLiveError>;
   readonly readWorkspaceMendToml: (
     workspace: WorkspaceRef,
-  ) => Effect.Effect<MendTomlFile, SealantPlatformError | RecipeFileError, never>;
+  ) => Effect.Effect<MendTomlFile, SealantPlatformError | RecipeFileError>;
   readonly scrubOpencodeAs: (
     sessionId: SessionId,
     workspace: WorkspaceRef,
@@ -528,9 +528,7 @@ export interface WorkspaceProvisioningShape {
   ) => Effect.Effect<
     | { outcome: "skipped"; reason: null }
     | { outcome: "failed"; reason: string }
-    | { outcome: "scrubbed"; reason: null },
-    never,
-    never
+    | { outcome: "scrubbed"; reason: null }
   >;
   readonly startAsPerson: (
     session: Session,
@@ -552,7 +550,7 @@ export interface WorkspaceProvisioningShape {
     } | null,
     SealantPlatformError | EngineRefusal
   >;
-  readonly screenWanted: (sessionId: SessionId) => Effect.Effect<boolean, never, never>;
+  readonly screenWanted: (sessionId: SessionId) => Effect.Effect<boolean>;
   readonly headHoldsPeople: (worktreeId: WorktreeId) => Effect.Effect<boolean>;
   readonly dotfilesNotPerPerson: (
     project: Project,
@@ -573,28 +571,24 @@ export interface WorkspaceProvisioningShape {
           readonly services: { readonly docker: boolean };
         },
     accountId: string | null,
-    reason?: string | undefined,
-  ) => Effect.Effect<
-    {
-      repository: {
-        readonly url: string;
-        readonly ref: string | null;
-        readonly subdirectory: string | null;
-        readonly manager: "auto" | "chezmoi" | "stow" | "copy";
-        readonly bootstrap: boolean;
-      } | null;
-      snapshot: null;
-      snapshotSha: null;
-      archives: never[];
-      notApplied: { readonly source: "repository" | "snapshot"; readonly reason: string }[];
-    },
-    never,
-    never
-  >;
+    reason?: string,
+  ) => Effect.Effect<{
+    repository: {
+      readonly url: string;
+      readonly ref: string | null;
+      readonly subdirectory: string | null;
+      readonly manager: "auto" | "chezmoi" | "stow" | "copy";
+      readonly bootstrap: boolean;
+    } | null;
+    snapshot: null;
+    snapshotSha: null;
+    archives: never[];
+    notApplied: { readonly source: "repository" | "snapshot"; readonly reason: string }[];
+  }>;
   readonly refuseWorkspaceRepositories: (
     project: Project,
     ownerUserId: string | null,
-  ) => Effect.Effect<void, DotfilesResolveError, never>;
+  ) => Effect.Effect<void, DotfilesResolveError>;
   readonly timeLaunchStep: (
     sessionId: SessionId,
     phase: string,
@@ -671,8 +665,7 @@ export interface WorkspaceProvisioningShape {
     | SealantPlatformError
     | LaunchStepFailedError
     | LaunchRefusedError
-    | SessionLaunchSetupError,
-    never
+    | SessionLaunchSetupError
   >;
   readonly resolveDotfiles: (
     sessionId: SessionId,
@@ -694,23 +687,19 @@ export interface WorkspaceProvisioningShape {
           readonly services: { readonly docker: boolean };
         },
     ownerUserId: string | null,
-  ) => Effect.Effect<
-    {
-      repository: {
-        readonly url: string;
-        readonly ref: string | null;
-        readonly subdirectory: string | null;
-        readonly manager: "auto" | "chezmoi" | "stow" | "copy";
-        readonly bootstrap: boolean;
-      } | null;
-      snapshot: { readonly sha: string; readonly data: string } | null;
-      snapshotSha: string | null;
-      archives: ResolvedDotfilesArchive[];
-      notApplied: { readonly source: "repository" | "snapshot"; readonly reason: string }[];
-    },
-    never,
-    never
-  >;
+  ) => Effect.Effect<{
+    repository: {
+      readonly url: string;
+      readonly ref: string | null;
+      readonly subdirectory: string | null;
+      readonly manager: "auto" | "chezmoi" | "stow" | "copy";
+      readonly bootstrap: boolean;
+    } | null;
+    snapshot: { readonly sha: string; readonly data: string } | null;
+    snapshotSha: string | null;
+    archives: ResolvedDotfilesArchive[];
+    notApplied: { readonly source: "repository" | "snapshot"; readonly reason: string }[];
+  }>;
   readonly prepareExecutor: (input: {
     readonly sessionId: SessionId;
     readonly purpose?: SessionPurpose | null;
@@ -745,19 +734,18 @@ export interface WorkspaceProvisioningShape {
       opencode: readonly LinuxIdentity[];
       dotfilesNotApplied: string | null;
     },
-    SealantPlatformError | LaunchStepFailedError | LaunchRefusedError | SessionLaunchSetupError,
-    never
+    SealantPlatformError | LaunchStepFailedError | LaunchRefusedError | SessionLaunchSetupError
   >;
   readonly bindLinkedProjects: (
     workspace: WorkspaceRef,
     project: Project,
     ownerUserId: string | null,
-  ) => Effect.Effect<void, never, never>;
+  ) => Effect.Effect<void>;
   readonly applyGitAuthor: (
     sessionId: SessionId,
     workspace: WorkspaceRef,
     ownerUserId: string,
-  ) => Effect.Effect<void, never, never>;
+  ) => Effect.Effect<void>;
   readonly applyDefaultShellProfile: (
     sessionId: SessionId,
     workspace: WorkspaceRef,
@@ -778,9 +766,9 @@ export interface WorkspaceProvisioningShape {
           readonly setupCommands: readonly string[];
           readonly services: { readonly docker: boolean };
         },
-    as?: PersonExec | undefined,
-    options?: { readonly mark: boolean } | undefined,
-  ) => Effect.Effect<boolean, never, never>;
+    as?: PersonExec,
+    options?: { readonly mark: boolean },
+  ) => Effect.Effect<boolean>;
   readonly placeConvertedFiles: (
     session: Session,
     workspace: WorkspaceRef,
@@ -802,8 +790,7 @@ export interface WorkspaceProvisioningShape {
     readonly conversation?: boolean;
   }) => Effect.Effect<
     { carried: readonly string[]; bootstrap: DotfilesBootstrap | null },
-    LaunchStepFailedError | LaunchRefusedError,
-    never
+    LaunchStepFailedError | LaunchRefusedError
   >;
   readonly personDeliveryLock: (
     workspaceId: string,
@@ -812,59 +799,55 @@ export interface WorkspaceProvisioningShape {
   readonly evictReservedSecretFiles: (
     session: Session,
     workspace: WorkspaceRef,
-  ) => Effect.Effect<undefined, LaunchStepFailedError, never>;
+  ) => Effect.Effect<undefined, LaunchStepFailedError>;
   readonly relocateHarnessHome: (
     session: Session,
     workspace: WorkspaceRef,
-  ) => Effect.Effect<undefined, SealantPlatformError | LaunchStepFailedError, never>;
+  ) => Effect.Effect<undefined, SealantPlatformError | LaunchStepFailedError>;
   readonly deliverSkillsToWorkspace: (
     session: Session,
     project: Project,
     workspace: WorkspaceRef,
-    as?: PersonDelivery | undefined,
-  ) => Effect.Effect<undefined, SealantPlatformError | WorkspaceFileError, never>;
+    as?: PersonDelivery,
+  ) => Effect.Effect<undefined, SealantPlatformError | WorkspaceFileError>;
   readonly handOverAgentMemory: (
     session: Session,
     workspace: WorkspaceRef,
-  ) => Effect.Effect<void, SealantPlatformError | LaunchStepFailedError, never>;
+  ) => Effect.Effect<void, SealantPlatformError | LaunchStepFailedError>;
   readonly deliverAgentMemory: (
     session: Session,
     project: Project,
     workspace: WorkspaceRef,
-    as?: PersonDelivery | undefined,
-  ) => Effect.Effect<
-    void,
-    SealantPlatformError | WorkspaceFileError | AgentMemoryDeliveryError,
-    never
-  >;
+    as?: PersonDelivery,
+  ) => Effect.Effect<void, SealantPlatformError | WorkspaceFileError | AgentMemoryDeliveryError>;
   readonly carryCodexConversations: (
     session: Session,
     project: Project,
     workspace: WorkspaceRef,
-    as?: PersonExec | undefined,
-  ) => Effect.Effect<string[], SealantPlatformError | WorkspaceFileError, never>;
+    as?: PersonExec,
+  ) => Effect.Effect<string[], SealantPlatformError | WorkspaceFileError>;
   readonly withholdCodexThreads: (
     session: Session,
     workspace: WorkspaceRef,
     argv: readonly string[],
     carried: readonly string[],
-  ) => Effect.Effect<boolean, never, never>;
+  ) => Effect.Effect<boolean>;
   readonly deliverPiProfile: (
     session: Session,
     project: Project,
     workspace: WorkspaceRef,
     mcpOf: string | null,
-    as?: PersonExec | undefined,
-  ) => Effect.Effect<undefined, LaunchStepFailedError, never>;
+    as?: PersonExec,
+  ) => Effect.Effect<undefined, LaunchStepFailedError>;
   readonly deliverSecretFiles: (
     session: Session,
     workspace: WorkspaceRef,
-    as?: PersonDelivery | undefined,
-  ) => Effect.Effect<void, SealantPlatformError | SessionNotFoundError | WorkspaceFileError, never>;
+    as?: PersonDelivery,
+  ) => Effect.Effect<void, SealantPlatformError | SessionNotFoundError | WorkspaceFileError>;
   readonly relinkRepositories: (
     session: Session,
     workspace: WorkspaceRef,
-  ) => Effect.Effect<readonly SessionRepositoryRow[], SealantPlatformError, never>;
+  ) => Effect.Effect<readonly SessionRepositoryRow[], SealantPlatformError>;
   readonly withClaudeSettings: (
     session: Session,
     argv: ReadonlyArray<string>,
@@ -881,12 +864,8 @@ export interface WorkspaceProvisioningShape {
   }) => Effect.Effect<{ readonly mcp: PersonalMcp; readonly words: string | null }>;
   readonly awaitBootstrap: (
     bootstrap: DotfilesBootstrap | null,
-    waits: Effect.Effect<boolean, never, never>,
-  ) => Effect.Effect<
-    { words: null; watch: null } | { words: string; watch: DotfilesBootstrap },
-    never,
-    never
-  >;
+    waits: Effect.Effect<boolean>,
+  ) => Effect.Effect<{ words: null; watch: null } | { words: string; watch: DotfilesBootstrap }>;
   readonly conversationOf: (
     session: Session,
     launchId: string | null,
@@ -894,13 +873,9 @@ export interface WorkspaceProvisioningShape {
   ) => Effect.Effect<
     | { harness: ConversationHarness; owner: string; move: boolean; revisionKey: string }
     | { harness: ConversationHarness; owner: string; move: boolean; revisionKey?: never }
-    | null,
-    never,
-    never
+    | null
   >;
-  readonly undeliveredImportOf: (
-    session: Session,
-  ) => Effect.Effect<ImportedConversation | null, never, never>;
+  readonly undeliveredImportOf: (session: Session) => Effect.Effect<ImportedConversation | null>;
   readonly startInConversation: (input: {
     readonly session: Session;
     readonly workspace: WorkspaceRef;
@@ -928,8 +903,7 @@ export interface WorkspaceProvisioningShape {
       fence: number | null;
       login: PlacedLogin | undefined;
     },
-    SealantPlatformError | EngineRefusal,
-    never
+    SealantPlatformError | EngineRefusal
   >;
   readonly prepareNativeFork: (
     session: Session,
@@ -958,8 +932,7 @@ export interface WorkspaceProvisioningShape {
       }
     | { kind: "emptyOrigin"; purpose: "rollback"; childSessionId: string }
     | undefined,
-    SealantPlatformError | LaunchStepFailedError | LaunchRefusedError,
-    never
+    SealantPlatformError | LaunchStepFailedError | LaunchRefusedError
   >;
   readonly prepareImportedConversation: (
     session: Session,
@@ -968,8 +941,7 @@ export interface WorkspaceProvisioningShape {
     conversationOwner: string | null,
   ) => Effect.Effect<
     { providerSessionId: string; resumePath: string | null } | undefined,
-    LaunchRefusedError,
-    never
+    LaunchRefusedError
   >;
   readonly appendWorkspaceNote: (
     workspace: WorkspaceRef,
@@ -977,31 +949,26 @@ export interface WorkspaceProvisioningShape {
     worktree: string | null,
     referenceMounts: readonly SessionReferenceMount[],
     extraMounts: readonly SessionExtraMount[],
-    repositories?: readonly SessionRepositoryRow[] | undefined,
-    resourceWorktreeId?: WorktreeId | null | undefined,
-    person?:
-      | {
-          readonly sessionId: SessionId;
-          readonly user: ProcessUser;
-          readonly env: Readonly<Record<string, string>>;
-        }
-      | null
-      | undefined,
+    repositories?: readonly SessionRepositoryRow[],
+    resourceWorktreeId?: WorktreeId | null,
+    person?: {
+      readonly sessionId: SessionId;
+      readonly user: ProcessUser;
+      readonly env: Readonly<Record<string, string>>;
+    } | null,
     proofScreen?: boolean,
-    purpose?: "setup" | null | undefined,
-  ) => Effect.Effect<void, never, never>;
+    purpose?: "setup" | null,
+  ) => Effect.Effect<void>;
   readonly displayOfLaunch: (
     sessionId: SessionId,
     workspaceId: SealantWorkspaceId,
     image: WorkspaceImage | null,
     user: ScreenUser | null,
-  ) => Effect.Effect<{ display: DisplayNumber; user: ScreenUser } | null, never, never>;
+  ) => Effect.Effect<{ display: DisplayNumber; user: ScreenUser } | null>;
   readonly claudePlanFileFor: (
     process: SessionProcess,
   ) => Effect.Effect<
-    ((filePath: string, blockedPath: string) => Effect.Effect<boolean>) | undefined,
-    never,
-    never
+    ((filePath: string, blockedPath: string) => Effect.Effect<boolean>) | undefined
   >;
   readonly watchBootstrap: (
     sessionId: SessionId,
@@ -1010,13 +977,13 @@ export interface WorkspaceProvisioningShape {
   readonly keepMcpSignIn: (
     accountId: string,
     observed: McpSignInObserved,
-  ) => Effect.Effect<McpSignInKept, never, never>;
+  ) => Effect.Effect<McpSignInKept>;
   readonly listRepositories: (
     sessionId: SessionId,
-  ) => Effect.Effect<readonly SessionRepositoryRow[], SessionNotFoundError, never>;
+  ) => Effect.Effect<readonly SessionRepositoryRow[], SessionNotFoundError>;
   readonly addableProjects: (
     sessionId: SessionId,
-  ) => Effect.Effect<AddableProject[], SessionNotFoundError | ProjectNotFoundError, never>;
+  ) => Effect.Effect<AddableProject[], SessionNotFoundError | ProjectNotFoundError>;
   readonly addRepository: (
     sessionId: SessionId,
     input: {
@@ -1026,19 +993,16 @@ export interface WorkspaceProvisioningShape {
     },
   ) => Effect.Effect<
     SessionRepositoryRow,
-    SessionNotFoundError | RepositoryAddError | SessionRepositoryError,
-    never
+    SessionNotFoundError | RepositoryAddError | SessionRepositoryError
   >;
-  readonly sessionRepositoryOrigins: (
-    sessionId: SessionId,
-  ) => Effect.Effect<string[], never, never>;
+  readonly sessionRepositoryOrigins: (sessionId: SessionId) => Effect.Effect<string[]>;
   readonly declaredMountsOf: (
     project: Project,
-  ) => Effect.Effect<{ name: string; hostPath: string; readOnly: boolean }[], never, never>;
+  ) => Effect.Effect<{ name: string; hostPath: string; readOnly: boolean }[]>;
   readonly resolveLinkedProjects: (
     project: Project,
     ownerUserId: string | null,
-  ) => Effect.Effect<{ readonly link: ProjectLink; readonly linked: Project }[], never, never>;
+  ) => Effect.Effect<{ readonly link: ProjectLink; readonly linked: Project }[]>;
   readonly writeWorkspaceFiles: (
     session: Session,
     workspace: WorkspaceRef,
@@ -1048,9 +1012,9 @@ export interface WorkspaceProvisioningShape {
       readonly absent?: boolean;
       readonly within?: ContainedPlacement;
     })[],
-    purpose?: PickupPurpose | undefined,
-    as?: PersonExec | undefined,
-  ) => Effect.Effect<undefined, WorkspaceFileError, never>;
+    purpose?: PickupPurpose,
+    as?: PersonExec,
+  ) => Effect.Effect<undefined, WorkspaceFileError>;
   readonly unusedHistoryReplacement: (session: Session) => Effect.Effect<
     {
       binding: {
@@ -1098,8 +1062,7 @@ export interface WorkspaceProvisioningShape {
         };
       };
     } | null,
-    LaunchRefusedError,
-    never
+    LaunchRefusedError
   >;
   readonly boundNativePaths: (
     workspace: WorkspaceRef,
@@ -1112,8 +1075,7 @@ export interface WorkspaceProvisioningShape {
       readonly nativePaths: ReadonlyArray<string>;
       readonly nativeRefs: ReadonlyArray<NativeFileRef>;
     },
-    LaunchRefusedError,
-    never
+    LaunchRefusedError
   >;
   readonly deliverNativeBootstrap: (
     seed: {
@@ -1126,7 +1088,7 @@ export interface WorkspaceProvisioningShape {
     nativeHome: string,
     childSessionId: string,
     purpose: "fork" | "rollback",
-    as?: PersonExec | undefined,
+    as?: PersonExec,
   ) => Effect.Effect<
     {
       kind: "seed";
@@ -1146,8 +1108,7 @@ export interface WorkspaceProvisioningShape {
       sourcePath: string;
       childSessionId: string;
     },
-    SealantPlatformError | LaunchRefusedError,
-    never
+    SealantPlatformError | LaunchRefusedError
   >;
   readonly personBootstraps: Map<string, DotfilesBootstrap>;
 }

@@ -105,7 +105,9 @@ import { SessionEngine } from "./engine/service.ts";
 import { ServicesAndPreviews } from "./engine/services-and-previews.ts";
 import { SessionProvisioning } from "./engine/session-provisioning.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
-import { WorkspaceServices } from "./engine/workspace-services.ts";
+import { ServicePlanRegistry } from "./engine/workspace-services/service-plan-registry.ts";
+import { ServiceRecipes } from "./engine/workspace-services/service-recipes.ts";
+import { ServiceRecords } from "./engine/workspace-services/service-records.ts";
 import { type ForwardAdapter } from "./forward.ts";
 import { type HarnessLayoutConfig } from "./harness-layout-steps.ts";
 import { type WorkspaceHostUserNamespaces } from "./host-user-namespaces.ts";
@@ -231,7 +233,9 @@ const make: Effect.Effect<
   | Transcripts
   | WorkspaceProvisioning
   | ConversationState
-  | WorkspaceServices
+  | ServiceRecords
+  | ServiceRecipes
+  | ServicePlanRegistry
   | ProcessWatch
   | ServiceStarts
   | SessionLaunches
@@ -273,7 +277,9 @@ const make: Effect.Effect<
   const { transcript } = yield* Transcripts;
   const { listRepositories, addableProjects, addRepository } = yield* WorkspaceProvisioning;
   const { steeringRefusal, stopSessionReachOf } = yield* ConversationState;
-  const { addService, listServiceRecipes, servicePlans, stopPlans } = yield* WorkspaceServices;
+  const { addService } = yield* ServiceRecords;
+  const { listServiceRecipes } = yield* ServiceRecipes;
+  const { servicePlans, stopPlans } = yield* ServicePlanRegistry;
   const { screenProcess, stopShell } = yield* ProcessWatch;
   const { runService, runServiceRecipe, restartService, stopService, stopServices } =
     yield* ServiceStarts;
@@ -633,7 +639,9 @@ export const SessionEngineNoDeps: Layer.Layer<
   | Transcripts
   | WorkspaceProvisioning
   | ConversationState
-  | WorkspaceServices
+  | ServiceRecords
+  | ServiceRecipes
+  | ServicePlanRegistry
   | ProcessWatch
   | ServiceStarts
   | SessionLaunches
@@ -677,7 +685,9 @@ export const SessionEngineLive: Layer.Layer<
           Transcripts.layer,
           WorkspaceProvisioning.layer,
           ConversationState.layer,
-          WorkspaceServices.layer,
+          ServiceRecords.layer,
+          ServiceRecipes.layer,
+          ServicePlanRegistry.layer,
           ProcessWatch.layer,
           SessionReconciles.layer,
           ServiceStarts.layer,

@@ -1,5 +1,3 @@
-import * as path from "node:path";
-
 import {
   type SessionNotFoundError,
   type ProjectNotFoundError,
@@ -56,7 +54,6 @@ import { withEnvArgv } from "../capture.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { Conversations } from "../conversations.ts";
 import { restoreRefused } from "../deliveries.ts";
-import { CapturesBehindError } from "../errors.ts";
 import { type PersonExec } from "../executors.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
@@ -111,8 +108,7 @@ export interface WorktreeGitActionsShape {
     | WorkspaceFileError
     | SealantPlatformError
     | LaunchRefusedError
-    | LaunchStepFailedError,
-    never
+    | LaunchStepFailedError
   >;
 }
 
@@ -146,42 +142,26 @@ export class WorktreeGitActions extends Context.Service<
     | Scope.Scope
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-
     const conversations = yield* AgentConversationRepo;
-
     const sessions = yield* SessionsRepo;
-
     const sessionRuns = yield* SessionRunsRepo;
-
     const processes = yield* SessionProcessesRepo;
-
     const projects = yield* ProjectsRepo;
-
     const worktreesRepo = yield* WorktreesRepo;
-
     const removalFences = yield* RemovalFencesRepo;
-
     const checkpoints = yield* CheckpointsRepo;
-
     const sessionRepo = yield* SessionRepository;
-
     const { capture, owned } = yield* SessionPrincipals;
-
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
-
     const { layoutSteps, turnsBeingQueued, retirementRefusalFor } = yield* ExecutorLayouts;
-
     const { takeWorktreeSnapshot, refreshChangeHead, takeWorktreeCheckpoint } = yield* Checkpoints;
 
     const { workspaceForSupportingProcess, writeWorkspaceFiles, startAsPerson } =
       yield* WorkspaceProvisioning;
 
     const { oneLaunch } = yield* SessionLaunches;
-
     const { withWorktreeGit } = yield* SessionProvisioning;
-
     const { wakeWorkspace } = yield* Conversations;
-
     const { flushCaptures } = yield* ChangeCheckpoints;
 
     const writeWorktreeFile = Effect.fnUntraced(function* (
@@ -486,14 +466,12 @@ export class WorktreeGitActions extends Context.Service<
             Effect.ensuring(
               pack === null
                 ? Effect.void
-                : sealant
-                    .exec(live.workspace.id, ["rm", "-f", pack])
-                    .pipe(
-                      Effect.ignore({
-                        log: "Warn",
-                        message: "session engine: exec failed; skipped",
-                      }),
-                    ),
+                : sealant.exec(live.workspace.id, ["rm", "-f", pack]).pipe(
+                    Effect.ignore({
+                      log: "Warn",
+                      message: "session engine: exec failed; skipped",
+                    }),
+                  ),
             ),
           );
           if (ran.exitCode !== 0)

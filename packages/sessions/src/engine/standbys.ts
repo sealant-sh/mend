@@ -498,61 +498,57 @@ const build = Effect.gen(function* () {
 export interface StandbysShape {
   readonly drainHotWorkspace: (
     entry: HotWorkspace,
-    options?: { readonly keepWorktree?: boolean } | undefined,
-  ) => Effect.Effect<boolean, never, never>;
-  readonly adoptClaimedWorkspace: (entry: HotWorkspace) => Effect.Effect<
-    {
-      workspace: WorkspaceRef;
-      workspaceImage:
-        | {
-            readonly mode: "family";
-            readonly os: "fedora" | "arch" | "nix" | "ubuntu";
-            readonly packages: readonly string[];
-            readonly shell: "bash" | "zsh" | "fish";
-            readonly services: { readonly docker: boolean };
-            readonly screen: boolean;
-          }
-        | {
-            readonly mode: "custom";
-            readonly baseImage: string;
-            readonly packages: readonly string[];
-            readonly setupCommands: readonly string[];
-            readonly services: { readonly docker: boolean };
-          };
-      boatKey: "person" | "organization" | "server" | null;
-      dotfiles: {
-        readonly repository: { readonly url: string; readonly ref: string | null } | null;
-        readonly snapshotSha: string | null;
-        readonly notApplied: readonly {
-          readonly source: "repository" | "snapshot";
-          readonly reason: string;
-        }[];
-      };
-      environmentManifest: {
-        readonly environmentVariableNames: readonly string[];
-        readonly secretNames: readonly string[];
-        readonly environmentRevision: number;
-        readonly secretRevision: number;
-        readonly clusterBindingRevision?: number | undefined;
-        readonly clusterBindingNames?: readonly string[] | undefined;
-        readonly clusterServiceAccount?: string | null | undefined;
-      };
-      referenceMounts: readonly SessionReferenceMount[];
-      extraMounts: readonly SessionExtraMount[];
-      executorLayout: "shared";
-      layoutFallback: null;
-      remoteSsh: "owner" | "unbound" | "not-taken";
-      opencodeRestored: never[];
-      personDotfiles: never[];
-    } | null,
-    never,
-    never
-  >;
+    options?: { readonly keepWorktree?: boolean },
+  ) => Effect.Effect<boolean>;
+  readonly adoptClaimedWorkspace: (entry: HotWorkspace) => Effect.Effect<{
+    workspace: WorkspaceRef;
+    workspaceImage:
+      | {
+          readonly mode: "family";
+          readonly os: "fedora" | "arch" | "nix" | "ubuntu";
+          readonly packages: readonly string[];
+          readonly shell: "bash" | "zsh" | "fish";
+          readonly services: { readonly docker: boolean };
+          readonly screen: boolean;
+        }
+      | {
+          readonly mode: "custom";
+          readonly baseImage: string;
+          readonly packages: readonly string[];
+          readonly setupCommands: readonly string[];
+          readonly services: { readonly docker: boolean };
+        };
+    boatKey: "person" | "organization" | "server" | null;
+    dotfiles: {
+      readonly repository: { readonly url: string; readonly ref: string | null } | null;
+      readonly snapshotSha: string | null;
+      readonly notApplied: readonly {
+        readonly source: "repository" | "snapshot";
+        readonly reason: string;
+      }[];
+    };
+    environmentManifest: {
+      readonly environmentVariableNames: readonly string[];
+      readonly secretNames: readonly string[];
+      readonly environmentRevision: number;
+      readonly secretRevision: number;
+      readonly clusterBindingRevision?: number | undefined;
+      readonly clusterBindingNames?: readonly string[] | undefined;
+      readonly clusterServiceAccount?: string | null | undefined;
+    };
+    referenceMounts: readonly SessionReferenceMount[];
+    extraMounts: readonly SessionExtraMount[];
+    executorLayout: "shared";
+    layoutFallback: null;
+    remoteSsh: "owner" | "unbound" | "not-taken";
+    opencodeRestored: never[];
+    personDotfiles: never[];
+  } | null>;
   readonly replanClaimedStandby: (
     session: Session,
     workspace: WorkspaceRef,
     expectedOwnerMap: WorkspaceCaptureOwnerMap | null,
-  ) => Effect.Effect<{ restoredFrom: number | null } | null, SessionNotFoundError, never>;
+  ) => Effect.Effect<{ restoredFrom: number | null } | null, SessionNotFoundError>;
 }
 
 /**

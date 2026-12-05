@@ -92,7 +92,7 @@ import { Harvests } from "../executors/harvests.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
-import { WorkspaceServices } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { SessionReconcileLink } from "./reconcile-link.ts";
 
 /** What AgentEnds offers the rest of the engine. */
@@ -140,7 +140,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionWords
     | WorkspaceGitHooks
     | SessionRunsRepo
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
     | Checkpoints
@@ -151,7 +151,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const { clearAgentStartingWords } = yield* SessionWords;
-    const { markProcessExited } = yield* WorkspaceServices;
+    const { markProcessExited } = yield* ProcessExits;
     const {
       endOwnership,
       memoryLimitHitOf,
@@ -456,7 +456,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionWords
     | WorkspaceGitHooks
     | SessionRunsRepo
-    | WorkspaceServices
+    | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
     | Checkpoints
@@ -540,7 +540,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
         Layer.mergeAll(
           DeferredWork.layer,
           SessionWords.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
           ExecutorEnds.layer,
           SessionReconcileLink.layer,
           Checkpoints.layer,

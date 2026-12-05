@@ -165,7 +165,8 @@ import {
   type LaunchStepFailedError,
 } from "./refusals.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
-import { isLegacyBench, WorkspaceServices } from "./workspace-services.ts";
+import { isLegacyBench } from "./workspace-services.ts";
+import { TerminalTurns } from "./workspace-services/terminal-turns.ts";
 
 /**
  * The hold: the owner's login shell holds the workspace. No harness state is read or restored, no
@@ -209,7 +210,7 @@ type ConversationsRequirementsNoDeps =
   | ExecutorLayouts
   | WorkspaceProvisioning
   | ConversationState
-  | WorkspaceServices
+  | TerminalTurns
   | ProcessWatch
   | SessionLaunches;
 /** The infrastructure the composition root provides. */
@@ -321,7 +322,7 @@ const build = Effect.gen(function* () {
     agentIsLive,
     retainedWorkspaceAvailable,
   } = yield* ConversationState;
-  const { deliverTerminalTurns } = yield* WorkspaceServices;
+  const { deliverTerminalTurns } = yield* TerminalTurns;
   const { settleSession } = yield* ProcessWatch;
   const { detached, launchProtocol, launchInRetainedWorkspace, launchInternal } =
     yield* SessionLaunches;
@@ -938,8 +939,7 @@ export interface ConversationsShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
-    | LegacyBenchReadOnlyError,
-    never
+    | LegacyBenchReadOnlyError
   >;
   readonly submitTurn: (
     sessionId: SessionId,
@@ -948,8 +948,7 @@ export interface ConversationsShape {
     selection?: TurnSelection,
   ) => Effect.Effect<
     AgentTurn,
-    HistoryAdmissionRefusedError | ProtocolHostNotLiveError | SessionTurnRefusedError,
-    never
+    HistoryAdmissionRefusedError | ProtocolHostNotLiveError | SessionTurnRefusedError
   >;
   readonly sendMessage: (input: SendMessageInput) => Effect.Effect<
     | {
@@ -964,15 +963,12 @@ export interface ConversationsShape {
         readonly turn: AgentTurn;
         readonly explanation: string;
       },
-    SessionNotFoundError | SessionTurnRefusedError | MessageTargetAmbiguousError | MessageSendError,
-    never
+    SessionNotFoundError | SessionTurnRefusedError | MessageTargetAmbiguousError | MessageSendError
   >;
   readonly steerTurn: (
     input: SteerTurnInput,
-  ) => Effect.Effect<AgentTurnSteer, SessionTurnRefusedError | TurnSteerError, never>;
-  readonly interruptTurn: (
-    turnId: AgentTurnId,
-  ) => Effect.Effect<void, ProtocolHostNotLiveError, never>;
+  ) => Effect.Effect<AgentTurnSteer, SessionTurnRefusedError | TurnSteerError>;
+  readonly interruptTurn: (turnId: AgentTurnId) => Effect.Effect<void, ProtocolHostNotLiveError>;
   readonly respondRequest: (
     requestId: AgentRequestId,
     response:
@@ -984,26 +980,22 @@ export interface ConversationsShape {
     | AgentRequestNotFoundError
     | AgentRequestAlreadyResolvedError
     | ProtocolHostNotLiveError
-    | SessionTurnRefusedError,
-    never
+    | SessionTurnRefusedError
   >;
-  readonly conversationWait: (
-    sessionId: SessionId,
-  ) => Effect.Effect<ConversationWait | null, never, never>;
+  readonly conversationWait: (sessionId: SessionId) => Effect.Effect<ConversationWait | null>;
   readonly endBackgroundWork: (
     sessionId: SessionId,
     actor: string,
     work: { readonly kind: ConversationWaitWork["kind"]; readonly id: string },
   ) => Effect.Effect<
     undefined,
-    SessionNotFoundError | ProtocolHostNotLiveError | SessionTurnRefusedError,
-    never
+    SessionNotFoundError | ProtocolHostNotLiveError | SessionTurnRefusedError
   >;
-  readonly cancelSteeredTurns: (sessionId: SessionId) => Effect.Effect<number, never, never>;
+  readonly cancelSteeredTurns: (sessionId: SessionId) => Effect.Effect<number>;
   readonly cancelQueuedTurnsBy: (
     userId: string,
     sessionIds: ReadonlyArray<SessionId>,
-  ) => Effect.Effect<number, never, never>;
+  ) => Effect.Effect<number>;
   readonly launchFollowUp: (
     sessionId: SessionId,
     instruction: string,
@@ -1022,12 +1014,11 @@ export interface ConversationsShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
-    | LegacyBenchReadOnlyError,
-    never
+    | LegacyBenchReadOnlyError
   >;
   readonly storePastedImage: (
     sessionId: SessionId,
-    bytes: Uint8Array<ArrayBufferLike>,
+    bytes: Uint8Array,
     sender: string,
   ) => Effect.Effect<
     {
@@ -1041,8 +1032,7 @@ export interface ConversationsShape {
     | LaunchStepFailedError
     | ProjectNotFoundError
     | LaunchRefusedError
-    | PastedImageError,
-    never
+    | PastedImageError
   >;
   readonly holdWorkspace: (
     sessionId: SessionId,
@@ -1059,8 +1049,7 @@ export interface ConversationsShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
-    | LegacyBenchReadOnlyError,
-    never
+    | LegacyBenchReadOnlyError
   >;
 }
 
@@ -1085,7 +1074,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
           ExecutorLayouts.layer,
           WorkspaceProvisioning.layer,
           ConversationState.layer,
-          WorkspaceServices.layer,
+          TerminalTurns.layer,
           ProcessWatch.layer,
           SessionReconciles.layer,
           SessionLaunches.layer,

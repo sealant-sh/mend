@@ -91,7 +91,9 @@ import { SessionPrincipals } from "../principals.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
-import { refusalWordsIn, WorkspaceServices } from "../workspace-services.ts";
+import { refusalWordsIn } from "../workspace-services.ts";
+import { ProcessExits } from "../workspace-services/process-exits.ts";
+import { ServiceRecords } from "../workspace-services/service-records.ts";
 import { BootRepairs } from "./boot-repairs.ts";
 
 /** What BootResume offers the rest of the engine. */
@@ -118,7 +120,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
-    | WorkspaceServices
+    | ProcessExits
+    | ServiceRecords
     | ServicesRepo
     | ServiceHost
     | ScreensRepo
@@ -143,8 +146,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     const forwardAdapter = yield* ForwardAdapter;
     const socketHost = yield* SessionSocketHost;
     const { capture, owned } = yield* SessionPrincipals;
-    const { closeFailed, markProcessExited, attemptReadyOf, recordReadiness, recordObservation } =
-      yield* WorkspaceServices;
+    const { closeFailed, markProcessExited } = yield* ProcessExits;
+    const { attemptReadyOf, recordReadiness, recordObservation } = yield* ServiceRecords;
     const { screenBesideAgent, forkSupervision, ownedByService, socketApiFor } =
       yield* SessionLaunches;
     const { reconcileStaleRuns } = yield* SessionProvisioning;
@@ -578,7 +581,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ServiceForwardsRepo
     | SessionGates
     | SessionRunsRepo
-    | WorkspaceServices
+    | ProcessExits
+    | ServiceRecords
     | ServicesRepo
     | ServiceHost
     | ScreensRepo
@@ -673,7 +677,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
         Layer.mergeAll(
           SessionPrincipals.layer,
           SessionGates.layer,
-          WorkspaceServices.layer,
+          ProcessExits.layer,
+          ServiceRecords.layer,
           ServiceLifecycles.layer,
           ProcessWatch.layer,
           SessionReconciles.layer,
