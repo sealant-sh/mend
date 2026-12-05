@@ -1260,7 +1260,10 @@ const ADMITTED: Readonly<
     calls: ["projectSettings.setNewWorktreesUseProjectResources"],
   },
   "projects.applyDotfiles": { status: 500, calls: ["projectSettings.setApplyDotfiles"] },
-  "projects.defaultShellProfile": { status: 500, calls: ["projectSettings.setDefaultShellProfile"] },
+  "projects.defaultShellProfile": {
+    status: 500,
+    calls: ["projectSettings.setDefaultShellProfile"],
+  },
   "projects.inheritUserSkills": { status: 500, calls: ["projectSettings.setInheritUserSkills"] },
   "projects.hotSessions": { status: 500, calls: ["projectSettings.setHotSessions"] },
   "projects.installCommand": { status: 500, calls: ["projectSettings.setInstallCommand"] },
