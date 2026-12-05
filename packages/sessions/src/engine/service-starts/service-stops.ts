@@ -97,7 +97,7 @@ import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { ServicePlanRegistry } from "../workspace-services/service-plan-registry.ts";
 import { ServiceRecipes } from "../workspace-services/service-recipes.ts";
 import { ServiceAttempts } from "./service-attempts.ts";
-import { ServicePlanRuns } from "./service-plan-runs.ts";
+import { ServiceDependencies } from "./service-dependencies.ts";
 
 /** A session's Services restarted and stopped, one or all of them. */
 export interface ServiceStopsShape {
@@ -146,7 +146,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | ServicePlanRegistry
     | SessionReconciles
     | ServiceAttempts
-    | ServicePlanRuns
+    | ServiceDependencies
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
@@ -163,7 +163,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     const { reconcileSession } = yield* SessionReconciles;
     const { openServiceAttemptAsOwner, awaitAttemptReady, finishServiceStart } =
       yield* ServiceAttempts;
-    const { attemptDependencyAddressesOf } = yield* ServicePlanRuns;
+    const { attemptDependencyAddressesOf } = yield* ServiceDependencies;
 
     const restartServiceUnlocked = Effect.fnUntraced(function* (
       serviceId: ServiceId,
@@ -353,7 +353,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | ServicePlanRegistry
     | SessionReconciles
     | ServiceAttempts
-    | ServicePlanRuns
+    | ServiceDependencies
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceStops,
@@ -441,7 +441,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
           ServicePlanRegistry.layer,
           ConversationState.layer,
           ServiceAttempts.layer,
-          ServicePlanRuns.layer,
+          ServiceDependencies.layer,
         ),
       ),
     ),

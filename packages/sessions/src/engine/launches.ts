@@ -158,6 +158,7 @@ import {
   type LaunchRefusedError,
 } from "./refusals.ts";
 import { ServiceAttempts } from "./service-starts/service-attempts.ts";
+import { ServiceDependencies } from "./service-starts/service-dependencies.ts";
 import { ServicePlanRuns } from "./service-starts/service-plan-runs.ts";
 import { ServiceStops } from "./service-starts/service-stops.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
@@ -242,6 +243,7 @@ type SessionLaunchesRequirementsNoDeps =
   | WorkspaceTermination
   | ServiceStops
   | ServicePlanRuns
+  | ServiceDependencies
   | ServiceAttempts;
 
 /** The infrastructure the composition root provides. */
@@ -725,7 +727,8 @@ export class SessionLaunches extends Context.Service<SessionLaunches, SessionLau
           SessionReconciles.layer,
           WorkspaceTermination.layer,
           ServiceStops.layer,
-          ServicePlanRuns.layer,
+          Layer.mergeAll(ServicePlanRuns.layer, ServiceDependencies.layer),
+          ServiceDependencies.layer,
           ServiceAttempts.layer,
         ),
       ),

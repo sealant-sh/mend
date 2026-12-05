@@ -161,6 +161,7 @@ import { WorkspaceProvisioning } from "./provisioning.ts";
 import { WorkspaceRetiringError, type EngineRefusal } from "./refusals.ts";
 import { PLAN_REFUSAL_WORDS, WORKSPACE_STOP, planKey } from "./service-starts.ts";
 import { ServiceAttempts } from "./service-starts/service-attempts.ts";
+import { ServiceDependencies } from "./service-starts/service-dependencies.ts";
 import { ServicePlanRuns } from "./service-starts/service-plan-runs.ts";
 import { ServiceStops } from "./service-starts/service-stops.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
@@ -275,6 +276,7 @@ type ServicesAndPreviewsRequirementsNoDeps =
   | SessionReconciles
   | ProcessWatch
   | ServicePlanRuns
+  | ServiceDependencies
   | ServiceStops
   | ServiceAttempts
   | SessionLaunches
@@ -405,8 +407,8 @@ const build = Effect.gen(function* () {
   const { servicePlans } = yield* ServicePlanRegistry;
   const { reconcileSession } = yield* SessionReconciles;
   const { watchProcess, screenProcess } = yield* ProcessWatch;
-  const { runServiceRecipe, beginRecipePlan, attemptDependencyAddressesOf } =
-    yield* ServicePlanRuns;
+  const { runServiceRecipe, beginRecipePlan } = yield* ServicePlanRuns;
+  const { attemptDependencyAddressesOf } = yield* ServiceDependencies;
   const { stopService, stopServiceUnlocked } = yield* ServiceStops;
   const { openServiceAttemptAsOwner, awaitServicePort } = yield* ServiceAttempts;
   const { returnLater, ownedByProcess, oneLaunch } = yield* SessionLaunches;
@@ -1517,7 +1519,8 @@ export class ServicesAndPreviews extends Context.Service<
           ServicePlanRegistry.layer,
           SessionReconciles.layer,
           ProcessWatch.layer,
-          ServicePlanRuns.layer,
+          Layer.mergeAll(ServicePlanRuns.layer, ServiceDependencies.layer),
+          ServiceDependencies.layer,
           ServiceStops.layer,
           ServiceAttempts.layer,
           SessionLaunches.layer,

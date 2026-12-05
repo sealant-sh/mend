@@ -1,9 +1,11 @@
 import {
   type SetupRunAgain,
-  SessionProcessesRepo,
-  ServicesRepo,
   SessionsRepo,
-  ServiceForwardsRepo,
+  type SessionProcessesRepo,
+  type ServiceForwardsRepo,
+  type ServicesRepo,
+  type ServiceObservationsRepo,
+  type PreviewsRepo,
   type HarnessLayoutsRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
@@ -39,17 +41,14 @@ import {
   type SetupRunsRepo,
   type SessionRunsRepo,
   type SessionPagesRepo,
-  type ServiceObservationsRepo,
-  type PreviewsRepo,
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type EventPublisher,
 } from "@mend/db";
-import { type SessionProcessId, type SessionId, type ServiceId } from "@mend/domain";
+import { type SessionId, type ServiceId } from "@mend/domain";
 import {
   type Session,
   type Service,
-  type ServiceRecipe,
   type ResourceDependencyStopped,
   type SetupStepFailure,
   ServiceStartProgress,
@@ -62,7 +61,7 @@ import { type NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
   withSealantRequestPriority,
-  SealantClient,
+  type SealantClient,
   type PersonLayoutPlatform,
 } from "@mend/sealant";
 import {
@@ -73,18 +72,7 @@ import {
   type MendKeys,
   type AgentBridge,
 } from "@mend/store";
-import {
-  Effect,
-  Deferred,
-  Exit,
-  Result,
-  Duration,
-  Option,
-  Clock,
-  Context,
-  Layer,
-  Scope,
-} from "effect";
+import { Effect, Deferred, Exit, Result, Duration, Option, Context, Layer, Scope } from "effect";
 
 import { type AccessPolicyStore } from "../../access-policy.ts";
 import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
@@ -96,7 +84,7 @@ import { type PlannedRecipe, type PlanSetup } from "../../recipe-plan.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
 import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { ServiceBindError, type ServiceHost } from "../../service-host.ts";
-import { type DependencyAddress, type PreviewUrls } from "../../service-launch.ts";
+import { type PreviewUrls } from "../../service-launch.ts";
 import { type SessionRepository } from "../../session-repository.ts";
 import { type SessionSocketHost } from "../../session-socket.ts";
 import { type WorkspaceCaller } from "../../workspace-caller.ts";
@@ -128,8 +116,9 @@ import { ServicePlanRegistry } from "../workspace-services/service-plan-registry
 import { ServiceRecipes } from "../workspace-services/service-recipes.ts";
 import { ServiceRecords } from "../workspace-services/service-records.ts";
 import { ServiceAttempts } from "./service-attempts.ts";
+import { ServiceDependencies } from "./service-dependencies.ts";
 
-/** A recipe's plan run step by step: its setup, each Service and the dependencies it waits for or starts. */
+/** A recipe's plan run step by step: its setup, then each Service, starting the dependencies it needs. */
 export interface ServicePlanRunsShape {
   readonly runServiceRecipe: (
     sessionId: SessionId,
@@ -160,14 +149,9 @@ export interface ServicePlanRunsShape {
     setupAgain: boolean,
     follower: PlanFollower | null,
   ) => Effect.Effect<ServicePlan, ServiceStartError | ServiceBindError>;
-  /** One dependency that is not running is left out; a lookup that fails refuses. */
-  readonly attemptDependencyAddressesOf: (
-    attemptId: SessionProcessId | null,
-    sessionId: SessionId,
-  ) => Effect.Effect<DependencyAddress[], ServiceStartError>;
 }
 
-/** A recipe's plan run step by step: its setup, each Service and the dependencies it waits for or starts. */
+/** A recipe's plan run step by step: its setup, then each Service, starting the dependencies it needs. */
 export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePlanRunsShape>()(
   "@mend/sessions/engine/service-starts/ServicePlanRuns",
 ) {
@@ -175,129 +159,28 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     ServicePlanRunsShape,
     never,
     | Scope.Scope
-    | SealantClient
     | SessionsRepo
-    | SessionProcessesRepo
-    | ServicesRepo
-    | ServiceForwardsRepo
     | ServiceLifecycles
     | ServiceRecipes
     | ServiceRecords
     | ServicePlanRegistry
     | ServiceAttempts
+    | ServiceDependencies
   > = Effect.gen(function* () {
-    // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
-    // Epoch milliseconds remain comparable with persisted records and platform timestamps.
-    const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
-    const processes = yield* SessionProcessesRepo;
-    const services = yield* ServicesRepo;
-    const serviceForwards = yield* ServiceForwardsRepo;
     const { readServiceView, withServiceLifecycle } = yield* ServiceLifecycles;
     const { recipePlanFrom, recipePlanOf } = yield* ServiceRecipes;
     const {
-      recordReadiness,
       liveServiceNamed,
       awaitAdoptedPort,
       recordObservation,
-      attemptReadyOf,
       dependencyAddressesOf,
       beginAdoption,
     } = yield* ServiceRecords;
     const { dependencyLaunches, runPlanSetup, servicePlans } = yield* ServicePlanRegistry;
-    const { awaitServicePort, runServiceStart } = yield* ServiceAttempts;
-
-    /**
-     * A dependency already live, met where its own start would have left it: its attempt
-     * answered its `ready` rule, or is checked against it now, within its own timeout and outside
-     * the permit; an adopted one has its port looked at again. Nothing read back from an earlier
-     * run's observation counts.
-     */
-    const awaitLiveService = Effect.fnUntraced(function* (
-      live: NonNullable<Effect.Success<ReturnType<typeof liveServiceNamed>>>,
-      recipe: ServiceRecipe,
-    ) {
-      const { service, attempt } = live;
-      if (attempt === null) {
-        const forward =
-          service.currentForwardId === null
-            ? null
-            : yield* serviceForwards.byId(service.currentForwardId);
-        if (forward === null || service.transport === "udp") return { _tag: "Ready" } as const;
-        // An adoption has no attempt to record its rule: the recipe's is the one it ran under.
-        const verdict = yield* awaitAdoptedPort(
-          forward.sealantWorkspaceId,
-          service.workspacePort,
-          recipe.ready.timeoutMs,
-        );
-        yield* recordObservation(service.id, forward.id, verdict);
-        return outcomeOf(verdict);
-      }
-      if (service.transport === "udp" || (yield* processes.reached(attempt.id))) {
-        return { _tag: "Ready" } as const;
-      }
-      const ptyId = attempt.sealantSessionId;
-      if (ptyId === null)
-        return { _tag: "NotReady", reason: "its process has not started" } as const;
-      // The workspace and the PTY read first: one sealant no longer knows fails here.
-      yield* sealant.workspaceStatus(attempt.sealantWorkspaceId);
-      yield* sealant.sessionStatus(attempt.sealantWorkspaceId, ptyId);
-      const ready = yield* attemptReadyOf(service, attempt.id);
-      const verdict = yield* awaitServicePort(
-        ptyId,
-        attempt.sealantWorkspaceId,
-        service.workspacePort,
-        attempt.id,
-        service.sessionId,
-        clock.currentTimeMillisUnsafe() + ready.timeoutMs,
-        ready.check,
-      );
-      return yield* withServiceLifecycle(
-        Effect.gen(function* () {
-          const latest = yield* services.byId(service.id);
-          const current = yield* processes.byId(attempt.id);
-          if (
-            latest === null ||
-            latest.currentAttemptId !== attempt.id ||
-            current === null ||
-            current.exitedAt !== null
-          ) {
-            return { _tag: "Ended" } as const;
-          }
-          const forward =
-            latest.currentForwardId === null
-              ? null
-              : yield* serviceForwards.byId(latest.currentForwardId);
-          yield* recordReadiness(
-            service.id,
-            attempt.id,
-            forward !== null && forward.state === "bound" ? forward.id : null,
-            verdict,
-          );
-          return outcomeOf(verdict);
-        }),
-      );
-    });
-
-    /** One dependency that is not running is left out; a lookup that fails refuses. */
-    const attemptDependencyAddressesOf = (
-      attemptId: SessionProcessId | null,
-      sessionId: SessionId,
-    ) =>
-      (attemptId === null
-        ? Effect.succeed([])
-        : Effect.map(processes.launchOf(attemptId), (launch) => launch?.depends ?? [])
-      ).pipe(
-        Effect.flatMap((names) => dependencyAddressesOf(sessionId, names)),
-        Effect.mapError(
-          (error) =>
-            new ServiceStartError({
-              message: `the addresses of the Service's dependencies could not be read, so it was not started · ${error.message}`,
-            }),
-        ),
-      );
+    const { runServiceStart } = yield* ServiceAttempts;
+    const { awaitLiveService, joinDependency } = yield* ServiceDependencies;
 
     /**
      * One recipe of a plan, started or met: a dependency already live is waited for (never
@@ -383,23 +266,6 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
         onBegun,
       );
       return { ...started, reused: false };
-    });
-
-    /** A dependency another plan is launching: met once that launch is through, by its `ready`. */
-    const joinDependency = Effect.fnUntraced(function* (
-      sessionId: SessionId,
-      step: PlannedRecipe,
-      launching: Deferred.Deferred<ServiceId, PlanFailure>,
-    ) {
-      const { recipe } = step;
-      const serviceId = yield* Deferred.await(launching);
-      const live = yield* withServiceLifecycle(liveServiceNamed(sessionId, recipe.name));
-      return {
-        view: yield* readServiceView(serviceId),
-        outcome:
-          live === null ? ({ _tag: "Ended" } as const) : yield* awaitLiveService(live, recipe),
-        reused: true,
-      };
     });
 
     const dependencyStep = (
@@ -689,32 +555,30 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
       });
     });
 
-    return ServicePlanRuns.of({ runServiceRecipe, beginRecipePlan, attemptDependencyAddressesOf });
+    return ServicePlanRuns.of({ runServiceRecipe, beginRecipePlan });
   });
   static readonly layerNoDeps: Layer.Layer<
     ServicePlanRuns,
     never,
-    | SealantClient
     | SessionsRepo
-    | SessionProcessesRepo
-    | ServicesRepo
-    | ServiceForwardsRepo
     | ServiceLifecycles
     | ServiceRecipes
     | ServiceRecords
     | ServicePlanRegistry
     | ServiceAttempts
+    | ServiceDependencies
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServicePlanRuns,
     never,
-    | SealantClient
     | SessionsRepo
     | SessionProcessesRepo
-    | ServicesRepo
     | ServiceForwardsRepo
+    | ServicesRepo
     | ServiceHost
-    | WorkspaceCaller
+    | ServiceObservationsRepo
+    | PreviewsRepo
+    | SealantClient
     | HarnessLayoutsRepo
     | SessionScopeRegistry
     | DeploymentConfig
@@ -765,28 +629,28 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | SessionRepository
     | SessionRunsRepo
     | SessionPagesRepo
-    | ServiceObservationsRepo
-    | PreviewsRepo
     | WorktreeChangesRepo
     | WorktreeReads
     | CheckpointsRepo
     | MendKeys
     | AgentBridge
     | PreviewUrls
-    | EventPublisher
     | ForwardAdapter
+    | EventPublisher
     | ProtocolHost
+    | WorkspaceCaller
     | WorkspaceGitHooks
     | SessionSocketHost
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
-          ServiceRecords.layer,
           ServiceLifecycles.layer,
+          ServiceRecords.layer,
+          ServiceAttempts.layer,
           ServicePlanRegistry.layer,
           ServiceRecipes.layer,
-          ServiceAttempts.layer,
+          ServiceDependencies.layer,
         ),
       ),
     ),
