@@ -89,6 +89,7 @@ import { type PersonExec, rollbackRefused, neverShared } from "../executors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
+import { NativeHistories } from "../provisioning/native-histories.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
@@ -134,6 +135,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | ExecutorLayouts
     | WorkspaceFiles
     | PersonDeliveries
+    | NativeHistories
     | ConversationStarts
     | PersonalMcpDelivery
   > = Effect.gen(function* () {
@@ -153,7 +155,8 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
 
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const { peopleLiveIn } = yield* PersonDeliveries;
-    const { deliverNativeBootstrap, startInConversation } = yield* ConversationStarts;
+    const { deliverNativeBootstrap } = yield* NativeHistories;
+    const { startInConversation } = yield* ConversationStarts;
     const { personalMcpFor } = yield* PersonalMcpDelivery;
 
     /**
@@ -432,6 +435,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | ExecutorLayouts
     | WorkspaceFiles
     | PersonDeliveries
+    | NativeHistories
     | ConversationStarts
     | PersonalMcpDelivery
   > = Layer.effect(this, this.make);
@@ -512,7 +516,8 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
           Layer.mergeAll(
             WorkspaceFiles.layer,
             PersonDeliveries.layer,
-            ConversationStarts.layer,
+            NativeHistories.layer,
+            Layer.mergeAll(NativeHistories.layer, ConversationStarts.layer),
             PersonalMcpDelivery.layer,
           ),
         ),

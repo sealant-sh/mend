@@ -64,6 +64,7 @@ import { SessionPrincipals } from "../principals.ts";
 import { ConversationCarries } from "../provisioning/conversation-carry.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import { LaunchSteps } from "../provisioning/launch-steps.ts";
+import { NativeHistories } from "../provisioning/native-histories.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
@@ -181,10 +182,10 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
       conversationOf,
       undeliveredImportOf,
       startInConversation,
-      prepareNativeFork,
       prepareImportedConversation,
       claudePlanFileFor,
     } = yield* ConversationStarts;
+    const { prepareNativeFork } = yield* NativeHistories;
     const { personalMcpFor } = yield* PersonalMcpDelivery;
     const { awaitBootstrap, watchBootstrap } = yield* PersonDotfiles;
     const { displayOfLaunch } = yield* LaunchSteps;

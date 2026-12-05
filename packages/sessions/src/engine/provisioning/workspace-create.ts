@@ -99,9 +99,7 @@ import { WorkspaceLaunchInputs } from "./workspace-launch-inputs.ts";
 
 /** A session's workspace created from its launch inputs, on the owner's credentials where the launch needs them, and its executor prepared. */
 export interface WorkspaceCreatesShape {
-  readonly provisionWorkspace: (
-    input: ProvisionWorkspaceInput,
-  ) => Effect.Effect<
+  readonly provisionWorkspace: (input: ProvisionWorkspaceInput) => Effect.Effect<
     {
       workspace: WorkspaceRef;
       workspaceImage:

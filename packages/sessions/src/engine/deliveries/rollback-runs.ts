@@ -124,7 +124,7 @@ import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { ConversationStarts } from "../provisioning/conversation-start.ts";
+import { NativeHistories } from "../provisioning/native-histories.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { WORKSPACE_STOP } from "../service-starts.ts";
 import { ServiceStops } from "../service-starts/service-stops.ts";
@@ -369,7 +369,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ExecutorLayouts
     | Checkpoints
     | WorkspaceFiles
-    | ConversationStarts
+    | NativeHistories
     | ProcessExits
     | ProcessWatch
     | ServiceStops
@@ -403,7 +403,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     const { withCheckpointWriter } = yield* Checkpoints;
 
     const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceFiles;
-    const { unusedHistoryReplacement, boundNativePaths } = yield* ConversationStarts;
+    const { unusedHistoryReplacement, boundNativePaths } = yield* NativeHistories;
 
     const { closeProcessPty } = yield* ProcessExits;
     const { reapWorkspaceProcesses } = yield* ProcessWatch;
@@ -855,7 +855,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ExecutorLayouts
     | Checkpoints
     | WorkspaceFiles
-    | ConversationStarts
+    | NativeHistories
     | ProcessExits
     | ProcessWatch
     | ServiceStops
@@ -950,7 +950,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
           WorktreeLeases.layer,
           WorkspaceWakes.layer,
           WorkspaceFiles.layer,
-          ConversationStarts.layer,
+          NativeHistories.layer,
           DrainRegistry.layer,
           ExecutorIdentity.layer,
           SessionPrincipals.layer,

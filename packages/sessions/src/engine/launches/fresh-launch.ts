@@ -119,6 +119,7 @@ import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import { setupSkippedWords, ExecutorPrep } from "../provisioning/executor-prep.ts";
 import { LaunchSteps } from "../provisioning/launch-steps.ts";
 import { LinkedProjects } from "../provisioning/linked-projects.ts";
+import { NativeHistories } from "../provisioning/native-histories.ts";
 import { type PersonDelivered, PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
@@ -386,10 +387,10 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       conversationOf,
       undeliveredImportOf,
       startInConversation,
-      prepareNativeFork,
       prepareImportedConversation,
       claudePlanFileFor,
     } = yield* ConversationStarts;
+    const { prepareNativeFork } = yield* NativeHistories;
     const { personalMcpFor } = yield* PersonalMcpDelivery;
 
     const { drainHotWorkspace, adoptClaimedWorkspace, replanClaimedStandby } = yield* Standbys;
