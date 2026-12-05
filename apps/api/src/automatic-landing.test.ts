@@ -1,5 +1,7 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
+  ConversationItemsRepo,
   AuditEventsRepo,
   ChangeLandingsRepo,
   ProjectsRepo,
@@ -316,37 +318,43 @@ const layer = Layer.mergeAll(
   Layer.mock(WorkspaceGitHooks, {
     pullRequestOpened: (event) => Effect.sync(() => void world.opened.push(event)),
   }),
-  Layer.mock(AgentConversationRepo, {
-    listTurns: () => Effect.sync(() => [...world.turns]),
-    hasPendingRequests: () => Effect.sync(() => world.pending),
-    turnItems: (id) => Effect.sync(() => world.items.get(id) ?? []),
-    claimTurnLanding: (id) =>
-      Effect.sync(() => {
-        const current = world.turns.find((candidate) => candidate.id === id);
-        if (current === undefined || world.claimed.has(id)) return null;
-        if (current.status === "queued" || current.status === "running") return null;
-        world.claimed.add(id);
-        return current;
-      }),
-    decideTurnLanding: (id, landing, landingId) =>
-      Effect.suspend(() => {
-        const next = replaceTurn(
-          id,
-          (current) => new AgentTurn({ ...current, landing, landingId }),
-        );
-        return next === null ? Effect.die("no such turn") : Effect.succeed(next);
-      }),
-    setTurnIntent: (id, reading) =>
-      Effect.suspend(() => {
-        world.intents.push({ turnId: id, reading });
-        const next = replaceTurn(
-          id,
-          (current) =>
-            new AgentTurn({ ...current, intent: reading.intent, intentSource: reading.source }),
-        );
-        return next === null ? Effect.die("no such turn") : Effect.succeed(next);
-      }),
-  }),
+  Layer.mergeAll(
+    Layer.mock(ConversationTurnsRepo, {
+      listTurns: () => Effect.sync(() => [...world.turns]),
+      claimTurnLanding: (id) =>
+        Effect.sync(() => {
+          const current = world.turns.find((candidate) => candidate.id === id);
+          if (current === undefined || world.claimed.has(id)) return null;
+          if (current.status === "queued" || current.status === "running") return null;
+          world.claimed.add(id);
+          return current;
+        }),
+      decideTurnLanding: (id, landing, landingId) =>
+        Effect.suspend(() => {
+          const next = replaceTurn(
+            id,
+            (current) => new AgentTurn({ ...current, landing, landingId }),
+          );
+          return next === null ? Effect.die("no such turn") : Effect.succeed(next);
+        }),
+      setTurnIntent: (id, reading) =>
+        Effect.suspend(() => {
+          world.intents.push({ turnId: id, reading });
+          const next = replaceTurn(
+            id,
+            (current) =>
+              new AgentTurn({ ...current, intent: reading.intent, intentSource: reading.source }),
+          );
+          return next === null ? Effect.die("no such turn") : Effect.succeed(next);
+        }),
+    }),
+    Layer.mock(ConversationRequestsRepo, {
+      hasPendingRequests: () => Effect.sync(() => world.pending),
+    }),
+    Layer.mock(ConversationItemsRepo, {
+      turnItems: (id) => Effect.sync(() => world.items.get(id) ?? []),
+    }),
+  ),
   Layer.mergeAll(
     Layer.mock(SessionsRepo, {
       byId: (id) =>

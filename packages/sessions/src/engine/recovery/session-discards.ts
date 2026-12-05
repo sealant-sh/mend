@@ -52,7 +52,11 @@ import {
   SessionLifecycleRepo,
   SessionProcessesRepo,
   type ProjectsRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
   type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
@@ -418,7 +422,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | DopplerRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | ServicesRepo
     | ServiceObservationsRepo
@@ -487,6 +490,11 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | SessionLaunchRecordsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationRequestsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

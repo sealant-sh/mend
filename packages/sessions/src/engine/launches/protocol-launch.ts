@@ -7,7 +7,7 @@ import {
   SessionLaunchRecordsRepo,
   SessionLifecycleRepo,
   SessionHistoryRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
   type SessionNotFoundError,
   type ProjectNotFoundError,
   type SessionChannelTokensRepo,
@@ -64,6 +64,13 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type ConversationDispatchRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -209,7 +216,6 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | RetainedLaunches
     | FreshLaunches
     | SessionScopeRegistry
-    | AgentConversationRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | ExecutorLayouts
@@ -223,6 +229,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SessionLaunchRecordsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
   > = Effect.gen(function* () {
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const { launchInternal } = yield* FreshLaunches;
@@ -233,7 +240,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
 
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationAdmissionsRepo;
     const sessions = yield* SessionsRepo;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -608,7 +615,6 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | RetainedLaunches
     | FreshLaunches
     | SessionScopeRegistry
-    | AgentConversationRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | ExecutorLayouts
@@ -622,11 +628,11 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SessionLaunchRecordsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProtocolLaunches,
     never,
-    | AgentConversationRepo
     | SessionProcessesRepo
     | SealantClient
     | SessionChannelTokensRepo
@@ -715,6 +721,14 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SessionCaptureDrainsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -9,7 +9,14 @@ import {
   type SessionRunsRepo,
   type WorktreesRepo,
   type OrganizationSettingsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type HotWorkspacesRepo,
   type UserDotfilesRepo,
   type SecretFilesRepo,
@@ -469,7 +476,14 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
         | NetworkConfig
         | SealantClient
         | ResourceRuntime
-        | AgentConversationRepo
+        | ConversationAdmissionsRepo
+        | ConversationDispatchRepo
+        | ConversationSteersRepo
+        | ConversationTurnsRepo
+        | ConversationItemsRepo
+        | ConversationRequestsRepo
+        | ConversationTerminalTurnsRepo
+        | ConversationProtocolStateRepo
         | HotWorkspacesRepo
         | UserDotfilesRepo
         | SecretFilesRepo

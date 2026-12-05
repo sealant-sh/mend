@@ -8,7 +8,14 @@ import {
   type ServiceForwardsRepo,
   type SetupRunsRepo,
   type SessionRunsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type SessionChannelTokensRepo,
   type EventPublisher,
   type DopplerRepo,
@@ -342,7 +349,6 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     never,
     | ProtocolHost
     | SessionProcessesRepo
-    | AgentConversationRepo
     | SessionRunsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
@@ -428,6 +434,14 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionLifecycleRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

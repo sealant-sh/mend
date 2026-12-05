@@ -16,7 +16,14 @@ import {
   type OrganizationsRepo,
   type UserGitAuthorRepo,
   type EventPublisher,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type DopplerRepo,
   type ServiceForwardsRepo,
   type ServiceObservationsRepo,
@@ -916,7 +923,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | HarnessLayoutConfig
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServiceForwardsRepo
@@ -989,6 +995,14 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

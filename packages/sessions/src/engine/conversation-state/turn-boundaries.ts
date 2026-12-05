@@ -6,7 +6,8 @@ import {
   type ProjectNotFoundError,
   SessionsRepo,
   SessionLaunchRecordsRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationTerminalTurnsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
   SessionRollbacksRepo,
@@ -143,7 +144,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
   static readonly make: Effect.Effect<
     TurnBoundariesShape,
     never,
-    | AgentConversationRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -156,11 +156,14 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionRollbacksRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
     const sessions = yield* SessionsRepo;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessionRuns = yield* SessionRunsRepo;
@@ -188,7 +191,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
       const turnEnd = (barrier: boolean): TurnEnd => ({
         turnId: turn.id,
         barrier,
-        nextSent: conversations.turnSentAfter(session.id, turn.ordinal),
+        nextSent: conversationTurns.turnSentAfter(session.id, turn.ordinal),
       });
       if (native === undefined || cursor.sealantRunId === null) {
         yield* tryCheckpoint(session, "turn-boundary", cursor, undefined, turnEnd(false));
@@ -348,7 +351,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
           turnId: null,
           reason: "native_boundary_unknown",
         });
-      const local = yield* conversations.listTurns(session.id);
+      const local = yield* conversationTurns.listTurns(session.id);
       if (local.some((turn) => turn.providerTurnId !== null || turn.startedAt !== null))
         return yield* unavailable();
       const fork = yield* history.fork(session.id);
@@ -420,7 +423,8 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     ) {
       if (selected !== undefined) return selected;
       const fork = yield* history.fork(sessionId);
-      if (fork === null || (yield* conversations.listTurns(sessionId)).length > 0) return undefined;
+      if (fork === null || (yield* conversationTurns.listTurns(sessionId)).length > 0)
+        return undefined;
       return (yield* history.boundary(fork.provenance.sourceBoundaryId))?.selection;
     });
 
@@ -452,7 +456,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
       const cursor = yield* sessionLaunchRecords.nativeIngestCursor(session.id);
       const parsed = backfillFromNative(sourceAgent.harness, providerSessionId, native, cursor);
       if (parsed === null) return;
-      const landed = yield* conversations.backfillConversation(
+      const landed = yield* conversationTerminalTurns.backfillConversation(
         session.id,
         sourceAgent.id,
         parsed.turns,
@@ -477,7 +481,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
   static readonly layerNoDeps: Layer.Layer<
     TurnBoundaries,
     never,
-    | AgentConversationRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -490,11 +493,12 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionRollbacksRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TurnBoundaries,
     never,
-    | AgentConversationRepo
     | ProjectsRepo
     | SealantClient
     | CaptureDrainPolicy
@@ -539,6 +543,8 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionExecutorEvidenceRepo
     | SessionExecutorsRepo
     | SessionCaptureDrainsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

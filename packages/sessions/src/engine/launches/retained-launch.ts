@@ -9,7 +9,7 @@ import {
   ProjectsRepo,
   SessionHistoryRepo,
   SharedConversationsRepo,
-  AgentConversationRepo,
+  ConversationDispatchRepo,
   ImportedConversationsRepo,
   RemovalFencesRepo,
   SecretFilesRepo,
@@ -62,6 +62,10 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
+  type ConversationRequestsRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -218,7 +222,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | LaunchHooksLink
     | Scope.Scope
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
     | UserDotfilesRepo
     | SecretFilesRepo
@@ -258,12 +261,13 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionExecutorsRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
   > = Effect.gen(function* () {
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
     const { protocolHooksFor, socketApiFor } = yield* LaunchHooksLink;
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
@@ -1118,7 +1122,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | LaunchSupervision
     | LaunchHooksLink
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
     | UserDotfilesRepo
     | SecretFilesRepo
@@ -1158,12 +1161,12 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionExecutorsRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetainedLaunches,
     never,
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
     | UserDotfilesRepo
     | SecretFilesRepo
@@ -1247,6 +1250,11 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ConversationRequestsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

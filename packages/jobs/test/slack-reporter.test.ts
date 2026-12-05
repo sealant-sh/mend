@@ -5,7 +5,9 @@ import * as path from "node:path";
 
 import { ExecutorCallsRepo } from "@mend/db";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
+  ConversationItemsRepo,
   ChangeLandingsRepo,
   ChangePassesRepo,
   ChangeToursRepo,
@@ -648,12 +650,18 @@ const world = (options: WorldOptions = {}) => {
     Layer.mock(ExecutorCallsRepo, {
       calls: () => Effect.sync(() => ({ calls: state.executorCalls, olderCursor: null })),
     }),
-    Layer.mock(AgentConversationRepo, {
-      listTurns: () => Effect.sync(() => state.turns),
-      listRequests: () => Effect.sync(() => state.requests),
-      turnMessages: (turnId) =>
-        Effect.sync(() => state.items.filter((entry) => entry.turnId === turnId)),
-    }),
+    Layer.mergeAll(
+      Layer.mock(ConversationTurnsRepo, {
+        listTurns: () => Effect.sync(() => state.turns),
+      }),
+      Layer.mock(ConversationRequestsRepo, {
+        listRequests: () => Effect.sync(() => state.requests),
+      }),
+      Layer.mock(ConversationItemsRepo, {
+        turnMessages: (turnId) =>
+          Effect.sync(() => state.items.filter((entry) => entry.turnId === turnId)),
+      }),
+    ),
     Layer.mock(WorktreeChangesRepo, { byWorktree: () => Effect.sync(() => state.change) }),
     Layer.mock(ChangePassesRepo, { listForChange: () => Effect.sync(() => state.passes) }),
     Layer.mock(ChangeLandingsRepo, { listForChange: () => Effect.sync(() => state.landings) }),

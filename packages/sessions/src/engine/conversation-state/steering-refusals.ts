@@ -3,7 +3,8 @@ import {
   type ProjectNotFoundError,
   type AgentTurnNotFoundError,
   SessionsRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationDispatchRepo,
   ProjectsRepo,
   OrganizationMembersRepo,
   type OrganizationSettingsRepo,
@@ -144,7 +145,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     SteeringRefusalsShape,
     never,
     | SealantClient
-    | AgentConversationRepo
     | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -153,9 +153,12 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | PersonDeliveries
     | OrganizationMembersRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
     const organizations = yield* OrganizationMembersRepo;
@@ -208,7 +211,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
       const sender = agentProcess.runsAs;
       const harness = agentProcess.harness;
       if (sender === null || !isConversationHarness(harness)) return;
-      const previous = (yield* conversations.listTurns(turn.sessionId))
+      const previous = (yield* conversationTurns.listTurns(turn.sessionId))
         .filter(
           (earlier) =>
             earlier.ordinal < turn.ordinal &&
@@ -222,7 +225,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
       const members = yield* organizations.members(project.organizationId);
       const nameOf = (userId: string) =>
         members.find((member) => member.userId === userId)?.name ?? "another person";
-      yield* conversations.failTurn(
+      yield* conversationDispatch.failTurn(
         turn.id,
         foreignReasoningLine({
           harness,
@@ -331,7 +334,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     SteeringRefusals,
     never,
     | SealantClient
-    | AgentConversationRepo
     | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -340,11 +342,12 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | PersonDeliveries
     | OrganizationMembersRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SteeringRefusals,
     never,
-    | AgentConversationRepo
     | ProjectsRepo
     | SessionScopeRegistry
     | DeploymentConfig
@@ -418,6 +421,8 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

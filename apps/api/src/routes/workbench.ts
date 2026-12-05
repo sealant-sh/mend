@@ -97,7 +97,9 @@ import {
 import {
   CaptureSummariesRepo,
   ProjectLinksRepo,
-  AgentConversationRepo,
+  ConversationRequestsRepo,
+  ConversationItemsRepo,
+  ConversationTurnsRepo,
   SessionHistoryRepo,
   SessionMergeBacksRepo,
   SessionRollbacksRepo,
@@ -2960,7 +2962,8 @@ const inboxRowsOf = (input: {
   Effect.gen(function* () {
     const sessionIds = input.sessions.map((session) => session.id);
     const launching = asLaunching((yield* LaunchActions).launchUnderWay);
-    const conversations = yield* AgentConversationRepo;
+    const conversationRequests = yield* ConversationRequestsRepo;
+    const conversationItems = yield* ConversationItemsRepo;
     // What a running agent is doing: the newest item of only the running sessions, one index
     // step each.
     const running = input.sessions.flatMap((session) =>
@@ -2976,11 +2979,11 @@ const inboxRowsOf = (input: {
         [
           (yield* SessionProcessesRepo).listForSessions(sessionIds),
           (yield* ServicesRepo).liveCountsForSessions(sessionIds),
-          conversations.oldestPendingRequests(sessionIds),
-          conversations.newestItems(running),
+          conversationRequests.oldestPendingRequests(sessionIds),
+          conversationItems.newestItems(running),
           (yield* SessionSharedControlRepo).asksOnOwnSessions(reader.user.id, sessionIds),
-          conversations.inboxTurnFacts(sessionIds),
-          conversations.firstMessages(unnamed),
+          conversationItems.inboxTurnFacts(sessionIds),
+          conversationItems.firstMessages(unnamed),
         ],
         { concurrency: "unbounded" },
       );
@@ -3151,7 +3154,7 @@ const historyWindowOf = (
       Number.isSafeInteger(rawLimit) && rawLimit > 0
         ? Math.min(rawLimit, HISTORY_ITEMS_MAX)
         : HISTORY_ITEMS;
-    return yield* (yield* AgentConversationRepo).historyWindow(id, before, limit);
+    return yield* (yield* ConversationItemsRepo).historyWindow(id, before, limit);
   });
 
 export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (handlers) =>
@@ -3611,14 +3614,14 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     )
     .handle("listTurns", ({ params }) =>
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversation = yield* ConversationTurnsRepo;
         yield* (yield* ProjectAccess).session(params.id);
         return yield* conversation.listConversationTurns(params.id);
       }),
     )
     .handle("listItems", ({ params, query }) =>
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversation = yield* ConversationItemsRepo;
         yield* (yield* ProjectAccess).session(params.id);
         const rawAfter = Number(query.after ?? "0");
         const rawLimit = Number(query.limit ?? "100");
@@ -3642,7 +3645,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const window = yield* historyWindowOf(params.id, query);
         return new ConversationTurnsPage({
-          turns: yield* (yield* AgentConversationRepo).turnsInRange(params.id, window.range),
+          turns: yield* (yield* ConversationItemsRepo).turnsInRange(params.id, window.range),
           next: historyCursorText(window.next),
         });
       }),
@@ -3651,14 +3654,14 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
       Effect.gen(function* () {
         const window = yield* historyWindowOf(params.id, query);
         return new ConversationRequestsPage({
-          requests: yield* (yield* AgentConversationRepo).requestsInRange(params.id, window.range),
+          requests: yield* (yield* ConversationItemsRepo).requestsInRange(params.id, window.range),
           next: historyCursorText(window.next),
         });
       }),
     )
     .handle("listAgentRequests", ({ params, query }) =>
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversation = yield* ConversationRequestsRepo;
         yield* (yield* ProjectAccess).session(params.id);
         return yield* conversation.listRequests(params.id, query.pending === "1");
       }),
@@ -4188,7 +4191,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
         const members = yield* (yield* SessionListsRepo).listForWorktree(session.worktreeId);
         const users = yield* UsersRepo;
-        const firstMessages = yield* (yield* AgentConversationRepo).firstMessages(
+        const firstMessages = yield* (yield* ConversationItemsRepo).firstMessages(
           members.flatMap((member) =>
             member.label === null && reach.runningSessions.includes(member.id) ? [member.id] : [],
           ),

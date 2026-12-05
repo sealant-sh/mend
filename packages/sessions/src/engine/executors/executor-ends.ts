@@ -17,7 +17,7 @@ import {
   SessionLifecycleRepo,
   SessionRunsRepo,
   type SessionProcessesRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   ServiceForwardsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
@@ -147,13 +147,13 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | DrainRegistry
     | WorkspaceLookups
     | SessionRunsRepo
-    | AgentConversationRepo
     | SessionCaptureObservationsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
     const sessions = yield* SessionsRepo;
@@ -573,10 +573,10 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | DrainRegistry
     | WorkspaceLookups
     | SessionRunsRepo
-    | AgentConversationRepo
     | SessionCaptureObservationsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorEnds,
@@ -594,7 +594,6 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionRunsRepo
-    | AgentConversationRepo
     | AgentMemoryHomesRepo
     | CaptureRetentionRepo
     | SessionCaptureObservationsRepo
@@ -604,6 +603,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | SessionExecutorsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

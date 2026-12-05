@@ -9,7 +9,7 @@ import {
   StoreFailure,
 } from "@mend/api-contracts";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   AuditEventsRepo,
   ImportedConversationsRepo,
   RemovalFencesRepo,
@@ -274,7 +274,7 @@ export const makeConversationImport = Effect.gen(function* () {
   const sessionLists = yield* SessionListsRepo;
   const worktrees = yield* WorktreesRepo;
   const processes = yield* SessionProcessesRepo;
-  const conversations = yield* AgentConversationRepo;
+  const conversations = yield* ConversationTurnsRepo;
   const imports = yield* ImportedConversationsRepo;
   const audit = yield* AuditEventsRepo;
   const removalFences = yield* RemovalFencesRepo;
@@ -513,7 +513,6 @@ export const makeConversationImport = Effect.gen(function* () {
 export const ConversationImportLive: Layer.Layer<
   ConversationImport,
   never,
-  | AgentConversationRepo
   | AuditEventsRepo
   | Budgets
   | RemovalFencesRepo
@@ -526,4 +525,5 @@ export const ConversationImportLive: Layer.Layer<
   | SessionLaunchRecordsRepo
   | SessionsRepo
   | SessionListsRepo
+  | ConversationTurnsRepo
 > = Layer.effect(ConversationImport, makeConversationImport);

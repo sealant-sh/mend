@@ -1,7 +1,7 @@
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   ExecutorConfigurationsRepo,
   ExecutorLinksRepo,
   ExecutorCallsRepo,
@@ -230,9 +230,9 @@ export const OrganizationExecutorLive: Layer.Layer<
   | SecretCipher
   | NetworkConfig
   | ProjectsRepo
-  | AgentConversationRepo
   | OrganizationMembersRepo
   | SessionsRepo
+  | ConversationTurnsRepo
 > = Layer.effect(
   OrganizationExecutor,
   Effect.gen(function* () {
@@ -250,7 +250,7 @@ export const OrganizationExecutorLive: Layer.Layer<
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
     const organizations = yield* OrganizationMembersRepo;
-    const conversation = yield* AgentConversationRepo;
+    const conversation = yield* ConversationTurnsRepo;
     const callback = `${network.appUrl}/executor/callback`;
     const seal = <A, I>(schema: Schema.Codec<A, I>, value: A) =>
       cipher

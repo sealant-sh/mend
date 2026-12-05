@@ -1,7 +1,7 @@
 import {
   whileAdmitted,
   RemovalFencesRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
   SessionsRepo,
   type SessionNotFoundError,
   type ProjectNotFoundError,
@@ -64,6 +64,13 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type ConversationDispatchRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import {
@@ -412,7 +419,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
   static readonly make: Effect.Effect<
     LaunchActionsShape,
     never,
-    | AgentConversationRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | SessionGates
@@ -429,8 +435,9 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | Retirements
     | SessionDiscards
     | SessionsRepo
+    | ConversationAdmissionsRepo
   > = Effect.gen(function* () {
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationAdmissionsRepo;
     const sessions = yield* SessionsRepo;
     const removalFences = yield* RemovalFencesRepo;
     const { owned, capture, detach } = yield* SessionPrincipals;
@@ -561,7 +568,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
   static readonly layerNoDeps: Layer.Layer<
     LaunchActions,
     never,
-    | AgentConversationRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | SessionGates
@@ -578,6 +584,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | Retirements
     | SessionDiscards
     | SessionsRepo
+    | ConversationAdmissionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LaunchActions,
@@ -594,7 +601,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -674,6 +680,14 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | SessionCaptureDrainsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

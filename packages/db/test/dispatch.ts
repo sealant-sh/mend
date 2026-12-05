@@ -1,7 +1,7 @@
 import { DispatchAttemptId, type SessionId, type SessionProcessId } from "@mend/domain";
 import { Effect } from "effect";
 
-import { AgentConversationRepo } from "../src/repos/agent-conversation.ts";
+import { ConversationDispatchRepo } from "../src/repos/agent-conversation/conversation-dispatch.ts";
 
 export const NO_PAYER = { userId: null, accountId: null, accountName: null };
 
@@ -15,7 +15,7 @@ export const sendNext = (
   providerTurnId: string,
 ) =>
   Effect.gen(function* () {
-    const repo = yield* AgentConversationRepo;
+    const repo = yield* ConversationDispatchRepo;
     const attempt = newAttempt();
     const claimed = yield* repo.claimNextTurn(processId, attempt);
     if (claimed === null) return yield* Effect.die("nothing to send");

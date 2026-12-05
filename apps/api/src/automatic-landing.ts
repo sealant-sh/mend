@@ -1,5 +1,7 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
+  ConversationItemsRepo,
   type BusSignal,
   ChangeLandingsRepo,
   EventBus,
@@ -142,7 +144,9 @@ export interface AutomaticLandingOptions {
 
 export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
   Effect.gen(function* () {
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationRequests = yield* ConversationRequestsRepo;
+    const conversationItems = yield* ConversationItemsRepo;
     const sessions = yield* SessionsRepo;
     const sessionLists = yield* SessionListsRepo;
     const projects = yield* ProjectsRepo;
@@ -224,7 +228,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
               ),
             ),
           );
-        yield* conversations
+        yield* conversationTurns
           .setTurnIntent(turn.id, reading)
           .pipe(Effect.catchTag("AgentTurnNotFoundError", () => Effect.void));
         return reading;
@@ -372,7 +376,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
         sessionOwnerUserId: session.ownerUserId,
         origin: session.origin,
         on: yield* landsOn(session, project, owner),
-        pending: yield* conversations.hasPendingRequests(session.id),
+        pending: yield* conversationRequests.hasPendingRequests(session.id),
         later: turns.some((other) => other.ordinal > turn.ordinal),
       });
       if (plan._tag === "skipped") return skippedFor(plan.why);
@@ -386,7 +390,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
       }
       const change = yield* capturedChangeOf(session, turn);
       // The wait for the captures can outlast the next request: its end decides instead.
-      const since = yield* conversations.listTurns(session.id);
+      const since = yield* conversationTurns.listTurns(session.id);
       if (since.some((other) => other.ordinal > turn.ordinal)) {
         return skippedFor("a later turn decides");
       }
@@ -407,7 +411,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
       Effect.gen(function* () {
         // History is not looked at: its pull request, if any, was looked for long ago.
         if (now() - (turn.endedAt ?? turn.createdAt).getTime() > TURN_FRESHNESS_MS) return;
-        const urls = pullRequestUrlsOpenedIn(yield* conversations.turnItems(turn.id));
+        const urls = pullRequestUrlsOpenedIn(yield* conversationItems.turnItems(turn.id));
         if (urls.length === 0) return;
         yield* hooks.pullRequestOpened({
           sessionId: session.id,
@@ -426,7 +430,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
 
     /** Decide every ended turn of the session nobody has decided yet. */
     const consider = Effect.fn("AutomaticLanding.consider")(function* (sessionId: SessionId) {
-      const turns = yield* conversations.listTurns(sessionId);
+      const turns = yield* conversationTurns.listTurns(sessionId);
       const open = turns
         .filter(
           (turn) => ended(turn) && turn.landing === null && turn.withdrawnHistoryRevision === null,
@@ -438,7 +442,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       if (session === null) return;
       for (const candidate of open) {
-        const turn = yield* conversations.claimTurnLanding(candidate.id);
+        const turn = yield* conversationTurns.claimTurnLanding(candidate.id);
         if (turn === null) continue; // another worker has it, or it moved
         yield* lookForOpened(session, turn);
         const decision = yield* decide(session, turn, turns).pipe(
@@ -460,7 +464,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
             why: decision.why,
           }),
         );
-        yield* conversations
+        yield* conversationTurns
           .decideTurnLanding(turn.id, decision.landing, decision.landingId)
           .pipe(Effect.catchTag("AgentTurnNotFoundError", () => Effect.void));
       }
@@ -541,7 +545,6 @@ export const AutomaticLandingLive: Layer.Layer<
   never,
   never,
   | EventBus
-  | AgentConversationRepo
   | ChangeLandingsRepo
   | NetworkConfig
   | OwnerLanding
@@ -557,6 +560,9 @@ export const AutomaticLandingLive: Layer.Layer<
   | WorktreesRepo
   | SessionListsRepo
   | SessionsRepo
+  | ConversationItemsRepo
+  | ConversationRequestsRepo
+  | ConversationTurnsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;

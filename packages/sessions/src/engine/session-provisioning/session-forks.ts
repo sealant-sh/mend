@@ -8,7 +8,8 @@ import {
   HarnessLayoutsRepo,
   OrganizationMembersRepo,
   SessionHistoryRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
   CheckpointsRepo,
   type SessionRunsRepo,
   type SessionProcessesRepo,
@@ -61,6 +62,12 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import {
   SessionId,
@@ -168,7 +175,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
   static readonly make: Effect.Effect<
     SessionForksShape,
     never,
-    | AgentConversationRepo
     | ProjectsRepo
     | WorktreesRepo
     | CheckpointsRepo
@@ -183,11 +189,14 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionHistoryRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationItemsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationItems = yield* ConversationItemsRepo;
     const sessions = yield* SessionsRepo;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const projects = yield* ProjectsRepo;
@@ -305,7 +314,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
                 "boundary_unavailable",
                 "The retained native history is unavailable.",
               );
-            const turns = yield* conversations.listTurns(source.id);
+            const turns = yield* conversationTurns.listTurns(source.id);
             const anchor = boundary.anchor;
             const selected =
               anchor.kind === "turn" ? turns.find((turn) => turn.id === anchor.turnId) : null;
@@ -327,7 +336,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
             const items: AgentItem[] = [];
             let after = 0;
             for (;;) {
-              const page = yield* conversations.listItems(source.id, after, 512);
+              const page = yield* conversationItems.listItems(source.id, after, 512);
               items.push(...page);
               if (page.length < 512) break;
               after = page.at(-1)?.seq ?? after;
@@ -540,7 +549,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
   static readonly layerNoDeps: Layer.Layer<
     SessionForks,
     never,
-    | AgentConversationRepo
     | ProjectsRepo
     | WorktreesRepo
     | CheckpointsRepo
@@ -555,6 +563,8 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionHistoryRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationItemsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionForks,
@@ -571,7 +581,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | AgentConversationRepo
     | SessionRepository
     | HotWorkspacesRepo
     | ServiceForwardsRepo
@@ -647,6 +656,14 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

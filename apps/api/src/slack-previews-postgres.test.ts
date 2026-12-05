@@ -1,7 +1,7 @@
 import { NodeCrypto } from "@effect/platform-node";
 import { PgClient } from "@effect/sql-pg";
 import {
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   ChangeLandingsRepoLive,
   ChangePassesRepoLive,
   ChangeToursRepoLive,
@@ -133,7 +133,7 @@ const pg = PgClient.layer({
 const database = MendDBLive.pipe(Layer.provideMerge(pg));
 const repos = Layer.mergeAll(
   ExecutorReposLayer,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   ChangeLandingsRepoLive,
   ChangePassesRepoLive,
   ChangeToursRepoLive,

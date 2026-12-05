@@ -15,7 +15,7 @@ import {
   HotWorkspacesRepo,
   SessionHistoryRepo,
   SharedConversationsRepo,
-  AgentConversationRepo,
+  ConversationDispatchRepo,
   ImportedConversationsRepo,
   RemovalFencesRepo,
   type ProjectNotFoundError,
@@ -66,6 +66,13 @@ import {
   type SessionListsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -422,7 +429,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SealantClient
     | ResourceRuntime
     | WorkspaceCaller
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | WorkspaceHostUserNamespaces
     | ProtocolHost
@@ -476,6 +482,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionExecutorsRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
   > = Effect.gen(function* () {
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
@@ -492,7 +499,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
     const workspaceCaller = yield* WorkspaceCaller;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationDispatchRepo;
     const drainPolicy = yield* CaptureDrainPolicy;
 
     // Whether the host whose Docker runs the workspaces lets their Docker services start, read
@@ -2526,7 +2533,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SealantClient
     | ResourceRuntime
     | WorkspaceCaller
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | WorkspaceHostUserNamespaces
     | ProtocolHost
@@ -2580,6 +2586,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionExecutorsRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     FreshLaunches,
@@ -2587,7 +2594,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SealantClient
     | ResourceRuntime
     | WorkspaceCaller
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | WorkspaceHostUserNamespaces
     | ProtocolHost
@@ -2671,6 +2677,14 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionCaptureDrainsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

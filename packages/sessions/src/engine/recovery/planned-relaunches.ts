@@ -47,6 +47,12 @@ import type {
   SessionExecutorsRepo,
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
+  ConversationDispatchRepo,
+  ConversationItemsRepo,
+  ConversationProtocolStateRepo,
+  ConversationRequestsRepo,
+  ConversationSteersRepo,
+  ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -55,7 +61,8 @@ import {
   SessionProcessesRepo,
   type ProjectsRepo,
   type OrganizationsRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationAdmissionsRepo,
   ExecutorRetirementsRepo,
   SessionRunsRepo,
   ServicesRepo,
@@ -151,7 +158,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionGates
     | TurnBoundaries
     | SessionLiveness
-    | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
     | WorkspaceTermination
@@ -165,11 +171,14 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionCaptureDrainsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationAdmissions = yield* ConversationAdmissionsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -331,7 +340,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         const opening =
           prompt === ""
             ? null
-            : yield* conversations.byLaunchCorrelation(sessionId, plan.launchCorrelationId);
+            : yield* conversationTurns.byLaunchCorrelation(sessionId, plan.launchCorrelationId);
         // An opening turn still waiting for a process (SLNT-1237) was recorded, not taken.
         if (opening !== null && !isWaitingTurn(opening)) return "done" as const;
         const correlated = yield* processes.byLaunchCorrelation(plan.launchCorrelationId);
@@ -382,7 +391,11 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         // A waiting opening turn goes with the fresh id, so the relaunch's submit finds it
         // rather than asking the same words again.
         if (opening !== null && correlation !== plan.launchCorrelationId)
-          yield* conversations.rekeyWaitingTurn(sessionId, plan.launchCorrelationId, correlation);
+          yield* conversationAdmissions.rekeyWaitingTurn(
+            sessionId,
+            plan.launchCorrelationId,
+            correlation,
+          );
         // The harness's saved state when there is one; a process that ended before anything
         // harvested it leaves none, and the opening prompt still goes (a protocol start resumes
         // by its own id).
@@ -532,7 +545,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionGates
     | TurnBoundaries
     | SessionLiveness
-    | AgentConversationRepo
     | ProtocolHost
     | HarnessLayoutConfig
     | WorkspaceTermination
@@ -546,6 +558,8 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionCaptureDrainsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PlannedRelaunches,
@@ -559,7 +573,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SealantClient
     | SessionChannelTokensRepo
     | EventPublisher
-    | AgentConversationRepo
     | ProtocolHost
     | SessionRunsRepo
     | ServicesRepo
@@ -640,6 +653,14 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -6,7 +6,14 @@ import {
   SessionRunsRepo,
   type OrganizationSettingsRepo,
   type EventPublisher,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type HotWorkspacesRepo,
   type UserDotfilesRepo,
   type SecretFilesRepo,
@@ -308,7 +315,6 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | SealantClient
     | ResourceRuntime
     | WorkspaceCaller
-    | AgentConversationRepo
     | WorkspaceHostUserNamespaces
     | ProtocolHost
     | HotWorkspacesRepo
@@ -384,6 +390,14 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | SessionLaunchRecordsRepo
     | SessionCaptureObservationsRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -6,10 +6,10 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
+import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
+import { ConversationDispatchRepo } from "../src/repos/agent-conversation/conversation-dispatch.ts";
+import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { SessionHistoryReposLayer } from "../src/repos/session-history/index.ts";
 import { SessionHistoryRepo } from "../src/repos/session-history/session-history.ts";
 import { SessionMergeBacksRepo } from "../src/repos/session-history/session-merge-backs.ts";
@@ -24,7 +24,7 @@ const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const connection = PgClient.layer({ url: Redacted.make(url.toString()) });
 const layer = Layer.mergeAll(
   SessionHistoryReposLayer,
-  AgentConversationRepoLive.pipe(Layer.provide(MendDBLive)),
+  AgentConversationReposLayer.pipe(Layer.provide(MendDBLive)),
 ).pipe(Layer.provideMerge(connection));
 const run = <A, E>(
   effect: Effect.Effect<
@@ -32,7 +32,9 @@ const run = <A, E>(
     E,
     | SessionMergeBacksRepo
     | SessionHistoryRepo
-    | AgentConversationRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
+    | ConversationDispatchRepo
     | PgClient.PgClient
     | SqlClient.SqlClient
   >,
@@ -145,7 +147,7 @@ const pair = (name: string) =>
     VALUES (${child},${name},${name},${name},${JSON.stringify(provenance)}::jsonb,${JSON.stringify(inherited)}::jsonb)`;
     const childProcess = SessionProcessId.make(`${name}-child-process`);
     yield* sql`INSERT INTO session_processes (id,session_id,sealant_workspace_id,kind,harness,status) VALUES (${childProcess},${child},'child-ws','agent-protocol','codex','running')`;
-    const turns = yield* AgentConversationRepo;
+    const turns = yield* ConversationAdmissionsRepo;
     const selected = yield* turns.submitTurn(child, childProcess, "remember amber", "alice");
     yield* sql`UPDATE agent_turns SET status='completed',ended_at=now() WHERE id=${selected.id}`;
     yield* sql`INSERT INTO agent_items (id,session_id,process_id,turn_id,seq,provider_item_id,provider_output_process_id,provider_output_seq,provider_event_index,kind,status,text)
@@ -205,29 +207,32 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
         const receipt = yield* repo.mergeBack(f.request);
         expect(receipt.summary).toContain("amber is the fork result");
         expect(receipt.state).toEqual({ kind: "pending" });
-        expect(yield* (yield* AgentConversationRepo).listTurns(f.parent)).toEqual([]);
+        expect(yield* (yield* ConversationTurnsRepo).listTurns(f.parent)).toEqual([]);
         return { f, receipt };
       }),
     );
     // A new layer/connection models a server restart with no in-memory transfer state.
     await run(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
-        const first = yield* repo.submitTurn(
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const first = yield* conversationAdmissions.submitTurn(
           saved.f.parent,
           saved.f.process,
           "use the result",
           "bob",
         );
         const attempt = newAttempt();
-        const claimed = yield* repo.claimNextTurn(saved.f.process, attempt);
+        const claimed = yield* conversationDispatch.claimNextTurn(saved.f.process, attempt);
         expect(claimed?.input).toBe("use the result");
         expect(claimed?.author).toBe("bob");
         expect(claimed?.mergeBack).toHaveLength(1);
         expect(claimed?.mergeBack[0]?.id).toBe(saved.receipt.id);
-        yield* repo.failTurn(first.id, "fixture ended");
-        yield* repo.submitTurn(saved.f.parent, saved.f.process, "next", "bob");
-        expect((yield* repo.claimNextTurn(saved.f.process, newAttempt()))?.mergeBack).toEqual([]);
+        yield* conversationDispatch.failTurn(first.id, "fixture ended");
+        yield* conversationAdmissions.submitTurn(saved.f.parent, saved.f.process, "next", "bob");
+        expect(
+          (yield* conversationDispatch.claimNextTurn(saved.f.process, newAttempt()))?.mergeBack,
+        ).toEqual([]);
       }),
     );
   });
@@ -278,7 +283,7 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
       Effect.gen(function* () {
         const f = yield* pair("cutoff");
         const sql = yield* SqlClient.SqlClient;
-        const turns = yield* AgentConversationRepo;
+        const turns = yield* ConversationAdmissionsRepo;
         const later = yield* turns.submitTurn(
           f.child,
           SessionProcessId.make("cutoff-child-process"),
@@ -335,16 +340,28 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
     const saved = await run(
       Effect.gen(function* () {
         const f = yield* pair("resume");
-        const turns = yield* AgentConversationRepo;
-        const running = yield* turns.submitTurn(f.parent, f.process, "already running", "alice");
-        yield* turns.claimNextTurn(f.process, newAttempt());
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
+        const running = yield* conversationAdmissions.submitTurn(
+          f.parent,
+          f.process,
+          "already running",
+          "alice",
+        );
+        yield* conversationDispatch.claimNextTurn(f.process, newAttempt());
         const repo = yield* SessionMergeBacksRepo;
         const transfer = yield* repo.mergeBack(f.request);
-        yield* turns.submitTurn(f.parent, f.process, "cancel this queued message", "alice");
-        expect(yield* turns.claimNextTurn(f.process, newAttempt())).toBeNull();
-        yield* turns.cancelOpenForProcess(f.process);
+        yield* conversationAdmissions.submitTurn(
+          f.parent,
+          f.process,
+          "cancel this queued message",
+          "alice",
+        );
+        expect(yield* conversationDispatch.claimNextTurn(f.process, newAttempt())).toBeNull();
+        yield* conversationDispatch.cancelOpenForProcess(f.process);
         expect((yield* repo.mergeBackTransfers(f.parent))[0]?.state.kind).toBe("pending");
-        expect((yield* turns.byTurnId(running.id))?.mergeBack).toEqual([]);
+        expect((yield* conversationTurns.byTurnId(running.id))?.mergeBack).toEqual([]);
         const sql = yield* SqlClient.SqlClient;
         yield* sql`UPDATE session_processes SET status='exited',exited_at=now() WHERE id=${f.process}`;
         yield* sql`UPDATE agent_sessions SET status='stopped' WHERE id=${f.parent}`;
@@ -356,10 +373,18 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
         const sql = yield* SqlClient.SqlClient;
         const process = SessionProcessId.make("resumed-process");
         yield* sql`INSERT INTO session_processes (id,session_id,sealant_workspace_id,kind,harness,status) VALUES (${process},${saved.f.parent},'resumed-ws','agent-protocol','codex','running')`;
-        const turns = yield* AgentConversationRepo;
-        yield* turns.submitTurn(saved.f.parent, process, "next after resume", "bob");
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        yield* conversationAdmissions.submitTurn(
+          saved.f.parent,
+          process,
+          "next after resume",
+          "bob",
+        );
         expect(
-          (yield* turns.claimNextTurn(process, newAttempt()))?.mergeBack.map((row) => row.id),
+          (yield* conversationDispatch.claimNextTurn(process, newAttempt()))?.mergeBack.map(
+            (row) => row.id,
+          ),
         ).toEqual([saved.transfer.id]);
       }),
     );
@@ -371,13 +396,18 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
         const f = yield* pair("put-back");
         const repo = yield* SessionMergeBacksRepo;
         const transfer = yield* repo.mergeBack(f.request);
-        const turns = yield* AgentConversationRepo;
-        yield* turns.submitTurn(f.parent, f.process, "next", "bob");
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        yield* conversationAdmissions.submitTurn(f.parent, f.process, "next", "bob");
         const attempt = newAttempt();
-        const first = yield* turns.claimNextTurn(f.process, attempt);
+        const first = yield* conversationDispatch.claimNextTurn(f.process, attempt);
         expect(first?.mergeBack[0]?.id).toBe(transfer.id);
-        yield* turns.putBackOwn({ sessionId: f.parent, processId: f.process, attempt });
-        const retry = yield* turns.claimNextTurn(f.process, newAttempt());
+        yield* conversationDispatch.putBackOwn({
+          sessionId: f.parent,
+          processId: f.process,
+          attempt,
+        });
+        const retry = yield* conversationDispatch.claimNextTurn(f.process, newAttempt());
         expect(retry?.mergeBack).toEqual(first?.mergeBack);
         expect(retry?.author).toBe("bob");
       }),
@@ -402,10 +432,12 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
         expect(yield* sessionMergeBacks.mergeBack(f.request)).toEqual(transfer);
         yield* sql`UPDATE worktrees SET history_operation_id=NULL WHERE id=${f.parent}`;
         yield* sql`DELETE FROM agent_sessions WHERE id=${f.child}`;
-        const turns = yield* AgentConversationRepo;
-        yield* turns.submitTurn(f.parent, f.process, "use saved context", "alice");
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        yield* conversationAdmissions.submitTurn(f.parent, f.process, "use saved context", "alice");
         expect(
-          (yield* turns.claimNextTurn(f.process, newAttempt()))?.mergeBack[0]?.summary,
+          (yield* conversationDispatch.claimNextTurn(f.process, newAttempt()))?.mergeBack[0]
+            ?.summary,
         ).toEqual(transfer.summary);
         expect((yield* repo.read(f.parent)).mergeBack?.[0]?.state.kind).toBe("consumed");
       }),
@@ -488,9 +520,10 @@ describe.skipIf(postgres.skip)("durable merge-back context and ordinary turn adm
         ).toBe("Failure");
         const pending = yield* history.mergeBackTransfers(f.parent);
         expect(pending.every((row) => row.state.kind === "pending")).toBe(true);
-        const turns = yield* AgentConversationRepo;
-        yield* turns.submitTurn(f.parent, f.process, "use both", "bob");
-        const claimed = yield* turns.claimNextTurn(f.process, newAttempt());
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        yield* conversationAdmissions.submitTurn(f.parent, f.process, "use both", "bob");
+        const claimed = yield* conversationDispatch.claimNextTurn(f.process, newAttempt());
         expect(claimed?.mergeBack.map((row) => row.id).toSorted()).toEqual(
           [first.id, sibling.id].toSorted(),
         );

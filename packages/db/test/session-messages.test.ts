@@ -14,10 +14,11 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { MendDB, MendDBLive, type MendDatabase } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
+import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
+import { ConversationDispatchRepo } from "../src/repos/agent-conversation/conversation-dispatch.ts";
+import { ConversationSteersRepo } from "../src/repos/agent-conversation/conversation-steers.ts";
+import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { MessageSettingsRepo, MessageSettingsRepoLive } from "../src/repos/message-settings.ts";
 import { newAttempt, sendNext } from "./dispatch.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -28,7 +29,7 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
-const reposLayer = Layer.mergeAll(AgentConversationRepoLive, MessageSettingsRepoLive).pipe(
+const reposLayer = Layer.mergeAll(AgentConversationReposLayer, MessageSettingsRepoLive).pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -37,7 +38,14 @@ const withConversation = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    AgentConversationRepo | MessageSettingsRepo | MendDB | SqlClient.SqlClient | PgClient.PgClient
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
+    | ConversationSteersRepo
+    | ConversationDispatchRepo
+    | MessageSettingsRepo
+    | MendDB
+    | SqlClient.SqlClient
+    | PgClient.PgClient
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 const ConstraintDiagnostic = Schema.Struct({ constraint: Schema.String });
@@ -51,7 +59,7 @@ const refusedBy = (statement: Effect.Effect<unknown, SqlError>) =>
 let created = false;
 
 const runningTurn = Effect.gen(function* () {
-  const repo = yield* AgentConversationRepo;
+  const repo = yield* ConversationAdmissionsRepo;
   const session = SessionId.make("sess-codex");
   const process = SessionProcessId.make("p-codex-1");
   const turn = yield* repo.submitTurn(session, process, "start", "user-1");
@@ -147,20 +155,21 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
     await withConversation(
       Effect.gen(function* () {
         const { session, process, turn } = yield* runningTurn;
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         const input = request(session);
         const admissions = yield* Effect.all(
           [
-            repo.admitSteerMessage(input, turn.id),
-            repo.admitTurnMessage(input, process, "no-own-running-turn"),
+            conversationAdmissions.admitSteerMessage(input, turn.id),
+            conversationAdmissions.admitTurnMessage(input, process, "no-own-running-turn"),
           ],
           { concurrency: "unbounded" },
         );
         expect(admissions.filter((entry) => entry._tag !== "Replay")).toHaveLength(1);
         expect(admissions[0]?.result).toEqual(admissions[1]?.result);
         expect(yield* sql`SELECT id FROM session_messages`).toHaveLength(1);
-        const turns = yield* repo.listConversationTurns(session);
+        const turns = yield* conversationTurns.listConversationTurns(session);
         expect(turns.length + turns.flatMap((entry) => entry.steers).length).toBe(2);
         // The one bound message reads back with its key, on the turn or steer it became.
         expect(
@@ -173,17 +182,19 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
           { ...input, sessionId: SessionId.make("another-session") },
           { ...input, intent: "queue" as const },
         ])
-          expect(yield* repo.messageByClientId(changed).pipe(Effect.flip)).toMatchObject({
+          expect(
+            yield* conversationAdmissions.messageByClientId(changed).pipe(Effect.flip),
+          ).toMatchObject({
             _tag: "MessageKeyConflictError",
           });
         if (input.clientMessageId === null) return yield* Effect.die("missing key");
         expect(
-          yield* repo.messageByClientId({
+          yield* conversationAdmissions.messageByClientId({
             ...input,
             clientMessageId: ClientMessageId.make(input.clientMessageId.toUpperCase()),
           }),
         ).toEqual(admissions[0]?.result);
-        const other = yield* repo.admitTurnMessage(
+        const other = yield* conversationAdmissions.admitTurnMessage(
           { ...input, sender: "user-2" },
           process,
           "no-own-running-turn",
@@ -191,7 +202,7 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
         expect(other._tag).toBe("Created");
         for (let i = 0; i < 2; i++)
           expect(
-            (yield* repo.admitTurnMessage(
+            (yield* conversationAdmissions.admitTurnMessage(
               { ...input, clientMessageId: null },
               process,
               "no-own-running-turn",
@@ -206,18 +217,21 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
     await withConversation(
       Effect.gen(function* () {
         const { session, process, turn } = yield* runningTurn;
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
         yield* sql`CREATE FUNCTION reject_message() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'binding refused'; END $$`;
         yield* sql`CREATE TRIGGER reject_message BEFORE INSERT ON session_messages FOR EACH ROW EXECUTE FUNCTION reject_message()`;
         const input = request(session);
         expect(
-          (yield* repo.admitTurnMessage(input, process, "queue-requested").pipe(Effect.exit))._tag,
+          (yield* conversationAdmissions
+            .admitTurnMessage(input, process, "queue-requested")
+            .pipe(Effect.exit))._tag,
         ).toBe("Failure");
-        expect(yield* repo.messageByClientId(input)).toBeNull();
-        expect(yield* repo.listTurns(session)).toHaveLength(1);
+        expect(yield* conversationAdmissions.messageByClientId(input)).toBeNull();
+        expect(yield* conversationTurns.listTurns(session)).toHaveLength(1);
         yield* sql`DROP TRIGGER reject_message ON session_messages`;
-        const admitted = yield* repo.admitSteerMessage(input, turn.id);
+        const admitted = yield* conversationAdmissions.admitSteerMessage(input, turn.id);
         expect(admitted._tag).toBe("Created");
         expect(
           yield* refusedBy(
@@ -235,23 +249,29 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
     await withConversation(
       Effect.gen(function* () {
         const { session, process, turn } = yield* runningTurn;
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationSteers = yield* ConversationSteersRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
         const sql = yield* SqlClient.SqlClient;
         const input = request(session);
-        const original = yield* repo.admitSteerMessage(input, turn.id);
-        yield* repo.recoverSendingSteers(process);
-        const replay = yield* repo.messageByClientId(input);
+        const original = yield* conversationAdmissions.admitSteerMessage(input, turn.id);
+        yield* conversationSteers.recoverSendingSteers(process);
+        const replay = yield* conversationAdmissions.messageByClientId(input);
         expect(replay).toMatchObject({
           _tag: "Steer",
           messageId: original.result.messageId,
           steer: { input: input.input, delivery: { _tag: "Unknown", reason: "restart" } },
         });
         const next = request(session);
-        const queued = yield* repo.admitTurnMessage(next, process, "no-own-running-turn");
+        const queued = yield* conversationAdmissions.admitTurnMessage(
+          next,
+          process,
+          "no-own-running-turn",
+        );
         if (queued.result._tag !== "Turn") return yield* Effect.die("expected turn");
-        yield* repo.cancelOpenForTurn(queued.result.turn.id);
+        yield* conversationDispatch.cancelOpenForTurn(queued.result.turn.id);
         yield* sql`UPDATE agent_sessions SET settled_at = now() WHERE id = ${session}`;
-        expect(yield* repo.admitSteerMessage(next, turn.id)).toMatchObject({
+        expect(yield* conversationAdmissions.admitSteerMessage(next, turn.id)).toMatchObject({
           _tag: "Replay",
           result: {
             _tag: "Turn",
@@ -260,7 +280,9 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
           },
         });
         expect(
-          yield* repo.admitSteerMessage(request(session), turn.id).pipe(Effect.flip),
+          yield* conversationAdmissions
+            .admitSteerMessage(request(session), turn.id)
+            .pipe(Effect.flip),
         ).toMatchObject({ _tag: "SessionStoppingError" });
       }),
     );
@@ -291,11 +313,11 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
           },
         });
         const admit = (input: SendMessageInput) =>
-          Effect.flatMap(AgentConversationRepo, (repo) =>
+          Effect.flatMap(ConversationAdmissionsRepo, (repo) =>
             repo.admitTurnMessage(input, process, "queue-requested"),
           ).pipe(
             // Without a local memo map, provide reuses the outer repo built on the real MendDB.
-            Effect.provide(AgentConversationRepoLive, { local: true }),
+            Effect.provide(AgentConversationReposLayer, { local: true }),
             Effect.provideService(MendDB, lostAck),
           );
         for (const input of [request(session), { ...request(session), clientMessageId: null }])
@@ -304,7 +326,7 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
             result: { _tag: "Turn", turn: { input: input.input, status: "queued" } },
           });
         expect(yield* sql`SELECT id FROM session_messages`).toHaveLength(2);
-        expect(yield* (yield* AgentConversationRepo).listTurns(session)).toHaveLength(3);
+        expect(yield* (yield* ConversationTurnsRepo).listTurns(session)).toHaveLength(3);
       }),
     );
   });
@@ -329,21 +351,30 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
             return Reflect.apply(target, thisArg, args);
           },
         });
-        const withoutNotify = <A, E>(effect: Effect.Effect<A, E, AgentConversationRepo>) =>
+        const withoutNotify = <A, E>(
+          effect: Effect.Effect<
+            A,
+            E,
+            | ConversationAdmissionsRepo
+            | ConversationTurnsRepo
+            | ConversationSteersRepo
+            | ConversationDispatchRepo
+          >,
+        ) =>
           effect.pipe(
-            Effect.provide(AgentConversationRepoLive, { local: true }),
+            Effect.provide(AgentConversationReposLayer, { local: true }),
             Effect.provideService(PgClient.PgClient, noNotify),
           );
         expect(
           yield* withoutNotify(
-            Effect.flatMap(AgentConversationRepo, (repo) =>
+            Effect.flatMap(ConversationAdmissionsRepo, (repo) =>
               repo.admitSteerMessage(request(session), turn.id),
             ),
           ),
         ).toMatchObject({ _tag: "Created", result: { _tag: "Steer" } });
         expect(
           yield* withoutNotify(
-            Effect.flatMap(AgentConversationRepo, (repo) =>
+            Effect.flatMap(ConversationAdmissionsRepo, (repo) =>
               repo.admitTurnMessage(request(session), process, "queue-requested"),
             ),
           ),
@@ -355,11 +386,13 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
   it("settles an unconfirmed turn when its notification fails after the update", async () => {
     await withConversation(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const session = SessionId.make("sess-codex");
         const process = SessionProcessId.make("p-codex-1");
-        const turn = yield* repo.submitTurn(session, process, "start", "user-1");
-        yield* repo.claimNextTurn(process, newAttempt());
+        const turn = yield* conversationAdmissions.submitTurn(session, process, "start", "user-1");
+        yield* conversationDispatch.claimNextTurn(process, newAttempt());
         const pg = yield* PgClient.PgClient;
         const noNotify = new Proxy(pg, {
           apply(target, thisArg, args: Parameters<typeof pg>) {
@@ -376,14 +409,14 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
             return Reflect.apply(target, thisArg, args);
           },
         });
-        const settled = yield* Effect.flatMap(AgentConversationRepo, (conversations) =>
+        const settled = yield* Effect.flatMap(ConversationDispatchRepo, (conversations) =>
           conversations.failUnconfirmedTurn(turn.id),
         ).pipe(
-          Effect.provide(AgentConversationRepoLive, { local: true }),
+          Effect.provide(AgentConversationReposLayer, { local: true }),
           Effect.provideService(PgClient.PgClient, noNotify),
         );
         expect(settled).toMatchObject({ status: "failed", error: TURN_DELIVERY_UNCONFIRMED });
-        expect(yield* repo.byTurnId(turn.id)).toMatchObject({ status: "failed" });
+        expect(yield* conversationTurns.byTurnId(turn.id)).toMatchObject({ status: "failed" });
       }),
     );
   });
@@ -392,25 +425,43 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
     await withConversation(
       Effect.gen(function* () {
         const { session, process } = yield* runningTurn;
-        const repo = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const sql = yield* SqlClient.SqlClient;
-        const a = yield* repo.admitTurnMessage(request(session), process, "queue-requested");
+        const a = yield* conversationAdmissions.admitTurnMessage(
+          request(session),
+          process,
+          "queue-requested",
+        );
         if (a.result._tag !== "Turn") return yield* Effect.die("expected turn");
         yield* sql`INSERT INTO session_processes (id, session_id, sealant_workspace_id, kind, harness, status) VALUES ('next', ${session}, 'ws-1', 'agent-protocol', 'codex', 'running')`;
         const next = SessionProcessId.make("next");
-        yield* repo.requeueQueuedTurns(process, next);
-        expect(yield* repo.withdrawMessageTurn(a.result.turn.id, process)).toBe(false);
-        expect(yield* repo.byTurnId(a.result.turn.id)).toMatchObject({
+        yield* conversationDispatch.requeueQueuedTurns(process, next);
+        expect(yield* conversationAdmissions.withdrawMessageTurn(a.result.turn.id, process)).toBe(
+          false,
+        );
+        expect(yield* conversationTurns.byTurnId(a.result.turn.id)).toMatchObject({
           status: "queued",
           processId: next,
         });
-        yield* repo.claimNextTurn(next, newAttempt());
-        expect(yield* repo.withdrawMessageTurn(a.result.turn.id, next)).toBe(false);
-        expect(yield* repo.byTurnId(a.result.turn.id)).toMatchObject({ status: "running" });
-        const b = yield* repo.admitTurnMessage(request(session), process, "queue-requested");
+        yield* conversationDispatch.claimNextTurn(next, newAttempt());
+        expect(yield* conversationAdmissions.withdrawMessageTurn(a.result.turn.id, next)).toBe(
+          false,
+        );
+        expect(yield* conversationTurns.byTurnId(a.result.turn.id)).toMatchObject({
+          status: "running",
+        });
+        const b = yield* conversationAdmissions.admitTurnMessage(
+          request(session),
+          process,
+          "queue-requested",
+        );
         if (b.result._tag !== "Turn") return yield* Effect.die("expected turn");
-        expect(yield* repo.withdrawMessageTurn(b.result.turn.id, process)).toBe(true);
-        expect(yield* repo.messageById(b.result.messageId)).toMatchObject({
+        expect(yield* conversationAdmissions.withdrawMessageTurn(b.result.turn.id, process)).toBe(
+          true,
+        );
+        expect(yield* conversationAdmissions.messageById(b.result.messageId)).toMatchObject({
           turn: { status: "cancelled", input: "  exact words\n" },
         });
       }),

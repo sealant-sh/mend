@@ -1,5 +1,5 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   ProjectsRepo,
   SessionsRepo,
   SlackInstallsRepo,
@@ -30,7 +30,7 @@ export const makeWorkspaceLanding = Effect.gen(function* () {
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
   const projects = yield* ProjectsRepo;
-  const conversations = yield* AgentConversationRepo;
+  const conversations = yield* ConversationTurnsRepo;
   const threads = yield* SlackThreadsRepo;
   const installs = yield* SlackInstallsRepo;
   const lander = yield* OwnerLanding;
@@ -102,7 +102,6 @@ export const WorkspaceLandingLive: Layer.Layer<
   never,
   never,
   | WorkspaceGitHooks
-  | AgentConversationRepo
   | NetworkConfig
   | OwnerLanding
   | ProjectsRepo
@@ -110,6 +109,7 @@ export const WorkspaceLandingLive: Layer.Layer<
   | SlackThreadsRepo
   | WorktreesRepo
   | SessionsRepo
+  | ConversationTurnsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const hooks = yield* WorkspaceGitHooks;

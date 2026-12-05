@@ -7,7 +7,7 @@ import {
   SessionRunsRepo,
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
 } from "@mend/db";
 import { SessionId, type SealantRunId } from "@mend/domain";
 import {
@@ -79,15 +79,15 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | SessionWords
     | SessionGates
     | SessionRunsRepo
-    | AgentConversationRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationAdmissionsRepo;
     const sessions = yield* SessionsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessionRuns = yield* SessionRunsRepo;
@@ -325,9 +325,9 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | SessionWords
     | SessionGates
     | SessionRunsRepo
-    | AgentConversationRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRunWrites,
@@ -343,9 +343,9 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | CaptureRuntime
     | NetworkConfig
     | SessionRunsRepo
-    | AgentConversationRepo
     | SessionsRepo
     | SessionLifecycleRepo
+    | ConversationAdmissionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer, SessionGates.layer))),
   );

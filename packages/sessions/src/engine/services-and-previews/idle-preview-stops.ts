@@ -5,7 +5,7 @@ import {
   ServicesRepo,
   PreviewsRepo,
   PreviewControlsRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   type ProjectServiceRecipesRepo,
   type HarnessLayoutsRepo,
   type OrganizationSettingsRepo,
@@ -59,6 +59,13 @@ import {
   type SessionLaunchRecordsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import { type SessionProcessId, type PreviewId } from "@mend/domain";
 import { isWakeShell } from "@mend/domain/workbench";
@@ -118,7 +125,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
   static readonly make: Effect.Effect<
     IdlePreviewStopsShape,
     never,
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | ServicesRepo
@@ -134,11 +140,12 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | PreviewsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const sessionLists = yield* SessionListsRepo;
@@ -241,7 +248,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
   static readonly layerNoDeps: Layer.Layer<
     IdlePreviewStops,
     never,
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | ServicesRepo
@@ -257,13 +263,13 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | PreviewsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     IdlePreviewStops,
     never,
     | SealantClient
     | WorkspaceCaller
-    | AgentConversationRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
@@ -349,6 +355,14 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | SessionLaunchRecordsRepo
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

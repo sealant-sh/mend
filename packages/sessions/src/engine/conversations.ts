@@ -54,6 +54,7 @@ import type {
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
   SessionListsRepo,
+  ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import {
   AgentTurnNotFoundError,
@@ -61,7 +62,9 @@ import {
   SessionsRepo,
   ProjectsRepo,
   SessionProcessesRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationDispatchRepo,
+  ConversationRequestsRepo,
   type EventPublisher,
 } from "@mend/db";
 import {
@@ -244,7 +247,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
   static readonly make: Effect.Effect<
     ConversationsShape,
     never,
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | ProjectsRepo
@@ -258,8 +260,13 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ConversationWaits
     | Scope.Scope
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationRequestsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
+    const conversationRequests = yield* ConversationRequestsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -450,9 +457,9 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     const cancelQueued = (sessionId: SessionId, which: (turn: AgentTurn) => boolean) =>
       Effect.gen(function* () {
         let cancelled = 0;
-        for (const turn of yield* conversations.openTurns(sessionId)) {
+        for (const turn of yield* conversationTurns.openTurns(sessionId)) {
           if (turn.status !== "queued" || !which(turn)) continue;
-          yield* conversations.cancelOpenForTurn(turn.id);
+          yield* conversationDispatch.cancelOpenForTurn(turn.id);
           cancelled++;
         }
         return cancelled;
@@ -475,7 +482,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
       ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0)));
 
     const steerTurn = Effect.fn("SessionEngine.steerTurn")(function* (input: SteerTurnInput) {
-      const turn = yield* conversations.byTurnId(input.turnId);
+      const turn = yield* conversationTurns.byTurnId(input.turnId);
       if (turn === null) return yield* new AgentTurnNotFoundError({ turnId: input.turnId });
       return yield* owned(turn.sessionId)(
         Effect.gen(function* () {
@@ -523,7 +530,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
         | { readonly answers: AgentInputAnswers; readonly decision?: never },
       decidedBy: string,
     ) {
-      const request = yield* conversations.byRequestId(requestId);
+      const request = yield* conversationRequests.byRequestId(requestId);
       if (request === null) return yield* new AgentRequestNotFoundError({ requestId });
       // A person's process asks its own person (docs/adr/0016, decision 6; the owner's rule "no
       // person ever uses anyone else's login"): an answer continues a turn on that person's
@@ -560,7 +567,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
   static readonly layerNoDeps: Layer.Layer<
     Conversations,
     never,
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | ProjectsRepo
@@ -573,11 +579,13 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | TurnBoundaries
     | ConversationWaits
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationRequestsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     Conversations,
     never,
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | ProjectsRepo
@@ -655,6 +663,10 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | SessionExecutorEvidenceRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationRequestsRepo
+    | ConversationTurnsRepo
+    | ConversationTerminalTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

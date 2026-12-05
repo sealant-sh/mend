@@ -3,7 +3,8 @@ import {
   type ProjectNotFoundError,
   SessionsRepo,
   SessionProcessesRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationTurnsRepo,
   MessageSettingsRepo,
   type EventPublisher,
   type HotWorkspacesRepo,
@@ -63,6 +64,12 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type ConversationDispatchRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import { type SessionId, type SessionMessageId } from "@mend/domain";
 import {
@@ -198,7 +205,6 @@ export class ConversationMessages extends Context.Service<
     ConversationMessagesShape,
     never,
     | SessionScopeRegistry
-    | AgentConversationRepo
     | MessageSettingsRepo
     | ProtocolHost
     | SessionProcessesRepo
@@ -216,10 +222,13 @@ export class ConversationMessages extends Context.Service<
     | FreshLaunches
     | Conversations
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
-    const conversations = yield* AgentConversationRepo;
+    const conversationAdmissions = yield* ConversationAdmissionsRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
     const messageSettings = yield* MessageSettingsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
@@ -280,7 +289,7 @@ export class ConversationMessages extends Context.Service<
         owned(input.sessionId)(
           Effect.gen(function* () {
             const session = yield* sessions.byId(input.sessionId);
-            const replay = yield* conversations.messageByClientId(input);
+            const replay = yield* conversationAdmissions.messageByClientId(input);
             if (replay !== null) return replay;
             yield* requireReplacementSender(session, input.sender).pipe(
               Effect.mapError(
@@ -306,7 +315,7 @@ export class ConversationMessages extends Context.Service<
               const terminal = yield* sendTerminalMessage(session, input);
               if (terminal !== null) return terminal;
               const settings = yield* messageSettings.forUser(input.sender);
-              const turns = yield* conversations.openTurns(input.sessionId);
+              const turns = yield* conversationTurns.openTurns(input.sessionId);
               const choice = yield* chooseMessageDelivery(input, settings, turns);
               const retired = yield* retirementRefusalFor(session.sealantWorkspaceId, input.sender);
               if (retired !== null)
@@ -326,7 +335,7 @@ export class ConversationMessages extends Context.Service<
             // A concurrent request with the same key may have committed as this one failed.
             return yield* attempt.pipe(
               Effect.catch((error) =>
-                conversations
+                conversationAdmissions
                   .messageByClientId(input)
                   .pipe(
                     Effect.flatMap((committed) =>
@@ -455,7 +464,7 @@ export class ConversationMessages extends Context.Service<
           message: `This session runs in a terminal. Only ${name} types here; they can continue it as a conversation.`,
         });
       }
-      const admitted = yield* conversations
+      const admitted = yield* conversationAdmissions
         .admitTurnMessage(input, agent.id, "no-own-running-turn")
         .pipe(
           Effect.catchTag("SessionStoppingError", () =>
@@ -469,7 +478,7 @@ export class ConversationMessages extends Context.Service<
         );
       if (admitted._tag === "Replay") return admitted.result;
       yield* deliverTerminalTurns(agent.id);
-      return yield* conversations.messageById(admitted.result.messageId);
+      return yield* conversationAdmissions.messageById(admitted.result.messageId);
     });
 
     return ConversationMessages.of({ sendMessage, launchFollowUp });
@@ -478,7 +487,6 @@ export class ConversationMessages extends Context.Service<
     ConversationMessages,
     never,
     | SessionScopeRegistry
-    | AgentConversationRepo
     | MessageSettingsRepo
     | ProtocolHost
     | SessionProcessesRepo
@@ -496,12 +504,13 @@ export class ConversationMessages extends Context.Service<
     | FreshLaunches
     | Conversations
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationMessages,
     never,
     | SessionScopeRegistry
-    | AgentConversationRepo
     | MessageSettingsRepo
     | ProtocolHost
     | SessionProcessesRepo
@@ -590,6 +599,14 @@ export class ConversationMessages extends Context.Service<
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

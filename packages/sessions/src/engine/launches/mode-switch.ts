@@ -12,7 +12,14 @@ import {
   type ServiceForwardsRepo,
   type SetupRunsRepo,
   type SessionRunsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type SessionChannelTokensRepo,
   type EventPublisher,
   type DopplerRepo,
@@ -706,7 +713,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | ServiceForwardsRepo
     | SetupRunsRepo
     | SessionRunsRepo
-    | AgentConversationRepo
     | SessionChannelTokensRepo
     | ResourceRuntime
     | EventPublisher
@@ -785,6 +791,14 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionCaptureDrainsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

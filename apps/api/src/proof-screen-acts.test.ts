@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   makeScreensMemory,
   ProofArtifactsRepo,
   ScreensRepo,
@@ -182,7 +182,9 @@ describe.skipIf(!dockerReady)("proof captures ordered behind real screen actions
               }),
           }),
           Layer.mock(WorktreeChangesRepo, { bySession: () => Effect.succeed(change) }),
-          Layer.mock(AgentConversationRepo, { listTurns: () => Effect.succeed([]) }),
+          Layer.mock(ConversationTurnsRepo, {
+            listTurns: () => Effect.succeed([]),
+          }),
           Layer.mergeAll(
             Layer.mock(LaunchActions, {
               launchUnderWay: () => false,

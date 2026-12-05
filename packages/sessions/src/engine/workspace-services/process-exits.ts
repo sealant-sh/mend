@@ -10,7 +10,9 @@ import {
   type UserAgentLoginsRepo,
   type SessionHistoryRepo,
   type UserGitAuthorRepo,
-  type AgentConversationRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationTerminalTurnsRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type SkillsRepo,
@@ -478,7 +480,6 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -539,6 +540,9 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

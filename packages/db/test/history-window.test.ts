@@ -6,12 +6,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-  type HistoryCursor,
-  type HistoryWindow,
-} from "../src/repos/agent-conversation.ts";
+import { type HistoryCursor, type HistoryWindow } from "../src/repos/agent-conversation.ts";
+import { ConversationItemsRepo } from "../src/repos/agent-conversation/conversation-items.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -22,13 +19,13 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
-const reposLayer = Layer.mergeAll(AgentConversationRepoLive, SessionReposLayer).pipe(
+const reposLayer = Layer.mergeAll(AgentConversationReposLayer, SessionReposLayer).pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 const withRepos = <A, E>(
-  effect: Effect.Effect<A, E, AgentConversationRepo | SessionListsRepo | SqlClient.SqlClient>,
+  effect: Effect.Effect<A, E, ConversationItemsRepo | SessionListsRepo | SqlClient.SqlClient>,
 ) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 
 const SESSION = SessionId.make("sess-1");
@@ -88,7 +85,7 @@ describe.skipIf(postgres.skip)("a conversation's history, a window at a time", (
   it("reads the newest window first, then each older one by the cursor the newer gave, to the start", async () => {
     const windows = await withRepos(
       Effect.gen(function* () {
-        const repo = yield* AgentConversationRepo;
+        const repo = yield* ConversationItemsRepo;
         const read = [];
         let before: HistoryCursor | null = null;
         for (;;) {

@@ -16,10 +16,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
+import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
+import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import {
@@ -48,7 +47,7 @@ const reposLayer = Layer.mergeAll(
   ChangeLandingsRepoLive,
   SessionReposLayer,
   ProjectReposLayer,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   WorktreeChangesRepoLive,
 ).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
 
@@ -57,7 +56,8 @@ type Repos =
   | SessionsRepo
   | ProjectsRepo
   | ProjectSettingsRepo
-  | AgentConversationRepo
+  | ConversationAdmissionsRepo
+  | ConversationTurnsRepo
   | WorktreeChangesRepo
   | SqlClient.SqlClient;
 
@@ -174,12 +174,13 @@ describe.skipIf(postgres.skip)("landing in Postgres", () => {
     await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         yield* sql`
           INSERT INTO session_processes
             (id, session_id, sealant_workspace_id, sealant_session_id, kind, status)
           VALUES (${PROCESS}, ${SESSION}, 'ws-1', 'pty-1', 'agent-protocol', 'running')`;
-        const turn = yield* conversation.submitTurn(
+        const turn = yield* conversationAdmissions.submitTurn(
           SESSION,
           PROCESS,
           "why does it flake?",
@@ -187,16 +188,16 @@ describe.skipIf(postgres.skip)("landing in Postgres", () => {
         );
         expect([turn.intent, turn.intentSource]).toEqual([null, null]);
 
-        const unread = yield* conversation.setTurnIntent(turn.id, {
+        const unread = yield* conversationTurns.setTurnIntent(turn.id, {
           intent: null,
           source: "unread",
         });
         expect([unread.intent, unread.intentSource]).toEqual([null, "unread"]);
-        yield* conversation.setTurnIntent(turn.id, { intent: "question", source: "read" });
-        const [listed] = yield* conversation.listTurns(SESSION);
+        yield* conversationTurns.setTurnIntent(turn.id, { intent: "question", source: "read" });
+        const [listed] = yield* conversationTurns.listTurns(SESSION);
         expect([listed?.intent, listed?.intentSource]).toEqual(["question", "read"]);
 
-        const missing = yield* conversation
+        const missing = yield* conversationTurns
           .setTurnIntent(AgentTurnId.make("t-missing"), {
             intent: "change",
             source: "option",
@@ -211,9 +212,10 @@ describe.skipIf(postgres.skip)("landing in Postgres", () => {
     await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const landings = yield* ChangeLandingsRepo;
-        const turn = yield* conversation.submitTurn(
+        const turn = yield* conversationAdmissions.submitTurn(
           SESSION,
           PROCESS,
           "fix the login test",
@@ -222,14 +224,17 @@ describe.skipIf(postgres.skip)("landing in Postgres", () => {
         expect([turn.landing, turn.landingId]).toEqual([null, null]);
 
         // An open turn is not claimed: its end has not happened.
-        expect(yield* conversation.claimTurnLanding(turn.id)).toBeNull();
+        expect(yield* conversationTurns.claimTurnLanding(turn.id)).toBeNull();
         yield* sql`UPDATE agent_turns SET status = 'completed', ended_at = now() WHERE id = ${turn.id}`;
         const [first, second] = yield* Effect.all(
-          [conversation.claimTurnLanding(turn.id), conversation.claimTurnLanding(turn.id)],
+          [
+            conversationTurns.claimTurnLanding(turn.id),
+            conversationTurns.claimTurnLanding(turn.id),
+          ],
           { concurrency: 2 },
         );
         expect([first, second].filter((claimed) => claimed !== null)).toHaveLength(1);
-        expect(yield* conversation.claimTurnLanding(turn.id)).toBeNull();
+        expect(yield* conversationTurns.claimTurnLanding(turn.id)).toBeNull();
 
         const change = ChangeId.make("c-turn");
         yield* sql`
@@ -240,19 +245,19 @@ describe.skipIf(postgres.skip)("landing in Postgres", () => {
           changeId: change,
           checkpoint: null,
         });
-        const decided = yield* conversation.decideTurnLanding(turn.id, "attempted", landed.id);
+        const decided = yield* conversationTurns.decideTurnLanding(turn.id, "attempted", landed.id);
         expect([decided.landing, decided.landingId]).toEqual(["attempted", landed.id]);
 
         // The turn keeps its decision when the landing goes with its change.
         yield* sql`DELETE FROM worktree_changes WHERE id = ${change}`;
-        const [kept] = (yield* conversation.listTurns(SESSION)).filter(
+        const [kept] = (yield* conversationTurns.listTurns(SESSION)).filter(
           (listed) => listed.id === turn.id,
         );
         expect([kept?.landing, kept?.landingId]).toEqual(["attempted", null]);
 
-        const question = yield* conversation.decideTurnLanding(turn.id, "question", null);
+        const question = yield* conversationTurns.decideTurnLanding(turn.id, "question", null);
         expect(question.landing).toBe("question");
-        const missing = yield* conversation
+        const missing = yield* conversationTurns
           .decideTurnLanding(AgentTurnId.make("t-missing"), "skipped", null)
           .pipe(Effect.flip);
         expect(missing._tag).toBe("AgentTurnNotFoundError");

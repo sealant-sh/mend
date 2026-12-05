@@ -55,7 +55,11 @@ import {
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
   ProjectsRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
   type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
@@ -574,7 +578,6 @@ export class ExternalAgentObserver extends Context.Service<
     | SessionRunsRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
@@ -634,6 +637,11 @@ export class ExternalAgentObserver extends Context.Service<
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | ConversationRequestsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ConversationAdmissionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

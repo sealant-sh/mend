@@ -52,7 +52,11 @@ import {
   SessionListsRepo,
   type SessionProcessesRepo,
   type ProjectsRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
   type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
@@ -373,7 +377,6 @@ export class CaptureStatusReads extends Context.Service<
     | ResourceRuntime
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | WorkspaceHostUserNamespaces
     | ProtocolHost
     | UserDotfilesRepo
@@ -445,6 +448,11 @@ export class CaptureStatusReads extends Context.Service<
     | SessionLaunchRecordsRepo
     | SessionCaptureObservationsRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationRequestsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

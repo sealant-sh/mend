@@ -12,7 +12,7 @@ import {
   type UserAgentLoginsRepo,
   type SessionHistoryRepo,
   type UserGitAuthorRepo,
-  type AgentConversationRepo,
+  type ConversationTurnsRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type SkillsRepo,
@@ -599,7 +599,6 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -665,6 +664,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | SessionLifecycleRepo
     | SessionExecutorEvidenceRepo
     | SessionExecutorsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

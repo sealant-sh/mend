@@ -1,6 +1,7 @@
 import { LaunchRequest, NotFound, StoreFailure } from "@mend/api-contracts";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationAdmissionsRepo,
   HarnessModelsRepo,
   ProjectsRepo,
   PreviewsRepo,
@@ -388,15 +389,18 @@ const startWorld = (
               }),
             ),
         }),
-        Layer.mock(AgentConversationRepo, {
-          listTurns: (sessionId) =>
-            note(`conversations.listTurns:${sessionId}`).pipe(
-              Effect.as(Array.from({ length: options.turns ?? 0 }, () => earlierTurn)),
-            ),
-          // A start that fails ends what waited for its agent (SLNT-1237).
-          endWaitingTurns: (sessionId, end) =>
-            note(`conversations.endWaitingTurns:${sessionId}:${end.status}`).pipe(Effect.as(0)),
-        }),
+        Layer.mergeAll(
+          Layer.mock(ConversationTurnsRepo, {
+            listTurns: (sessionId) =>
+              note(`conversations.listTurns:${sessionId}`).pipe(
+                Effect.as(Array.from({ length: options.turns ?? 0 }, () => earlierTurn)),
+              ),
+          }),
+          Layer.mock(ConversationAdmissionsRepo, {
+            endWaitingTurns: (sessionId, end) =>
+              note(`conversations.endWaitingTurns:${sessionId}:${end.status}`).pipe(Effect.as(0)),
+          }),
+        ),
         Layer.mock(JobRunner, {
           enqueue: (job) =>
             note(`jobs.enqueue:${job.name}:${job.startAfterSeconds}`).pipe(

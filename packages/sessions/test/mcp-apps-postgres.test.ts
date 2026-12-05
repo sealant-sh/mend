@@ -1,7 +1,7 @@
 import { PgClient } from "@effect/sql-pg";
 import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
+  ConversationTurnsRepo,
+  AgentConversationReposLayer,
   McpAppsRepo,
   McpAppsRepoLive,
   MendDBLive,
@@ -28,7 +28,7 @@ url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const repos = Layer.mergeAll(
   McpAppsRepoLive,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   SessionProcessReposLayer,
   SessionReposLayer,
 );
@@ -47,7 +47,7 @@ const run = <A, E>(
     A,
     E,
     | McpAppsRepo
-    | AgentConversationRepo
+    | ConversationTurnsRepo
     | ProtocolHost
     | McpAppRequests
     | SessionProcessesRepo
@@ -252,7 +252,7 @@ describe.skipIf(postgres.skip)("MCP apps through the Codex pipe and PostgreSQL",
           method: "turn/completed",
           params: { threadId: "thread-1", turn: { id: "native-1", status: "completed" } },
         });
-        const conversations = yield* AgentConversationRepo;
+        const conversations = yield* ConversationTurnsRepo;
         yield* waitFor(
           conversations.byProviderTurnId(sessionId, "native-1"),
           (turn) => turn?.status === "completed",
@@ -372,7 +372,7 @@ describe.skipIf(postgres.skip)("MCP apps through the Codex pipe and PostgreSQL",
           params: { threadId: "thread-1", turn: { id: "native-1", status: "completed" } },
         });
         yield* waitFor(
-          (yield* AgentConversationRepo).byProviderTurnId(sessionId, "native-1"),
+          (yield* ConversationTurnsRepo).byProviderTurnId(sessionId, "native-1"),
           (turn) => turn?.status === "completed",
         );
         expect(yield* (yield* McpAppsRepo).listForSession(sessionId)).toEqual([]);
@@ -396,13 +396,13 @@ describe.skipIf(postgres.skip)("MCP apps through the Codex pipe and PostgreSQL",
           params: { threadId: "thread-1", turn: { id: "native-1", status: "completed" } },
         });
         yield* waitFor(
-          (yield* AgentConversationRepo).byProviderTurnId(sessionId, "native-1"),
+          (yield* ConversationTurnsRepo).byProviderTurnId(sessionId, "native-1"),
           (turn) => turn?.status === "completed",
         );
         yield* host.submitTurn(sessionId, "continue without the chart", "owner");
         expect(
           yield* waitFor(
-            (yield* AgentConversationRepo).byProviderTurnId(sessionId, "native-2"),
+            (yield* ConversationTurnsRepo).byProviderTurnId(sessionId, "native-2"),
             (turn) => turn?.status === "running",
           ),
         ).toMatchObject({ status: "running", providerTurnId: "native-2" });

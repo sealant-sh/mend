@@ -130,7 +130,6 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").SetupRunsRepo
     | import("@mend/db").ServiceForwardsRepo
     | import("../../resources/runtime.ts").ResourceRuntime
-    | import("@mend/db").AgentConversationRepo
     | import("@mend/db").UserGitAuthorRepo
     | import("@mend/db").McpServersRepo
     | import("@mend/db").DopplerRepo
@@ -201,6 +200,14 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").SessionCaptureDrainsRepo
     | import("@mend/db").SessionCaptureObservationsRepo
     | import("@mend/db").SessionExecutorEvidenceRepo
+    | import("@mend/db").ConversationAdmissionsRepo
+    | import("@mend/db").ConversationDispatchRepo
+    | import("@mend/db").ConversationItemsRepo
+    | import("@mend/db").ConversationProtocolStateRepo
+    | import("@mend/db").ConversationRequestsRepo
+    | import("@mend/db").ConversationSteersRepo
+    | import("@mend/db").ConversationTerminalTurnsRepo
+    | import("@mend/db").ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,5 +1,5 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   AuditEventsRepo,
   ChangeLandingsRepo,
   SessionGitOpsRepo,
@@ -213,7 +213,7 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
   const sessions = yield* (yield* SessionListsRepo).listForWorktree(worktree.id);
   const gitOps = yield* SessionGitOpsRepo;
   const ops = yield* Effect.forEach(sessions, (session) => gitOps.listForSession(session.id));
-  const conversations = yield* AgentConversationRepo;
+  const conversations = yield* ConversationTurnsRepo;
   const turns = yield* Effect.forEach(sessions, (session) => conversations.listTurns(session.id));
 
   // Newest push first, as the branch choice reads them; a push that failed moved nothing.

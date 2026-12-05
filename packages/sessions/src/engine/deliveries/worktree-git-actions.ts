@@ -8,7 +8,7 @@ import {
   WorktreesRepo,
   SessionRunsRepo,
   RemovalFencesRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   SessionProcessesRepo,
   CheckpointsRepo,
   type ServicesRepo,
@@ -64,6 +64,13 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type CheckpointId } from "@mend/domain";
 import {
@@ -202,7 +209,6 @@ export class WorktreeGitActions extends Context.Service<
     WorktreeGitActionsShape,
     never,
     | SealantClient
-    | AgentConversationRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -223,9 +229,10 @@ export class WorktreeGitActions extends Context.Service<
     | Scope.Scope
     | SessionListsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionsRepo;
     const sessionLists = yield* SessionListsRepo;
     const sessionRuns = yield* SessionRunsRepo;
@@ -616,7 +623,6 @@ export class WorktreeGitActions extends Context.Service<
     WorktreeGitActions,
     never,
     | SealantClient
-    | AgentConversationRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -636,6 +642,7 @@ export class WorktreeGitActions extends Context.Service<
     | ChangeCheckpoints
     | SessionListsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorktreeGitActions,
@@ -657,7 +664,6 @@ export class WorktreeGitActions extends Context.Service<
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -730,6 +736,14 @@ export class WorktreeGitActions extends Context.Service<
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -12,7 +12,15 @@ import {
   type ExecutorIdentityFailure,
 } from "@mend/auth";
 import {
-  AgentConversationRepoLive,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
+  AgentConversationReposLayer,
   SessionHistoryReposLayer,
   ImportedConversationsRepoLive,
   McpAppsRepoLive,
@@ -128,7 +136,6 @@ import {
   ProofArtifactsRepo,
   type ScreensRepo,
   type WorktreeChangesRepo,
-  type AgentConversationRepo,
   BuiltInSettings,
   SettingsRepoLive,
   UserDotfilesRepoLive,
@@ -422,7 +429,7 @@ const BuiltInSettingsLive: Layer.Layer<never> = Layer.effect(
 /** Every repository, over the database below them (`DatabaseLayer`). */
 const RepositoriesLayer = Layer.mergeAll(
   McpAppsRepoLive,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   SessionHistoryReposLayer,
   ImportedConversationsRepoLive,
   UserDotfilesRepoLive,
@@ -618,9 +625,9 @@ const MendMcpLayer: Layer.Layer<
   | SessionEngineServices
   | ProofArtifactsRepo
   | WorktreeChangesRepo
-  | AgentConversationRepo
   | BlobStore
   | AccessPolicies
+  | ConversationTurnsRepo
 > = MendMcpLive.pipe(
   Layer.provide(SessionPagesLayer),
   Layer.provide(ProofCapturesLive),
@@ -920,7 +927,14 @@ const InferenceWorkersLive = Layer.effectDiscard(
       | SettingsRepo
       | SessionEngineServices
       | SessionNamer
-      | AgentConversationRepo
+      | ConversationAdmissionsRepo
+      | ConversationDispatchRepo
+      | ConversationSteersRepo
+      | ConversationTurnsRepo
+      | ConversationItemsRepo
+      | ConversationRequestsRepo
+      | ConversationTerminalTurnsRepo
+      | ConversationProtocolStateRepo
     >();
     yield* jobs.work("name-session", (payload) =>
       decodeNameSessionJob(payload).pipe(

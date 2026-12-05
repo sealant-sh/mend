@@ -7,7 +7,11 @@ import {
   type ServiceForwardsRepo,
   type SetupRunsRepo,
   type EventPublisher,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
   type DopplerRepo,
   type ServicesRepo,
   type ServiceObservationsRepo,
@@ -434,7 +438,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | SetupRunsRepo
     | ResourceRuntime
     | EventPublisher
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
@@ -502,6 +505,11 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | SessionLaunchRecordsRepo
     | SessionListsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationDispatchRepo
+    | ConversationRequestsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

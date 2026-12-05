@@ -1,5 +1,7 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
+  ConversationItemsRepo,
   ExecutorCallsRepo,
   ChangeLandingsRepo,
   ChangePassesRepo,
@@ -317,7 +319,9 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
     const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationRequests = yield* ConversationRequestsRepo;
+    const conversationItems = yield* ConversationItemsRepo;
     const executor = yield* ExecutorCallsRepo;
     const changes = yield* WorktreeChangesRepo;
     const passes = yield* ChangePassesRepo;
@@ -417,10 +421,10 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
         .byId(sessionId)
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       if (session === null) return null;
-      const turns = yield* conversations.listTurns(session.id);
+      const turns = yield* conversationTurns.listTurns(session.id);
       const rows = yield* processes.listForSession(session.id);
       const currentAgent = currentAgentProcess(rows);
-      const pending = yield* conversations.listRequests(session.id, true);
+      const pending = yield* conversationRequests.listRequests(session.id, true);
       const executorPending = (yield* executor.calls(session.id)).calls.filter(
         (call) => call.outcome === "held",
       );
@@ -429,7 +433,9 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
         null,
       );
       const opening =
-        firstTurn === null ? undefined : openingOf(yield* conversations.turnMessages(firstTurn.id));
+        firstTurn === null
+          ? undefined
+          : openingOf(yield* conversationItems.turnMessages(firstTurn.id));
       const change = yield* changes.byWorktree(session.worktreeId);
       const review =
         change === null
@@ -859,7 +865,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
         if (turn.status !== "completed" || before.endedTurns.has(turn.id)) continue;
         if (!fresh(turn.endedAt)) continue;
         if (shown.agentMessages) {
-          const closing = closingOf(yield* conversations.turnMessages(turn.id));
+          const closing = closingOf(yield* conversationItems.turnMessages(turn.id));
           if (closing !== null && closing.text !== null) {
             yield* postOnce(
               token,
@@ -1214,7 +1220,6 @@ export class SlackReports extends Context.Service<
 export const SlackReportsLive: Layer.Layer<
   SlackReports,
   never,
-  | AgentConversationRepo
   | ExecutorCallsRepo
   | ChangeLandingsRepo
   | ChangePassesRepo
@@ -1233,6 +1238,9 @@ export const SlackReportsLive: Layer.Layer<
   | ResourceStatusReads
   | SessionListsRepo
   | SessionsRepo
+  | ConversationItemsRepo
+  | ConversationRequestsRepo
+  | ConversationTurnsRepo
 > = Layer.effect(
   SlackReports,
   Effect.gen(function* () {

@@ -7,7 +7,8 @@ import {
   SharedControlPerson,
 } from "@mend/api-contracts";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
   ProjectsRepo,
   ServicesRepo,
   SessionProcessesRepo,
@@ -209,16 +210,18 @@ export class SessionSteering extends Context.Service<
 export const SessionSteeringLive: Layer.Layer<
   SessionSteering,
   never,
-  | AgentConversationRepo
   | ProjectsRepo
   | ProjectAccess
   | ServicesRepo
   | SessionProcessesRepo
   | SessionsRepo
+  | ConversationRequestsRepo
+  | ConversationTurnsRepo
 > = Layer.effect(
   SessionSteering,
   Effect.gen(function* () {
-    const conversation = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationRequests = yield* ConversationRequestsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const access = yield* ProjectAccess;
@@ -318,13 +321,13 @@ export const SessionSteeringLive: Layer.Layer<
     });
 
     const turn = Effect.fnUntraced(function* (id: AgentTurnId) {
-      const row = yield* conversation.byTurnId(id);
+      const row = yield* conversationTurns.byTurnId(id);
       if (row === null) return yield* new NotFound({ id });
       return { turn: row, session: yield* through(id, row.sessionId) };
     });
 
     const agentRequest = Effect.fnUntraced(function* (id: AgentRequestId) {
-      const row = yield* conversation.byRequestId(id);
+      const row = yield* conversationRequests.byRequestId(id);
       if (row === null) return yield* new NotFound({ id });
       return { request: row, session: yield* through(id, row.sessionId) };
     });

@@ -6,7 +6,7 @@ import type {
   ProofVideoStartParams,
 } from "@mend/agent-protocol";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   ProofArtifactsRepo,
   ScreensRepo,
   WorktreeChangesRepo,
@@ -105,16 +105,16 @@ export const ProofCapturesLive: Layer.Layer<
   | ScreenRecorder
   | ProofArtifactsRepo
   | WorktreeChangesRepo
-  | AgentConversationRepo
   | BlobStore
   | ChangeActions
+  | ConversationTurnsRepo
 > = Layer.effect(
   ProofCaptures,
   Effect.gen(function* () {
     const screens = yield* Screens;
     const artifacts = yield* ProofArtifactsRepo;
     const changes = yield* WorktreeChangesRepo;
-    const conversation = yield* AgentConversationRepo;
+    const conversation = yield* ConversationTurnsRepo;
     const blobs = yield* BlobStore;
     const changeActions = yield* ChangeActions;
     const screenLog = yield* ScreensRepo;

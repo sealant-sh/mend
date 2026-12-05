@@ -45,6 +45,12 @@ import type {
   SessionCaptureDrainsRepo,
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
+  ConversationAdmissionsRepo,
+  ConversationItemsRepo,
+  ConversationProtocolStateRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationTurnsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -54,7 +60,8 @@ import {
   SessionProcessesRepo,
   ProjectsRepo,
   type OrganizationsRepo,
-  AgentConversationRepo,
+  ConversationSteersRepo,
+  ConversationDispatchRepo,
   type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
@@ -146,7 +153,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ProcessExits
     | ExecutorWiring
     | ProjectsRepo
-    | AgentConversationRepo
     | ProtocolHost
     | AgentEnds
     | CaptureHarvests
@@ -157,9 +163,12 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionLifecycleRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationSteersRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversationSteers = yield* ConversationSteersRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
@@ -190,7 +199,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
       // Until storage answers: a blip here used to end this agent's rehydrate, leaving it running
       // with nothing hosting it (SLNT-1478).
       yield* retried(
-        Effect.suspend(() => conversations.recoverSendingSteers(protocolProcess.id)),
+        Effect.suspend(() => conversationSteers.recoverSendingSteers(protocolProcess.id)),
         "session engine: a rehydrate's steers caught mid-send were not recovered · retrying",
         { processId: protocolProcess.id },
       );
@@ -371,10 +380,10 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
               (row) => row.kind === "agent-protocol" && row.exitedAt === null,
             );
             if (replacement !== undefined) {
-              yield* conversations.requeueQueuedTurns(protocolProcess.id, replacement.id);
+              yield* conversationDispatch.requeueQueuedTurns(protocolProcess.id, replacement.id);
             }
           }
-          yield* conversations.cancelOpenForProcess(protocolProcess.id);
+          yield* conversationDispatch.cancelOpenForProcess(protocolProcess.id);
           if (relaunched._tag === "Failure") {
             yield* Effect.logError("session engine: protocol relaunch after rehydrate failed").pipe(
               Effect.annotateLogs({
@@ -455,7 +464,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ProcessExits
     | ExecutorWiring
     | ProjectsRepo
-    | AgentConversationRepo
     | ProtocolHost
     | AgentEnds
     | CaptureHarvests
@@ -466,6 +474,8 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionLifecycleRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationSteersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     BootRepairs,
@@ -479,7 +489,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionProcessesRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
@@ -559,6 +568,14 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

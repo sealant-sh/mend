@@ -56,7 +56,14 @@ import {
   type ProjectsRepo,
   type OrganizationsRepo,
   AuditEventsRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
@@ -477,7 +484,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | ResourceRuntime
   | EventPublisher
   | WorkspaceCaller
-  | AgentConversationRepo
   | PreviewUrls
   | ServiceObservationsRepo
   | ServiceHost
@@ -543,6 +549,14 @@ export const RecoveryBootLayer: Layer.Layer<
   | SessionCaptureObservationsRepo
   | SessionExecutorEvidenceRepo
   | SessionsRepo
+  | ConversationAdmissionsRepo
+  | ConversationDispatchRepo
+  | ConversationItemsRepo
+  | ConversationProtocolStateRepo
+  | ConversationRequestsRepo
+  | ConversationSteersRepo
+  | ConversationTerminalTurnsRepo
+  | ConversationTurnsRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

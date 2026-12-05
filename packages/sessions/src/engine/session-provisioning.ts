@@ -59,7 +59,14 @@ import {
   HarnessLayoutsRepo,
   type OrganizationsRepo,
   type SessionHistoryRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   CheckpointsRepo,
   SessionProcessesRepo,
   type EventPublisher,
@@ -602,7 +609,6 @@ export class SessionProvisioning extends Context.Service<
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
-    | AgentConversationRepo
     | SessionRepository
     | HotWorkspacesRepo
     | ServiceForwardsRepo
@@ -679,6 +685,14 @@ export class SessionProvisioning extends Context.Service<
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

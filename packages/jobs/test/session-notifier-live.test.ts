@@ -1,6 +1,6 @@
 import { ExecutorCallsRepo } from "@mend/db";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   NotificationSettingsRepo,
   OrganizationMembersRepo,
   ProjectsRepo,
@@ -207,7 +207,7 @@ const makeWorld = (
     Layer.mock(ExecutorCallsRepo, {
       calls: () => Effect.sync(() => ({ calls: executorCalls, olderCursor: null })),
     }),
-    Layer.mock(AgentConversationRepo, {
+    Layer.mock(ConversationTurnsRepo, {
       listTurns: (id) =>
         id === SESSION ? Effect.sync(() => turns) : Effect.die("wrong conversation session"),
       openTurns: (id) =>

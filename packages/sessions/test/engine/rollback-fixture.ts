@@ -8,7 +8,7 @@ import { promisify } from "node:util";
 import { PgClient } from "@effect/sql-pg";
 import { sealNativeHistory } from "@mend/agent-protocol";
 import {
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   McpAppsRepoLive,
   MendDBLive,
   migrations,
@@ -113,7 +113,7 @@ const infrastructure = MendDBLive.pipe(
 const repos = Layer.mergeAll(
   SessionProcessReposLayer,
   SessionReposLayer,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   McpAppsRepoLive,
 );
 const historyLayer = SessionHistoryReposLayer.pipe(Layer.provide(infrastructure), Layer.orDie);
@@ -1478,7 +1478,7 @@ export const rollbackCases = (
                 ...(ownService
                   ? { servicesLayer: ServicesRepoLive.pipe(Layer.provide(infrastructure)) }
                   : {}),
-                conversationLayer: AgentConversationRepoLive.pipe(Layer.provide(infrastructure)),
+                conversationLayer: AgentConversationReposLayer.pipe(Layer.provide(infrastructure)),
                 protocolHostLayer: hostLayer,
                 sealantLayer: platform,
                 harnessLayout: {

@@ -2,7 +2,14 @@ import {
   SessionProcessesRepo,
   SessionsRepo,
   type SessionNotFoundError,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type SessionRunsRepo,
   type ServiceForwardsRepo,
   type OrganizationSettingsRepo,
@@ -291,7 +298,6 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     never,
     | SessionProcessesRepo
     | SessionScopeRegistry
-    | AgentConversationRepo
     | ProtocolHost
     | SessionRunsRepo
     | ServiceForwardsRepo
@@ -374,6 +380,14 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

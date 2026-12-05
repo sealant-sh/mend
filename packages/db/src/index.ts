@@ -7,6 +7,7 @@ export * from "./migrations.ts";
 export * from "./migrator.ts";
 export * from "./schema/index.ts";
 export * from "./repos/agent-conversation.ts";
+export * from "./repos/agent-conversation/index.ts";
 export * from "./repos/session-history.ts";
 export * from "./repos/session-history/index.ts";
 export * from "./repos/imported-conversations.ts";

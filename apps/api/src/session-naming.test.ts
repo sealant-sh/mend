@@ -1,4 +1,4 @@
-import { AgentConversationRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from "@mend/db";
+import { ConversationItemsRepo, ProjectsRepo, SessionsRepo, SettingsRepo } from "@mend/db";
 import {
   defaultSettings,
   MendSettings,
@@ -71,7 +71,7 @@ const world = (options: {
     Layer.mock(SettingsRepo, {
       forPerson: () => Effect.succeed(new MendSettings(defaultSettings)),
     }),
-    Layer.mock(AgentConversationRepo, {
+    Layer.mock(ConversationItemsRepo, {
       openingMessages: (sessionId, count) =>
         Effect.succeed(sessionId === SESSION ? options.recorded.slice(0, count) : []),
     }),

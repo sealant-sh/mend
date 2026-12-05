@@ -1,5 +1,5 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   AuditEventsRepo,
   ProjectsRepo,
   SessionNotFoundError,
@@ -135,7 +135,9 @@ const layer = Layer.mergeAll(
   Layer.mock(WorktreesRepo, {
     changeOwnerOf: () => Effect.sync(() => (world.first ?? session()).ownerUserId),
   }),
-  Layer.mock(AgentConversationRepo, { listTurns: () => Effect.sync(() => [...world.turns]) }),
+  Layer.mock(ConversationTurnsRepo, {
+    listTurns: () => Effect.sync(() => [...world.turns]),
+  }),
   Layer.mock(SlackThreadsRepo, { forSession: () => Effect.succeed(null) }),
   Layer.mock(SlackInstallsRepo, {}),
   Layer.mock(Landing, {

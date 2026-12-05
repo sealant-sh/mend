@@ -7,7 +7,14 @@ import * as path from "node:path";
 
 import {
   DopplerRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationProtocolStateRepo,
   CheckpointOrdinalTakenError,
   BoatKeysRepo,
   OrganizationSettingsRepo,
@@ -1060,20 +1067,37 @@ const finalCompletionOf = (answer: WorkspaceCaptureStatus) => {
   };
 };
 
-/** PTY-only engine tests never persist structured conversations. */
-export const agentConversationStub: AgentConversationRepo["Service"] = {
+/** PTY-only engine tests never persist structured conversations: each repo's stub. */
+const admissionsStub: ConversationAdmissionsRepo["Service"] = {
   messageByClientId: () => Effect.succeed(null),
   messageById: () => Effect.die("message read not in this test"),
   admitSteerMessage: () => Effect.die("message admission not in this test"),
   admitTurnMessage: () => Effect.die("message admission not in this test"),
   withdrawMessageTurn: () => Effect.succeed(false),
   submitTurn: () => Effect.die("not in test"),
+  queueOpeningTurn: () => Effect.succeed(null),
+  takeWaitingTurns: () => Effect.succeed(0),
+  endWaitingTurns: () => Effect.succeed(0),
+  rekeyWaitingTurn: () => Effect.void,
+};
+const turnsStub: ConversationTurnsRepo["Service"] = {
   byTurnId: () => Effect.succeed(null),
   byLaunchCorrelation: () => Effect.succeed(null),
   byProviderTurnId: () => Effect.succeed(null),
   listTurns: () => Effect.succeed([]),
   turnSentAfter: () => Effect.succeed(false),
   listConversationTurns: () => Effect.succeed([]),
+  openTurns: () => Effect.succeed([]),
+  openHarnessTurn: () => Effect.succeed({ _tag: "SlotHeld" }),
+  setTurnPayer: () => Effect.die("not in test"),
+  setTurnMemoryLimit: () => Effect.die("not in test"),
+  setTurnIntent: () => Effect.die("not in test"),
+  claimTurnLanding: () => Effect.die("not in test"),
+  decideTurnLanding: () => Effect.die("not in test"),
+  taskActivity: () => Effect.succeed({ running: 0, lastUpdatedAt: null }),
+  traceOf: () => Effect.succeed(null),
+};
+const steersStub: ConversationSteersRepo["Service"] = {
   admitTurnSteer: () => Effect.die("not in test"),
   steerByClientId: () => Effect.succeed(null),
   settleTurnSteer: () => Effect.die("not in test"),
@@ -1081,32 +1105,32 @@ export const agentConversationStub: AgentConversationRepo["Service"] = {
   queueTurnSteer: () => Effect.die("not in test"),
   withdrawTurnSteer: () => Effect.die("not in test"),
   recoverSendingSteers: () => Effect.void,
+};
+const protocolStateStub: ConversationProtocolStateRepo["Service"] = {
   recordProtocolControl: () => Effect.void,
   protocolControls: () => Effect.succeed([]),
-  openTurns: () => Effect.succeed([]),
+  protocolCursor: () => Effect.succeed({ nextSequence: 0n }),
+  saveProtocolCursor: () => Effect.void,
+};
+const dispatchStub: ConversationDispatchRepo["Service"] = {
   claimNextTurn: () => Effect.succeed(null),
-  openHarnessTurn: () => Effect.succeed({ _tag: "SlotHeld" }),
   unsentClaim: () => Effect.succeed(null),
   bindOwnSend: () => Effect.succeed(null),
   putBackOwn: () => Effect.succeed(null),
   failOwn: () => Effect.succeed(null),
-  setTurnPayer: () => Effect.die("not in test"),
   failTurn: () => Effect.die("not in test"),
   failUnconfirmedTurn: () => Effect.die("not in test"),
-  setTurnMemoryLimit: () => Effect.die("not in test"),
-  setTurnIntent: () => Effect.die("not in test"),
-  claimTurnLanding: () => Effect.die("not in test"),
-  decideTurnLanding: () => Effect.die("not in test"),
   completeTurn: () => Effect.succeed(null),
+  cancelOpenForTurn: () => Effect.void,
+  cancelQueuedTurn: () => Effect.succeed(null),
+  cancelOpenForProcess: () => Effect.void,
+  requeueQueuedTurns: () => Effect.void,
+};
+const itemsStub: ConversationItemsRepo["Service"] = {
   upsertItem: () => Effect.die("not in test"),
   listItems: () => Effect.succeed([]),
   turnMessages: () => Effect.succeed([]),
   turnItems: () => Effect.succeed([]),
-  openRequest: () => Effect.die("not in test"),
-  byRequestId: () => Effect.succeed(null),
-  listRequests: () => Effect.succeed([]),
-  hasPendingRequests: () => Effect.succeed(false),
-  oldestPendingRequests: () => Effect.succeed([]),
   newestItems: () => Effect.succeed([]),
   inboxTurnFacts: () => Effect.succeed([]),
   firstMessages: () => Effect.succeed([]),
@@ -1120,47 +1144,45 @@ export const agentConversationStub: AgentConversationRepo["Service"] = {
     }),
   turnsInRange: () => Effect.succeed([]),
   requestsInRange: () => Effect.succeed([]),
-  taskActivity: () => Effect.succeed({ running: 0, lastUpdatedAt: null }),
+};
+const requestsStub: ConversationRequestsRepo["Service"] = {
+  openRequest: () => Effect.die("not in test"),
+  byRequestId: () => Effect.succeed(null),
+  listRequests: () => Effect.succeed([]),
+  hasPendingRequests: () => Effect.succeed(false),
+  oldestPendingRequests: () => Effect.succeed([]),
   prepareRequestResponse: () => Effect.die("not in test"),
   completeRequestResponse: () => Effect.die("not in test"),
   failRequestResponse: () => Effect.void,
   resolveRequest: () => Effect.die("not in test"),
   resolveProviderRequest: () => Effect.void,
-  cancelOpenForTurn: () => Effect.void,
-  cancelQueuedTurn: () => Effect.succeed(null),
-  cancelOpenForProcess: () => Effect.void,
+  resetSendingResponses: () => Effect.void,
+};
+const terminalTurnsStub: ConversationTerminalTurnsRepo["Service"] = {
   backfillConversation: () => Effect.succeed(0),
   startTerminalTurn: () => Effect.succeed(null),
   requeueTerminalTurn: () => Effect.void,
   settleTerminalTurns: () => Effect.void,
-  resetSendingResponses: () => Effect.void,
-  requeueQueuedTurns: () => Effect.void,
-  queueOpeningTurn: () => Effect.succeed(null),
-  takeWaitingTurns: () => Effect.succeed(0),
-  endWaitingTurns: () => Effect.succeed(0),
-  rekeyWaitingTurn: () => Effect.void,
-  protocolCursor: () => Effect.succeed({ nextSequence: 0n }),
-  saveProtocolCursor: () => Effect.void,
-  traceOf: () => Effect.succeed(null),
 };
 
 export const recordedTurnsLayer = (
   turns: Array<AgentTurn>,
   beforeList: () => Effect.Effect<void> = () => Effect.void,
 ) =>
-  Layer.succeed(AgentConversationRepo, {
-    ...agentConversationStub,
-    listTurns: (sessionId) =>
-      beforeList().pipe(
-        Effect.andThen(Effect.sync(() => turns.filter((turn) => turn.sessionId === sessionId))),
-      ),
-    turnSentAfter: (sessionId, ordinal) =>
-      Effect.sync(() =>
-        turns.some(
-          (turn) =>
-            turn.sessionId === sessionId && turn.ordinal > ordinal && turn.startedAt !== null,
+  conversationStubLayer({
+    turns: {
+      listTurns: (sessionId) =>
+        beforeList().pipe(
+          Effect.andThen(Effect.sync(() => turns.filter((turn) => turn.sessionId === sessionId))),
         ),
-      ),
+      turnSentAfter: (sessionId, ordinal) =>
+        Effect.sync(() =>
+          turns.some(
+            (turn) =>
+              turn.sessionId === sessionId && turn.ordinal > ordinal && turn.startedAt !== null,
+          ),
+        ),
+    },
   });
 
 export const completedTurnOf = (conversation: SessionProcess, input = "say hi") =>
@@ -1245,11 +1267,52 @@ export const harvestExecOf =
     return undefined;
   };
 
+/** Every conversation repo the engine reads and writes. */
+export type ConversationRepos =
+  | ConversationAdmissionsRepo
+  | ConversationTurnsRepo
+  | ConversationSteersRepo
+  | ConversationProtocolStateRepo
+  | ConversationDispatchRepo
+  | ConversationItemsRepo
+  | ConversationRequestsRepo
+  | ConversationTerminalTurnsRepo;
+
+/** What a case answers in place of the conversation stubs, per repo. */
+export interface ConversationStubOverrides {
+  readonly admissions?: Partial<ConversationAdmissionsRepo["Service"]>;
+  readonly turns?: Partial<ConversationTurnsRepo["Service"]>;
+  readonly steers?: Partial<ConversationSteersRepo["Service"]>;
+  readonly protocolState?: Partial<ConversationProtocolStateRepo["Service"]>;
+  readonly dispatch?: Partial<ConversationDispatchRepo["Service"]>;
+  readonly items?: Partial<ConversationItemsRepo["Service"]>;
+  readonly requests?: Partial<ConversationRequestsRepo["Service"]>;
+  readonly terminalTurns?: Partial<ConversationTerminalTurnsRepo["Service"]>;
+}
+
+/** The conversation repos as stubs, each answering what a case overrides. */
+export const conversationStubLayer = (
+  overrides: ConversationStubOverrides = {},
+): Layer.Layer<ConversationRepos> =>
+  Layer.mergeAll(
+    Layer.succeed(ConversationAdmissionsRepo, { ...admissionsStub, ...overrides.admissions }),
+    Layer.succeed(ConversationTurnsRepo, { ...turnsStub, ...overrides.turns }),
+    Layer.succeed(ConversationSteersRepo, { ...steersStub, ...overrides.steers }),
+    Layer.succeed(ConversationProtocolStateRepo, {
+      ...protocolStateStub,
+      ...overrides.protocolState,
+    }),
+    Layer.succeed(ConversationDispatchRepo, { ...dispatchStub, ...overrides.dispatch }),
+    Layer.succeed(ConversationItemsRepo, { ...itemsStub, ...overrides.items }),
+    Layer.succeed(ConversationRequestsRepo, { ...requestsStub, ...overrides.requests }),
+    Layer.succeed(ConversationTerminalTurnsRepo, {
+      ...terminalTurnsStub,
+      ...overrides.terminalTurns,
+    }),
+  );
+
 /** Shared agentConversationStubLayer fixture for engine scenarios. */
-export const agentConversationStubLayer = Layer.succeed(
-  AgentConversationRepo,
-  agentConversationStub,
-);
+export const agentConversationStubLayer: Layer.Layer<ConversationRepos> = conversationStubLayer();
 
 /** Shared protocolHostStubLayer fixture for engine scenarios. */
 export const protocolHostStubLayer = Layer.succeed(ProtocolHost, {
@@ -4318,7 +4381,16 @@ interface EngineOptions {
   readonly importedConversations?: { readonly layer: Layer.Layer<ImportedConversationsRepo> };
   readonly protocolHostLayer?: Layer.Layer<ProtocolHost>;
   readonly servicesLayer?: Layer.Layer<ServicesRepo>;
-  readonly conversationLayer?: Layer.Layer<AgentConversationRepo>;
+  readonly conversationLayer?: Layer.Layer<
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationSteersRepo
+    | ConversationTurnsRepo
+    | ConversationItemsRepo
+    | ConversationRequestsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationProtocolStateRepo
+  >;
   readonly messageSettings?: Map<string, MessageSettings>;
   readonly hotWorkspacesLayer?: Layer.Layer<HotWorkspacesRepo>;
   /** Organizations with a Boat key, by id, to the sealant Boat account that holds it. */

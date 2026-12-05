@@ -5,7 +5,7 @@ import { promisify } from "node:util";
 
 import { PgClient } from "@effect/sql-pg";
 import {
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   McpAppsRepoLive,
   CheckpointsRepo,
   CheckpointsRepoLive,
@@ -69,7 +69,7 @@ const repos = Layer.mergeAll(
   CheckpointsRepoLive,
   SessionProcessReposLayer,
   SessionReposLayer,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
 );
 const layer = Layer.mergeAll(repos, ProtocolHost.layer.pipe(Layer.provide(repos))).pipe(
   Layer.provideMerge(infrastructure),

@@ -6,7 +6,9 @@ import {
   SessionLaunchRecordsRepo,
   SessionsRepo,
   SessionProcessesRepo,
-  AgentConversationRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationTurnsRepo,
+  ConversationDispatchRepo,
   type ProjectsRepo,
   type SessionPagesRepo,
   type LinuxIdentitiesRepo,
@@ -87,12 +89,14 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     never,
     | SessionScopeRegistry
     | SealantClient
-    | AgentConversationRepo
     | SessionProcessesRepo
     | CheckpointsRepo
     | Transcripts
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -101,7 +105,9 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
     const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -143,7 +149,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
           if (parsed === null) return 0;
           const session = yield* sessions.byId(agent.sessionId);
           const author = agent.runsAs ?? session.ownerUserId;
-          const landed = yield* conversations.backfillConversation(
+          const landed = yield* conversationTerminalTurns.backfillConversation(
             agent.sessionId,
             agent.id,
             parsed.turns.map((turn) => ({ ...turn, author })),
@@ -189,13 +195,14 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
       if (agent.sealantSessionId === null) return;
       // Messages that waited for an earlier terminal agent of the session wait for this one.
       const waitingElsewhere = new Set(
-        (yield* conversations.openTurns(agent.sessionId))
+        (yield* conversationTurns.openTurns(agent.sessionId))
           .filter((turn) => turn.status === "queued" && turn.processId !== agent.id)
           .map((turn) => turn.processId),
       );
-      for (const from of waitingElsewhere) yield* conversations.requeueQueuedTurns(from, agent.id);
+      for (const from of waitingElsewhere)
+        yield* conversationDispatch.requeueQueuedTurns(from, agent.id);
       if (terminalHoldOf(agent.waiting, terminalTypedAt.get(agent.id) ?? null) !== null) return;
-      const turn = yield* conversations.startTerminalTurn(agent.id);
+      const turn = yield* conversationTerminalTurns.startTerminalTurn(agent.id);
       if (turn === null) return;
       const ptyId = agent.sealantSessionId;
       const restores = yield* restoreNotesOf(turn);
@@ -210,7 +217,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
         yield* sealant.writeSession(workspaceId, ptyId, "\r");
       }).pipe(Effect.exit);
       if (Exit.isFailure(typed)) {
-        yield* conversations.requeueTerminalTurn(turn.id);
+        yield* conversationTerminalTurns.requeueTerminalTurn(turn.id);
         yield* Effect.logWarning("session engine: a message was not typed into the terminal").pipe(
           Effect.annotateLogs({ processId, turnId: turn.id, cause: Cause.pretty(typed.cause) }),
         );
@@ -251,12 +258,14 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     never,
     | SessionScopeRegistry
     | SealantClient
-    | AgentConversationRepo
     | SessionProcessesRepo
     | CheckpointsRepo
     | Transcripts
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TerminalTurns,
@@ -264,12 +273,14 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     | SealantClient
     | SessionProcessesRepo
     | SessionScopeRegistry
-    | AgentConversationRepo
     | ProjectsRepo
     | SessionPagesRepo
     | CheckpointsRepo
     | LinuxIdentitiesRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(Transcripts.layer))));
 }

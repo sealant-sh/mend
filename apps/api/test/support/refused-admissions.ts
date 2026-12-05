@@ -1,11 +1,23 @@
 import { randomUUID } from "node:crypto";
 
 import { PgClient } from "@effect/sql-pg";
-import { AgentConversationRepo, AgentConversationRepoLive, MendDBLive, migrations } from "@mend/db";
+import {
+  AgentConversationReposLayer,
+  MendDBLive,
+  migrations,
+  ConversationAdmissionsRepo,
+  ConversationSteersRepo,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import type { AgentTurnId, SessionId, SessionProcessId } from "@mend/domain";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
+
+/** The conversation repos a refusing database answers through: turns submitted, steers admitted. */
+export interface RefusingConversations {
+  readonly admissions: ConversationAdmissionsRepo["Service"];
+  readonly steers: ConversationSteersRepo["Service"];
+}
 
 /** The database's error for every insert of a turn or a steer. */
 export const ADMISSION_REFUSED = "admission refused by the test";
@@ -25,7 +37,7 @@ export const refusedAdmissions = (seed: {
   url.pathname = `/${database}`;
   const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
   const runtime = ManagedRuntime.make(
-    AgentConversationRepoLive.pipe(
+    AgentConversationReposLayer.pipe(
       Layer.provideMerge(
         MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) }))),
       ),
@@ -41,7 +53,7 @@ export const refusedAdmissions = (seed: {
       ),
     );
 
-  const open = async (): Promise<AgentConversationRepo["Service"]> => {
+  const open = async (): Promise<RefusingConversations> => {
     await onAdmin(`CREATE DATABASE ${database}`);
     created = true;
     return runtime.runPromise(
@@ -67,7 +79,10 @@ export const refusedAdmissions = (seed: {
         );
         yield* sql`CREATE TRIGGER refuse_turn BEFORE INSERT ON agent_turns FOR EACH ROW EXECUTE FUNCTION refuse_admission()`;
         yield* sql`CREATE TRIGGER refuse_steer BEFORE INSERT ON agent_turn_steers FOR EACH ROW EXECUTE FUNCTION refuse_admission()`;
-        return yield* AgentConversationRepo;
+        return {
+          admissions: yield* ConversationAdmissionsRepo,
+          steers: yield* ConversationSteersRepo,
+        };
       }),
     );
   };

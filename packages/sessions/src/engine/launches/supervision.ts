@@ -6,7 +6,11 @@ import {
   SessionsRepo,
   SessionRunsRepo,
   type SessionProcessesRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
   type ServiceForwardsRepo,
   type SetupRunsRepo,
   type EventPublisher,
@@ -493,7 +497,6 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | SessionProcessesRepo
     | ResourceRuntime
     | CaptureDrainPolicy
-    | AgentConversationRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
     | WorkspaceGitHooks
@@ -573,6 +576,11 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | SessionListsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationRequestsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

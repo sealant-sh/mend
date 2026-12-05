@@ -7,10 +7,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
+import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
+import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionCaptureDrainsRepo } from "../src/repos/agent-sessions/session-capture-drains.ts";
 import { SessionLifecycleRepo } from "../src/repos/agent-sessions/session-lifecycle.ts";
@@ -35,7 +34,7 @@ const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
   SessionReposLayer,
   SessionControlEventsRepoLive,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
 ).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
 
 type Repos =
@@ -43,7 +42,8 @@ type Repos =
   | SessionLifecycleRepo
   | SessionCaptureDrainsRepo
   | SessionControlEventsRepo
-  | AgentConversationRepo
+  | ConversationAdmissionsRepo
+  | ConversationTurnsRepo
   | SqlClient.SqlClient;
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -203,19 +203,20 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
     const result = await run(
       Effect.gen(function* () {
         const sessions = yield* SessionLifecycleRepo;
-        const conversations = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
         const claimed = yield* sessions.claimIdleStop(QUIET, LONG_AGO);
         // The host was read before the claim; the turn arrives after it.
-        const refused = yield* conversations
+        const refused = yield* conversationAdmissions
           .submitTurn(QUIET, SessionProcessId.make(`agent-${QUIET}`), "one more thing", "alice")
           .pipe(
             Effect.map(() => "queued"),
             Effect.catchTag("SessionStoppingError", (error) => Effect.succeed(error._tag)),
           );
-        const queued = (yield* conversations.openTurns(QUIET)).length;
+        const queued = (yield* conversationTurns.openTurns(QUIET)).length;
         // Resumed: the claim is gone, a turn is queued, and it keeps a new claim away.
         yield* sessions.reopen(QUIET, "running");
-        const admitted = yield* conversations.submitTurn(
+        const admitted = yield* conversationAdmissions.submitTurn(
           QUIET,
           SessionProcessId.make(`agent-${QUIET}`),
           "one more thing",
@@ -239,7 +240,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
         (id) =>
           Effect.gen(function* () {
             const sessions = yield* SessionLifecycleRepo;
-            const conversations = yield* AgentConversationRepo;
+            const conversations = yield* ConversationAdmissionsRepo;
             const [claimed, turn] = yield* Effect.all(
               [
                 sessions.claimIdleStop(id, LONG_AGO),

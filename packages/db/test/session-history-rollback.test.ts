@@ -25,10 +25,9 @@ import { beforeAll, afterAll, beforeEach, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
+import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
+import { ConversationSteersRepo } from "../src/repos/agent-conversation/conversation-steers.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { CaptureChainsRepo } from "../src/repos/capture-store/capture-chains.ts";
 import { CaptureStoreReposLayer } from "../src/repos/capture-store/index.ts";
 import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
@@ -54,7 +53,7 @@ const layer = Layer.mergeAll(
   SessionHistoryReposLayer,
   RemovalFencesRepoLive,
   HarnessLayoutReposLayer,
-  AgentConversationRepoLive.pipe(Layer.provide(MendDBLive)),
+  AgentConversationReposLayer.pipe(Layer.provide(MendDBLive)),
   SessionProcessReposLayer.pipe(Layer.provide(MendDBLive)),
 ).pipe(Layer.provideMerge(connection));
 const run = <A, E>(
@@ -67,7 +66,8 @@ const run = <A, E>(
     | CaptureChainsRepo
     | SharedConversationsRepo
     | RemovalFencesRepo
-    | AgentConversationRepo
+    | ConversationSteersRepo
+    | ConversationAdmissionsRepo
     | SessionProcessesRepo
     | SqlClient.SqlClient
   >,
@@ -444,7 +444,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
   it("refuses a new steer while the worktree is fenced", async () => {
     await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)));
     const result = await run(
-      Effect.flatMap(AgentConversationRepo, (repo) =>
+      Effect.flatMap(ConversationSteersRepo, (repo) =>
         repo.admitTurnSteer({
           turnId: AgentTurnId.make("kept"),
           author: "asker",
@@ -724,7 +724,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
   it("refuses a new send while the worktree is fenced and leaves its words unadmitted", async () => {
     await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)));
     const result = await run(
-      Effect.flatMap(AgentConversationRepo, (repo) =>
+      Effect.flatMap(ConversationAdmissionsRepo, (repo) =>
         repo.submitTurn(session, SessionProcessId.make("process"), "Keep these words", "asker"),
       ).pipe(Effect.result),
     );

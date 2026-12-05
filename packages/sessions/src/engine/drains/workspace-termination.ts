@@ -57,7 +57,10 @@ import {
   ServiceForwardsRepo,
   SetupRunsRepo,
   SessionChannelTokensRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationTerminalTurnsRepo,
   type HarnessLayoutsRepo,
   type EventPublisher,
 } from "@mend/db";
@@ -461,7 +464,6 @@ export class WorkspaceTermination extends Context.Service<
     | DopplerRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | ServicesRepo
     | ServiceObservationsRepo
@@ -527,6 +529,10 @@ export class WorkspaceTermination extends Context.Service<
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionListsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -10,7 +10,8 @@ import {
   RemovalInProgress,
 } from "@mend/api-contracts";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationAdmissionsRepo,
   HarnessModelsRepo,
   ProjectsRepo,
   type PreviewsRepo,
@@ -223,7 +224,8 @@ export class SessionStart extends Context.Service<
 
 /** What `SessionStart` reads: the services the root provides it, once for every caller. */
 type SessionStartRequirements =
-  | AgentConversationRepo
+  | ConversationTurnsRepo
+  | ConversationAdmissionsRepo
   | Budgets
   | HarnessModelsRepo
   | JobRunner
@@ -269,7 +271,8 @@ const make: Effect.Effect<
   const projects = yield* ProjectsRepo;
   const settingsRepo = yield* SettingsRepo;
   const jobs = yield* JobRunner;
-  const conversations = yield* AgentConversationRepo;
+  const conversationTurns = yield* ConversationTurnsRepo;
+  const conversationAdmissions = yield* ConversationAdmissionsRepo;
   const harnessModels = yield* HarnessModelsRepo;
   const fences = yield* RemovalFencesRepo;
   const previewContext = yield* Effect.context<
@@ -295,7 +298,7 @@ const make: Effect.Effect<
       });
       if (!on) return false;
     }
-    return (yield* conversations.listTurns(session.id)).length === 0;
+    return (yield* conversationTurns.listTurns(session.id)).length === 0;
   });
 
   const createAs = Effect.fn("SessionStart.createAs")(function* (
@@ -411,7 +414,7 @@ const make: Effect.Effect<
       Effect.flatMap((settled) =>
         settled.settledAt === null
           ? Effect.void
-          : conversations.endWaitingTurns(session.id, {
+          : conversationAdmissions.endWaitingTurns(session.id, {
               status: "failed",
               error: WAITING_TURN_NOT_STARTED,
             }),
@@ -432,7 +435,7 @@ const make: Effect.Effect<
     const openingSetup =
       session.purpose === "setup" &&
       session.startedAt === null &&
-      (yield* conversations.listTurns(session.id)).length === 0;
+      (yield* conversationTurns.listTurns(session.id)).length === 0;
     if (
       openingSetup &&
       (request.argv !== undefined || !PROMPTABLE_HARNESSES.has(session.harness))

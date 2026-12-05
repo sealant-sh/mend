@@ -5,7 +5,7 @@ import { join } from "node:path";
 
 import { PgClient } from "@effect/sql-pg";
 import {
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   ExecutorConfigurationsRepo,
   ExecutorLinksRepo,
   ExecutorCallsRepo,
@@ -55,7 +55,7 @@ const repos = Layer.mergeAll(
   SessionReposLayer,
   ProjectReposLayer,
   OrganizationReposLayer,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
 ).pipe(Layer.provideMerge(databaseLayer));
 const cipher = SecretCipherLive.pipe(Layer.provide(MendKeysConfig.layerFor(root)));
 const ORG = OrganizationId.make("org-executor");

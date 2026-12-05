@@ -5,7 +5,8 @@ import {
   SessionLifecycleRepo,
   SessionCaptureDrainsRepo,
   SessionRunsRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
   ServiceForwardsRepo,
   type OrganizationSettingsRepo,
   type SetupRunsRepo,
@@ -58,6 +59,9 @@ import {
   type SessionListsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -152,7 +156,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     never,
     | Scope.Scope
     | SessionScopeRegistry
-    | AgentConversationRepo
     | ProtocolHost
     | SessionRunsRepo
     | SessionProcessesRepo
@@ -173,6 +176,8 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionCaptureDrainsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -181,7 +186,8 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
 
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
-    const conversations = yield* AgentConversationRepo;
+    const conversationAdmissions = yield* ConversationAdmissionsRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -272,7 +278,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
         stoppedDuringLaunch: state.stoppedDuringLaunch || launchUnderWayIn(state),
       }));
       // What was sent while it started never goes now (SLNT-1237): no process may take it.
-      yield* conversations.endWaitingTurns(sessionId, {
+      yield* conversationAdmissions.endWaitingTurns(sessionId, {
         status: "cancelled",
         error: WAITING_TURN_STOPPED,
       });
@@ -335,7 +341,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
         const protocol = agent.kind === "agent-protocol";
         if (protocol && ptyId === null) {
           yield* protocolHost.detach(agent.id);
-          yield* conversations.cancelOpenForProcess(agent.id);
+          yield* conversationDispatch.cancelOpenForProcess(agent.id);
         }
         if (ptyId !== null) {
           const close = closeProcessPty(agent.sealantWorkspaceId, ptyId).pipe(
@@ -350,7 +356,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
               )
             : yield* close;
           if (protocol && (Option.isNone(closed) ? drainEndsExecutor : closed.value)) {
-            yield* conversations.cancelOpenForProcess(agent.id);
+            yield* conversationDispatch.cancelOpenForProcess(agent.id);
           }
           if (Option.isNone(closed) && drainEndsExecutor) {
             // The tail's sweep reaps it and the drain's terminate ends it with its executor.
@@ -582,7 +588,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     StopRuns,
     never,
     | SessionScopeRegistry
-    | AgentConversationRepo
     | ProtocolHost
     | SessionRunsRepo
     | SessionProcessesRepo
@@ -603,12 +608,13 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionCaptureDrainsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     StopRuns,
     never,
     | SessionScopeRegistry
-    | AgentConversationRepo
     | ProtocolHost
     | SessionRunsRepo
     | SessionProcessesRepo
@@ -691,6 +697,11 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionListsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationRequestsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

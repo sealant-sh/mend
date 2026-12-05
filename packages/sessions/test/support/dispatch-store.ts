@@ -1,6 +1,7 @@
 import type {
-  AgentConversationRepo,
   ClaimRelease,
+  ConversationDispatchRepo,
+  ConversationTurnsRepo,
   DispatchClaim,
   HarnessTurn,
   HarnessTurnEnd,
@@ -14,10 +15,14 @@ import {
 import { AgentTurn } from "@mend/domain/workbench";
 import { Effect } from "effect";
 
-type DispatchMethods = Pick<
-  AgentConversationRepo["Service"],
-  "claimNextTurn" | "openHarnessTurn" | "unsentClaim" | "bindOwnSend" | "putBackOwn" | "failOwn"
->;
+/** The store's moves, by the conversation repo each belongs to (`conversationStubLayer`'s keys). */
+export interface DispatchStore {
+  readonly dispatch: Pick<
+    ConversationDispatchRepo["Service"],
+    "claimNextTurn" | "unsentClaim" | "bindOwnSend" | "putBackOwn" | "failOwn"
+  >;
+  readonly turns: Pick<ConversationTurnsRepo["Service"], "openHarnessTurn">;
+}
 
 /**
  * The repo's claim and its owner-only moves over in-memory turns, as Postgres keeps them: one
@@ -27,7 +32,7 @@ type DispatchMethods = Pick<
 export const makeDispatchStore = (
   turns: Map<AgentTurnId, AgentTurn>,
   nextOrdinal: () => number,
-): DispatchMethods => {
+): DispatchStore => {
   const attempts = new Map<AgentTurnId, DispatchAttemptId>();
   const ordered = () => [...turns.values()].toSorted((a, b) => a.ordinal - b.ordinal);
   const update = (id: AgentTurnId, patch: Partial<AgentTurn>) => {
@@ -89,64 +94,68 @@ export const makeDispatchStore = (
       return moved;
     });
   return {
-    claimNextTurn: (processId, attempt) =>
-      Effect.sync(() => {
-        if (runningOn(processId) !== undefined) return null;
-        const queued = ordered().find(
-          (turn) => turn.processId === processId && turn.status === "queued",
-        );
-        if (queued === undefined) return null;
-        attempts.set(queued.id, attempt);
-        return update(queued.id, { status: "running", startedAt: new Date() });
-      }),
-    openHarnessTurn: (sessionId, processId, providerTurnId, reason, payer, ended) =>
-      Effect.sync(() => {
-        const existing = byProviderTurn(providerTurnId);
-        if (existing !== undefined) {
-          const turn =
-            ended !== undefined && existing.status === "running"
-              ? update(existing.id, { ...ended, endedAt: new Date() })
-              : existing;
+    dispatch: {
+      claimNextTurn: (processId, attempt) =>
+        Effect.sync(() => {
+          if (runningOn(processId) !== undefined) return null;
+          const queued = ordered().find(
+            (turn) => turn.processId === processId && turn.status === "queued",
+          );
+          if (queued === undefined) return null;
+          attempts.set(queued.id, attempt);
+          return update(queued.id, { status: "running", startedAt: new Date() });
+        }),
+      unsentClaim: (processId) =>
+        Effect.sync(() => {
+          const turn = runningOn(processId);
+          return turn === undefined || turn.providerTurnId !== null
+            ? null
+            : { turn, attempt: attempts.get(turn.id) ?? null };
+        }),
+      bindOwnSend: (claim, providerTurnId, payer, replacing = null) =>
+        Effect.sync(() => {
+          const turn = ordered().find(
+            (candidate) =>
+              heldBy(claim, candidate) &&
+              (candidate.providerTurnId === providerTurnId ||
+                (candidate.status === "running" &&
+                  (candidate.providerTurnId === null || candidate.providerTurnId === replacing))),
+          );
+          return turn === undefined
+            ? null
+            : update(turn.id, {
+                providerTurnId,
+                billedUserId: payer.userId,
+                billedAccountId: payer.accountId,
+                billedAccountName: payer.accountName,
+              });
+        }),
+      putBackOwn: (claim, release = {}) =>
+        releaseOwn(claim, { status: "queued", startedAt: null }, release),
+      failOwn: (claim, error, release = {}) =>
+        releaseOwn(claim, { status: "failed", error, endedAt: new Date() }, release),
+    },
+    turns: {
+      openHarnessTurn: (sessionId, processId, providerTurnId, reason, payer, ended) =>
+        Effect.sync(() => {
+          const existing = byProviderTurn(providerTurnId);
+          if (existing !== undefined) {
+            const turn =
+              ended !== undefined && existing.status === "running"
+                ? update(existing.id, { ...ended, endedAt: new Date() })
+                : existing;
+            return { _tag: "Recorded", turn } as const;
+          }
+          if (ended === undefined && runningOn(processId) !== undefined)
+            return { _tag: "SlotHeld" } as const;
+          const turn = insertHarness(
+            sessionId,
+            processId,
+            { providerTurnId, reason, payer },
+            ended ?? null,
+          );
           return { _tag: "Recorded", turn } as const;
-        }
-        if (ended === undefined && runningOn(processId) !== undefined)
-          return { _tag: "SlotHeld" } as const;
-        const turn = insertHarness(
-          sessionId,
-          processId,
-          { providerTurnId, reason, payer },
-          ended ?? null,
-        );
-        return { _tag: "Recorded", turn } as const;
-      }),
-    unsentClaim: (processId) =>
-      Effect.sync(() => {
-        const turn = runningOn(processId);
-        return turn === undefined || turn.providerTurnId !== null
-          ? null
-          : { turn, attempt: attempts.get(turn.id) ?? null };
-      }),
-    bindOwnSend: (claim, providerTurnId, payer, replacing = null) =>
-      Effect.sync(() => {
-        const turn = ordered().find(
-          (candidate) =>
-            heldBy(claim, candidate) &&
-            (candidate.providerTurnId === providerTurnId ||
-              (candidate.status === "running" &&
-                (candidate.providerTurnId === null || candidate.providerTurnId === replacing))),
-        );
-        return turn === undefined
-          ? null
-          : update(turn.id, {
-              providerTurnId,
-              billedUserId: payer.userId,
-              billedAccountId: payer.accountId,
-              billedAccountName: payer.accountName,
-            });
-      }),
-    putBackOwn: (claim, release = {}) =>
-      releaseOwn(claim, { status: "queued", startedAt: null }, release),
-    failOwn: (claim, error, release = {}) =>
-      releaseOwn(claim, { status: "failed", error, endedAt: new Date() }, release),
+        }),
+    },
   };
 };

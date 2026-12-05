@@ -5,7 +5,14 @@ import type {
   SessionProcessesRepo,
   SetupRunsRepo,
   ServiceForwardsRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationProtocolStateRepo,
   UserGitAuthorRepo,
   McpServersRepo,
   DopplerRepo,
@@ -120,7 +127,14 @@ type StandbysRequirements =
   | SetupRunsRepo
   | ServiceForwardsRepo
   | ResourceRuntime
-  | AgentConversationRepo
+  | ConversationAdmissionsRepo
+  | ConversationDispatchRepo
+  | ConversationSteersRepo
+  | ConversationTurnsRepo
+  | ConversationItemsRepo
+  | ConversationRequestsRepo
+  | ConversationTerminalTurnsRepo
+  | ConversationProtocolStateRepo
   | UserGitAuthorRepo
   | McpServersRepo
   | DopplerRepo

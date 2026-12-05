@@ -3,12 +3,7 @@
 
 import * as path from "node:path";
 
-import {
-  AgentConversationRepo,
-  type AgentMemoryRepo,
-  linuxLoginNameOf,
-  makeHarnessLayoutsMemoryState,
-} from "@mend/db";
+import { type AgentMemoryRepo, linuxLoginNameOf, makeHarnessLayoutsMemoryState } from "@mend/db";
 import {
   AgentRequestId,
   AgentTurnId,
@@ -73,7 +68,7 @@ import {
 } from "./engine/capture-fixture.ts";
 import { signalWrites, signalled, watched } from "./engine/clock-fixture.ts";
 import {
-  agentConversationStub,
+  conversationStubLayer,
   agentMemoryLayerOf,
   completedTurnOf,
   mcpServersLayerOf,
@@ -1835,28 +1830,29 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           ),
           protocolHostLayer: steeringHost(attached, stops),
           hostUserNamespaces: heldLaunch,
-          conversationLayer: Layer.succeed(AgentConversationRepo, {
-            ...agentConversationStub,
-            cancelOpenForProcess: () => Effect.void,
-            failTurn: (turnId, words) =>
-              Effect.sync(() => {
-                failed.push(words);
-                return new AgentTurn({
-                  id: turnId,
-                  sessionId: sessionId ?? SessionId.make("no-session"),
-                  processId: SessionProcessId.make("process-maria"),
-                  ordinal: 1,
-                  author: MARIA,
-                  input: "go",
-                  status: "failed",
-                  providerTurnId: null,
-                  error: words,
-                  usage: null,
-                  createdAt: now(),
-                  startedAt: null,
-                  endedAt: now(),
-                });
-              }),
+          conversationLayer: conversationStubLayer({
+            dispatch: {
+              cancelOpenForProcess: () => Effect.void,
+              failTurn: (turnId, words) =>
+                Effect.sync(() => {
+                  failed.push(words);
+                  return new AgentTurn({
+                    id: turnId,
+                    sessionId: sessionId ?? SessionId.make("no-session"),
+                    processId: SessionProcessId.make("process-maria"),
+                    ordinal: 1,
+                    author: MARIA,
+                    input: "go",
+                    status: "failed",
+                    providerTurnId: null,
+                    error: words,
+                    usage: null,
+                    createdAt: now(),
+                    startedAt: null,
+                    endedAt: now(),
+                  });
+                }),
+            },
           }),
           harnessLayout: {
             flag: "person",
@@ -2139,28 +2135,29 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
             { exec },
           ),
           protocolHostLayer: steeringHost(attached, stops),
-          conversationLayer: Layer.succeed(AgentConversationRepo, {
-            ...agentConversationStub,
-            cancelOpenForProcess: (processId) => Effect.sync(() => void swept.push(processId)),
-            failTurn: (turnId, words) =>
-              Effect.sync(() => {
-                failed.push({ turnId, words });
-                return new AgentTurn({
-                  id: turnId,
-                  sessionId: sessionId ?? SessionId.make("no-session"),
-                  processId: SessionProcessId.make("process-maria"),
-                  ordinal: 1,
-                  author: MARIA,
-                  input: "go",
-                  status: "failed",
-                  providerTurnId: null,
-                  error: words,
-                  usage: null,
-                  createdAt: now(),
-                  startedAt: null,
-                  endedAt: now(),
-                });
-              }),
+          conversationLayer: conversationStubLayer({
+            dispatch: {
+              cancelOpenForProcess: (processId) => Effect.sync(() => void swept.push(processId)),
+              failTurn: (turnId, words) =>
+                Effect.sync(() => {
+                  failed.push({ turnId, words });
+                  return new AgentTurn({
+                    id: turnId,
+                    sessionId: sessionId ?? SessionId.make("no-session"),
+                    processId: SessionProcessId.make("process-maria"),
+                    ordinal: 1,
+                    author: MARIA,
+                    input: "go",
+                    status: "failed",
+                    providerTurnId: null,
+                    error: words,
+                    usage: null,
+                    createdAt: now(),
+                    startedAt: null,
+                    endedAt: now(),
+                  });
+                }),
+            },
           }),
           harnessLayout: {
             flag: "person",
@@ -2494,9 +2491,10 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
           endWork: () => Effect.void,
           detachForHandOver: () => Effect.void,
         }),
-        conversationLayer: Layer.succeed(AgentConversationRepo, {
-          ...agentConversationStub,
-          byRequestId: () => Effect.sync(() => asking),
+        conversationLayer: conversationStubLayer({
+          requests: {
+            byRequestId: () => Effect.sync(() => asking),
+          },
         }),
         harnessLayout: { flag: "person", platform: personPlatform([], { person: true }) },
       },

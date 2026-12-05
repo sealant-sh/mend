@@ -56,7 +56,14 @@ import {
   type SessionProcessesRepo,
   ProjectsRepo,
   type OrganizationsRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   ExecutorRetirementsRepo,
   HarnessLayoutsRepo,
   SessionRunsRepo,
@@ -635,7 +642,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | ServicesRepo
     | ProjectsRepo
     | ResourceStatusReads
-    | AgentConversationRepo
     | BoatKeysRepo
     | UserDotfilesRepo
     | UserGitAuthorRepo
@@ -710,6 +716,14 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionExecutorsRepo
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

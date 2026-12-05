@@ -5,7 +5,7 @@ import {
   LinuxIdentitiesRepo,
   ImportedConversationsRepo,
   SessionHistoryRepo,
-  AgentConversationRepo,
+  type ConversationTurnsRepo,
   type ImportedConversation,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
@@ -651,7 +651,6 @@ export class ConversationStarts extends Context.Service<
     | ProjectServiceRecipesRepo
     | ResourceRuntime
     | CaptureDrainPolicy
-    | AgentConversationRepo
     | OrganizationMembersRepo
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
@@ -665,6 +664,7 @@ export class ConversationStarts extends Context.Service<
     | SessionExecutorsRepo
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -2,7 +2,14 @@ import {
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
   type HarnessLayoutsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type ProjectsRepo,
   type SessionPagesRepo,
   type CheckpointsRepo,
@@ -247,7 +254,6 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SealantClient
-    | AgentConversationRepo
     | ProjectsRepo
     | SessionPagesRepo
     | CheckpointsRepo
@@ -333,6 +339,14 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | SessionCaptureDrainsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

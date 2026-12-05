@@ -1,4 +1,3 @@
-import { AgentConversationRepo } from "@mend/db";
 import {
   AgentTurnId,
   ClientMessageId,
@@ -22,7 +21,7 @@ import { describe, expect } from "vitest";
 import { ProtocolHost } from "../src/protocol-host.ts";
 import { lifecycleLayer, seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
 import {
-  agentConversationStub,
+  conversationStubLayer,
   protocolHostStubLayer,
   recordingProtocolHostLayer,
   sealantLaunchLayer,
@@ -232,7 +231,11 @@ describe("person workflows with normal owner allowance exhausted", () => {
             Effect.gen(function* () {
               yield* reserve;
               yield* startRecord;
-              const admitted = yield* store.admitTurnMessage(input, processId, "queue-requested");
+              const admitted = yield* store.admissions.admitTurnMessage(
+                input,
+                processId,
+                "queue-requested",
+              );
               if (admitted._tag === "Created") yield* deliver(input.input);
               return admitted.result;
             }).pipe(Effect.orDie),
@@ -240,7 +243,7 @@ describe("person workflows with normal owner allowance exhausted", () => {
             Effect.gen(function* () {
               yield* reserve;
               yield* deliver("steer");
-              return (yield* store.admitTurnSteer({
+              return (yield* store.steers.admitTurnSteer({
                 turnId: input.turnId,
                 author: input.sender,
                 input: input.input,
@@ -299,11 +302,13 @@ describe("person workflows with normal owner allowance exhausted", () => {
             expect(streamPriorities).toEqual(["normal", "normal"]);
           }),
         {
-          conversationLayer: Layer.succeed(AgentConversationRepo, {
-            ...agentConversationStub,
+          conversationLayer: conversationStubLayer({
             ...store,
-            byTurnId: (id) => Effect.succeed(id === turn.id ? turn : null),
-            openTurns: () => Effect.succeed([turn]),
+            turns: {
+              ...store.turns,
+              byTurnId: (id) => Effect.succeed(id === turn.id ? turn : null),
+              openTurns: () => Effect.succeed([turn]),
+            },
           }),
           protocolHostLayer: host,
         },

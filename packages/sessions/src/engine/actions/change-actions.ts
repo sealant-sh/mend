@@ -7,7 +7,14 @@ import type {
   SessionProcessesRepo,
   PreviewsRepo,
   HarnessLayoutsRepo,
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationProtocolStateRepo,
   HotWorkspacesRepo,
   AgentMemoryRepo,
   ServiceForwardsRepo,
@@ -320,7 +327,6 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | ResourceStatusReads
-    | AgentConversationRepo
     | CaptureDrainPolicy
     | BoatKeysRepo
     | UserDotfilesRepo
@@ -401,6 +407,14 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,7 +1,7 @@
 import {
   type ProjectNotFoundError,
   SessionListsRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   ProjectsRepo,
   SessionRunsRepo,
   SessionProcessesRepo,
@@ -134,7 +134,6 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     never,
     | SessionScopeRegistry
     | SealantClient
-    | AgentConversationRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ServicesRepo
@@ -149,11 +148,12 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | Harvests
     | SharedConversationsRepo
     | SessionListsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionListsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -481,7 +481,6 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     never,
     | SessionScopeRegistry
     | SealantClient
-    | AgentConversationRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ServicesRepo
@@ -496,11 +495,11 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | Harvests
     | SharedConversationsRepo
     | SessionListsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionLiveness,
     never,
-    | AgentConversationRepo
     | ProjectsRepo
     | SealantClient
     | CaptureDrainPolicy
@@ -540,6 +539,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SessionExecutorsRepo
     | SessionLaunchRecordsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

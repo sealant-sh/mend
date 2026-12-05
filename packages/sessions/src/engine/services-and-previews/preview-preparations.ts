@@ -7,7 +7,7 @@ import {
   PreviewsRepo,
   PreviewControlsRepo,
   ProjectServiceRecipesRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   type HarnessLayoutsRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
@@ -63,6 +63,13 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import { type SessionId, type PreviewId, type AgentTurnId } from "@mend/domain";
 import {
@@ -222,7 +229,6 @@ export class PreviewPreparations extends Context.Service<
     never,
     | SealantClient
     | WorkspaceCaller
-    | AgentConversationRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
@@ -240,13 +246,14 @@ export class PreviewPreparations extends Context.Service<
     | PreviewControlsRepo
     | PreviewsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
 
     // Whose platform identity a call about a workspace runs as (`workspace-caller.ts`): the
     // engine tells it when a creator is recorded, and asks it before restoring a process.
     const workspaceCaller = yield* WorkspaceCaller;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
@@ -636,7 +643,6 @@ export class PreviewPreparations extends Context.Service<
     never,
     | SealantClient
     | WorkspaceCaller
-    | AgentConversationRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
@@ -654,13 +660,13 @@ export class PreviewPreparations extends Context.Service<
     | PreviewControlsRepo
     | PreviewsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreviewPreparations,
     never,
     | SealantClient
     | WorkspaceCaller
-    | AgentConversationRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
@@ -748,6 +754,14 @@ export class PreviewPreparations extends Context.Service<
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

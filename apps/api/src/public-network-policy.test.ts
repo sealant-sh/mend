@@ -9,7 +9,6 @@ import { NodeHttpServer } from "@effect/platform-node";
 import { gitKeysGroup } from "@mend/api-contracts";
 import { Auth, createAuthHandler } from "@mend/auth";
 import {
-  AgentConversationRepo,
   OrganizationMembersRepo,
   ProjectsRepo,
   ServiceForwardsRepo,
@@ -23,6 +22,14 @@ import {
   UserGitAccessRepo,
   UserGitAuthorRepo,
   SessionLifecycleRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationProtocolStateRepo,
 } from "@mend/db";
 import { makePublicNetwork, PublicOrigin } from "@mend/network";
 import { SealantClient } from "@mend/sealant";
@@ -125,7 +132,14 @@ const startServer = async () => {
     Layer.mock(UserEvents, { changed: () => Effect.void }),
     Layer.mock(UserGitAccessRepo, {}),
     Layer.mock(UserGitAuthorRepo, {}),
-    Layer.mock(AgentConversationRepo, {}),
+    Layer.mock(ConversationAdmissionsRepo, {}),
+    Layer.mock(ConversationDispatchRepo, {}),
+    Layer.mock(ConversationSteersRepo, {}),
+    Layer.mock(ConversationTurnsRepo, {}),
+    Layer.mock(ConversationItemsRepo, {}),
+    Layer.mock(ConversationRequestsRepo, {}),
+    Layer.mock(ConversationTerminalTurnsRepo, {}),
+    Layer.mock(ConversationProtocolStateRepo, {}),
     Layer.mock(SealantClient, {}),
     Layer.mock(ForwardAdapter, {}),
     Layer.mock(ServiceHost, {}),

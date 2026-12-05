@@ -56,7 +56,9 @@ import {
   ServiceForwardsRepo,
   SetupRunsRepo,
   SessionChannelTokensRepo,
-  AgentConversationRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationTerminalTurnsRepo,
   type HarnessLayoutsRepo,
   type EventPublisher,
 } from "@mend/db";
@@ -495,7 +497,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionRunsRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
@@ -561,6 +562,9 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionExecutorEvidenceRepo
     | SessionsRepo
     | SessionLifecycleRepo
+    | ConversationTurnsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

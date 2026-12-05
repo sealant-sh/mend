@@ -1,5 +1,5 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   CheckpointsRepo,
   MendPointer,
   type PreviewPreparationClaim,
@@ -62,7 +62,7 @@ export interface PreviewPreparationOptions {
 export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) =>
   Effect.gen(function* () {
     const preparations = yield* PreviewPreparationsRepo;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionsRepo;
     const sessionLists = yield* SessionListsRepo;
     const worktrees = yield* WorktreesRepo;
@@ -310,7 +310,6 @@ export const PreviewPreparationLive: Layer.Layer<
   never,
   never,
   | EventBus
-  | AgentConversationRepo
   | CheckpointsRepo
   | PreviewPreparationsRepo
   | ChangeActions
@@ -320,6 +319,7 @@ export const PreviewPreparationLive: Layer.Layer<
   | WorktreesRepo
   | SessionListsRepo
   | SessionsRepo
+  | ConversationTurnsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;

@@ -46,6 +46,10 @@ import type {
   SessionCaptureDrainsRepo,
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
+  ConversationDispatchRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationTurnsRepo,
+  ConversationAdmissionsRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -57,7 +61,7 @@ import {
   ServiceForwardsRepo,
   SetupRunsRepo,
   SessionChannelTokensRepo,
-  AgentConversationRepo,
+  ConversationRequestsRepo,
   type HarnessLayoutsRepo,
   type EventPublisher,
 } from "@mend/db";
@@ -182,7 +186,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | ExecutorEnds
     | SessionReconcileLink
     | Harvests
-    | AgentConversationRepo
     | ServiceLifecycles
     | WorkspaceTermination
     | DrainPasses
@@ -190,9 +193,10 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | SessionSocketHost
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationRequestsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationRequestsRepo;
     const channelTokens = yield* SessionChannelTokensRepo;
     const sessions = yield* SessionsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -642,7 +646,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | ExecutorEnds
     | SessionReconcileLink
     | Harvests
-    | AgentConversationRepo
     | ServiceLifecycles
     | WorkspaceTermination
     | DrainPasses
@@ -650,6 +653,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | SessionSocketHost
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationRequestsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionReconciles,
@@ -669,7 +673,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | SessionRunsRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
@@ -738,6 +741,11 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | ConversationRequestsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
+    | ConversationAdmissionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -4,7 +4,14 @@ import {
   SessionExecutorsRepo,
   SessionsRepo,
   SessionProcessesRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type ProjectsRepo,
   type OrganizationSettingsRepo,
   type BoatKeysRepo,
@@ -274,7 +281,6 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   static readonly layer: Layer.Layer<
     WorkspaceWakes,
     never,
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | ProjectsRepo
@@ -363,6 +369,14 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | SessionCaptureDrainsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(FreshLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer)),

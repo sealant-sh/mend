@@ -17,7 +17,14 @@ import {
   SessionExecutorsRepo,
 } from "@mend/db";
 import {
-  AgentConversationRepo,
+  ConversationAdmissionsRepo,
+  ConversationDispatchRepo,
+  ConversationSteersRepo,
+  ConversationTurnsRepo,
+  ConversationItemsRepo,
+  ConversationRequestsRepo,
+  ConversationTerminalTurnsRepo,
+  ConversationProtocolStateRepo,
   FolderNotFoundError,
   FoldersRepo,
   type ImportedConversation,
@@ -349,7 +356,14 @@ export interface TenancyWorld {
     | WorktreeChangesRepo
     | SessionProcessesRepo
     | ServicesRepo
-    | AgentConversationRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationSteersRepo
+    | ConversationTurnsRepo
+    | ConversationItemsRepo
+    | ConversationRequestsRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationProtocolStateRepo
     | SkillsRepo
     | ReferencesRepo
     | FoldersRepo
@@ -1225,18 +1239,37 @@ export const createTenancyWorld = async (
       },
       calls,
     ),
+    recording(ConversationAdmissionsRepo, "conversation", {}, calls),
+    recording(ConversationDispatchRepo, "conversation", {}, calls),
+    recording(ConversationSteersRepo, "conversation", {}, calls),
+    recording(ConversationTerminalTurnsRepo, "conversation", {}, calls),
+    recording(ConversationProtocolStateRepo, "conversation", {}, calls),
     recording(
-      AgentConversationRepo,
+      ConversationTurnsRepo,
       "conversation",
       {
         byTurnId: (id) => Effect.succeed(turns.get(id) ?? null),
-        byRequestId: (id) => Effect.succeed(requests.get(id) ?? null),
-        oldestPendingRequests: (sessionIds) =>
+        listConversationTurns: (sessionId) =>
           Effect.sync(() =>
-            [...requests.values()].filter(
-              (row) => row.status === "pending" && sessionIds.includes(row.sessionId),
-            ),
+            [...turns.values()]
+              .filter((turn) => turn.sessionId === sessionId)
+              .map(
+                (turn) =>
+                  new ConversationTurn({
+                    ...turn,
+                    steerSender: turnSteerSender(turn),
+                  }),
+              ),
           ),
+        listTurns: (sessionId) =>
+          Effect.sync(() => [...turns.values()].filter((turn) => turn.sessionId === sessionId)),
+      },
+      calls,
+    ),
+    recording(
+      ConversationItemsRepo,
+      "conversation",
+      {
         newestItems: () => Effect.succeed([]),
         inboxTurnFacts: () => Effect.succeed([]),
         firstMessages: (sessionIds) =>
@@ -1266,20 +1299,20 @@ export const createTenancyWorld = async (
               .slice(0, count)
               .map((turn) => turn.input),
           ),
-        listConversationTurns: (sessionId) =>
+      },
+      calls,
+    ),
+    recording(
+      ConversationRequestsRepo,
+      "conversation",
+      {
+        byRequestId: (id) => Effect.succeed(requests.get(id) ?? null),
+        oldestPendingRequests: (sessionIds) =>
           Effect.sync(() =>
-            [...turns.values()]
-              .filter((turn) => turn.sessionId === sessionId)
-              .map(
-                (turn) =>
-                  new ConversationTurn({
-                    ...turn,
-                    steerSender: turnSteerSender(turn),
-                  }),
-              ),
+            [...requests.values()].filter(
+              (row) => row.status === "pending" && sessionIds.includes(row.sessionId),
+            ),
           ),
-        listTurns: (sessionId) =>
-          Effect.sync(() => [...turns.values()].filter((turn) => turn.sessionId === sessionId)),
       },
       calls,
     ),

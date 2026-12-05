@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import {
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   CheckpointsRepoLive,
   MendDBLive,
   migrations,
@@ -84,7 +84,7 @@ const fakes = Layer.mergeAll(
 const workerLayer = () =>
   Layer.mergeAll(
     PreviewPreparationsRepoLive,
-    AgentConversationRepoLive,
+    AgentConversationReposLayer,
     SessionReposLayer,
     WorktreesRepoLive,
     WorktreeChangesRepoLive,

@@ -13,7 +13,8 @@ import {
   type LaunchRequest,
 } from "@mend/api-contracts";
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
   AuditEventsRepo,
   SessionControlEventsRepo,
   SessionNotFoundError,
@@ -104,7 +105,11 @@ import {
 import { Effect, Layer, Logger } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ADMISSION_REFUSED, refusedAdmissions } from "../test/support/refused-admissions.ts";
+import {
+  ADMISSION_REFUSED,
+  type RefusingConversations,
+  refusedAdmissions,
+} from "../test/support/refused-admissions.ts";
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
 import { OwnerLanding, OwnerLandingLive, type OwnerLandingInput } from "./owner-landing.ts";
@@ -744,28 +749,34 @@ const world = (options: WorldOptions = {}) => {
             null,
         ),
     }),
-    Layer.mock(AgentConversationRepo, {
-      listTurns: (sessionId) =>
-        Effect.sync(() => {
-          if (options.turns !== undefined) {
-            return options.turns.map((status, index) => agentTurn(sessionId, status, index + 1));
-          }
-          const opening = opened.get(sessionId);
-          return opening === undefined ? [] : [opening];
-        }),
-      setTurnIntent: (turnId, reading) =>
-        Effect.sync(() => {
-          intents.push({ turnId, reading });
-          return new AgentTurn({
-            ...agentTurn(SessionId.make("unused"), "running", 1),
-            id: turnId,
-            intent: reading.intent,
-            intentSource: reading.source,
-          });
-        }),
-      listRequests: (sessionId, pendingOnly) =>
-        Effect.succeed(question !== null && sessionId === EARLIER && pendingOnly ? [question] : []),
-    }),
+    Layer.mergeAll(
+      Layer.mock(ConversationTurnsRepo, {
+        listTurns: (sessionId) =>
+          Effect.sync(() => {
+            if (options.turns !== undefined) {
+              return options.turns.map((status, index) => agentTurn(sessionId, status, index + 1));
+            }
+            const opening = opened.get(sessionId);
+            return opening === undefined ? [] : [opening];
+          }),
+        setTurnIntent: (turnId, reading) =>
+          Effect.sync(() => {
+            intents.push({ turnId, reading });
+            return new AgentTurn({
+              ...agentTurn(SessionId.make("unused"), "running", 1),
+              id: turnId,
+              intent: reading.intent,
+              intentSource: reading.source,
+            });
+          }),
+      }),
+      Layer.mock(ConversationRequestsRepo, {
+        listRequests: (sessionId, pendingOnly) =>
+          Effect.succeed(
+            question !== null && sessionId === EARLIER && pendingOnly ? [question] : [],
+          ),
+      }),
+    ),
     Layer.mock(SessionProcessesRepo, {
       listForSession: (sessionId) => {
         if (sessionId !== EARLIER) return Effect.succeed([]);
@@ -2083,7 +2094,7 @@ const admissions = refusedAdmissions({
 });
 
 describe.skipIf(admissions.skip)("the Slack runner, when a follow-up's turn insert fails", () => {
-  let conversations: AgentConversationRepo["Service"];
+  let conversations: RefusingConversations;
   beforeAll(async () => {
     conversations = await admissions.open();
   }, 120_000);
@@ -2096,7 +2107,7 @@ describe.skipIf(admissions.skip)("the Slack runner, when a follow-up's turn inse
       threadSession: { threadTs: RETRY_THREAD, projectId: web.id, owner: "alice" },
       logs,
       submitTurn: (sessionId, input, author) =>
-        conversations
+        conversations.admissions
           .submitTurn(sessionId, SessionProcessId.make("agent-1"), input, author)
           .pipe(Effect.orDie),
     });

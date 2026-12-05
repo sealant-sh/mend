@@ -13,7 +13,14 @@ import {
   type SessionGitOpsRepo,
   type DopplerRepo,
   type HotWorkspacesRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type SkillsRepo,
@@ -295,7 +302,6 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | HotWorkspacesRepo
     | SessionRepository
     | ResourceStatusReads
-    | AgentConversationRepo
     | BoatKeysRepo
     | UserDotfilesRepo
     | DotfilesStore
@@ -364,6 +370,14 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | SessionExecutorsRepo
     | SessionLaunchRecordsRepo
     | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

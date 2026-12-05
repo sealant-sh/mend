@@ -1,8 +1,11 @@
-import { type AgentConversationRepo } from "@mend/db";
 import { Effect } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ADMISSION_REFUSED, refusedAdmissions } from "../../test/support/refused-admissions.ts";
+import {
+  ADMISSION_REFUSED,
+  type RefusingConversations,
+  refusedAdmissions,
+} from "../../test/support/refused-admissions.ts";
 import { createTenancyApi } from "../../test/support/tenancy-api.ts";
 import { ids } from "../../test/support/tenancy-harness.ts";
 import type { ErrorDetail } from "../error-boundary.ts";
@@ -19,7 +22,7 @@ const boundaryLog = (logs: ReadonlyArray<string>): string => {
 };
 
 describe.skipIf(admissions.skip)("a refused insert at the boundary, the engine stubbed", () => {
-  let conversations: AgentConversationRepo["Service"];
+  let conversations: RefusingConversations;
   beforeAll(async () => {
     conversations = await admissions.open();
   }, 120_000);
@@ -35,9 +38,11 @@ describe.skipIf(admissions.skip)("a refused insert at the boundary, the engine s
           engine: {
             launchUnderWay: () => false,
             submitTurn: (sessionId, input, author) =>
-              conversations.submitTurn(sessionId, shared.process, input, author).pipe(Effect.orDie),
+              conversations.admissions
+                .submitTurn(sessionId, shared.process, input, author)
+                .pipe(Effect.orDie),
             steerTurn: (input) =>
-              conversations
+              conversations.steers
                 .admitTurnSteer({
                   turnId: input.turnId,
                   author: input.sender,

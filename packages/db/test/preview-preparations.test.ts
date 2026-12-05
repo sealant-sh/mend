@@ -7,10 +7,8 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { MendDBLive } from "../src/client.ts";
 import { MEND_EVENTS_CHANNEL, MendPointer } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-} from "../src/repos/agent-conversation.ts";
+import { ConversationTerminalTurnsRepo } from "../src/repos/agent-conversation/conversation-terminal-turns.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import {
   type PreviewPreparationClaim,
   PreviewPreparationsRepo,
@@ -27,7 +25,7 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const workerLayer = () =>
-  Layer.mergeAll(PreviewPreparationsRepoLive, AgentConversationRepoLive).pipe(
+  Layer.mergeAll(PreviewPreparationsRepoLive, AgentConversationReposLayer).pipe(
     Layer.provideMerge(
       MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) }))),
     ),
@@ -35,7 +33,7 @@ const workerLayer = () =>
 
 type Services =
   | PreviewPreparationsRepo
-  | AgentConversationRepo
+  | ConversationTerminalTurnsRepo
   | SqlClient.SqlClient
   | PgClient.PgClient;
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
@@ -402,7 +400,7 @@ describe.skipIf(postgres.skip)("preview_preparations: one worker prepares each e
   it("a mode switch's backfilled turns are terminal history, decided as they land", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const conversations = yield* AgentConversationRepo;
+        const conversations = yield* ConversationTerminalTurnsRepo;
         const repo = yield* PreviewPreparationsRepo;
         const sql = yield* SqlClient.SqlClient;
         const landed = yield* conversations.backfillConversation(SESSION, PROCESS, [

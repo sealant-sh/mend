@@ -1,7 +1,9 @@
 import {
   type BusSignal,
   MendPointer,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
+  ConversationItemsRepo,
   AuditEventsRepo,
   ChangeLandingsRepo,
   ProjectsRepo,
@@ -207,34 +209,40 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
         logs.push(String(options.message));
       }),
     ]),
-    Layer.mock(AgentConversationRepo, {
-      listTurns: (id) =>
-        Effect.gen(function* () {
-          counts.set(id, (counts.get(id) ?? 0) + 1);
-          yield* Queue.offer(reads, id);
-          if (failA && id === a.session.id) return yield* Effect.die("owned session read failed");
-          const slot = bySession(id);
-          return slot === undefined ? [] : [slot.turn()];
-        }),
-      hasPendingRequests: () => Effect.succeed(false),
-      turnItems: () => Effect.succeed([]),
-      claimTurnLanding: (id) =>
-        Effect.sync(() => {
-          const slot = slots.find((candidate) => candidate.turn().id === id);
-          if (slot === undefined || claimed.has(id) || slot.turn().landing !== null) return null;
-          claimed.add(id);
-          return slot.turn();
-        }),
-      decideTurnLanding: (id, landing, landingId) =>
-        Effect.gen(function* () {
-          const slot = slots.find((candidate) => candidate.turn().id === id);
-          if (slot === undefined) return yield* Effect.die("unknown fixture turn");
-          const next = new AgentTurn({ ...slot.turn(), landing, landingId });
-          slot.replace(next);
-          yield* Queue.offer(decisions, next);
-          return next;
-        }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(ConversationTurnsRepo, {
+        listTurns: (id) =>
+          Effect.gen(function* () {
+            counts.set(id, (counts.get(id) ?? 0) + 1);
+            yield* Queue.offer(reads, id);
+            if (failA && id === a.session.id) return yield* Effect.die("owned session read failed");
+            const slot = bySession(id);
+            return slot === undefined ? [] : [slot.turn()];
+          }),
+        claimTurnLanding: (id) =>
+          Effect.sync(() => {
+            const slot = slots.find((candidate) => candidate.turn().id === id);
+            if (slot === undefined || claimed.has(id) || slot.turn().landing !== null) return null;
+            claimed.add(id);
+            return slot.turn();
+          }),
+        decideTurnLanding: (id, landing, landingId) =>
+          Effect.gen(function* () {
+            const slot = slots.find((candidate) => candidate.turn().id === id);
+            if (slot === undefined) return yield* Effect.die("unknown fixture turn");
+            const next = new AgentTurn({ ...slot.turn(), landing, landingId });
+            slot.replace(next);
+            yield* Queue.offer(decisions, next);
+            return next;
+          }),
+      }),
+      Layer.mock(ConversationRequestsRepo, {
+        hasPendingRequests: () => Effect.succeed(false),
+      }),
+      Layer.mock(ConversationItemsRepo, {
+        turnItems: () => Effect.succeed([]),
+      }),
+    ),
     Layer.mergeAll(
       Layer.mock(SessionsRepo, {
         byId: (id) => {

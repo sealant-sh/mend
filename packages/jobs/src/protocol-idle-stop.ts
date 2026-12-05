@@ -1,5 +1,6 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
   ScreensRepo,
   ServicesRepo,
   SessionControlEventsRepo,
@@ -80,7 +81,6 @@ const screenLive = (rows: ReadonlyArray<SessionProcess>): boolean =>
 export const ProtocolIdleStopLive: Layer.Layer<
   ProtocolIdleStop,
   Config.ConfigError,
-  | AgentConversationRepo
   | ScreensRepo
   | ServicesRepo
   | SealantClient
@@ -91,6 +91,8 @@ export const ProtocolIdleStopLive: Layer.Layer<
   | WorktreesRepo
   | SessionLifecycleRepo
   | SessionListsRepo
+  | ConversationRequestsRepo
+  | ConversationTurnsRepo
 > = Layer.effect(
   ProtocolIdleStop,
   Effect.gen(function* () {
@@ -98,7 +100,8 @@ export const ProtocolIdleStopLive: Layer.Layer<
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
-    const conversations = yield* AgentConversationRepo;
+    const conversationTurns = yield* ConversationTurnsRepo;
+    const conversationRequests = yield* ConversationRequestsRepo;
     const services = yield* ServicesRepo;
     const screens = yield* ScreensRepo;
     const controlEvents = yield* SessionControlEventsRepo;
@@ -152,12 +155,12 @@ export const ProtocolIdleStopLive: Layer.Layer<
       const facts = {
         session,
         processes: rows,
-        turns: yield* conversations.listTurns(session.id),
-        requests: yield* conversations.listRequests(session.id, false),
+        turns: yield* conversationTurns.listTurns(session.id),
+        requests: yield* conversationRequests.listRequests(session.id, false),
         liveServices,
         tasks: isWakeShell(agent)
           ? { running: 0, lastUpdatedAt: null }
-          : yield* conversations.taskActivity(agent.id),
+          : yield* conversationTurns.taskActivity(agent.id),
         screenHeld: screen !== null && screenHeldByPerson(screen.input),
         ...(shellTerminals === undefined ? {} : { shellTerminals }),
       };

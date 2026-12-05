@@ -44,6 +44,8 @@ import type {
   SessionListsRepo,
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
+  ConversationAdmissionsRepo,
+  ConversationTurnsRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
@@ -57,7 +59,8 @@ import {
   ServiceForwardsRepo,
   SetupRunsRepo,
   SessionChannelTokensRepo,
-  AgentConversationRepo,
+  ConversationDispatchRepo,
+  ConversationTerminalTurnsRepo,
   LinuxIdentitiesRepo,
   SharedConversationsRepo,
   type EventPublisher,
@@ -160,7 +163,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
-    | AgentConversationRepo
     | ProtocolHost
     | WorkspaceFiles
     | PersonDeliveries
@@ -174,10 +176,13 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SharedConversationsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversationDispatch = yield* ConversationDispatchRepo;
+    const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessions = yield* SessionsRepo;
@@ -262,9 +267,9 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
                 ended.kind === "agent-protocol"
                   ? protocolHost
                       .detach(ended.id)
-                      .pipe(Effect.andThen(conversations.cancelOpenForProcess(ended.id)))
+                      .pipe(Effect.andThen(conversationDispatch.cancelOpenForProcess(ended.id)))
                   : ended.kind === "agent-pty"
-                    ? conversations.settleTerminalTurns(ended.id)
+                    ? conversationTerminalTurns.settleTerminalTurns(ended.id)
                     : Effect.void,
             },
           ).pipe(
@@ -542,7 +547,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | ProcessExits
     | ExecutorEnds
     | SessionReconcileLink
-    | AgentConversationRepo
     | ProtocolHost
     | WorkspaceFiles
     | PersonDeliveries
@@ -556,6 +560,8 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SharedConversationsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProcessWatch,
@@ -569,7 +575,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SessionProcessesRepo
     | EventPublisher
     | WorkspaceCaller
-    | AgentConversationRepo
     | PreviewUrls
     | DopplerRepo
     | ServicesRepo
@@ -643,6 +648,10 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

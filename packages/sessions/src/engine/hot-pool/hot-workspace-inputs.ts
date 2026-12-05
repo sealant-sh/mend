@@ -21,7 +21,14 @@ import {
   type SessionProcessesRepo,
   type SetupRunsRepo,
   type ServiceForwardsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type UserGitAuthorRepo,
   type McpServersRepo,
   type DopplerRepo,
@@ -611,7 +618,6 @@ export class HotWorkspaceInputs extends Context.Service<
     | SetupRunsRepo
     | ServiceForwardsRepo
     | ResourceRuntime
-    | AgentConversationRepo
     | UserGitAuthorRepo
     | McpServersRepo
     | DopplerRepo
@@ -680,6 +686,14 @@ export class HotWorkspaceInputs extends Context.Service<
     | SessionExecutorEvidenceRepo
     | SessionCaptureObservationsRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

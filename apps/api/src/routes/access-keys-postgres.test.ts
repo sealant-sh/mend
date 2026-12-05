@@ -19,7 +19,7 @@ import {
 import { Auth, AuthLive, RegistrationPolicy } from "@mend/auth";
 import {
   AccessKeysRepoLive,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   AuditEventsRepo,
   AuditEventsRepoLive,
   DevicesRepoLive,
@@ -150,7 +150,7 @@ const databaseLayer = MendDBLive.pipe(
 );
 const repos = Layer.mergeAll(
   AccessKeysRepoLive,
-  AgentConversationRepoLive,
+  AgentConversationReposLayer,
   AuditEventsRepoLive,
   DevicesRepoLive,
   InstanceRolesRepoLive,

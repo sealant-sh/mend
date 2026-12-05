@@ -7,7 +7,14 @@ import {
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
   RemovalFencesRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type ServicesRepo,
   type PreviewsRepo,
   type ProjectServiceRecipesRepo,
@@ -421,7 +428,6 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     never,
     | SealantClient
     | WorkspaceCaller
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
@@ -509,6 +515,14 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SessionExecutorEvidenceRepo
     | SessionsRepo
     | SessionLifecycleRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

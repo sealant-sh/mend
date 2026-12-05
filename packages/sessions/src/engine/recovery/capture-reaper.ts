@@ -55,7 +55,14 @@ import {
   type SessionProcessesRepo,
   type ProjectsRepo,
   type OrganizationsRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type HarnessLayoutsRepo,
   SessionRunsRepo,
   ServicesRepo,
@@ -521,7 +528,6 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | SetupRunsRepo
     | ResourceRuntime
     | SessionRunsRepo
-    | AgentConversationRepo
     | SessionChannelTokensRepo
     | McpServersRepo
     | DopplerRepo
@@ -597,6 +603,14 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | SessionCaptureDrainsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

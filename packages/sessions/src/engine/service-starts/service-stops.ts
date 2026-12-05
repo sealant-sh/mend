@@ -11,7 +11,14 @@ import {
   type OrganizationsRepo,
   type SessionHistoryRepo,
   type UserGitAuthorRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
   type SkillsRepo,
@@ -399,7 +406,14 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
         | PersonLayoutPlatform
         | HarnessLayoutConfig
         | ResourceStatusReads
-        | AgentConversationRepo
+        | ConversationAdmissionsRepo
+        | ConversationDispatchRepo
+        | ConversationSteersRepo
+        | ConversationTurnsRepo
+        | ConversationItemsRepo
+        | ConversationRequestsRepo
+        | ConversationTerminalTurnsRepo
+        | ConversationProtocolStateRepo
         | CaptureDrainPolicy
         | BoatKeysRepo
         | UserDotfilesRepo

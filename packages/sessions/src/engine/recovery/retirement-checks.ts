@@ -43,7 +43,7 @@ import {
   SessionsRepo,
   SessionListsRepo,
   SessionProcessesRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   HarnessLayoutsRepo,
   ExecutorRetirementsRepo,
   SessionRunsRepo,
@@ -141,7 +141,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | WorktreesRepo
     | SessionGates
     | ServicesRepo
-    | AgentConversationRepo
     | ProtocolHost
     | DotfilesBootstraps
     | HarnessLayoutConfig
@@ -150,12 +149,13 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | HarnessLayoutsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const sessionLists = yield* SessionListsRepo;
@@ -401,7 +401,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | WorktreesRepo
     | SessionGates
     | ServicesRepo
-    | AgentConversationRepo
     | ProtocolHost
     | DotfilesBootstraps
     | HarnessLayoutConfig
@@ -410,6 +409,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | HarnessLayoutsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetirementChecks,
@@ -423,7 +423,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionProcessesRepo
     | WorktreesRepo
     | ServicesRepo
-    | AgentConversationRepo
     | ProtocolHost
     | ResourceStatusReads
     | CaptureDrainPolicy
@@ -484,6 +483,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SessionExecutorsRepo
     | SessionLifecycleRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,5 +1,5 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   CheckpointsRepo,
   type PreviewPreparationClaim,
   PreviewPreparationsRepo,
@@ -265,7 +265,9 @@ const layer = Layer.mergeAll(
         return true;
       }),
   }),
-  Layer.mock(AgentConversationRepo, { listTurns: () => Effect.sync(() => [...world.turns]) }),
+  Layer.mock(ConversationTurnsRepo, {
+    listTurns: () => Effect.sync(() => [...world.turns]),
+  }),
   Layer.mock(SessionsRepo, {
     byId: (id) =>
       id === SESSION

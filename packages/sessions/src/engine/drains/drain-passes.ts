@@ -57,7 +57,10 @@ import {
   ServiceForwardsRepo,
   SetupRunsRepo,
   SessionChannelTokensRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationTurnsRepo,
+  type ConversationTerminalTurnsRepo,
   type HarnessLayoutsRepo,
   type EventPublisher,
 } from "@mend/db";
@@ -648,7 +651,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | SetupRunsRepo
     | SessionChannelTokensRepo
     | SessionRunsRepo
-    | AgentConversationRepo
     | ResourceRuntime
     | McpServersRepo
     | DopplerRepo
@@ -718,6 +720,10 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | SessionLaunchRecordsRepo
     | SessionListsRepo
     | SessionsRepo
+    | ConversationAdmissionsRepo
+    | ConversationTurnsRepo
+    | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

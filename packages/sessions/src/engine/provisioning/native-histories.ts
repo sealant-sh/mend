@@ -8,7 +8,7 @@ import {
   LinuxIdentitiesRepo,
   SessionHistoryRepo,
   SessionRollbacksRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   type SessionsRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
@@ -217,7 +217,6 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     never,
     | WorkspaceFiles
     | SealantClient
-    | AgentConversationRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorLayouts
@@ -225,10 +224,11 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | LinuxIdentitiesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const history = yield* SessionHistoryRepo;
     const sessionRollbacks = yield* SessionRollbacksRepo;
 
@@ -566,7 +566,6 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     never,
     | WorkspaceFiles
     | SealantClient
-    | AgentConversationRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorLayouts
@@ -574,6 +573,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | LinuxIdentitiesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     NativeHistories,
@@ -595,7 +595,6 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | ResourceStatusReads
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
-    | AgentConversationRepo
     | OrganizationMembersRepo
     | LinuxIdentitiesRepo
     | ExecutorRetirementsRepo
@@ -607,6 +606,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | SessionCaptureDrainsRepo
     | SessionExecutorEvidenceRepo
     | SessionListsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

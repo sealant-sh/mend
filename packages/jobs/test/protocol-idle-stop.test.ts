@@ -1,5 +1,6 @@
 import {
-  AgentConversationRepo,
+  ConversationTurnsRepo,
+  ConversationRequestsRepo,
   makeScreensMemory,
   ScreensRepo,
   ServicesRepo,
@@ -247,18 +248,22 @@ const world = (options: WorldOptions = {}) => {
     Layer.mock(SessionProcessesRepo, {
       listForSession: () => Effect.sync(() => state.processes),
     }),
-    Layer.mock(AgentConversationRepo, {
-      listTurns: () => Effect.succeed(options.turns ?? [turnRow("completed", 20)]),
-      listRequests: () => Effect.succeed(options.requests ?? []),
-      taskActivity: () =>
-        Effect.succeed({
-          running: options.runningTasks ?? 0,
-          lastUpdatedAt:
-            options.taskChangedMinutesAgo === undefined
-              ? null
-              : minutesAgo(options.taskChangedMinutesAgo),
-        }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(ConversationTurnsRepo, {
+        listTurns: () => Effect.succeed(options.turns ?? [turnRow("completed", 20)]),
+        taskActivity: () =>
+          Effect.succeed({
+            running: options.runningTasks ?? 0,
+            lastUpdatedAt:
+              options.taskChangedMinutesAgo === undefined
+                ? null
+                : minutesAgo(options.taskChangedMinutesAgo),
+          }),
+      }),
+      Layer.mock(ConversationRequestsRepo, {
+        listRequests: () => Effect.succeed(options.requests ?? []),
+      }),
+    ),
     Layer.mock(ServicesRepo, {
       liveCountsForSessions: () =>
         Effect.succeed(

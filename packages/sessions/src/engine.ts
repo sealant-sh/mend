@@ -6,7 +6,14 @@ import {
   type SessionProcessesRepo,
   type PreviewsRepo,
   type HarnessLayoutsRepo,
-  type AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   type HotWorkspacesRepo,
   type AgentMemoryRepo,
   type ServiceForwardsRepo,
@@ -116,7 +123,14 @@ type SessionEngineRequirements =
   | HarnessLayoutsRepo
   | ResourceRuntime
   | CaptureDrainPolicy
-  | AgentConversationRepo
+  | ConversationAdmissionsRepo
+  | ConversationDispatchRepo
+  | ConversationSteersRepo
+  | ConversationTurnsRepo
+  | ConversationItemsRepo
+  | ConversationRequestsRepo
+  | ConversationTerminalTurnsRepo
+  | ConversationProtocolStateRepo
   | SessionRepository
   | HotWorkspacesRepo
   | AgentMemoryRepo

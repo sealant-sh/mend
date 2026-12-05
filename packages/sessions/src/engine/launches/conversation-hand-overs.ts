@@ -1,7 +1,7 @@
 import {
   SessionProcessesRepo,
   SessionsRepo,
-  AgentConversationRepo,
+  ConversationDispatchRepo,
   type SessionNotFoundError,
   type ProjectNotFoundError,
   SessionRunsRepo,
@@ -61,6 +61,13 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionLifecycleRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationTurnsRepo,
 } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import type { SessionProcess, Session } from "@mend/domain/workbench";
@@ -178,7 +185,6 @@ export class ConversationHandOvers extends Context.Service<
     | RetainedLaunches
     | Scope.Scope
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | SessionWords
@@ -190,12 +196,13 @@ export class ConversationHandOvers extends Context.Service<
     | SessionReconciles
     | AgentEnds
     | SessionsRepo
+    | ConversationDispatchRepo
   > = Effect.gen(function* () {
     const { gatedLaunch } = yield* LaunchGating;
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -504,7 +511,6 @@ export class ConversationHandOvers extends Context.Service<
     | LaunchGating
     | RetainedLaunches
     | SealantClient
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | SessionWords
@@ -516,11 +522,11 @@ export class ConversationHandOvers extends Context.Service<
     | SessionReconciles
     | AgentEnds
     | SessionsRepo
+    | ConversationDispatchRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationHandOvers,
     never,
-    | AgentConversationRepo
     | ProtocolHost
     | SessionProcessesRepo
     | WorkspaceCaller
@@ -608,6 +614,14 @@ export class ConversationHandOvers extends Context.Service<
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionLifecycleRepo
+    | ConversationDispatchRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

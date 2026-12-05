@@ -8,11 +8,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MendDBLive } from "../src/client.ts";
 import { listenEvents } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  AgentConversationRepo,
-  AgentConversationRepoLive,
-  type BackfillTurnInput,
-} from "../src/repos/agent-conversation.ts";
+import { type BackfillTurnInput } from "../src/repos/agent-conversation.ts";
+import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
+import { ConversationDispatchRepo } from "../src/repos/agent-conversation/conversation-dispatch.ts";
+import { ConversationItemsRepo } from "../src/repos/agent-conversation/conversation-items.ts";
+import { ConversationTerminalTurnsRepo } from "../src/repos/agent-conversation/conversation-terminal-turns.ts";
+import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
+import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { SessionPagesRepo, SessionPagesRepoLive } from "../src/repos/session-pages.ts";
 import { newAttempt, sendNext } from "./dispatch.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -22,7 +24,7 @@ const SCRATCH_DB = `mend_page_items_test_${process.pid}_${Date.now()}`;
 const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${SCRATCH_DB}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const reposLayer = Layer.mergeAll(SessionPagesRepoLive, AgentConversationRepoLive).pipe(
+const reposLayer = Layer.mergeAll(SessionPagesRepoLive, AgentConversationReposLayer).pipe(
   Layer.provideMerge(
     MendDBLive.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
@@ -36,7 +38,15 @@ const run = <A, E>(
   effect: Effect.Effect<
     A,
     E,
-    SessionPagesRepo | AgentConversationRepo | SqlClient.SqlClient | PgClient.PgClient | Scope.Scope
+    | SessionPagesRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationTurnsRepo
+    | ConversationTerminalTurnsRepo
+    | SqlClient.SqlClient
+    | PgClient.PgClient
+    | Scope.Scope
   >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 
@@ -138,14 +148,15 @@ describe.skipIf(postgres.skip)("a published page in the conversation record", ()
             (${REPAIRED_PROCESS}, ${REPAIRED}, 'ws-5', 'agent-protocol', 'claude', 'running', now()),
             (${CONFLICT_PROCESS}, ${CONFLICT}, 'ws-6', 'agent-protocol', 'claude', 'running', now()),
             (${TERMINAL_PROCESS}, ${TERMINAL}, 'ws-7', 'agent-pty', 'claude', 'running', now())`;
-        const conversation = yield* AgentConversationRepo;
-        yield* conversation.submitTurn(
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        yield* conversationAdmissions.submitTurn(
           SWITCHED,
           SessionProcessId.make("p-items-old-protocol"),
           "before the switch",
           "alice",
         );
-        yield* conversation.claimNextTurn(
+        yield* conversationDispatch.claimNextTurn(
           SessionProcessId.make("p-items-old-protocol"),
           newAttempt(),
         );
@@ -164,17 +175,18 @@ describe.skipIf(postgres.skip)("a published page in the conversation record", ()
   it("is one page item in the running turn, written with the page, and a retry adds none", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationItems = yield* ConversationItemsRepo;
         const pages = yield* SessionPagesRepo;
         const pg = yield* PgClient.PgClient;
-        const turn = yield* conversation.submitTurn(
+        const turn = yield* conversationAdmissions.submitTurn(
           PROTOCOL,
           PROTOCOL_PROCESS,
           "chart it",
           "alice",
         );
         yield* sendNext(PROTOCOL, PROTOCOL_PROCESS, "provider-turn-1");
-        const before = yield* conversation.upsertItem({
+        const before = yield* conversationItems.upsertItem({
           sessionId: PROTOCOL,
           processId: PROTOCOL_PROCESS,
           turnId: turn.id,
@@ -235,13 +247,26 @@ describe.skipIf(postgres.skip)("a published page in the conversation record", ()
   it("lands in the turn after it completed, never in a turn still queued", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationTurns = yield* ConversationTurnsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
         const pages = yield* SessionPagesRepo;
-        const turns = yield* conversation.listTurns(PROTOCOL);
+        const turns = yield* conversationTurns.listTurns(PROTOCOL);
         const running = turns.find((turn) => turn.status === "running");
         if (running === undefined) return yield* Effect.die("no running turn");
-        yield* conversation.completeTurn("provider-turn-1", PROTOCOL, "completed", null, null);
-        yield* conversation.submitTurn(PROTOCOL, PROTOCOL_PROCESS, "queued next", "alice");
+        yield* conversationDispatch.completeTurn(
+          "provider-turn-1",
+          PROTOCOL,
+          "completed",
+          null,
+          null,
+        );
+        yield* conversationAdmissions.submitTurn(
+          PROTOCOL,
+          PROTOCOL_PROCESS,
+          "queued next",
+          "alice",
+        );
         const published = yield* pages.publish(newPage(PROTOCOL, "call-after-completion"));
         const items = yield* pageItems(PROTOCOL);
         return { completed: running.id, published, items };
@@ -279,7 +304,7 @@ describe.skipIf(postgres.skip)("a published page in the conversation record", ()
     const result = await run(
       Effect.gen(function* () {
         const pages = yield* SessionPagesRepo;
-        const [old] = yield* (yield* AgentConversationRepo).listTurns(SWITCHED);
+        const [old] = yield* (yield* ConversationTurnsRepo).listTurns(SWITCHED);
         const fromOld = yield* pages.publish(newPage(SWITCHED, "call-from-old", OLD_PROCESS));
         const retried = yield* pages.publish(newPage(SWITCHED, "call-from-old", OLD_PROCESS));
         const foreign = yield* pages.publish(
@@ -339,15 +364,22 @@ describe.skipIf(postgres.skip)("a published page in the conversation record", ()
   it("allocates seq under the conversation's lock, beside items the harness streams", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationItems = yield* ConversationItemsRepo;
         const pages = yield* SessionPagesRepo;
-        yield* conversation.completeTurn("provider-turn-1", PROTOCOL, "completed", null, null);
-        const turn = yield* conversation.claimNextTurn(PROTOCOL_PROCESS, newAttempt());
+        yield* conversationDispatch.completeTurn(
+          "provider-turn-1",
+          PROTOCOL,
+          "completed",
+          null,
+          null,
+        );
+        const turn = yield* conversationDispatch.claimNextTurn(PROTOCOL_PROCESS, newAttempt());
         if (turn === null) return yield* Effect.die("the queued turn was not claimed");
         const streamed = Effect.forEach(
           Array.from({ length: 12 }, (_, index) => index),
           (index) =>
-            conversation.upsertItem({
+            conversationItems.upsertItem({
               sessionId: PROTOCOL,
               processId: PROTOCOL_PROCESS,
               turnId: turn.id,
@@ -411,18 +443,25 @@ describe.skipIf(postgres.skip)("a published page in the conversation record", ()
   it("lands in the turn it was published in, however that turn ended", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
         const pages = yield* SessionPagesRepo;
         const landed: Array<{ turn: string; page: string }> = [];
         for (const ending of ["completed", "interrupted", "failed"] as const) {
-          const turn = yield* conversation.submitTurn(
+          const turn = yield* conversationAdmissions.submitTurn(
             INTERRUPTED,
             INTERRUPTED_PROCESS,
             `turn that ends ${ending}`,
             "alice",
           );
           yield* sendNext(INTERRUPTED, INTERRUPTED_PROCESS, `provider-${ending}`);
-          yield* conversation.completeTurn(`provider-${ending}`, INTERRUPTED, ending, null, null);
+          yield* conversationDispatch.completeTurn(
+            `provider-${ending}`,
+            INTERRUPTED,
+            ending,
+            null,
+            null,
+          );
           const page = yield* pages.publish(newPage(INTERRUPTED, `call-${ending}`));
           landed.push({ turn: turn.id, page: page.id });
         }
@@ -437,12 +476,18 @@ describe.skipIf(postgres.skip)("a published page in the conversation record", ()
   it("is written by a retry when the first commit had no turn to write it in", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
         const pages = yield* SessionPagesRepo;
-        const turn = yield* conversation.submitTurn(REPAIRED, REPAIRED_PROCESS, "queued", "alice");
+        const turn = yield* conversationAdmissions.submitTurn(
+          REPAIRED,
+          REPAIRED_PROCESS,
+          "queued",
+          "alice",
+        );
         const first = yield* pages.publish(newPage(REPAIRED, "call-early"));
         const before = yield* pageItems(REPAIRED);
-        yield* conversation.claimNextTurn(REPAIRED_PROCESS, newAttempt());
+        yield* conversationDispatch.claimNextTurn(REPAIRED_PROCESS, newAttempt());
         const retried = yield* Effect.all(
           Array.from({ length: 3 }, () => pages.publish(newPage(REPAIRED, "call-early"))),
           { concurrency: "unbounded" },
@@ -465,11 +510,18 @@ describe.skipIf(postgres.skip)("a published page in the conversation record", ()
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const conversation = yield* AgentConversationRepo;
+        const conversationAdmissions = yield* ConversationAdmissionsRepo;
+        const conversationDispatch = yield* ConversationDispatchRepo;
+        const conversationItems = yield* ConversationItemsRepo;
         const pages = yield* SessionPagesRepo;
-        const turn = yield* conversation.submitTurn(CONFLICT, CONFLICT_PROCESS, "go", "alice");
-        yield* conversation.claimNextTurn(CONFLICT_PROCESS, newAttempt());
-        yield* conversation.upsertItem({
+        const turn = yield* conversationAdmissions.submitTurn(
+          CONFLICT,
+          CONFLICT_PROCESS,
+          "go",
+          "alice",
+        );
+        yield* conversationDispatch.claimNextTurn(CONFLICT_PROCESS, newAttempt());
+        yield* conversationItems.upsertItem({
           sessionId: CONFLICT,
           processId: CONFLICT_PROCESS,
           turnId: turn.id,
@@ -516,7 +568,7 @@ describe.skipIf(postgres.skip)("a published page in the conversation record", ()
   it("shows a page from a terminal period once its history lands in the conversation", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const conversation = yield* AgentConversationRepo;
+        const conversation = yield* ConversationTerminalTurnsRepo;
         const pages = yield* SessionPagesRepo;
         const published = yield* pages.publish(newPage(TERMINAL, "call-terminal"));
         const before = yield* pageItems(TERMINAL);

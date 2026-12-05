@@ -1,4 +1,3 @@
-import { AgentConversationRepo } from "@mend/db";
 import {
   AgentTurnId,
   ClientMessageId,
@@ -22,7 +21,7 @@ import { describe, expect } from "vitest";
 import { ProtocolHost, ProtocolHostNotLiveError } from "../src/protocol-host.ts";
 import { seedStoppedBeforeRestart } from "./engine/capture-fixture.ts";
 import {
-  agentConversationStub,
+  conversationStubLayer,
   protocolHostStubLayer,
   withEngineEffect,
 } from "./engine/fixture.ts";
@@ -129,7 +128,7 @@ describe("SessionEngine send rule", () => {
                 _tag: "Failure",
                 failure: { _tag: "MessageTargetAmbiguousError" },
               });
-              expect(yield* store.messageByClientId(input)).toBeNull();
+              expect(yield* store.admissions.messageByClientId(input)).toBeNull();
             } else {
               expect(outcome).toMatchObject({ _tag: "Success", success: { _tag: example.result } });
               if (outcome._tag !== "Success") return;
@@ -154,10 +153,12 @@ describe("SessionEngine send rule", () => {
           }),
         {
           messageSettings: preferences,
-          conversationLayer: Layer.succeed(AgentConversationRepo, {
-            ...agentConversationStub,
+          conversationLayer: conversationStubLayer({
             ...store,
-            openTurns: () => Effect.sync(() => [...turns.values()]),
+            turns: {
+              ...store.turns,
+              openTurns: () => Effect.sync(() => [...turns.values()]),
+            },
           }),
           protocolHostLayer: Layer.effect(
             ProtocolHost,
@@ -170,8 +171,8 @@ describe("SessionEngine send rule", () => {
                 Effect.gen(function* () {
                   const admitted =
                     choice._tag === "Steer"
-                      ? yield* store.admitSteerMessage(input, choice.turnId)
-                      : yield* store.admitTurnMessage(input, processId, choice.reason);
+                      ? yield* store.admissions.admitSteerMessage(input, choice.turnId)
+                      : yield* store.admissions.admitTurnMessage(input, processId, choice.reason);
                   return admitted.result;
                 }).pipe(
                   Effect.catchTags({
@@ -213,13 +214,15 @@ describe("SessionEngine send rule", () => {
           expect(turns.size).toBe(3);
         }),
       {
-        conversationLayer: Layer.succeed(AgentConversationRepo, {
-          ...agentConversationStub,
+        conversationLayer: conversationStubLayer({
           ...store,
-          openTurns: () =>
-            store
-              .admitTurnMessage(input, processId, "no-own-running-turn")
-              .pipe(Effect.orDie, Effect.as([a, b])),
+          turns: {
+            ...store.turns,
+            openTurns: () =>
+              store.admissions
+                .admitTurnMessage(input, processId, "no-own-running-turn")
+                .pipe(Effect.orDie, Effect.as([a, b])),
+          },
         }),
       },
     );
@@ -237,7 +240,11 @@ describe("SessionEngine send rule", () => {
             runId: SealantRunId.make("run-message"),
             processLive: false,
           });
-          const admitted = yield* store.admitTurnMessage(input, processId, "no-own-running-turn");
+          const admitted = yield* store.admissions.admitTurnMessage(
+            input,
+            processId,
+            "no-own-running-turn",
+          );
           const conversationActions = yield* ConversationActions;
           expect(yield* conversationActions.sendMessage(input)).toEqual(admitted.result);
           expect(
@@ -247,10 +254,7 @@ describe("SessionEngine send rule", () => {
           ).toMatchObject({ _tag: "SessionTurnRefusedError" });
         }),
       {
-        conversationLayer: Layer.succeed(AgentConversationRepo, {
-          ...agentConversationStub,
-          ...store,
-        }),
+        conversationLayer: conversationStubLayer(store),
       },
     );
   });

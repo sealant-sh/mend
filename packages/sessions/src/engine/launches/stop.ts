@@ -3,7 +3,14 @@ import {
   SessionProcessesRepo,
   SessionsRepo,
   SessionRunsRepo,
-  AgentConversationRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationDispatchRepo,
+  type ConversationSteersRepo,
+  type ConversationTurnsRepo,
+  type ConversationItemsRepo,
+  type ConversationRequestsRepo,
+  type ConversationTerminalTurnsRepo,
+  type ConversationProtocolStateRepo,
   ServiceForwardsRepo,
   type OrganizationSettingsRepo,
   type SetupRunsRepo,
@@ -316,7 +323,6 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | CaptureDrainPolicy
     | ServiceForwardsRepo
     | SetupRunsRepo
-    | AgentConversationRepo
     | ProtocolHost
     | SessionRunsRepo
     | SealantClient
@@ -391,6 +397,14 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | SessionExecutorEvidenceRepo
     | SessionLaunchRecordsRepo
     | SessionCaptureObservationsRepo
+    | ConversationAdmissionsRepo
+    | ConversationDispatchRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
+    | ConversationTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -5,7 +5,7 @@ import {
   ProjectsRepo,
   SessionHistoryRepo,
   SharedConversationsRepo,
-  AgentConversationRepo,
+  ConversationTurnsRepo,
   OrganizationMembersRepo,
   type SessionNotFoundError,
   type OrganizationSettingsRepo,
@@ -60,6 +60,13 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type ConversationDispatchRepo,
+  type ConversationAdmissionsRepo,
+  type ConversationItemsRepo,
+  type ConversationProtocolStateRepo,
+  type ConversationRequestsRepo,
+  type ConversationSteersRepo,
+  type ConversationTerminalTurnsRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -157,7 +164,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     HandOversShape,
     never,
     | Scope.Scope
-    | AgentConversationRepo
     | SessionRunsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
@@ -179,9 +185,10 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SharedConversationsRepo
     | SessionHistoryRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const conversations = yield* AgentConversationRepo;
+    const conversations = yield* ConversationTurnsRepo;
     const sessions = yield* SessionsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const projects = yield* ProjectsRepo;
@@ -459,7 +466,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
   static readonly layerNoDeps: Layer.Layer<
     HandOvers,
     never,
-    | AgentConversationRepo
     | SessionRunsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
@@ -481,11 +487,11 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SharedConversationsRepo
     | SessionHistoryRepo
     | SessionsRepo
+    | ConversationTurnsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HandOvers,
     never,
-    | AgentConversationRepo
     | SessionRunsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
@@ -573,6 +579,14 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionCaptureDrainsRepo
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
+    | ConversationDispatchRepo
+    | ConversationTurnsRepo
+    | ConversationAdmissionsRepo
+    | ConversationItemsRepo
+    | ConversationProtocolStateRepo
+    | ConversationRequestsRepo
+    | ConversationSteersRepo
+    | ConversationTerminalTurnsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
