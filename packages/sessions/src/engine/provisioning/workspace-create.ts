@@ -308,6 +308,107 @@ export const withDotfilesNotApplied = (
 /** Where a linked project is bound inside the workspace (ADR-0001). */
 export const linkedProjectMountPath = (name: string) => `/workspace/repos/${name}`;
 
+/** What `provisionWorkspace` makes a workspace from. */
+export interface ProvisionWorkspaceInput {
+  readonly project: Project;
+  readonly runtime: SessionRuntime | null;
+  /**
+   * The worktree's Access policy pin (null: a worktree from before policies, Standard).
+   * Omitted for a standby, which runs under the project's own policy and serves only a
+   * worktree that pinned the same rules (`hotFingerprint`'s `accessPolicyHash`).
+   */
+  readonly accessPolicy?: WorktreeAccessPolicyPin | null;
+  readonly purpose?: SessionPurpose | null;
+  readonly sessionId: SessionId;
+  /** The session socket dir from `socketHost.start`, mounted at `/run/mend`. */
+  readonly socketDir: string;
+  readonly shape: ReturnType<typeof platformShape>;
+  readonly ownerUserId: string | null;
+  /** Told why the launch did not start: its words, and the failure itself. */
+  readonly onFailure: (message: string, failure?: unknown) => Effect.Effect<void>;
+  /**
+   * The platform accepted the create: from here on an executor exists. Runs before anything
+   * executes in it, so the caller can make the executor addressable first.
+   */
+  readonly onCreated?: (workspace: WorkspaceRef) => Effect.Effect<void>;
+  /**
+   * What a setup command's failure does with the executor; a plain stop unless the caller
+   * says. A capture-mode launch drains it instead: a setup command may already have written
+   * work only that executor holds.
+   */
+  readonly abandon?: (workspace: WorkspaceRef, message: string) => Effect.Effect<void>;
+  /**
+   * A capture-mode standby: nothing executes in it until it is claimed (`prepareExecutor`
+   * runs at claim instead, after the replan).
+   */
+  readonly deferPreparation?: boolean;
+  /** The harness the launch starts: warmed while the setup runs (`forkHarnessWarmup`). */
+  readonly warmHarness?: string;
+  /**
+   * The saved capture this executor lays the worktree down from (`restoredCaptureOf`), read
+   * before the create; null or absent when it is laid down fresh.
+   */
+  readonly restoredFrom?: number | null;
+  /**
+   * Makes the create idempotent on the platform (sealant's next SDK): `onAsking` runs once,
+   * right before the first create is asked, so the key is on the row before any executor
+   * can exist under it.
+   */
+  readonly createKey?: {
+    readonly key: string;
+    readonly onAsking: Effect.Effect<void>;
+  };
+  /**
+   * The physical executor this create makes — its launch identity (cross-repo decision 5):
+   * the create's idempotency key, minted before it. Its channel token is issued for it and
+   * its `plan.get` names it; no other executor ever shares it.
+   */
+  readonly launchId: string;
+  /**
+   * Watches the create while it gets ready (`SealantClient.createWorkspace`): a launch says
+   * on the session line whether the platform builds the image or boots the executor.
+   */
+  readonly watchCreate?: (workspaceId: string) => Effect.Effect<void>;
+  /**
+   * The launch's harness layout (docs/adr/0016), decided before this create, which commits
+   * to it: a person launch asks for the launcher's logins in their own home.
+   */
+  readonly layout?: { readonly launch: LaunchLayout; readonly worktreeId: WorktreeId };
+  /**
+   * A person standby (docs/adr/0016, per-person standbys): booted before any worktree is
+   * known, in its owner's per-person posture: their logins in their own home, no dotfiles
+   * at boot, and the owner map naming them alone (`standbyOwnerMapOf`). Everything else of
+   * a person launch runs at claim.
+   */
+  readonly standbyPerson?: Extract<LaunchLayout, { readonly layout: "person" }>;
+  /**
+   * `"none"` when a Boat launch's worktree binds no resource at create: the workspace is
+   * promised never to be linked, so Boat builds it no resource gateway. Omitted on other
+   * runtimes (a control plane older than the option refuses it), for a worktree with a
+   * binding, and for a standby, which serves whichever worktree claims it.
+   */
+  readonly resources?: "none";
+}
+
+/** A provisioning step reported to `onFailure` when it fails, then failing as it did. */
+type FailureReport = <A, E extends { readonly message: string }>(
+  effect: Effect.Effect<A, E>,
+) => Effect.Effect<A, E>;
+
+const reportFailuresTo =
+  (onFailure: ProvisionWorkspaceInput["onFailure"]): FailureReport =>
+  (effect) =>
+    effect.pipe(
+      onFailureOrDefect((cause) =>
+        onFailure(failureWords(cause), Option.getOrUndefined(Cause.findErrorOption(cause))).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: a provisioning failure was not reported",
+          }),
+        ),
+      ),
+    );
+
 /** Making a session's workspace: its mounts, linked projects, environment, secrets and capture wiring resolved, the workspace created, and its executor prepared. */
 export interface WorkspaceCreatesShape {
   /**
@@ -507,113 +608,17 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
      * `onFailure` reports a readable message to the caller's ledger (session settle or pool
      * row) before the error propagates.
      */
-    const provisionWorkspace = Effect.fn("SessionEngine.provisionWorkspace")(function* (input: {
-      readonly project: Project;
-      readonly runtime: SessionRuntime | null;
-      /**
-       * The worktree's Access policy pin (null: a worktree from before policies, Standard).
-       * Omitted for a standby, which runs under the project's own policy and serves only a
-       * worktree that pinned the same rules (`hotFingerprint`'s `accessPolicyHash`).
-       */
-      readonly accessPolicy?: WorktreeAccessPolicyPin | null;
-      readonly purpose?: SessionPurpose | null;
-      readonly sessionId: SessionId;
-      /** The session socket dir from `socketHost.start`, mounted at `/run/mend`. */
-      readonly socketDir: string;
-      readonly shape: ReturnType<typeof platformShape>;
-      readonly ownerUserId: string | null;
-      /** Told why the launch did not start: its words, and the failure itself. */
-      readonly onFailure: (message: string, failure?: unknown) => Effect.Effect<void>;
-      /**
-       * The platform accepted the create: from here on an executor exists. Runs before anything
-       * executes in it, so the caller can make the executor addressable first.
-       */
-      readonly onCreated?: (workspace: WorkspaceRef) => Effect.Effect<void>;
-      /**
-       * What a setup command's failure does with the executor; a plain stop unless the caller
-       * says. A capture-mode launch drains it instead: a setup command may already have written
-       * work only that executor holds.
-       */
-      readonly abandon?: (workspace: WorkspaceRef, message: string) => Effect.Effect<void>;
-      /**
-       * A capture-mode standby: nothing executes in it until it is claimed (`prepareExecutor`
-       * runs at claim instead, after the replan).
-       */
-      readonly deferPreparation?: boolean;
-      /** The harness the launch starts: warmed while the setup runs (`forkHarnessWarmup`). */
-      readonly warmHarness?: string;
-      /**
-       * The saved capture this executor lays the worktree down from (`restoredCaptureOf`), read
-       * before the create; null or absent when it is laid down fresh.
-       */
-      readonly restoredFrom?: number | null;
-      /**
-       * Makes the create idempotent on the platform (sealant's next SDK): `onAsking` runs once,
-       * right before the first create is asked, so the key is on the row before any executor
-       * can exist under it.
-       */
-      readonly createKey?: {
-        readonly key: string;
-        readonly onAsking: Effect.Effect<void>;
-      };
-      /**
-       * The physical executor this create makes — its launch identity (cross-repo decision 5):
-       * the create's idempotency key, minted before it. Its channel token is issued for it and
-       * its `plan.get` names it; no other executor ever shares it.
-       */
-      readonly launchId: string;
-      /**
-       * Watches the create while it gets ready (`SealantClient.createWorkspace`): a launch says
-       * on the session line whether the platform builds the image or boots the executor.
-       */
-      readonly watchCreate?: (workspaceId: string) => Effect.Effect<void>;
-      /**
-       * The launch's harness layout (docs/adr/0016), decided before this create, which commits
-       * to it: a person launch asks for the launcher's logins in their own home.
-       */
-      readonly layout?: { readonly launch: LaunchLayout; readonly worktreeId: WorktreeId };
-      /**
-       * A person standby (docs/adr/0016, per-person standbys): booted before any worktree is
-       * known, in its owner's per-person posture: their logins in their own home, no dotfiles
-       * at boot, and the owner map naming them alone (`standbyOwnerMapOf`). Everything else of
-       * a person launch runs at claim.
-       */
-      readonly standbyPerson?: Extract<LaunchLayout, { readonly layout: "person" }>;
-      /**
-       * `"none"` when a Boat launch's worktree binds no resource at create: the workspace is
-       * promised never to be linked, so Boat builds it no resource gateway. Omitted on other
-       * runtimes (a control plane older than the option refuses it), for a worktree with a
-       * binding, and for a standby, which serves whichever worktree claims it.
-       */
-      readonly resources?: "none";
-    }) {
+    /**
+     * What a workspace is created from: the repositories that may ride beside it and its mounts,
+     * the harness home and the person's dotfiles, the project's environment, secrets and cluster
+     * bindings under its Access policy, and the executor scope and capture source it reports to.
+     */
+    const resolveLaunchInputs = Effect.fnUntraced(function* (
+      input: ProvisionWorkspaceInput,
+      report: FailureReport,
+    ) {
       const { project, sessionId, socketDir, shape, ownerUserId } = input;
-      // The project's own image. What a runtime can run is sealant's to say: it refuses a create
-      // it cannot run, before anything is reserved (sealant#633).
-      // The Boat account this workspace runs in and is billed to, for its whole life: the
-      // owner's own key in the organization (SLNT-797), else the organization's (SLNT-790), else
-      // none (the server's). A standby asks as its owner, the person whose launch claims it.
-      const boatKey =
-        input.runtime === "boat"
-          ? yield* boatKeys.launchKey(project.organizationId, ownerUserId)
-          : null;
-      const boatAccountId = boatKey?.sealantBoatAccountId ?? null;
       const launchLayout = input.layout?.launch ?? input.standbyPerson ?? SHARED_AS_BEFORE;
-      const report = <A, E extends { readonly message: string }>(
-        effect: Effect.Effect<A, E>,
-      ): Effect.Effect<A, E> =>
-        effect.pipe(
-          onFailureOrDefect((cause) =>
-            input
-              .onFailure(failureWords(cause), Option.getOrUndefined(Cause.findErrorOption(cause)))
-              .pipe(
-                Effect.ignore({
-                  log: "Warn",
-                  message: "session engine: a provisioning failure was not reported",
-                }),
-              ),
-          ),
-        );
       // Before anything is read for the mounts: what they would hold passes the gate first.
       yield* refuseWorkspaceRepositories(project, ownerUserId).pipe(report);
       // What rides beside the worktree (plan §17, 2026-08-01): selected
@@ -901,6 +906,74 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
         clusterBindingNames,
         clusterServiceAccount: clusterBindings.serviceAccount,
       };
+      return {
+        selectedReferences,
+        declaredMounts,
+        linkedProjects,
+        workspaceMounts,
+        workspaceImage,
+        personLaunch,
+        dotfilesRepository,
+        dotfilesSnapshotSha,
+        dotfilesArchives,
+        dotfilesNotApplied,
+        launchPolicy,
+        brokered,
+        networkPolicy,
+        secretEnv,
+        clusterBindings,
+        clusterBindingNames,
+        env,
+        scopeRuntime,
+        executorScope,
+        captureSource,
+        unbindScope,
+        workspaceEnv,
+        environmentManifest,
+      };
+    });
+
+    const provisionWorkspace = Effect.fn("SessionEngine.provisionWorkspace")(function* (
+      input: ProvisionWorkspaceInput,
+    ) {
+      const { project, sessionId, socketDir, shape, ownerUserId } = input;
+      // The project's own image. What a runtime can run is sealant's to say: it refuses a create
+      // it cannot run, before anything is reserved (sealant#633).
+      // The Boat account this workspace runs in and is billed to, for its whole life: the
+      // owner's own key in the organization (SLNT-797), else the organization's (SLNT-790), else
+      // none (the server's). A standby asks as its owner, the person whose launch claims it.
+      const boatKey =
+        input.runtime === "boat"
+          ? yield* boatKeys.launchKey(project.organizationId, ownerUserId)
+          : null;
+      const boatAccountId = boatKey?.sealantBoatAccountId ?? null;
+      const launchLayout = input.layout?.launch ?? input.standbyPerson ?? SHARED_AS_BEFORE;
+      const report = reportFailuresTo(input.onFailure);
+      const {
+        selectedReferences,
+        declaredMounts,
+        linkedProjects,
+        workspaceMounts,
+        workspaceImage,
+        personLaunch,
+        dotfilesRepository,
+        dotfilesSnapshotSha,
+        dotfilesArchives,
+        dotfilesNotApplied,
+        launchPolicy,
+        brokered,
+        networkPolicy,
+        secretEnv,
+        clusterBindings,
+        clusterBindingNames,
+        env,
+        scopeRuntime,
+        executorScope,
+        captureSource,
+        unbindScope,
+        workspaceEnv,
+        environmentManifest,
+      } = yield* resolveLaunchInputs(input, report);
       // The capture owner map of a person launch (docs/adr/0016, decision 8), on its capture
       // source: sealantd restores each person's saved directory as theirs and the worktree to
       // the group. A shared launch sends none, and builds or reads nothing for one.
