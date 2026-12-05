@@ -113,13 +113,31 @@ export function RemovedProjectRow({
       queryClient.invalidateQueries({ queryKey: trpc.projects.list.queryKey() }),
       queryClient.invalidateQueries({ queryKey: trpc.projects.removed.queryKey() }),
     ]);
-  const restore = useMutation(trpc.projects.restore.mutationOptions({ onSuccess: refresh }));
+  const [purging, setPurging] = useState(false);
+  // What follows a restore or a purge runs in the mutation's own callbacks, never in `mutate()`'s:
+  // reading the lists again drops this row, and TanStack Query skips a `mutate()` call's callbacks
+  // once the component that made it is gone, so the confirmation went missing (SLNT-1322).
+  const restore = useMutation(
+    trpc.projects.restore.mutationOptions({
+      onSuccess: (restored) => {
+        onRestored(restored.name);
+        return refresh();
+      },
+    }),
+  );
   // A purge that fails has still begun (restore is refused from then on): read both lists again.
-  const purge = useMutation(trpc.projects.purge.mutationOptions({ onSettled: refresh }));
+  const purge = useMutation(
+    trpc.projects.purge.mutationOptions({
+      onSuccess: () => {
+        setPurging(false);
+        onPurged?.();
+      },
+      onSettled: refresh,
+    }),
+  );
   // The name was taken since: restore asks for another.
   const conflict = restore.isError && refusalTagOf(restore.error) === "ProjectNameConflict";
   const [newName, setNewName] = useState(project.name);
-  const [purging, setPurging] = useState(false);
   const [confirm, setConfirm] = useState("");
   const size = phone ? "touch" : "sm";
   const stopped = project.state !== "removed";
@@ -142,12 +160,7 @@ export function RemovedProjectRow({
                 variant="secondary"
                 size={size}
                 disabled={restore.isPending || purge.isPending}
-                onClick={() =>
-                  restore.mutate(
-                    { id: project.id },
-                    { onSuccess: (restored) => onRestored(restored.name) },
-                  )
-                }
+                onClick={() => restore.mutate({ id: project.id })}
               >
                 {restore.isPending ? "Restoring…" : "Restore"}
               </Button>
@@ -178,10 +191,7 @@ export function RemovedProjectRow({
           className="flex flex-wrap items-end gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            restore.mutate(
-              { id: project.id, name: newName.trim() },
-              { onSuccess: (restored) => onRestored(restored.name) },
-            );
+            restore.mutate({ id: project.id, name: newName.trim() });
           }}
         >
           <Field data-invalid className="min-w-0 max-w-96 flex-1 basis-60">
@@ -226,17 +236,7 @@ export function RemovedProjectRow({
               variant="destructive"
               size={phone ? "touch" : "default"}
               disabled={confirm !== project.name || purge.isPending}
-              onClick={() =>
-                purge.mutate(
-                  { id: project.id, confirm },
-                  {
-                    onSuccess: () => {
-                      setPurging(false);
-                      onPurged?.();
-                    },
-                  },
-                )
-              }
+              onClick={() => purge.mutate({ id: project.id, confirm })}
             >
               {purge.isPending ? "Purging…" : "Purge project"}
             </Button>
