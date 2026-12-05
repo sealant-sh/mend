@@ -158,6 +158,7 @@ import { ConversationCarries } from "./provisioning/conversation-carry.ts";
 import { ConversationStarts } from "./provisioning/conversation-start.ts";
 import { ExecutorPrep } from "./provisioning/executor-prep.ts";
 import { LaunchSteps } from "./provisioning/launch-steps.ts";
+import { LinkedProjects } from "./provisioning/linked-projects.ts";
 import { PersonDeliveries } from "./provisioning/person-delivery.ts";
 import { PersonDotfiles } from "./provisioning/person-dotfiles.ts";
 import { PersonalMcpDelivery } from "./provisioning/personal-mcp.ts";
@@ -248,6 +249,7 @@ type SessionLaunchesRequirementsNoDeps =
   | WorkspaceFiles
   | LaunchSteps
   | PersonDotfiles
+  | LinkedProjects
   | WorkspaceCreates
   | ExecutorPrep
   | SecretFilesDelivery
@@ -748,7 +750,8 @@ export class SessionLaunches extends Context.Service<SessionLaunches, SessionLau
           WorkspaceFiles.layer,
           LaunchSteps.layer,
           PersonDotfiles.layer,
-          WorkspaceCreates.layer,
+          LinkedProjects.layer,
+          Layer.mergeAll(LinkedProjects.layer, WorkspaceCreates.layer),
           ExecutorPrep.layer,
           SecretFilesDelivery.layer,
           SkillsDelivery.layer,

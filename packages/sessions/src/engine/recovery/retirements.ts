@@ -114,7 +114,7 @@ import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
-import { platformShape } from "../provisioning/workspace-create.ts";
+import { platformShape } from "../provisioning/workspace-inputs.ts";
 import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";

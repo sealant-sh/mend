@@ -118,19 +118,20 @@ import { ConversationCarries } from "../provisioning/conversation-carry.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import { setupSkippedWords, ExecutorPrep } from "../provisioning/executor-prep.ts";
 import { LaunchSteps } from "../provisioning/launch-steps.ts";
+import { LinkedProjects } from "../provisioning/linked-projects.ts";
 import { type PersonDelivered, PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
 import { SecretFilesDelivery } from "../provisioning/secret-files-delivery.ts";
 import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
 import { SkillsDelivery } from "../provisioning/skills-delivery.ts";
+import { WorkspaceCreates } from "../provisioning/workspace-create.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import {
   platformShape,
   standbyOwnerMapOf,
   withDotfilesNotApplied,
-  WorkspaceCreates,
-} from "../provisioning/workspace-create.ts";
-import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
+} from "../provisioning/workspace-inputs.ts";
 import {
   SessionBusyError,
   CapturesNotSavedError,
@@ -364,8 +365,8 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       awaitBootstrap,
       watchBootstrap,
     } = yield* PersonDotfiles;
-    const { refuseWorkspaceRepositories, provisionWorkspace, bindLinkedProjects } =
-      yield* WorkspaceCreates;
+    const { refuseWorkspaceRepositories, bindLinkedProjects } = yield* LinkedProjects;
+    const { provisionWorkspace } = yield* WorkspaceCreates;
     const { timeLaunchStep, displayOfLaunch } = yield* LaunchSteps;
     const { prepareExecutor } = yield* ExecutorPrep;
     const {

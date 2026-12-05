@@ -106,9 +106,11 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionLaunches } from "../launches.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
+import { LinkedProjects } from "../provisioning/linked-projects.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
-import { platformShape, WorkspaceCreates } from "../provisioning/workspace-create.ts";
+import { WorkspaceCreates } from "../provisioning/workspace-create.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
+import { platformShape } from "../provisioning/workspace-inputs.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** What a standby workspace is made from (a project's inputs and the layout a fresh launch would get), and the standby itself provisioned. */
@@ -217,6 +219,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | SessionPrincipals
     | LaunchRegistry
     | ExecutorLayouts
+    | LinkedProjects
     | WorkspaceCreates
     | WorkspaceFiles
     | PersonDotfiles
@@ -242,7 +245,8 @@ export class HotWorkspaceInputs extends Context.Service<
     const { newWorktreeRuntime, capture } = yield* SessionPrincipals;
     const { standbyLogins } = yield* LaunchRegistry;
     const { layoutSteps } = yield* ExecutorLayouts;
-    const { declaredMountsOf, resolveLinkedProjects, provisionWorkspace } = yield* WorkspaceCreates;
+    const { declaredMountsOf, resolveLinkedProjects } = yield* LinkedProjects;
+    const { provisionWorkspace } = yield* WorkspaceCreates;
     const { appendWorkspaceNote } = yield* WorkspaceFiles;
     const { dotfilesNotPerPerson } = yield* PersonDotfiles;
     const { socketApiFor } = yield* SessionLaunches;
@@ -562,6 +566,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | SessionPrincipals
     | LaunchRegistry
     | ExecutorLayouts
+    | LinkedProjects
     | WorkspaceCreates
     | WorkspaceFiles
     | PersonDotfiles
@@ -647,7 +652,8 @@ export class HotWorkspaceInputs extends Context.Service<
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
-          WorkspaceCreates.layer,
+          LinkedProjects.layer,
+          Layer.mergeAll(LinkedProjects.layer, WorkspaceCreates.layer),
           WorkspaceFiles.layer,
           PersonDotfiles.layer,
           SessionPrincipals.layer,
