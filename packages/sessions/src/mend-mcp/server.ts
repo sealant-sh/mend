@@ -141,18 +141,20 @@ export class MendMcp extends Context.Service<
     readonly endSession: (sessionId: SessionId) => Effect.Effect<void>;
   }
 >()("@mend/sessions/MendMcp") {
+  // Both suspended: `mendMcpServing` names `MendMcp`, which is not initialized while this class's
+  // statics are.
   static readonly layer: Layer.Layer<
     MendMcp,
     Config.ConfigError,
     SessionChannelRegistry | MendMcpServices
-  > = mendMcpServing(MEND_TOOLKITS);
+  > = Layer.suspend(() => mendMcpServing(MEND_TOOLKITS));
 
   /** Mend's MCP server in a process that builds no `Screens` (MEND_MODE=worker). */
   static readonly layerWithoutScreens: Layer.Layer<
     MendMcp,
     Config.ConfigError,
     SessionChannelRegistry | SessionPages | ExecutorCallRelay | AccessPolicies
-  > = mendMcpServing(MEND_TOOLKITS_WITHOUT_SCREENS);
+  > = Layer.suspend(() => mendMcpServing(MEND_TOOLKITS_WITHOUT_SCREENS));
 }
 
 // Effect's HTTP MCP transport keeps every session until a DELETE, and a killed bridge sends none.

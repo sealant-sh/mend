@@ -111,12 +111,16 @@ export class CaptureSeals extends Context.Service<
     sealedCompletion: () => Effect.succeed(null),
   });
 
-  /** `makeCaptureSealsStore` on Effect's wall clock: what the API provides beside the capture store. */
+  /**
+   * `makeCaptureSealsStore` on Effect's wall clock: what the API provides beside the capture store.
+   * Suspended because the factory names `CaptureSeals`, which is not initialized while this class's
+   * statics are.
+   */
   static readonly layer: Layer.Layer<
     CaptureSeals,
     never,
     BlobStore | CaptureChainsRepo | CaptureSealsRepo | CaptureUploadAuthorityRepo
-  > = makeCaptureSealsStore();
+  > = Layer.suspend(() => makeCaptureSealsStore());
 }
 
 /**
