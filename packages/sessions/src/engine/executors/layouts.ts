@@ -293,7 +293,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
           if (capture === null || session.sealantWorkspaceId === null) return true;
           if (executor === null || executor.sealantWorkspaceId !== session.sealantWorkspaceId)
             return false;
-          const lease = yield* capture.repo.leaseOf(session.worktreeId);
+          const lease = yield* capture.chains.leaseOf(session.worktreeId);
           const launch = yield* sessions.executorLaunchOf(executor.id);
           return (
             lease !== null &&

@@ -17,6 +17,7 @@ import {
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId, type WorkspaceImage, type WorktreeId } from "@mend/domain";
 import { type SessionPurpose, type LinuxIdentity } from "@mend/domain/workbench";
@@ -512,6 +513,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

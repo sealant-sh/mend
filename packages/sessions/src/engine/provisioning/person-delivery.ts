@@ -27,6 +27,7 @@ import {
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type WorktreeId, SealantWorkspaceId } from "@mend/domain";
 import { type Session } from "@mend/domain/workbench";
@@ -165,7 +166,7 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
       head: (worktreeId: WorktreeId) =>
         capture === null
           ? Effect.succeed(null)
-          : capture.repo
+          : capture.chains
               .headOf(worktreeId)
               .pipe(
                 Effect.map((chain) =>
@@ -395,6 +396,7 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

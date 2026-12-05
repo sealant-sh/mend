@@ -4,7 +4,13 @@ import * as http from "node:http";
 import * as path from "node:path";
 
 import { it as effectIt } from "@effect/vitest";
-import { CaptureStoreRepo, CheckpointsRepo, SessionNotFoundError, StoreRefsRepo } from "@mend/db";
+import {
+  CheckpointsRepo,
+  SessionNotFoundError,
+  StoreRefsRepo,
+  CaptureChainsRepo,
+  CaptureRetentionRepo,
+} from "@mend/db";
 import { Sha, WorktreeId } from "@mend/domain";
 import { Project } from "@mend/domain/workbench";
 import { CapturesBehindError, ChangeActions, LaunchActions } from "@mend/sessions";
@@ -796,7 +802,8 @@ describe("a capture-backed landing's checkpoint", () => {
       Layer.provide(
         Layer.mergeAll(
           engine,
-          Layer.mock(CaptureStoreRepo, {}),
+          Layer.mock(CaptureChainsRepo, {}),
+          Layer.mock(CaptureRetentionRepo, {}),
           Layer.mock(BlobStore, { identity: "test" }),
           Layer.mock(GitOpsRunner, {}),
           Layer.mock(StoreRefsRepo, {}),
@@ -833,7 +840,8 @@ describe("a capture-backed landing's checkpoint", () => {
       Layer.provide(
         Layer.mergeAll(
           engine,
-          Layer.mock(CaptureStoreRepo, {}),
+          Layer.mock(CaptureChainsRepo, {}),
+          Layer.mock(CaptureRetentionRepo, {}),
           Layer.mock(BlobStore, { identity: "test" }),
           Layer.mock(GitOpsRunner, {}),
           Layer.mock(StoreRefsRepo, {}),

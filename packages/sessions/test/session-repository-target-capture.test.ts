@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, StoreRefsRepo } from "@mend/db";
+import { CaptureChainsRepo, StoreRefsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import { WORKTREE_TREE_REF, INDEX_TREE_REF, packIdxKeyOf, sha256Hex, git } from "@mend/store";
@@ -48,7 +48,7 @@ it.each(
       await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
-            const captures = yield* CaptureStoreRepo;
+            const captures = yield* CaptureChainsRepo;
             const refs = yield* StoreRefsRepo;
             const repo = yield* SessionRepository;
             yield* captures.init(sourceId);

@@ -1,4 +1,4 @@
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Effect } from "effect";
@@ -16,7 +16,7 @@ describe("memory capture-store fixture", () => {
       const worktree = WorktreeId.make("memory-clock-worktree");
       return Effect.gen(function* () {
         const clock = yield* Clock.Clock;
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(worktree);
         yield* repo.claim(worktree, "session-1", 30, "launch-1");
         expect((yield* repo.leaseOf(worktree))?.expiresAt).toEqual(new Date(30_000));
@@ -40,7 +40,7 @@ describe("memory capture-store fixture", () => {
       world.clock.now = () => 0;
       const worktree = WorktreeId.make("memory-lease-worktree");
       return Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(worktree);
         yield* repo.claim(worktree, "session-1", 0, "launch-new");
         const refused = yield* repo

@@ -95,6 +95,7 @@ import {
   SessionAdmissionId,
   makeEventPublisherMemory,
   EngineLease,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   defaultWorkspaceImage,
@@ -4623,7 +4624,13 @@ export const withPreparedEngineEffect = <B, A, E>(
             : recordingTokens(options.tokenEvents)),
       ),
       Layer.provide(deploymentLayer),
-      Layer.provide(captureRuntimeLayer),
+      Layer.provide(
+        Layer.merge(
+          captureRuntimeLayer,
+          // The engine prices a session's byte budget from the store's packs; off, it reads none.
+          options.captured?.layer ?? Layer.mock(CaptureRetentionRepo, {}),
+        ),
+      ),
       Layer.provide(
         // One merged provide: `pipe` is typed to 20 operators and this list outgrew it.
         Layer.mergeAll(

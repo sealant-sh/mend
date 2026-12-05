@@ -1,4 +1,9 @@
-import { type CaptureRow, CaptureStoreRepo } from "@mend/db";
+import {
+  type CaptureRow,
+  CaptureChainsRepo,
+  CaptureSealsRepo,
+  CaptureUploadAuthorityRepo,
+} from "@mend/db";
 import { BlobStore, type CaptureManifest, keysNeededBy } from "@mend/store";
 import { Effect } from "effect";
 
@@ -44,7 +49,9 @@ type PlanOf =
 export const makePlanGet = (session: SessionContext) => {
   const {
     channel: {
-      repo,
+      chains,
+      sealRecords,
+      uploadAuthority,
       blobs,
       policy,
       sources,
@@ -125,13 +132,15 @@ export const makePlanGet = (session: SessionContext) => {
       if (planned === undefined) return manifest;
       const { final_seal: _unstanding, ...unsealed } = manifest;
       const recorded = planned.complete
-        ? yield* repo.sealedCompletion(worktreeId, planned.executor, planned.epoch)
+        ? yield* sealRecords.sealedCompletion(worktreeId, planned.executor, planned.epoch)
         : null;
       const standing =
         recorded === null || recorded.captureId !== head.id
           ? null
           : yield* sealStandingOf(recorded, epochMillis).pipe(
-              Effect.provideService(CaptureStoreRepo, repo),
+              Effect.provideService(CaptureChainsRepo, chains),
+              Effect.provideService(CaptureSealsRepo, sealRecords),
+              Effect.provideService(CaptureUploadAuthorityRepo, uploadAuthority),
               Effect.provideService(BlobStore, blobs),
             );
       if (standing?.state === "standing") return manifest;
@@ -154,7 +163,7 @@ export const makePlanGet = (session: SessionContext) => {
     yield* noteUploadAnswers(launchId, input);
     const asked = input.epoch ?? 0;
     const reads = readerFormatOf(input);
-    const lease = yield* repo.leaseOf(worktreeId);
+    const lease = yield* chains.leaseOf(worktreeId);
     let held: number | null = null;
     if (lease !== null && lease.live && heldByAnother(lease)) {
       // Another executor holds it: a second executor for a leased worktree is refused
@@ -181,7 +190,7 @@ export const makePlanGet = (session: SessionContext) => {
     // the plan holds is refused before it holds the lease, fences anyone, or is handed a
     // manifest it would misread. Nothing can register between this read and the claim — a
     // register needs the live lease the claim below is the only way to take.
-    const chain = yield* repo.headOf(worktreeId);
+    const chain = yield* chains.headOf(worktreeId);
     const head = chain?.head ?? null;
     const stored = head === null ? null : yield* readManifest(head);
     // Only a plan that lays the head down checks it (review 2026-09-28 (14) #2). The launch
@@ -249,7 +258,7 @@ export const makePlanGet = (session: SessionContext) => {
       epoch = held;
     } else {
       // Not held: this plan is the claim (start, pickup, replacement — one path).
-      const claimed = yield* repo.claim(worktreeId, scope.executorId, undefined, launchId).pipe(
+      const claimed = yield* chains.claim(worktreeId, scope.executorId, undefined, launchId).pipe(
         Effect.mapError(
           () =>
             new CaptureRouteError({

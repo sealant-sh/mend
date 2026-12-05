@@ -9,11 +9,13 @@ import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  type RegisterCapture,
-  CaptureStoreRepo,
-  CaptureStoreRepoLive,
-} from "../src/repos/capture-store.ts";
+import { type RegisterCapture } from "../src/repos/capture-store.ts";
+import { CaptureChainsRepo } from "../src/repos/capture-store/capture-chains.ts";
+import { CaptureRetentionRepo } from "../src/repos/capture-store/capture-retention.ts";
+import { CaptureSealsRepo } from "../src/repos/capture-store/capture-seals.ts";
+import { CaptureSummariesRepo } from "../src/repos/capture-store/capture-summaries.ts";
+import { CaptureUploadAuthorityRepo } from "../src/repos/capture-store/capture-upload-authority.ts";
+import { CaptureStoreReposLayer } from "../src/repos/capture-store/index.ts";
 import { StoreRefsRepo, StoreRefsRepoLive } from "../src/repos/store-refs.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -36,7 +38,7 @@ const scratchLayer = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
   transformQueryNames: Str.camelToSnake,
 });
-const reposLayer = Layer.mergeAll(CaptureStoreRepoLive, StoreRefsRepoLive).pipe(
+const reposLayer = Layer.mergeAll(CaptureStoreReposLayer, StoreRefsRepoLive).pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 
@@ -49,22 +51,42 @@ const repeatableReadPg = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
   transformQueryNames: Str.camelToSnake,
 });
-const publisherLayer = CaptureStoreRepoLive.pipe(
+const publisherLayer = CaptureStoreReposLayer.pipe(
   Layer.provide(MendDBLive.pipe(Layer.provideMerge(repeatableReadPg))),
 );
-const publish = (input: Parameters<CaptureStoreRepo["Service"]["publishObservedSummary"]>[0]) =>
+const publish = (input: Parameters<CaptureSummariesRepo["Service"]["publishObservedSummary"]>[0]) =>
   // A fresh memoization boundary also prevents reuse of the holder's repository/client.
-  Effect.flatMap(CaptureStoreRepo, (repo) => repo.publishObservedSummary(input)).pipe(
+  Effect.flatMap(CaptureSummariesRepo, (repo) => repo.publishObservedSummary(input)).pipe(
     Effect.provide(Layer.fresh(publisherLayer)),
   );
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 const provided = <A, E>(
-  effect: Effect.Effect<A, E, CaptureStoreRepo | StoreRefsRepo | SqlClient.SqlClient>,
+  effect: Effect.Effect<
+    A,
+    E,
+    | CaptureSummariesRepo
+    | CaptureChainsRepo
+    | CaptureRetentionRepo
+    | CaptureSealsRepo
+    | CaptureUploadAuthorityRepo
+    | StoreRefsRepo
+    | SqlClient.SqlClient
+  >,
 ) => effect.pipe(Effect.provide(reposLayer));
 const run = <A, E>(
-  effect: Effect.Effect<A, E, CaptureStoreRepo | StoreRefsRepo | SqlClient.SqlClient>,
+  effect: Effect.Effect<
+    A,
+    E,
+    | CaptureSummariesRepo
+    | CaptureChainsRepo
+    | CaptureRetentionRepo
+    | CaptureSealsRepo
+    | CaptureUploadAuthorityRepo
+    | StoreRefsRepo
+    | SqlClient.SqlClient
+  >,
 ) => Effect.runPromise(provided(effect).pipe(Effect.scoped));
 
 const PROJECT = ProjectId.make("proj-cap");
@@ -72,7 +94,7 @@ let worktreeSeq = 0;
 /** A fresh worktree row + its lease and chain rows. */
 const freshWorktree = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;
-  const repo = yield* CaptureStoreRepo;
+  const repo = yield* CaptureChainsRepo;
   worktreeSeq += 1;
   const id = WorktreeId.make(`wt-${process.pid}-${worktreeSeq}`);
   yield* sql`
@@ -156,7 +178,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("claim: concurrent claimers — exactly one wins, and it is epoch 1", async () => {
     const outcomes = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const worktreeId = yield* freshWorktree;
         const results = yield* Effect.forEach(
           Array.from({ length: 8 }, (_, i) => `exec-${i}`),
@@ -188,7 +210,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
     const outcome = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const worktreeId = yield* freshWorktree;
         const claimed = (executor: string) =>
           repo.claim(worktreeId, executor).pipe(
@@ -222,7 +244,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const worktreeId = yield* freshWorktree;
         const holder = { executorId: "guard-executor", launchId: "guard-launch" };
         const { epoch } = yield* repo.claim(worktreeId, holder.executorId, 3600, holder.launchId);
@@ -287,7 +309,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
           const result = yield* provided(
             Effect.gen(function* () {
               const sql = yield* SqlClient.SqlClient;
-              const repo = yield* CaptureStoreRepo;
+              const repo = yield* CaptureChainsRepo;
               const worktreeId = yield* freshWorktree;
               const holder = { executorId: "guard-lock", launchId: "guard-lock-launch" };
               const { epoch } = yield* repo.claim(
@@ -360,7 +382,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("heartbeat renews only under the holder's epoch; release lets the next claimer in", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const worktreeId = yield* freshWorktree;
         const { epoch } = yield* repo.claim(worktreeId, "exec-a");
         const wrong = yield* repo.heartbeat(worktreeId, epoch + 1);
@@ -393,7 +415,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("a lapsed lease is not an end: another executor waits for the release, which fences the holder", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const worktreeId = yield* freshWorktree;
         const first = yield* repo.claim(worktreeId, "exec-a", 0);
         // exec-a's heartbeat lapsed (a partition): it may still be running with work unshipped.
@@ -438,7 +460,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("register: the CAS advances the chain; stale epoch, wrong parent and moved head are 409s; a lost ack is not", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const worktreeId = yield* freshWorktree;
         const { epoch } = yield* repo.claim(worktreeId, "exec-a");
         const zero = captureInput(worktreeId, 0, null, epoch);
@@ -488,21 +510,28 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("summaries are accepted only against the chain head; the observed pass restamps them", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSummaries = yield* CaptureSummariesRepo;
         const worktreeId = yield* freshWorktree;
-        const { epoch } = yield* repo.claim(worktreeId, "exec-a");
+        const { epoch } = yield* captureChains.claim(worktreeId, "exec-a");
         const zero = captureInput(worktreeId, 0, null, epoch);
-        yield* repo.register(zero);
+        yield* captureChains.register(zero);
         const one = captureInput(worktreeId, 1, zero.id, epoch);
-        yield* repo.register(one);
-        const forOld = yield* tagOf(repo.acceptSummary(worktreeId, zero.id, "changes/x/0"));
-        const forHead = yield* tagOf(repo.acceptSummary(worktreeId, one.id, "changes/x/1"));
-        const again = yield* tagOf(repo.acceptSummary(worktreeId, one.id, "changes/x/1b"));
+        yield* captureChains.register(one);
+        const forOld = yield* tagOf(
+          captureSummaries.acceptSummary(worktreeId, zero.id, "changes/x/0"),
+        );
+        const forHead = yield* tagOf(
+          captureSummaries.acceptSummary(worktreeId, one.id, "changes/x/1"),
+        );
+        const again = yield* tagOf(
+          captureSummaries.acceptSummary(worktreeId, one.id, "changes/x/1b"),
+        );
         const forUnknown = yield* tagOf(
-          repo.acceptSummary(worktreeId, "never-landed", "changes/x/9"),
+          captureSummaries.acceptSummary(worktreeId, "never-landed", "changes/x/9"),
         );
         const publishCapture = (captureId: string) =>
-          repo.publishObservedSummary({
+          captureSummaries.publishObservedSummary({
             worktreeId,
             captureId,
             baseSha: Sha.make("a".repeat(40)),
@@ -547,13 +576,14 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
       Effect.gen(function* () {
         const result = yield* provided(
           Effect.gen(function* () {
-            const repo = yield* CaptureStoreRepo;
+            const captureChains = yield* CaptureChainsRepo;
+            const captureSummaries = yield* CaptureSummariesRepo;
             const sql = yield* SqlClient.SqlClient;
             const worktreeId = yield* freshWorktree;
-            const { epoch } = yield* repo.claim(worktreeId, "publisher-holder");
+            const { epoch } = yield* captureChains.claim(worktreeId, "publisher-holder");
             const zero = captureInput(worktreeId, 0, null, epoch);
-            yield* repo.register(zero);
-            yield* repo.acceptSummary(worktreeId, zero.id, "claimed-original");
+            yield* captureChains.register(zero);
+            yield* captureSummaries.acceptSummary(worktreeId, zero.id, "claimed-original");
             const locked = yield* Deferred.make<void>();
             const release = yield* Deferred.make<void>();
             const holder = yield* Effect.forkChild(
@@ -562,8 +592,8 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
                   if (changed === "base")
                     yield* sql`UPDATE worktrees SET base_sha = ${"b".repeat(40)} WHERE id = ${worktreeId}`;
                   if (changed === "head")
-                    yield* repo.register(captureInput(worktreeId, 1, zero.id, epoch));
-                  if (changed === "fsck") yield* repo.setGitFsck(zero.id, "failed");
+                    yield* captureChains.register(captureInput(worktreeId, 1, zero.id, epoch));
+                  if (changed === "fsck") yield* captureSummaries.setGitFsck(zero.id, "failed");
                   if (changed === "summary")
                     yield* sql`UPDATE capture_summaries SET state = 'observed', key = 'other-winner' WHERE capture_id = ${zero.id}`;
                   yield* Deferred.succeed(locked, undefined);
@@ -593,8 +623,8 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
             return {
               waited,
               accepted,
-              summary: yield* repo.summaryOf(zero.id),
-              head: yield* repo.headOf(worktreeId),
+              summary: yield* captureSummaries.summaryOf(zero.id),
+              head: yield* captureChains.headOf(worktreeId),
             };
           }),
         );
@@ -613,12 +643,13 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("one independent publisher wins and its key/state commit together", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSummaries = yield* CaptureSummariesRepo;
         const worktreeId = yield* freshWorktree;
-        const { epoch } = yield* repo.claim(worktreeId, "executor");
+        const { epoch } = yield* captureChains.claim(worktreeId, "executor");
         const zero = captureInput(worktreeId, 0, null, epoch);
-        yield* repo.register(zero);
-        yield* repo.acceptSummary(worktreeId, zero.id, "claimed");
+        yield* captureChains.register(zero);
+        yield* captureSummaries.acceptSummary(worktreeId, zero.id, "claimed");
         const accepted = yield* Effect.forEach(
           ["observed-one", "observed-two"],
           (key) =>
@@ -627,7 +658,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
             ),
           { concurrency: "unbounded" },
         );
-        return { accepted, row: yield* repo.summaryOf(zero.id) };
+        return { accepted, row: yield* captureSummaries.summaryOf(zero.id) };
       }),
     );
     const winners = result.accepted.filter((attempt) => attempt.accepted);
@@ -639,24 +670,30 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("refuses missing summary/worktree and ambient transactions without publishing", async () => {
     await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSummaries = yield* CaptureSummariesRepo;
         const sql = yield* SqlClient.SqlClient;
         const worktreeId = yield* freshWorktree;
-        const { epoch } = yield* repo.claim(worktreeId, "executor");
+        const { epoch } = yield* captureChains.claim(worktreeId, "executor");
         const zero = captureInput(worktreeId, 0, null, epoch);
-        yield* repo.register(zero);
+        yield* captureChains.register(zero);
         const input = { worktreeId, captureId: zero.id, baseSha: sha("a"), key: "observed" };
-        expect(yield* repo.publishObservedSummary(input)).toBe(false);
-        yield* repo.acceptSummary(worktreeId, zero.id, "claimed");
-        const nested = yield* Effect.exit(sql.withTransaction(repo.publishObservedSummary(input)));
+        expect(yield* captureSummaries.publishObservedSummary(input)).toBe(false);
+        yield* captureSummaries.acceptSummary(worktreeId, zero.id, "claimed");
+        const nested = yield* Effect.exit(
+          sql.withTransaction(captureSummaries.publishObservedSummary(input)),
+        );
         if (!Exit.isFailure(nested)) throw new Error("publication must own its transaction");
         expect(Cause.squash(nested.cause)).toMatchObject({
           message: "summary publication requires its own transaction",
         });
-        expect(yield* repo.summaryOf(zero.id)).toMatchObject({ key: "claimed", state: "claimed" });
+        expect(yield* captureSummaries.summaryOf(zero.id)).toMatchObject({
+          key: "claimed",
+          state: "claimed",
+        });
         yield* sql`DELETE FROM worktrees WHERE id = ${worktreeId}`;
-        expect(yield* repo.publishObservedSummary(input)).toBe(false);
-        expect(yield* repo.summaryOf(zero.id)).toBeNull();
+        expect(yield* captureSummaries.publishObservedSummary(input)).toBe(false);
+        expect(yield* captureSummaries.summaryOf(zero.id)).toBeNull();
       }),
     );
   });
@@ -664,7 +701,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("records packs idempotently by digest", async () => {
     const rows = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureRetentionRepo;
         const worktreeId = yield* freshWorktree;
         const key = `captures/${worktreeId}/1/packs/${"b".repeat(64)}`;
         yield* repo.recordPacks([
@@ -689,17 +726,21 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
       Effect.gen(function* () {
         const result = yield* provided(
           Effect.gen(function* () {
-            const repo = yield* CaptureStoreRepo;
+            const captureChains = yield* CaptureChainsRepo;
+            const captureRetention = yield* CaptureRetentionRepo;
             const sql = yield* SqlClient.SqlClient;
             const worktreeId = yield* freshWorktree;
             const key = `captures/${worktreeId}/1/packs/${"c".repeat(64)}`;
-            const { epoch } = yield* repo.claim(worktreeId, "exec", 3600);
+            const { epoch } = yield* captureChains.claim(worktreeId, "exec", 3600);
             const guardOf = Effect.map(
-              repo.referenceState([worktreeId], [key]),
+              captureRetention.referenceState([worktreeId], [key]),
               (state) => state.guards.get(worktreeId) ?? -1,
             );
             const zero = captureInput(worktreeId, 0, null, epoch);
-            yield* repo.register({ ...zero, guards: [{ worktreeId, guard: yield* guardOf }] });
+            yield* captureChains.register({
+              ...zero,
+              guards: [{ worktreeId, guard: yield* guardOf }],
+            });
 
             /** Hold the chain row in an open transaction until released, as a statement in flight. */
             const holdRow = (statement: Effect.Effect<unknown, unknown>) =>
@@ -729,14 +770,17 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
             const one = captureInput(worktreeId, 1, zero.id, epoch);
             const blockedRegister = yield* Effect.forkChild(
               reasonOf(
-                repo.register({ ...one, guards: [{ worktreeId, guard: readBeforeCondemn }] }),
+                captureChains.register({
+                  ...one,
+                  guards: [{ worktreeId, guard: readBeforeCondemn }],
+                }),
               ),
             );
             yield* Effect.sleep("300 millis");
             const registerWaited = blockedRegister.pollUnsafe() === undefined;
             yield* releaseCondemn;
             const registerOutcome = yield* Fiber.join(blockedRegister);
-            const headAfterCondemn = (yield* repo.headOf(worktreeId))?.headN;
+            const headAfterCondemn = (yield* captureChains.headOf(worktreeId))?.headN;
 
             // 2. A register holds the row (it moved the head and bumped the guard, uncommitted); a
             //    condemnation that read the guard before it waits, then re-reads the row and misses.
@@ -745,34 +789,41 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
               sql`UPDATE worktree_chain SET guard = guard + 1 WHERE worktree_id = ${worktreeId}`,
             );
             const blockedCondemn = yield* Effect.forkChild(
-              repo.condemn(worktreeId, readBeforeRegister, [key], claimOf("race")),
+              captureRetention.condemn(worktreeId, readBeforeRegister, [key], claimOf("race")),
             );
             yield* Effect.sleep("300 millis");
             const condemnWaited = blockedCondemn.pollUnsafe() === undefined;
             yield* releaseRegister;
             const condemnOutcome = yield* Fiber.join(blockedCondemn);
-            const tombstonesAfterRace = (yield* repo.referenceState([worktreeId], [key]))
-              .tombstones;
+            const tombstonesAfterRace = (yield* captureRetention.referenceState(
+              [worktreeId],
+              [key],
+            )).tombstones;
 
             // 3. In order: a condemnation lands, a register that read before it misses, one that
             //    reads after it sees the tombstone; once the bytes are gone, a register naming the
             //    key still misses — a condemned key never comes back (cross-repo decision 6).
             const before = yield* guardOf;
-            const condemned = yield* repo.condemn(worktreeId, before, [key], claimOf("order"));
-            const staleRegister = yield* reasonOf(
-              repo.register({ ...one, guards: [{ worktreeId, guard: before }] }),
+            const condemned = yield* captureRetention.condemn(
+              worktreeId,
+              before,
+              [key],
+              claimOf("order"),
             );
-            const seen = yield* repo.referenceState([worktreeId], [key]);
-            yield* repo.finishDeletion("order", [key]);
-            const gone = yield* repo.referenceState([worktreeId], [key]);
+            const staleRegister = yield* reasonOf(
+              captureChains.register({ ...one, guards: [{ worktreeId, guard: before }] }),
+            );
+            const seen = yield* captureRetention.referenceState([worktreeId], [key]);
+            yield* captureRetention.finishDeletion("order", [key]);
+            const gone = yield* captureRetention.referenceState([worktreeId], [key]);
             const revived = yield* reasonOf(
-              repo.register({
+              captureChains.register({
                 ...one,
                 guards: [{ worktreeId, guard: gone.guards.get(worktreeId) ?? -1 }],
                 names: [key],
               }),
             );
-            const after = yield* repo.referenceState([worktreeId], [key]);
+            const after = yield* captureRetention.referenceState([worktreeId], [key]);
             return {
               registerWaited,
               registerOutcome,
@@ -807,23 +858,24 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("deletion claims (0080): a condemned key never comes back — not while a claim holds, not once every pass finished, not once a claim lapsed (review 3 #2)", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureRetention = yield* CaptureRetentionRepo;
         const sql = yield* SqlClient.SqlClient;
         const worktreeId = yield* freshWorktree;
         const key = `captures/${worktreeId}/1/packs/${"e".repeat(64)}`;
-        const { epoch } = yield* repo.claim(worktreeId, "exec", 3600);
+        const { epoch } = yield* captureChains.claim(worktreeId, "exec", 3600);
         const guardOf = Effect.map(
-          repo.referenceState([worktreeId], [key]),
+          captureRetention.referenceState([worktreeId], [key]),
           (state) => state.guards.get(worktreeId) ?? -1,
         );
         const zero = captureInput(worktreeId, 0, null, epoch);
-        yield* repo.register({ ...zero, guards: [{ worktreeId, guard: yield* guardOf }] });
+        yield* captureChains.register({ ...zero, guards: [{ worktreeId, guard: yield* guardOf }] });
         const one = captureInput(worktreeId, 1, zero.id, epoch);
         const tryRevive = (objectKey: string, capture: RegisterCapture) =>
           Effect.gen(function* () {
-            const state = yield* repo.referenceState([worktreeId], [objectKey]);
+            const state = yield* captureRetention.referenceState([worktreeId], [objectKey]);
             return yield* reasonOf(
-              repo.register({
+              captureChains.register({
                 ...capture,
                 guards: [{ worktreeId, guard: state.guards.get(worktreeId) ?? -1 }],
                 names: [objectKey],
@@ -831,35 +883,56 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
               }),
             );
           });
-        const deletedOf = Effect.map(repo.referenceState([worktreeId], [key]), (state) =>
-          state.tombstones.map((tombstone) => tombstone.deleted),
+        const deletedOf = Effect.map(
+          captureRetention.referenceState([worktreeId], [key]),
+          (state) => state.tombstones.map((tombstone) => tombstone.deleted),
         );
 
         // Pass A condemns; pass B condemns the same key, deletes it, and finishes first.
-        yield* repo.condemn(worktreeId, yield* guardOf, [key], claimOf(`a-${worktreeId}`));
-        yield* repo.condemn(worktreeId, yield* guardOf, [key], claimOf(`b-${worktreeId}`));
-        yield* repo.finishDeletion(`b-${worktreeId}`, [key]);
+        yield* captureRetention.condemn(
+          worktreeId,
+          yield* guardOf,
+          [key],
+          claimOf(`a-${worktreeId}`),
+        );
+        yield* captureRetention.condemn(
+          worktreeId,
+          yield* guardOf,
+          [key],
+          claimOf(`b-${worktreeId}`),
+        );
+        yield* captureRetention.finishDeletion(`b-${worktreeId}`, [key]);
         const whileAHolds = yield* deletedOf;
         // The channel refuses on `deleted: false`; the CAS refuses the revive on its own too.
         const reviveWhileAHolds = yield* tryRevive(key, one);
-        const renewedA = yield* repo.renewDeletion(`a-${worktreeId}`, 3600);
-        yield* repo.finishDeletion(`a-${worktreeId}`, [key]);
+        const renewedA = yield* captureRetention.renewDeletion(`a-${worktreeId}`, 3600);
+        yield* captureRetention.finishDeletion(`a-${worktreeId}`, [key]);
         const afterA = yield* deletedOf;
-        const renewedAfterFinish = yield* repo.renewDeletion(`a-${worktreeId}`, 3600);
+        const renewedAfterFinish = yield* captureRetention.renewDeletion(`a-${worktreeId}`, 3600);
         const reviveAfterFinish = yield* tryRevive(key, one);
 
         // A crashed pass cannot renew its lapsed claim, and its condemned key cannot come back.
         const other = `captures/${worktreeId}/1/packs/${"f".repeat(64)}`;
-        yield* repo.condemn(worktreeId, yield* guardOf, [other], claimOf(`c-${worktreeId}`));
-        yield* repo.condemn(worktreeId, yield* guardOf, [other], claimOf(`d-${worktreeId}`));
-        yield* repo.finishDeletion(`d-${worktreeId}`, [other]);
+        yield* captureRetention.condemn(
+          worktreeId,
+          yield* guardOf,
+          [other],
+          claimOf(`c-${worktreeId}`),
+        );
+        yield* captureRetention.condemn(
+          worktreeId,
+          yield* guardOf,
+          [other],
+          claimOf(`d-${worktreeId}`),
+        );
+        yield* captureRetention.finishDeletion(`d-${worktreeId}`, [other]);
         yield* sql`
           UPDATE capture_deletion_claims SET expires_at = now() - interval '1 second'
            WHERE token = ${`c-${worktreeId}`}`;
-        const renewedLapsed = yield* repo.renewDeletion(`c-${worktreeId}`, 3600);
-        const lapsed = (yield* repo.referenceState([worktreeId], [other])).tombstones;
-        const headBefore = yield* repo.headOf(worktreeId);
-        const namesOf = Effect.map(repo.listChain(worktreeId), (captures) =>
+        const renewedLapsed = yield* captureRetention.renewDeletion(`c-${worktreeId}`, 3600);
+        const lapsed = (yield* captureRetention.referenceState([worktreeId], [other])).tombstones;
+        const headBefore = yield* captureChains.headOf(worktreeId);
+        const namesOf = Effect.map(captureChains.listChain(worktreeId), (captures) =>
           captures.map(({ id, manifestKey, sections }) => ({ id, manifestKey, sections })),
         );
         const namesBefore = yield* namesOf;
@@ -877,7 +950,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
           other,
           zero,
           headBefore,
-          headAfter: yield* repo.headOf(worktreeId),
+          headAfter: yield* captureChains.headOf(worktreeId),
           namesBefore,
           namesAfter: yield* namesOf,
         };
@@ -903,19 +976,26 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("seals (0083): a seal names the launch that sealed, recorded only while the lease names its session", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSeals = yield* CaptureSealsRepo;
         const worktreeId = yield* freshWorktree;
-        const { epoch } = yield* repo.claim(worktreeId, "session-1", 3600);
+        const { epoch } = yield* captureChains.claim(worktreeId, "session-1", 3600);
         const zero = captureInput(worktreeId, 0, null, epoch);
         // A launch of another session: the lease does not name it, nothing is sealed.
-        yield* repo.register({ ...zero, seal: { executorId: "launch-x", holder: "session-2" } });
-        const other = yield* repo.sealedCompletion(worktreeId, "launch-x", epoch);
+        yield* captureChains.register({
+          ...zero,
+          seal: { executorId: "launch-x", holder: "session-2" },
+        });
+        const other = yield* captureSeals.sealedCompletion(worktreeId, "launch-x", epoch);
         const one = captureInput(worktreeId, 1, zero.id, epoch);
-        yield* repo.register({ ...one, seal: { executorId: "launch-1", holder: "session-1" } });
+        yield* captureChains.register({
+          ...one,
+          seal: { executorId: "launch-1", holder: "session-1" },
+        });
         return {
           other,
-          byLaunch: yield* repo.sealedCompletion(worktreeId, "launch-1", epoch),
-          bySession: yield* repo.sealedCompletion(worktreeId, "session-1", epoch),
+          byLaunch: yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch),
+          bySession: yield* captureSeals.sealedCompletion(worktreeId, "session-1", epoch),
           oneId: one.id,
         };
       }),
@@ -932,15 +1012,16 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("a late seal (e2e8 F2): recorded on the head under its epoch while the lease names its launch; never on a capture the chain moved past, nor for another launch", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSeals = yield* CaptureSealsRepo;
         const worktreeId = yield* freshWorktree;
-        const { epoch } = yield* repo.claim(worktreeId, "session-1", 3600, "launch-1");
+        const { epoch } = yield* captureChains.claim(worktreeId, "session-1", 3600, "launch-1");
         const zero = captureInput(worktreeId, 0, null, epoch);
-        yield* repo.register(zero);
+        yield* captureChains.register(zero);
         const one = captureInput(worktreeId, 1, zero.id, epoch);
-        yield* repo.register(one);
+        yield* captureChains.register(one);
         const lateOf = (capture: RegisterCapture, executorId: string, holder: string) =>
-          repo.recordSeal({
+          captureSeals.recordSeal({
             worktreeId,
             epoch,
             captureId: capture.id,
@@ -954,10 +1035,10 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
         // Another launch of the holder, another holder: the lease names neither.
         const otherLaunch = yield* lateOf(one, "launch-2", "session-1");
         const otherHolder = yield* lateOf(one, "launch-1", "session-2");
-        const none = yield* repo.sealedCompletion(worktreeId, "launch-1", epoch);
+        const none = yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch);
         // The head, under the lease's own launch: recorded, stamped as sealantd stamped it.
         const recorded = yield* lateOf(one, "launch-1", "session-1");
-        const sealed = yield* repo.sealedCompletion(worktreeId, "launch-1", epoch);
+        const sealed = yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch);
         // Recording it again changes nothing.
         const again = yield* lateOf(one, "launch-1", "session-1");
         return { pastHead, otherLaunch, otherHolder, none, recorded, sealed, again, oneId: one.id };
@@ -980,14 +1061,18 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("seals (0087): a seal keeps where sealantd stamped it in the executor's own order, and none when it did not (review 2026-09-28 (6) #6)", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSeals = yield* CaptureSealsRepo;
         const worktreeId = yield* freshWorktree;
-        const { epoch } = yield* repo.claim(worktreeId, "session-1", 3600);
+        const { epoch } = yield* captureChains.claim(worktreeId, "session-1", 3600);
         const zero = captureInput(worktreeId, 0, null, epoch);
-        yield* repo.register({ ...zero, seal: { executorId: "launch-1", holder: "session-1" } });
-        const unstamped = yield* repo.sealedCompletion(worktreeId, "launch-1", epoch);
+        yield* captureChains.register({
+          ...zero,
+          seal: { executorId: "launch-1", holder: "session-1" },
+        });
+        const unstamped = yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch);
         const one = captureInput(worktreeId, 1, zero.id, epoch);
-        yield* repo.register({
+        yield* captureChains.register({
           ...one,
           seal: {
             executorId: "launch-1",
@@ -997,7 +1082,10 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
             observation: 41,
           },
         });
-        return { unstamped, stamped: yield* repo.sealedCompletion(worktreeId, "launch-1", epoch) };
+        return {
+          unstamped,
+          stamped: yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch),
+        };
       }),
     );
     expect(result.unstamped).toMatchObject({
@@ -1017,31 +1105,49 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("put authority and re-verified seals (0089): the latest URL expiry per epoch; a seal's re-verification and void, reset by a newer seal (review 2026-09-28 (7) #8)", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureUploadAuthority = yield* CaptureUploadAuthorityRepo;
+        const captureSeals = yield* CaptureSealsRepo;
         const worktreeId = yield* freshWorktree;
-        const { epoch } = yield* repo.claim(worktreeId, "session-1", 3600);
-        const none = yield* repo.putAuthorityUntil(worktreeId, epoch);
+        const { epoch } = yield* captureChains.claim(worktreeId, "session-1", 3600);
+        const none = yield* captureUploadAuthority.putAuthorityUntil(worktreeId, epoch);
         const later = new Date("2026-09-28T01:20:00.000Z");
         const earlier = new Date("2026-09-28T01:05:00.000Z");
-        yield* repo.recordPutAuthority(worktreeId, epoch, later);
-        yield* repo.recordPutAuthority(worktreeId, epoch, earlier);
-        const kept = yield* repo.putAuthorityUntil(worktreeId, epoch);
-        const otherEpoch = yield* repo.putAuthorityUntil(worktreeId, epoch + 1);
+        yield* captureUploadAuthority.recordPutAuthority(worktreeId, epoch, later);
+        yield* captureUploadAuthority.recordPutAuthority(worktreeId, epoch, earlier);
+        const kept = yield* captureUploadAuthority.putAuthorityUntil(worktreeId, epoch);
+        const otherEpoch = yield* captureUploadAuthority.putAuthorityUntil(worktreeId, epoch + 1);
         const zero = captureInput(worktreeId, 0, null, epoch);
-        yield* repo.register({ ...zero, seal: { executorId: "launch-1", holder: "session-1" } });
+        yield* captureChains.register({
+          ...zero,
+          seal: { executorId: "launch-1", holder: "session-1" },
+        });
         const at = new Date("2026-09-28T01:21:00.000Z");
         // Another capture's id names nothing: the seal stays as it was.
-        yield* repo.markSealReverified(worktreeId, epoch, "not-the-sealed-capture", at);
-        const untouched = yield* repo.sealedCompletion(worktreeId, "launch-1", epoch);
-        yield* repo.markSealReverified(worktreeId, epoch, zero.id, at);
-        const reverified = yield* repo.sealedCompletion(worktreeId, "launch-1", epoch);
-        yield* repo.voidSeal(worktreeId, epoch, zero.id, "captures/x/packs/y holds other bytes");
-        yield* repo.markSealReverified(worktreeId, epoch, zero.id, new Date(at.getTime() + 1000));
-        const voided = yield* repo.sealedCompletion(worktreeId, "launch-1", epoch);
+        yield* captureSeals.markSealReverified(worktreeId, epoch, "not-the-sealed-capture", at);
+        const untouched = yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch);
+        yield* captureSeals.markSealReverified(worktreeId, epoch, zero.id, at);
+        const reverified = yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch);
+        yield* captureSeals.voidSeal(
+          worktreeId,
+          epoch,
+          zero.id,
+          "captures/x/packs/y holds other bytes",
+        );
+        yield* captureSeals.markSealReverified(
+          worktreeId,
+          epoch,
+          zero.id,
+          new Date(at.getTime() + 1000),
+        );
+        const voided = yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch);
         // A newer seal of the epoch is another capture: nothing of the old one's verdict carries.
         const one = captureInput(worktreeId, 1, zero.id, epoch);
-        yield* repo.register({ ...one, seal: { executorId: "launch-1", holder: "session-1" } });
-        const newer = yield* repo.sealedCompletion(worktreeId, "launch-1", epoch);
+        yield* captureChains.register({
+          ...one,
+          seal: { executorId: "launch-1", holder: "session-1" },
+        });
+        const newer = yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch);
         return { none, kept, otherEpoch, untouched, reverified, voided, newer };
       }),
     );
@@ -1058,33 +1164,47 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("a seal's re-verification is a compare-and-set against its epoch's write authority: a URL handed out since the read began voids it (review 2026-09-28 (8) #5)", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureUploadAuthority = yield* CaptureUploadAuthorityRepo;
+        const captureSeals = yield* CaptureSealsRepo;
         const worktreeId = yield* freshWorktree;
-        const { epoch } = yield* repo.claim(worktreeId, "session-1", 3600);
+        const { epoch } = yield* captureChains.claim(worktreeId, "session-1", 3600);
         const zero = captureInput(worktreeId, 0, null, epoch);
-        yield* repo.register({ ...zero, seal: { executorId: "launch-1", holder: "session-1" } });
+        yield* captureChains.register({
+          ...zero,
+          seal: { executorId: "launch-1", holder: "session-1" },
+        });
         // Recorded only against the seal the caller checked its keys against (review 2026-09-28
         // (9) #6).
-        const unchecked = yield* repo.recordPutAuthority(
+        const unchecked = yield* captureUploadAuthority.recordPutAuthority(
           worktreeId,
           epoch,
           new Date("2026-09-28T01:00:00.000Z"),
         );
-        const uncheckedAuthority = yield* repo.putAuthorityUntil(worktreeId, epoch);
-        yield* repo.recordPutAuthority(worktreeId, epoch, new Date("2026-09-28T01:00:00.000Z"), [
-          zero.id,
-        ]);
+        const uncheckedAuthority = yield* captureUploadAuthority.putAuthorityUntil(
+          worktreeId,
+          epoch,
+        );
+        yield* captureUploadAuthority.recordPutAuthority(
+          worktreeId,
+          epoch,
+          new Date("2026-09-28T01:00:00.000Z"),
+          [zero.id],
+        );
         // Every URL expired before the read began: the mark is recorded.
         const readBegan = new Date("2026-09-28T01:10:00.000Z");
-        const first = yield* repo.markSealReverified(worktreeId, epoch, zero.id, readBegan);
-        const reverified = yield* repo.sealedCompletion(worktreeId, "launch-1", epoch);
+        const first = yield* captureSeals.markSealReverified(worktreeId, epoch, zero.id, readBegan);
+        const reverified = yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch);
         // A URL handed out while the next read-back ran: its authority outlives the read's start.
         const nextRead = new Date("2026-09-28T01:30:00.000Z");
-        yield* repo.recordPutAuthority(worktreeId, epoch, new Date("2026-09-28T01:50:00.000Z"), [
-          zero.id,
-        ]);
-        const raced = yield* repo.markSealReverified(worktreeId, epoch, zero.id, nextRead);
-        const after = yield* repo.sealedCompletion(worktreeId, "launch-1", epoch);
+        yield* captureUploadAuthority.recordPutAuthority(
+          worktreeId,
+          epoch,
+          new Date("2026-09-28T01:50:00.000Z"),
+          [zero.id],
+        );
+        const raced = yield* captureSeals.markSealReverified(worktreeId, epoch, zero.id, nextRead);
+        const after = yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch);
         return { unchecked, uncheckedAuthority, first, reverified, raced, after };
       }),
     );
@@ -1113,12 +1233,14 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
       Effect.gen(function* () {
         const result = yield* provided(
           Effect.gen(function* () {
-            const repo = yield* CaptureStoreRepo;
+            const captureChains = yield* CaptureChainsRepo;
+            const captureSeals = yield* CaptureSealsRepo;
+            const captureUploadAuthority = yield* CaptureUploadAuthorityRepo;
             const sql = yield* SqlClient.SqlClient;
             const worktreeId = yield* freshWorktree;
-            const { epoch } = yield* repo.claim(worktreeId, "session-1", 3600);
+            const { epoch } = yield* captureChains.claim(worktreeId, "session-1", 3600);
             const zero = captureInput(worktreeId, 0, null, epoch);
-            yield* repo.register({
+            yield* captureChains.register({
               ...zero,
               seal: { executorId: "launch-1", holder: "session-1" },
             });
@@ -1144,7 +1266,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
             yield* Deferred.await(locked);
             const readBegan = new Date();
             const marker = yield* Effect.forkChild(
-              repo.markSealReverified(worktreeId, epoch, zero.id, readBegan),
+              captureSeals.markSealReverified(worktreeId, epoch, zero.id, readBegan),
             );
             let markWaiting = false;
             for (let i = 0; i < 200 && !markWaiting; i++) {
@@ -1153,7 +1275,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
             }
             // A URL of the epoch handed out while the mark waits: its authority outlives the read.
             const issuer = yield* Effect.forkChild(
-              repo.recordPutAuthority(
+              captureUploadAuthority.recordPutAuthority(
                 worktreeId,
                 epoch,
                 new Date(readBegan.getTime() + 20 * 60_000),
@@ -1172,8 +1294,8 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
               marked,
               issued,
               sealed: zero.id,
-              seal: yield* repo.sealedCompletion(worktreeId, "launch-1", epoch),
-              authority: yield* repo.putAuthorityUntil(worktreeId, epoch),
+              seal: yield* captureSeals.sealedCompletion(worktreeId, "launch-1", epoch),
+              authority: yield* captureUploadAuthority.putAuthorityUntil(worktreeId, epoch),
             };
           }),
         );
@@ -1203,26 +1325,44 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("review 10 #5 a seal stands over the authority of every epoch its objects live under, and an ended epoch records none", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureUploadAuthority = yield* CaptureUploadAuthorityRepo;
+        const captureSeals = yield* CaptureSealsRepo;
         const worktreeId = yield* freshWorktree;
         const old = { executorId: "session-1", launchId: "launch-1" };
-        const { epoch: first } = yield* repo.claim(worktreeId, old.executorId, 3600, old.launchId);
+        const { epoch: first } = yield* captureChains.claim(
+          worktreeId,
+          old.executorId,
+          3600,
+          old.launchId,
+        );
         const pack = `captures/${worktreeId}/${first}/packs/${"b".repeat(64)}`;
-        yield* repo.register({ ...captureInput(worktreeId, 0, null, first), holder: old });
+        yield* captureChains.register({ ...captureInput(worktreeId, 0, null, first), holder: old });
         const oldUntil = new Date(Date.now() + 20 * 60_000);
-        const live = yield* repo.recordPutAuthority(worktreeId, first, oldUntil, [], old);
-        yield* repo.release(worktreeId, first);
+        const live = yield* captureUploadAuthority.recordPutAuthority(
+          worktreeId,
+          first,
+          oldUntil,
+          [],
+          old,
+        );
+        yield* captureChains.release(worktreeId, first);
         const now = { executorId: "session-2", launchId: "launch-2" };
-        const { epoch: second } = yield* repo.claim(worktreeId, now.executorId, 3600, now.launchId);
+        const { epoch: second } = yield* captureChains.claim(
+          worktreeId,
+          now.executorId,
+          3600,
+          now.launchId,
+        );
         // The old holder's request resumes after its epoch ended: nothing recorded.
-        const ended = yield* repo.recordPutAuthority(
+        const ended = yield* captureUploadAuthority.recordPutAuthority(
           worktreeId,
           first,
           new Date(Date.now() + 40 * 60_000),
           [],
           old,
         );
-        const oldAuthority = yield* repo.putAuthorityUntil(worktreeId, first);
+        const oldAuthority = yield* captureUploadAuthority.putAuthorityUntil(worktreeId, first);
         // The next epoch seals a capture carrying the old epoch's pack.
         const one = {
           ...captureInput(worktreeId, 1, `cap-${worktreeId}-0-${first}`, second),
@@ -1230,32 +1370,37 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
           names: [pack],
           seal: { executorId: now.launchId, holder: now.executorId },
         };
-        yield* repo.register(one);
-        const seal = yield* repo.sealedCompletion(worktreeId, now.launchId, second);
-        const over = yield* repo.putAuthorityUntilOver(seal?.scopes ?? []);
+        yield* captureChains.register(one);
+        const seal = yield* captureSeals.sealedCompletion(worktreeId, now.launchId, second);
+        const over = yield* captureUploadAuthority.putAuthorityUntilOver(seal?.scopes ?? []);
         // A read-back that began while the old epoch's URL lives marks nothing …
-        const early = yield* repo.markSealReverified(worktreeId, second, one.id, new Date());
+        const early = yield* captureSeals.markSealReverified(
+          worktreeId,
+          second,
+          one.id,
+          new Date(),
+        );
         // … one that began after it expired does.
-        const late = yield* repo.markSealReverified(
+        const late = yield* captureSeals.markSealReverified(
           worktreeId,
           second,
           one.id,
           new Date(oldUntil.getTime() + 1000),
         );
         // Once it is recorded, no epoch is handed authority under its prefixes unchecked.
-        const oldPrefix = yield* repo.recordPutAuthority(
+        const oldPrefix = yield* captureUploadAuthority.recordPutAuthority(
           worktreeId,
           first,
           new Date(Date.now() + 60 * 60_000),
         );
-        const ownPrefix = yield* repo.recordPutAuthority(
+        const ownPrefix = yield* captureUploadAuthority.recordPutAuthority(
           worktreeId,
           second,
           new Date(Date.now() + 60 * 60_000),
           [],
           now,
         );
-        const checked = yield* repo.recordPutAuthority(
+        const checked = yield* captureUploadAuthority.recordPutAuthority(
           worktreeId,
           second,
           new Date(Date.now() + 60 * 60_000),
@@ -1303,42 +1448,48 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("launch-bound leases (0085): another launch of the holder never retakes, renews, registers under or seals a lease its launch does not hold (review 2026-09-28 (4) #11)", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSeals = yield* CaptureSealsRepo;
         const sql = yield* SqlClient.SqlClient;
         const worktreeId = yield* freshWorktree;
         // A launch's lease that lapsed without a release: only that launch takes it again.
-        const lapsed = yield* repo.claim(worktreeId, "session-1", 3600, "launch-new");
+        const lapsed = yield* captureChains.claim(worktreeId, "session-1", 3600, "launch-new");
         yield* sql`UPDATE worktree_leases SET expires_at = now() - interval '1 second'
                     WHERE worktree_id = ${worktreeId}`;
-        const retakeOld = yield* repo.claim(worktreeId, "session-1", 3600, "launch-old").pipe(
-          Effect.map(() => "ok"),
-          Effect.catchTag("WorktreeLeasedError", (error) => Effect.succeed(error._tag)),
-        );
-        const { epoch } = yield* repo.claim(worktreeId, "session-1", 3600, "launch-new");
-        const oldBeat = yield* repo.heartbeat(worktreeId, epoch, 30, {
+        const retakeOld = yield* captureChains
+          .claim(worktreeId, "session-1", 3600, "launch-old")
+          .pipe(
+            Effect.map(() => "ok"),
+            Effect.catchTag("WorktreeLeasedError", (error) => Effect.succeed(error._tag)),
+          );
+        const { epoch } = yield* captureChains.claim(worktreeId, "session-1", 3600, "launch-new");
+        const oldBeat = yield* captureChains.heartbeat(worktreeId, epoch, 30, {
           executorId: "session-1",
           launchId: "launch-old",
         });
-        const newBeat = yield* repo.heartbeat(worktreeId, epoch, 3600, {
+        const newBeat = yield* captureChains.heartbeat(worktreeId, epoch, 3600, {
           executorId: "session-1",
           launchId: "launch-new",
         });
         const zero = captureInput(worktreeId, 0, null, epoch);
         const oldRegister = yield* reasonOf(
-          repo.register({
+          captureChains.register({
             ...zero,
             holder: { executorId: "session-1", launchId: "launch-old" },
             seal: { executorId: "launch-old", holder: "session-1" },
           }),
         );
-        yield* repo.register({
+        yield* captureChains.register({
           ...zero,
           holder: { executorId: "session-1", launchId: "launch-new" },
           seal: { executorId: "launch-new", holder: "session-1" },
         });
         const one = captureInput(worktreeId, 1, zero.id, epoch);
         // A seal naming another launch lands the capture, never the seal.
-        yield* repo.register({ ...one, seal: { executorId: "launch-old", holder: "session-1" } });
+        yield* captureChains.register({
+          ...one,
+          seal: { executorId: "launch-old", holder: "session-1" },
+        });
         return {
           lapsedEpoch: lapsed.epoch,
           retakeOld,
@@ -1346,10 +1497,10 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
           oldBeat,
           newBeat,
           oldRegister,
-          newSeal: yield* repo.sealedCompletion(worktreeId, "launch-new", epoch),
-          oldSeal: yield* repo.sealedCompletion(worktreeId, "launch-old", epoch),
-          lease: yield* repo.leaseOf(worktreeId),
-          head: yield* repo.headOf(worktreeId),
+          newSeal: yield* captureSeals.sealedCompletion(worktreeId, "launch-new", epoch),
+          oldSeal: yield* captureSeals.sealedCompletion(worktreeId, "launch-old", epoch),
+          lease: yield* captureChains.leaseOf(worktreeId),
+          head: yield* captureChains.headOf(worktreeId),
         };
       }),
     );
@@ -1371,14 +1522,16 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
       Effect.gen(function* () {
         const result = yield* provided(
           Effect.gen(function* () {
-            const repo = yield* CaptureStoreRepo;
+            const captureChains = yield* CaptureChainsRepo;
+            const captureRetention = yield* CaptureRetentionRepo;
+            const captureSeals = yield* CaptureSealsRepo;
             const sql = yield* SqlClient.SqlClient;
             const worktreeId = yield* freshWorktree;
             const foreign = yield* freshWorktree;
-            const first = yield* repo.claim(worktreeId, "session-1", 3600, "launch-old");
+            const first = yield* captureChains.claim(worktreeId, "session-1", 3600, "launch-old");
             const zero = captureInput(worktreeId, 0, null, first.epoch);
-            yield* repo.register(zero);
-            const state = yield* repo.referenceState([worktreeId, foreign], []);
+            yield* captureChains.register(zero);
+            const state = yield* captureRetention.referenceState([worktreeId, foreign], []);
             const guards = [worktreeId, foreign].map((id) => ({
               worktreeId: id,
               guard: state.guards.get(id) ?? -1,
@@ -1404,7 +1557,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
             };
             const stale = yield* Effect.forkChild(
               reasonOf(
-                repo.register({
+                captureChains.register({
                   ...one,
                   guards,
                   holder: { executorId: "session-1", launchId: "launch-old" },
@@ -1423,8 +1576,13 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
             // The launch handoff: the old launch released, a new launch of the session claims.
             const handoff = yield* Effect.forkChild(
               Effect.gen(function* () {
-                yield* repo.release(worktreeId, first.epoch);
-                const next = yield* repo.claim(worktreeId, "session-1", 3600, "launch-new");
+                yield* captureChains.release(worktreeId, first.epoch);
+                const next = yield* captureChains.claim(
+                  worktreeId,
+                  "session-1",
+                  3600,
+                  "launch-new",
+                );
                 order.push("handoff");
                 return next;
               }),
@@ -1443,9 +1601,9 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
               said,
               order,
               next,
-              lease: yield* repo.leaseOf(worktreeId),
-              head: yield* repo.headOf(worktreeId),
-              oldSeal: yield* repo.sealedCompletion(worktreeId, "launch-old", first.epoch),
+              lease: yield* captureChains.leaseOf(worktreeId),
+              head: yield* captureChains.headOf(worktreeId),
+              oldSeal: yield* captureSeals.sealedCompletion(worktreeId, "launch-old", first.epoch),
             };
           }),
         );
@@ -1471,34 +1629,41 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("seals (0080): the register CAS records a seal only when it lands and the lease names its executor; the newest epoch reads first", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureSeals = yield* CaptureSealsRepo;
         const worktreeId = yield* freshWorktree;
-        const first = yield* repo.claim(worktreeId, "exec-a", 3600);
+        const first = yield* captureChains.claim(worktreeId, "exec-a", 3600);
         const zero = captureInput(worktreeId, 0, null, first.epoch);
-        yield* repo.register({ ...zero, seal: { executorId: "exec-a", holder: "exec-a" } });
+        yield* captureChains.register({
+          ...zero,
+          seal: { executorId: "exec-a", holder: "exec-a" },
+        });
         // A register whose CAS misses (a stale parent) seals nothing.
         const missed = yield* reasonOf(
-          repo.register({
+          captureChains.register({
             ...captureInput(worktreeId, 1, "not-the-head", first.epoch),
             seal: { executorId: "exec-a", holder: "exec-a" },
           }),
         );
         // A seal naming an executor the lease does not name lands the capture, not the seal.
         const one = captureInput(worktreeId, 1, zero.id, first.epoch);
-        yield* repo.register({ ...one, seal: { executorId: "exec-b", holder: "exec-b" } });
-        const forB = yield* repo.sealedCompletion(worktreeId, "exec-b");
+        yield* captureChains.register({ ...one, seal: { executorId: "exec-b", holder: "exec-b" } });
+        const forB = yield* captureSeals.sealedCompletion(worktreeId, "exec-b");
         // The same executor seals again later in the epoch: the newer capture stands.
         const two = captureInput(worktreeId, 2, one.id, first.epoch);
-        yield* repo.register({ ...two, seal: { executorId: "exec-a", holder: "exec-a" } });
-        const inFirst = yield* repo.sealedCompletion(worktreeId, "exec-a", first.epoch);
+        yield* captureChains.register({ ...two, seal: { executorId: "exec-a", holder: "exec-a" } });
+        const inFirst = yield* captureSeals.sealedCompletion(worktreeId, "exec-a", first.epoch);
         // A new epoch, the same executor: the newest epoch reads first; the old one still reads.
-        yield* repo.release(worktreeId, first.epoch);
-        const second = yield* repo.claim(worktreeId, "exec-a", 3600);
+        yield* captureChains.release(worktreeId, first.epoch);
+        const second = yield* captureChains.claim(worktreeId, "exec-a", 3600);
         const three = captureInput(worktreeId, 3, two.id, second.epoch);
-        yield* repo.register({ ...three, seal: { executorId: "exec-a", holder: "exec-a" } });
-        const newest = yield* repo.sealedCompletion(worktreeId, "exec-a");
-        const old = yield* repo.sealedCompletion(worktreeId, "exec-a", first.epoch);
-        const none = yield* repo.sealedCompletion(worktreeId, "exec-a", second.epoch + 1);
+        yield* captureChains.register({
+          ...three,
+          seal: { executorId: "exec-a", holder: "exec-a" },
+        });
+        const newest = yield* captureSeals.sealedCompletion(worktreeId, "exec-a");
+        const old = yield* captureSeals.sealedCompletion(worktreeId, "exec-a", first.epoch);
+        const none = yield* captureSeals.sealedCompletion(worktreeId, "exec-a", second.epoch + 1);
         return {
           missed,
           forB,
@@ -1531,36 +1696,37 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
   it("guard (0076): a register naming another chain's objects bumps that chain's guard, and misses if it moved", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureRetention = yield* CaptureRetentionRepo;
         const own = yield* freshWorktree;
         const other = yield* freshWorktree;
-        const { epoch } = yield* repo.claim(own, "exec", 3600);
-        const state = yield* repo.referenceState([own, other], []);
+        const { epoch } = yield* captureChains.claim(own, "exec", 3600);
+        const state = yield* captureRetention.referenceState([own, other], []);
         const guards = [own, other].map((worktreeId) => ({
           worktreeId,
           guard: state.guards.get(worktreeId) ?? -1,
         }));
         // Retention condemns something of the other chain after the register read.
-        const condemned = yield* repo.condemn(
+        const condemned = yield* captureRetention.condemn(
           other,
           state.guards.get(other) ?? -1,
           [`captures/${other}/1/packs/${"d".repeat(64)}`],
           claimOf(`other-${other}`),
         );
         const zero = captureInput(own, 0, null, epoch);
-        const missed = yield* repo.register({ ...zero, guards }).pipe(
+        const missed = yield* captureChains.register({ ...zero, guards }).pipe(
           Effect.map(() => "ok"),
           Effect.catch((error) => Effect.succeed(error.reason)),
         );
-        const fresh = yield* repo.referenceState([own, other], []);
-        const landed = yield* repo.register({
+        const fresh = yield* captureRetention.referenceState([own, other], []);
+        const landed = yield* captureChains.register({
           ...zero,
           guards: [own, other].map((worktreeId) => ({
             worktreeId,
             guard: fresh.guards.get(worktreeId) ?? -1,
           })),
         });
-        const bumped = yield* repo.referenceState([own, other], []);
+        const bumped = yield* captureRetention.referenceState([own, other], []);
         return { condemned, missed, landed, fresh, bumped };
       }),
     );
@@ -1648,7 +1814,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
         FastCheck.asyncProperty(FastCheck.array(action, { maxLength: 16 }), async (actions) => {
           await run(
             Effect.gen(function* () {
-              const repo = yield* CaptureStoreRepo;
+              const repo = yield* CaptureChainsRepo;
               const sql = yield* SqlClient.SqlClient;
               const worktreeId = yield* freshWorktree;
               type Authority = {
@@ -1934,7 +2100,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
     const minutes = (n: number) => new Date(t0.getTime() + n * 60_000);
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureUploadAuthorityRepo;
         const reserved = yield* repo.reserveBoundIndex(key, first, t0, minutes(10));
         // The same bytes again: extended, never shortened, and no longer fresh.
         const again = yield* repo.reserveBoundIndex(key, first, minutes(1), minutes(5));
@@ -1965,7 +2131,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
     const now = new Date();
     const until = new Date(now.getTime() + 60_000);
     const outcomes = await run(
-      Effect.flatMap(CaptureStoreRepo, (repo) =>
+      Effect.flatMap(CaptureUploadAuthorityRepo, (repo) =>
         Effect.all(
           Array.from({ length: 8 }, (_, n) =>
             repo.reserveBoundIndex(key, String(n % 2).repeat(64), now, until),
@@ -1989,7 +2155,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
     const minutes = (n: number) => new Date(t0.getTime() + n * 60_000);
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureUploadAuthorityRepo;
         yield* repo.reserveBoundIndex(key, digest, t0, minutes(20));
         // The URL was signed late: its binding is extended past what the reservation said.
         const extended = yield* repo.extendBoundIndex(key, digest, minutes(7), minutes(27));
@@ -2030,7 +2196,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
     const left = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureUploadAuthorityRepo;
         yield* repo.reserveBoundIndex(dead, digest, t0, hours(0.25));
         yield* repo.reserveBoundIndex(renewed, digest, t0, hours(0.25));
         // Three hours on: `renewed` is bound again, and the sweep that runs with any
@@ -2050,7 +2216,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
     const launch = `launch:answers-${process.pid}`;
     const result = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureUploadAuthorityRepo;
         const never = yield* repo.launchAnswers(launch);
         yield* repo.noteLaunchAnswers(launch, ["present", "sha256"]);
         const first = yield* repo.launchAnswers(launch);
@@ -2065,7 +2231,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureUploadAuthorityRepo;
         const here = yield* freshWorktree;
         const gone = yield* freshWorktree;
         const scopes = [
@@ -2215,7 +2381,7 @@ describe.skipIf(postgres.skip)("migration 0092 over seals recorded before it", (
     url.pathname = `/${LEGACY_DB}`;
     return url.toString();
   })();
-  const legacyLayer = CaptureStoreRepoLive.pipe(
+  const legacyLayer = CaptureStoreReposLayer.pipe(
     Layer.provideMerge(
       MendDBLive.pipe(
         Layer.provideMerge(
@@ -2228,8 +2394,18 @@ describe.skipIf(postgres.skip)("migration 0092 over seals recorded before it", (
       ),
     ),
   );
-  const legacy = <A, E>(effect: Effect.Effect<A, E, CaptureStoreRepo | SqlClient.SqlClient>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(legacyLayer), Effect.scoped));
+  const legacy = <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      | CaptureSummariesRepo
+      | CaptureChainsRepo
+      | CaptureRetentionRepo
+      | CaptureSealsRepo
+      | CaptureUploadAuthorityRepo
+      | SqlClient.SqlClient
+    >,
+  ) => Effect.runPromise(effect.pipe(Effect.provide(legacyLayer), Effect.scoped));
 
   beforeAll(async () => {
     await withAdmin(
@@ -2253,7 +2429,7 @@ describe.skipIf(postgres.skip)("migration 0092 over seals recorded before it", (
     const result = await legacy(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureSealsRepo;
         const ordered = Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b));
         for (const [name, migration] of ordered) {
           if (name.localeCompare("0092") >= 0) continue;
@@ -2310,7 +2486,7 @@ describe.skipIf(postgres.skip)("migration 0094 over git sections recorded failed
     url.pathname = `/${LEGACY_DB}`;
     return url.toString();
   })();
-  const legacyLayer = CaptureStoreRepoLive.pipe(
+  const legacyLayer = CaptureStoreReposLayer.pipe(
     Layer.provideMerge(
       MendDBLive.pipe(
         Layer.provideMerge(
@@ -2323,8 +2499,18 @@ describe.skipIf(postgres.skip)("migration 0094 over git sections recorded failed
       ),
     ),
   );
-  const legacy = <A, E>(effect: Effect.Effect<A, E, CaptureStoreRepo | SqlClient.SqlClient>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(legacyLayer), Effect.scoped));
+  const legacy = <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      | CaptureSummariesRepo
+      | CaptureChainsRepo
+      | CaptureRetentionRepo
+      | CaptureSealsRepo
+      | CaptureUploadAuthorityRepo
+      | SqlClient.SqlClient
+    >,
+  ) => Effect.runPromise(effect.pipe(Effect.provide(legacyLayer), Effect.scoped));
 
   beforeAll(async () => {
     await withAdmin(
@@ -2348,7 +2534,7 @@ describe.skipIf(postgres.skip)("migration 0094 over git sections recorded failed
     const result = await legacy(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const ordered = Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b));
         for (const [name, migration] of ordered) {
           if (name.localeCompare("0094") >= 0) continue;

@@ -2,7 +2,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
-import { CaptureStoreRepo, RemovalFenceId } from "@mend/db";
+import {
+  CaptureChainsRepo,
+  CaptureRetentionRepo,
+  CaptureUploadAuthorityRepo,
+  RemovalFenceId,
+} from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import { makeMemoryCaptureStore } from "@mend/sessions/testing";
 import { makeFsBlobStore } from "@mend/store";
@@ -32,10 +37,14 @@ const world = async () => {
   root = mkdtempSync(join(tmpdir(), "mend-purge-blobs-"));
   const memory = makeMemoryCaptureStore();
   memory.purgeMarks.set(project, "rmv_purge");
-  const repo = await Effect.runPromise(
+  const stores = await Effect.runPromise(
     Effect.provide(
       Effect.gen(function* () {
-        return yield* CaptureStoreRepo;
+        return {
+          chains: yield* CaptureChainsRepo,
+          uploadAuthority: yield* CaptureUploadAuthorityRepo,
+          retention: yield* CaptureRetentionRepo,
+        };
       }),
       memory.layer,
     ),
@@ -50,9 +59,9 @@ const world = async () => {
         [own, [ownPack, sharedPack]],
         [other, [sharedPack]],
       ] as const) {
-        yield* repo.init(worktree);
-        const { epoch } = yield* repo.claim(worktree, "exec", 3600);
-        yield* repo.register({
+        yield* stores.chains.init(worktree);
+        const { epoch } = yield* stores.chains.claim(worktree, "exec", 3600);
+        yield* stores.chains.register({
           worktreeId: worktree,
           id: `cap-${worktree}`,
           n: 0,
@@ -83,7 +92,7 @@ const world = async () => {
     Effect.runPromise(
       Effect.exit(
         purgeProjectBlobs(
-          { repo, blobs },
+          { ...stores, blobs },
           { projectId: project, mark: RemovalFenceId.make("rmv_purge") },
           [own],
           [],
@@ -91,24 +100,28 @@ const world = async () => {
         ),
       ),
     );
-  return { memory, repo, keys, purge };
+  return { memory, ...stores, keys, purge };
 };
 
 describe("purging a removed project's stored objects", () => {
   it("refuses while an upload URL it issued can still land bytes, and deletes nothing", async () => {
-    const { repo, keys, purge } = await world();
+    const { uploadAuthority, keys, purge } = await world();
     const before = await keys();
-    await Effect.runPromise(repo.recordPutAuthority(own, 1, new Date(Date.now() + 10 * 60_000)));
+    await Effect.runPromise(
+      uploadAuthority.recordPutAuthority(own, 1, new Date(Date.now() + 10 * 60_000)),
+    );
     const exit = await purge();
     expect(Exit.isFailure(exit) && String(exit.cause)).toContain("UploadAuthorityOpen");
     expect(await keys()).toEqual(before);
   });
 
   it("refuses while a URL bound to its bytes can still land them, though it replaces nothing", async () => {
-    const { repo, keys, purge } = await world();
+    const { uploadAuthority, keys, purge } = await world();
     const before = await keys();
     expect(
-      await Effect.runPromise(repo.recordUploadWindow(own, new Date(Date.now() + 10 * 60_000))),
+      await Effect.runPromise(
+        uploadAuthority.recordUploadWindow(own, new Date(Date.now() + 10 * 60_000)),
+      ),
     ).toBe(true);
     const exit = await purge();
     expect(Exit.isFailure(exit) && String(exit.cause)).toContain("UploadAuthorityOpen");
@@ -116,20 +129,24 @@ describe("purging a removed project's stored objects", () => {
   });
 
   it("deletes the objects only it names, keeps an inherited pack and its index, and tombstones every deletion", async () => {
-    const { repo, keys, purge } = await world();
-    await Effect.runPromise(repo.recordPutAuthority(own, 1, new Date(Date.now() - 1000)));
+    const { chains, uploadAuthority, retention, keys, purge } = await world();
+    await Effect.runPromise(
+      uploadAuthority.recordPutAuthority(own, 1, new Date(Date.now() - 1000)),
+    );
     expect(Exit.isSuccess(await purge())).toBe(true);
     expect(await keys()).toEqual([sharedPack, `${sharedPack}.idx`]);
-    const state = await Effect.runPromise(repo.referenceState([own], [ownPack, basePack, change]));
+    const state = await Effect.runPromise(
+      retention.referenceState([own], [ownPack, basePack, change]),
+    );
     expect(state.tombstones.map((tombstone) => tombstone.key).toSorted()).toEqual(
       [ownPack, change, basePack].toSorted(),
     );
     // A later capture naming a purged object is refused: its bytes are gone for good.
-    const epoch = (await Effect.runPromise(repo.leaseOf(other)))?.epoch ?? -1;
+    const epoch = (await Effect.runPromise(chains.leaseOf(other)))?.epoch ?? -1;
     const registerNaming = (key: string) =>
       Effect.runPromise(
         Effect.exit(
-          repo.register({
+          chains.register({
             worktreeId: other,
             id: `cap-late-${key.length}-${key.at(-1) ?? ""}`,
             n: 1,
@@ -158,9 +175,9 @@ describe("purging a removed project's stored objects", () => {
   });
 
   it("measures what a kept project's objects take, and how much of it another project shares", async () => {
-    const { repo } = await world();
+    const { retention } = await world();
     const blobs = makeFsBlobStore(root ?? "");
-    const kept = await Effect.runPromise(keptObjectBytes({ repo, blobs }, project, [own]));
+    const kept = await Effect.runPromise(keptObjectBytes({ retention, blobs }, project, [own]));
     // Five objects of five bytes each; the inherited pack and its index are shared.
     expect(kept).toEqual({ own: 25, shared: 10 });
   });

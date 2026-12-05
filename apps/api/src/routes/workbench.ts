@@ -95,6 +95,7 @@ import {
   RemovedProjectsDisk,
 } from "@mend/api-contracts";
 import {
+  CaptureSummariesRepo,
   ProjectLinksRepo,
   AgentConversationRepo,
   SessionHistoryRepo,
@@ -5177,6 +5178,7 @@ export const SessionChangesGroupLive = HttpApiBuilder.group(MendApi, "sessionCha
         const projects = yield* ProjectsRepo;
         const reads = yield* WorktreeReads;
         const capture = yield* CaptureRuntime;
+        const captureSummaries = yield* CaptureSummariesRepo;
         const change = yield* changes
           .byId(params.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
@@ -5191,8 +5193,8 @@ export const SessionChangesGroupLive = HttpApiBuilder.group(MendApi, "sessionCha
         // stamped `claimed` until the observed pass recomputes it on a runner; a head without
         // a summary is computed here — "compute it", never an error.
         if (capture.enabled) {
-          const head = (yield* capture.repo.headOf(worktreeRow.id))?.head ?? null;
-          const summaryRow = head === null ? null : yield* capture.repo.summaryOf(head.id);
+          const head = (yield* capture.chains.headOf(worktreeRow.id))?.head ?? null;
+          const summaryRow = head === null ? null : yield* captureSummaries.summaryOf(head.id);
           if (head !== null && summaryRow !== null) {
             const posted = yield* capture.blobs.get(summaryRow.key).pipe(
               Effect.flatMap((bytes) =>

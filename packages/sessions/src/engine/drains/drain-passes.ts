@@ -39,6 +39,7 @@ import type {
   SharedConversationsRepo,
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -685,6 +686,7 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo, CaptureSealsRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import { BlobStore, BlobStoreError, BlobStoreFsLive, captureKeys } from "@mend/store";
 import { buildManifest, sectionOf, snapshotDirectory, uploadObjects } from "@mend/store/testing";
@@ -142,7 +142,7 @@ const registerWarmingUp = (
       executorId: "executor",
       footprintBytes: 0,
     });
-    const repo = yield* CaptureStoreRepo;
+    const repo = yield* CaptureChainsRepo;
     yield* repo.init(wt);
     const plan = yield* api.planGet({ epoch: 0, manifest_format: 2 });
     const source = freshDir(label);
@@ -245,7 +245,7 @@ describe("a seal job's checks and recorder run in the channel's fibers", () => {
     let interrupted = false;
     const settled = await Effect.runPromise(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureSealsRepo;
         const channelScope = yield* Scope.make();
         const fibers = yield* FiberSet.make().pipe(Scope.provide(channelScope));
         const seals = makeSealJobs(repo, fibers);
@@ -280,7 +280,7 @@ describe("a seal job's checks and recorder run in the channel's fibers", () => {
     const verdict: SealVerdict = await Effect.runPromise(
       Effect.scoped(
         Effect.gen(function* () {
-          const repo = yield* CaptureStoreRepo;
+          const repo = yield* CaptureSealsRepo;
           const seals = makeSealJobs(repo, yield* FiberSet.make());
           const job = yield* seals.sealJobFor(
             "seal-job",

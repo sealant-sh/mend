@@ -11,6 +11,7 @@ import type {
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -546,6 +547,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, CapturedHomes.layer)),

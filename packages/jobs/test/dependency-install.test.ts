@@ -2,7 +2,12 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, OrganizationMembersRepo, ProjectsRepo } from "@mend/db";
+import {
+  CaptureChainsRepo,
+  CaptureRetentionRepo,
+  OrganizationMembersRepo,
+  ProjectsRepo,
+} from "@mend/db";
 import { OrganizationId, WorktreeId } from "@mend/domain";
 import { Organization, Project } from "@mend/domain/workbench";
 import {
@@ -42,9 +47,10 @@ describe("dependency-install", () => {
       const dir = `${world.scratch}/tree-${worktreeId}`;
       fs.mkdirSync(`${dir}/node_modules/left-pad`, { recursive: true });
       fs.writeFileSync(`${dir}/node_modules/left-pad/index.js`, contents);
-      const repo = yield* CaptureStoreRepo;
-      yield* repo.init(worktreeId);
-      const claimed = yield* repo.claim(worktreeId, `executor-${worktreeId}`);
+      const captureChains = yield* CaptureChainsRepo;
+      const captureRetention = yield* CaptureRetentionRepo;
+      yield* captureChains.init(worktreeId);
+      const claimed = yield* captureChains.claim(worktreeId, `executor-${worktreeId}`);
       const snapshot = snapshotDirectory(dir, captureKeys(worktreeId, claimed.epoch), {
         chunkSize: 64,
       });
@@ -59,7 +65,7 @@ describe("dependency-install", () => {
       });
       yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]]));
       // The capture register boundary records uploaded pack ownership separately from the head.
-      yield* repo.recordPacks(
+      yield* captureRetention.recordPacks(
         snapshot.packs.map((key) => {
           const bytes = snapshot.objects.get(key);
           if (bytes === undefined) throw new Error("Missing fixture pack bytes");
@@ -73,7 +79,7 @@ describe("dependency-install", () => {
           };
         }),
       );
-      yield* repo.register({
+      yield* captureChains.register({
         worktreeId,
         id: built.id,
         n: 0,

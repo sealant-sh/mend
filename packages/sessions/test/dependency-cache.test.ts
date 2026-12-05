@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import {
   BlobStore,
@@ -962,7 +962,7 @@ describe("the shared dependency cache", () => {
     blobs,
     memory.layer,
   );
-  const run = <A, E>(effect: Effect.Effect<A, E, BlobStore | CaptureStoreRepo | CaptureChannel>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, BlobStore | CaptureChainsRepo | CaptureChannel>) =>
     Effect.runPromise(effect.pipe(Effect.provide(layer)));
   afterAll(() => {
     fs.rmSync(scratch, { recursive: true, force: true });
@@ -999,7 +999,7 @@ describe("the shared dependency cache", () => {
     const registered = await run(
       Effect.gen(function* () {
         yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]]));
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(worktreeId);
         const claimed = yield* repo.claim(worktreeId, "executor-1");
         const channel = yield* CaptureChannel;

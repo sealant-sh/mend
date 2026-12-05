@@ -1,6 +1,6 @@
 import * as crypto from "node:crypto";
 
-import { WorktreesRepo, type CaptureRow, type PackRow } from "@mend/db";
+import { WorktreesRepo, type CaptureRow, type PackRow, CaptureRetentionRepo } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import { CaptureRuntime, PRESIGN_TTL_SECONDS } from "@mend/sessions";
 import { captureKeyOwner, keysOfSections, packIdxKeyOf, treePrefixesOfSections } from "@mend/store";
@@ -118,11 +118,12 @@ const epochOfKey = (worktreeId: string, key: string): number | null => {
 export const CaptureRetentionLive: Layer.Layer<
   CaptureRetention,
   never,
-  CaptureRuntime | WorktreesRepo
+  CaptureRuntime | WorktreesRepo | CaptureRetentionRepo
 > = Layer.effect(
   CaptureRetention,
   Effect.gen(function* () {
     const capture = yield* CaptureRuntime;
+    const retention = yield* CaptureRetentionRepo;
     const worktrees = yield* WorktreesRepo;
 
     const run = Effect.fn("CaptureRetention.run")(function* (passAt?: number) {
@@ -135,7 +136,7 @@ export const CaptureRetentionLive: Layer.Layer<
         multipartAborted: 0,
       };
       if (!capture.enabled) return report;
-      const { repo, blobs } = capture;
+      const { chains: chainsRepo, blobs } = capture;
       /** Remove one object; false (logged) when the store refused. */
       const remove = (key: string) =>
         blobs.remove(key).pipe(
@@ -156,17 +157,17 @@ export const CaptureRetentionLive: Layer.Layer<
       //    condemns nothing of that chain this pass.
       const live = new Set<string>();
       const liveTreePrefixes = new Set<string>();
-      const chains = yield* repo.listChains();
+      const chains = yield* chainsRepo.listChains();
       const guards = new Map<string, number>();
       const headsByWorktree = new Map<WorktreeId, CaptureRow | null>();
       for (const chain of chains) {
         report.chains += 1;
         guards.set(chain.worktreeId, chain.guard);
-        const rows = yield* repo.listChain(chain.worktreeId);
+        const rows = yield* chainsRepo.listChain(chain.worktreeId);
         const drop = chain.retained ? [] : thinningPlan(rows, chain.headCapture, now);
         const dropped = new Set<string>();
         if (drop.length > 0) {
-          const removed = yield* repo.deleteCaptures(
+          const removed = yield* retention.deleteCaptures(
             chain.worktreeId,
             drop.map((row) => row.id),
           );
@@ -205,7 +206,7 @@ export const CaptureRetentionLive: Layer.Layer<
       // 2. Packs no remaining row names, after the grace. A handoff's delta pack is named by
       //    its worktree row before capture 0 names it (a crash, a failed attach, a base pack
       //    slower than the grace): read after the packs, so a row that lands in between counts.
-      const packs = yield* repo.listPacks();
+      const packs = yield* retention.listPacks();
       for (const key of yield* worktrees.handoffPacks()) live.add(key);
       for (const pack of packs) {
         if (pack.state === "retired") continue;
@@ -272,7 +273,7 @@ export const CaptureRetentionLive: Layer.Layer<
         const token = crypto.randomUUID();
         const claimed = plan.condemned.size;
         if (guard !== undefined) {
-          const condemned = yield* repo.condemn(
+          const condemned = yield* retention.condemn(
             WorktreeId.make(owner),
             guard,
             [...plan.condemned],
@@ -286,7 +287,7 @@ export const CaptureRetentionLive: Layer.Layer<
           }
         }
         if (plan.retire.length > 0) {
-          yield* repo.setPackState(
+          yield* retention.setPackState(
             plan.retire.map((pack) => pack.id),
             "retired",
           );
@@ -298,7 +299,7 @@ export const CaptureRetentionLive: Layer.Layer<
           if (guard === undefined) return true;
           const at = yield* Clock.currentTimeMillis;
           if (at - renewedAt < CLAIM_RENEW_MS) return true;
-          const renewed = yield* repo.renewDeletion(token, DELETION_CLAIM_TTL_SECONDS);
+          const renewed = yield* retention.renewDeletion(token, DELETION_CLAIM_TTL_SECONDS);
           if (renewed < claimed) return false;
           renewedAt = at;
           return true;
@@ -320,7 +321,7 @@ export const CaptureRetentionLive: Layer.Layer<
             lost || failed.some((key) => key === pack.key || key === packIdxKeyOf(pack.key)),
         );
         if (unfinished.length > 0) {
-          yield* repo.setPackState(
+          yield* retention.setPackState(
             unfinished.map((pack) => pack.id),
             "uploaded",
           );
@@ -339,7 +340,7 @@ export const CaptureRetentionLive: Layer.Layer<
         const settled = [...plan.condemned].filter(
           (condemned) => !failed.some((key) => key === condemned || key.startsWith(condemned)),
         );
-        if (guard !== undefined) yield* repo.finishDeletion(token, settled);
+        if (guard !== undefined) yield* retention.finishDeletion(token, settled);
       }
 
       // 5. Abort orphaned multipart uploads: every one under a fenced epoch, and every one

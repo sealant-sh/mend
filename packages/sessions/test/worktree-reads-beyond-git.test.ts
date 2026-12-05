@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, ProjectsRepo, WorktreesRepo } from "@mend/db";
+import { CaptureChainsRepo, ProjectsRepo, WorktreesRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import {
   BlobStoreFsLive,
@@ -87,7 +87,7 @@ describe("WorktreeReads.pathsBeyondGit (captured)", () => {
             [built.key, built.bytes],
           ]),
         );
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(worktreeId);
         yield* repo.claim(worktreeId, "executor-1", 300);
         yield* repo.register({

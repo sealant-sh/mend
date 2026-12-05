@@ -55,6 +55,7 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId, type PreviewId, type AgentTurnId } from "@mend/domain";
 import {
@@ -732,6 +733,7 @@ export class PreviewPreparations extends Context.Service<
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

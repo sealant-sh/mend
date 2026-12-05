@@ -1,4 +1,9 @@
-import { type CaptureRow, CaptureStoreRepo } from "@mend/db";
+import {
+  type CaptureRow,
+  CaptureChainsRepo,
+  CaptureSealsRepo,
+  CaptureUploadAuthorityRepo,
+} from "@mend/db";
 import {
   BlobStore,
   type CaptureManifest,
@@ -81,7 +86,9 @@ const unavailableAnswer = (verdict: SealVerdict) => ({
 export const makeSealChecks = (session: SessionContext) => {
   const {
     channel: {
-      repo,
+      chains,
+      sealRecords,
+      uploadAuthority,
       blobs,
       verifier,
       clock,
@@ -284,11 +291,11 @@ export const makeSealChecks = (session: SessionContext) => {
     names: ReadonlyArray<string>,
     waitMs: number,
   ) {
-    const recorded = yield* repo.sealedCompletion(worktreeId, launchId, input.epoch);
+    const recorded = yield* sealRecords.sealedCompletion(worktreeId, launchId, input.epoch);
     if (recorded !== null && recorded.captureId === input.capture_id) {
       return yield* registeredSealOutcome(input.epoch, input.capture_id, null);
     }
-    const row = yield* repo.captureById(input.capture_id);
+    const row = yield* chains.captureById(input.capture_id);
     if (row === null) return yield* registeredSealOutcome(input.epoch, input.capture_id, null);
     const key = sealKeyOf(input);
     const annotations = {
@@ -325,7 +332,7 @@ export const makeSealChecks = (session: SessionContext) => {
     // Checks or a record that concluded nothing (review 2026-09-28 (12) #4): the job is
     // dropped, and the next ask checks and records again — unless the record went through.
     if (verdictUnavailable(settled.value)) {
-      const sealed = yield* repo.sealedCompletion(worktreeId, launchId, input.epoch);
+      const sealed = yield* sealRecords.sealedCompletion(worktreeId, launchId, input.epoch);
       if (sealed === null || sealed.captureId !== input.capture_id) {
         return unavailableAnswer(settled.value);
       }
@@ -347,7 +354,7 @@ export const makeSealChecks = (session: SessionContext) => {
     captureId: string,
     problem: string | null,
   ) {
-    const recorded = yield* repo.sealedCompletion(worktreeId, launchId, epoch);
+    const recorded = yield* sealRecords.sealedCompletion(worktreeId, launchId, epoch);
     if (recorded === null || recorded.captureId !== captureId) {
       return problem === null
         ? {
@@ -361,7 +368,9 @@ export const makeSealChecks = (session: SessionContext) => {
           };
     }
     const standing = yield* sealStandingOf(recorded, epochMillis).pipe(
-      Effect.provideService(CaptureStoreRepo, repo),
+      Effect.provideService(CaptureChainsRepo, chains),
+      Effect.provideService(CaptureSealsRepo, sealRecords),
+      Effect.provideService(CaptureUploadAuthorityRepo, uploadAuthority),
       Effect.provideService(BlobStore, blobs),
     );
     return standing.state === "standing"

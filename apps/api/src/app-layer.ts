@@ -18,8 +18,12 @@ import {
   McpAppsRepoLive,
   BriefCommentsRepoLive,
   BriefsRepoLive,
-  CaptureStoreRepo,
-  CaptureStoreRepoLive,
+  type CaptureChainsRepo,
+  type CaptureSealsRepo,
+  type CaptureSummariesRepo,
+  type CaptureUploadAuthorityRepo,
+  type CaptureRetentionRepo,
+  CaptureStoreReposLayer,
   type StoreRefsRepo,
   StoreRefsRepoLive,
   type MendDB,
@@ -671,13 +675,20 @@ const SessionEngineLayer = SessionEngineBaseLive.pipe(
 // above read, so both are one bucket.
 const BlobStoreLayer = BlobStoreLive.pipe(Layer.provide(BlobStoreConfigLive));
 const CaptureStoreLayer: Layer.Layer<
-  BlobStore | GitOpsRunner | CaptureStoreRepo | StoreRefsRepo,
+  | BlobStore
+  | GitOpsRunner
+  | CaptureChainsRepo
+  | CaptureSealsRepo
+  | CaptureSummariesRepo
+  | CaptureUploadAuthorityRepo
+  | CaptureRetentionRepo
+  | StoreRefsRepo,
   never,
   Store | StoreConfig | MendDB | PgClient.PgClient
 > = Layer.mergeAll(
   BlobStoreLayer,
   GitOpsRunnerLive.pipe(Layer.provide(BlobStoreLayer)),
-  CaptureStoreRepoLive,
+  CaptureStoreReposLayer,
   StoreRefsRepoLive,
 );
 // A project's resources on Sealant (docs/adr/0019): every launch prepares them, and the routes and

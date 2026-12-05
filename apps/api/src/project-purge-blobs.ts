@@ -1,6 +1,11 @@
 import { randomUUID } from "node:crypto";
 
-import type { CaptureStoreRepo, RemovalFenceId } from "@mend/db";
+import type {
+  CaptureChainsRepo,
+  CaptureRetentionRepo,
+  CaptureUploadAuthorityRepo,
+  RemovalFenceId,
+} from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
 import { type BlobStore, packIdxKeyOf } from "@mend/store";
 import { Clock, Data, Effect } from "effect";
@@ -16,7 +21,9 @@ export class UploadAuthorityOpen extends Data.TaggedError("UploadAuthorityOpen")
 }> {}
 
 interface PurgeStores {
-  readonly repo: CaptureStoreRepo["Service"];
+  readonly chains: CaptureChainsRepo["Service"];
+  readonly uploadAuthority: CaptureUploadAuthorityRepo["Service"];
+  readonly retention: CaptureRetentionRepo["Service"];
   readonly blobs: BlobStore["Service"];
 }
 
@@ -24,10 +31,13 @@ interface PurgeStores {
  * Fails while an upload URL issued for the worktrees, or the blob store's startup window, could
  * still land bytes. A removed project is issued no new URL, so this only ever moves earlier.
  */
-export const uploadsLanded = (capture: PurgeStores, worktrees: ReadonlyArray<WorktreeId>) =>
+export const uploadsLanded = (
+  capture: Pick<PurgeStores, "uploadAuthority" | "blobs">,
+  worktrees: ReadonlyArray<WorktreeId>,
+) =>
   Effect.gen(function* () {
     const until = Math.max(
-      (yield* capture.repo.putAuthorityUntilFor(worktrees))?.getTime() ?? 0,
+      (yield* capture.uploadAuthority.putAuthorityUntilFor(worktrees))?.getTime() ?? 0,
       yield* capture.blobs.startupUntil,
     );
     if (until > (yield* Clock.currentTimeMillis))
@@ -52,17 +62,17 @@ export const purgeProjectBlobs = <E>(
   step: Effect.Effect<void, E>,
 ): Effect.Effect<void, E | PurgeBlobFailure | UploadAuthorityOpen> =>
   Effect.gen(function* () {
-    const { repo, blobs } = capture;
+    const { chains: chainsRepo, retention, blobs } = capture;
     yield* uploadsLanded(capture, worktrees);
 
     const failed = (key: string) => () => new PurgeBlobFailure({ key });
     // Guards before references: a capture that names an object after this read moves its guard.
-    const chains = yield* repo.listChains();
+    const chains = yield* chainsRepo.listChains();
     const handedOff = new Set(foreignHandoffPacks.flatMap((key) => [key, packIdxKeyOf(key)]));
     /** What no other worktree's capture, summary or handoff still names. */
     const unreferenced = (keys: ReadonlyArray<string>) =>
       Effect.map(
-        repo.referencedElsewhere({ projectId: purge.projectId, own: worktrees, keys }),
+        retention.referencedElsewhere({ projectId: purge.projectId, own: worktrees, keys }),
         (referenced) => keys.filter((key) => !referenced.has(key) && !handedOff.has(key)),
       );
 
@@ -92,7 +102,7 @@ export const purgeProjectBlobs = <E>(
       const condemned =
         group.worktreeId === null || guard === undefined
           ? true
-          : yield* repo.condemnForPurge({
+          : yield* retention.condemnForPurge({
               worktreeId: group.worktreeId,
               guard,
               keys,
@@ -105,7 +115,10 @@ export const purgeProjectBlobs = <E>(
       yield* Effect.gen(function* () {
         for (const key of keys) {
           yield* step;
-          if (guard !== undefined && (yield* repo.renewDeletion(token, CLAIM_TTL_SECONDS)) === 0)
+          if (
+            guard !== undefined &&
+            (yield* retention.renewDeletion(token, CLAIM_TTL_SECONDS)) === 0
+          )
             return yield* new PurgeBlobFailure({ key });
           yield* blobs.remove(key).pipe(Effect.mapError(failed(key)));
           deleted.push(key);
@@ -122,7 +135,9 @@ export const purgeProjectBlobs = <E>(
           }
         }
       }).pipe(
-        Effect.ensuring(guard === undefined ? Effect.void : repo.finishDeletion(token, deleted)),
+        Effect.ensuring(
+          guard === undefined ? Effect.void : retention.finishDeletion(token, deleted),
+        ),
       );
     }
   });
@@ -133,7 +148,7 @@ export const purgeProjectBlobs = <E>(
  * them.
  */
 export const keptObjectBytes = (
-  capture: PurgeStores,
+  capture: Pick<PurgeStores, "retention" | "blobs">,
   projectId: ProjectId,
   worktrees: ReadonlyArray<WorktreeId>,
 ): Effect.Effect<{ readonly own: number; readonly shared: number } | null> =>
@@ -145,7 +160,7 @@ export const keptObjectBytes = (
     const entries = (yield* Effect.forEach(prefixes, (prefix) =>
       capture.blobs.list(prefix),
     )).flat();
-    const shared = yield* capture.repo.referencedElsewhere({
+    const shared = yield* capture.retention.referencedElsewhere({
       projectId,
       own: worktrees,
       keys: entries.map((entry) => entry.key),

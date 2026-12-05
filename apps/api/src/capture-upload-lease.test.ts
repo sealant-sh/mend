@@ -5,7 +5,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { PgClient } from "@effect/sql-pg";
-import { CaptureStoreRepo, CaptureStoreRepoLive, MendDBLive, migrations } from "@mend/db";
+import {
+  CaptureChainsRepo,
+  CaptureUploadAuthorityRepo,
+  CaptureStoreReposLayer,
+  MendDBLive,
+  migrations,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import {
@@ -54,13 +60,13 @@ let failCommit = false;
 let gateLeaseCommit = false;
 let gateRegisterCommit = false;
 let gateRegisterVerify = false;
-const actualRepoLayer = CaptureStoreRepoLive.pipe(Layer.provideMerge(databaseLayer));
+const actualRepoLayer = CaptureStoreReposLayer.pipe(Layer.provideMerge(databaseLayer));
 const repoLayer = Layer.effect(
-  CaptureStoreRepo,
+  CaptureChainsRepo,
   Effect.gen(function* () {
-    const actual = yield* CaptureStoreRepo;
+    const actual = yield* CaptureChainsRepo;
     const sql = yield* SqlClient.SqlClient;
-    const withCurrentLease: CaptureStoreRepo["Service"]["withCurrentLease"] = (
+    const withCurrentLease: CaptureChainsRepo["Service"]["withCurrentLease"] = (
       worktreeId,
       epoch,
       holder,
@@ -91,7 +97,7 @@ const repoLayer = Layer.effect(
               .pipe(Effect.orDie)
           : actual.withCurrentLease(worktreeId, epoch, holder, prepare);
       });
-    return CaptureStoreRepo.of({
+    return CaptureChainsRepo.of({
       ...actual,
       withCurrentLease,
       register: (input) =>
@@ -201,7 +207,7 @@ const setup = (bound = true) =>
   runtime.runPromise(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
-      const repo = yield* CaptureStoreRepo;
+      const repo = yield* CaptureChainsRepo;
       sequence += 1;
       const worktreeId = WorktreeId.make(`wt-upload-${sequence}`);
       yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha)
@@ -264,7 +270,7 @@ const storeAutoPack = async (
 const handoff = (at: Awaited<ReturnType<typeof setup>>) =>
   runtime.runPromise(
     Effect.gen(function* () {
-      const repo = yield* CaptureStoreRepo;
+      const repo = yield* CaptureChainsRepo;
       expect(yield* repo.release(at.worktreeId, at.epoch)).toBe(true);
       return yield* repo.claim(at.worktreeId, "replacement", 3600, "replacement-launch");
     }),
@@ -369,21 +375,23 @@ describe.skipIf(postgres.skip)("upload publication with real PostgreSQL leases",
         expect(await opens(at.worktreeId)).toEqual([]);
         if (mode === "multipart-part") expect(aborted).toHaveLength(1);
         const authority = await runtime.runPromise(
-          Effect.flatMap(CaptureStoreRepo, (repo) =>
+          Effect.flatMap(CaptureUploadAuthorityRepo, (repo) =>
             repo.putAuthorityUntil(at.worktreeId, at.epoch),
           ),
         );
         expect(authority === null).toBe(!["multipart-part", "mixed-presign"].includes(mode));
         if (mode === "index-presign") {
           const bindings = await runtime.runPromise(
-            Effect.flatMap(CaptureStoreRepo, (repo) => repo.boundIndexesAmong([index], new Date())),
+            Effect.flatMap(CaptureUploadAuthorityRepo, (repo) =>
+              repo.boundIndexesAmong([index], new Date()),
+            ),
           );
           expect(bindings).toHaveLength(1);
           expect(bindings[0]?.sha256).toBe("b".repeat(64));
         }
         const next = await runtime.runPromise(
           Effect.gen(function* () {
-            const repo = yield* CaptureStoreRepo;
+            const repo = yield* CaptureChainsRepo;
             const lease = yield* repo.leaseOf(at.worktreeId);
             if (lease !== null) yield* repo.release(at.worktreeId, lease.epoch);
             return yield* repo.claim(at.worktreeId, at.holder.executorId, 3600, at.holder.launchId);
@@ -645,7 +653,7 @@ describe.skipIf(postgres.skip)("upload publication with real PostgreSQL leases",
       }
       expect(
         await runtime.runPromise(
-          Effect.flatMap(CaptureStoreRepo, (repo) => repo.captureById(built.id)),
+          Effect.flatMap(CaptureChainsRepo, (repo) => repo.captureById(built.id)),
         ),
       ).toBeNull();
       expect(await opens(at.worktreeId)).toHaveLength(1);
@@ -702,7 +710,7 @@ describe.skipIf(postgres.skip)("upload publication with real PostgreSQL leases",
       }
       expect(
         await runtime.runPromise(
-          Effect.flatMap(CaptureStoreRepo, (repo) => repo.captureById(built.id)),
+          Effect.flatMap(CaptureChainsRepo, (repo) => repo.captureById(built.id)),
         ),
       ).toBeNull();
     } finally {
@@ -800,7 +808,9 @@ describe.skipIf(postgres.skip)("upload publication with real PostgreSQL leases",
     expect(signed[0]?.digest).toBe("a".repeat(64));
     expect(
       await runtime.runPromise(
-        Effect.flatMap(CaptureStoreRepo, (repo) => repo.putAuthorityUntil(at.worktreeId, at.epoch)),
+        Effect.flatMap(CaptureUploadAuthorityRepo, (repo) =>
+          repo.putAuthorityUntil(at.worktreeId, at.epoch),
+        ),
       ),
     ).toBeNull();
     const multipartAt = await setup(false);

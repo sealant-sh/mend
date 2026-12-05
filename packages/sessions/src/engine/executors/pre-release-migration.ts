@@ -6,6 +6,7 @@ import type {
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   agentMemoryDigest,
@@ -122,7 +123,7 @@ export class PreReleaseMigration extends Context.Service<
     ) {
       if (capture === null) return null;
       const blobs = capture.blobs;
-      const chain = [...(yield* capture.repo.listChain(worktreeId))]
+      const chain = [...(yield* capture.chains.listChain(worktreeId))]
         .filter((row) => row.n > 0)
         .toSorted((left, right) => left.n - right.n);
       if (chain.length === 0) return null;
@@ -428,6 +429,7 @@ export class PreReleaseMigration extends Context.Service<
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,4 +1,4 @@
-import { CaptureStoreRepo } from "@mend/db";
+import { CaptureChainsRepo } from "@mend/db";
 import {
   ProjectId,
   SealantRunId,
@@ -21,7 +21,11 @@ import type { CreateOptions } from "@sealant/sdk";
 import { Clock, Duration, Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
-import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
+import {
+  makeMemoryCaptureStore,
+  type MemoryCaptureStore,
+  wrapCaptureStore,
+} from "./capture-store-memory.ts";
 import { makeLaunchClock } from "./engine-launch-recovery-fixtures.ts";
 import {
   CUSTOM_BASE,
@@ -73,17 +77,14 @@ const buildFailed = () =>
   );
 
 /** The store, with every lease release waking `untilChanged` (the lease is mutated in place). */
-const releasing = (memory: MemoryCaptureStore, changed: () => void): MemoryCaptureStore => ({
-  ...memory,
-  layer: Layer.effect(
-    CaptureStoreRepo,
-    Effect.map(CaptureStoreRepo, (inner) => ({
+const releasing = (memory: MemoryCaptureStore, changed: () => void): MemoryCaptureStore =>
+  wrapCaptureStore(memory, {
+    chains: (inner) => ({
       ...inner,
       release: (worktreeId, epoch) =>
         inner.release(worktreeId, epoch).pipe(Effect.tap(() => Effect.sync(changed))),
-    })),
-  ).pipe(Layer.provide(memory.layer)),
-});
+    }),
+  });
 
 describe("SessionEngine against the Docker e2e run 5 (2026-09-28)", () => {
   it.effect(
@@ -703,7 +704,7 @@ describe("SessionEngine idempotent executor creates (sealant's next SDK, 2026-09
             expect(world.executorCreates.get(session.id)).toBe(originalKey);
             expect(memory.leases.get(session.worktreeId)?.epoch).toBe(originalEpoch);
             const canStillHeartbeat = yield* Effect.gen(function* () {
-              const repo = yield* CaptureStoreRepo;
+              const repo = yield* CaptureChainsRepo;
               return yield* repo.heartbeat(session.worktreeId, originalEpoch ?? 0, 30);
             }).pipe(Effect.provide(memory.layer));
             expect(canStillHeartbeat).toBe(true);
@@ -816,7 +817,7 @@ describe("SessionEngine idempotent executor creates (sealant's next SDK, 2026-09
               const { engine, session } = yield* provisionIn(project);
               // The crash point: the claim and the key are durable; the create's answer is not.
               yield* Effect.gen(function* () {
-                const repo = yield* CaptureStoreRepo;
+                const repo = yield* CaptureChainsRepo;
                 yield* repo.init(session.worktreeId);
                 yield* repo.claim(session.worktreeId, session.id, 30);
               }).pipe(Effect.provide(memory.layer));
@@ -1062,7 +1063,7 @@ describe("review 19 #2: a lost create's executor reads ended only once its end i
                 const key = `launch:${session.id}:${yield* Clock.currentTimeMillis}:audit`;
                 world.executorCreates.set(session.id, key);
                 yield* Effect.gen(function* () {
-                  const repo = yield* CaptureStoreRepo;
+                  const repo = yield* CaptureChainsRepo;
                   yield* repo.init(session.worktreeId);
                   yield* repo.claim(session.worktreeId, session.id, 30, key);
                 }).pipe(Effect.provide(memory.layer));

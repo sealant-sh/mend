@@ -39,6 +39,7 @@ import type {
   SharedConversationsRepo,
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -234,7 +235,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
      */
     const confirmDeadExecutor = Effect.fnUntraced(function* (session: Session) {
       if (capture === null) return "live-lease" as const;
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease !== null && lease.live) return "live-lease" as const;
       if (session.sealantWorkspaceId !== null) {
         const state = yield* workspaceState(session.sealantWorkspaceId);
@@ -719,6 +720,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

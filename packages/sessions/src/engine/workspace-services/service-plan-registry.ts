@@ -51,6 +51,7 @@ import {
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId, type ServiceId, SealantWorkspaceId } from "@mend/domain";
 import {
@@ -334,6 +335,7 @@ export class ServicePlanRegistry extends Context.Service<
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

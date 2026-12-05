@@ -51,6 +51,7 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
@@ -358,6 +359,7 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

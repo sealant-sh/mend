@@ -56,6 +56,7 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import type {
   ProjectId,
@@ -412,6 +413,7 @@ export class SessionCreateActions extends Context.Service<
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

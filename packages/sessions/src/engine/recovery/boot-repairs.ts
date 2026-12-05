@@ -40,6 +40,7 @@ import type {
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -534,6 +535,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

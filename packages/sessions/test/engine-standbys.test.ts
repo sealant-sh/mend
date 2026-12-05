@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import {
-  CaptureStoreRepo,
+  CaptureChainsRepo,
   HotWorkspacesRepo,
   SessionGitOpsRepo,
   type SessionsRepo,
@@ -2578,7 +2578,7 @@ describe("SessionEngine capture mode", () => {
           });
           // Two completed claims before launch make this worktree's epoch differ independently.
           yield* Effect.gen(function* () {
-            const repo = yield* CaptureStoreRepo;
+            const repo = yield* CaptureChainsRepo;
             yield* repo.init(second.worktreeId);
             for (let attempt = 0; attempt < 2; attempt++) {
               const lease = yield* repo.claim(second.worktreeId, second.id, 30);

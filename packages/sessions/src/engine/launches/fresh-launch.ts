@@ -58,6 +58,7 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -895,13 +896,13 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       // An unusable standby (dead, half-stamped) was never replanned: nothing of the session's
       // is on it, so its claim is released at once rather than waited out by the cold path.
       if (capture !== null && claimedEntry !== null && adopted === null) {
-        const lease = yield* capture.repo.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(session.worktreeId);
         if (
           lease !== null &&
           lease.executorId === sessionId &&
           lease.launchId === standbyLaunchIdOf(claimedEntry.id)
         ) {
-          yield* capture.repo.release(session.worktreeId, lease.epoch);
+          yield* capture.chains.release(session.worktreeId, lease.epoch);
           yield* Effect.logInfo(
             "session engine: capture mode · claimed standby unusable · its claim released · cold launch",
           ).pipe(Effect.annotateLogs({ sessionId, epoch: lease.epoch }));
@@ -1045,7 +1046,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       const reusedClaim =
         capture === null || reusedCreateKey === null
           ? null
-          : yield* capture.repo.leaseOf(session.worktreeId);
+          : yield* capture.chains.leaseOf(session.worktreeId);
       const reusedHeld =
         reusedClaim !== null &&
         reusedClaim.executorId === sessionId &&
@@ -1056,7 +1057,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         reusedClaim !== null &&
         reusedHeld &&
         !reusedClaim.live &&
-        (yield* capture.repo.heartbeat(
+        (yield* capture.chains.heartbeat(
           session.worktreeId,
           reusedClaim.epoch,
           LAUNCH_CLAIM_TTL_SECONDS,
@@ -1071,7 +1072,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       ) {
         launchClaim = { epoch: reusedClaim.epoch };
       } else if (capture !== null && adopted === null) {
-        launchClaim = yield* capture.repo
+        launchClaim = yield* capture.chains
           .claim(session.worktreeId, sessionId, LAUNCH_CLAIM_TTL_SECONDS, coldLaunchKey)
           .pipe(
             Effect.mapError(
@@ -1161,9 +1162,9 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         ) {
           return;
         }
-        const lease = yield* capture.repo.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(session.worktreeId);
         if (lease?.executorId !== sessionId || lease.epoch !== launchClaim.epoch) return;
-        yield* capture.repo.release(session.worktreeId, launchClaim.epoch);
+        yield* capture.chains.release(session.worktreeId, launchClaim.epoch);
         yield* Effect.logInfo(
           "session engine: capture mode · launch failed before any executor · lease released",
         ).pipe(Effect.annotateLogs({ sessionId, epoch: launchClaim.epoch }));
@@ -1437,7 +1438,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
           // A cold launch of its own: its layout is decided for its own executor, as any cold
           // launch's is, never carried over from the standby's.
           launchLayout = yield* decideLayout(fallbackKey, null);
-          launchClaim = yield* capture.repo
+          launchClaim = yield* capture.chains
             .claim(session.worktreeId, sessionId, LAUNCH_CLAIM_TTL_SECONDS, fallbackKey)
             .pipe(
               Effect.mapError(
@@ -2645,6 +2646,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

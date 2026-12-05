@@ -1,4 +1,4 @@
-import { WorktreesRepo } from "@mend/db";
+import { CaptureUploadAuthorityRepo, CaptureSummariesRepo, WorktreesRepo } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import { CaptureRuntime, stampOf, WorktreeReads } from "@mend/sessions";
 import { type ChangeSummary, decodeChangeSummary, observedChangeSummaryKey } from "@mend/store";
@@ -51,11 +51,14 @@ const sameSummary = (claimed: ChangeSummary, observed: ChangeSummary): boolean =
 export const SummaryObserverLive: Layer.Layer<
   SummaryObserver,
   never,
-  CaptureRuntime | WorktreeReads | WorktreesRepo
+  CaptureRuntime | WorktreeReads | WorktreesRepo | CaptureSummariesRepo | CaptureUploadAuthorityRepo
 > = Layer.effect(
   SummaryObserver,
   Effect.gen(function* () {
     const capture = yield* CaptureRuntime;
+    const captureSummaries = yield* CaptureSummariesRepo;
+    const uploadAuthority = yield* CaptureUploadAuthorityRepo;
+
     const reads = yield* WorktreeReads;
     const worktrees = yield* WorktreesRepo;
 
@@ -63,7 +66,7 @@ export const SummaryObserverLive: Layer.Layer<
       if (!capture.enabled) {
         return { outcome: "skipped", reason: "not in capture mode" } as const;
       }
-      const chain = yield* capture.repo.headOf(job.worktreeId);
+      const chain = yield* capture.chains.headOf(job.worktreeId);
       if (chain?.head === null || chain?.head === undefined || chain.head.id !== job.captureId) {
         return { outcome: "skipped", reason: "the capture is no longer the chain head" } as const;
       }
@@ -74,7 +77,7 @@ export const SummaryObserverLive: Layer.Layer<
           reason: "the capture's Git section failed verification",
         } as const;
       }
-      const summaryRow = yield* capture.repo.summaryOf(job.captureId);
+      const summaryRow = yield* captureSummaries.summaryOf(job.captureId);
       if (summaryRow === null) {
         return { outcome: "skipped", reason: "no summary was posted for the capture" } as const;
       }
@@ -140,7 +143,7 @@ export const SummaryObserverLive: Layer.Layer<
       const key = observedChangeSummaryKey(job.worktreeId, head.n, bytes);
       // The write goes on record first, refused once the project is removed: a purge waits it
       // out, so its object never lands after the purge read what to delete.
-      const admitted = yield* capture.repo.recordUploadWindow(
+      const admitted = yield* uploadAuthority.recordUploadWindow(
         job.worktreeId,
         new Date((yield* Clock.currentTimeMillis) + SUMMARY_PUT_WINDOW_MS),
       );
@@ -150,7 +153,7 @@ export const SummaryObserverLive: Layer.Layer<
       yield* capture.blobs
         .put(key, bytes, { ifAbsent: true })
         .pipe(Effect.timeout(SUMMARY_PUT_TIMEOUT_MS), Effect.orDie);
-      const published = yield* capture.repo.publishObservedSummary({
+      const published = yield* captureSummaries.publishObservedSummary({
         worktreeId: job.worktreeId,
         captureId: job.captureId,
         baseSha: worktree.baseSha,

@@ -53,6 +53,7 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId, Sha } from "@mend/domain";
 import { type CheckpointTrigger, type Checkpoint } from "@mend/domain/workbench";
@@ -368,6 +369,7 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

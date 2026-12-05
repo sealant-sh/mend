@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, WorktreesRepo, type CaptureRow } from "@mend/db";
+import { CaptureRetentionRepo, WorktreesRepo, type CaptureRow } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import {
   CaptureChannelLive,
@@ -216,13 +216,14 @@ const makeRetentionFixture = () => {
   const layer = Layer.mergeAll(
     CaptureRetentionLive.pipe(
       Layer.provide(runtime),
+      Layer.provide(memory.layer),
       Layer.provide(Layer.mock(WorktreesRepo, { handoffPacks: () => Effect.succeed([]) })),
     ),
     memory.layer,
     blobs,
   );
   const run = <A, E>(
-    effect: Effect.Effect<A, E, CaptureRetention | CaptureStoreRepo | BlobStore>,
+    effect: Effect.Effect<A, E, CaptureRetention | CaptureRetentionRepo | BlobStore>,
   ) => Effect.runPromise(effect.pipe(Effect.provide(layer)));
   const exists = (key: string) => fs.existsSync(path.join(blobRoot, key));
   const cleanup = () => fs.rmSync(scratch, { recursive: true, force: true });
@@ -281,7 +282,7 @@ describe("CaptureRetention over dir://", () => {
       Effect.gen(function* () {
         const store = yield* BlobStore;
         for (const key of objects) yield* store.put(key, new Uint8Array([1, 2, 3]));
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureRetentionRepo;
         yield* repo.recordPacks([
           { key: basePack, class: "git", bytes: 3, worktreeId: WT, epoch: 1, platform: null },
           {
@@ -362,7 +363,7 @@ describe("CaptureRetention over dir://", () => {
         ]) {
           yield* store.put(key, new Uint8Array([1, 2, 3]));
         }
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureRetentionRepo;
         yield* repo.recordPacks([
           {
             key: orphanPack,
@@ -455,7 +456,7 @@ describe("CaptureRetention over dir://", () => {
       Effect.gen(function* () {
         const store = yield* BlobStore;
         for (const key of objects) yield* store.put(key, new Uint8Array([1, 2, 3]));
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureRetentionRepo;
         yield* repo.recordPacks(
           [
             { key: bulkPack, epoch: 2, cls: "bulk" as const },
@@ -547,7 +548,7 @@ describe("CaptureRetention over dir://", () => {
         for (const key of [...kept, strayPack, strayManifest, head.manifestKey]) {
           yield* store.put(key, new Uint8Array([1, 2, 3]));
         }
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureRetentionRepo;
         yield* repo.recordPacks(
           [
             { key: armPack, epoch: 1, platform: "linux-aarch64-gnu" },

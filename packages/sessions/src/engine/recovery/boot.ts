@@ -41,6 +41,7 @@ import type {
   SharedConversationsRepo,
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -525,6 +526,7 @@ export const RecoveryBootLayer: Layer.Layer<
   | AgentMemoryHomesRepo
   | SessionHistoryRepo
   | SessionRollbacksRepo
+  | CaptureRetentionRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

@@ -3,6 +3,7 @@ import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
@@ -234,7 +235,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
       // (7) #3).
       const settled = workspaceId === null || (yield* evidenceSettled(workspaceId));
       const saved = answers.saved;
-      const chain = capture === null ? null : yield* capture.repo.headOf(session.worktreeId);
+      const chain = capture === null ? null : yield* capture.chains.headOf(session.worktreeId);
       const head = chain?.head ?? null;
       const sections = head?.sections;
       const epoch =
@@ -411,7 +412,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
             const head =
               capture === null
                 ? null
-                : ((yield* capture.repo.headOf(session.worktreeId))?.head ?? null);
+                : ((yield* capture.chains.headOf(session.worktreeId))?.head ?? null);
             return {
               kind: "ended" as const,
               outcome: "failed" as const,
@@ -444,7 +445,9 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
       // unknown, and the harness's own outcome (a `completed`) is not what happened to the work.
       const session = yield* sessions.byId(agentProcess.sessionId);
       const head =
-        capture === null ? null : ((yield* capture.repo.headOf(session.worktreeId))?.head ?? null);
+        capture === null
+          ? null
+          : ((yield* capture.chains.headOf(session.worktreeId))?.head ?? null);
       return {
         kind: "ended" as const,
         outcome: "failed" as const,
@@ -580,6 +583,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | SessionRunsRepo
     | AgentConversationRepo
     | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

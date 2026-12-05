@@ -1,4 +1,8 @@
-import type { OrganizationSettingsRepo, AgentMemoryHomesRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
+} from "@mend/db";
 import {
   SessionsRepo,
   HotWorkspacesRepo,
@@ -108,7 +112,7 @@ export class LeaseHolderFlushes extends Context.Service<
       purpose: "checkpoint" | "barrier",
     ): Effect.fn.Return<CaptureFlushObservation | SourcedObservation> {
       if (capture === null) return "none" satisfies CaptureFlushObservation;
-      const lease = yield* capture.repo.leaseOf(worktreeId);
+      const lease = yield* capture.chains.leaseOf(worktreeId);
       // Never claimed, or released after its holder ended: the registered head is everything.
       if (lease === null || lease.executorId === null) {
         return "none" satisfies CaptureFlushObservation;
@@ -284,6 +288,7 @@ export class LeaseHolderFlushes extends Context.Service<
     | SetupRunsRepo
     | ResourceRuntime
     | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

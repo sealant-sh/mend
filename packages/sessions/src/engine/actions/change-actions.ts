@@ -56,6 +56,7 @@ import type {
   AgentMemoryHomesRepo,
   SessionRollbackWorkersRepo,
   SessionRollbacksRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import type { SessionId, CheckpointId, WorktreeId } from "@mend/domain";
 import type {
@@ -385,6 +386,7 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
     | SessionHistoryRepo
     | SessionRollbackWorkersRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

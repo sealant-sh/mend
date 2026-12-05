@@ -57,6 +57,7 @@ import type {
   SharedConversationsRepo,
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import type { SessionId, AgentTurnId, AgentRequestId } from "@mend/domain";
 import type {
@@ -372,6 +373,7 @@ export class ConversationActions extends Context.Service<
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

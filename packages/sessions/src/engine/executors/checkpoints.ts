@@ -3,6 +3,7 @@ import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   whileAdmittedOrRefused,
@@ -462,6 +463,7 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     | WorktreeChangesRepo
     | WorktreeReads
     | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, LeaseHolderFlushes.layer)),

@@ -56,6 +56,7 @@ import {
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -690,6 +691,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -56,6 +56,7 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type CheckpointId } from "@mend/domain";
 import {
@@ -711,6 +712,7 @@ export class WorktreeGitActions extends Context.Service<
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -29,7 +29,8 @@ import {
   AgentConversationRepo,
   AgentConversationRepoLive,
 } from "../src/repos/agent-conversation.ts";
-import { CaptureStoreRepo, CaptureStoreRepoLive } from "../src/repos/capture-store.ts";
+import { CaptureChainsRepo } from "../src/repos/capture-store/capture-chains.ts";
+import { CaptureStoreReposLayer } from "../src/repos/capture-store/index.ts";
 import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
 import { SharedConversationsRepo } from "../src/repos/harness-layouts/shared-conversations.ts";
 import { HistoryWorkerContext } from "../src/repos/history-fence.ts";
@@ -49,7 +50,7 @@ url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const connection = PgClient.layer({ url: Redacted.make(url.toString()) });
 const layer = Layer.mergeAll(
-  CaptureStoreRepoLive.pipe(Layer.provide(MendDBLive)),
+  CaptureStoreReposLayer.pipe(Layer.provide(MendDBLive)),
   SessionHistoryReposLayer,
   RemovalFencesRepoLive,
   HarnessLayoutReposLayer,
@@ -63,7 +64,7 @@ const run = <A, E>(
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | SessionRollbackWorkersRepo
-    | CaptureStoreRepo
+    | CaptureChainsRepo
     | SharedConversationsRepo
     | RemovalFencesRepo
     | AgentConversationRepo
@@ -741,7 +742,7 @@ describe.skipIf(postgres.skip)("rollback admission against PostgreSQL", () => {
     await run(Effect.flatMap(SessionRollbacksRepo, (repo) => repo.admitRollback(input)));
     const outcome = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const id = WorktreeId.make("worktree");
         yield* repo.init(id);
         const prior = yield* repo.leaseOf(id);

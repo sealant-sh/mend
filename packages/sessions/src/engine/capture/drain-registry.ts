@@ -186,7 +186,7 @@ export class DrainRegistry extends Context.Service<DrainRegistry, DrainRegistryS
 
     /** Everything whose change between rounds is worth a look at once: that, and the head. */
     const keptDrainState = Effect.fnUntraced(function* (session: Session) {
-      const chain = capture === null ? null : yield* capture.repo.headOf(session.worktreeId);
+      const chain = capture === null ? null : yield* capture.chains.headOf(session.worktreeId);
       return JSON.stringify([
         keptDrainReading(session),
         session.removalRequestedAt !== null,

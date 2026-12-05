@@ -39,6 +39,7 @@ import type {
   SharedConversationsRepo,
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -177,7 +178,9 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
       }
       // What Mend knows now, before anything ends: the audit's substance.
       const head =
-        capture === null ? null : ((yield* capture.repo.headOf(session.worktreeId))?.head ?? null);
+        capture === null
+          ? null
+          : ((yield* capture.chains.headOf(session.worktreeId))?.head ?? null);
       // The executor's completed final flush, whichever session observed it.
       const { saved } = yield* executorAnswersOf(session, workspaceId);
       const facts: CaptureDiscardFacts = {
@@ -466,6 +469,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

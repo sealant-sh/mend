@@ -103,7 +103,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       workspaceId: SealantWorkspaceId,
     ) {
       if (capture === null) return null;
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || lease.executorId === null || lease.executorId.startsWith("mend:")) {
         return null;
       }
@@ -225,7 +225,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       );
       if (seal === null || seal.epoch !== executor.epoch) return null;
       if (seal.executorId !== launch.launchId) return null;
-      const chain = yield* capture.repo.headOf(session.worktreeId);
+      const chain = yield* capture.chains.headOf(session.worktreeId);
       if (chain !== null && chain.headEpoch === executor.epoch && chain.headN > seal.n) {
         return null;
       }

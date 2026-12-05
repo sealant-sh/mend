@@ -3,6 +3,7 @@ import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -258,6 +259,7 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | MendKeys
     | AgentBridge
     | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, Checkpoints.layer)),

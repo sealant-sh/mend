@@ -31,7 +31,8 @@ const PRESENT_HEADS_IN_FLIGHT = 16;
 export const makeUploadUrls = (session: SessionContext) => {
   const {
     channel: {
-      repo,
+      chains,
+      uploadAuthority,
       blobs,
       policy,
       epochMillis,
@@ -242,7 +243,7 @@ export const makeUploadUrls = (session: SessionContext) => {
             // index bound to other bytes could live, none is handed out for these, and a seal
             // never stands over stored bytes a live binding does not name (`sealStandingOf`).
             const reservedUntil = epochMillis() + BOUND_URL_LIFETIME_MS;
-            const reserved = yield* repo.reserveBoundIndex(
+            const reserved = yield* uploadAuthority.reserveBoundIndex(
               plan.key,
               said,
               new Date(callStartedAt),
@@ -356,7 +357,7 @@ export const makeUploadUrls = (session: SessionContext) => {
           // A call with nothing unbound records nothing: no URL of it can replace an object.
           if (!unbound) break;
           recordedAt = epochMillis();
-          const record: PutAuthorityRecord = yield* repo.recordPutAuthority(
+          const record: PutAuthorityRecord = yield* uploadAuthority.recordPutAuthority(
             worktreeId,
             input.epoch,
             new Date(recordedAt + (ttlSeconds + PUT_URL_CLOCK_MARGIN_SECONDS) * 1000),
@@ -401,7 +402,7 @@ export const makeUploadUrls = (session: SessionContext) => {
         // waits that out, so its window is on record before it leaves Mend.
         if (!unbound && plans.length > 0) {
           recordedAt = epochMillis();
-          const admitted = yield* repo.recordUploadWindow(
+          const admitted = yield* uploadAuthority.recordUploadWindow(
             worktreeId,
             new Date(recordedAt + (ttlSeconds + PUT_URL_CLOCK_MARGIN_SECONDS) * 1000),
             { epoch: input.epoch, holder },
@@ -471,7 +472,7 @@ export const makeUploadUrls = (session: SessionContext) => {
             // A URL is good from when it was signed: the binding lasts at least that long.
             if (digest !== undefined && contentDigestOfKey(plan.key) === null) {
               const signedAt = epochMillis();
-              const extended = yield* repo.extendBoundIndex(
+              const extended = yield* uploadAuthority.extendBoundIndex(
                 plan.key,
                 digest,
                 new Date(signedAt),
@@ -532,7 +533,7 @@ export const makeUploadUrls = (session: SessionContext) => {
           Effect.uninterruptibleMask((restore) =>
             Effect.gen(function* () {
               const held = yield* restore(
-                repo.withCurrentLease(worktreeId, input.epoch, holder, () => undefined),
+                chains.withCurrentLease(worktreeId, input.epoch, holder, () => undefined),
               );
               if (Option.isNone(held)) {
                 yield* restore(requireLease(input.epoch));

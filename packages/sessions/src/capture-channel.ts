@@ -1,4 +1,11 @@
-import { type CaptureRow, CaptureStoreRepo } from "@mend/db";
+import {
+  type CaptureRow,
+  CaptureChainsRepo,
+  CaptureSealsRepo,
+  CaptureSummariesRepo,
+  CaptureUploadAuthorityRepo,
+  CaptureRetentionRepo,
+} from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
 import { BlobStore } from "@mend/store";
 import { Clock, type Duration, Effect, FiberSet, Layer, type Scope } from "effect";
@@ -144,20 +151,32 @@ export class CaptureChannel extends Context.Service<
 const make: Effect.Effect<
   CaptureChannel["Service"],
   never,
-  | CaptureStoreRepo
   | BlobStore
   | CaptureUploadPolicy
   | CaptureGitVerifier
   | CaptureSources
   | CaptureRemotes
   | Scope.Scope
+  | CaptureChainsRepo
+  | CaptureRetentionRepo
+  | CaptureSealsRepo
+  | CaptureSummariesRepo
+  | CaptureUploadAuthorityRepo
 > = Effect.gen(function* () {
-  const repo = yield* CaptureStoreRepo;
+  const chains = yield* CaptureChainsRepo;
+  const sealRecords = yield* CaptureSealsRepo;
+  const summaries = yield* CaptureSummariesRepo;
+  const uploadAuthority = yield* CaptureUploadAuthorityRepo;
+  const retention = yield* CaptureRetentionRepo;
   const clock = yield* Clock.Clock;
   const fibers = yield* FiberSet.make();
   const events = makeRegisterEvents();
   const channel: ChannelDeps = {
-    repo,
+    chains,
+    sealRecords,
+    summaries,
+    uploadAuthority,
+    retention,
     blobs: yield* BlobStore,
     policy: yield* CaptureUploadPolicy,
     verifier: yield* CaptureGitVerifier,
@@ -165,8 +184,8 @@ const make: Effect.Effect<
     remotes: yield* CaptureRemotes,
     clock,
     epochMillis: () => clock.currentTimeMillisUnsafe(),
-    state: makeChannelState(repo),
-    seals: makeSealJobs(repo, fibers),
+    state: makeChannelState(uploadAuthority),
+    seals: makeSealJobs(sealRecords, fibers),
     fibers,
     registersInFlight: makeSingleFlight<RegisterAnswer, CaptureRouteError, RegisterRequest>(),
     publish: events.publish,
@@ -193,10 +212,14 @@ const make: Effect.Effect<
 export const CaptureChannelLive: Layer.Layer<
   CaptureChannel,
   never,
-  | CaptureStoreRepo
   | BlobStore
   | CaptureUploadPolicy
   | CaptureGitVerifier
   | CaptureSources
   | CaptureRemotes
+  | CaptureChainsRepo
+  | CaptureRetentionRepo
+  | CaptureSealsRepo
+  | CaptureSummariesRepo
+  | CaptureUploadAuthorityRepo
 > = Layer.effect(CaptureChannel, make);

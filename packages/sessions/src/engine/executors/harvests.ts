@@ -9,6 +9,7 @@ import type {
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -156,7 +157,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
       if (capture !== null) {
         // A missing head is an unavailable observation, not evidence that the head has no
         // transcript. Keep it distinct from a successful listing with no matching file.
-        const chain = yield* capture.repo.headOf(session.worktreeId);
+        const chain = yield* capture.chains.headOf(session.worktreeId);
         if (chain === null || chain.head === null) {
           return yield* new HarnessStateIOError({
             sessionId,
@@ -600,6 +601,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

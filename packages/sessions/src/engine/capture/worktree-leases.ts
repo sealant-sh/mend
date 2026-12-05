@@ -223,7 +223,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       if (session.sealantWorkspaceId !== null && !(yield* createUnanswered(session.id))) {
         return false;
       }
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || lease.executorId !== session.id) return false;
       // A lapsed one is resolved by the one judge: a launch the platform fenced made nothing,
       // and an executor confirmed gone holds nothing.
@@ -378,7 +378,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       ownLaunch: string | null,
     ) {
       if (capture === null) return { kind: "free" as const };
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       const ownEarlierLaunch =
         lease !== null &&
         lease.executorId === session.id &&
@@ -414,7 +414,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
           if (workspaceId !== null && workOwed(workspaceId)) {
             return { kind: "ending" as const, sessionId: lease.executorId, epoch: lease.epoch };
           }
-          yield* capture.repo.release(session.worktreeId, lease.epoch);
+          yield* capture.chains.release(session.worktreeId, lease.epoch);
           yield* Effect.logInfo(
             "session engine: capture mode · the previous holder ended · lease released",
           ).pipe(
@@ -592,7 +592,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
       workspaceId: SealantWorkspaceId,
     ) {
       if (capture === null) return;
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || lease.executorId === null || lease.executorId.startsWith("mend:")) {
         return;
       }
@@ -609,7 +609,7 @@ export class WorktreeLeases extends Context.Service<WorktreeLeases, WorktreeLeas
         return;
       }
       yield* owedBeforeRelease(workspaceId);
-      const released = yield* capture.repo.release(session.worktreeId, lease.epoch);
+      const released = yield* capture.chains.release(session.worktreeId, lease.epoch);
       if (released) {
         yield* Effect.logInfo("session engine: worktree lease released").pipe(
           Effect.annotateLogs({

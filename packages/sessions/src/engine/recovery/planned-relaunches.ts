@@ -41,6 +41,7 @@ import type {
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -254,7 +255,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         // with the executor's heartbeats. Wait for either, bounded.
         const deadline = clock.currentTimeMillisUnsafe() + 60_000;
         while (clock.currentTimeMillisUnsafe() < deadline && !stoppedReplacing(session.id)) {
-          const lease = yield* capture.repo.leaseOf(session.worktreeId);
+          const lease = yield* capture.chains.leaseOf(session.worktreeId);
           if (lease === null || !lease.live) break;
           yield* Effect.sleep(Duration.seconds(2));
         }
@@ -618,6 +619,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, HotWorkspacesRepo } from "@mend/db";
+import { CaptureChainsRepo, HotWorkspacesRepo } from "@mend/db";
 import {
   defaultWorkspaceImage,
   type FamilyWorkspaceImage,
@@ -118,7 +118,7 @@ export const shipCaptureFiles = (
     yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
       Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
     );
-    const repo = yield* CaptureStoreRepo;
+    const repo = yield* CaptureChainsRepo;
     yield* repo.register({
       worktreeId,
       id: built.id,
@@ -190,7 +190,7 @@ export const shipCapturedHarnessHome = (
     yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
       Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
     );
-    const repo = yield* CaptureStoreRepo;
+    const repo = yield* CaptureChainsRepo;
     yield* repo.register({
       worktreeId,
       id: built.id,

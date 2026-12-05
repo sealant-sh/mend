@@ -1,4 +1,4 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
+import type { OrganizationSettingsRepo, CaptureRetentionRepo } from "@mend/db";
 import { SessionsRepo, HotWorkspacesRepo, AgentMemoryHomesRepo } from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
 import {
@@ -271,7 +271,7 @@ export class CaptureObservations extends Context.Service<
       fence: EvidenceFence,
     ) {
       if (capture === null) return;
-      const head = yield* capture.repo.headOf(session.worktreeId);
+      const head = yield* capture.chains.headOf(session.worktreeId);
       const observedAt = new Date(clock.currentTimeMillisUnsafe());
       const failing = captureSnapFailing(reading)
         ? {
@@ -549,6 +549,7 @@ export class CaptureObservations extends Context.Service<
     | SealantClient
     | CaptureDrainPolicy
     | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

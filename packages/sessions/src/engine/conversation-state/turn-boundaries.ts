@@ -29,6 +29,7 @@ import {
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId, type SealantRunId } from "@mend/domain";
 import {
@@ -522,6 +523,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

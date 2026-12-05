@@ -39,6 +39,7 @@ import type {
   SharedConversationsRepo,
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -174,7 +175,7 @@ export class CaptureStatusReads extends Context.Service<
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       if (session === null || session.sealantWorkspaceId === null) return;
       if (session.captureDrain !== null || drains.has(session.sealantWorkspaceId)) return;
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || !lease.live || lease.executorId !== session.id) return;
       yield* sessionScopes.update(sessionId, (state) => ({ ...state, statusReadAt: nowMs }));
       const workspaceId = session.sealantWorkspaceId;
@@ -256,7 +257,7 @@ export class CaptureStatusReads extends Context.Service<
       if (capture === null) return null;
       const session = yield* sessions.byId(sessionId);
       if (session.sealantWorkspaceId === null) return null;
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease === null || !lease.live || lease.executorId !== session.id) return null;
       const lookup = yield* lookupWorkspace(session.sealantWorkspaceId);
       if (lookup.kind !== "found") return null;
@@ -293,7 +294,7 @@ export class CaptureStatusReads extends Context.Service<
         // Found or not answered for: nobody observed it end, so it may hold what it did not ship.
         if (lookup.kind !== "gone") holds.push({ sessionId: member.id, kind: "executor" });
       }
-      const lease = yield* capture.repo.leaseOf(worktreeId);
+      const lease = yield* capture.chains.leaseOf(worktreeId);
       // Mend's own short claim is saving while it is live.
       if (lease?.live === true && lease.executorId?.startsWith("mend:") === true) {
         holds.push({ sessionId: null, kind: "lease" });
@@ -313,7 +314,7 @@ export class CaptureStatusReads extends Context.Service<
         const workspaceId = judged?.workspaceId ?? null;
         if (judged?.state === "dead") {
           if (workspaceId !== null) yield* owedBeforeRelease(workspaceId);
-          yield* capture.repo.release(worktreeId, lease.epoch);
+          yield* capture.chains.release(worktreeId, lease.epoch);
         } else {
           holds.push({ sessionId: holder?.id ?? null, kind: "lease" });
         }
@@ -426,6 +427,7 @@ export class CaptureStatusReads extends Context.Service<
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

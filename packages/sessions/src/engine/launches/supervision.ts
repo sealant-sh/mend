@@ -52,6 +52,7 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId, SealantRunId } from "@mend/domain";
 import type { Session, SessionRun } from "@mend/domain/workbench";
@@ -554,6 +555,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

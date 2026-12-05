@@ -4,7 +4,11 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
-  type CaptureStoreRepo,
+  type CaptureChainsRepo,
+  type CaptureSealsRepo,
+  type CaptureSummariesRepo,
+  type CaptureUploadAuthorityRepo,
+  type CaptureRetentionRepo,
   type SessionHistoryRepo,
   FoldersRepo,
   ProjectNotFoundError,
@@ -318,7 +322,11 @@ export interface CaptureWorld {
     | BlobStore
     | ProjectsRepo
     | WorktreesRepo
-    | CaptureStoreRepo
+    | CaptureChainsRepo
+    | CaptureSealsRepo
+    | CaptureSummariesRepo
+    | CaptureUploadAuthorityRepo
+    | CaptureRetentionRepo
     | StoreRefsRepo
     | GitOpsRunner
     | CaptureChannel

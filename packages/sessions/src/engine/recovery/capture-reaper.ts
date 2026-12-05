@@ -41,6 +41,7 @@ import type {
   SharedConversationsRepo,
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -312,7 +313,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
         // Its row names a previous executor while a create's answer is not on it: the lease is
         // the unseen one's (`resolveExecutorCreate`).
         if (unanswered.has(session.id)) continue;
-        const lease = yield* capture.repo.leaseOf(session.worktreeId);
+        const lease = yield* capture.chains.leaseOf(session.worktreeId);
         if (lease === null || lease.executorId !== session.id) continue;
         if (lease.live) {
           if (drains.has(session.sealantWorkspaceId) || session.captureDrain !== null) continue;
@@ -408,7 +409,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
           if (judged.state === "dead") {
             // Work put off for that executor runs first, as at every other release.
             if (judged.workspaceId !== null) yield* owedBeforeRelease(judged.workspaceId);
-            yield* capture.repo.release(session.worktreeId, lease.epoch);
+            yield* capture.chains.release(session.worktreeId, lease.epoch);
             yield* Effect.logInfo(
               "session engine: capture mode · a lapsed lease of an earlier launch · its executor ended · released",
             ).pipe(Effect.annotateLogs({ sessionId: session.id, epoch: lease.epoch }));
@@ -572,6 +573,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

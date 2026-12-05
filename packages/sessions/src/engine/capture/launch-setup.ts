@@ -205,7 +205,7 @@ export class CaptureLaunchSetup extends Context.Service<
       worktreeId: WorktreeId,
     ) {
       if (capture === null || sessionRepo.attachWorktree === undefined) return;
-      const chain = yield* capture.repo.headOf(worktreeId);
+      const chain = yield* capture.chains.headOf(worktreeId);
       if (chain?.head !== null && chain?.head !== undefined) return;
       yield* sessionRepo.attachWorktree(projectId, worktreeId);
     });
@@ -219,7 +219,7 @@ export class CaptureLaunchSetup extends Context.Service<
     const restoredCaptureOf = (worktreeId: WorktreeId): Effect.Effect<number | null> =>
       capture === null
         ? Effect.succeed(null)
-        : capture.repo
+        : capture.chains
             .headOf(worktreeId)
             .pipe(Effect.map((chain) => (chain !== null && chain.headN >= 1 ? chain.headN : null)));
 
@@ -266,7 +266,7 @@ export class CaptureLaunchSetup extends Context.Service<
           ).pipe(Effect.annotateLogs({ sessionId: session.id, probe: probe.stdout.slice(0, 80) }));
           return null;
         }
-        const head = (yield* capture.repo.headOf(session.worktreeId))?.head ?? null;
+        const head = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
         const read =
           head === null
             ? null

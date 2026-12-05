@@ -51,6 +51,7 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId, type ServiceId } from "@mend/domain";
 import {
@@ -444,6 +445,7 @@ export class ServiceStops extends Context.Service<ServiceStops, ServiceStopsShap
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
     | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

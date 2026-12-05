@@ -4,11 +4,15 @@ import * as path from "node:path";
 
 import { PgClient } from "@effect/sql-pg";
 import {
-  CaptureStoreRepo,
-  CaptureStoreRepoLive,
+  CaptureChainsRepo,
+  CaptureStoreReposLayer,
   MendDBLive,
   migrations,
   WorktreesRepo,
+  CaptureSealsRepo,
+  CaptureSummariesRepo,
+  CaptureUploadAuthorityRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, WorktreeId } from "@mend/domain";
@@ -100,14 +104,36 @@ type Built = ReturnType<typeof chainOf>["two"];
  * The world one scenario runs in: the channel and the pass over `repoLayer` (wrapped by `hook`
  * so a test can run something at an exact point of either), one directory bucket.
  */
+type CaptureStoreRepos =
+  | CaptureChainsRepo
+  | CaptureSealsRepo
+  | CaptureSummariesRepo
+  | CaptureUploadAuthorityRepo
+  | CaptureRetentionRepo;
+
 const worldOf = (
-  repoBase: Layer.Layer<CaptureStoreRepo>,
-  hook: (inner: typeof CaptureStoreRepo.Service) => typeof CaptureStoreRepo.Service,
+  repoBase: Layer.Layer<CaptureStoreRepos>,
+  hooks: {
+    readonly chains?: (inner: CaptureChainsRepo["Service"]) => CaptureChainsRepo["Service"];
+    readonly retention?: (
+      inner: CaptureRetentionRepo["Service"],
+    ) => CaptureRetentionRepo["Service"];
+  } = {},
   blobHook: (inner: typeof BlobStore.Service) => typeof BlobStore.Service = (inner) => inner,
 ) => {
-  const repoLayer = Layer.effect(CaptureStoreRepo, Effect.map(CaptureStoreRepo, hook)).pipe(
-    Layer.provide(repoBase),
-  );
+  const repoLayer = Layer.mergeAll(
+    Layer.effect(
+      CaptureChainsRepo,
+      Effect.map(CaptureChainsRepo, hooks.chains ?? ((inner) => inner)),
+    ),
+    Layer.effect(CaptureSealsRepo, CaptureSealsRepo),
+    Layer.effect(CaptureSummariesRepo, CaptureSummariesRepo),
+    Layer.effect(CaptureUploadAuthorityRepo, CaptureUploadAuthorityRepo),
+    Layer.effect(
+      CaptureRetentionRepo,
+      Effect.map(CaptureRetentionRepo, hooks.retention ?? ((inner) => inner)),
+    ),
+  ).pipe(Layer.provide(repoBase));
   const blobRoot = freshDir("blobs");
   const blobs = Layer.effect(BlobStore, Effect.map(BlobStore, blobHook)).pipe(
     Layer.provide(BlobStoreFsLive(blobRoot)),
@@ -127,6 +153,7 @@ const worldOf = (
   );
   const retention = CaptureRetentionLive.pipe(
     Layer.provide(runtime),
+    Layer.provide(repoLayer),
     Layer.provide(Layer.mock(WorktreesRepo, { handoffPacks: () => Effect.succeed([]) })),
   );
   return {
@@ -206,8 +233,8 @@ const renamed = (built: Built, snapshot: ReturnType<typeof generationOf>) => {
  */
 interface Store {
   readonly label: string;
-  readonly repo: () => Layer.Layer<CaptureStoreRepo>;
-  readonly setup: (wt: WorktreeId) => Effect.Effect<void, never, CaptureStoreRepo>;
+  readonly repo: () => Layer.Layer<CaptureStoreRepos>;
+  readonly setup: (wt: WorktreeId) => Effect.Effect<void, never, CaptureChainsRepo>;
   readonly retentionNow: () => number;
   readonly age: () => void;
   /** Every deletion claim lapses now, as a pass's does once it stalls past its life. */
@@ -219,15 +246,17 @@ const scenarios = (store: Store) => {
     const wt = WorktreeId.make(`wt-race-a-${process.pid}-${Date.now()}`);
     const chain = chainOf(wt);
     let onListPacks: Effect.Effect<unknown> = Effect.void;
-    const world = worldOf(store.repo(), (inner) => ({
-      ...inner,
-      listPacks: (state) =>
-        Effect.suspend(() => {
-          const run = onListPacks;
-          onListPacks = Effect.void;
-          return run.pipe(Effect.andThen(inner.listPacks(state)));
-        }),
-    }));
+    const world = worldOf(store.repo(), {
+      retention: (inner) => ({
+        ...inner,
+        listPacks: (state) =>
+          Effect.suspend(() => {
+            const run = onListPacks;
+            onListPacks = Effect.void;
+            return run.pipe(Effect.andThen(inner.listPacks(state)));
+          }),
+      }),
+    });
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         yield* uploadObjects(chain.objects);
@@ -243,7 +272,7 @@ const scenarios = (store: Store) => {
         );
         const retention = yield* CaptureRetention;
         yield* retention.run(store.retentionNow());
-        const head = (yield* (yield* CaptureStoreRepo).headOf(wt))?.head?.id;
+        const head = (yield* (yield* CaptureChainsRepo).headOf(wt))?.head?.id;
         const afterRace = yield* readBack(chain.two);
         // The next pass sees capture 2 as the head and keeps what it names.
         yield* retention.run(store.retentionNow());
@@ -265,17 +294,19 @@ const scenarios = (store: Store) => {
     const chain = chainOf(wt);
     let armed = false;
     let retentionRun: Effect.Effect<unknown> = Effect.void;
-    const world = worldOf(store.repo(), (inner) => ({
-      ...inner,
-      // The register has HEAD-ed its packs and is about to verify and CAS: the pass runs
-      // now, condemns the packs only thinned capture 0 named, and deletes them.
-      captureById: (captureId) =>
-        Effect.suspend(() => {
-          if (!armed || captureId !== chain.two.id) return inner.captureById(captureId);
-          armed = false;
-          return retentionRun.pipe(Effect.andThen(inner.captureById(captureId)));
-        }),
-    }));
+    const world = worldOf(store.repo(), {
+      chains: (inner) => ({
+        ...inner,
+        // The register has HEAD-ed its packs and is about to verify and CAS: the pass runs
+        // now, condemns the packs only thinned capture 0 named, and deletes them.
+        captureById: (captureId) =>
+          Effect.suspend(() => {
+            if (!armed || captureId !== chain.two.id) return inner.captureById(captureId);
+            armed = false;
+            return retentionRun.pipe(Effect.andThen(inner.captureById(captureId)));
+          }),
+      }),
+    });
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         yield* uploadObjects(chain.objects);
@@ -288,7 +319,7 @@ const scenarios = (store: Store) => {
         retentionRun = retention.run(store.retentionNow());
         armed = true;
         const refused = yield* outcome(register(chain.two));
-        const head = (yield* (yield* CaptureStoreRepo).headOf(wt))?.head?.id;
+        const head = (yield* (yield* CaptureChainsRepo).headOf(wt))?.head?.id;
         const gone = chain.old.packs.every((key) => !fs.existsSync(path.join(world.blobRoot, key)));
         // The same objects uploaded again at the same keys: a condemned key is never registered
         // again, whatever became of its bytes.
@@ -348,21 +379,23 @@ const scenarios = (store: Store) => {
       workspace: sectionOf(old),
     });
     let afterRetire: Effect.Effect<unknown> = Effect.void;
-    const world = worldOf(store.repo(), (inner) => ({
-      ...inner,
-      // Pass A has condemned capture 0's packs and retired their rows; before it deletes a
-      // byte, `afterRetire` runs (once).
-      setPackState: (ids, state) =>
-        inner.setPackState(ids, state).pipe(
-          Effect.andThen(
-            Effect.suspend(() => {
-              const run = afterRetire;
-              afterRetire = Effect.void;
-              return run;
-            }),
+    const world = worldOf(store.repo(), {
+      retention: (inner) => ({
+        ...inner,
+        // Pass A has condemned capture 0's packs and retired their rows; before it deletes a
+        // byte, `afterRetire` runs (once).
+        setPackState: (ids, state) =>
+          inner.setPackState(ids, state).pipe(
+            Effect.andThen(
+              Effect.suspend(() => {
+                const run = afterRetire;
+                afterRetire = Effect.void;
+                return run;
+              }),
+            ),
           ),
-        ),
-    }));
+      }),
+    });
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         yield* uploadObjects(
@@ -375,7 +408,7 @@ const scenarios = (store: Store) => {
           ]),
         );
         yield* store.setup(wt);
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const register = yield* registerWith(wt);
         yield* register(zero);
         yield* repo.release(wt, 1);
@@ -455,22 +488,18 @@ const scenarios = (store: Store) => {
     });
     const victim = old.packs[0] ?? "";
     let onRemove: Effect.Effect<unknown> = Effect.void;
-    const world = worldOf(
-      store.repo(),
-      (inner) => inner,
-      (inner) => ({
-        ...inner,
-        // Pass A renewed its claim and sent the delete; the request pauses before it takes
-        // effect (a worker pause, a slow store) for as long as `onRemove` runs.
-        remove: (key) =>
-          Effect.suspend(() => {
-            if (key !== victim) return inner.remove(key);
-            const run = onRemove;
-            onRemove = Effect.void;
-            return run.pipe(Effect.andThen(inner.remove(key)));
-          }),
-      }),
-    );
+    const world = worldOf(store.repo(), {}, (inner) => ({
+      ...inner,
+      // Pass A renewed its claim and sent the delete; the request pauses before it takes
+      // effect (a worker pause, a slow store) for as long as `onRemove` runs.
+      remove: (key) =>
+        Effect.suspend(() => {
+          if (key !== victim) return inner.remove(key);
+          const run = onRemove;
+          onRemove = Effect.void;
+          return run.pipe(Effect.andThen(inner.remove(key)));
+        }),
+    }));
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         yield* uploadObjects(
@@ -483,7 +512,7 @@ const scenarios = (store: Store) => {
           ]),
         );
         yield* store.setup(wt);
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const register = yield* registerWith(wt);
         yield* register(zero);
         yield* repo.release(wt, 1);
@@ -538,7 +567,7 @@ describe("retention racing a register (in memory)", () => {
     },
     setup: (wt) =>
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* repo.init(wt);
         yield* repo.claim(wt, "executor", 20 * 86_400).pipe(Effect.orDie);
       }),
@@ -560,23 +589,25 @@ it("memory: a pass whose deletion claim lapsed deletes nothing more and leaves i
   let time = 0;
   memory.clock.now = () => time;
   let afterRetire: Effect.Effect<unknown> = Effect.void;
-  const world = worldOf(memory.layer, (inner) => ({
-    ...inner,
-    setPackState: (ids, state) =>
-      inner.setPackState(ids, state).pipe(
-        Effect.andThen(
-          Effect.suspend(() => {
-            const run = afterRetire;
-            afterRetire = Effect.void;
-            return run;
-          }),
+  const world = worldOf(memory.layer, {
+    retention: (inner) => ({
+      ...inner,
+      setPackState: (ids, state) =>
+        inner.setPackState(ids, state).pipe(
+          Effect.andThen(
+            Effect.suspend(() => {
+              const run = afterRetire;
+              afterRetire = Effect.void;
+              return run;
+            }),
+          ),
         ),
-      ),
-  }));
+    }),
+  });
   const result = await Effect.runPromise(
     Effect.gen(function* () {
       yield* uploadObjects(chain.objects);
-      const repo = yield* CaptureStoreRepo;
+      const repo = yield* CaptureChainsRepo;
       yield* repo.init(wt);
       yield* repo.claim(wt, "executor", 20 * 86_400).pipe(Effect.orDie);
       const register = yield* registerWith(wt);
@@ -623,7 +654,7 @@ const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 // The production client's name transforms (`@mend/db` `client.ts`).
 const pgLayer = Layer.provideMerge(
-  CaptureStoreRepoLive,
+  CaptureStoreReposLayer,
   MendDBLive.pipe(
     Layer.provideMerge(
       PgClient.layer({
@@ -671,7 +702,7 @@ describe.skipIf(postgres.skip)("retention racing a register (Postgres)", () => {
     repo: () => pgLayer.pipe(Layer.orDie),
     setup: (wt) =>
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         yield* Effect.gen(function* () {
           const sql = yield* SqlClient.SqlClient;
           yield* sql`

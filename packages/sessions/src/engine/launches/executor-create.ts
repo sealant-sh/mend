@@ -49,6 +49,7 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { isLiveProcess } from "@mend/domain/workbench";
@@ -252,7 +253,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
             workspaceFound = fence.workspaceId;
           } else if (fence.kind === "cancelled") {
             yield* sessions.clearExecutorCreate(sessionId, key);
-            const lease = yield* capture.repo.leaseOf(session.worktreeId);
+            const lease = yield* capture.chains.leaseOf(session.worktreeId);
             // A lease bound to this very key is this create's, and the fence says nothing was
             // or will be made under it: released whatever the previous executor reads. The row's
             // own executor's lease (or an unbound one) only once that executor's end is read;
@@ -276,7 +277,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
               if (ofTheRowsExecutor && session.sealantWorkspaceId !== null) {
                 yield* owedBeforeRelease(session.sealantWorkspaceId);
               }
-              yield* capture.repo.release(session.worktreeId, lease.epoch);
+              yield* capture.chains.release(session.worktreeId, lease.epoch);
             }
             yield* Effect.logInfo(
               releasable
@@ -480,6 +481,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

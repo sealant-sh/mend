@@ -40,6 +40,7 @@ import type {
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -521,7 +522,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
             socketSessions.add(holder.id);
             continue;
           }
-          const lease = yield* capture.repo.leaseOf(holder.worktreeId);
+          const lease = yield* capture.chains.leaseOf(holder.worktreeId);
           if (lease?.executorId === holder.id) socketSessions.add(holder.id);
         }
         // Every session a worktree lease still names, whatever the session reads: an owner
@@ -529,8 +530,8 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
         // launch cut short around its create. The executor ships under that session's token
         // (upload, register, heartbeat); without its channel every call is refused and the
         // lease lapses under a live writer (review 2026-09-28 #16).
-        for (const chain of yield* capture.repo.listChains()) {
-          const lease = yield* capture.repo.leaseOf(chain.worktreeId);
+        for (const chain of yield* capture.chains.listChains()) {
+          const lease = yield* capture.chains.leaseOf(chain.worktreeId);
           if (lease === null || lease.executorId === null) continue;
           if (lease.executorId.startsWith("mend:")) continue;
           const owner = SessionId.make(lease.executorId);
@@ -694,6 +695,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

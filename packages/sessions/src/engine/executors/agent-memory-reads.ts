@@ -6,6 +6,7 @@ import type {
   ExecutorRetirementsRepo,
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   agentMemoryDigest,
@@ -243,7 +244,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       place: ConversationPlace = SHARED_PLACE,
     ) {
       if (capture === null) return null;
-      const head = (yield* capture.repo.headOf(session.worktreeId))?.head ?? null;
+      const head = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
       if (head === null) return null;
       const manifest = yield* capture.blobs
         .get(head.manifestKey)
@@ -442,7 +443,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
         // Saved: a capture of that executor's epoch, taken after its hand-over's move, is on the
         // worktree's chain, which every later executor restores. Mend's own checkpoints
         // register under epochs of their own.
-        const chain = yield* capture.repo.listChain(worktreeId);
+        const chain = yield* capture.chains.listChain(worktreeId);
         if (
           pending.n !== null &&
           chain.some((row) => row.epoch === pending.epoch && row.n >= (pending.n ?? 0))
@@ -609,6 +610,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

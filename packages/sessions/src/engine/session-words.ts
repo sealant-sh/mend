@@ -329,7 +329,7 @@ const build = Effect.gen(function* () {
     workspaceId: SealantWorkspaceId,
   ) {
     if (capture === null) return session.ownerUserId;
-    const lease = yield* capture.repo.leaseOf(session.worktreeId);
+    const lease = yield* capture.chains.leaseOf(session.worktreeId);
     if (lease === null || lease.executorId === null || lease.executorId.startsWith("mend:")) {
       return null;
     }

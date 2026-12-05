@@ -109,7 +109,7 @@ export const DependencyInstallerLive: Layer.Layer<
       if (ran._tag === "None") {
         return { outcome: "skipped", reason: "the install session did not run" } as const;
       }
-      const head = (yield* capture.repo.headOf(ran.value.worktreeId))?.head ?? null;
+      const head = (yield* capture.chains.headOf(ran.value.worktreeId))?.head ?? null;
       if (head === null) {
         return { outcome: "skipped", reason: "the install session captured nothing" } as const;
       }

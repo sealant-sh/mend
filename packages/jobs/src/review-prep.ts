@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  CaptureSummariesRepo,
   type BusSignal,
   ChangePassesRepo,
   EventBus,
@@ -240,6 +241,8 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
     const settingsRepo = yield* SettingsRepo;
     const reads = yield* WorktreeReads;
     const capture = yield* CaptureRuntime;
+    const captureSummaries = yield* CaptureSummariesRepo;
+
     const jobs = yield* JobRunner;
 
     // Taken before the baseline: a session marked live above it was live while this worker ran.
@@ -253,7 +256,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
 
     const headOf = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       if (!capture.enabled) return null;
-      return (yield* capture.repo.headOf(worktreeId))?.head ?? null;
+      return (yield* capture.chains.headOf(worktreeId))?.head ?? null;
     });
 
     // Capture mode (ADR-0002 "Review"): a summary the executor posted for the chain head is
@@ -262,7 +265,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
     const observeSummary = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       const head = yield* headOf(worktreeId);
       if (!capture.enabled || head === null) return;
-      const summary = yield* capture.repo.summaryOf(head.id);
+      const summary = yield* captureSummaries.summaryOf(head.id);
       if (summary === null || summary.state !== "claimed") return;
       yield* jobs.enqueue({
         name: "summary-observe",
@@ -546,6 +549,7 @@ export const ReviewPrepLive: Layer.Layer<
   | WorktreeReads
   | CaptureRuntime
   | JobRunner
+  | CaptureSummariesRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;

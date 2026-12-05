@@ -8,7 +8,10 @@ import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
 import { AuditEventsRepo, AuditEventsRepoLive } from "../src/repos/audit-events.ts";
-import { CaptureStoreRepo, CaptureStoreRepoLive } from "../src/repos/capture-store.ts";
+import { CaptureChainsRepo } from "../src/repos/capture-store/capture-chains.ts";
+import { CaptureRetentionRepo } from "../src/repos/capture-store/capture-retention.ts";
+import { CaptureUploadAuthorityRepo } from "../src/repos/capture-store/capture-upload-authority.ts";
+import { CaptureStoreReposLayer } from "../src/repos/capture-store/index.ts";
 import { HarnessLayoutsRepo } from "../src/repos/harness-layouts/harness-layouts.ts";
 import { HarnessLayoutReposLayer } from "../src/repos/harness-layouts/index.ts";
 import { HotWorkspacesRepo, HotWorkspacesRepoLive } from "../src/repos/hot-workspaces.ts";
@@ -50,7 +53,7 @@ const repos = Layer.mergeAll(
   AuditEventsRepoLive,
   ProjectReposLayer,
   RemovalFencesRepoLive,
-  CaptureStoreRepoLive,
+  CaptureStoreReposLayer,
   ProjectServiceRecipesRepoLive,
   UpgradeTicketsRepoLive,
   HotWorkspacesRepoLive,
@@ -69,7 +72,9 @@ const run = <A, E>(
     | AuditEventsRepo
     | ProjectsRepo
     | RemovalFencesRepo
-    | CaptureStoreRepo
+    | CaptureChainsRepo
+    | CaptureRetentionRepo
+    | CaptureUploadAuthorityRepo
     | ProjectServiceRecipesRepo
     | UpgradeTicketsRepo
     | HotWorkspacesRepo
@@ -317,7 +322,8 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
     run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const capture = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureRetention = yield* CaptureRetentionRepo;
         const owner = yield* seed("shared-owner");
         const consumer = yield* seed("consumer");
         const [ownerTree, consumerTree] = [
@@ -329,16 +335,19 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
           [consumerTree, consumer],
         ] as const) {
           yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha) VALUES (${tree}, ${project}, ${tree}, ${tree}, ${tree}, ${"a".repeat(40)})`;
-          yield* capture.init(tree);
+          yield* captureChains.init(tree);
         }
         const inherited = `captures/${ownerTree}/1/packs/${"c".repeat(64)}`;
         const base = `projects/${owner}/packs/${"d".repeat(64)}`;
-        const { epoch } = yield* capture.claim(consumerTree, "exec", 3600);
+        const { epoch } = yield* captureChains.claim(consumerTree, "exec", 3600);
         const register = (n: number, parent: string | null) =>
           Effect.gen(function* () {
-            const state = yield* capture.referenceState([ownerTree, consumerTree], [inherited]);
+            const state = yield* captureRetention.referenceState(
+              [ownerTree, consumerTree],
+              [inherited],
+            );
             const id = `cap-consumer-${n}`;
-            yield* capture.register({
+            yield* captureChains.register({
               worktreeId: consumerTree,
               id,
               n,
@@ -373,7 +382,7 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
         ).toEqual([{ n: 0 }, { n: 1 }]);
         // What a purge of the owner keeps: what the consumer names, and nothing else of the owner's.
         const unnamed = `captures/${ownerTree}/1/packs/${"e".repeat(64)}`;
-        const kept = yield* capture.referencedElsewhere({
+        const kept = yield* captureRetention.referencedElsewhere({
           projectId: owner,
           own: [ownerTree],
           keys: [inherited, `${inherited}.idx`, base, unnamed, `${unnamed}.idx`],
@@ -865,36 +874,41 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
     run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const capture = yield* CaptureStoreRepo;
+        const captureChains = yield* CaptureChainsRepo;
+        const captureUploadAuthority = yield* CaptureUploadAuthorityRepo;
+        const captureRetention = yield* CaptureRetentionRepo;
         const id = yield* seed("condemned");
         const tree = WorktreeId.make("w-condemned");
         yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha) VALUES (${tree}, ${id}, ${tree}, ${tree}, ${tree}, ${"a".repeat(40)})`;
-        yield* capture.init(tree);
+        yield* captureChains.init(tree);
         const boundUntil = new Date(Date.now() + 300_000);
-        const boundBefore = yield* capture.recordUploadWindow(tree, boundUntil);
+        const boundBefore = yield* captureUploadAuthority.recordUploadWindow(tree, boundUntil);
         yield* keep(id);
-        const authority = yield* capture.recordPutAuthority(
+        const authority = yield* captureUploadAuthority.recordPutAuthority(
           tree,
           1,
           new Date(Date.now() + 600_000),
         );
-        const boundAfter = yield* capture.recordUploadWindow(tree, new Date(Date.now() + 600_000));
+        const boundAfter = yield* captureUploadAuthority.recordUploadWindow(
+          tree,
+          new Date(Date.now() + 600_000),
+        );
         const purge = yield* takePurgeAs(id, "anna");
         if (purge._tag !== "finish") return yield* Effect.die("expected purge mark");
         const guardOf = Effect.map(
-          capture.listChains(),
+          captureChains.listChains(),
           (chains) => chains.find((chain) => chain.worktreeId === tree)?.guard ?? -1,
         );
         const key = `captures/${tree}/1/packs/${"e".repeat(64)}`;
         const claim = { token: "purge-test", ttlSeconds: 3600 };
-        const byRetention = yield* capture.condemn(tree, yield* guardOf, [key], claim);
+        const byRetention = yield* captureRetention.condemn(tree, yield* guardOf, [key], claim);
         const input = { worktreeId: tree, keys: [key], claim, projectId: id };
-        const byStaleMark = yield* capture.condemnForPurge({
+        const byStaleMark = yield* captureRetention.condemnForPurge({
           ...input,
           guard: yield* guardOf,
           fenceId: "rmv_stale",
         });
-        const byPurge = yield* capture.condemnForPurge({
+        const byPurge = yield* captureRetention.condemnForPurge({
           ...input,
           guard: yield* guardOf,
           fenceId: purge.id,
@@ -903,11 +917,13 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
           boundBefore,
           boundAfter,
           authority: authority.recorded,
-          until: yield* capture.putAuthorityUntilFor([tree]),
+          until: yield* captureUploadAuthority.putAuthorityUntilFor([tree]),
           byRetention,
           byStaleMark,
           byPurge,
-          tombstoned: (yield* capture.referenceState([tree], [key])).tombstones.map((t) => t.key),
+          tombstoned: (yield* captureRetention.referenceState([tree], [key])).tombstones.map(
+            (t) => t.key,
+          ),
         }).toEqual({
           boundBefore: true,
           boundAfter: false,

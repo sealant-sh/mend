@@ -21,6 +21,7 @@ import {
   type InstanceRolesRepo,
   type OrganizationSettingsRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId, type OrganizationId } from "@mend/domain";
 import {
@@ -588,6 +589,7 @@ export class SessionRepositoryLinks extends Context.Service<
     | AgentBridge
     | OrganizationMembersRepo
     | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

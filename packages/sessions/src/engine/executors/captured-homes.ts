@@ -9,6 +9,7 @@ import type {
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -283,7 +284,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
         );
         if (!(yield* caughtUp)) return null;
       }
-      const head = (yield* capture.repo.headOf(session.worktreeId))?.head ?? null;
+      const head = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
       if (head === null) return [];
       const manifest = yield* capture.blobs
         .get(head.manifestKey)
@@ -349,8 +350,8 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
       if (shape.liveTranscript === null && shape.stateFile === undefined) return null;
       const head =
         captureId === null
-          ? ((yield* capture.repo.headOf(session.worktreeId))?.head ?? null)
-          : yield* capture.repo.captureById(captureId);
+          ? ((yield* capture.chains.headOf(session.worktreeId))?.head ?? null)
+          : yield* capture.chains.captureById(captureId);
       if (head === null) {
         return yield* new HarnessStateIOError({
           sessionId: session.id,
@@ -499,6 +500,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | LinuxIdentitiesRepo
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

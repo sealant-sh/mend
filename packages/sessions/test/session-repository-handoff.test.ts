@@ -1,7 +1,7 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, StoreRefsRepo, WorktreesRepo } from "@mend/db";
+import { CaptureChainsRepo, StoreRefsRepo, WorktreesRepo } from "@mend/db";
 import {
   BlobStore,
   decodeManifest,
@@ -39,7 +39,7 @@ describe("SessionRepositoryCapturedLive with a handoff", () => {
     | SessionRepository
     | WorktreeReads
     | CaptureGitVerifier
-    | CaptureStoreRepo
+    | CaptureChainsRepo
     | StoreRefsRepo
     | WorktreesRepo
     | BlobStore
@@ -84,7 +84,7 @@ describe("SessionRepositoryCapturedLive with a handoff", () => {
         const repo = yield* SessionRepository;
         const rows = yield* WorktreesRepo;
         const refs = yield* StoreRefsRepo;
-        const captures = yield* CaptureStoreRepo;
+        const captures = yield* CaptureChainsRepo;
         const blobs = yield* BlobStore;
         const admitted = yield* store.admitHandoff(
           world.storePath,

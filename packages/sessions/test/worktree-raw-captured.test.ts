@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, ProjectsRepo, WorktreesRepo } from "@mend/db";
+import { CaptureChainsRepo, CaptureSummariesRepo, ProjectsRepo, WorktreesRepo } from "@mend/db";
 import { Sha, type WorktreeId } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import {
@@ -131,7 +131,13 @@ describe("raw reads of captured worktrees", () => {
     WorktreeReadsCapturedLive.pipe(Layer.provide(counted), Layer.provide(world.layer)),
     world.layer,
   );
-  type Services = SessionRepository | WorktreeReads | CaptureStoreRepo | BlobStore | RawBlobCache;
+  type Services =
+    | SessionRepository
+    | WorktreeReads
+    | CaptureChainsRepo
+    | CaptureSummariesRepo
+    | BlobStore
+    | RawBlobCache;
   const scope = Scope.makeUnsafe();
   let context: Context.Context<Services>;
   const tracer = Tracer.make({
@@ -168,7 +174,7 @@ describe("raw reads of captured worktrees", () => {
   ) =>
     run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const parent = world.memory.chains.get(worktree)?.headCapture ?? null;
         const epoch = epochs.get(worktree) ?? (yield* repo.claim(worktree, "executor-1")).epoch;
         epochs.set(worktree, epoch);
@@ -465,7 +471,7 @@ describe("raw reads of captured worktrees", () => {
     const failing = newWorktreeId();
     await attach(failing);
     const first = world.memory.chains.get(failing)?.headCapture ?? "";
-    await run(Effect.flatMap(CaptureStoreRepo, (repo) => repo.setGitFsck(first, "unverified")));
+    await run(Effect.flatMap(CaptureSummariesRepo, (repo) => repo.setGitFsck(first, "unverified")));
     const head = await register(
       failing,
       1,
@@ -494,7 +500,7 @@ describe("raw reads of captured worktrees", () => {
     await attach(raw);
     const captureId = await run(
       Effect.gen(function* () {
-        const repo = yield* CaptureStoreRepo;
+        const repo = yield* CaptureChainsRepo;
         const parent = world.memory.chains.get(raw)?.headCapture ?? null;
         const { epoch } = yield* repo.claim(raw, "executor-1");
         const filtered = packEditedTree(world.work, raw, epoch, world.baseSha, (dir) => {

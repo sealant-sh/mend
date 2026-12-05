@@ -1,5 +1,6 @@
 import {
-  CaptureStoreRepo,
+  CaptureChainsRepo,
+  CaptureSummariesRepo,
   ChangePassesRepo,
   ProjectsRepo,
   ProjectNotFoundError,
@@ -187,6 +188,7 @@ const makeWorld = (events: Events, options: Options) => {
     : CaptureRuntimeOff;
   const dependencies = Layer.mergeAll(
     capture,
+    memory.layer,
     Layer.mock(SessionsRepo, {
       liveMarkNow: () => Effect.succeed(0),
       listActive: () => Effect.sync(() => (options.baseline === "unknown" ? [] : [session])),
@@ -260,9 +262,10 @@ const makeWorld = (events: Events, options: Options) => {
   );
   const seed = Effect.gen(function* () {
     if (!options.captured) return null;
-    const repo = yield* CaptureStoreRepo;
-    yield* repo.init(WORKTREE);
-    const claimed = yield* repo.claim(WORKTREE, "owned-executor");
+    const captureChains = yield* CaptureChainsRepo;
+    const captureSummaries = yield* CaptureSummariesRepo;
+    yield* captureChains.init(WORKTREE);
+    const claimed = yield* captureChains.claim(WORKTREE, "owned-executor");
     const built = buildManifest({
       worktreeId: WORKTREE,
       epoch: claimed.epoch,
@@ -277,7 +280,7 @@ const makeWorld = (events: Events, options: Options) => {
         fsck: "verified",
       },
     });
-    yield* repo.register({
+    yield* captureChains.register({
       worktreeId: WORKTREE,
       id: built.id,
       n: 0,
@@ -289,7 +292,7 @@ const makeWorld = (events: Events, options: Options) => {
       sections: built.manifest.sections,
       gitFsck: "verified",
     });
-    yield* repo.acceptSummary(WORKTREE, built.id, "owned-summary");
+    yield* captureSummaries.acceptSummary(WORKTREE, built.id, "owned-summary");
     return built.id;
   }).pipe(Effect.provide(memory.layer));
   return {

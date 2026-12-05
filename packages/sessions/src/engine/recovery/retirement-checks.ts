@@ -321,7 +321,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     const steersPerPerson = Effect.fnUntraced(function* (session: Session) {
       if (capture === null || !layoutSteps.personPossible()) return false;
       // The worktree's live executor is the lease holder's, whatever this session's row names.
-      const lease = yield* capture.repo.leaseOf(session.worktreeId);
+      const lease = yield* capture.chains.leaseOf(session.worktreeId);
       if (lease !== null && lease.live && lease.executorId !== null) {
         const holder =
           lease.executorId === session.id

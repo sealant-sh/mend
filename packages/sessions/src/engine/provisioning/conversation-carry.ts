@@ -20,6 +20,7 @@ import {
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type Project, type Session } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
@@ -397,7 +398,7 @@ export class ConversationCarries extends Context.Service<
           );
         };
         const place = personalPlaceOf(as.person.accountId);
-        const chain = [...(yield* capture.repo.listChain(session.worktreeId))].toSorted(
+        const chain = [...(yield* capture.chains.listChain(session.worktreeId))].toSorted(
           (left, right) => left.n - right.n,
         );
         const head = chain.at(-1);
@@ -582,6 +583,7 @@ export class ConversationCarries extends Context.Service<
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

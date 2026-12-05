@@ -1,7 +1,6 @@
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { Session } from "@mend/domain/workbench";
 import { startFromBase } from "@mend/sessions";
@@ -12,7 +11,11 @@ import type { CreateOptions } from "@sealant/sdk";
 import { Deferred, Effect, Fiber, Layer, Result } from "effect";
 import { describe, expect } from "vitest";
 
-import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
+import {
+  makeMemoryCaptureStore,
+  type MemoryCaptureStore,
+  wrapCaptureStore,
+} from "./capture-store-memory.ts";
 import { engineServices } from "./engine/engine-services.ts";
 import {
   freeLaunchSlot,
@@ -315,22 +318,15 @@ describe("SessionEngine handoff", () => {
           ]);
         }),
       {
-        captured: {
-          ...memory,
-          layer: Layer.effect(
-            CaptureStoreRepo,
-            Effect.gen(function* () {
-              const inner = yield* CaptureStoreRepo;
-              return {
-                ...inner,
-                claim: (worktreeId, executorId, ttlSeconds, launchId) =>
-                  inner
-                    .claim(worktreeId, executorId, ttlSeconds, launchId)
-                    .pipe(Effect.tapError(() => Deferred.succeed(claimRefused, undefined))),
-              };
-            }),
-          ).pipe(Layer.provide(memory.layer)),
-        },
+        captured: wrapCaptureStore(memory, {
+          chains: (inner) => ({
+            ...inner,
+            claim: (worktreeId, executorId, ttlSeconds, launchId) =>
+              inner
+                .claim(worktreeId, executorId, ttlSeconds, launchId)
+                .pipe(Effect.tapError(() => Deferred.succeed(claimRefused, undefined))),
+          }),
+        }),
       },
     );
   });

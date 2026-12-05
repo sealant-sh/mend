@@ -56,6 +56,7 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import {
@@ -658,6 +659,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

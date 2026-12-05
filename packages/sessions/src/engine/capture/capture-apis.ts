@@ -1,5 +1,5 @@
 import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo, HotWorkspacesRepo } from "@mend/db";
+import { SessionsRepo, HotWorkspacesRepo, CaptureRetentionRepo } from "@mend/db";
 import { SessionId, type ProjectId, type WorktreeId } from "@mend/domain";
 import {
   type CaptureReading,
@@ -53,12 +53,13 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
   static readonly make: Effect.Effect<
     CaptureApisShape,
     never,
-    SessionsRepo | HotWorkspacesRepo | SessionRepository | SessionPrincipals
+    SessionsRepo | HotWorkspacesRepo | SessionRepository | SessionPrincipals | CaptureRetentionRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const sessionRepo = yield* SessionRepository;
     const { capture } = yield* SessionPrincipals;
+    const captureRetention = yield* CaptureRetentionRepo;
 
     /** The project's compressed footprint (its base packs) prices the session's byte budget. */
     // One reading per project, kept a while and bounded: a repack is seen within minutes, and a
@@ -69,7 +70,7 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
       lookup: (projectId: ProjectId) =>
         capture === null
           ? Effect.succeed(0)
-          : capture.repo
+          : captureRetention
               .listPacks()
               .pipe(
                 Effect.map((packs) =>
@@ -341,7 +342,7 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
   static readonly layerNoDeps: Layer.Layer<
     CaptureApis,
     never,
-    SessionsRepo | HotWorkspacesRepo | SessionRepository | SessionPrincipals
+    SessionsRepo | HotWorkspacesRepo | SessionRepository | SessionPrincipals | CaptureRetentionRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureApis,
@@ -354,5 +355,6 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
+    | CaptureRetentionRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

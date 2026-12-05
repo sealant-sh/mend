@@ -54,6 +54,7 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -1223,6 +1224,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | AgentMemoryRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

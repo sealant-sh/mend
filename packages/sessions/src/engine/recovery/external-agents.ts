@@ -41,6 +41,7 @@ import type {
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
+  CaptureRetentionRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -322,7 +323,7 @@ export class ExternalAgentObserver extends Context.Service<
       if (layout === "person" && person === null) return null;
       const place = person === null ? SHARED_PLACE : personalPlaceOf(person);
       // The head as this pass finds it; one still saving its workspace says nothing yet.
-      const found = (yield* capture.repo.headOf(session.worktreeId))?.head ?? null;
+      const found = (yield* capture.chains.headOf(session.worktreeId))?.head ?? null;
       const head =
         found === null ||
         (typeof found.sections === "object" &&
@@ -615,6 +616,7 @@ export class ExternalAgentObserver extends Context.Service<
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

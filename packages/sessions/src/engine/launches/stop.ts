@@ -51,6 +51,7 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type WorktreeId, SessionId, type SealantWorkspaceId } from "@mend/domain";
 import {
@@ -175,7 +176,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     /** The executor holding `worktreeId`'s lease, when a Stop is under way on it; else null. */
     const executorStopping = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       if (capture === null) return null;
-      const lease = yield* capture.repo.leaseOf(worktreeId);
+      const lease = yield* capture.chains.leaseOf(worktreeId);
       if (lease === null || lease.executorId === null || lease.executorId.startsWith("mend:")) {
         return null;
       }
@@ -375,6 +376,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | AgentMemoryRepo
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

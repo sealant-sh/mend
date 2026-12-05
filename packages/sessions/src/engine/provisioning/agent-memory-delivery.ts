@@ -21,6 +21,7 @@ import {
   type ExecutorRetirementsRepo,
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Project, type Session } from "@mend/domain/workbench";
@@ -372,7 +373,7 @@ export class AgentMemoryDelivery extends Context.Service<
         if (capture === null) return;
         const owner = session.ownerUserId;
         // Pending until a caught-up flush of this executor places it and its capture is saved.
-        const epoch = (yield* capture.repo.leaseOf(session.worktreeId))?.epoch ?? null;
+        const epoch = (yield* capture.chains.leaseOf(session.worktreeId))?.epoch ?? null;
         const recordHome =
           epoch === null
             ? Effect.logWarning(
@@ -535,6 +536,7 @@ export class AgentMemoryDelivery extends Context.Service<
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -21,6 +21,7 @@ import {
   type HarnessLayoutsRepo,
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -526,6 +527,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
     | SessionHistoryRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -193,6 +193,7 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").AgentMemoryHomesRepo
     | import("@mend/db").SessionHistoryRepo
     | import("@mend/db").SessionRollbacksRepo
+    | import("@mend/db").CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

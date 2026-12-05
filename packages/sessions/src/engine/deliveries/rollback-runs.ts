@@ -56,6 +56,7 @@ import {
   type LinuxIdentitiesRepo,
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -644,7 +645,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
                         );
                       return capture === null
                         ? null
-                        : ((yield* capture.repo.headOf(session.worktreeId))?.head?.id ?? null);
+                        : ((yield* capture.chains.headOf(session.worktreeId))?.head?.id ?? null);
                     }).pipe(
                       Effect.mapError((error) =>
                         error._tag === "RollbackRefusedError"
@@ -973,6 +974,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | SessionRollbackWorkersRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

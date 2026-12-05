@@ -54,6 +54,7 @@ import {
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
+  type CaptureRetentionRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -218,7 +219,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
       if (capture !== null) {
         // A holder whose lease lapsed without a release may still be running: the cold path
         // confirms its end before any new epoch (`leaseHolderWorkspace`).
-        const lease = yield* capture.repo.leaseOf(worktree.id);
+        const lease = yield* capture.chains.leaseOf(worktree.id);
         if (lease !== null && lease.executorId !== null && !lease.executorId.startsWith("mend:")) {
           return null;
         }
@@ -275,7 +276,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
         // goes cold.
         const claimed = yield* ensureCaptureZero(project.id, worktree.id).pipe(
           Effect.andThen(
-            capture.repo.claim(
+            capture.chains.claim(
               worktree.id,
               entry.id,
               LAUNCH_CLAIM_TTL_SECONDS,
@@ -487,6 +488,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | CaptureRetentionRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
