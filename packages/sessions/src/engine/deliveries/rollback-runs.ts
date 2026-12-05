@@ -116,7 +116,7 @@ import { DrainRegistry } from "../capture/drain-registry.ts";
 import { ExecutorEndWrites } from "../capture/executor-end-writes.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { WorktreeLeases } from "../capture/worktree-leases.ts";
-import { Conversations } from "../conversations.ts";
+import { WorkspaceWakes } from "../conversations/workspace-wakes.ts";
 import { SYSTEM_START } from "../deliveries.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { rollbackRefused } from "../executors.ts";
@@ -371,7 +371,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ProcessExits
     | ProcessWatch
     | ServiceStops
-    | Conversations
+    | WorkspaceWakes
     | ChangeCheckpoints
     | RollbackNatives
   > = Effect.gen(function* () {
@@ -410,7 +410,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     const { closeProcessPty } = yield* ProcessExits;
     const { reapWorkspaceProcesses } = yield* ProcessWatch;
     const { stopService, restartService } = yield* ServiceStops;
-    const { wakeWorkspace } = yield* Conversations;
+    const { wakeWorkspace } = yield* WorkspaceWakes;
     const { flushCaptures } = yield* ChangeCheckpoints;
     const { prepareRollbackNative } = yield* RollbackNatives;
 
@@ -860,7 +860,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | ProcessExits
     | ProcessWatch
     | ServiceStops
-    | Conversations
+    | WorkspaceWakes
     | ChangeCheckpoints
     | RollbackNatives
   > = Layer.effect(this, this.make);
@@ -949,7 +949,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
           ProcessWatch.layer,
           ExecutorEndWrites.layer,
           WorktreeLeases.layer,
-          Conversations.layer,
+          WorkspaceWakes.layer,
           WorkspaceProvisioning.layer,
           DrainRegistry.layer,
           ExecutorIdentity.layer,

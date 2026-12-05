@@ -115,7 +115,7 @@ import { pullWorktree } from "../../worktree-pull.ts";
 import { type WorktreeReads } from "../../worktree-reads.ts";
 import { withEnvArgv } from "../capture.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
-import { Conversations } from "../conversations.ts";
+import { WorkspaceWakes } from "../conversations/workspace-wakes.ts";
 import { restoreRefused } from "../deliveries.ts";
 import { type PersonExec } from "../executors.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
@@ -201,7 +201,7 @@ export class WorktreeGitActions extends Context.Service<
     | WorkspaceProvisioning
     | SessionLaunches
     | SessionProvisioning
-    | Conversations
+    | WorkspaceWakes
     | ChangeCheckpoints
     | Scope.Scope
   > = Effect.gen(function* () {
@@ -225,7 +225,7 @@ export class WorktreeGitActions extends Context.Service<
 
     const { oneLaunch } = yield* SessionLaunches;
     const { withWorktreeGit } = yield* SessionProvisioning;
-    const { wakeWorkspace } = yield* Conversations;
+    const { wakeWorkspace } = yield* WorkspaceWakes;
     const { flushCaptures } = yield* ChangeCheckpoints;
 
     const writeWorktreeFile = Effect.fnUntraced(function* (
@@ -612,7 +612,7 @@ export class WorktreeGitActions extends Context.Service<
     | WorkspaceProvisioning
     | SessionLaunches
     | SessionProvisioning
-    | Conversations
+    | WorkspaceWakes
     | ChangeCheckpoints
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -699,7 +699,7 @@ export class WorktreeGitActions extends Context.Service<
           SessionPrincipals.layer,
           WorkspaceProvisioning.layer,
           SessionLaunches.layer,
-          Conversations.layer,
+          WorkspaceWakes.layer,
           ExecutorLayouts.layer,
           ExecutorIdentity.layer,
           SessionProvisioning.layer,

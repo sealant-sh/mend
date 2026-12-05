@@ -76,6 +76,8 @@ import { SessionGates } from "./engine/capture/session-gates.ts";
 import { SessionLiveness } from "./engine/conversation-state/session-liveness.ts";
 import { SteeringRefusals } from "./engine/conversation-state/steering-refusals.ts";
 import { Conversations } from "./engine/conversations.ts";
+import { ConversationMessages } from "./engine/conversations/conversation-messages.ts";
+import { WorkspaceWakes } from "./engine/conversations/workspace-wakes.ts";
 import { SYSTEM_START } from "./engine/deliveries.ts";
 import { ChangeCheckpoints } from "./engine/deliveries/change-checkpoints.ts";
 import { SessionRollbacks } from "./engine/deliveries/session-rollbacks.ts";
@@ -254,6 +256,8 @@ const make: Effect.Effect<
   | SessionForks
   | SessionProvisioning
   | Conversations
+  | ConversationMessages
+  | WorkspaceWakes
   | SessionRollbacks
   | ChangeCheckpoints
   | WorktreeGitActions
@@ -327,7 +331,6 @@ const make: Effect.Effect<
   } = yield* SessionProvisioning;
   const {
     submitTurn,
-    sendMessage,
     steerTurn,
     interruptTurn,
     respondRequest,
@@ -335,11 +338,10 @@ const make: Effect.Effect<
     endBackgroundWork,
     cancelSteeredTurns,
     cancelQueuedTurnsBy,
-    launchFollowUp,
-    wakeWorkspace,
     storePastedImage,
-    holdWorkspace,
   } = yield* Conversations;
+  const { sendMessage, launchFollowUp } = yield* ConversationMessages;
+  const { wakeWorkspace, holdWorkspace } = yield* WorkspaceWakes;
   const { rollbackSession, recoverRollback } = yield* SessionRollbacks;
   const { checkpointNow, landingCheckpoint, flushCaptures } = yield* ChangeCheckpoints;
   const {
@@ -662,6 +664,8 @@ export const SessionEngineNoDeps: Layer.Layer<
   | SessionForks
   | SessionProvisioning
   | Conversations
+  | ConversationMessages
+  | WorkspaceWakes
   | SessionRollbacks
   | ChangeCheckpoints
   | WorktreeGitActions
@@ -715,7 +719,9 @@ export const SessionEngineLive: Layer.Layer<
           HotPoolReconciles.layer,
           SessionForks.layer,
           Layer.mergeAll(SessionForks.layer, SessionProvisioning.layer),
-          Conversations.layer,
+          Layer.mergeAll(Conversations.layer, ConversationMessages.layer, WorkspaceWakes.layer),
+          ConversationMessages.layer,
+          WorkspaceWakes.layer,
           SessionRollbacks.layer,
           ChangeCheckpoints.layer,
           WorktreeGitActions.layer,

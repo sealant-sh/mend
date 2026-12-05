@@ -100,7 +100,7 @@ import { WorkspaceCaller } from "../../workspace-caller.ts";
 import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import { type WorktreeReads } from "../../worktree-reads.ts";
 import { workspaceMissing } from "../capture.ts";
-import { Conversations } from "../conversations.ts";
+import { WorkspaceWakes } from "../conversations/workspace-wakes.ts";
 import { PreviewStartRefused, SessionNotLiveError } from "../errors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
@@ -222,7 +222,7 @@ export class PreviewPreparations extends Context.Service<
     | ServicePlanRuns
     | ServiceStops
     | SessionLaunches
-    | Conversations
+    | WorkspaceWakes
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
 
@@ -245,7 +245,7 @@ export class PreviewPreparations extends Context.Service<
     const { runServiceRecipe, beginRecipePlan } = yield* ServicePlanRuns;
     const { stopService } = yield* ServiceStops;
     const { oneLaunch } = yield* SessionLaunches;
-    const { wakeWorkspace } = yield* Conversations;
+    const { wakeWorkspace } = yield* WorkspaceWakes;
 
     const serviceDeclarations = Effect.fnUntraced(function* (sessionId: SessionId) {
       const session = yield* sessions.byId(sessionId);
@@ -634,7 +634,7 @@ export class PreviewPreparations extends Context.Service<
     | ServicePlanRuns
     | ServiceStops
     | SessionLaunches
-    | Conversations
+    | WorkspaceWakes
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreviewPreparations,
@@ -727,7 +727,7 @@ export class PreviewPreparations extends Context.Service<
           SessionPrincipals.layer,
           ExecutorLayouts.layer,
           SessionLaunches.layer,
-          Conversations.layer,
+          WorkspaceWakes.layer,
         ),
       ),
     ),

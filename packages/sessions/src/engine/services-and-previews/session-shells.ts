@@ -97,7 +97,7 @@ import { type SessionSocketHost } from "../../session-socket.ts";
 import { type WorkspaceCaller } from "../../workspace-caller.ts";
 import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import { type WorktreeReads } from "../../worktree-reads.ts";
-import { Conversations } from "../conversations.ts";
+import { WorkspaceWakes } from "../conversations/workspace-wakes.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import {
@@ -185,7 +185,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SessionReconciles
     | ProcessWatch
     | SessionLaunches
-    | Conversations
+    | WorkspaceWakes
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -205,7 +205,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     const { reconcileSession } = yield* SessionReconciles;
     const { watchProcess, screenProcess } = yield* ProcessWatch;
     const { returnLater } = yield* SessionLaunches;
-    const { wakeWorkspace } = yield* Conversations;
+    const { wakeWorkspace } = yield* WorkspaceWakes;
 
     const openShellBody = Effect.fn("SessionEngine.openShell")(function* (
       sessionId: SessionId,
@@ -384,7 +384,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SessionReconciles
     | ProcessWatch
     | SessionLaunches
-    | Conversations
+    | WorkspaceWakes
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionShells,
@@ -474,7 +474,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
           ExecutorWiring.layer,
           SessionReconciles.layer,
           ProcessWatch.layer,
-          Conversations.layer,
+          WorkspaceWakes.layer,
           TerminalTurns.layer,
           SessionLaunches.layer,
         ),
