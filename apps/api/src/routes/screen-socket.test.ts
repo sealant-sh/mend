@@ -754,8 +754,8 @@ describe.skipIf(!dockerReady)(
     let xvnc: Xvnc | undefined;
     const blobs = mkdtempSync(join(tmpdir(), "mend-screen-socket-blobs-"));
     const passwords = { full: "socket-full", viewOnly: "socket-view" };
-    beforeAll(() => {
-      xvnc = startXvnc(`handback-socket-${process.pid}-${Date.now()}`);
+    beforeAll(async () => {
+      xvnc = await startXvnc(`handback-socket-${process.pid}-${Date.now()}`);
       xvnc.signWith(passwords.full, passwords.viewOnly);
     }, 660_000);
     afterAll(() => {
@@ -925,7 +925,7 @@ describe.skipIf(!dockerReady || !existsSync(chromiumPath))(
         write: false,
       });
       clientScript = bundledClient.outputFiles?.[0]?.text ?? "";
-      xvnc = startXvnc(container);
+      xvnc = await startXvnc(container);
       for (const [mouse, port] of [
         [1, 7900],
         [0, 8100],

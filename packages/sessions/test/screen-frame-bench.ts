@@ -139,7 +139,7 @@ const summary = (series: string, samples: ReadonlyArray<number>, extra: object =
   );
 };
 
-const xvnc = startXvnc(`mend-hand-bench-${process.pid}-${Date.now()}`);
+const xvnc = await startXvnc(`mend-hand-bench-${process.pid}-${Date.now()}`);
 try {
   xvnc.x("xsetroot -solid '#2e3440'");
   const terminals: ReadonlyArray<readonly [string, string]> = [

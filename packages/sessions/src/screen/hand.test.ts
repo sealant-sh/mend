@@ -336,8 +336,8 @@ describe.skipIf(!dockerReady)("the hand, against TigerVNC Xvnc in a container", 
       ?.slice(1)
       .map(Number);
 
-  beforeAll(() => {
-    xvnc = startXvnc(`task1-xfce-hand-${process.pid}-${Date.now()}`);
+  beforeAll(async () => {
+    xvnc = await startXvnc(`task1-xfce-hand-${process.pid}-${Date.now()}`);
   }, 660_000);
 
   afterAll(() => xvnc.remove());

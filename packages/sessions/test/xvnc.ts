@@ -1,6 +1,7 @@
-import { execFileSync, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import * as net from "node:net";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 import type { ForwardBytes, ForwardRead } from "@mend/sealant";
 import { Effect } from "effect";
@@ -37,13 +38,9 @@ export const dockerReady = (() => {
 const docker = (...args: ReadonlyArray<string>) =>
   execFileSync("docker", [...args], { encoding: "utf8", timeout: 30_000 });
 
-/**
- * Hands a container to Docker to kill and delete, and returns without waiting for it. A busy
- * daemon can take longer than a hook's budget to delete a container, and no test claims anything
- * about that wait (SLNT-1108, SLNT-1125). Detached, the removal outlives the worker that asked.
- */
-export const removeContainer = (name: string): void =>
-  spawn("docker", ["rm", "-f", name], { detached: true, stdio: "ignore" }).unref();
+/** `docker ...args`, bounded by the calling hook's budget rather than a clock of its own. */
+const answered = async (...args: ReadonlyArray<string>) =>
+  (await promisify(execFile)("docker", [...args], { encoding: "utf8" })).stdout;
 
 /** Reports the daemon's answer to a `docker run`, then removes the container once let go of. */
 const RUN_THEN_REMOVE = [
@@ -102,26 +99,40 @@ export interface Xvnc {
   readonly remove: () => void;
 }
 
-/** TigerVNC Xvnc at 1280x800 with VncAuth, in a container called `name`, removed by that name. */
-export const startXvnc = (name: string): Xvnc => {
+/**
+ * TigerVNC Xvnc at 1280x800 with VncAuth, in a container called `name`, removed by that name. It
+ * waits for the daemon and the display within the calling hook's budget, as `runContainer` does:
+ * a client killed mid-start leaves a late container running Xvnc, which `--rm` never removes
+ * (SLNT-1536).
+ */
+export const startXvnc = async (name: string): Promise<Xvnc> => {
   const image = fixtureImage("xvnc");
   const xvnc = [
     `printf '%s\\n' ${XVNC_PASSWORD} | vncpasswd -f > /tmp/passwd`,
     "exec Xvnc :0 -geometry 1280x800 -depth 24 -SecurityTypes VncAuth -PasswordFile /tmp/passwd -rfbport 5900 -SendCutText=0 -nolisten tcp",
   ].join(" && ");
-  docker("run", "-d", "--rm", "--name", name, "-p", "127.0.0.1::5900", image, "sh", "-c", xvnc);
-  const remove = () => removeContainer(name);
+  const container = runContainer(name, [
+    "-d",
+    "--rm",
+    "-p",
+    "127.0.0.1::5900",
+    image,
+    "sh",
+    "-c",
+    xvnc,
+  ]);
   try {
-    const port = Number(docker("port", name, "5900").trim().split(":").at(-1));
-    const x = (command: string) => docker("exec", "-e", "DISPLAY=:0", name, "sh", "-c", command);
+    await container.started;
+    const port = Number((await answered("port", name, "5900")).trim().split(":").at(-1));
     for (let tries = 0; ; tries++) {
       try {
-        x("xdpyinfo >/dev/null");
+        await answered("exec", "-e", "DISPLAY=:0", name, "sh", "-c", "xdpyinfo >/dev/null");
         break;
       } catch (error) {
         if (tries > 50) throw error;
       }
     }
+    const x = (command: string) => docker("exec", "-e", "DISPLAY=:0", name, "sh", "-c", command);
     return {
       port,
       x,
@@ -139,10 +150,10 @@ export const startXvnc = (name: string): Xvnc => {
           ],
           { input: `${full}\n${viewOnly}\n`, timeout: 30_000 },
         ),
-      remove,
+      remove: container.remove,
     };
   } catch (error) {
-    remove();
+    container.remove();
     throw error;
   }
 };

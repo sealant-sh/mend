@@ -94,8 +94,8 @@ const makeViewer = Effect.gen(function* () {
 
 describe.skipIf(!dockerReady)("the viewer relay, against TigerVNC Xvnc", () => {
   let xvnc: Xvnc | undefined;
-  beforeAll(() => {
-    xvnc = startXvnc(`mend-screen-viewer-${process.pid}-${Date.now()}`);
+  beforeAll(async () => {
+    xvnc = await startXvnc(`mend-screen-viewer-${process.pid}-${Date.now()}`);
     xvnc.signWith("viewer-full", "viewer-view");
   }, 120_000);
   afterAll(() => xvnc?.remove());
