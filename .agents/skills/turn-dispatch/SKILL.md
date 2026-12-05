@@ -4,9 +4,10 @@ description:
   "Model-check, with TLA+, that a protocol-mode turn reaches Codex at most once, never starts once
   stopped, and reads completed only if Codex took it. Use when a change touches the protocol host's
   dispatch (dispatchOne, finishSend, settleCompletion, the turn.started bind, interruptTurn,
-  rehydrate), AgentConversationRepo's turn writes (claimNextTurn, bindOwnSend, putBackOwn, failOwn,
-  completeTurn, cancel*, failUnconfirmedTurn, submitTurn's correlation requeue), or the Codex
-  adapter's sendTurn, turn notifications or interrupt."
+  rehydrate), the conversation repos' turn writes (ConversationDispatchRepo's claimNextTurn,
+  bindOwnSend, putBackOwn, failOwn, completeTurn, cancel*, failUnconfirmedTurn;
+  ConversationAdmissionsRepo's submitTurn correlation requeue), or the Codex adapter's sendTurn,
+  turn notifications or interrupt."
 ---
 
 # Turn dispatch model
@@ -23,8 +24,8 @@ finding, kept on purpose (README, "Why it stays pinned").
 Diff the covered code from the sync commit to your tree:
 
 ```sh
-git diff --stat 8ddd52aa39 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
-git diff 8ddd52aa39 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|cancelQueuedTurn|stopOnceBound|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
+git diff --stat 8ddd52aa39 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/db/src/repos/agent-conversation packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts
+git diff 8ddd52aa39 -- packages/sessions/src/protocol-host.ts packages/db/src/repos/agent-conversation.ts packages/db/src/repos/agent-conversation packages/agent-protocol/src/codex.ts packages/agent-protocol/src/antigravity.ts | grep -nE '^[-+].*(claimNextTurn|bindOwnSend|putBackOwn|failOwn|releaseOwn|completeTurn|failTurn|failUnconfirmedTurn|cancelOpenFor|cancelQueuedTurn|stopOnceBound|withdrawUntakenTurn|requeueQueuedTurns|takeWaitingTurns|endWaitingTurns|queueOpeningTurn|launchCorrelationId|dispatchOne|finishSend|settleCompletion|applyCompletion|turn\.started|interruptTurn|rehydrate|sendInFlight|currentTurnId|ownTurn|turn/start|turn/interrupt|certainty|detach)'
 ```
 
 Then check the session engine's services by name (`packages/sessions/src/engine/`), since they are
@@ -110,7 +111,7 @@ the code's guards allow it, and the value it acts on was read where and when the
 
 | Model action                         | Code it stands for                                                                                                                                                                                                                                                           |
 | ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `Submit`                             | `AgentConversationRepo.submitTurn`, new row; refused by `lockOpenConversation` once the conversation is stopped                                                                                                                                                              |
+| `Submit`                             | `ConversationAdmissionsRepo.submitTurn`, new row; refused by `lockOpenConversation` once the conversation is stopped                                                                                                                                                         |
 | `WRead`, `WAdmit`, `WTake`           | `ProtocolHost.sendTurnMessage` with `starting` (the engine's `conversationStartsFor`): no hosted process read, then `admitTurnMessage(input, null)` under `readsStarting`, then `waitForStart`'s hand-over (`takeWaitingTurns`, dispatch)                                    |
 | `Attach`, `ATake`                    | `attachInternal`: `hosted.set`, then `takeWaitingTurns` before anything dispatches                                                                                                                                                                                           |
 | `LaunchFails`                        | a launch that fails before its process is hosted: the settle ends waiting turns `failed` (`endWaitingOfSettled`, the API's `settleUnlaunched`)                                                                                                                               |

@@ -408,7 +408,7 @@ model MCStandbyDiscard.tla
 model check.sh
 
 path packages/db/src/repos/hot-workspaces.ts
-path packages/db/src/repos/session-processes.ts
+path packages/db/src/repos/session-processes/session-processes.ts
 path packages/sessions/src/engine/capture.ts
 path packages/sessions/src/engine/drains.ts
 path packages/sessions/src/engine/hot-pool/hot-pool-reconciles.ts

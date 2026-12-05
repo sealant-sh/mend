@@ -279,6 +279,9 @@ model check.sh
 
 path packages/sessions/src/protocol-host.ts
 path packages/db/src/repos/agent-conversation.ts
+path packages/db/src/repos/agent-conversation/conversation-admissions.ts
+path packages/db/src/repos/agent-conversation/conversation-dispatch.ts
+path packages/db/src/repos/agent-conversation/internal.ts
 path packages/agent-protocol/src/codex.ts
 path packages/agent-protocol/src/antigravity.ts
 

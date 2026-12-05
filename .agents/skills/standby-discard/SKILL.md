@@ -23,7 +23,7 @@ The model stands for the code in the coverage record below. Diff that code from 
 your tree:
 
 ```sh
-git diff --stat aa029659e3 -- packages/db/src/repos/hot-workspaces.ts packages/db/src/repos/session-processes.ts packages/sessions/src/engine.ts packages/sessions/src/engine packages/sessions/src/launch-gate.ts packages/sessions/src/capture-channel.ts packages/sessions/src/capture-channel/standby.ts
+git diff --stat aa029659e3 -- packages/db/src/repos/hot-workspaces.ts packages/db/src/repos/session-processes/session-processes.ts packages/sessions/src/engine.ts packages/sessions/src/engine packages/sessions/src/launch-gate.ts packages/sessions/src/capture-channel.ts packages/sessions/src/capture-channel/standby.ts
 git diff aa029659e3 -- packages/sessions/src/engine.ts packages/sessions/src/engine packages/db/src/repos/hot-workspaces.ts | grep -nE '^[-+].*(hotWorkspaces\.|drainHotWorkspace|reconcileHotPoolOnce|hotPoolSweep|provisionHotWorkspace|claimHotSession|claimedEntry|adoptClaimedWorkspace|acceptExecutor|replanClaimedStandby|readClaimedStandby|discardStandbyNeverClaimed|existsForWorkspace|changingBoatKey|leavingBoatAccounts|discardUnsaved|retire|setFailed|setReady|sessions\.create)'
 ```
 
