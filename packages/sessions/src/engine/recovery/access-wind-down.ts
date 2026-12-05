@@ -82,7 +82,7 @@ import type { WorkspaceCaller } from "../../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
-import { SessionStops } from "../launches/stop.ts";
+import { StopRuns } from "../launches/stop-runs.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
@@ -127,7 +127,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | ProcessWatch
     | AuditEventsRepo
     | ServiceStops
-    | SessionStops
+    | StopRuns
   > = Effect.gen(function* () {
     // Mend's own stops for lost access are on the organization's record (`reconcileAccess`).
     const audit = yield* AuditEventsRepo;
@@ -137,7 +137,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     const organizations = yield* OrganizationsRepo;
     const { owned } = yield* SessionPrincipals;
     const { stopServices } = yield* ServiceStops;
-    const { stop } = yield* SessionStops;
+    const { stop } = yield* StopRuns;
     const { stopShell } = yield* ProcessWatch;
 
     /**
@@ -407,7 +407,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | ProcessWatch
     | AuditEventsRepo
     | ServiceStops
-    | SessionStops
+    | StopRuns
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AccessWindDown,
@@ -493,7 +493,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
           SessionPrincipals.layer,
           ProcessWatch.layer,
           ServiceStops.layer,
-          SessionStops.layer,
+          StopRuns.layer,
         ),
       ),
     ),

@@ -73,7 +73,7 @@ import {
   BOAT_LAUNCH_REFUSAL_CODES,
   type Session,
 } from "@mend/domain/workbench";
-import { type NetworkConfig } from "@mend/network";
+import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
   forkSealantBackground,
@@ -107,18 +107,18 @@ import {
   type Scope,
 } from "effect";
 
-import { type AccessPolicyStore } from "../../access-policy.ts";
+import type { AccessPolicyStore } from "../../access-policy.ts";
 import { LAUNCH_CLAIM_TTL_SECONDS } from "../../capture-channel.ts";
 import { CaptureDrainPolicy, type CaptureRuntime } from "../../capture-runtime.ts";
 import { withClaudeSessionId } from "../../claude-settings.ts";
 import { withCodexLogin } from "../../codex-login.ts";
 import { conversationArgv } from "../../conversation-home.ts";
-import {
-  type ResolvedDotfilesArchive,
-  type DotfilesResolveError,
-  type DotfilesCloner,
+import type {
+  ResolvedDotfilesArchive,
+  DotfilesResolveError,
+  DotfilesCloner,
 } from "../../dotfiles.ts";
-import { type ForwardAdapter } from "../../forward.ts";
+import type { ForwardAdapter } from "../../forward.ts";
 import {
   layoutRefused,
   SHARED_AS_BEFORE,
@@ -144,15 +144,15 @@ import { personPlacesOf } from "../../person-deliveries.ts";
 import { personalPlaceOf, SHARED_PLACE } from "../../person-readers.ts";
 import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
 import { ResourceRuntime } from "../../resources/runtime.ts";
-import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import { onScreenPath, screenEnvOf } from "../../screen/script.ts";
-import { type ServiceHost } from "../../service-host.ts";
-import { type PreviewUrls } from "../../service-launch.ts";
-import { type SessionRepository } from "../../session-repository.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
 import { SessionSocketHost } from "../../session-socket.ts";
 import { WorkspaceCaller } from "../../workspace-caller.ts";
-import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
-import { type WorktreeReads } from "../../worktree-reads.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import {
   encodeRelaunchPlan,
   planIdOf,
@@ -213,7 +213,7 @@ import {
   ProtocolProcessError,
   type EngineRefusal,
 } from "../refusals.ts";
-import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
 import { Standbys } from "../standbys.ts";
 import {

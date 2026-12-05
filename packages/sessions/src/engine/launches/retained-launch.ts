@@ -62,7 +62,7 @@ import {
   AGENT_PROCESS_KINDS,
   type Session,
 } from "@mend/domain/workbench";
-import { type NetworkConfig } from "@mend/network";
+import type { NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
   withSealantRequestPriority,
@@ -82,34 +82,34 @@ import {
 } from "@mend/store";
 import { Effect, Option, Cause, Context, Layer, type Scope } from "effect";
 
-import { type AccessPolicyStore } from "../../access-policy.ts";
-import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
+import type { AccessPolicyStore } from "../../access-policy.ts";
+import type { CaptureRuntime, CaptureDrainPolicy } from "../../capture-runtime.ts";
 import { withClaudeSessionId } from "../../claude-settings.ts";
 import { withCodexLogin } from "../../codex-login.ts";
 import { conversationArgv, isConversationHarness } from "../../conversation-home.ts";
-import { type DotfilesCloner } from "../../dotfiles.ts";
-import { type ForwardAdapter } from "../../forward.ts";
+import type { DotfilesCloner } from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
 import { layoutRefused, type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { withCodexMemoryOff, withHarnessSetup, launchesCodex } from "../../harness-seeds.ts";
-import { type HarnessStateIOError, type HarnessStateCommandError } from "../../harness-state.ts";
+import type { HarnessStateIOError, HarnessStateCommandError } from "../../harness-state.ts";
 import { PersonalMcp, mcpPersonOf } from "../../mend-mcp/personal.ts";
 import { writeOpencodeLaunchSnapshot } from "../../opencode-state.ts";
 import { personalPlaceOf, SHARED_PLACE } from "../../person-readers.ts";
 import { ProtocolHost, protocolPipeOf } from "../../protocol-host.ts";
-import { type ResourceRuntime } from "../../resources/runtime.ts";
-import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import { onScreenPath, screenEnvOf } from "../../screen/script.ts";
-import { type ServiceHost } from "../../service-host.ts";
-import { type PreviewUrls } from "../../service-launch.ts";
-import { type SessionRepository } from "../../session-repository.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
 import {
   workspaceScriptStaging,
   SESSION_SOCKET_MOUNT_PATH,
   SessionSocketHost,
 } from "../../session-socket.ts";
-import { type WorkspaceCaller } from "../../workspace-caller.ts";
-import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
-import { type WorktreeReads } from "../../worktree-reads.ts";
+import type { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
@@ -141,7 +141,7 @@ import {
   ProtocolProcessError,
   type EngineRefusal,
 } from "../refusals.ts";
-import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
 import { failureWords, onFailureOrDefect, untilRecorded } from "../unrecorded.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";

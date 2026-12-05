@@ -46,23 +46,23 @@ import {
   type ProjectClusterBindingsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { type NetworkConfig } from "@mend/network";
-import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
-import {
-  type DeploymentConfig,
-  type SecretCipher,
-  type SourcePolicy,
-  type MendKeys,
-  type AgentBridge,
-  type DotfilesStore,
+import type { NetworkConfig } from "@mend/network";
+import type { SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type {
+  DeploymentConfig,
+  SecretCipher,
+  SourcePolicy,
+  MendKeys,
+  AgentBridge,
+  DotfilesStore,
 } from "@mend/store";
 import { Effect, Fiber, Context, Layer, type Scope } from "effect";
 
-import { type AccessPolicyStore } from "../../access-policy.ts";
-import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
-import { type DotfilesCloner } from "../../dotfiles.ts";
-import { type ForwardAdapter } from "../../forward.ts";
-import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
+import type { AccessPolicyStore } from "../../access-policy.ts";
+import type { CaptureRuntime, CaptureDrainPolicy } from "../../capture-runtime.ts";
+import type { DotfilesCloner } from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
+import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import {
   type LaunchAdmission,
   Restart,
@@ -73,22 +73,22 @@ import {
   type SessionMovedOnError,
   type SessionAgentLiveError,
 } from "../../launch-admission.ts";
-import { type ProtocolHost } from "../../protocol-host.ts";
-import { type ResourceRuntime } from "../../resources/runtime.ts";
-import { type ResourceStatusReads } from "../../resources/status-reads.ts";
-import { type ServiceHost } from "../../service-host.ts";
-import { type PreviewUrls } from "../../service-launch.ts";
-import { type SessionRepository } from "../../session-repository.ts";
-import { type SessionSocketHost } from "../../session-socket.ts";
-import { type WorkspaceCaller } from "../../workspace-caller.ts";
-import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
-import { type WorktreeReads } from "../../worktree-reads.ts";
+import type { ProtocolHost } from "../../protocol-host.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import type { SessionSocketHost } from "../../session-socket.ts";
+import type { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import { launchCancelled } from "../capture.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { SessionLiveness } from "../conversation-state/session-liveness.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { LaunchCancelledError, launchUnderWayError, type SessionBusyError } from "../refusals.ts";
-import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { SessionStops } from "./stop.ts";
 

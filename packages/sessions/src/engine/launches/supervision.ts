@@ -48,8 +48,8 @@ import {
   type OrganizationSettingsRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId, SealantRunId } from "@mend/domain";
-import { type Session, type SessionRun } from "@mend/domain/workbench";
-import { type NetworkConfig } from "@mend/network";
+import type { Session, SessionRun } from "@mend/domain/workbench";
+import type { NetworkConfig } from "@mend/network";
 import {
   asSealantUser,
   SealantPlatformError,
@@ -59,13 +59,13 @@ import {
   type PlatformRun,
   type PersonLayoutPlatform,
 } from "@mend/sealant";
-import {
-  type SecretCipher,
-  type SourcePolicy,
-  type MendKeys,
-  type AgentBridge,
-  type DotfilesStore,
-  type DeploymentConfig,
+import type {
+  SecretCipher,
+  SourcePolicy,
+  MendKeys,
+  AgentBridge,
+  DotfilesStore,
+  DeploymentConfig,
 } from "@mend/store";
 import { inOwnTrace, traced, untraced } from "@mend/telemetry";
 import {
@@ -80,24 +80,24 @@ import {
   type Fiber,
 } from "effect";
 
-import { type AccessPolicyStore } from "../../access-policy.ts";
+import type { AccessPolicyStore } from "../../access-policy.ts";
 import { isOutputEntry } from "../../agent-start.ts";
-import { type CaptureDrainPolicy, type CaptureRuntime } from "../../capture-runtime.ts";
-import { type DotfilesCloner } from "../../dotfiles.ts";
-import { type ForwardAdapter } from "../../forward.ts";
-import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
+import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
+import type { DotfilesCloner } from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
+import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { MEND_AGENT_PROCESS_ENV } from "../../mend-mcp/caller.ts";
 import { ProtocolHost } from "../../protocol-host.ts";
-import { type ResourceRuntime } from "../../resources/runtime.ts";
-import { type ResourceStatusReads } from "../../resources/status-reads.ts";
-import { type ServiceHost } from "../../service-host.ts";
-import { type PreviewUrls } from "../../service-launch.ts";
-import { type SessionRepository } from "../../session-repository.ts";
-import { type SessionSocketHost } from "../../session-socket.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import type { SessionSocketHost } from "../../session-socket.ts";
 import { failedForStorage } from "../../storage-retry.ts";
-import { type WorkspaceCaller } from "../../workspace-caller.ts";
-import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
-import { type WorktreeReads } from "../../worktree-reads.ts";
+import type { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import { SessionGates } from "../capture/session-gates.ts";
 import { runIsGone, SUPERVISE_RETRY } from "../drains.ts";
 import { AgentEnds } from "../drains/agent-ends.ts";
@@ -108,8 +108,8 @@ import { SessionRunWrites } from "../executors/session-runs.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LaunchSteps } from "../provisioning/launch-steps.ts";
-import { type SessionScopeRegistry } from "../session-scope-registry.ts";
-import { type LaunchRole } from "./launch-plan.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
+import type { LaunchRole } from "./launch-plan.ts";
 
 /** What a launch records once its PTY is open, by its role (`launchRecords` in the engine). */
 interface LaunchRecords {

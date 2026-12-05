@@ -5,15 +5,15 @@ import {
   type SessionsRepo,
 } from "@mend/db";
 import { SessionProcessId, type ServiceId } from "@mend/domain";
-import { type NetworkConfig } from "@mend/network";
+import type { NetworkConfig } from "@mend/network";
 import { asSealantUser } from "@mend/sealant";
-import { type DeploymentConfig } from "@mend/store";
+import type { DeploymentConfig } from "@mend/store";
 import { Effect, Context, Layer } from "effect";
 
-import { type CaptureRuntime } from "../../capture-runtime.ts";
+import type { CaptureRuntime } from "../../capture-runtime.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** A call about a process or a Service run as the owner of its session, as every call about a session is. */
 export interface ProcessOwnershipShape {

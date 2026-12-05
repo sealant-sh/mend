@@ -1,4 +1,4 @@
-import { type WorkspaceImage } from "@mend/domain";
+import type { WorkspaceImage } from "@mend/domain";
 import {
   type Session,
   withPermissionDefaults,
@@ -34,7 +34,7 @@ import {
   type LocatedHarnessState,
   type HarnessStateManifest,
 } from "../../harness-state.ts";
-import { type ConvertedNativeSession } from "../../native-convert.ts";
+import type { ConvertedNativeSession } from "../../native-convert.ts";
 import { HandOverFailedError, type EngineRefusal } from "../refusals.ts";
 
 /**

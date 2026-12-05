@@ -95,6 +95,7 @@ import { LaunchGating } from "./engine/launches/gate.ts";
 import { ModeSwitches } from "./engine/launches/mode-switch.ts";
 import { ProcessOwnership } from "./engine/launches/process-ownership.ts";
 import { ProtocolLaunches } from "./engine/launches/protocol-launch.ts";
+import { StopRuns } from "./engine/launches/stop-runs.ts";
 import { SessionStops } from "./engine/launches/stop.ts";
 import { SessionPrincipals } from "./engine/principals.ts";
 import {
@@ -261,6 +262,7 @@ const make: Effect.Effect<
   | LaunchGating
   | FreshLaunches
   | ProtocolLaunches
+  | StopRuns
   | SessionStops
   | ProcessOwnership
   | ModeSwitches
@@ -319,7 +321,8 @@ const make: Effect.Effect<
   const { detached, admittedLaunch, oneLaunch, queuedLaunch, gatedLaunch } = yield* LaunchGating;
   const { launch } = yield* FreshLaunches;
   const { launchProtocol, resumeSession } = yield* ProtocolLaunches;
-  const { stop, stopSession } = yield* SessionStops;
+  const { stop } = yield* StopRuns;
+  const { stopSession } = yield* SessionStops;
   const { ownedByProcess, ownedByService } = yield* ProcessOwnership;
   const { switchMode } = yield* ModeSwitches;
   const { requestHotReconcile, changingBoatKey } = yield* HotPoolReconciles;
@@ -665,6 +668,7 @@ export const SessionEngineNoDeps: Layer.Layer<
   | LaunchGating
   | FreshLaunches
   | ProtocolLaunches
+  | StopRuns
   | SessionStops
   | ProcessOwnership
   | ModeSwitches
@@ -726,7 +730,8 @@ export const SessionEngineLive: Layer.Layer<
           LaunchGating.layer,
           FreshLaunches.layer,
           ProtocolLaunches.layer,
-          SessionStops.layer,
+          StopRuns.layer,
+          Layer.mergeAll(StopRuns.layer, SessionStops.layer),
           ProcessOwnership.layer,
           ModeSwitches.layer,
           HotPoolReconciles.layer,

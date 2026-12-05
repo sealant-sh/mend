@@ -64,26 +64,22 @@ import {
   type PermissionMode,
   type Session,
 } from "@mend/domain/workbench";
-import { type NetworkConfig } from "@mend/network";
-import {
-  type SealantPlatformError,
-  type SealantClient,
-  type PersonLayoutPlatform,
-} from "@mend/sealant";
-import {
-  type DotfilesStore,
-  type SourcePolicy,
-  type SecretCipher,
-  type MendKeys,
-  type AgentBridge,
-  type DeploymentConfig,
+import type { NetworkConfig } from "@mend/network";
+import type { SealantPlatformError, SealantClient, PersonLayoutPlatform } from "@mend/sealant";
+import type {
+  DotfilesStore,
+  SourcePolicy,
+  SecretCipher,
+  MendKeys,
+  AgentBridge,
+  DeploymentConfig,
 } from "@mend/store";
 import { Effect, Clock, Context, Layer } from "effect";
 
-import { type AccessPolicyStore } from "../../access-policy.ts";
-import { type CaptureDrainPolicy, type CaptureRuntime } from "../../capture-runtime.ts";
-import { type DotfilesResolveError, type DotfilesCloner } from "../../dotfiles.ts";
-import { type ForwardAdapter } from "../../forward.ts";
+import type { AccessPolicyStore } from "../../access-policy.ts";
+import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
+import type { DotfilesResolveError, DotfilesCloner } from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
 import { layoutRefused, type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import {
   HarnessStateIOError,
@@ -95,18 +91,18 @@ import {
   type HarnessStateCommandError,
   type HarnessStateNotFoundError,
 } from "../../harness-state.ts";
-import { type WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
+import type { WorkspaceHostUserNamespaces } from "../../host-user-namespaces.ts";
 import { convertNativeSession, type ConvertedNativeSession } from "../../native-convert.ts";
-import { type ProtocolHost } from "../../protocol-host.ts";
-import { type ResourceRuntime } from "../../resources/runtime.ts";
-import { type ResourceStatusReads } from "../../resources/status-reads.ts";
-import { type ServiceHost } from "../../service-host.ts";
-import { type PreviewUrls } from "../../service-launch.ts";
-import { type SessionRepository } from "../../session-repository.ts";
-import { type SessionSocketHost } from "../../session-socket.ts";
-import { type WorkspaceCaller } from "../../workspace-caller.ts";
-import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
-import { type WorktreeReads } from "../../worktree-reads.ts";
+import type { ProtocolHost } from "../../protocol-host.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import type { SessionSocketHost } from "../../session-socket.ts";
+import type { WorkspaceCaller } from "../../workspace-caller.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
 import { SessionLiveness } from "../conversation-state/session-liveness.ts";
 import { SteeringRefusals } from "../conversation-state/steering-refusals.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";

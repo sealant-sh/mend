@@ -46,7 +46,7 @@ import {
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { isLiveProcess } from "@mend/domain/workbench";
-import { type NetworkConfig } from "@mend/network";
+import type { NetworkConfig } from "@mend/network";
 import {
   asSealantUser,
   SealantPlatformError,
@@ -54,32 +54,32 @@ import {
   SealantClient,
   type PersonLayoutPlatform,
 } from "@mend/sealant";
-import {
-  type DeploymentConfig,
-  type SecretCipher,
-  type SourcePolicy,
-  type MendKeys,
-  type AgentBridge,
-  type DotfilesStore,
+import type {
+  DeploymentConfig,
+  SecretCipher,
+  SourcePolicy,
+  MendKeys,
+  AgentBridge,
+  DotfilesStore,
 } from "@mend/store";
 import { Effect, Clock, Context, Layer, type Scope } from "effect";
 
-import { type AccessPolicyStore } from "../../access-policy.ts";
-import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
-import { type DotfilesCloner } from "../../dotfiles.ts";
-import { type ForwardAdapter } from "../../forward.ts";
-import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
-import { type ProtocolHost } from "../../protocol-host.ts";
-import { type ResourceRuntime } from "../../resources/runtime.ts";
-import { type ResourceStatusReads } from "../../resources/status-reads.ts";
-import { type ServiceHost } from "../../service-host.ts";
-import { type PreviewUrls } from "../../service-launch.ts";
-import { type SessionRepository } from "../../session-repository.ts";
-import { type SessionSocketHost } from "../../session-socket.ts";
+import type { AccessPolicyStore } from "../../access-policy.ts";
+import type { CaptureRuntime, CaptureDrainPolicy } from "../../capture-runtime.ts";
+import type { DotfilesCloner } from "../../dotfiles.ts";
+import type { ForwardAdapter } from "../../forward.ts";
+import type { HarnessLayoutConfig } from "../../harness-layout-steps.ts";
+import type { ProtocolHost } from "../../protocol-host.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import type { ResourceStatusReads } from "../../resources/status-reads.ts";
+import type { ServiceHost } from "../../service-host.ts";
+import type { PreviewUrls } from "../../service-launch.ts";
+import type { SessionRepository } from "../../session-repository.ts";
+import type { SessionSocketHost } from "../../session-socket.ts";
 import { WorkspaceCaller } from "../../workspace-caller.ts";
-import { type WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
-import { type WorktreeReads } from "../../worktree-reads.ts";
-import { type DrainOutcome } from "../capture.ts";
+import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
+import type { WorktreeReads } from "../../worktree-reads.ts";
+import type { DrainOutcome } from "../capture.ts";
 import { DeferredWork } from "../capture/deferred-work.ts";
 import { ExecutorEndWrites } from "../capture/executor-end-writes.ts";
 import { LaunchRegistry } from "../capture/launch-registry.ts";
@@ -90,7 +90,7 @@ import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** When a create under `key` was asked (`executorCreateKeyFor`); null for any other key. */
 const createAskedAtOf = (key: string): Date | null => {
