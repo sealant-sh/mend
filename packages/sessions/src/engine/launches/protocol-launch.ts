@@ -34,9 +34,11 @@ import {
 } from "../../harness-state.ts";
 import { convertNativeSession, type ConvertedNativeSession } from "../../native-convert.ts";
 import { ConversationState } from "../conversation-state.ts";
-import { CaptureDrains } from "../drains.ts";
+import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { LegacyBenchReadOnlyError } from "../errors.ts";
-import { Executors } from "../executors.ts";
+import { CaptureHarvests } from "../executors/capture-harvests.ts";
+import { ExecutorLayouts } from "../executors/layouts.ts";
+import { SessionRunWrites } from "../executors/session-runs.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { SessionBusyError, CapturesNotSavedError, HarnessUnsupportedError } from "../refusals.ts";
@@ -81,13 +83,15 @@ export const makeProtocolLaunches = (deps: ProtocolLaunchesDeps) =>
 
     const { capture } = yield* SessionPrincipals;
 
-    const { requireReplacementSender, settleRunsOfSettled, harnessStateFor } = yield* Executors;
+    const { requireReplacementSender } = yield* ExecutorLayouts;
+    const { settleRunsOfSettled } = yield* SessionRunWrites;
+    const { harnessStateFor } = yield* CaptureHarvests;
 
     const { undeliveredImportOf } = yield* WorkspaceProvisioning;
 
     const { refuseSteeringAt, retainedWorkspaceAvailable, agentIsLive } = yield* ConversationState;
 
-    const { confirmDeadExecutor } = yield* CaptureDrains;
+    const { confirmDeadExecutor } = yield* SessionReconciles;
 
     const launchProtocol = Effect.fn("SessionEngine.launchProtocol")(function* (
       sessionId: SessionId,

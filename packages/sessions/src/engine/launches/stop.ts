@@ -21,10 +21,20 @@ import { forkSealantBackground } from "@mend/sealant";
 import { Effect, Duration, Option, Cause, Clock } from "effect";
 
 import { ProtocolHost } from "../../protocol-host.ts";
-import { observedOf, CaptureEvidence } from "../capture.ts";
+import { observedOf } from "../capture.ts";
+import { DeferredWork } from "../capture/deferred-work.ts";
+import { DrainRegistry } from "../capture/drain-registry.ts";
+import { ExecutorIdentity } from "../capture/executor-identity.ts";
+import { LaunchRegistry } from "../capture/launch-registry.ts";
+import { SessionGates } from "../capture/session-gates.ts";
+import { WorkspaceLookups } from "../capture/workspace-lookups.ts";
 import { ConversationState } from "../conversation-state.ts";
-import { CaptureDrains } from "../drains.ts";
-import { Executors } from "../executors.ts";
+import { AgentEnds } from "../drains/agent-ends.ts";
+import { ProcessWatch } from "../drains/process-watch.ts";
+import { SessionReconciles } from "../drains/session-reconciles.ts";
+import { WorkspaceTermination } from "../drains/workspace-termination.ts";
+import { Checkpoints } from "../executors/checkpoints.ts";
+import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { ServiceStarts } from "../service-starts.ts";
 import {
@@ -75,38 +85,25 @@ export const makeStops = Effect.gen(function* () {
 
   const { ACTIVE_STATUSES } = yield* SessionWords;
 
-  const {
-    workspaceFinalFlushed,
-    stopUnderWayOn,
-    workspaceState,
-    stoppedDuringLaunch,
-    discardSealed,
-    replacing,
-    stoppedDuringReplacement,
-    endsAtFinal,
-    deferToFinal,
-    queueHeld,
-    runDeferredDetached,
-    stopTailsSettled,
-  } = yield* CaptureEvidence;
+  const { workspaceFinalFlushed } = yield* ExecutorIdentity;
+  const { stopUnderWayOn, discardSealed } = yield* DrainRegistry;
+  const { workspaceState } = yield* WorkspaceLookups;
+  const { stoppedDuringLaunch, stopTailsSettled } = yield* SessionGates;
+  const { replacing, stoppedDuringReplacement } = yield* LaunchRegistry;
+  const { endsAtFinal, deferToFinal, queueHeld, runDeferredDetached } = yield* DeferredWork;
 
-  const { tryCheckpoint, refreshChangeHead, endOwnership } = yield* Executors;
+  const { tryCheckpoint, refreshChangeHead } = yield* Checkpoints;
+  const { endOwnership } = yield* ExecutorEnds;
 
   const { stopSessionReachOf } = yield* ConversationState;
 
   const { closeProcessPty, notStopped, stoppedAfterAll, markProcessExited } =
     yield* WorkspaceServices;
 
-  const {
-    settleSession,
-    stopWorkspaceIfUnleased,
-    sweepWorkspace,
-    screenProcess,
-    endAgentProcess,
-    finishAgentProcess,
-    endDrain,
-    stopShell,
-  } = yield* CaptureDrains;
+  const { settleSession, screenProcess, stopShell } = yield* ProcessWatch;
+  const { stopWorkspaceIfUnleased, sweepWorkspace } = yield* SessionReconciles;
+  const { endAgentProcess, finishAgentProcess } = yield* AgentEnds;
+  const { endDrain } = yield* WorkspaceTermination;
 
   const { stopServices } = yield* ServiceStarts;
 

@@ -124,9 +124,13 @@ import type { SessionSocketHost } from "../session-socket.ts";
 import { WorkspaceCaller } from "../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { workspaceMissing, CaptureEvidence } from "./capture.ts";
+import { workspaceMissing } from "./capture.ts";
+import { DrainRegistry } from "./capture/drain-registry.ts";
+import { LaunchRegistry } from "./capture/launch-registry.ts";
+import { SessionGates } from "./capture/session-gates.ts";
 import { Conversations } from "./conversations.ts";
-import { CaptureDrains } from "./drains.ts";
+import { ProcessWatch } from "./drains/process-watch.ts";
+import { SessionReconciles } from "./drains/session-reconciles.ts";
 import {
   LegacyBenchReadOnlyError,
   ShellProcessNotFoundError,
@@ -136,7 +140,9 @@ import {
   SessionNotLiveError,
   ServiceStartError,
 } from "./errors.ts";
-import { Executors } from "./executors.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
+import { ServiceLifecycles } from "./executors/service-lifecycles.ts";
+import { ExecutorWiring } from "./executors/wiring.ts";
 import { SessionLaunches } from "./launches.ts";
 import { interactiveShellArgv } from "./launches/launch-plan.ts";
 import { SessionPrincipals } from "./principals.ts";
@@ -236,11 +242,16 @@ type ServicesAndPreviewsRequirementsNoDeps =
   | ProjectServiceRecipesRepo
   | SessionPrincipals
   | SessionWords
-  | CaptureEvidence
-  | Executors
+  | SessionGates
+  | LaunchRegistry
+  | DrainRegistry
+  | ExecutorLayouts
+  | ExecutorWiring
+  | ServiceLifecycles
   | WorkspaceProvisioning
   | WorkspaceServices
-  | CaptureDrains
+  | SessionReconciles
+  | ProcessWatch
   | ServiceStarts
   | SessionLaunches
   | Conversations;
@@ -354,15 +365,12 @@ const build = Effect.gen(function* () {
   const projectRecipes = yield* ProjectServiceRecipesRepo;
   const { capture } = yield* SessionPrincipals;
   const { resourceEnvOf } = yield* SessionWords;
-  const { launchGate, creatingExecutors, drains } = yield* CaptureEvidence;
-  const {
-    retirementRefusalFor,
-    renewWorkspaceLease,
-    withServiceLifecycle,
-    setupRunner,
-    turnsBeingQueued,
-    recordStop,
-  } = yield* Executors;
+  const { launchGate } = yield* SessionGates;
+  const { creatingExecutors } = yield* LaunchRegistry;
+  const { drains } = yield* DrainRegistry;
+  const { retirementRefusalFor, turnsBeingQueued } = yield* ExecutorLayouts;
+  const { renewWorkspaceLease, setupRunner } = yield* ExecutorWiring;
+  const { withServiceLifecycle, recordStop } = yield* ServiceLifecycles;
   const { workspaceForSupportingProcess, startAsPerson } = yield* WorkspaceProvisioning;
   const {
     declarationsOf,
@@ -382,7 +390,8 @@ const build = Effect.gen(function* () {
     recordReadiness,
     recipePlanOf,
   } = yield* WorkspaceServices;
-  const { reconcileSession, watchProcess, screenProcess } = yield* CaptureDrains;
+  const { reconcileSession } = yield* SessionReconciles;
+  const { watchProcess, screenProcess } = yield* ProcessWatch;
   const {
     runServiceRecipe,
     stopService,
@@ -1371,11 +1380,16 @@ export class ServicesAndPreviews extends Context.Service<
         Layer.mergeAll(
           SessionPrincipals.layer,
           SessionWords.layer,
-          CaptureEvidence.layer,
-          Executors.layer,
+          SessionGates.layer,
+          LaunchRegistry.layer,
+          DrainRegistry.layer,
+          ExecutorLayouts.layer,
+          ExecutorWiring.layer,
+          ServiceLifecycles.layer,
           WorkspaceProvisioning.layer,
           WorkspaceServices.layer,
-          CaptureDrains.layer,
+          SessionReconciles.layer,
+          ProcessWatch.layer,
           ServiceStarts.layer,
           SessionLaunches.layer,
           Conversations.layer,

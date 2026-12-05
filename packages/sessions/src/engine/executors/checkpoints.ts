@@ -1,0 +1,463 @@
+import type { SetupRunsRepo, OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import {
+  whileAdmittedOrRefused,
+  dieOnAdmissionRefusal,
+  type AdmissionRefusal,
+  SessionsRepo,
+  SessionProcessesRepo,
+  ServiceForwardsRepo,
+  CheckpointsRepo,
+  RemovalFencesRepo,
+  WorktreesRepo,
+  WorktreeChangesRepo,
+  AgentMemoryRepo,
+} from "@mend/db";
+import type { ProjectNotFoundError } from "@mend/db";
+import { SessionId, WorktreeId, type SealantRunId } from "@mend/domain";
+import { Sha } from "@mend/domain";
+import { makeKeyedLocks } from "@mend/domain/keyed-locks";
+import {
+  type Session,
+  type Worktree,
+  type CheckpointTrigger,
+  type Checkpoint,
+  type CheckpointUnconfirmed,
+} from "@mend/domain/workbench";
+import type { NetworkConfig } from "@mend/network";
+import { SealantClient } from "@mend/sealant";
+import type { DeploymentConfig } from "@mend/store";
+import type { GitError } from "@mend/store";
+import { logFailureByName } from "@mend/telemetry";
+import { Effect, Context, Layer, Scope } from "effect";
+
+import type { CaptureRuntime } from "../../capture-runtime.ts";
+import { CaptureDrainPolicy } from "../../capture-runtime.ts";
+import type { ResourceRuntime } from "../../resources/runtime.ts";
+import { type SessionRepositoryError, SessionRepository } from "../../session-repository.ts";
+import { WorktreeReads } from "../../worktree-reads.ts";
+import { LeaseHolderFlushes } from "../capture/lease-holder-flushes.ts";
+import { CapturesBehindError } from "../errors.ts";
+import { sourcedOf, type TurnEnd, checkpointRefused } from "../executors.ts";
+import { SessionPrincipals } from "../principals.ts";
+import { type CaptureFlushObservation } from "../service.ts";
+import { SessionScopeRegistry } from "../session-scope-registry.ts";
+
+/** What Checkpoints offers the rest of the engine. */
+export interface CheckpointsShape {
+  readonly withCheckpointWriter: <A, E, R>(
+    worktreeId: WorktreeId,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+  readonly takeWorktreeSnapshot: (
+    worktree: Worktree,
+    trigger:
+      | "restore"
+      | "session-start"
+      | "command-settle"
+      | "turn-boundary"
+      | "review-open"
+      | "user-mark"
+      | "proof-capture"
+      | "restore-save",
+    sessionId: SessionId | null,
+    cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
+    requireCaughtUp: boolean,
+    observedByDrain?: CaptureFlushObservation,
+    turnEnd?: TurnEnd,
+  ) => Effect.Effect<
+    {
+      readonly checkpoint: Checkpoint;
+      readonly captureId: string | null;
+      readonly gitHead: Sha | null;
+    },
+    SessionRepositoryError | CapturesBehindError
+  >;
+  readonly takeWorktreeCheckpoint: (
+    worktree: Worktree,
+    trigger:
+      | "restore"
+      | "session-start"
+      | "command-settle"
+      | "turn-boundary"
+      | "review-open"
+      | "user-mark"
+      | "proof-capture"
+      | "restore-save",
+    sessionId: SessionId | null,
+    cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
+    observed?: CaptureFlushObservation,
+    turnEnd?: TurnEnd,
+  ) => Effect.Effect<Checkpoint, SessionRepositoryError>;
+  readonly takeCheckpoint: (
+    session: Session,
+    trigger:
+      | "restore"
+      | "session-start"
+      | "command-settle"
+      | "turn-boundary"
+      | "review-open"
+      | "user-mark"
+      | "proof-capture"
+      | "restore-save",
+    cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
+    observed?: CaptureFlushObservation,
+    turnEnd?: TurnEnd,
+  ) => Effect.Effect<Checkpoint, GitError | ProjectNotFoundError>;
+  readonly tryCheckpoint: (
+    session: Session,
+    trigger: CheckpointTrigger,
+    cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
+    observed?: CaptureFlushObservation,
+    turnEnd?: TurnEnd,
+  ) => Effect.Effect<Checkpoint | null>;
+  readonly refreshChangeHead: (session: Session) => Effect.Effect<void>;
+}
+
+/**
+ * Capture mode's checkpoints: one writer per worktree, snapshots of the worktree's chain, and a
+ * change's head refreshed after one.
+ */
+export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>()(
+  "@mend/sessions/engine/executors/Checkpoints",
+) {
+  static readonly make: Effect.Effect<
+    CheckpointsShape,
+    never,
+    | SessionRepository
+    | SessionPrincipals
+    | Scope.Scope
+    | WorktreesRepo
+    | LeaseHolderFlushes
+    | RemovalFencesRepo
+    | CheckpointsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+  > = Effect.gen(function* () {
+    const scope = yield* Effect.scope;
+    const changes = yield* WorktreeChangesRepo;
+    const worktreeReads = yield* WorktreeReads;
+    const worktreesRepo = yield* WorktreesRepo;
+    const removalFences = yield* RemovalFencesRepo;
+    const checkpoints = yield* CheckpointsRepo;
+    const sessionRepo = yield* SessionRepository;
+    const { capture } = yield* SessionPrincipals;
+    const { flushLeaseHolder } = yield* LeaseHolderFlushes;
+
+    /**
+     * Capture mode's one writer of a worktree's checkpoint rows: a per-worktree permit in this
+     * process (the engine is the only process that allocates ordinals). The advisory lock the
+     * co-located store takes is bypassed here — transaction-mode pooling drops it (ADR-0002) —
+     * and without a permit a run-end `turn-boundary` checkpoint and a user mark both read
+     * `count = N`, both derive on the runner, and the second insert hits the unique
+     * `(worktree_id, ordinal)` index (observed: the packaged acceptance's user mark answered
+     * 500). A worktree's permit is dropped once nothing holds or waits for it (`keyed-locks.ts`).
+     */
+    const checkpointWriters = yield* makeKeyedLocks<WorktreeId>();
+
+    const withCheckpointWriter = <A, E, R>(
+      worktreeId: WorktreeId,
+      effect: Effect.Effect<A, E, R>,
+    ): Effect.Effect<A, E, R> => checkpointWriters.withLock(worktreeId)(effect);
+
+    /**
+     * Snapshot the WORKTREE's chain: the per-worktree advisory lock serializes
+     * concurrent writers (two live sessions settling at once) around the
+     * read-count/snapshot/insert critical section — it also keeps the two
+     * `git add -A` passes over the shared directory from interleaving. In
+     * capture mode the writer permit above takes the lock's place. Either way
+     * the unique `(worktree_id, ordinal)` index is the backstop, and a taken
+     * ordinal is answered, never a defect: the same snapshot already recorded
+     * is returned as it stands; a different one re-reads the chain and takes
+     * the next ordinal, once.
+     */
+    const takeWorktreeSnapshotBody = Effect.fn("SessionEngine.takeWorktreeSnapshot")(function* (
+      worktree: Worktree,
+      trigger: CheckpointTrigger,
+      sessionId: SessionId | null,
+      cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
+      /**
+       * A landing's checkpoint: refused (`CapturesBehindError`) unless the flush caught the
+       * registered head up with the executor, or it is known nothing more is held.
+       */
+      requireCaughtUp: boolean,
+      /**
+       * What the drain's own final flush observed of the executor, when the checkpoint was put
+       * off until it (`deferToFinal`): no flush is asked for, that one stands for it.
+       */
+      observedByDrain?: CaptureFlushObservation,
+      /** A conversation turn's end: the checkpoint names the turn, and says what it can't confirm. */
+      turnEnd?: TurnEnd,
+    ) {
+      const attempt = (
+        retry: boolean,
+      ): Effect.Effect<
+        {
+          readonly checkpoint: Checkpoint;
+          readonly captureId: string | null;
+          readonly gitHead: import("@mend/domain").Sha | null;
+        },
+        SessionRepositoryError | CapturesBehindError
+      > =>
+        Effect.gen(function* () {
+          const previous = yield* checkpoints.latestForWorktree(worktree.id);
+          const ordinal = yield* checkpoints.countForWorktree(worktree.id);
+          // Capture mode: the lease holder flushes first, so the head this checkpoint is
+          // observed from is the disk as of now. A flush that does not complete costs nothing
+          // but the wait for a capture to land — except for a landing, which needs the disk.
+          const { observed, source } =
+            observedByDrain === undefined
+              ? sourcedOf(
+                  yield* flushLeaseHolder(
+                    worktree.id,
+                    `checkpoint · ${trigger}`,
+                    requireCaughtUp || turnEnd?.barrier === true ? "barrier" : "checkpoint",
+                  ),
+                )
+              : { observed: observedByDrain, source: null };
+          if (requireCaughtUp && observed === "incomplete") {
+            return yield* new CapturesBehindError({
+              worktreeId: worktree.id,
+              attempts: 1,
+              stopping: false,
+            });
+          }
+          const flushed = observed === "flushed";
+          const snapshot = yield* sessionRepo.checkpoint({
+            projectId: worktree.projectId,
+            scope: worktree.id,
+            worktreeName: worktree.directory,
+            index: ordinal,
+            parent: previous?.sha ?? null,
+            flushed,
+          });
+          const captureId = snapshot.captureId ?? null;
+          // A turn's checkpoint says what Mend can't confirm (SLNT-1263): the capture did not
+          // catch up with the disk, or the next turn was sent before the snapshot (read after
+          // it, so a turn sent while it was taken counts too).
+          const unconfirmed: CheckpointUnconfirmed | null =
+            turnEnd === undefined
+              ? null
+              : observed === "incomplete"
+                ? "capture-behind"
+                : (yield* turnEnd.nextSent)
+                  ? "next-turn-started"
+                  : null;
+          const checkpoint = yield* checkpoints
+            .create({
+              worktreeId: worktree.id,
+              sessionId,
+              ordinal,
+              ref: snapshot.ref,
+              sha: snapshot.sha,
+              sealantRunId: cursor.sealantRunId,
+              seq: cursor.sequence,
+              trigger,
+              captureId,
+              source,
+              turnId: turnEnd?.turnId ?? null,
+              unconfirmed,
+            })
+            .pipe(
+              Effect.catchTag("CheckpointOrdinalTakenError", (taken) =>
+                Effect.gen(function* () {
+                  const annotations = {
+                    worktreeId: worktree.id,
+                    ordinal,
+                    trigger,
+                    existingTrigger: taken.existing.trigger,
+                    existingSha: taken.existing.sha,
+                    sha: snapshot.sha,
+                  };
+                  if (taken.existing.sha === snapshot.sha) {
+                    yield* Effect.logInfo(
+                      "session engine: checkpoint ordinal taken · same snapshot · observed",
+                    ).pipe(Effect.annotateLogs(annotations));
+                    return taken.existing;
+                  }
+                  if (!retry) {
+                    return yield* Effect.die(
+                      new Error(
+                        `checkpoint ordinal ${ordinal} of worktree ${worktree.id} was taken twice underneath the writer`,
+                      ),
+                    );
+                  }
+                  yield* Effect.logWarning(
+                    "session engine: checkpoint ordinal taken · re-reading the chain",
+                  ).pipe(Effect.annotateLogs(annotations));
+                  return (yield* attempt(false)).checkpoint;
+                }),
+              ),
+            );
+          return { checkpoint, captureId, gitHead: snapshot.gitHead ?? null };
+        });
+      return yield* capture === null
+        ? checkpoints.withWorktreeLock(worktree.id, attempt(true))
+        : withCheckpointWriter(worktree.id, attempt(true));
+    });
+
+    /** A snapshot for a session runs admitted; a refused admission stays typed here. */
+    const takeWorktreeSnapshotOrRefused = (
+      ...args: Parameters<typeof takeWorktreeSnapshotBody>
+    ): Effect.Effect<
+      Effect.Success<ReturnType<typeof takeWorktreeSnapshotBody>>,
+      Effect.Error<ReturnType<typeof takeWorktreeSnapshotBody>> | AdmissionRefusal
+    > => {
+      const sessionId = args[2];
+      const snapshot = takeWorktreeSnapshotBody(...args);
+      return sessionId === null
+        ? snapshot
+        : whileAdmittedOrRefused(removalFences, sessionId, snapshot);
+    };
+
+    const takeWorktreeSnapshot: typeof takeWorktreeSnapshotBody = (...args) =>
+      dieOnAdmissionRefusal(takeWorktreeSnapshotOrRefused(...args));
+
+    const takeWorktreeCheckpointOrRefused = (
+      worktree: Worktree,
+      trigger: CheckpointTrigger,
+      sessionId: SessionId | null,
+      cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
+      observed?: CaptureFlushObservation,
+      turnEnd?: TurnEnd,
+    ): Effect.Effect<Checkpoint, SessionRepositoryError | AdmissionRefusal> =>
+      takeWorktreeSnapshotOrRefused(
+        worktree,
+        trigger,
+        sessionId,
+        cursor,
+        false,
+        observed,
+        turnEnd,
+      ).pipe(
+        Effect.map((taken) => taken.checkpoint),
+        // Only a landing's snapshot requires the captures caught up.
+        Effect.catchTag("CapturesBehindError", (error) => Effect.die(error)),
+      );
+
+    const takeWorktreeCheckpoint = (
+      ...args: Parameters<typeof takeWorktreeCheckpointOrRefused>
+    ): Effect.Effect<Checkpoint, SessionRepositoryError> =>
+      dieOnAdmissionRefusal(takeWorktreeCheckpointOrRefused(...args));
+
+    const takeCheckpointOrRefused = Effect.fn("SessionEngine.takeCheckpoint")(function* (
+      session: Session,
+      trigger: CheckpointTrigger,
+      cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
+      observed?: CaptureFlushObservation,
+      turnEnd?: TurnEnd,
+    ) {
+      // The FK guarantees the row; a miss here is corruption, not a condition.
+      const worktree = yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie);
+      return yield* takeWorktreeCheckpointOrRefused(
+        worktree,
+        trigger,
+        session.id,
+        cursor,
+        observed,
+        turnEnd,
+      );
+    });
+
+    const takeCheckpoint = (...args: Parameters<typeof takeCheckpointOrRefused>) =>
+      dieOnAdmissionRefusal(takeCheckpointOrRefused(...args));
+
+    /**
+     * A checkpoint that cannot be taken is a gap, carried as content — never a crash. That
+     * includes one whose admission a removal's mark or a rollback's fence refuses: the session is no longer live at an agent's end, so a removal
+     * that marks its worktree or project right then refuses the end's checkpoint. Whatever asked
+     * for it goes on; at an agent's end, that is the harvest and the sweep that ends the
+     * workspace, which nothing would come back to do (SLNT-1243).
+     */
+    const tryCheckpoint = (
+      session: Session,
+      trigger: CheckpointTrigger,
+      cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
+      observed?: CaptureFlushObservation,
+      turnEnd?: TurnEnd,
+    ) =>
+      takeCheckpointOrRefused(session, trigger, cursor, observed, turnEnd).pipe(
+        Effect.catchTags({
+          RemovalFencedError: (refusal) => checkpointRefused(session, trigger, refusal),
+          HistoryAdmissionRefusedError: (refusal) => checkpointRefused(session, trigger, refusal),
+        }),
+        Effect.catch((error) =>
+          Effect.logWarning("session engine: checkpoint failed").pipe(
+            Effect.annotateLogs({ sessionId: session.id, trigger, error: String(error) }),
+            Effect.as(null),
+          ),
+        ),
+      );
+
+    const refreshChangeHead = Effect.fnUntraced(function* (session: Session) {
+      const change = yield* changes.byWorktree(session.worktreeId);
+      if (change === null) return;
+      const latest = yield* checkpoints.latestForWorktree(session.worktreeId);
+      if (latest === null) return;
+      // The refresh stamps this session as the change's last contributor.
+      yield* changes.refreshHead(change.id, latest.sha, session.id);
+      // How many files the change has, kept beside the head so the inbox can tell a session
+      // that changed nothing from one with work to review without reading the worktree
+      // (SLNT-1113). Counted off the caller's path: a Stop or a turn never waits on it, and a
+      // count that lands after a newer refresh is refused by the head it was counted at.
+      yield* worktreeReads.changedFiles(change.projectId, change.worktreeId, change.baseSha).pipe(
+        Effect.flatMap((files) =>
+          changes.recordFileCount(change.id, latest.sha, files.value.length),
+        ),
+        Effect.catch((error) =>
+          Effect.logWarning("session engine: change files not counted").pipe(
+            Effect.annotateLogs({ changeId: change.id, error: String(error) }),
+          ),
+        ),
+        logFailureByName("session engine: change files not counted", { changeId: change.id }),
+        Effect.forkIn(scope),
+      );
+    });
+
+    return Checkpoints.of({
+      withCheckpointWriter,
+      takeWorktreeSnapshot,
+      takeWorktreeCheckpoint,
+      takeCheckpoint,
+      tryCheckpoint,
+      refreshChangeHead,
+    });
+  });
+  static readonly layerNoDeps: Layer.Layer<
+    Checkpoints,
+    never,
+    | SessionRepository
+    | SessionPrincipals
+    | WorktreesRepo
+    | LeaseHolderFlushes
+    | RemovalFencesRepo
+    | CheckpointsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    Checkpoints,
+    never,
+    | SessionRepository
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | SessionsRepo
+    | NetworkConfig
+    | WorktreesRepo
+    | SealantClient
+    | HotWorkspacesRepo
+    | CaptureDrainPolicy
+    | AgentMemoryRepo
+    | SessionProcessesRepo
+    | ServiceForwardsRepo
+    | SetupRunsRepo
+    | ResourceRuntime
+    | RemovalFencesRepo
+    | CheckpointsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+  > = this.layerNoDeps.pipe(
+    Layer.provide(Layer.mergeAll(SessionPrincipals.layer, LeaseHolderFlushes.layer)),
+  );
+}

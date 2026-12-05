@@ -36,7 +36,8 @@ import {
   type SkillsVacateOutcome,
 } from "../../skills.ts";
 import { WorkspaceFileError } from "../../workspace-files.ts";
-import { type PersonExec, Executors } from "../executors.ts";
+import { type PersonExec } from "../executors.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LaunchStepFailedError } from "../refusals.ts";
 import { type PersonDelivery } from "./person-in-executor.ts";
@@ -120,7 +121,7 @@ export const makeSkillsDelivery = (deps: SkillsDeliveryDeps) =>
 
     const { capture } = yield* SessionPrincipals;
 
-    const { execAsPerson } = yield* Executors;
+    const { execAsPerson } = yield* ExecutorPickups;
 
     /**
      * Capture mode's skills delivery: the same plan the co-located store writes beside the

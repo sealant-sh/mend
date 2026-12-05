@@ -127,14 +127,18 @@ import type { WorkspaceCaller } from "../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
 import { ConversationState } from "./conversation-state.ts";
-import { CaptureDrains } from "./drains.ts";
+import { ProcessWatch } from "./drains/process-watch.ts";
+import { SessionReconciles } from "./drains/session-reconciles.ts";
 import {
   ServiceStartError,
   LegacyBenchReadOnlyError,
   ServiceStartUnderWayError,
   ServiceNotFoundError,
 } from "./errors.ts";
-import { type AcceptedStart, Executors } from "./executors.ts";
+import { type AcceptedStart } from "./executors.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
+import { ServiceLifecycles } from "./executors/service-lifecycles.ts";
+import { ExecutorWiring } from "./executors/wiring.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
 import { WorkspaceRetiringError, StopNotObservedError } from "./refusals.ts";
@@ -264,11 +268,14 @@ type ServiceStartsRequirementsNoDeps =
   | RemovalFencesRepo
   | SessionPrincipals
   | SessionWords
-  | Executors
+  | ExecutorWiring
+  | ExecutorLayouts
+  | ServiceLifecycles
   | WorkspaceProvisioning
   | ConversationState
   | WorkspaceServices
-  | CaptureDrains;
+  | SessionReconciles
+  | ProcessWatch;
 /** The infrastructure the composition root provides. */
 type ServiceStartsRequirements =
   | EventPublisher
@@ -367,14 +374,9 @@ const build = Effect.gen(function* () {
   const removalFences = yield* RemovalFencesRepo;
   const { owned } = yield* SessionPrincipals;
   const { noteLaunchWords } = yield* SessionWords;
-  const {
-    renewWorkspaceLease,
-    retirementRefusalFor,
-    clearStop,
-    readServiceView,
-    withServiceLifecycle,
-    recordStop,
-  } = yield* Executors;
+  const { renewWorkspaceLease } = yield* ExecutorWiring;
+  const { retirementRefusalFor } = yield* ExecutorLayouts;
+  const { clearStop, readServiceView, withServiceLifecycle, recordStop } = yield* ServiceLifecycles;
   const { startAsPerson, workspaceForSupportingProcess } = yield* WorkspaceProvisioning;
   const { serviceIsLive } = yield* ConversationState;
   const {
@@ -399,7 +401,8 @@ const build = Effect.gen(function* () {
     filePreviewOf,
     stopPlans,
   } = yield* WorkspaceServices;
-  const { reconcileSession, watchProcess } = yield* CaptureDrains;
+  const { reconcileSession } = yield* SessionReconciles;
+  const { watchProcess } = yield* ProcessWatch;
 
   /**
    * A supervised Service is ready when its port answers — poll the
@@ -1447,11 +1450,14 @@ export class ServiceStarts extends Context.Service<ServiceStarts, Effect.Success
         Layer.mergeAll(
           SessionPrincipals.layer,
           SessionWords.layer,
-          Executors.layer,
+          ExecutorWiring.layer,
+          ExecutorLayouts.layer,
+          ServiceLifecycles.layer,
           WorkspaceProvisioning.layer,
           ConversationState.layer,
           WorkspaceServices.layer,
-          CaptureDrains.layer,
+          SessionReconciles.layer,
+          ProcessWatch.layer,
         ),
       ),
     );

@@ -22,9 +22,13 @@ import { isOutputEntry } from "../../agent-start.ts";
 import { MEND_AGENT_PROCESS_ENV } from "../../mend-mcp/caller.ts";
 import { ProtocolHost } from "../../protocol-host.ts";
 import { failedForStorage } from "../../storage-retry.ts";
-import { CaptureEvidence } from "../capture.ts";
-import { runIsGone, SUPERVISE_RETRY, CaptureDrains } from "../drains.ts";
-import { Executors } from "../executors.ts";
+import { SessionGates } from "../capture/session-gates.ts";
+import { runIsGone, SUPERVISE_RETRY } from "../drains.ts";
+import { AgentEnds } from "../drains/agent-ends.ts";
+import { ProcessWatch } from "../drains/process-watch.ts";
+import { SessionReconciles } from "../drains/session-reconciles.ts";
+import { Checkpoints } from "../executors/checkpoints.ts";
+import { SessionRunWrites } from "../executors/session-runs.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { type LaunchRole } from "./launch-plan.ts";
@@ -59,21 +63,16 @@ export const makeSupervision = Effect.gen(function* () {
 
   const { owned, forkSessionBackground } = yield* SessionPrincipals;
 
-  const { launchGate } = yield* CaptureEvidence;
+  const { launchGate } = yield* SessionGates;
 
-  const { noteFirstOutput, agentProcessForRun, tryCheckpoint, refreshChangeHead } =
-    yield* Executors;
+  const { noteFirstOutput, agentProcessForRun } = yield* SessionRunWrites;
+  const { tryCheckpoint, refreshChangeHead } = yield* Checkpoints;
 
   const { screenWanted } = yield* WorkspaceProvisioning;
 
-  const {
-    settleSession,
-    observeAgentEnd,
-    finishIfRecorded,
-    reconcileSession,
-    sweepWorkspace,
-    screenProcess,
-  } = yield* CaptureDrains;
+  const { settleSession, screenProcess } = yield* ProcessWatch;
+  const { observeAgentEnd, finishIfRecorded } = yield* AgentEnds;
+  const { reconcileSession, sweepWorkspace } = yield* SessionReconciles;
 
   /**
    * Follow a session's run for as long as it lives, then settle it (SLNT-1393). No span covers

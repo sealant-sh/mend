@@ -101,8 +101,9 @@ import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { DOTFILES_NOT_ON_BOAT_SHARED } from "../../person-deliveries.ts";
 import { SESSION_SOCKET_MOUNT_PATH } from "../../session-socket.ts";
 import { mergeSkillLibraries, materializeSkills } from "../../skills.ts";
-import { CaptureEvidence } from "../capture.ts";
-import { Executors } from "../executors.ts";
+import { CaptureLaunchSetup } from "../capture/launch-setup.ts";
+import { ExecutorLayouts } from "../executors/layouts.ts";
+import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
 import type { ExecutorPrep } from "./executor-prep.ts";
@@ -335,9 +336,10 @@ export const makeWorkspaceCreates = (deps: WorkspaceCreatesDeps) =>
 
     const { mendOrigin, capture, captureStoreOn } = yield* SessionPrincipals;
 
-    const { sessionChannelLaunchEnv, captureSourceFor } = yield* CaptureEvidence;
+    const { sessionChannelLaunchEnv, captureSourceFor } = yield* CaptureLaunchSetup;
 
-    const { layoutSteps, restrictedAutoHosts } = yield* Executors;
+    const { layoutSteps } = yield* ExecutorLayouts;
+    const { restrictedAutoHosts } = yield* ExecutorWiring;
 
     /**
      * Create a live workspace over `worktree` — the create-time half of a launch, shared by

@@ -71,19 +71,31 @@ import { Effect, Fiber, Layer, Scope } from "effect";
 import { type AccessPolicies, type AccessPolicyStore } from "./access-policy.ts";
 import { type CaptureRuntime, type CaptureDrainPolicy } from "./capture-runtime.ts";
 import { type DotfilesCloner } from "./dotfiles.ts";
-import { CaptureEvidence } from "./engine/capture.ts";
+import { LaunchRegistry } from "./engine/capture/launch-registry.ts";
+import { SessionGates } from "./engine/capture/session-gates.ts";
 import { ConversationState } from "./engine/conversation-state.ts";
 import { Conversations } from "./engine/conversations.ts";
 import { SYSTEM_START, Deliveries } from "./engine/deliveries.ts";
-import { CaptureDrains } from "./engine/drains.ts";
+import { ProcessWatch } from "./engine/drains/process-watch.ts";
+import { SessionReconciles } from "./engine/drains/session-reconciles.ts";
 import { HoldUnsupportedError, SessionResumeRefusedError } from "./engine/errors.ts";
-import { Executors } from "./engine/executors.ts";
+import { ExecutorLayouts } from "./engine/executors/layouts.ts";
+import { PreReleaseMigration } from "./engine/executors/pre-release-migration.ts";
+import { Transcripts } from "./engine/executors/transcripts.ts";
+import { WorktreeCreation } from "./engine/executors/worktree-creation.ts";
 import { HotPool } from "./engine/hot-pool.ts";
 import { SessionLaunches } from "./engine/launches.ts";
 import { SessionPrincipals } from "./engine/principals.ts";
 import { WorkspaceProvisioning } from "./engine/provisioning.ts";
 import { refuseUnsupportedProject } from "./engine/provisioning/session-repositories.ts";
-import { Recovery } from "./engine/recovery.ts";
+import { AccessWindDown } from "./engine/recovery/access-wind-down.ts";
+import { RecoveryBootLayer } from "./engine/recovery/boot.ts";
+import { CaptureReaper } from "./engine/recovery/capture-reaper.ts";
+import { CaptureStatusReads } from "./engine/recovery/capture-status-reads.ts";
+import { ExternalAgentObserver } from "./engine/recovery/external-agents.ts";
+import { RetirementChecks } from "./engine/recovery/retirement-checks.ts";
+import { Retirements } from "./engine/recovery/retirements.ts";
+import { SessionDiscards } from "./engine/recovery/session-discards.ts";
 import { type SessionBusyError } from "./engine/refusals.ts";
 import { planKey, ServiceStarts } from "./engine/service-starts.ts";
 import { SessionEngine } from "./engine/service.ts";
@@ -208,12 +220,16 @@ const make: Effect.Effect<
   | WorktreesRepo
   | RemovalFencesRepo
   | SessionPrincipals
-  | CaptureEvidence
-  | Executors
+  | SessionGates
+  | LaunchRegistry
+  | WorktreeCreation
+  | PreReleaseMigration
+  | ExecutorLayouts
+  | Transcripts
   | WorkspaceProvisioning
   | ConversationState
   | WorkspaceServices
-  | CaptureDrains
+  | ProcessWatch
   | ServiceStarts
   | SessionLaunches
   | HotPool
@@ -221,7 +237,13 @@ const make: Effect.Effect<
   | Conversations
   | Deliveries
   | ServicesAndPreviews
-  | Recovery
+  | ExternalAgentObserver
+  | CaptureReaper
+  | RetirementChecks
+  | Retirements
+  | SessionDiscards
+  | CaptureStatusReads
+  | AccessWindDown
   | Scope.Scope
 > = Effect.gen(function* () {
   const scope = yield* Effect.scope;
@@ -238,13 +260,16 @@ const make: Effect.Effect<
 
   const removalFences = yield* RemovalFencesRepo;
   const { owned, detach, capture } = yield* SessionPrincipals;
-  const { launchGate, stoppedDuringLaunch, screenPasswords } = yield* CaptureEvidence;
-  const { completeWorktreeCreation, migratePreReleaseMemory, layoutSteps, transcript } =
-    yield* Executors;
+  const { launchGate, stoppedDuringLaunch } = yield* SessionGates;
+  const { screenPasswords } = yield* LaunchRegistry;
+  const { completeWorktreeCreation } = yield* WorktreeCreation;
+  const { migratePreReleaseMemory } = yield* PreReleaseMigration;
+  const { layoutSteps } = yield* ExecutorLayouts;
+  const { transcript } = yield* Transcripts;
   const { listRepositories, addableProjects, addRepository } = yield* WorkspaceProvisioning;
   const { steeringRefusal, stopSessionReachOf } = yield* ConversationState;
   const { addService, listServiceRecipes, servicePlans, stopPlans } = yield* WorkspaceServices;
-  const { screenProcess, stopShell } = yield* CaptureDrains;
+  const { screenProcess, stopShell } = yield* ProcessWatch;
   const { runService, runServiceRecipe, restartService, stopService, stopServices } =
     yield* ServiceStarts;
   const {
@@ -310,22 +335,13 @@ const make: Effect.Effect<
     ensurePreviewRunning,
     preparePreview,
   } = yield* ServicesAndPreviews;
-  const {
-    observeExternalAgents,
-    captureReaper,
-    preReleaseMemory,
-    steersPerPerson,
-    sweepRetirements,
-    workspaceRetirement,
-    replaceWorkspaceNow,
-    discardUnsavedAndStop,
-    refreshCaptureStatus,
-    readCaptures,
-    removeWhenStopped,
-    windDownPerson,
-    reconcileAccess,
-    captureHolds,
-  } = yield* Recovery;
+  const { observeExternalAgents } = yield* ExternalAgentObserver;
+  const { captureReaper } = yield* CaptureReaper;
+  const { preReleaseMemory, steersPerPerson, workspaceRetirement } = yield* RetirementChecks;
+  const { sweepRetirements, replaceWorkspaceNow } = yield* Retirements;
+  const { discardUnsavedAndStop, removeWhenStopped } = yield* SessionDiscards;
+  const { refreshCaptureStatus, readCaptures, captureHolds } = yield* CaptureStatusReads;
+  const { windDownPerson, reconcileAccess } = yield* AccessWindDown;
 
   // Every public verb about a session runs AS ITS OWNER (docs/SEALANT-IDENTITY.md): the
   // platform resources belong to the owner's Sealant user, whoever is at the keyboard.
@@ -607,12 +623,16 @@ export const SessionEngineNoDeps: Layer.Layer<
   | WorktreesRepo
   | RemovalFencesRepo
   | SessionPrincipals
-  | CaptureEvidence
-  | Executors
+  | SessionGates
+  | LaunchRegistry
+  | WorktreeCreation
+  | PreReleaseMigration
+  | ExecutorLayouts
+  | Transcripts
   | WorkspaceProvisioning
   | ConversationState
   | WorkspaceServices
-  | CaptureDrains
+  | ProcessWatch
   | ServiceStarts
   | SessionLaunches
   | HotPool
@@ -620,7 +640,13 @@ export const SessionEngineNoDeps: Layer.Layer<
   | Conversations
   | Deliveries
   | ServicesAndPreviews
-  | Recovery
+  | ExternalAgentObserver
+  | CaptureReaper
+  | RetirementChecks
+  | Retirements
+  | SessionDiscards
+  | CaptureStatusReads
+  | AccessWindDown
 > = Layer.effect(SessionEngine, make);
 
 /**
@@ -639,12 +665,17 @@ export const SessionEngineLive: Layer.Layer<
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          CaptureEvidence.layer,
-          Executors.layer,
+          SessionGates.layer,
+          LaunchRegistry.layer,
+          WorktreeCreation.layer,
+          PreReleaseMigration.layer,
+          ExecutorLayouts.layer,
+          Transcripts.layer,
           WorkspaceProvisioning.layer,
           ConversationState.layer,
           WorkspaceServices.layer,
-          CaptureDrains.layer,
+          ProcessWatch.layer,
+          SessionReconciles.layer,
           ServiceStarts.layer,
           SessionLaunches.layer,
           HotPool.layer,
@@ -652,7 +683,14 @@ export const SessionEngineLive: Layer.Layer<
           Conversations.layer,
           Deliveries.layer,
           ServicesAndPreviews.layer,
-          Recovery.layer,
+          ExternalAgentObserver.layer,
+          CaptureReaper.layer,
+          RetirementChecks.layer,
+          Retirements.layer,
+          SessionDiscards.layer,
+          CaptureStatusReads.layer,
+          AccessWindDown.layer,
+          RecoveryBootLayer,
         ),
       ),
       Layer.provide(SessionScopeRegistry.layer),

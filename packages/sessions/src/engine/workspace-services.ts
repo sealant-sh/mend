@@ -148,10 +148,17 @@ import { type AgentHookOutcome } from "../session-socket.ts";
 import { SetupNotRun } from "../setup-run.ts";
 import { WorkspaceCaller } from "../workspace-caller.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { workspaceMissing, CaptureEvidence } from "./capture.ts";
+import { workspaceMissing } from "./capture.ts";
+import { DrainRegistry } from "./capture/drain-registry.ts";
+import { ExecutorIdentity } from "./capture/executor-identity.ts";
+import { SessionGates } from "./capture/session-gates.ts";
 import { ConversationState } from "./conversation-state.ts";
 import { LegacyBenchReadOnlyError, ServiceStartError, SessionNotLiveError } from "./errors.ts";
-import { type AcceptedStart, Executors } from "./executors.ts";
+import { type AcceptedStart } from "./executors.ts";
+import { ExecutorLayouts } from "./executors/layouts.ts";
+import { ServiceLifecycles } from "./executors/service-lifecycles.ts";
+import { Transcripts } from "./executors/transcripts.ts";
+import { ExecutorWiring } from "./executors/wiring.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { WorkspaceProvisioning } from "./provisioning.ts";
 import { type EngineRefusal } from "./refusals.ts";
@@ -316,8 +323,13 @@ type WorkspaceServicesRequirementsNoDeps =
   | HarnessLayoutsRepo
   | SessionPrincipals
   | SessionWords
-  | CaptureEvidence
-  | Executors
+  | ExecutorIdentity
+  | DrainRegistry
+  | SessionGates
+  | ExecutorWiring
+  | ServiceLifecycles
+  | ExecutorLayouts
+  | Transcripts
   | WorkspaceProvisioning
   | ConversationState;
 /** The infrastructure the composition root provides. */
@@ -446,17 +458,13 @@ const build = Effect.gen(function* () {
   const harnessLayouts = yield* HarnessLayoutsRepo;
   const { capture, owned } = yield* SessionPrincipals;
   const { resourceEnvOf, launchLoginOfWorkspace } = yield* SessionWords;
-  const { executorLaunchIdOf, enterJoin, leaveJoin, stopTailsSettled } = yield* CaptureEvidence;
-  const {
-    renewWorkspaceLease,
-    withServiceLifecycle,
-    readServiceView,
-    layoutSteps,
-    conversationSteps,
-    retirementRefusalFor,
-    setupRunner,
-    liveTranscriptOf,
-  } = yield* Executors;
+  const { executorLaunchIdOf } = yield* ExecutorIdentity;
+  const { enterJoin, leaveJoin } = yield* DrainRegistry;
+  const { stopTailsSettled } = yield* SessionGates;
+  const { renewWorkspaceLease, setupRunner } = yield* ExecutorWiring;
+  const { withServiceLifecycle, readServiceView } = yield* ServiceLifecycles;
+  const { layoutSteps, conversationSteps, retirementRefusalFor } = yield* ExecutorLayouts;
+  const { liveTranscriptOf } = yield* Transcripts;
   const {
     workspaceForSupportingProcess,
     readWorkspaceMendToml,
@@ -1484,8 +1492,13 @@ export class WorkspaceServices extends Context.Service<
         Layer.mergeAll(
           SessionPrincipals.layer,
           SessionWords.layer,
-          CaptureEvidence.layer,
-          Executors.layer,
+          ExecutorIdentity.layer,
+          DrainRegistry.layer,
+          SessionGates.layer,
+          ExecutorWiring.layer,
+          ServiceLifecycles.layer,
+          ExecutorLayouts.layer,
+          Transcripts.layer,
           WorkspaceProvisioning.layer,
           ConversationState.layer,
         ),

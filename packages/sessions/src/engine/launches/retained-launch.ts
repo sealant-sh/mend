@@ -48,11 +48,18 @@ import {
   type SessionSocketApi,
   SessionSocketHost,
 } from "../../session-socket.ts";
-import { CaptureEvidence } from "../capture.ts";
+import { ExecutorIdentity } from "../capture/executor-identity.ts";
+import { SessionGates } from "../capture/session-gates.ts";
 import { ConversationState } from "../conversation-state.ts";
-import { CaptureDrains } from "../drains.ts";
+import { AgentEnds } from "../drains/agent-ends.ts";
+import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionNotLiveError } from "../errors.ts";
-import { neverShared, Executors } from "../executors.ts";
+import { neverShared } from "../executors.ts";
+import { AgentMemoryReads } from "../executors/agent-memory-reads.ts";
+import { CapturedHomes } from "../executors/captured-homes.ts";
+import { ExecutorLayouts } from "../executors/layouts.ts";
+import { SessionRunWrites } from "../executors/session-runs.ts";
+import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceProvisioning } from "../provisioning.ts";
 import { WorkspaceRetiringError, LaunchRefusedError, ProtocolProcessError } from "../refusals.ts";
@@ -140,20 +147,15 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
     const { noteLaunchWords, resourceEnvOf, clearStaleStartSummary, launchLoginOfWorkspace } =
       yield* SessionWords;
 
-    const { stoppedDuringLaunch, refuseIfStoppedDuringLaunch, executorLaunchIdOf } =
-      yield* CaptureEvidence;
+    const { stoppedDuringLaunch, refuseIfStoppedDuringLaunch } = yield* SessionGates;
+    const { executorLaunchIdOf } = yield* ExecutorIdentity;
 
-    const {
-      requireReplacementSender,
-      settleRunsOfSettled,
-      layoutSteps,
-      opencodeLaunchSnapshot,
-      createSessionRun,
-      bindConversationProcess,
-      renewWorkspaceLease,
-      retirementRefusalFor,
-      liveHomeOwnerOf,
-    } = yield* Executors;
+    const { requireReplacementSender, layoutSteps, bindConversationProcess, retirementRefusalFor } =
+      yield* ExecutorLayouts;
+    const { settleRunsOfSettled, createSessionRun } = yield* SessionRunWrites;
+    const { opencodeLaunchSnapshot } = yield* CapturedHomes;
+    const { renewWorkspaceLease } = yield* ExecutorWiring;
+    const { liveHomeOwnerOf } = yield* AgentMemoryReads;
 
     const {
       placeConvertedFiles,
@@ -183,7 +185,8 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
 
     const { closeProcessPty } = yield* WorkspaceServices;
 
-    const { settleSession, endBrokenStart, finishIfRecorded, watchProcess } = yield* CaptureDrains;
+    const { settleSession, endBrokenStart, watchProcess } = yield* ProcessWatch;
+    const { finishIfRecorded } = yield* AgentEnds;
 
     const launchInRetainedWorkspace: typeof launchInRetainedWorkspaceBody = (sessionId, ...rest) =>
       whileAdmitted(removalFences, sessionId, launchInRetainedWorkspaceBody(sessionId, ...rest));

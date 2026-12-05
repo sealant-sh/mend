@@ -66,9 +66,11 @@ import {
   parseWorkspaceNoteOutcomes,
   WORKSPACE_NOTE_NOT_WRITTEN,
 } from "../../workspace-note.ts";
-import { workspaceIsLive, CaptureEvidence } from "../capture.ts";
+import { workspaceIsLive } from "../capture.ts";
+import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { SessionNotLiveError } from "../errors.ts";
-import { personExecPrefix, type PersonExec, Executors } from "../executors.ts";
+import { personExecPrefix, type PersonExec } from "../executors.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LaunchStepFailedError } from "../refusals.ts";
 
@@ -91,9 +93,9 @@ export const makeWorkspaceFiles = Effect.gen(function* () {
 
   const { capture } = yield* SessionPrincipals;
 
-  const { workspaceFinalFlushed } = yield* CaptureEvidence;
+  const { workspaceFinalFlushed } = yield* ExecutorIdentity;
 
-  const { mintPickup, execAsPerson, pickups } = yield* Executors;
+  const { mintPickup, execAsPerson, pickups } = yield* ExecutorPickups;
 
   /**
    * `mend.toml` read from inside a workspace — the worktree sits at `/workspace/repo` in

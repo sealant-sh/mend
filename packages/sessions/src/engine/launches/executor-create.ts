@@ -10,8 +10,15 @@ import {
 import { Effect, Clock } from "effect";
 
 import { WorkspaceCaller } from "../../workspace-caller.ts";
-import { CaptureEvidence, type DrainOutcome } from "../capture.ts";
-import { LAUNCH_STOP_UNOBSERVED_SUMMARY, CaptureDrains } from "../drains.ts";
+import { type DrainOutcome } from "../capture.ts";
+import { DeferredWork } from "../capture/deferred-work.ts";
+import { ExecutorEndWrites } from "../capture/executor-end-writes.ts";
+import { LaunchRegistry } from "../capture/launch-registry.ts";
+import { WorkspaceLookups } from "../capture/workspace-lookups.ts";
+import { WorktreeLeases } from "../capture/worktree-leases.ts";
+import { LAUNCH_STOP_UNOBSERVED_SUMMARY } from "../drains.ts";
+import { ProcessWatch } from "../drains/process-watch.ts";
+import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { SessionPrincipals } from "../principals.ts";
 
 /** When a create under `key` was asked (`executorCreateKeyFor`); null for any other key. */
@@ -53,15 +60,14 @@ export const makeExecutorCreates = Effect.gen(function* () {
 
   const { owned, capture } = yield* SessionPrincipals;
 
-  const {
-    leaseExecutorWorkspace,
-    workspaceState,
-    owedBeforeRelease,
-    noteExecutorResource,
-    creatingExecutors,
-  } = yield* CaptureEvidence;
+  const { leaseExecutorWorkspace } = yield* WorktreeLeases;
+  const { workspaceState } = yield* WorkspaceLookups;
+  const { owedBeforeRelease } = yield* DeferredWork;
+  const { noteExecutorResource } = yield* ExecutorEndWrites;
+  const { creatingExecutors } = yield* LaunchRegistry;
 
-  const { settleSession, stopWorkspaceIfUnleased } = yield* CaptureDrains;
+  const { settleSession } = yield* ProcessWatch;
+  const { stopWorkspaceIfUnleased } = yield* SessionReconciles;
 
   /**
    * A session's executor create whose answer is not on its row (`executor_create_key`): a

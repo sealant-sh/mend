@@ -178,7 +178,7 @@ export const locateHarnessState = (
     return { stateDir: sessionStateDir, manifest };
   });
 
-interface HarnessStateShape {
+export interface HarnessStateShape {
   /** `$HOME`-relative directories/files that hold the harness's session state. */
   readonly paths: ReadonlyArray<string>;
   /**

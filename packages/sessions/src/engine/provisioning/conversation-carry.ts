@@ -38,7 +38,9 @@ import {
 } from "../../harness-state.ts";
 import { personSavedPathOf } from "../../person-deliveries.ts";
 import { conversationFilesOf, personalPlaceOf } from "../../person-readers.ts";
-import { type PersonExec, Executors } from "../executors.ts";
+import { type PersonExec } from "../executors.ts";
+import { CapturedHomes } from "../executors/captured-homes.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionWords } from "../session-words.ts";
 import type { WorkspaceFiles } from "./workspace-files.ts";
@@ -77,7 +79,8 @@ export const makeConversationCarries = (deps: ConversationCarriesDeps) =>
 
     const { noteLaunchWords } = yield* SessionWords;
 
-    const { execAsPerson, inOneReadPass } = yield* Executors;
+    const { execAsPerson } = yield* ExecutorPickups;
+    const { inOneReadPass } = yield* CapturedHomes;
 
     /**
      * Capture mode, before a Codex starts in a worktree's home that is the launcher's (a launch,

@@ -38,7 +38,8 @@ import {
   BOOTSTRAP_STILL_RUNNING_WORDS,
   bootstrapFinishedLateWords,
 } from "../../person-deliveries.ts";
-import { type PersonExec, Executors } from "../executors.ts";
+import { type PersonExec } from "../executors.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
 import { SessionWords } from "../session-words.ts";
 import { personKeyOf } from "./person-in-executor.ts";
 
@@ -106,7 +107,7 @@ export const makePersonDotfiles = Effect.gen(function* () {
 
   const { noteLaunchWords, replaceLaunchWords } = yield* SessionWords;
 
-  const { execAsPerson } = yield* Executors;
+  const { execAsPerson } = yield* ExecutorPickups;
 
   /**
    * A person's dotfiles for a launch (docs/guides/dotfiles): the repository cloned as them and

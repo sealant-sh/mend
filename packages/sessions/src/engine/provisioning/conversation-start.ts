@@ -46,7 +46,9 @@ import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { historyBindingPaths } from "../../history-binding.ts";
 import { nativeSeedProbeArgv, nativeHistoryReadArgv } from "../../native-fork-seed.ts";
 import { personPlacesOf } from "../../person-deliveries.ts";
-import { type PersonExec, Executors } from "../executors.ts";
+import { type PersonExec } from "../executors.ts";
+import { ExecutorLayouts } from "../executors/layouts.ts";
+import { ExecutorPickups } from "../executors/pickups.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
   type EngineRefusal,
@@ -112,13 +114,9 @@ export const makeConversationStarts = (deps: ConversationStartsDeps) =>
 
     const { noteLaunchWords } = yield* SessionWords;
 
-    const {
-      layoutSteps,
-      execAsPerson,
-      executorLayoutOf,
-      requireSharedLoginHolder,
-      conversationSteps,
-    } = yield* Executors;
+    const { layoutSteps, executorLayoutOf, requireSharedLoginHolder, conversationSteps } =
+      yield* ExecutorLayouts;
+    const { execAsPerson } = yield* ExecutorPickups;
 
     /**
      * Scheduled prompts in a person-layout executor (docs/adr/0016, decision 6): a durable cron
