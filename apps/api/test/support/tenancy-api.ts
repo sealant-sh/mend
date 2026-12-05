@@ -156,6 +156,8 @@ import {
   McpAppConnections,
   McpAppRequestsLive,
   OrganizationExecutor,
+  OrganizationExecutorServices,
+  ExecutorCallRelay,
   SessionRepository,
   SessionScopeRegistry,
   readWorktreeTables,
@@ -558,6 +560,8 @@ export const createTenancyApi = async (
       readonly store?: Layer.PartialEffectful<Store["Service"]>;
       readonly proofBlobs?: Layer.PartialEffectful<BlobStore["Service"]>;
       readonly executor?: Layer.PartialEffectful<OrganizationExecutor["Service"]>;
+      readonly executorServices?: Layer.PartialEffectful<OrganizationExecutorServices["Service"]>;
+      readonly executorCallRelay?: Layer.PartialEffectful<ExecutorCallRelay["Service"]>;
       readonly executorConfigurations?: Layer.PartialEffectful<
         ExecutorConfigurationsRepo["Service"]
       >;
@@ -1351,6 +1355,18 @@ export const createTenancyApi = async (
       recording(ExecutorLinksRepo, "executorLinks", options.implement?.executorLinks ?? {}, calls),
       recording(ExecutorCallsRepo, "executorCalls", options.implement?.executorCalls ?? {}, calls),
       recording(OrganizationExecutor, "executor", options.implement?.executor ?? {}, calls),
+      recording(
+        OrganizationExecutorServices,
+        "executorServices",
+        options.implement?.executorServices ?? {},
+        calls,
+      ),
+      recording(
+        ExecutorCallRelay,
+        "executorCallRelay",
+        options.implement?.executorCallRelay ?? {},
+        calls,
+      ),
       recording(DopplerRepo, "doppler", options.implement?.doppler ?? {}, calls),
       recording(DopplerApi, "dopplerApi", options.implement?.dopplerApi ?? {}, calls),
       recording(GithubLoginsRepo, "githubLogins", options.implement?.githubLogins ?? {}, calls),

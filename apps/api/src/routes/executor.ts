@@ -1,6 +1,11 @@
 import { CurrentUser, ExecutorRejected, MendApi } from "@mend/api-contracts";
 import { ExecutorCallsRepo } from "@mend/db";
-import { OrganizationExecutor, type ExecutorFailure } from "@mend/sessions";
+import {
+  ExecutorCallRelay,
+  OrganizationExecutor,
+  OrganizationExecutorServices,
+  type ExecutorFailure,
+} from "@mend/sessions";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -55,7 +60,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
       Effect.gen(function* () {
         const member = yield* query.target === "member" ? ownership("Executor") : membership;
         const caller = yield* CurrentUser;
-        return yield* (yield* OrganizationExecutor)
+        return yield* (yield* OrganizationExecutorServices)
           .directory(member.organization.id, caller.user.id, query.target)
           .pipe(Effect.mapError(rejected));
       }),
@@ -64,7 +69,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
       Effect.gen(function* () {
         const member = yield* payload.target === "member" ? ownership("Executor") : membership;
         const caller = yield* CurrentUser;
-        return yield* (yield* OrganizationExecutor)
+        return yield* (yield* OrganizationExecutorServices)
           .addService(member.organization.id, caller.user.id, payload)
           .pipe(Effect.mapError(rejected));
       }),
@@ -73,7 +78,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
       Effect.gen(function* () {
         const member = yield* payload.target === "member" ? ownership("Executor") : membership;
         const caller = yield* CurrentUser;
-        return yield* (yield* OrganizationExecutor)
+        return yield* (yield* OrganizationExecutorServices)
           .connectService(member.organization.id, caller.user.id, payload)
           .pipe(Effect.mapError(rejected));
       }),
@@ -82,7 +87,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
       Effect.gen(function* () {
         const member = yield* membership;
         const caller = yield* CurrentUser;
-        return yield* (yield* OrganizationExecutor)
+        return yield* (yield* OrganizationExecutorServices)
           .submitService(member.organization.id, caller.user.id, payload)
           .pipe(Effect.mapError(rejected));
       }),
@@ -92,7 +97,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
         const member = yield* membership;
         const caller = yield* CurrentUser;
         return {
-          target: yield* (yield* OrganizationExecutor)
+          target: yield* (yield* OrganizationExecutorServices)
             .finishService(member.organization.id, caller.user.id, payload)
             .pipe(Effect.mapError(rejected)),
         };
@@ -102,7 +107,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
       Effect.gen(function* () {
         const member = yield* payload.target === "member" ? ownership("Executor") : membership;
         const caller = yield* CurrentUser;
-        return yield* (yield* OrganizationExecutor)
+        return yield* (yield* OrganizationExecutorServices)
           .disconnectService(member.organization.id, caller.user.id, payload)
           .pipe(Effect.mapError(rejected));
       }),
@@ -111,7 +116,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
       Effect.gen(function* () {
         const member = yield* payload.target === "member" ? ownership("Executor") : membership;
         const caller = yield* CurrentUser;
-        return yield* (yield* OrganizationExecutor)
+        return yield* (yield* OrganizationExecutorServices)
           .useServiceAccount(member.organization.id, caller.user.id, payload)
           .pipe(Effect.mapError(rejected));
       }),
@@ -120,7 +125,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
       Effect.gen(function* () {
         const member = yield* ownership("Executor");
         const caller = yield* CurrentUser;
-        return yield* (yield* OrganizationExecutor)
+        return yield* (yield* OrganizationExecutorServices)
           .shareService(member.organization.id, caller.user.id, params.service)
           .pipe(Effect.mapError(rejected));
       }),
@@ -170,7 +175,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.sessionId);
         const caller = yield* CurrentUser;
-        return yield* (yield* OrganizationExecutor)
+        return yield* (yield* ExecutorCallRelay)
           .approval(params.sessionId, params.callId, caller.user.id)
           .pipe(Effect.mapError(rejected));
       }),
@@ -179,7 +184,7 @@ export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (hand
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).session(params.sessionId);
         const caller = yield* CurrentUser;
-        return yield* (yield* OrganizationExecutor)
+        return yield* (yield* ExecutorCallRelay)
           .approve(params.sessionId, params.callId, caller.user.id, payload)
           .pipe(Effect.mapError(rejected));
       }),

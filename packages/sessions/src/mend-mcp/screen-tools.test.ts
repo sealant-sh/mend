@@ -18,7 +18,7 @@ import { McpSchema } from "effect/ai";
 import { describe, expect, it } from "vitest";
 
 import { AccessPoliciesStandard } from "../access-policy.ts";
-import { OrganizationExecutor } from "../executor/executor.ts";
+import { ExecutorCallRelay } from "../executor/call-relay.ts";
 import { ScreenStartError } from "../screen/screen-host.ts";
 import { type ScreenCallAnswer, Screens, type ScreenState } from "../screen/screens.ts";
 import { SessionChannelRegistryLive } from "../session-channel.ts";
@@ -145,7 +145,7 @@ const serve = (
     Layer.provide(SessionChannelRegistryLive),
     Layer.provide(screens),
     Layer.provide(users),
-    Layer.provide(Layer.mock(OrganizationExecutor)({})),
+    Layer.provide(Layer.mock(ExecutorCallRelay)({})),
     Layer.provide(AccessPoliciesStandard),
     Layer.provide(Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") })),
   );

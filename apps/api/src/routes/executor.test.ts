@@ -47,6 +47,8 @@ describe("Executor API authorization", () => {
             Effect.sync(() => {
               used.push(`unlink:${org}:${user}:${target}`);
             }),
+        },
+        executorServices: {
           directory: (org, user, target) =>
             Effect.sync(() => {
               used.push(`directory:${org}:${user}:${target}`);

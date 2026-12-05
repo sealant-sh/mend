@@ -247,8 +247,10 @@ import {
   ForwardAdapterLive,
   HarnessLayoutConfigLive,
   FollowUpLauncherLive,
-  OrganizationExecutor,
   OrganizationExecutorLive,
+  OrganizationExecutorServicesLive,
+  ExecutorCallRelay,
+  ExecutorCallRelayLive,
   MendRunExecutorLive,
   ExecutorTransportLive,
   type MendMcp,
@@ -619,7 +621,7 @@ const SessionPagesLayer = SessionPagesLive.pipe(
 const MendMcpLayer: Layer.Layer<
   MendMcp,
   Config.ConfigError,
-  | OrganizationExecutor
+  | ExecutorCallRelay
   | SessionPagesRepo
   | Screens
   | ScreenRecorder
@@ -641,7 +643,7 @@ const MendMcpLayer: Layer.Layer<
 const MendMcpWorkerLayer: Layer.Layer<
   MendMcp,
   Config.ConfigError,
-  SessionPagesRepo | OrganizationExecutor | AccessPolicies
+  SessionPagesRepo | ExecutorCallRelay | AccessPolicies
 > = MendMcpWithoutScreensLive.pipe(
   Layer.provide(SessionPagesLayer),
   Layer.provide(SessionChannelRegistryLayer),
@@ -1102,7 +1104,11 @@ const NetworkLayer = Layer.mergeAll(NetworkConfigLive, ForwardAdapterLive, Servi
 const IdentityLayer = Layer.mergeAll(
   AuthLive.pipe(Layer.provide(RegistrationPolicyLive)),
   Layer.mergeAll(
-    OrganizationExecutorLive.pipe(
+    Layer.mergeAll(
+      OrganizationExecutorLive,
+      OrganizationExecutorServicesLive,
+      ExecutorCallRelayLive,
+    ).pipe(
       Layer.provide(
         MendRunExecutorLive.pipe(
           Layer.provide(CallerServicesLive.pipe(Layer.provide(SealantEnv.layer))),

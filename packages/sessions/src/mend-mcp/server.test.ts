@@ -11,7 +11,7 @@ import {
   STANDARD_ACCESS_POLICY,
 } from "../access-policy.ts";
 import type { SessionEngineLayer } from "../engine.ts";
-import { OrganizationExecutor } from "../executor/executor.ts";
+import { ExecutorCallRelay } from "../executor/call-relay.ts";
 import { Screens } from "../screen/screens.ts";
 import { type SessionChannelRegistry, SessionChannelRegistryLive } from "../session-channel.ts";
 import { asCaller, MEND_MCP_PATH } from "./caller.ts";
@@ -106,7 +106,7 @@ describe("Mend's MCP server", () => {
         Effect.provide(
           extended.pipe(
             Layer.provide(Layer.mock(ProofCaptures)({})),
-            Layer.provide(Layer.mock(OrganizationExecutor)({})),
+            Layer.provide(Layer.mock(ExecutorCallRelay)({})),
             Layer.provide(SessionChannelRegistryLive),
             Layer.provide(Layer.succeed(Greetings, { to: (name) => `Hello ${name}` })),
             Layer.provide(AccessPoliciesStandard),
@@ -189,7 +189,7 @@ describe("Mend's MCP server", () => {
           mendMcpServing(MEND_TOOLKITS).pipe(
             Layer.provide(Layer.mock(ProofCaptures)({})),
             Layer.provide(
-              Layer.mock(OrganizationExecutor)({
+              Layer.mock(ExecutorCallRelay)({
                 relay: (caller, tool) =>
                   Effect.sync(() => {
                     relayed.push({ sessionId: caller.sessionId, tool });
@@ -236,7 +236,7 @@ describe("Mend's MCP server", () => {
       | Screens
       | UsersRepo
       | ProofCaptures
-      | OrganizationExecutor
+      | ExecutorCallRelay
       | AccessPolicies
       | Greetings
     >();
