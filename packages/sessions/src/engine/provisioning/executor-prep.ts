@@ -13,6 +13,7 @@ import {
   type ProjectsRepo,
   type HotWorkspacesRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionId, type WorkspaceImage, type WorktreeId } from "@mend/domain";
 import { type SessionPurpose, type LinuxIdentity } from "@mend/domain/workbench";
@@ -491,7 +492,6 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | SessionChannelTokensRepo
     | ProjectsRepo
     | WorktreesRepo
-    | OrganizationsRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
@@ -504,6 +504,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -16,6 +16,7 @@ import {
   type UserGitAuthorRepo,
   type RemovalFencesRepo,
   type ProjectServiceRecipesRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import type {
   SessionId,
@@ -580,7 +581,6 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
       )
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -588,6 +588,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
     | AgentConversationRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

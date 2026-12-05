@@ -23,6 +23,7 @@ import {
   type SecretFilesRepo,
   type DopplerRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type WorktreeId, SealantWorkspaceId } from "@mend/domain";
 import { type Session } from "@mend/domain/workbench";
@@ -359,7 +360,6 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | SealantClient
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
@@ -387,6 +387,7 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | SecretFilesRepo
     | DopplerRepo
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

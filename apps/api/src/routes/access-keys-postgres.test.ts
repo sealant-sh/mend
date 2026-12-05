@@ -30,7 +30,9 @@ import {
   migrations,
   OrganizationSettingsRepo,
   OrganizationsRepo,
-  OrganizationsRepoLive,
+  OrganizationMembersRepo,
+  OrganizationInvitationsRepo,
+  OrganizationReposLayer,
   ProjectMountsRepo,
   ProjectServiceRecipesRepo,
   ProjectsRepo,
@@ -152,7 +154,7 @@ const repos = Layer.mergeAll(
   AuditEventsRepoLive,
   DevicesRepoLive,
   InstanceRolesRepoLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   ProjectReposLayer,
   ServicesRepoLive,
   SessionProcessReposLayer,
@@ -473,12 +475,13 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
     cleo = await signUp("cleo@example.invalid", "Cleo");
     const orgs = await inWorld(
       Effect.gen(function* () {
-        const organizations = yield* OrganizationsRepo;
-        const home = yield* organizations.create("Acme", null);
-        const elsewhere = yield* organizations.create("Globex", null);
-        yield* organizations.addMember(home.id, ana.id, "owner", null);
-        yield* organizations.addMember(home.id, ben.id, "member", null);
-        yield* organizations.addMember(elsewhere.id, cleo.id, "owner", null);
+        const organizationsRepo = yield* OrganizationsRepo;
+        const organizationMembers = yield* OrganizationMembersRepo;
+        const home = yield* organizationsRepo.create("Acme", null);
+        const elsewhere = yield* organizationsRepo.create("Globex", null);
+        yield* organizationMembers.addMember(home.id, ana.id, "owner", null);
+        yield* organizationMembers.addMember(home.id, ben.id, "member", null);
+        yield* organizationMembers.addMember(elsewhere.id, cleo.id, "owner", null);
         const projects = yield* ProjectsRepo;
         const rows = [
           { key: "a-shared", org: home.id, visibility: "shared", creator: ana.id },
@@ -582,7 +585,7 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
 
     const deactivated = await signUp("dee@example.invalid", "Dee");
     await inWorld(
-      Effect.flatMap(OrganizationsRepo, (organizations) =>
+      Effect.flatMap(OrganizationMembersRepo, (organizations) =>
         organizations.addMember(acme, deactivated.id, "member", null),
       ),
     );
@@ -603,7 +606,7 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
           return yield* resolveUpgradeCaller({
             auth: yield* Auth,
             tickets: yield* UpgradeTicketsRepo,
-            organizations: yield* OrganizationsRepo,
+            organizations: yield* OrganizationMembersRepo,
             urlBearers: { mode: "accept" },
             headers,
             url: new URL(url),
@@ -858,7 +861,7 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
       fay = await signUp("fay@example.invalid", "Fay");
       await inWorld(
         Effect.gen(function* () {
-          const organizations = yield* OrganizationsRepo;
+          const organizations = yield* OrganizationMembersRepo;
           yield* organizations.addMember(acme, fay.id, "member", null);
           yield* organizations.addMember(globex, fay.id, "member", null);
         }),
@@ -908,9 +911,10 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
     it("is refused listing, switching, leaving, joining and creating organizations, and changes nothing", async () => {
       const invitation = await inWorld(
         Effect.gen(function* () {
-          const organizations = yield* OrganizationsRepo;
-          const initech = yield* organizations.create("Initech", null);
-          return yield* organizations.createInvitation({
+          const organizationsRepo2 = yield* OrganizationsRepo;
+          const organizationInvitations = yield* OrganizationInvitationsRepo;
+          const initech = yield* organizationsRepo2.create("Initech", null);
+          return yield* organizationInvitations.createInvitation({
             organizationId: initech.id,
             role: "member",
             email: null,
@@ -929,7 +933,9 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
         await call(fayKey, "POST", "/account/organizations", { name: "Hooli" }),
       ];
       const memberships = await inWorld(
-        Effect.flatMap(OrganizationsRepo, (organizations) => organizations.memberships(fay.id)),
+        Effect.flatMap(OrganizationMembersRepo, (organizations) =>
+          organizations.memberships(fay.id),
+        ),
       );
       expect({
         answers: asKey.map((answer) => [answer.status, Reflect.get(Object(answer.body), "_tag")]),
@@ -988,7 +994,7 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
       }).toEqual({ aKey: 401, aKeyRevoked: true, bKey: globex, signIn: globex, device: globex });
 
       await inWorld(
-        Effect.flatMap(OrganizationsRepo, (organizations) =>
+        Effect.flatMap(OrganizationMembersRepo, (organizations) =>
           organizations.addMember(acme, fay.id, "member", null),
         ),
       );

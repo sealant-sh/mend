@@ -1,5 +1,5 @@
 import { Auth } from "@mend/auth";
-import { OrganizationsRepo, UpgradeTicketsRepo, UserEvents } from "@mend/db";
+import { OrganizationMembersRepo, UpgradeTicketsRepo, UserEvents } from "@mend/db";
 import { requestOpened } from "@mend/network/http-observation";
 import { AgentBridge } from "@mend/store";
 import { Effect, FiberSet } from "effect";
@@ -26,7 +26,7 @@ export const KeysBridgeRoutes = HttpRouter.use((router) =>
     const auth = yield* Auth;
     const connections = yield* ConnectionRegistry;
     const tickets = yield* UpgradeTicketsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const urlBearers = yield* UrlBearers;
     const budgets = yield* Budgets;
     const bridge = yield* AgentBridge;

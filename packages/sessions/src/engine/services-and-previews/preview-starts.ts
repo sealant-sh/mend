@@ -46,6 +46,7 @@ import {
   type EventPublisher,
   type SessionGitOpsRepo,
   type MessageSettingsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
 import {
@@ -603,7 +604,6 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | FoldersRepo
     | SourcePolicy
     | InstanceRolesRepo
@@ -645,6 +645,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | AccessPolicies
     | SessionGitOpsRepo
     | MessageSettingsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

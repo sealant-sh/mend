@@ -7,7 +7,7 @@ import {
   SessionRunsRepo,
   type ProjectsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
+  type OrganizationsRepo,
   HarnessLayoutsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
@@ -46,6 +46,7 @@ import {
   type EventPublisher,
   type OrganizationSettingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import type { SessionProcess, Session } from "@mend/domain/workbench";
@@ -512,7 +513,6 @@ export class ConversationHandOvers extends Context.Service<
     | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
@@ -578,6 +578,8 @@ export class ConversationHandOvers extends Context.Service<
         | ResourceRuntime
       )
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
+    | OrganizationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

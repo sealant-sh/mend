@@ -4,6 +4,7 @@ import {
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   HarnessLayoutsRepo,
+  OrganizationMembersRepo,
   OrganizationsRepo,
   UserAgentLoginsRepo,
   SessionHistoryRepo,
@@ -85,19 +86,19 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | ExecutorPickups
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const channelTokens = yield* SessionChannelTokensRepo;
     const sessions = yield* SessionsRepo;
     const agentLogins = yield* UserAgentLoginsRepo;
     const history = yield* SessionHistoryRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
@@ -347,12 +348,12 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | ExecutorPickups
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorLayouts,
@@ -366,12 +367,12 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | SealantClient
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

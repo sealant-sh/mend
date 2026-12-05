@@ -24,6 +24,7 @@ import {
   type HotWorkspacesRepo,
   type UserAgentLoginsRepo,
   type OrganizationSettingsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionId, type WorktreeId } from "@mend/domain";
 import {
@@ -649,7 +650,6 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | SecretCipher
     | PersonLayoutPlatform
     | SealantClient
-    | OrganizationsRepo
     | ProjectsRepo
     | WorktreesRepo
     | ProjectMountsRepo
@@ -679,6 +679,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
         | CaptureRuntime
         | NetworkConfig
       )
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,7 +1,7 @@
 import { NotFound, RemovalInProgress } from "@mend/api-contracts";
 import {
   InstanceRolesRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectNotFoundError,
   ProjectsRepo,
   type RetainedProject,
@@ -61,7 +61,7 @@ const accessOver = (state: RetainedProject["state"]) =>
   ProjectAccessLive.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(OrganizationsRepo, {
+        Layer.mock(OrganizationMembersRepo, {
           membershipIn: () => Effect.succeed({ organization, role: "member", joinedAt: NOW }),
           activeMembership: () => Effect.succeed({ organization, role: "member", joinedAt: NOW }),
         }),

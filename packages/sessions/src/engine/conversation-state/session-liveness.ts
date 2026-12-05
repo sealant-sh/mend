@@ -17,6 +17,7 @@ import {
   type UserAgentLoginsRepo,
   type OrganizationSettingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -491,7 +492,6 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     never,
     | AgentConversationRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | SealantClient
     | CaptureDrainPolicy
     | UserGitAuthorRepo
@@ -518,6 +518,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
         | NetworkConfig
       )
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

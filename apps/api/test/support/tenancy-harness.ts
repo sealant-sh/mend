@@ -13,6 +13,8 @@ import {
   type ImportedConversationFile,
   ImportedConversationsRepo,
   InstanceRolesRepo,
+  OrganizationInvitationsRepo,
+  OrganizationMembersRepo,
   OrganizationsRepo,
   ProjectNotFoundError,
   ProjectsRepo,
@@ -319,6 +321,8 @@ export interface TenancyWorld {
   /** The authorization reads over the world, recorded like everything else. */
   readonly accessLayers: Layer.Layer<
     | OrganizationsRepo
+    | OrganizationMembersRepo
+    | OrganizationInvitationsRepo
     | InstanceRolesRepo
     | ProjectsRepo
     | ProjectSettingsRepo
@@ -835,8 +839,10 @@ export const createTenancyWorld = async (
     pullRequest: null,
   });
   const accessLayers = Layer.mergeAll(
+    recording(OrganizationsRepo, "organizations", {}, calls),
+    recording(OrganizationInvitationsRepo, "organizations", {}, calls),
     recording(
-      OrganizationsRepo,
+      OrganizationMembersRepo,
       "organizations",
       {
         memberships: (userId) => Effect.sync(() => membershipsOf(userId)),

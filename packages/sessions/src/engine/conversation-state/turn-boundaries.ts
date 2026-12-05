@@ -25,6 +25,7 @@ import {
   type CheckpointsRepo,
   type OrganizationSettingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionId, type SealantRunId } from "@mend/domain";
 import {
@@ -479,7 +480,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     never,
     | AgentConversationRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | SealantClient
     | CaptureDrainPolicy
     | UserGitAuthorRepo
@@ -511,6 +511,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
         | NetworkConfig
       )
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

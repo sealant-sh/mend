@@ -5,7 +5,7 @@ import {
   SessionsRepo,
   AgentConversationRepo,
   ProjectsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   type OrganizationSettingsRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
@@ -45,6 +45,7 @@ import {
   type PreviewsRepo,
   type WorktreeChangesRepo,
   type CheckpointsRepo,
+  type OrganizationsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -126,10 +127,10 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     | ProtocolHost
     | SessionsRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | ExecutorIdentity
     | ConversationStarts
     | EventPublisher
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -138,7 +139,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { takeConversation } = yield* ConversationStarts;
     const publisher = yield* EventPublisher;
@@ -287,10 +288,10 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     | ProtocolHost
     | SessionsRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | ExecutorIdentity
     | ConversationStarts
     | EventPublisher
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationWaits,
@@ -301,7 +302,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
         | AgentConversationRepo
         | SessionsRepo
         | ProjectsRepo
-        | OrganizationsRepo
+        | OrganizationMembersRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo

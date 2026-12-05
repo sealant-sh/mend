@@ -2,7 +2,7 @@ import { ExecutorCallsRepo } from "@mend/db";
 import {
   AgentConversationRepo,
   NotificationSettingsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   ProjectNotFoundError,
   PushDevice,
@@ -211,7 +211,7 @@ const makeWorld = (
           : Effect.die("wrong open-turn session"),
       byTurnId: (id) => Effect.sync(() => turns.find((t) => t.id === id) ?? null),
     }),
-    Layer.mock(OrganizationsRepo, {
+    Layer.mock(OrganizationMembersRepo, {
       membershipIn: (_organizationId, userId) =>
         Effect.sync(() =>
           members.has(userId)

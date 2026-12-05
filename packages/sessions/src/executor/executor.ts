@@ -5,7 +5,7 @@ import {
   ExecutorConfigurationsRepo,
   ExecutorLinksRepo,
   ExecutorCallsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   SessionsRepo,
   executorCallView,
@@ -231,8 +231,8 @@ export const OrganizationExecutorLive: Layer.Layer<
   | NetworkConfig
   | SessionsRepo
   | ProjectsRepo
-  | OrganizationsRepo
   | AgentConversationRepo
+  | OrganizationMembersRepo
 > = Layer.effect(
   OrganizationExecutor,
   Effect.gen(function* () {
@@ -249,7 +249,7 @@ export const OrganizationExecutorLive: Layer.Layer<
     const network = yield* NetworkConfig;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const conversation = yield* AgentConversationRepo;
     const callback = `${network.appUrl}/executor/callback`;
     const seal = <A, I>(schema: Schema.Codec<A, I>, value: A) =>

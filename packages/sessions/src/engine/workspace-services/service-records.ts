@@ -45,6 +45,7 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type EventPublisher,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -587,7 +588,6 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
@@ -643,6 +643,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | ForwardAdapter
     | EventPublisher
     | ProtocolHost
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

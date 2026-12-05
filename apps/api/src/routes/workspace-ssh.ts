@@ -10,7 +10,7 @@ import {
   WorkspaceSshRunningSession,
   WorkspaceSshView,
 } from "@mend/api-contracts";
-import { AuditEventsRepo, OrganizationsRepo, SessionsRepo } from "@mend/db";
+import { AuditEventsRepo, OrganizationMembersRepo, SessionsRepo } from "@mend/db";
 import { type PlatformSshKey, SealantClients } from "@mend/sealant";
 import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -41,7 +41,7 @@ const recordKeyAudit = (
   key: PlatformSshKey,
 ) =>
   Effect.gen(function* () {
-    for (const found of yield* (yield* OrganizationsRepo).memberships(userId)) {
+    for (const found of yield* (yield* OrganizationMembersRepo).memberships(userId)) {
       yield* (yield* AuditEventsRepo).record({
         organizationId: found.organization.id,
         actorUserId: userId,

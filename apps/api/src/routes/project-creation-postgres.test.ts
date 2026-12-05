@@ -13,9 +13,10 @@ import {
   MendDBLive,
   migrations,
   OrganizationsRepo,
+  OrganizationMembersRepo,
+  OrganizationReposLayer,
   OrganizationSettingsRepoLive,
   SettingsRepoLive,
-  OrganizationsRepoLive,
   ProjectsRepo,
   ProjectReposLayer,
   ResourcesRepo,
@@ -132,7 +133,7 @@ const repos = Layer.mergeAll(
   OrganizationSettingsRepoLive,
   SettingsRepoLive,
   workspaceRuntimesReportOf(DOCKER_AND_BOAT),
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   UserGitAuthorRepoLive,
   UserGitAccessRepoLive,
   InstanceRolesRepoLive,
@@ -317,13 +318,14 @@ describe.skipIf(postgres.skip)("project creation, against PostgreSQL and git", (
           yield* sql`INSERT INTO "user" ("id", "name", "email", "createdAt")
             VALUES (${person.id}, ${person.name}, ${person.email}, now())`;
         }
-        const organizations = yield* OrganizationsRepo;
-        const home = yield* organizations.create("Acme", null);
-        const elsewhere = yield* organizations.create("Elsewhere", null);
-        yield* organizations.addMember(home.id, "anna", "owner", null);
-        yield* organizations.addMember(home.id, "ben", "member", null);
-        yield* organizations.addMember(home.id, "cleo", "member", null);
-        yield* organizations.addMember(elsewhere.id, "dora", "owner", null);
+        const organizationsRepo = yield* OrganizationsRepo;
+        const organizationMembers = yield* OrganizationMembersRepo;
+        const home = yield* organizationsRepo.create("Acme", null);
+        const elsewhere = yield* organizationsRepo.create("Elsewhere", null);
+        yield* organizationMembers.addMember(home.id, "anna", "owner", null);
+        yield* organizationMembers.addMember(home.id, "ben", "member", null);
+        yield* organizationMembers.addMember(home.id, "cleo", "member", null);
+        yield* organizationMembers.addMember(elsewhere.id, "dora", "owner", null);
         yield* sql.unsafe(`CREATE FUNCTION public.pg_notify(text, text) RETURNS void
           LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'notification refused'; END $$`);
         return home.id;
@@ -514,7 +516,7 @@ describe.skipIf(postgres.skip)("project creation, against PostgreSQL and git", (
           const sql = yield* SqlClient.SqlClient;
           yield* sql`INSERT INTO "user" ("id", "name", "email", "createdAt")
             VALUES ('eve', 'Eve', 'eve@example.com', now())`;
-          yield* (yield* OrganizationsRepo).addMember(acme, "eve", "member", null);
+          yield* (yield* OrganizationMembersRepo).addMember(acme, "eve", "member", null);
         }),
       );
       people["eve"] = { id: "eve", name: "Eve", email: "eve@example.com" };

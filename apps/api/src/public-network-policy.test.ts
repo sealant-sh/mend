@@ -10,7 +10,7 @@ import { gitKeysGroup } from "@mend/api-contracts";
 import { Auth, createAuthHandler } from "@mend/auth";
 import {
   AgentConversationRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   ServiceForwardsRepo,
   ServicesRepo,
@@ -179,7 +179,11 @@ const startServer = async () => {
     Layer.provide(Layer.mock(UpgradeTicketsRepo, {})),
     Layer.provide(SessionSteeringLive),
     // One stand-in each, below steering: they serve it and the routes above it.
-    Layer.provide(Layer.mock(OrganizationsRepo, { activeMembership: () => Effect.succeed(null) })),
+    Layer.provide(
+      Layer.mock(OrganizationMembersRepo, {
+        activeMembership: () => Effect.succeed(null),
+      }),
+    ),
     Layer.provide(Layer.mock(ProjectsRepo, {})),
     Layer.provide(Layer.mock(ProjectAccess, {})),
   );

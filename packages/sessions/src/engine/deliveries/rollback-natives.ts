@@ -46,6 +46,7 @@ import {
   type ProjectClusterBindingsRepo,
   type ProjectServiceRecipesRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { SessionProcessId, SealantRunId } from "@mend/domain";
 import {
@@ -510,6 +511,7 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
         | ProjectServiceRecipesRepo
       )
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

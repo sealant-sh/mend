@@ -48,6 +48,7 @@ import type {
   OrganizationSettingsRepo,
   MessageSettingsRepo,
   SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import type { SessionId, CheckpointId, WorktreeId } from "@mend/domain";
 import type {
@@ -301,7 +302,6 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
     | HarnessLayoutsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
@@ -369,6 +369,8 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
         | NetworkConfig
       )
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

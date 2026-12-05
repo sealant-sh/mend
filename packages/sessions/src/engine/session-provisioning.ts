@@ -34,6 +34,7 @@ import type {
   SessionGitOpsRepo,
   SessionNotFoundError,
   SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import {
   SessionRunsRepo,
@@ -42,7 +43,7 @@ import {
   WorktreesRepo,
   ProjectsRepo,
   HarnessLayoutsRepo,
-  OrganizationsRepo,
+  type OrganizationsRepo,
   SessionHistoryRepo,
   AgentConversationRepo,
   CheckpointsRepo,
@@ -596,7 +597,6 @@ export class SessionProvisioning extends Context.Service<
     | MendKeys
     | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | SessionHistoryRepo
@@ -640,6 +640,8 @@ export class SessionProvisioning extends Context.Service<
     | PreviewUrls
     | ForwardAdapter
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

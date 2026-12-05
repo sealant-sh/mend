@@ -45,6 +45,7 @@ import {
   SessionsRepo,
   type OrganizationSettingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionProcess, isLiveAgentProcess } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -332,7 +333,6 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | SessionRunsRepo
     | ProjectsRepo
     | SessionHistoryRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -398,6 +398,8 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
         | ResourceRuntime
       )
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
+    | OrganizationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

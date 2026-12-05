@@ -2,6 +2,7 @@ import { RegistrationPolicy } from "@mend/auth";
 import {
   AuditEventsRepo,
   InvitationUnknownError,
+  OrganizationInvitationsRepo,
   OrganizationsRepo,
   UsersRepo,
   type ResolvedInvitation,
@@ -60,36 +61,40 @@ const policy = (options: {
       }),
     ),
     Layer.provide(
-      Layer.mock(OrganizationsRepo, {
-        invitationByToken: () =>
-          options.invitation === undefined
-            ? Effect.fail(new InvitationUnknownError())
-            : Effect.succeed(options.invitation),
-        bootstrapFirstAccount: () =>
-          Effect.sync(() => {
-            options.calls?.push("bootstrap");
-            return options.bootstrapped ?? false;
-          }),
-        acceptInvitation: () =>
-          options.acceptFails === true
-            ? Effect.sync(() => void options.calls?.push("accept")).pipe(
-                Effect.andThen(Effect.fail(new InvitationUnknownError())),
-              )
-            : Effect.sync(() => {
-                options.calls?.push("accept");
-                return {
-                  organization: acme,
-                  member: new OrganizationMember({
-                    organizationId: acme.id,
-                    userId: "u",
-                    name: "U",
-                    email: "u@example.invalid",
-                    role: "member",
-                    joinedAt: NOW,
-                  }),
-                };
-              }),
-      }),
+      Layer.mergeAll(
+        Layer.mock(OrganizationInvitationsRepo, {
+          invitationByToken: () =>
+            options.invitation === undefined
+              ? Effect.fail(new InvitationUnknownError())
+              : Effect.succeed(options.invitation),
+          acceptInvitation: () =>
+            options.acceptFails === true
+              ? Effect.sync(() => void options.calls?.push("accept")).pipe(
+                  Effect.andThen(Effect.fail(new InvitationUnknownError())),
+                )
+              : Effect.sync(() => {
+                  options.calls?.push("accept");
+                  return {
+                    organization: acme,
+                    member: new OrganizationMember({
+                      organizationId: acme.id,
+                      userId: "u",
+                      name: "U",
+                      email: "u@example.invalid",
+                      role: "member",
+                      joinedAt: NOW,
+                    }),
+                  };
+                }),
+        }),
+        Layer.mock(OrganizationsRepo, {
+          bootstrapFirstAccount: () =>
+            Effect.sync(() => {
+              options.calls?.push("bootstrap");
+              return options.bootstrapped ?? false;
+            }),
+        }),
+      ),
     ),
   );
 

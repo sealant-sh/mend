@@ -1,4 +1,4 @@
-import { OrganizationsRepo, type TicketCredential, EventBus, type BusSignal } from "@mend/db";
+import { OrganizationMembersRepo, type TicketCredential, EventBus, type BusSignal } from "@mend/db";
 import { Effect, Layer, Stream } from "effect";
 import * as Context from "effect/Context";
 import type * as Scope from "effect/Scope";
@@ -322,13 +322,13 @@ export const makeConnectionRegistry = Effect.sync(() => {
 export const ConnectionRegistryLive: Layer.Layer<
   ConnectionRegistry,
   never,
-  EventBus | OrganizationsRepo
+  EventBus | OrganizationMembersRepo
 > = Layer.effect(
   ConnectionRegistry,
   Effect.gen(function* () {
     const registry = yield* makeConnectionRegistry;
     const bus = yield* EventBus;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const subscription = yield* bus.subscribe;
     const handle = (signal: BusSignal) => {
       if (signal.kind === "resync") {

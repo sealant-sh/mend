@@ -13,6 +13,7 @@ import {
   type UserGitAuthorRepo,
   type RemovalFencesRepo,
   type ProjectServiceRecipesRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -630,7 +631,6 @@ export class ConversationStarts extends Context.Service<
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -640,6 +640,7 @@ export class ConversationStarts extends Context.Service<
     | ResourceRuntime
     | CaptureDrainPolicy
     | AgentConversationRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

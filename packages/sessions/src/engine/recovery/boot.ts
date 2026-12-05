@@ -34,12 +34,13 @@ import type {
   SessionGitOpsRepo,
   MessageSettingsRepo,
   SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
   SessionProcessesRepo,
   type ProjectsRepo,
-  OrganizationsRepo,
+  type OrganizationsRepo,
   AuditEventsRepo,
   AgentConversationRepo,
   HarnessLayoutsRepo,
@@ -456,7 +457,6 @@ export const RecoveryBootLayer: Layer.Layer<
   | AgentMemoryRepo
   | WorktreesRepo
   | ProjectsRepo
-  | OrganizationsRepo
   | HotWorkspacesRepo
   | SessionRepository
   | UserAgentLoginsRepo
@@ -511,6 +511,8 @@ export const RecoveryBootLayer: Layer.Layer<
   | AuditEventsRepo
   | MessageSettingsRepo
   | SessionProcessObservationsRepo
+  | OrganizationMembersRepo
+  | OrganizationsRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

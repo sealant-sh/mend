@@ -7,7 +7,7 @@ import {
   SessionProcessesRepo,
   SessionProcessReposLayer,
   migrations,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   ProjectEnvironmentRepoLive,
   ProjectSecretsRepoLive,
   ProjectsRepo,
@@ -244,7 +244,7 @@ const repos = Layer.mergeAll(
   SessionsRepoLive,
   UsersRepoLive,
   WorktreesRepoLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   ProjectEnvironmentRepoLive,
   ProjectSecretsRepoLive,
 ).pipe(Layer.provideMerge(dbLayer));

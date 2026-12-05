@@ -8,7 +8,13 @@ import {
   CurrentUser,
 } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { AuditEventsRepo, OrganizationsRepo, UsersRepo } from "@mend/db";
+import {
+  AuditEventsRepo,
+  OrganizationsRepo,
+  OrganizationInvitationsRepo,
+  OrganizationMembersRepo,
+  UsersRepo,
+} from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
 import { organizationNameIssue } from "@mend/domain/workbench";
 import { handedLinkPath } from "@mend/network";
@@ -124,7 +130,7 @@ export const OperatorGroupLive = HttpApiBuilder.group(MendApi, "operator", (hand
         const organization = yield* organizationOr404(params.id);
         const email = invitationEmail(payload.email);
         if ("issue" in email) return yield* rejected(email.issue);
-        const minted = yield* (yield* OrganizationsRepo)
+        const minted = yield* (yield* OrganizationInvitationsRepo)
           .createInvitation({
             organizationId: organization.id,
             role: "owner",
@@ -156,7 +162,7 @@ export const OperatorGroupLive = HttpApiBuilder.group(MendApi, "operator", (hand
         const actor = yield* operator;
         const organization = yield* organizationOr404(params.id);
         const account = yield* (yield* UsersRepo).byEmail(payload.email);
-        const organizations = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationMembersRepo;
         const role =
           account === null ? null : yield* organizations.roleOf(organization.id, account.id);
         if (account === null || role === null) {
@@ -196,7 +202,7 @@ export const OperatorGroupLive = HttpApiBuilder.group(MendApi, "operator", (hand
           );
         }
         const organization = yield* organizationOr404(params.id);
-        const organizations = yield* OrganizationsRepo;
+        const organizations = yield* OrganizationMembersRepo;
         const account = yield* (yield* UsersRepo).byEmail(payload.email);
         const elsewhere = account === null ? [] : yield* organizations.memberships(account.id);
         if (account === null || elsewhere.length === 0) {
@@ -225,7 +231,7 @@ export const OperatorGroupLive = HttpApiBuilder.group(MendApi, "operator", (hand
         const actor = yield* operator;
         const account = yield* (yield* UsersRepo).byEmail(payload.email);
         const memberships =
-          account === null ? [] : yield* (yield* OrganizationsRepo).memberships(account.id);
+          account === null ? [] : yield* (yield* OrganizationMembersRepo).memberships(account.id);
         if (account === null || memberships.length === 0) {
           return yield* rejected("No active account in an organization has that email.");
         }

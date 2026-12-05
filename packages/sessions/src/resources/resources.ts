@@ -1,5 +1,5 @@
 import {
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   ResourcesRepo,
   SessionsRepo,
@@ -254,7 +254,6 @@ export const ResourcesLive: Layer.Layer<
   | ProjectsRepo
   | SessionsRepo
   | WorktreesRepo
-  | OrganizationsRepo
   | WorktreeReads
   | ResourceTableReads
   | ResourceImageResolver
@@ -262,6 +261,7 @@ export const ResourcesLive: Layer.Layer<
   | WorktreeServiceRestarts
   | ResourceStatusReads
   | UsersRepo
+  | OrganizationMembersRepo
 > = Layer.effect(
   Resources,
   Effect.gen(function* () {
@@ -270,7 +270,7 @@ export const ResourcesLive: Layer.Layer<
     const projects = yield* ProjectsRepo;
     const sessions = yield* SessionsRepo;
     const worktrees = yield* WorktreesRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const reads = yield* WorktreeReads;
     const tableReads = yield* ResourceTableReads;
     const images = yield* ResourceImageResolver;

@@ -45,6 +45,7 @@ import {
   type EventPublisher,
   type SessionGitOpsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionProcessId, type PreviewId } from "@mend/domain";
 import { isWakeShell } from "@mend/domain/workbench";
@@ -257,7 +258,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
@@ -315,6 +315,8 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | AccessPolicies
     | SessionGitOpsRepo
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

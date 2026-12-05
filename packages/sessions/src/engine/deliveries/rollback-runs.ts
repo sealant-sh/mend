@@ -48,6 +48,7 @@ import {
   type MessageSettingsRepo,
   type SessionGitOpsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -884,7 +885,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | UserGitAuthorRepo
     | HarnessLayoutConfig
     | EventPublisher
@@ -942,6 +942,8 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | AccessPolicies
     | SessionGitOpsRepo
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

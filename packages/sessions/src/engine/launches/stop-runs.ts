@@ -45,6 +45,7 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -613,7 +614,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | ForwardAdapter
     | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
@@ -659,6 +659,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | WorkspaceGitHooks
     | SessionSocketHost
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

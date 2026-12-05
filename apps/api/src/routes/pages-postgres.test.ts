@@ -9,7 +9,7 @@ import {
 import {
   InstanceRolesRepoLive,
   MendDBLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   ProjectReposLayer,
   ServicesRepoLive,
   SessionPagesRepo,
@@ -44,7 +44,7 @@ const db = MendDBLive.pipe(
 );
 const repos = Layer.mergeAll(
   InstanceRolesRepoLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   ProjectReposLayer,
   ServicesRepoLive,
   SessionPagesRepoLive,

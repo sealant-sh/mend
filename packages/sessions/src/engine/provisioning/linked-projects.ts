@@ -5,7 +5,7 @@ import {
   ProjectMountsRepo,
   FoldersRepo,
   ProjectLinksRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   WorktreesRepo,
   type SessionsRepo,
@@ -84,9 +84,9 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
-    | OrganizationsRepo
     | FoldersRepo
     | SessionPrincipals
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const projects = yield* ProjectsRepo;
@@ -94,7 +94,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
     const references = yield* ReferencesRepo;
     const projectMounts = yield* ProjectMountsRepo;
     const projectLinks = yield* ProjectLinksRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const foldersRepo = yield* FoldersRepo;
     const { captureStoreOn } = yield* SessionPrincipals;
 
@@ -260,15 +260,14 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
     | ReferencesRepo
     | ProjectMountsRepo
     | ProjectLinksRepo
-    | OrganizationsRepo
     | FoldersRepo
     | SessionPrincipals
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LinkedProjects,
     never,
     | SealantClient
-    | OrganizationsRepo
     | ProjectsRepo
     | WorktreesRepo
     | ReferencesRepo
@@ -283,6 +282,7 @@ export class LinkedProjects extends Context.Service<LinkedProjects, LinkedProjec
     | ProjectMountsRepo
     | ProjectLinksRepo
     | FoldersRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionPrincipals.layer))),
   );

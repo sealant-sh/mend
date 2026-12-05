@@ -31,13 +31,14 @@ import type {
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import {
   type RetirementStopRecord,
   SessionsRepo,
   SessionProcessesRepo,
   type ProjectsRepo,
-  OrganizationsRepo,
+  type OrganizationsRepo,
   AgentConversationRepo,
   HarnessLayoutsRepo,
   SessionRunsRepo,
@@ -428,7 +429,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | McpServersRepo
     | DopplerRepo
     | ScreensRepo
-    | ProjectsRepo
     | RemovalFencesRepo
     | SessionHistoryRepo
     | ImportedConversationsRepo
@@ -436,7 +436,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | FoldersRepo
     | SourcePolicy
     | InstanceRolesRepo
@@ -466,6 +465,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | CheckpointsRepo
     | MendKeys
     | AgentBridge
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
-import { CaptureStoreRepo, OrganizationsRepo, ProjectsRepo } from "@mend/db";
+import { CaptureStoreRepo, OrganizationMembersRepo, ProjectsRepo } from "@mend/db";
 import { OrganizationId, WorktreeId } from "@mend/domain";
 import { Organization, Project } from "@mend/domain/workbench";
 import {
@@ -94,7 +94,7 @@ describe("dependency-install", () => {
 
   /** Members of the capture world's organization; everyone else may not run there. */
   const members = new Set(["user-requester"]);
-  const organizations = Layer.mock(OrganizationsRepo, {
+  const organizations = Layer.mock(OrganizationMembersRepo, {
     membershipIn: (_organizationId, userId) =>
       Effect.succeed(
         members.has(userId)

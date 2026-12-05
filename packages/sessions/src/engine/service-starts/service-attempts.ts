@@ -46,6 +46,7 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type EventPublisher,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import {
   SealantWorkspaceId,
@@ -729,7 +730,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
@@ -782,6 +782,8 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ProtocolHost
     | WorkspaceGitHooks
     | SessionSocketHost
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

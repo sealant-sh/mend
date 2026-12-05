@@ -5,7 +5,7 @@ import {
   WorktreesRepo,
   ProjectsRepo,
   HarnessLayoutsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   SessionHistoryRepo,
   AgentConversationRepo,
   CheckpointsRepo,
@@ -47,6 +47,7 @@ import {
   type EventPublisher,
   type SessionGitOpsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationsRepo,
 } from "@mend/db";
 import {
   SessionId,
@@ -160,7 +161,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | WorktreesRepo
     | CheckpointsRepo
     | SessionHistoryRepo
-    | OrganizationsRepo
     | SessionRepository
     | HarnessLayoutsRepo
     | PersonLayoutPlatform
@@ -168,6 +168,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | WorktreeCreation
     | ExecutorLayouts
     | LaunchGating
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -178,7 +179,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     const worktreesRepo = yield* WorktreesRepo;
     const checkpoints = yield* CheckpointsRepo;
     const history = yield* SessionHistoryRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const sessionRepo = yield* SessionRepository;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
@@ -530,7 +531,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | WorktreesRepo
     | CheckpointsRepo
     | SessionHistoryRepo
-    | OrganizationsRepo
     | SessionRepository
     | HarnessLayoutsRepo
     | PersonLayoutPlatform
@@ -538,6 +538,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | WorktreeCreation
     | ExecutorLayouts
     | LaunchGating
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionForks,
@@ -572,7 +573,6 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | MendKeys
     | AgentBridge
     | ServicesRepo
-    | OrganizationsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
     | SessionHistoryRepo
@@ -616,6 +616,8 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | PreviewUrls
     | ForwardAdapter
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
+    | OrganizationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

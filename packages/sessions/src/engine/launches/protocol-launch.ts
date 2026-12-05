@@ -49,6 +49,7 @@ import {
   type EventPublisher,
   type OrganizationSettingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -608,7 +609,6 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SealantClient
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -676,6 +676,8 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
         | NetworkConfig
       )
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

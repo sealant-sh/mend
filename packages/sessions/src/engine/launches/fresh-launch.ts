@@ -51,6 +51,7 @@ import {
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -2593,7 +2594,6 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ServiceHost
     | ForwardAdapter
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
@@ -2631,6 +2631,8 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

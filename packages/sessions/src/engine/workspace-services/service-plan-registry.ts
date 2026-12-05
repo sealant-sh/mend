@@ -45,6 +45,7 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionId, type ServiceId, SealantWorkspaceId } from "@mend/domain";
 import {
@@ -268,7 +269,6 @@ export class ServicePlanRegistry extends Context.Service<
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
@@ -319,6 +319,8 @@ export class ServicePlanRegistry extends Context.Service<
     | AgentBridge
     | PreviewUrls
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

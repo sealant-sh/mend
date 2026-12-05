@@ -17,6 +17,7 @@ import {
   type SessionHistoryRepo,
   type HarnessLayoutsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Project, type Session } from "@mend/domain/workbench";
@@ -511,7 +512,6 @@ export class AgentMemoryDelivery extends Context.Service<
         | NetworkConfig
       )
     | ProjectsRepo
-    | OrganizationsRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
@@ -524,6 +524,7 @@ export class AgentMemoryDelivery extends Context.Service<
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

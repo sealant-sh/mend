@@ -2,7 +2,7 @@ import { existsSync } from "node:fs";
 
 import {
   SessionsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   WorktreesRepo,
   SessionRepositoriesRepo,
@@ -147,9 +147,9 @@ export class SessionRepositoryLinks extends Context.Service<
     | ProjectsRepo
     | WorktreesRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | WorktreeCreation
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
@@ -157,7 +157,7 @@ export class SessionRepositoryLinks extends Context.Service<
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
     const sessionRepositories = yield* SessionRepositoriesRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const { detach } = yield* SessionPrincipals;
     const { createWorktreeIn } = yield* WorktreeCreation;
 
@@ -548,9 +548,9 @@ export class SessionRepositoryLinks extends Context.Service<
     | ProjectsRepo
     | WorktreesRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | WorktreeCreation
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRepositoryLinks,
@@ -572,7 +572,6 @@ export class SessionRepositoryLinks extends Context.Service<
     | ProjectsRepo
     | WorktreesRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | SessionRepository
     | HotWorkspacesRepo
     | CaptureDrainPolicy
@@ -588,6 +587,7 @@ export class SessionRepositoryLinks extends Context.Service<
     | InstanceRolesRepo
     | MendKeys
     | AgentBridge
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -5,7 +5,7 @@ import {
   ExecutorCallsRepo,
   type MendPointer,
   NotificationSettingsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectsRepo,
   PushDevicesRepo,
   SessionProcessesRepo,
@@ -272,7 +272,7 @@ export const slackReachOf = (
  * teammate who lost access hears nothing more about the session.
  */
 export const latestSenderWhoSees = (
-  organizations: OrganizationsRepo["Service"],
+  organizations: OrganizationMembersRepo["Service"],
   project: ProjectTenancy,
   turns: ReadonlyArray<Pick<AgentTurn, "author">>,
 ) =>
@@ -302,7 +302,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
     const conversations = yield* AgentConversationRepo;
     const executor = yield* ExecutorCallsRepo;
     const executorSeen = new Map<string, ReadonlySet<string>>();
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const notificationSettings = yield* NotificationSettingsRepo;
     const slackThreads = yield* SlackThreadsRepo;
     const slackInstalls = yield* SlackInstallsRepo;

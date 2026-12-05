@@ -45,6 +45,7 @@ import {
   type ProjectSecretsRepo,
   type ProjectServiceRecipesRepo,
   type SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import { type ProjectId, type OrganizationId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
@@ -127,13 +128,13 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | BoatKeysRepo
     | SessionSocketHost
     | ProjectsRepo
-    | OrganizationsRepo
     | ProjectClusterBindingsRepo
     | SessionPrincipals
     | ExecutorWiring
     | Standbys
     | SocketApis
     | HotWorkspaceInputs
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -146,7 +147,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     const boatKeys = yield* BoatKeysRepo;
     const socketHost = yield* SessionSocketHost;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const projectClusterBindings = yield* ProjectClusterBindingsRepo;
     const { newWorktreeRuntime } = yield* SessionPrincipals;
     const { WORKSPACE_TTL_SECONDS } = yield* ExecutorWiring;
@@ -515,13 +516,13 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | BoatKeysRepo
     | SessionSocketHost
     | ProjectsRepo
-    | OrganizationsRepo
     | ProjectClusterBindingsRepo
     | SessionPrincipals
     | ExecutorWiring
     | Standbys
     | SocketApis
     | HotWorkspaceInputs
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotPoolReconciles,
@@ -533,7 +534,6 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | BoatKeysRepo
     | SessionSocketHost
     | ProjectsRepo
-    | OrganizationsRepo
     | ProjectClusterBindingsRepo
     | SessionChannelTokensRepo
     | WorktreesRepo
@@ -600,6 +600,8 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | PreviewUrls
     | ForwardAdapter
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -34,12 +34,13 @@ import type {
   SessionGitOpsRepo,
   MessageSettingsRepo,
   SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
   type SessionProcessesRepo,
   type ProjectsRepo,
-  OrganizationsRepo,
+  type OrganizationsRepo,
   AgentConversationRepo,
   HarnessLayoutsRepo,
   SessionRunsRepo,
@@ -513,7 +514,6 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | ForwardAdapter
     | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | HarnessLayoutsRepo
@@ -558,6 +558,8 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | SessionGitOpsRepo
     | MessageSettingsRepo
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

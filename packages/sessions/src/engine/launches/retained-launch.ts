@@ -48,6 +48,7 @@ import {
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -1162,7 +1163,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
@@ -1211,6 +1211,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProjectClusterBindingsRepo
     | WorkspaceGitHooks
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

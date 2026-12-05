@@ -6,7 +6,7 @@ import {
   InstanceRolesRepoLive,
   MendDBLive,
   migrations,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   PreviewGrantsRepoLive,
   PreviewsRepo,
   PreviewsRepoLive,
@@ -62,12 +62,12 @@ export const previewReposLayer = (url: string) =>
     UpgradeTicketsRepoLive,
     SessionsRepoLive,
     SessionProcessReposLayer,
-    OrganizationsRepoLive,
+    OrganizationReposLayer,
     ProjectAccessLive.pipe(
       Layer.provide(
         Layer.mergeAll(
           InstanceRolesRepoLive,
-          OrganizationsRepoLive,
+          OrganizationReposLayer,
           ProjectReposLayer,
           ServicesRepoLive,
           SessionProcessReposLayer,

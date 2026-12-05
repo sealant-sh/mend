@@ -19,6 +19,7 @@ import {
   ProjectClusterBindingsRepo,
   ProjectMountsRepo,
   ProjectLinksRepo,
+  OrganizationMembersRepo,
   OrganizationsRepo,
   FoldersRepo,
   type PreviewGatewaySnapshot,
@@ -2690,30 +2691,34 @@ export const organizationsLayer = (world: World) => {
           joinedAt: world.clock.now(),
         };
   };
-  return Layer.mock(OrganizationsRepo, {
-    roleOf: (_organizationId, userId) => Effect.sync(() => world.members.get(userId) ?? null),
-    membershipIn: (organizationId, userId) =>
-      Effect.sync(() => (organizationId === "org-test" ? membershipOf(userId) : null)),
-    memberships: (userId) =>
-      Effect.sync(() => {
-        const membership = membershipOf(userId);
-        return membership === null ? [] : [membership];
-      }),
-    members: () =>
-      Effect.sync(() =>
-        [...world.members.entries()].map(
-          ([userId, role]) =>
-            new OrganizationMember({
-              organizationId: OrganizationId.make("org-test"),
-              userId,
-              name: userId,
-              email: `${userId}@example.com`,
-              role,
-              joinedAt: world.clock.now(),
-            }),
+  return Layer.mergeAll(
+    // The engine reads no organization row in these scenarios: only its memberships.
+    Layer.mock(OrganizationsRepo, {}),
+    Layer.mock(OrganizationMembersRepo, {
+      roleOf: (_organizationId, userId) => Effect.sync(() => world.members.get(userId) ?? null),
+      membershipIn: (organizationId, userId) =>
+        Effect.sync(() => (organizationId === "org-test" ? membershipOf(userId) : null)),
+      memberships: (userId) =>
+        Effect.sync(() => {
+          const membership = membershipOf(userId);
+          return membership === null ? [] : [membership];
+        }),
+      members: () =>
+        Effect.sync(() =>
+          [...world.members.entries()].map(
+            ([userId, role]) =>
+              new OrganizationMember({
+                organizationId: OrganizationId.make("org-test"),
+                userId,
+                name: userId,
+                email: `${userId}@example.com`,
+                role,
+                joinedAt: world.clock.now(),
+              }),
+          ),
         ),
-      ),
-  });
+    }),
+  );
 };
 
 /** No organization folders selected in these worlds. */

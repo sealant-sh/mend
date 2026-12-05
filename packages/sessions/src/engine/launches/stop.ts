@@ -45,6 +45,7 @@ import {
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type WorktreeId, SessionId, type SealantWorkspaceId } from "@mend/domain";
 import {
@@ -317,7 +318,6 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | ForwardAdapter
     | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
@@ -363,6 +363,8 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | WorkspaceGitHooks
     | SessionSocketHost
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

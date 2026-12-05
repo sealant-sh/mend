@@ -7,7 +7,7 @@ import { randomBytes } from "node:crypto";
  * each person's home (decision 5). With `MEND_HARNESS_LAYOUT=shared` (the operator's opt-out) and
  * nothing recorded, nothing here reads the store, execs or calls sealant.
  */
-import { HarnessLayoutsRepo, type OrganizationsRepo } from "@mend/db";
+import { HarnessLayoutsRepo, type OrganizationMembersRepo } from "@mend/db";
 import { imageHasScreen, type OrganizationId, type WorkspaceImage, WorktreeId } from "@mend/domain";
 import {
   DEFAULT_HARNESS_LAYOUT,
@@ -1005,7 +1005,7 @@ export const makeHarnessLayoutSteps = (deps: {
   readonly flag: HarnessLayout;
   readonly repo: HarnessLayoutsRepo["Service"];
   readonly platform: PersonLayoutPlatform["Service"];
-  readonly organizations: OrganizationsRepo["Service"];
+  readonly organizations: OrganizationMembersRepo["Service"];
   readonly sealant: Pick<SealantClientShape, "exec">;
   readonly harnessHome: string;
   /** The server's `APP_URL`, every person process's `MEND_ORIGIN` (`personProcessEnv`). */

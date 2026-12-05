@@ -46,6 +46,7 @@ import {
   type CheckpointsRepo,
   type EventPublisher,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
@@ -559,7 +560,6 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | SessionGitOpsRepo
     | MendKeys
     | AgentBridge
-    | OrganizationsRepo
     | DopplerRepo
     | SealantClient
     | SessionScopeRegistry
@@ -622,6 +622,8 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | SessionSocketHost
     | WorkspaceHostUserNamespaces
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

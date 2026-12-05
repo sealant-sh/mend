@@ -11,11 +11,8 @@ import { cancelOpenTurnRows } from "./agent-conversation.ts";
 import { disableOwnerSharedControl } from "./agent-sessions.ts";
 import { DevicesRepo } from "./devices.ts";
 import { deleteImportedConversationsOf } from "./imported-conversations.ts";
-import {
-  deleteMembership,
-  type LastOwnerError,
-  type MemberNotFoundError,
-} from "./organizations.ts";
+import { type LastOwnerError, type MemberNotFoundError } from "./organizations.ts";
+import { deleteMembership } from "./organizations/internal.ts";
 import { endSharedControlOfMember } from "./session-shared-control.ts";
 import { SlackLinksRepo } from "./slack-links.ts";
 import { UsersRepo } from "./users.ts";

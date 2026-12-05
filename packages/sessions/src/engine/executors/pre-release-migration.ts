@@ -2,6 +2,7 @@ import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
   SessionProcessObservationsRepo,
+  OrganizationsRepo,
 } from "@mend/db";
 import {
   agentMemoryDigest,
@@ -11,7 +12,7 @@ import {
   UserGitAuthorRepo,
   SessionProcessesRepo,
   HarnessLayoutsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   UserAgentLoginsRepo,
   WorktreesRepo,
   ProjectsRepo,
@@ -78,10 +79,10 @@ export class PreReleaseMigration extends Context.Service<
     | SessionProcessesRepo
     | WorktreesRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | CapturedHomes
     | HarnessLayoutsRepo
     | AgentMemoryReads
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sessions = yield* SessionsRepo;
@@ -89,7 +90,7 @@ export class PreReleaseMigration extends Context.Service<
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
@@ -388,10 +389,10 @@ export class PreReleaseMigration extends Context.Service<
     | SessionProcessesRepo
     | WorktreesRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | CapturedHomes
     | HarnessLayoutsRepo
     | AgentMemoryReads
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreReleaseMigration,
@@ -406,7 +407,6 @@ export class PreReleaseMigration extends Context.Service<
     | SessionProcessesRepo
     | WorktreesRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SealantClient
@@ -420,6 +420,7 @@ export class PreReleaseMigration extends Context.Service<
     | HarnessLayoutsRepo
     | ResourceRuntime
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

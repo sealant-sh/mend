@@ -1,7 +1,7 @@
 import {
   SessionsRepo,
   ProjectsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
   type SessionHistoryRepo,
@@ -45,6 +45,7 @@ import {
   type EventPublisher,
   type OrganizationSettingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
@@ -105,16 +106,16 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     never,
     | SessionsRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
     | LaunchHooksLink
     | SocketClosures
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const { capture, ownedSocketApi } = yield* SessionPrincipals;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { layoutSteps } = yield* ExecutorLayouts;
@@ -248,18 +249,17 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     never,
     | SessionsRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
     | LaunchHooksLink
     | SocketClosures
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SocketApis,
     never,
     | ProjectsRepo
-    | OrganizationsRepo
     | SealantClient
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
@@ -334,6 +334,8 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
         | NetworkConfig
       )
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

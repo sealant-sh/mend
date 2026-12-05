@@ -1,4 +1,4 @@
-import { OrganizationsRepo, ProjectsRepo, SessionsRepo } from "@mend/db";
+import { OrganizationMembersRepo, OrganizationsRepo, ProjectsRepo, SessionsRepo } from "@mend/db";
 import { ProjectId, type SessionId, type WorktreeId } from "@mend/domain";
 import {
   CaptureRuntime,
@@ -72,13 +72,13 @@ export const INSTALL_SESSION_DEADLINE = Duration.minutes(30);
 export const DependencyInstallerLive: Layer.Layer<
   DependencyInstaller,
   never,
-  CaptureRuntime | InstallRunner | OrganizationsRepo | ProjectsRepo
+  CaptureRuntime | InstallRunner | ProjectsRepo | OrganizationMembersRepo
 > = Layer.effect(
   DependencyInstaller,
   Effect.gen(function* () {
     const capture = yield* CaptureRuntime;
     const runner = yield* InstallRunner;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const projects = yield* ProjectsRepo;
 
     const install = Effect.fn("DependencyInstaller.install")(function* (job: DependencyInstallJob) {

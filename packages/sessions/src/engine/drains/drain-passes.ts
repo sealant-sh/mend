@@ -34,6 +34,7 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -634,7 +635,6 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | ForwardAdapter
     | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | HarnessLayoutsRepo
@@ -675,6 +675,7 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | WorkspaceGitHooks
     | SessionSocketHost
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

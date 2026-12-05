@@ -12,7 +12,7 @@ import {
   ImportedConversationsRepo,
   InstanceRolesRepo,
   OrganizationSettingsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectNotFoundError,
   ProjectsRepo,
   ProjectSettingsRepo,
@@ -363,7 +363,7 @@ type ProjectRouteServices =
   | JobRunner
   | WorktreeReads
   | Gh
-  | OrganizationsRepo
+  | OrganizationMembersRepo
   | OrganizationSettingsRepo
   | SettingsRepo
   | WorkspaceRuntimesReport
@@ -449,7 +449,7 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
     organizationCreation: "anyone",
     gate: Effect.succeed([]),
   }),
-  Layer.mock(OrganizationsRepo, {
+  Layer.mock(OrganizationMembersRepo, {
     activeMembership: () =>
       Effect.succeed({
         organization: new Organization({

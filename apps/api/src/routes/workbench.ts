@@ -111,7 +111,7 @@ import {
   HotWorkspacesRepo,
   ImportedConversationsRepo,
   OrganizationSettingsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   ProjectClusterBindingsRepo,
   ProjectEnvironmentRepo,
   ProjectMountsRepo,
@@ -623,7 +623,7 @@ export const withSignerContext = <A, E, R>(
 const refuseUnrunnableForCaller = (image: WorkspaceImage) =>
   Effect.gen(function* () {
     const caller = yield* CurrentUser;
-    const found = yield* (yield* OrganizationsRepo).activeMembership(signInOf(caller));
+    const found = yield* (yield* OrganizationMembersRepo).activeMembership(signInOf(caller));
     if (found !== null) yield* refuseUnrunnableEnvironment(found.organization.id, image);
   });
 
@@ -758,7 +758,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
             const sourceIssue = repositoryCloneUrlIssue(payload.source);
             if (sourceIssue !== null) return yield* new StoreFailure({ message: sourceIssue });
             const source = RepositoryCloneUrl.make(payload.source);
-            const organizations = yield* OrganizationsRepo;
+            const organizations = yield* OrganizationMembersRepo;
             const membership = yield* organizations.activeMembership(signInOf(caller));
             if (membership === null) {
               return yield* new StoreFailure({

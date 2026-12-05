@@ -1,5 +1,5 @@
 import {
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   PushDevice,
   type NotificationSettingsRepo,
   type PushDevicesRepo,
@@ -395,10 +395,10 @@ describe("latestSenderWhoSees", () => {
   const members = new Set(["alice", "carol"]);
   const organizations = Effect.runSync(
     Effect.gen(function* () {
-      return yield* OrganizationsRepo;
+      return yield* OrganizationMembersRepo;
     }).pipe(
       Effect.provide(
-        Layer.mock(OrganizationsRepo, {
+        Layer.mock(OrganizationMembersRepo, {
           membershipIn: (_organizationId, userId) =>
             Effect.succeed(
               members.has(userId)

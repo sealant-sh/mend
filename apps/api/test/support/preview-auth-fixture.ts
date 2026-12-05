@@ -11,7 +11,7 @@ import {
   MemberRevocationsRepoLive,
   MendDBLive,
   migrations,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   PreviewGrantsRepoLive,
   PreviewPreparationsRepo,
   PreviewPreparationsRepoLive,
@@ -144,7 +144,7 @@ export const repos = Layer.mergeAll(
     Layer.provide(
       Layer.mergeAll(
         InstanceRolesRepoLive,
-        OrganizationsRepoLive,
+        OrganizationReposLayer,
         ProjectReposLayer,
         ServicesRepoLive,
         SessionProcessReposLayer,

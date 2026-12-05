@@ -8,7 +8,9 @@ import {
   LastOwnerError,
   OrganizationNameTakenError,
   OrganizationSettingsRepo,
+  OrganizationMembersRepo,
   OrganizationsRepo,
+  OrganizationInvitationsRepo,
   ProjectMountsRepo,
   ProjectNotFoundError,
   ProjectServiceRecipesRepo,
@@ -66,7 +68,7 @@ const acme = new Organization({
 });
 
 const globex = new Organization({ ...acme, id: OrganizationId.make("org-globex"), name: "Globex" });
-const roleChanges: Array<Parameters<OrganizationsRepo["Service"]["setRole"]>> = [];
+const roleChanges: Array<Parameters<OrganizationMembersRepo["Service"]["setRole"]>> = [];
 
 const roles: Record<string, OrganizationMembership["role"] | undefined> = {
   alice: "owner",
@@ -94,7 +96,7 @@ projectRows.set("p-bob-removed", {
   organizationId: OrganizationId.make("org-acme"),
   createdByUserId: "bob",
 });
-const minted: Array<Parameters<OrganizationsRepo["Service"]["createInvitation"]>[0]> = [];
+const minted: Array<Parameters<OrganizationInvitationsRepo["Service"]["createInvitation"]>[0]> = [];
 
 const invitation = (email: string | null, expiresAt: Date) =>
   new Invitation({
@@ -110,92 +112,99 @@ const invitation = (email: string | null, expiresAt: Date) =>
     revokedAt: null,
   });
 
-const organizationsLayer = Layer.mock(OrganizationsRepo, {
-  activeMembership: ({ userId }) => {
-    if (userId === "gina")
-      return Effect.succeed({ organization: globex, role: "owner", joinedAt: NOW });
-    const role = roles[userId];
-    return Effect.succeed(role === undefined ? null : { organization: acme, role, joinedAt: NOW });
-  },
-  memberCount: () => Effect.succeed(2),
-  // Globex is taken, in any letter case.
-  rename: (id, name) =>
-    name.toLowerCase() === "globex"
-      ? Effect.fail(new OrganizationNameTakenError({ name }))
-      : Effect.sync(() => {
-          writes.push(`rename:${id}:${name}`);
-          return new Organization({ ...acme, id, name });
-        }),
-  roleOf: (organizationId, userId) =>
-    Effect.succeed(
-      organizationId === globex.id
-        ? userId === "gina"
-          ? "owner"
-          : userId === "george"
-            ? "member"
-            : null
-        : organizationId === acme.id
-          ? (roles[userId] ?? null)
-          : null,
-    ),
-  members: () =>
-    Effect.succeed(
-      Object.entries(roles).flatMap(([userId, role]) =>
-        role === undefined
-          ? []
-          : [
-              new OrganizationMember({
-                organizationId: acme.id,
-                userId,
-                name: userId,
-                email: `${userId}@example.invalid`,
-                role,
-                joinedAt: NOW,
-              }),
-            ],
+const organizationsLayer = Layer.mergeAll(
+  Layer.mock(OrganizationMembersRepo, {
+    activeMembership: ({ userId }) => {
+      if (userId === "gina")
+        return Effect.succeed({ organization: globex, role: "owner", joinedAt: NOW });
+      const role = roles[userId];
+      return Effect.succeed(
+        role === undefined ? null : { organization: acme, role, joinedAt: NOW },
+      );
+    },
+    memberCount: () => Effect.succeed(2),
+    roleOf: (organizationId, userId) =>
+      Effect.succeed(
+        organizationId === globex.id
+          ? userId === "gina"
+            ? "owner"
+            : userId === "george"
+              ? "member"
+              : null
+          : organizationId === acme.id
+            ? (roles[userId] ?? null)
+            : null,
       ),
-    ),
-  setRole: (organizationId, userId, role) =>
-    userId === "alice" && role === "member"
-      ? Effect.fail(new LastOwnerError({ organizationId: acme.id }))
-      : Effect.sync(() => {
-          roleChanges.push([organizationId, userId, role]);
-          writes.push(`setRole:${userId}:${role}`);
-          return new OrganizationMember({
-            organizationId,
-            userId,
-            name: userId,
-            email: `${userId}@example.invalid`,
-            role,
-            joinedAt: NOW,
-          });
-        }),
-  listInvitations: () => Effect.sync(() => (writes.push("listInvitations"), [])),
-  createInvitation: (input) =>
-    Effect.sync(() => {
-      writes.push("createInvitation");
-      minted.push(input);
-      return {
-        invitation: new Invitation({
-          ...invitation(input.email, input.expiresAt),
-          organizationId: input.organizationId,
-          role: input.role,
-          createdByUserId: input.createdByUserId,
-        }),
-        token: "tok-secret",
-      };
-    }),
-  revokeInvitation: () =>
-    Effect.sync(() => (writes.push("revokeInvitation"), invitation(null, NOW))),
-  invitationByToken: (token) =>
-    token === "tok-open"
-      ? Effect.succeed({
-          invitation: invitation("bound@example.invalid", new Date("2026-09-24T10:00:00Z")),
-          organization: acme,
-          state: "open",
-        })
-      : Effect.fail(new InvitationUnknownError()),
-});
+    members: () =>
+      Effect.succeed(
+        Object.entries(roles).flatMap(([userId, role]) =>
+          role === undefined
+            ? []
+            : [
+                new OrganizationMember({
+                  organizationId: acme.id,
+                  userId,
+                  name: userId,
+                  email: `${userId}@example.invalid`,
+                  role,
+                  joinedAt: NOW,
+                }),
+              ],
+        ),
+      ),
+    setRole: (organizationId, userId, role) =>
+      userId === "alice" && role === "member"
+        ? Effect.fail(new LastOwnerError({ organizationId: acme.id }))
+        : Effect.sync(() => {
+            roleChanges.push([organizationId, userId, role]);
+            writes.push(`setRole:${userId}:${role}`);
+            return new OrganizationMember({
+              organizationId,
+              userId,
+              name: userId,
+              email: `${userId}@example.invalid`,
+              role,
+              joinedAt: NOW,
+            });
+          }),
+  }),
+  Layer.mock(OrganizationsRepo, {
+    rename: (id, name) =>
+      name.toLowerCase() === "globex"
+        ? Effect.fail(new OrganizationNameTakenError({ name }))
+        : Effect.sync(() => {
+            writes.push(`rename:${id}:${name}`);
+            return new Organization({ ...acme, id, name });
+          }),
+  }),
+  Layer.mock(OrganizationInvitationsRepo, {
+    listInvitations: () => Effect.sync(() => (writes.push("listInvitations"), [])),
+    createInvitation: (input) =>
+      Effect.sync(() => {
+        writes.push("createInvitation");
+        minted.push(input);
+        return {
+          invitation: new Invitation({
+            ...invitation(input.email, input.expiresAt),
+            organizationId: input.organizationId,
+            role: input.role,
+            createdByUserId: input.createdByUserId,
+          }),
+          token: "tok-secret",
+        };
+      }),
+    revokeInvitation: () =>
+      Effect.sync(() => (writes.push("revokeInvitation"), invitation(null, NOW))),
+    invitationByToken: (token) =>
+      token === "tok-open"
+        ? Effect.succeed({
+            invitation: invitation("bound@example.invalid", new Date("2026-09-24T10:00:00Z")),
+            organization: acme,
+            state: "open",
+          })
+        : Effect.fail(new InvitationUnknownError()),
+  }),
+);
 
 const resets: Array<string> = [];
 

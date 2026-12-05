@@ -47,6 +47,7 @@ import {
   type ProjectClusterBindingsRepo,
   type OrganizationSettingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId, SealantRunId } from "@mend/domain";
 import type { Session, SessionRun } from "@mend/domain/workbench";
@@ -492,7 +493,6 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | ForwardAdapter
     | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
@@ -544,6 +544,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
         | NetworkConfig
       )
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

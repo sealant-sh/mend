@@ -2,7 +2,7 @@ import {
   AuditEventsRepo,
   type NewAuditEvent,
   LastOwnerError,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   MemberRevocationsRepo,
   ProjectsRepo,
   SessionControlEventsRepo,
@@ -538,7 +538,7 @@ const processed = (registry: ConnectionRegistry["Service"], source: Queue.Queue<
 
 describe("the connection registry", () => {
   const membersOnly = (members: ReadonlySet<string>) =>
-    Layer.mock(OrganizationsRepo, {
+    Layer.mock(OrganizationMembersRepo, {
       activeMembership: ({ userId }) =>
         Effect.succeed(
           members.has(userId)
@@ -677,7 +677,7 @@ describe("the connection registry", () => {
             ConnectionRegistryLive.pipe(
               Layer.provide(Layer.effect(EventBus, makeEventBus(listen))),
               Layer.provide(
-                Layer.mock(OrganizationsRepo, {
+                Layer.mock(OrganizationMembersRepo, {
                   activeMembership: () =>
                     Deferred.succeed(resyncRead, undefined).pipe(
                       Effect.andThen(Effect.die("db down")),
@@ -769,7 +769,7 @@ describe("the connection registry", () => {
             ConnectionRegistryLive.pipe(
               Layer.provide(Layer.effect(EventBus, makeEventBus(Effect.succeed(listen)))),
               Layer.provide(
-                Layer.mock(OrganizationsRepo, {
+                Layer.mock(OrganizationMembersRepo, {
                   activeMembership: ({ credential }) =>
                     Effect.succeed({
                       organization: organizationNamed(

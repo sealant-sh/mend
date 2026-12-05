@@ -29,7 +29,9 @@ const build = (
       Effect.provide(
         TenancyConfigLive.pipe(
           Layer.provide(
-            Layer.mock(OrganizationsRepo, { count: () => Effect.succeed(organizationCount) }),
+            Layer.mock(OrganizationsRepo, {
+              count: () => Effect.succeed(organizationCount),
+            }),
           ),
           Layer.provide(Layer.mock(UsersRepo, { count: () => Effect.succeed(accountCount) })),
           Layer.provide(

@@ -62,7 +62,7 @@ import {
   SessionControlEventsRepoLive,
   SessionSharedControlRepoLive,
   FoldersRepoLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   OrganizationSettingsRepoLive,
   InstanceRolesRepoLive,
   NotificationSettingsRepoLive,
@@ -447,7 +447,7 @@ const RepositoriesLayer = Layer.mergeAll(
   SessionControlEventsRepoLive,
   SessionSharedControlRepoLive,
   FoldersRepoLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   // A new organization's row copies the server's image, the built-in one until an operator saves.
   OrganizationSettingsRepoLive.pipe(Layer.provide(BuiltInSettingsLive)),
   InstanceRolesRepoLive,

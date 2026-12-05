@@ -45,6 +45,7 @@ import {
   type ProjectSecretsRepo,
   type ProjectClusterBindingsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
@@ -300,7 +301,6 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | ForwardAdapter
     | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
@@ -346,6 +346,8 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | WorkspaceGitHooks
     | SessionSocketHost
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

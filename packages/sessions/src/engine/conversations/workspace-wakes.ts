@@ -47,6 +47,7 @@ import {
   type EventPublisher,
   type SessionGitOpsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import { type Session, workspaceWakeLaunchId } from "@mend/domain/workbench";
@@ -283,7 +284,6 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | FoldersRepo
     | SourcePolicy
     | InstanceRolesRepo
@@ -322,6 +322,8 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | PreviewUrls
     | ForwardAdapter
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(FreshLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer)),

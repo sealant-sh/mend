@@ -47,6 +47,7 @@ import {
   type EventPublisher,
   type SessionGitOpsRepo,
   type SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -153,7 +154,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | CaptureLaunchSetup
     | ExecutorLayouts
@@ -164,13 +164,14 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | Standbys
     | HotWorkspaceInputs
     | HotPoolReconciles
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const { capture } = yield* SessionPrincipals;
     const { selectedOnlyOf, ensureCaptureZero } = yield* CaptureLaunchSetup;
     const { layoutSteps } = yield* ExecutorLayouts;
@@ -384,7 +385,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | OrganizationsRepo
     | SessionPrincipals
     | CaptureLaunchSetup
     | ExecutorLayouts
@@ -395,6 +395,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | Standbys
     | HotWorkspaceInputs
     | HotPoolReconciles
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotSessionClaims,
@@ -404,7 +405,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
-    | OrganizationsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -473,6 +473,8 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | PreviewUrls
     | ForwardAdapter
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

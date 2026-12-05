@@ -34,6 +34,7 @@ import type {
   ProjectClusterBindingsRepo,
   ProjectServiceRecipesRepo,
   SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
@@ -492,7 +493,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | ForwardAdapter
     | ProjectsRepo
     | CheckpointsRepo
-    | OrganizationsRepo
     | SecretCipher
     | ProjectServiceRecipesRepo
     | SessionRepository
@@ -536,6 +536,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | ProjectClusterBindingsRepo
     | ProtocolHost
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

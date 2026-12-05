@@ -5,7 +5,7 @@ import {
   SessionsRepo,
   AgentConversationRepo,
   ProjectsRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   type OrganizationSettingsRepo,
   type BoatKeysRepo,
   type UserDotfilesRepo,
@@ -46,6 +46,7 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationsRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -137,18 +138,18 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | AgentConversationRepo
     | SessionsRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
     | PersonDeliveries
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { owned, capture } = yield* SessionPrincipals;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
@@ -324,12 +325,12 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | AgentConversationRepo
     | SessionsRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
     | PersonDeliveries
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SteeringRefusals,
@@ -337,7 +338,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | AgentConversationRepo
     | SessionsRepo
     | ProjectsRepo
-    | OrganizationsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -398,6 +398,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | MendKeys
     | AgentBridge
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

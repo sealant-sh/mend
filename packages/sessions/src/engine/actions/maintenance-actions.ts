@@ -117,7 +117,6 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").BoatKeysRepo
     | import("../../session-socket.ts").SessionSocketHost
     | import("@mend/db").ProjectsRepo
-    | import("@mend/db").OrganizationsRepo
     | import("@mend/db").ProjectClusterBindingsRepo
     | import("@mend/db").SessionChannelTokensRepo
     | import("@mend/db").WorktreesRepo
@@ -186,6 +185,8 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").MessageSettingsRepo
     | import("@mend/db").AuditEventsRepo
     | import("@mend/db").SessionProcessObservationsRepo
+    | import("@mend/db").OrganizationsRepo
+    | import("@mend/db").OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

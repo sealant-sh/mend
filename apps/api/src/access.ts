@@ -8,7 +8,7 @@ import {
 import {
   InstanceRolesRepo,
   type OrganizationMembership,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   type SignIn,
   ProjectsRepo,
   ServicesRepo,
@@ -137,17 +137,17 @@ export const ProjectAccessLive: Layer.Layer<
   ProjectAccess,
   never,
   | InstanceRolesRepo
-  | OrganizationsRepo
   | ProjectsRepo
   | ServicesRepo
   | SessionProcessesRepo
   | SessionsRepo
   | WorktreeChangesRepo
   | WorktreesRepo
+  | OrganizationMembersRepo
 > = Layer.effect(
   ProjectAccess,
   Effect.gen(function* () {
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const roles = yield* InstanceRolesRepo;
     const projects = yield* ProjectsRepo;
     const sessions = yield* SessionsRepo;

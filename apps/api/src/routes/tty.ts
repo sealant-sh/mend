@@ -1,6 +1,6 @@
 import { Auth } from "@mend/auth";
 import {
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   SessionControlEventsRepo,
   SessionProcessesRepo,
   SessionsRepo,
@@ -180,7 +180,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
     const auth = yield* Auth;
     const connections = yield* ConnectionRegistry;
     const tickets = yield* UpgradeTicketsRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const urlBearers = yield* UrlBearers;
     const budgets = yield* Budgets;
     const sessions = yield* SessionsRepo;

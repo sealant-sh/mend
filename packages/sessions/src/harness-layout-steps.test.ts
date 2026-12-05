@@ -1,6 +1,7 @@
 import {
   HarnessLayoutsRepo,
   type HarnessLayoutsMemoryState,
+  OrganizationMembersRepo,
   OrganizationsRepo,
   SessionChannelTokensRepo,
   SessionChannelTokensRepoMemory,
@@ -216,7 +217,9 @@ const platformOf = (
 
 const platformLayer = platformOf(coreCalls());
 
-const organizationsLayer = Layer.mock(OrganizationsRepo, { members: () => Effect.succeed([]) });
+const organizationsLayer = Layer.mock(OrganizationMembersRepo, {
+  members: () => Effect.succeed([]),
+});
 
 /** The steps over the in-memory repo, counting every launch layout read from the store. */
 const stepsWith = (
@@ -257,7 +260,7 @@ const stepsWith = (
       },
       anyRecorded,
       platform: yield* PersonLayoutPlatform,
-      organizations: yield* OrganizationsRepo,
+      organizations: yield* OrganizationMembersRepo,
       sealant: {
         exec: (_workspace, argv, execOptions) => {
           const execs = options.execs;
@@ -2845,7 +2848,7 @@ describe("homeForWrite", () => {
         repo,
         anyRecorded: yield* repo.anyRecorded(),
         platform: yield* PersonLayoutPlatform,
-        organizations: yield* OrganizationsRepo,
+        organizations: yield* OrganizationMembersRepo,
         sealant: {
           exec: (_workspace, argv) =>
             (

@@ -11,7 +11,7 @@ import {
   ExecutorCallsRepo,
   ExecutorReposLayer,
   MendDBLive,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   ProjectReposLayer,
   SessionsRepoLive,
   migrations,
@@ -54,7 +54,7 @@ const repos = Layer.mergeAll(
   ExecutorReposLayer,
   SessionsRepoLive,
   ProjectReposLayer,
-  OrganizationsRepoLive,
+  OrganizationReposLayer,
   AgentConversationRepoLive,
 ).pipe(Layer.provideMerge(databaseLayer));
 const cipher = SecretCipherLive.pipe(Layer.provide(MendKeysConfig.layerFor(root)));

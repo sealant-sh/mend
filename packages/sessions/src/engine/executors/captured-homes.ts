@@ -1,7 +1,11 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import type { OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  OrganizationMembersRepo,
+} from "@mend/db";
 import {
   SessionsRepo,
   SessionChannelTokensRepo,
@@ -9,7 +13,7 @@ import {
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
   HarnessLayoutsRepo,
-  OrganizationsRepo,
+  type OrganizationsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
@@ -484,12 +488,12 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | ProjectsRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -43,6 +43,7 @@ import {
   type WorktreeChangesRepo,
   type CheckpointsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationMembersRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type SessionProcessId } from "@mend/domain";
 import { type SessionProcess, AGENT_PROCESS_KINDS } from "@mend/domain/workbench";
@@ -457,7 +458,6 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
@@ -510,6 +510,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | MendKeys
     | AgentBridge
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

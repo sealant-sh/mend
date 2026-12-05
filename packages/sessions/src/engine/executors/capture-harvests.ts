@@ -3,7 +3,11 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import { pipeline } from "node:stream/promises";
 
-import type { OrganizationSettingsRepo, HotWorkspacesRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  HotWorkspacesRepo,
+  OrganizationMembersRepo,
+} from "@mend/db";
 import {
   SessionsRepo,
   SessionChannelTokensRepo,
@@ -11,7 +15,7 @@ import {
   SessionProcessObservationsRepo,
   SessionProcessesRepo,
   HarnessLayoutsRepo,
-  OrganizationsRepo,
+  type OrganizationsRepo,
   UserAgentLoginsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
@@ -531,12 +535,12 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | AgentMemoryRepo
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo
-    | OrganizationsRepo
     | SessionHistoryRepo
     | UserGitAuthorRepo
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, CapturedHomes.layer)),

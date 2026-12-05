@@ -2,7 +2,7 @@ import {
   SessionsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
-  OrganizationsRepo,
+  OrganizationMembersRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
@@ -46,6 +46,7 @@ import {
   type MessageSettingsRepo,
   type SessionGitOpsRepo,
   type SessionProcessObservationsRepo,
+  type OrganizationsRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -539,7 +540,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SessionsRepo
     | ProjectsRepo
     | SessionHistoryRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorkspaceLookups
@@ -547,13 +547,14 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | EvidenceFences
     | ExecutorLayouts
     | RollbackRuns
+    | OrganizationMembersRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
     const history = yield* SessionHistoryRepo;
-    const organizations = yield* OrganizationsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const personPlatform = yield* PersonLayoutPlatform;
     const { capture, owned } = yield* SessionPrincipals;
     const { lookupWorkspace } = yield* WorkspaceLookups;
@@ -711,7 +712,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SessionsRepo
     | ProjectsRepo
     | SessionHistoryRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
     | WorkspaceLookups
@@ -719,6 +719,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | EvidenceFences
     | ExecutorLayouts
     | RollbackRuns
+    | OrganizationMembersRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRollbacks,
@@ -727,7 +728,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | CaptureDrainPolicy
     | ProjectsRepo
     | SessionHistoryRepo
-    | OrganizationsRepo
     | PersonLayoutPlatform
     | (
         | SessionsRepo
@@ -800,6 +800,8 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | AccessPolicies
     | SessionGitOpsRepo
     | SessionProcessObservationsRepo
+    | OrganizationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

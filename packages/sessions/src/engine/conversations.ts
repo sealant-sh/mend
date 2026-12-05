@@ -42,6 +42,7 @@ import type {
   ProjectNotFoundError,
   AgentRequestAlreadyResolvedError,
   SessionProcessObservationsRepo,
+  OrganizationMembersRepo,
 } from "@mend/db";
 import {
   AgentTurnNotFoundError,
@@ -600,7 +601,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ProjectMountsRepo
     | ProjectLinksRepo
     | SessionRepositoriesRepo
-    | OrganizationsRepo
     | FoldersRepo
     | SourcePolicy
     | InstanceRolesRepo
@@ -631,6 +631,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | AgentBridge
     | EventPublisher
     | SessionProcessObservationsRepo
+    | OrganizationMembersRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
