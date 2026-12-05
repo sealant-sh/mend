@@ -17,7 +17,7 @@ import {
   screenRekeyArgv,
   screenStartOfArgv,
 } from "../src/screen/script.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import { makeWorld, type World } from "./engine/fixture.ts";
 import {
   LAUNCHER,

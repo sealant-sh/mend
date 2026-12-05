@@ -13,7 +13,7 @@ import { Deferred, Effect, Fiber, Layer, Result } from "effect";
 import { describe, expect } from "vitest";
 
 import { makeMemoryCaptureStore, type MemoryCaptureStore } from "./capture-store-memory.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   freeLaunchSlot,
   sealantLaunchLayer,

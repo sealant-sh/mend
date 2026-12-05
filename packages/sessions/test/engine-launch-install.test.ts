@@ -25,7 +25,7 @@ import {
   lifecycleLayer,
   provisionIn,
 } from "./engine/capture-fixture.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   fakeExecRun,
   sealantLaunchLayer,

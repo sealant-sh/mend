@@ -1,4 +1,4 @@
-import { engineServices, type EngineServices } from "@mend/sessions/testing";
+import { type EngineServices } from "@mend/sessions/testing";
 import { Effect } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 

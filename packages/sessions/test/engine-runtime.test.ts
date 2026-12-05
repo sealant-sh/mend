@@ -39,7 +39,7 @@ import {
   SNAPSHOT,
   ubuntu,
 } from "./engine/capture-fixture.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import { makeWorld, withEngine } from "./engine/fixture.ts";
 
 describe("the server's session runtime choice", () => {

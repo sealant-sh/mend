@@ -8,7 +8,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import type { TranscriptEntry } from "../src/transcript-pages.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import { sessionPagesLayerOf, setup, withEngine, type World } from "./engine/fixture.ts";
 import { CODEX_OUTPUTS, claudePageTranscript, codexPageTranscript } from "./page-transcripts.ts";
 

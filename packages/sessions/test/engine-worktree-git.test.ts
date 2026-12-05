@@ -1,6 +1,6 @@
 import { AgentConversationRepo, linuxLoginNameOf } from "@mend/db";
 import { AgentTurnId, SessionProcessId } from "@mend/domain";
-import { AgentTurn, Worktree } from "@mend/domain/workbench";
+import { AgentTurn, Worktree, type WorktreeBranchAction } from "@mend/domain/workbench";
 import { SessionCreateActions } from "@mend/sessions";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer } from "effect";

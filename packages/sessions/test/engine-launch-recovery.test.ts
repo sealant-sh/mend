@@ -33,7 +33,7 @@ import {
   seedStoppedBeforeRestart,
   shipHarnessCapture,
 } from "./engine/capture-fixture.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   now,
   sealantLaunchLayer,

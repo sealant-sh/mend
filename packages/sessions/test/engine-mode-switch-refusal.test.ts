@@ -17,7 +17,7 @@ import { describe, expect, it } from "vitest";
 
 import { ModeSwitchFailedError } from "../src/engine/refusals.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   completedTurnOf,
   fakeExecRun,

@@ -27,7 +27,7 @@ import {
   until,
 } from "./engine/capture-fixture.ts";
 import { signallingPool } from "./engine/clock-fixture.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   captureAnswer,
   drawnLine,

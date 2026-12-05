@@ -16,7 +16,7 @@ import {
 } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
 import { HandoffReplayedError, WorktreeNameTakenError } from "@mend/sessions";
-import { engineServices, type EngineServices } from "@mend/sessions/testing";
+import { type EngineServices } from "@mend/sessions/testing";
 import { skippedFreshen, Store, StoreConfig } from "@mend/store";
 import { buildHandoffBundle, makeHandoffWorld, sh } from "@mend/store/testing";
 import { Deferred, Effect, Exit, Layer } from "effect";

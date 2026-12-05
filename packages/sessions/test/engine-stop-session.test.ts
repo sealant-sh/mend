@@ -6,7 +6,7 @@ import { describe, expect } from "vitest";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { headFlush, provisionIn } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   sealantLaunchLayer,
   setup,

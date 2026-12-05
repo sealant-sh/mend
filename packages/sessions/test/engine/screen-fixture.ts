@@ -17,7 +17,7 @@ import { Effect, Layer } from "effect";
 
 import { SCREEN_REKEYED } from "../../src/screen/script.ts";
 import { makeMemoryCaptureStore } from "../capture-store-memory.ts";
-import { engineServices, type EngineServices } from "./engine-services.ts";
+import { engineServices } from "./engine-services.ts";
 import { sealantLaunchLayer, setup, withPreparedEngineEffect, type World } from "./fixture.ts";
 import { answerLayout, LAYOUT_READY, personPlatform } from "./person-fixture.ts";
 

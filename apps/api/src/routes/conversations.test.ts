@@ -7,7 +7,7 @@ import {
   encodeConversationArchive,
   Session,
 } from "@mend/domain/workbench";
-import { engineServices, type EngineServices } from "@mend/sessions/testing";
+import { type EngineServices } from "@mend/sessions/testing";
 import { Effect, Result, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 

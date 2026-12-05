@@ -64,7 +64,7 @@ import { HARNESS_UPDATES_OFF_ENV, NO_PAGER_ENV } from "../src/harness-seeds.ts";
 import { ResourceRuntimeNone } from "../src/resources/runtime.ts";
 import { ResourceStatusReadsNone } from "../src/resources/status-reads.ts";
 import { WorktreeReads } from "../src/worktree-reads.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   agentBridgeStubLayer,
   agentConversationStubLayer,

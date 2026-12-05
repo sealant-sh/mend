@@ -27,7 +27,7 @@ import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { provisionIn } from "./engine/capture-fixture.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { type EngineServices } from "./engine/engine-services.ts";
 import {
   agentConversationStub,
   sealantLaunchLayer,

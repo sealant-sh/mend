@@ -14,7 +14,7 @@ import { Effect } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { provisionIn } from "./engine/capture-fixture.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { type EngineServices } from "./engine/engine-services.ts";
 import { sealantLaunchLayer, setup, withEngine, type World } from "./engine/fixture.ts";
 
 const steerer = { kind: "person", userId: "maria" } as const;

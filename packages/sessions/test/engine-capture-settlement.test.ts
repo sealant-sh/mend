@@ -49,7 +49,7 @@ import {
   until,
 } from "./engine/capture-fixture.ts";
 import { signalled, signalledFixture, watched } from "./engine/clock-fixture.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   recordingProtocolHostLayer,
   sealantLaunchLayer,

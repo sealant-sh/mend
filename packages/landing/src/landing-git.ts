@@ -48,7 +48,7 @@ const agentHeadAsOf = (
 export const LandingGitColocatedLive: Layer.Layer<
   LandingGit,
   never,
-  Store | ChangeActions | ChangeActions | CheckpointsRepo
+  Store | ChangeActions | CheckpointsRepo
 > = Layer.effect(
   LandingGit,
   Effect.gen(function* () {

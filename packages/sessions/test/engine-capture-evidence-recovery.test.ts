@@ -30,7 +30,7 @@ import {
   shipHarnessCapture,
 } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
-import { engineServices, type EngineServices } from "./engine/engine-services.ts";
+import { engineServices } from "./engine/engine-services.ts";
 import {
   captureAnswer,
   drawnLine,

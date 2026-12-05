@@ -37,7 +37,7 @@ import type { CreateOptions, WorkspaceCaptureStatus } from "@sealant/sdk";
 import { Cause, Duration, Effect, Exit, Layer, Schedule, Schema } from "effect";
 
 import type { MemoryCaptureStore } from ".././capture-store-memory.ts";
-import { engineServices, type EngineServices } from "./engine-services.ts";
+import { engineServices } from "./engine-services.ts";
 import { captureAnswer, now, sealantLaunchLayer, setup, type World } from "./fixture.ts";
 
 /** Ubuntu without the Docker service: the image a Boat launch in these tests asks for. */

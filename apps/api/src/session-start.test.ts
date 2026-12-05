@@ -45,7 +45,7 @@ import {
   LaunchActions,
   SessionCreateActions,
 } from "@mend/sessions";
-import { engineServices, type EngineServices } from "@mend/sessions/testing";
+import { type EngineServices } from "@mend/sessions/testing";
 import { GitError } from "@mend/store";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Fiber, Layer } from "effect";

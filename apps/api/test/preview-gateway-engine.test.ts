@@ -19,7 +19,6 @@ import {
   withEngine,
   type World,
   engineServices,
-  type EngineServices,
 } from "@mend/sessions/testing";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer, Schedule } from "effect";
