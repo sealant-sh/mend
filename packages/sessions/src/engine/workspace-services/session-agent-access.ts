@@ -5,6 +5,7 @@ import {
   OrganizationMembersRepo,
   DopplerRepo,
   type OrganizationSettingsRepo,
+  type SessionLifecycleRepo,
 } from "@mend/db";
 import { type SessionId, type ProjectId } from "@mend/domain";
 import {
@@ -100,12 +101,12 @@ export class SessionAgentAccess extends Context.Service<
   static readonly make: Effect.Effect<
     SessionAgentAccessShape,
     never,
-    | SessionsRepo
     | DopplerRepo
     | ProjectsRepo
     | SecretCipher
     | SessionWords
     | OrganizationMembersRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const doppler = yield* DopplerRepo;
@@ -232,12 +233,12 @@ export class SessionAgentAccess extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     SessionAgentAccess,
     never,
-    | SessionsRepo
     | DopplerRepo
     | ProjectsRepo
     | SecretCipher
     | SessionWords
     | OrganizationMembersRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionAgentAccess,
@@ -257,5 +258,6 @@ export class SessionAgentAccess extends Context.Service<
         | ResourceRuntime
       )
     | OrganizationMembersRepo
+    | SessionLifecycleRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer))));
 }

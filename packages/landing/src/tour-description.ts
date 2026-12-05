@@ -56,11 +56,11 @@ export const LandingDescriptionsLive: Layer.Layer<
   | ChangeToursRepo
   | CheckpointsRepo
   | ProjectsRepo
-  | SessionsRepo
   | WorktreeChangesRepo
   | WorktreesRepo
   | LandingGit
   | PullRequests
+  | SessionsRepo
 > = Layer.effect(
   LandingDescriptions,
   Effect.gen(function* () {

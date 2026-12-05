@@ -11,6 +11,7 @@ export * from "./repos/session-history.ts";
 export * from "./repos/session-history/index.ts";
 export * from "./repos/imported-conversations.ts";
 export * from "./repos/agent-sessions.ts";
+export * from "./repos/agent-sessions/index.ts";
 export * from "./repos/brief-comments.ts";
 export * from "./repos/briefs.ts";
 export * from "./repos/capture-store.ts";

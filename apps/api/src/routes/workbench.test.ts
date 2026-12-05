@@ -22,6 +22,7 @@ import {
   SessionProcessesRepo,
   SessionRepositoriesRepo,
   SessionsRepo,
+  SessionListsRepo,
   SkillInvalidError,
   SkillsRepo,
   type SkillBundleInput,
@@ -32,6 +33,7 @@ import {
   RemovalFencesRepo,
   SettingsRepo,
   makeEventPublisherMemory,
+  SessionExecutorsRepo,
 } from "@mend/db";
 import {
   defaultWorkspaceImage,
@@ -254,17 +256,23 @@ const projectsLayer = (world: TestWorld): Layer.Layer<ProjectsRepo | ProjectSett
     }),
   );
 
-const sessionsLayer = (world: TestWorld): Layer.Layer<SessionsRepo> =>
-  Layer.mock(SessionsRepo, {
-    byId: (id) => {
-      const found = world.sessions.find((candidate) => candidate.id === id);
-      return found === undefined ? Effect.die(`Unknown test session ${id}`) : Effect.succeed(found);
-    },
-    listForProject: (projectId) =>
-      Effect.succeed(world.sessions.filter((candidate) => candidate.projectId === projectId)),
-    listForWorktree: (worktreeId) =>
-      Effect.succeed(world.sessions.filter((candidate) => candidate.worktreeId === worktreeId)),
-  });
+const sessionsLayer = (world: TestWorld): Layer.Layer<SessionsRepo | SessionListsRepo> =>
+  Layer.mergeAll(
+    Layer.mock(SessionsRepo, {
+      byId: (id) => {
+        const found = world.sessions.find((candidate) => candidate.id === id);
+        return found === undefined
+          ? Effect.die(`Unknown test session ${id}`)
+          : Effect.succeed(found);
+      },
+    }),
+    Layer.mock(SessionListsRepo, {
+      listForProject: (projectId) =>
+        Effect.succeed(world.sessions.filter((candidate) => candidate.projectId === projectId)),
+      listForWorktree: (worktreeId) =>
+        Effect.succeed(world.sessions.filter((candidate) => candidate.worktreeId === worktreeId)),
+    }),
+  );
 
 const worktreesLayer = (world: TestWorld): Layer.Layer<WorktreesRepo> =>
   Layer.mock(WorktreesRepo, {
@@ -350,6 +358,8 @@ type ProjectRouteServices =
   | UserGitAccessRepo
   | MendKeys
   | SessionsRepo
+  | SessionListsRepo
+  | SessionExecutorsRepo
   | SkillsRepo
   | WorktreeChangesRepo
   | SessionProcessesRepo
@@ -383,6 +393,7 @@ type UnusedProjectRouteServices = Exclude<
   | ProjectsRepo
   | ProjectSettingsRepo
   | SessionsRepo
+  | SessionListsRepo
   | WorktreeChangesRepo
   | SessionProcessesRepo
   | WorktreesRepo
@@ -391,6 +402,7 @@ type UnusedProjectRouteServices = Exclude<
 >;
 
 const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.mergeAll(
+  Layer.mock(SessionExecutorsRepo, {}),
   Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
   ResourceStatusReadsNone,
   Layer.mock(ProjectCreation, {}),

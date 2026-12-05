@@ -9,6 +9,7 @@ import {
   ProjectsRepo,
   WorktreeChangesRepo,
   SessionProcessesRepo,
+  SessionListsRepo,
   SessionsRepo,
   SettingsRepo,
 } from "@mend/db";
@@ -233,6 +234,7 @@ const logged = <E>(effect: Effect.Effect<void, E>) =>
 
 export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
   Effect.gen(function* () {
+    const sessionLists = yield* SessionListsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const changes = yield* WorktreeChangesRepo;
@@ -246,7 +248,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
     const jobs = yield* JobRunner;
 
     // Taken before the baseline: a session marked live above it was live while this worker ran.
-    const since = yield* sessions.liveMarkNow();
+    const since = yield* sessionLists.liveMarkNow();
     const seen = new Map<SessionId, SessionSeen>();
     // Passes a running job absorbed, per change: that job read an older diff, so each waits for it
     // to end. Held in memory: after a restart the diff is still unrecorded, so the next settle
@@ -485,7 +487,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
     });
 
     // Baseline: whatever exists right now settled before we were listening.
-    const active = yield* sessions.listActive();
+    const active = yield* sessionLists.listActive();
     for (const session of active) {
       const settled = settledAfter(undefined, yield* readingNow(session));
       seen.set(session.id, { settled, liveMark: session.liveMark });
@@ -515,7 +517,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
      */
     const resync = Effect.gen(function* () {
       const sessionIds = new Set<SessionId>(seen.keys());
-      for (const session of yield* sessions.listActive()) sessionIds.add(session.id);
+      for (const session of yield* sessionLists.listActive()) sessionIds.add(session.id);
       for (const sessionId of sessionIds) {
         yield* logged(observeOrForget(sessionId).pipe(Effect.annotateLogs({ sessionId })));
       }
@@ -540,7 +542,6 @@ export const ReviewPrepLive: Layer.Layer<
   never,
   never,
   | EventBus
-  | SessionsRepo
   | SessionProcessesRepo
   | ChangePassesRepo
   | WorktreeChangesRepo
@@ -550,6 +551,8 @@ export const ReviewPrepLive: Layer.Layer<
   | CaptureRuntime
   | JobRunner
   | CaptureSummariesRepo
+  | SessionListsRepo
+  | SessionsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;

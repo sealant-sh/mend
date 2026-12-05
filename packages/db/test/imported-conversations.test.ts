@@ -13,7 +13,8 @@ import {
   AgentConversationRepo,
   AgentConversationRepoLive,
 } from "../src/repos/agent-conversation.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { DevicesRepoLive } from "../src/repos/devices.ts";
 import {
   type ImportedConversation,
@@ -38,7 +39,7 @@ const dbLayer = MendDBLive.pipe(Layer.provideMerge(scratchLayer));
 const layer = Layer.mergeAll(
   ImportedConversationsRepoLive,
   AgentConversationRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   MemberRevocationsRepoLive.pipe(
     Layer.provide(Layer.mergeAll(UsersRepoLive, DevicesRepoLive, SlackLinksRepoLive)),
   ),

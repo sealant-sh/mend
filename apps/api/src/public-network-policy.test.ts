@@ -22,6 +22,7 @@ import {
   UserEvents,
   UserGitAccessRepo,
   UserGitAuthorRepo,
+  SessionLifecycleRepo,
 } from "@mend/db";
 import { makePublicNetwork, PublicOrigin } from "@mend/network";
 import { SealantClient } from "@mend/sealant";
@@ -138,6 +139,7 @@ const startServer = async () => {
       observeStream: () => (self) => self,
     }),
     Layer.mock(SessionsRepo, {}),
+    Layer.mock(SessionLifecycleRepo, {}),
     Layer.mock(SessionProcessesRepo, {}),
     Layer.mock(LaunchActions, {
       launchUnderWay: () => false,

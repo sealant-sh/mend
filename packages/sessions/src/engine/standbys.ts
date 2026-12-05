@@ -25,6 +25,12 @@ import type {
   SessionNotFoundError,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionLaunchRecordsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import { SessionsRepo, HotWorkspacesRepo, SessionChannelTokensRepo, WorktreesRepo } from "@mend/db";
 import { SealantWorkspaceId, SessionId } from "@mend/domain";
@@ -566,7 +572,15 @@ export class Standbys extends Context.Service<Standbys, StandbysShape>()(
   static readonly layer: Layer.Layer<
     Standbys,
     never,
-    StandbysRequirements | AgentMemoryHomesRepo | CaptureRetentionRepo
+    | StandbysRequirements
+    | AgentMemoryHomesRepo
+    | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionLaunchRecordsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = this.layerNoDeps.pipe(
     Layer.provide(
       Layer.mergeAll(

@@ -140,10 +140,10 @@ export const ProjectAccessLive: Layer.Layer<
   | ProjectsRepo
   | ServicesRepo
   | SessionProcessesRepo
-  | SessionsRepo
   | WorktreeChangesRepo
   | WorktreesRepo
   | OrganizationMembersRepo
+  | SessionsRepo
 > = Layer.effect(
   ProjectAccess,
   Effect.gen(function* () {

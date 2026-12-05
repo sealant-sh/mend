@@ -4,12 +4,17 @@ import type {
   HotWorkspacesRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   whileAdmittedOrRefused,
   dieOnAdmissionRefusal,
   type AdmissionRefusal,
-  SessionsRepo,
+  type SessionsRepo,
   type SessionProcessesRepo,
   ServiceForwardsRepo,
   CheckpointsRepo,
@@ -448,7 +453,6 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
-    | SessionsRepo
     | NetworkConfig
     | WorktreesRepo
     | SealantClient
@@ -464,6 +468,12 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     | WorktreeReads
     | AgentMemoryHomesRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, LeaseHolderFlushes.layer)),

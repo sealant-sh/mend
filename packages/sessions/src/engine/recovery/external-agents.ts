@@ -42,8 +42,15 @@ import type {
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
+  SessionListsRepo,
   SessionsRepo,
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
@@ -134,7 +141,6 @@ export class ExternalAgentObserver extends Context.Service<
   static readonly make: Effect.Effect<
     ExternalAgentObserverShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
@@ -143,10 +149,13 @@ export class ExternalAgentObserver extends Context.Service<
     | ExecutorLayouts
     | AgentEnds
     | SessionReconciles
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
+    const sessionLists = yield* SessionListsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
@@ -332,7 +341,7 @@ export class ExternalAgentObserver extends Context.Service<
           found.sections.workspace === "pending")
           ? null
           : found;
-      const members = yield* sessions.listForWorktree(session.worktreeId);
+      const members = yield* sessionLists.listForWorktree(session.worktreeId);
       const known = yield* processes.listForSessions(members.map((member) => member.id));
       const ownerOf = new Map(members.map((member) => [member.id, member.ownerUserId]));
       // The home is the worktree's, so siblings read the same transcripts: a conversation
@@ -504,7 +513,7 @@ export class ExternalAgentObserver extends Context.Service<
       observationPass += 1;
       const live = yield* processes.listLive();
       const sessionIds = new Set(live.map((row) => row.sessionId));
-      for (const settled of yield* sessions.listRecentlySettled()) {
+      for (const settled of yield* sessionLists.listRecentlySettled()) {
         sessionIds.add(settled.id);
       }
       for (const sessionId of sessionIds) {
@@ -527,7 +536,6 @@ export class ExternalAgentObserver extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     ExternalAgentObserver,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
@@ -536,11 +544,12 @@ export class ExternalAgentObserver extends Context.Service<
     | ExecutorLayouts
     | AgentEnds
     | SessionReconciles
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExternalAgentObserver,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -617,6 +626,14 @@ export class ExternalAgentObserver extends Context.Service<
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

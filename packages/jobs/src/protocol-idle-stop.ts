@@ -4,7 +4,8 @@ import {
   ServicesRepo,
   SessionControlEventsRepo,
   SessionProcessesRepo,
-  SessionsRepo,
+  SessionLifecycleRepo,
+  SessionListsRepo,
   WorktreesRepo,
 } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
@@ -87,13 +88,15 @@ export const ProtocolIdleStopLive: Layer.Layer<
   | ChangeActions
   | LaunchActions
   | SessionProcessesRepo
-  | SessionsRepo
   | WorktreesRepo
+  | SessionLifecycleRepo
+  | SessionListsRepo
 > = Layer.effect(
   ProtocolIdleStop,
   Effect.gen(function* () {
     const minutes = yield* protocolIdleStopMinutes;
-    const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
+    const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const conversations = yield* AgentConversationRepo;
     const services = yield* ServicesRepo;
@@ -191,10 +194,10 @@ export const ProtocolIdleStopLive: Layer.Layer<
         return false;
       }
       const retryBefore = new Date(nowMs - Duration.toMillis(IDLE_STOP_CLAIM_RETRY));
-      if (!(yield* sessions.claimIdleStop(session.id, retryBefore))) return false;
+      if (!(yield* sessionLifecycle.claimIdleStop(session.id, retryBefore))) return false;
       const stopped = yield* launchActions.stop(session.id, summary).pipe(Effect.exit);
       if (stopped._tag === "Failure") {
-        yield* sessions.releaseIdleStop(session.id);
+        yield* sessionLifecycle.releaseIdleStop(session.id);
         yield* Effect.logWarning("protocol idle stop: the stop failed").pipe(
           Effect.annotateLogs({ sessionId: session.id, cause: String(stopped.cause) }),
         );
@@ -227,7 +230,7 @@ export const ProtocolIdleStopLive: Layer.Layer<
         readonly rows: ReadonlyArray<SessionProcess>;
         readonly agent: SessionProcess;
       }> = [];
-      for (const session of yield* sessions.listUnsettled()) {
+      for (const session of yield* sessionLists.listUnsettled()) {
         const rows = yield* processes.listForSession(session.id);
         const agent = liveProtocolAgent(rows);
         if (agent !== null) candidates.push({ session, rows, agent });
@@ -241,7 +244,7 @@ export const ProtocolIdleStopLive: Layer.Layer<
       if (minutes <= 0 || candidates.length === 0) return [];
       const ids = candidates.map((candidate) => candidate.session.id);
       const liveCounts = yield* services.liveCountsForSessions(ids);
-      const terminalActivity = yield* sessions.terminalActivity(ids);
+      const terminalActivity = yield* sessionLifecycle.terminalActivity(ids);
       const stopped: Array<SessionId> = [];
       for (const { session, rows, agent } of candidates) {
         const done = yield* stopIfIdle(

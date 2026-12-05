@@ -7,7 +7,14 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionCaptureDrainsRepo } from "../src/repos/agent-sessions/session-capture-drains.ts";
+import { SessionCaptureObservationsRepo } from "../src/repos/agent-sessions/session-capture-observations.ts";
+import { SessionExecutorEvidenceRepo } from "../src/repos/agent-sessions/session-executor-evidence.ts";
+import { SessionExecutorsRepo } from "../src/repos/agent-sessions/session-executors.ts";
+import { SessionLaunchRecordsRepo } from "../src/repos/agent-sessions/session-launch-records.ts";
+import { SessionLifecycleRepo } from "../src/repos/agent-sessions/session-lifecycle.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -21,14 +28,26 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const reposLayer = SessionsRepoLive.pipe(
+const reposLayer = SessionReposLayer.pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
-const run = <A, E>(effect: Effect.Effect<A, E, SessionsRepo | SqlClient.SqlClient>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
+const run = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    | SessionsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionExecutorEvidenceRepo
+    | SqlClient.SqlClient
+  >,
+) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 
 const PROJECT = ProjectId.make("p-web");
 const WORKTREE = WorktreeId.make("wt-1");
@@ -105,23 +124,38 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const launch = JSON.stringify({ kind: "launch", argv: ["claude"], id: "launch-1" });
     const result = await run(
       Effect.gen(function* () {
+        const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
         const sessions = yield* SessionsRepo;
-        const wrote = yield* sessions.swapRelaunch(PICKUP, null, pickup);
+        const wrote = yield* sessionCaptureDrains.swapRelaunch(PICKUP, null, pickup);
         const planned = yield* sessions.byId(PICKUP);
-        const listed = (yield* sessions.listCaptureDrains()).map((session) => session.id);
+        const listed = (yield* sessionCaptureDrains.listCaptureDrains()).map(
+          (session) => session.id,
+        );
         // A second writer that read nothing planned is refused: the pickup stands.
-        const overNothing = yield* sessions.swapRelaunch(PICKUP, null, launch);
-        const relaunchOverNothing = yield* sessions.planRelaunch(PICKUP, null, launch, at);
-        const afterRefused = yield* sessions.relaunchOf(PICKUP);
+        const overNothing = yield* sessionCaptureDrains.swapRelaunch(PICKUP, null, launch);
+        const relaunchOverNothing = yield* sessionCaptureDrains.planRelaunch(
+          PICKUP,
+          null,
+          launch,
+          at,
+        );
+        const afterRefused = yield* sessionCaptureDrains.relaunchOf(PICKUP);
         // One that read the pickup replaces it.
-        const relaunchOverPickup = yield* sessions.planRelaunch(PICKUP, pickup, launch, at);
-        const replaced = yield* sessions.relaunchOf(PICKUP);
+        const relaunchOverPickup = yield* sessionCaptureDrains.planRelaunch(
+          PICKUP,
+          pickup,
+          launch,
+          at,
+        );
+        const replaced = yield* sessionCaptureDrains.relaunchOf(PICKUP);
         // The pickup's own clear no longer matches: the launch's plan stands.
-        const staleClear = yield* sessions.swapRelaunch(PICKUP, pickup, null);
-        const afterStaleClear = yield* sessions.relaunchOf(PICKUP);
-        const clear = yield* sessions.swapRelaunch(PICKUP, launch, null);
-        yield* sessions.endCaptureDrain(PICKUP);
-        const listedAfterClear = (yield* sessions.listCaptureDrains()).map((session) => session.id);
+        const staleClear = yield* sessionCaptureDrains.swapRelaunch(PICKUP, pickup, null);
+        const afterStaleClear = yield* sessionCaptureDrains.relaunchOf(PICKUP);
+        const clear = yield* sessionCaptureDrains.swapRelaunch(PICKUP, launch, null);
+        yield* sessionCaptureDrains.endCaptureDrain(PICKUP);
+        const listedAfterClear = (yield* sessionCaptureDrains.listCaptureDrains()).map(
+          (session) => session.id,
+        );
         return {
           wrote,
           drain: planned.captureDrain,
@@ -134,7 +168,7 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
           staleClear,
           afterStaleClear,
           clear,
-          resumeAfterClear: yield* sessions.relaunchOf(PICKUP),
+          resumeAfterClear: yield* sessionCaptureDrains.relaunchOf(PICKUP),
           listedAfterClear: listedAfterClear.includes(PICKUP),
         };
       }),
@@ -162,17 +196,18 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const launch = JSON.stringify({ kind: "launch", argv: ["claude"], id: "launch-2" });
     const result = await run(
       Effect.gen(function* () {
+        const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
         const sessions = yield* SessionsRepo;
-        const planned = yield* sessions.planRelaunch(REMOVED, null, launch, at);
+        const planned = yield* sessionCaptureDrains.planRelaunch(REMOVED, null, launch, at);
         yield* sessions.remove(REMOVED);
         return {
           planned,
-          read: yield* sessions.relaunchOf(REMOVED),
+          read: yield* sessionCaptureDrains.relaunchOf(REMOVED),
           // What either writer would try next, from what it read before the removal or after.
-          swapFromRead: yield* sessions.swapRelaunch(REMOVED, launch, pickup),
-          swapFromNothing: yield* sessions.swapRelaunch(REMOVED, null, pickup),
-          planFromRead: yield* sessions.planRelaunch(REMOVED, launch, launch, at),
-          planFromNothing: yield* sessions.planRelaunch(REMOVED, null, launch, at),
+          swapFromRead: yield* sessionCaptureDrains.swapRelaunch(REMOVED, launch, pickup),
+          swapFromNothing: yield* sessionCaptureDrains.swapRelaunch(REMOVED, null, pickup),
+          planFromRead: yield* sessionCaptureDrains.planRelaunch(REMOVED, launch, launch, at),
+          planFromNothing: yield* sessionCaptureDrains.planRelaunch(REMOVED, null, launch, at),
         };
       }),
     );
@@ -192,15 +227,18 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const t2 = new Date("2026-09-27T10:15:00.000Z");
     const result = await run(
       Effect.gen(function* () {
+        const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
+        const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
+        const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
         const sessions = yield* SessionsRepo;
-        yield* sessions.setExecutorStartedAt(DRAINING, t0);
-        yield* sessions.beginCaptureDrain(DRAINING, "stop", t0);
+        yield* sessionLaunchRecords.setExecutorStartedAt(DRAINING, t0);
+        yield* sessionCaptureDrains.beginCaptureDrain(DRAINING, "stop", t0);
         // A relaunch behind the stop is asked explicitly; the drain's history stands.
-        yield* sessions.planRelaunch(DRAINING, null, "claude", t1);
+        yield* sessionCaptureDrains.planRelaunch(DRAINING, null, "claude", t1);
         // A sweep's stop after it (a restart's settle) does not turn the relaunch into a stop.
-        yield* sessions.beginCaptureDrain(DRAINING, "stop", t2);
-        const resumeAsked = yield* sessions.relaunchOf(DRAINING);
-        yield* sessions.recordCaptureObservation(DRAINING, {
+        yield* sessionCaptureDrains.beginCaptureDrain(DRAINING, "stop", t2);
+        const resumeAsked = yield* sessionCaptureDrains.relaunchOf(DRAINING);
+        yield* sessionCaptureObservations.recordCaptureObservation(DRAINING, {
           pending: 3,
           pendingBytes: null,
           refused: null,
@@ -208,21 +246,25 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
           observedAt: t1,
         });
         const asked = yield* sessions.byId(DRAINING);
-        const listed = (yield* sessions.listCaptureDrains()).map((session) => session.id);
-        const firstStall = yield* sessions.markCaptureNotSaved(DRAINING, t2);
-        const secondStall = yield* sessions.markCaptureNotSaved(DRAINING, t2);
+        const listed = (yield* sessionCaptureDrains.listCaptureDrains()).map(
+          (session) => session.id,
+        );
+        const firstStall = yield* sessionCaptureObservations.markCaptureNotSaved(DRAINING, t2);
+        const secondStall = yield* sessionCaptureObservations.markCaptureNotSaved(DRAINING, t2);
         const stalled = yield* sessions.byId(DRAINING);
-        yield* sessions.recordCaptureDrainProgress(DRAINING, t2);
+        yield* sessionCaptureDrains.recordCaptureDrainProgress(DRAINING, t2);
         const moving = yield* sessions.byId(DRAINING);
-        yield* sessions.endCaptureDrain(DRAINING);
+        yield* sessionCaptureDrains.endCaptureDrain(DRAINING);
         const ended = yield* sessions.byId(DRAINING);
         // The drain ended; the relaunch is still to run, and the reaper lists it until it has.
-        const listedAfterEnd = (yield* sessions.listCaptureDrains()).map((session) => session.id);
-        const resumeAfterEnd = yield* sessions.relaunchOf(DRAINING);
-        yield* sessions.clearRelaunch(DRAINING);
-        const listedAfterClear = (yield* sessions.listCaptureDrains()).length;
+        const listedAfterEnd = (yield* sessionCaptureDrains.listCaptureDrains()).map(
+          (session) => session.id,
+        );
+        const resumeAfterEnd = yield* sessionCaptureDrains.relaunchOf(DRAINING);
+        yield* sessionCaptureDrains.clearRelaunch(DRAINING);
+        const listedAfterClear = (yield* sessionCaptureDrains.listCaptureDrains()).length;
         // Nothing to mark once no drain is under way.
-        const afterEnd = yield* sessions.markCaptureNotSaved(DRAINING, t2);
+        const afterEnd = yield* sessionCaptureObservations.markCaptureNotSaved(DRAINING, t2);
         return {
           asked,
           listed,
@@ -283,26 +325,28 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const t0 = new Date("2026-09-27T11:00:00.000Z");
     const result = await run(
       Effect.gen(function* () {
+        const sessionLifecycle = yield* SessionLifecycleRepo;
         const sessions = yield* SessionsRepo;
+        const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
         // Settled first (the agent's own exit), then the sweep's stop drain begins: unsettled.
-        yield* sessions.settle(STOPPING, "completed", "exited with code 0");
+        yield* sessionLifecycle.settle(STOPPING, "completed", "exited with code 0");
         const settledFirst = yield* sessions.byId(STOPPING);
-        yield* sessions.beginCaptureDrain(STOPPING, "stop", t0);
+        yield* sessionCaptureDrains.beginCaptureDrain(STOPPING, "stop", t0);
         const draining = yield* sessions.byId(STOPPING);
         // Any settle while the stop drain holds it keeps it `stopping`.
-        yield* sessions.settle(STOPPING, "stopped", null);
+        yield* sessionLifecycle.settle(STOPPING, "stopped", null);
         const held = yield* sessions.byId(STOPPING);
         // The drain ends once the termination is observed: now it settles.
-        yield* sessions.endCaptureDrain(STOPPING);
-        yield* sessions.settle(STOPPING, "completed", "exited with code 0");
+        yield* sessionCaptureDrains.endCaptureDrain(STOPPING);
+        yield* sessionLifecycle.settle(STOPPING, "completed", "exited with code 0");
         const settled = yield* sessions.byId(STOPPING);
         // A relaunch drain is not a stop: a settle while it runs settles.
-        yield* sessions.reopen(STOPPING, "running");
-        yield* sessions.planRelaunch(STOPPING, null, "claude", t0);
-        yield* sessions.settle(STOPPING, "failed", "resume failed");
+        yield* sessionLifecycle.reopen(STOPPING, "running");
+        yield* sessionCaptureDrains.planRelaunch(STOPPING, null, "claude", t0);
+        yield* sessionLifecycle.settle(STOPPING, "failed", "resume failed");
         const relaunching = yield* sessions.byId(STOPPING);
         // The owner's stop turns it into a stop drain: unsettled again.
-        yield* sessions.stopCaptureDrain(STOPPING);
+        yield* sessionCaptureDrains.stopCaptureDrain(STOPPING);
         const stopped = yield* sessions.byId(STOPPING);
         return { settledFirst, draining, held, settled, relaunching, stopped };
       }),
@@ -327,34 +371,40 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const t2 = new Date("2026-09-27T16:40:02.000Z");
     const result = await run(
       Effect.gen(function* () {
+        const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
         const sessions = yield* SessionsRepo;
-        yield* sessions.recordCaptureObservation(FAILING, {
+        const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
+        const sessionLifecycle = yield* SessionLifecycleRepo;
+        yield* sessionCaptureObservations.recordCaptureObservation(FAILING, {
           ...observed(t0),
           failing: { since: t0, error: "EIO: tree/db.sqlite" },
         });
         // A later reading of the same failure keeps when it started, and its latest error.
-        yield* sessions.recordCaptureObservation(FAILING, {
+        yield* sessionCaptureObservations.recordCaptureObservation(FAILING, {
           ...observed(t1),
           failing: { since: t1, error: "EIO: tree/db.sqlite (2)" },
         });
         const failing = yield* sessions.byId(FAILING);
         // A reading that says nothing of snaps leaves it as it was.
-        yield* sessions.recordCaptureObservation(FAILING, observed(t1));
+        yield* sessionCaptureObservations.recordCaptureObservation(FAILING, observed(t1));
         const unsaid = yield* sessions.byId(FAILING);
-        yield* sessions.recordCaptureObservation(FAILING, { ...observed(t1), failing: null });
+        yield* sessionCaptureObservations.recordCaptureObservation(FAILING, {
+          ...observed(t1),
+          failing: null,
+        });
         const recovered = yield* sessions.byId(FAILING);
         // A final flush's incomplete reason carries what sealantd named behind it.
-        yield* sessions.beginCaptureDrain(FAILING, "stop", t1);
-        yield* sessions.recordCaptureObservation(FAILING, {
+        yield* sessionCaptureDrains.beginCaptureDrain(FAILING, "stop", t1);
+        yield* sessionCaptureObservations.recordCaptureObservation(FAILING, {
           ...observed(t1),
           failing: { since: t1, error: "EACCES" },
           incompleteReason: "snapshot-failed",
           incompleteDetail: "EACCES · unreadable tree/secrets.pem",
         });
         const kept = yield* sessions.byId(FAILING);
-        yield* sessions.endCaptureDrain(FAILING, { at: t2, by: "Ada Lovelace" });
+        yield* sessionCaptureDrains.endCaptureDrain(FAILING, { at: t2, by: "Ada Lovelace" });
         const discarded = yield* sessions.byId(FAILING);
-        yield* sessions.reopen(FAILING, "running");
+        yield* sessionLifecycle.reopen(FAILING, "running");
         const reopened = yield* sessions.byId(FAILING);
         return { failing, unsaid, recovered, kept, discarded, reopened };
       }),
@@ -385,16 +435,27 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     };
     const result = await run(
       Effect.gen(function* () {
+        const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
         const sessions = yield* SessionsRepo;
-        yield* sessions.recordCaptureObservation(FAILING, { ...observed(t1), overdue });
+        const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
+        yield* sessionCaptureObservations.recordCaptureObservation(FAILING, {
+          ...observed(t1),
+          overdue,
+        });
         const shown = yield* sessions.byId(FAILING);
-        yield* sessions.recordCaptureObservation(FAILING, observed(t1));
+        yield* sessionCaptureObservations.recordCaptureObservation(FAILING, observed(t1));
         const unsaid = yield* sessions.byId(FAILING);
-        yield* sessions.recordCaptureObservation(FAILING, { ...observed(t1), overdue: null });
+        yield* sessionCaptureObservations.recordCaptureObservation(FAILING, {
+          ...observed(t1),
+          overdue: null,
+        });
         const ended = yield* sessions.byId(FAILING);
-        yield* sessions.recordCaptureObservation(FAILING, { ...observed(t1), overdue });
-        yield* sessions.beginCaptureDrain(FAILING, "stop", t1);
-        yield* sessions.endCaptureDrain(FAILING);
+        yield* sessionCaptureObservations.recordCaptureObservation(FAILING, {
+          ...observed(t1),
+          overdue,
+        });
+        yield* sessionCaptureDrains.beginCaptureDrain(FAILING, "stop", t1);
+        yield* sessionCaptureDrains.endCaptureDrain(FAILING);
         const gone = yield* sessions.byId(FAILING);
         return { shown, unsaid, ended, gone };
       }),
@@ -415,7 +476,7 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const t0 = new Date("2026-09-28T10:00:00.000Z");
     const result = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionExecutorsRepo;
         yield* sessions.recordExecutorCreate(STOPPING, "launch:k1");
         const pending = yield* sessions.executorCreateOf(STOPPING);
         const listed = yield* sessions.listExecutorCreates();
@@ -455,22 +516,23 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const t1 = new Date("2026-09-27T19:49:26.000Z");
     const result = await run(
       Effect.gen(function* () {
+        const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
         const sessions = yield* SessionsRepo;
-        const before = yield* sessions.captureSavedOf(STOPPING);
-        yield* sessions.recordCaptureSaved(STOPPING, {
+        const before = yield* sessionCaptureObservations.captureSavedOf(STOPPING);
+        yield* sessionCaptureObservations.recordCaptureSaved(STOPPING, {
           workspaceId: "ws-1",
           at: t0,
           n: 21,
           epoch: 3,
         });
-        const first = yield* sessions.captureSavedOf(STOPPING);
-        yield* sessions.recordCaptureSaved(STOPPING, {
+        const first = yield* sessionCaptureObservations.captureSavedOf(STOPPING);
+        yield* sessionCaptureObservations.recordCaptureSaved(STOPPING, {
           workspaceId: "ws-1",
           at: t1,
           n: null,
           epoch: null,
         });
-        const latest = yield* sessions.captureSavedOf(STOPPING);
+        const latest = yield* sessionCaptureObservations.captureSavedOf(STOPPING);
         // Bookkeeping: the session row reads as it did.
         const row = yield* sessions.byId(STOPPING);
         return { before, first, latest, keys: Object.keys(row) };
@@ -487,20 +549,21 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const t1 = new Date("2026-09-28T00:00:31.000Z");
     const result = await run(
       Effect.gen(function* () {
+        const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
         const sessions = yield* SessionsRepo;
-        const before = yield* sessions.captureUnsavedOf(STOPPING);
-        yield* sessions.recordCaptureUnsaved(STOPPING, {
+        const before = yield* sessionCaptureObservations.captureUnsavedOf(STOPPING);
+        yield* sessionCaptureObservations.recordCaptureUnsaved(STOPPING, {
           workspaceId: "ws-1",
           at: t0,
           words: "4.1 KB pending",
         });
-        const first = yield* sessions.captureUnsavedOf(STOPPING);
-        yield* sessions.recordCaptureUnsaved(STOPPING, {
+        const first = yield* sessionCaptureObservations.captureUnsavedOf(STOPPING);
+        yield* sessionCaptureObservations.recordCaptureUnsaved(STOPPING, {
           workspaceId: "ws-1",
           at: t1,
           words: "incomplete · changed",
         });
-        const latest = yield* sessions.captureUnsavedOf(STOPPING);
+        const latest = yield* sessionCaptureObservations.captureUnsavedOf(STOPPING);
         const row = yield* sessions.byId(STOPPING);
         return { before, first, latest, keys: Object.keys(row) };
       }),
@@ -518,15 +581,16 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const at = new Date("2026-11-16T00:49:46.000Z");
     const result = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
+        const sessionExecutorEvidence = yield* SessionExecutorEvidenceRepo;
         const sql = yield* SqlClient.SqlClient;
-        yield* sessions.recordCaptureSaved(STOPPING, {
+        yield* sessionCaptureObservations.recordCaptureSaved(STOPPING, {
           workspaceId: "ws-standby",
           at,
           n: null,
           epoch: placeholder,
         });
-        yield* sessions.recordExecutorEvidence("ws-standby", {
+        yield* sessionExecutorEvidence.recordExecutorEvidence("ws-standby", {
           worktreeId: WORKTREE,
           launchId: "standby:s-stopping",
           saved: {
@@ -544,8 +608,8 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
         const homes = yield* sql<{ readonly pending_epoch: string | number }>`
           SELECT pending_epoch FROM agent_memory_homes WHERE worktree_id = ${WORKTREE}`;
         return {
-          session: yield* sessions.captureSavedOf(STOPPING),
-          evidence: yield* sessions.executorEvidenceOf("ws-standby"),
+          session: yield* sessionCaptureObservations.captureSavedOf(STOPPING),
+          evidence: yield* sessionExecutorEvidence.executorEvidenceOf("ws-standby"),
           home: Number(homes[0]?.pending_epoch),
         };
       }),
@@ -562,7 +626,7 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const skewed = new Date("2026-09-28T00:05:00.000Z");
     const result = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionExecutorEvidenceRepo;
         const sql = yield* SqlClient.SqlClient;
         const before = yield* sessions.executorEvidenceOf("ws-shared");
         // The holder's own complete answer, then a joined session's unsaved answer of the same
@@ -685,6 +749,7 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const unanswered = await run(
       Effect.gen(function* () {
         const sessions = yield* SessionsRepo;
+        const sessionExecutorEvidence = yield* SessionExecutorEvidenceRepo;
         yield* sessions.create({
           id: FENCED,
           projectId: PROJECT,
@@ -699,10 +764,10 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
           ownerUserId: "alice",
           origin: "mend",
         });
-        const ticket = yield* sessions.openEvidenceFence("ws-fenced", "engine-a");
-        const during = yield* sessions.evidenceFenced("ws-fenced");
-        yield* sessions.closeEvidenceFence(ticket, "unanswered");
-        return { during, after: yield* sessions.evidenceFenced("ws-fenced") };
+        const ticket = yield* sessionExecutorEvidence.openEvidenceFence("ws-fenced", "engine-a");
+        const during = yield* sessionExecutorEvidence.evidenceFenced("ws-fenced");
+        yield* sessionExecutorEvidence.closeEvidenceFence(ticket, "unanswered");
+        return { during, after: yield* sessionExecutorEvidence.evidenceFenced("ws-fenced") };
       }),
     );
     expect(unanswered).toEqual({ during: true, after: false });
@@ -710,7 +775,7 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     // gone): nothing of it is written, and the fence stays, unpublished.
     const failed = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionExecutorEvidenceRepo;
         const ticket = yield* sessions.openEvidenceFence("ws-fenced", "engine-a");
         const exit = yield* Effect.exit(
           sessions.publishExecutorReading(reading(ticket, "engine-a", WorktreeId.make("wt-gone"))),
@@ -724,11 +789,12 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     // answer; the executor holds no evidence.
     const restarted = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessionExecutorEvidence = yield* SessionExecutorEvidenceRepo;
+        const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
         return {
-          fenced: yield* sessions.evidenceFenced("ws-fenced"),
-          unsaved: yield* sessions.captureUnsavedOf(FENCED),
-          evidence: yield* sessions.executorEvidenceOf("ws-fenced"),
+          fenced: yield* sessionExecutorEvidence.evidenceFenced("ws-fenced"),
+          unsaved: yield* sessionCaptureObservations.captureUnsavedOf(FENCED),
+          evidence: yield* sessionExecutorEvidence.executorEvidenceOf("ws-fenced"),
         };
       }),
     );
@@ -737,21 +803,23 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     // the unpublished fence goes with it, its own in-flight one stays until it returns.
     const published = await run(
       Effect.gen(function* () {
+        const sessionExecutorEvidence = yield* SessionExecutorEvidenceRepo;
+        const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
         const sessions = yield* SessionsRepo;
-        const inFlight = yield* sessions.openEvidenceFence("ws-fenced", "engine-b");
-        const ticket = yield* sessions.openEvidenceFence("ws-fenced", "engine-b");
-        const version = yield* sessions.publishExecutorReading(
+        const inFlight = yield* sessionExecutorEvidence.openEvidenceFence("ws-fenced", "engine-b");
+        const ticket = yield* sessionExecutorEvidence.openEvidenceFence("ws-fenced", "engine-b");
+        const version = yield* sessionExecutorEvidence.publishExecutorReading(
           reading(ticket, "engine-b", WORKTREE),
         );
-        const whileInFlight = yield* sessions.evidenceFenced("ws-fenced");
-        yield* sessions.closeEvidenceFence(inFlight, "unanswered");
+        const whileInFlight = yield* sessionExecutorEvidence.evidenceFenced("ws-fenced");
+        yield* sessionExecutorEvidence.closeEvidenceFence(inFlight, "unanswered");
         return {
           version,
           whileInFlight,
-          fenced: yield* sessions.evidenceFenced("ws-fenced"),
-          unsaved: yield* sessions.captureUnsavedOf(FENCED),
-          position: yield* sessions.captureObservedPositionOf(FENCED),
-          evidence: yield* sessions.executorEvidenceOf("ws-fenced"),
+          fenced: yield* sessionExecutorEvidence.evidenceFenced("ws-fenced"),
+          unsaved: yield* sessionCaptureObservations.captureUnsavedOf(FENCED),
+          position: yield* sessionCaptureObservations.captureObservedPositionOf(FENCED),
+          evidence: yield* sessionExecutorEvidence.executorEvidenceOf("ws-fenced"),
           session: yield* sessions.byId(FENCED),
         };
       }),
@@ -781,7 +849,7 @@ describe.skipIf(postgres.skip)("a session's capture drain, in Postgres", () => {
     const at = new Date("2026-09-28T00:05:00Z");
     const result = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionExecutorEvidenceRepo;
         // Boot A seals at observation 100 (its completed final flush).
         yield* sessions.recordExecutorEvidence(workspaceId, {
           worktreeId: WORKTREE,
@@ -938,13 +1006,25 @@ describe.skipIf(postgres.skip)("migration 0090 over rows written before it", () 
     url.pathname = `/${LEGACY_DB}`;
     return url.toString();
   })();
-  const legacyLayer = SessionsRepoLive.pipe(
+  const legacyLayer = SessionReposLayer.pipe(
     Layer.provideMerge(
       MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(legacyUrl) }))),
     ),
   );
-  const legacy = <A, E>(effect: Effect.Effect<A, E, SessionsRepo | SqlClient.SqlClient>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(legacyLayer), Effect.scoped));
+  const legacy = <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      | SessionsRepo
+      | SessionCaptureDrainsRepo
+      | SessionLaunchRecordsRepo
+      | SessionCaptureObservationsRepo
+      | SessionLifecycleRepo
+      | SessionExecutorsRepo
+      | SessionExecutorEvidenceRepo
+      | SqlClient.SqlClient
+    >,
+  ) => Effect.runPromise(effect.pipe(Effect.provide(legacyLayer), Effect.scoped));
 
   beforeAll(async () => {
     await withAdmin(
@@ -968,7 +1048,7 @@ describe.skipIf(postgres.skip)("migration 0090 over rows written before it", () 
     const result = await legacy(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionExecutorEvidenceRepo;
         const ordered = Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b));
         for (const [name, migration] of ordered) {
           if (name.localeCompare("0090") >= 0) continue;
@@ -1034,13 +1114,25 @@ describe.skipIf(postgres.skip)("migration 0223 over sessions settled before it",
     url.pathname = `/${LEGACY_DB}`;
     return url.toString();
   })();
-  const legacyLayer = SessionsRepoLive.pipe(
+  const legacyLayer = SessionReposLayer.pipe(
     Layer.provideMerge(
       MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(legacyUrl) }))),
     ),
   );
-  const legacy = <A, E>(effect: Effect.Effect<A, E, SessionsRepo | SqlClient.SqlClient>) =>
-    Effect.runPromise(effect.pipe(Effect.provide(legacyLayer), Effect.scoped));
+  const legacy = <A, E>(
+    effect: Effect.Effect<
+      A,
+      E,
+      | SessionsRepo
+      | SessionCaptureDrainsRepo
+      | SessionLaunchRecordsRepo
+      | SessionCaptureObservationsRepo
+      | SessionLifecycleRepo
+      | SessionExecutorsRepo
+      | SessionExecutorEvidenceRepo
+      | SqlClient.SqlClient
+    >,
+  ) => Effect.runPromise(effect.pipe(Effect.provide(legacyLayer), Effect.scoped));
 
   beforeAll(async () => {
     await withAdmin(

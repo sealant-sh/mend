@@ -6,7 +6,7 @@ import {
   ProjectEnvironmentRepo,
   ProjectSecretsRepo,
   ProjectClusterBindingsRepo,
-  SessionsRepo,
+  SessionListsRepo,
   LinuxIdentitiesRepo,
   type ProjectsRepo,
   type WorktreesRepo,
@@ -24,6 +24,12 @@ import {
   type UserAgentLoginsRepo,
   type OrganizationSettingsRepo,
   type OrganizationMembersRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionsRepo,
 } from "@mend/db";
 import { type SessionId, type WorktreeId } from "@mend/domain";
 import {
@@ -222,7 +228,6 @@ export class WorkspaceLaunchInputs extends Context.Service<
   static readonly make: Effect.Effect<
     WorkspaceLaunchInputsShape,
     never,
-    | SessionsRepo
     | PersonDotfiles
     | SkillsRepo
     | ReferencesRepo
@@ -237,8 +242,9 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | ExecutorWiring
     | LinkedProjects
     | LinuxIdentitiesRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const harnessLayouts = yield* LinuxIdentitiesRepo;
     const { dotfilesNotPerPerson, resolveDotfiles } = yield* PersonDotfiles;
     const skillsRepo = yield* SkillsRepo;
@@ -620,7 +626,6 @@ export class WorkspaceLaunchInputs extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceLaunchInputs,
     never,
-    | SessionsRepo
     | PersonDotfiles
     | SkillsRepo
     | ReferencesRepo
@@ -635,6 +640,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | ExecutorWiring
     | LinkedProjects
     | LinuxIdentitiesRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorkspaceLaunchInputs,
@@ -670,7 +676,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
     | SessionRepository
     | UserAgentLoginsRepo
     | (
-        | SessionsRepo
+        | SessionListsRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo
@@ -679,6 +685,12 @@ export class WorkspaceLaunchInputs extends Context.Service<
       )
     | OrganizationMembersRepo
     | LinuxIdentitiesRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

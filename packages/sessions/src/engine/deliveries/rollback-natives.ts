@@ -53,6 +53,12 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SessionProcessId, SealantRunId } from "@mend/domain";
 import {
@@ -524,6 +530,12 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | AgentMemoryHomesRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

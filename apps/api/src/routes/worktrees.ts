@@ -18,7 +18,7 @@ import {
 } from "@mend/api-contracts";
 import {
   PreviewsRepo,
-  SessionsRepo,
+  SessionListsRepo,
   ServicesRepo,
   SessionProcessesRepo,
   CheckpointsRepo,
@@ -224,7 +224,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             code: "forbidden",
             message: "Only the change's owner pulls into its worktree.",
           });
-        const [session] = yield* (yield* SessionsRepo).listForWorktree(worktree.id);
+        const [session] = yield* (yield* SessionListsRepo).listForWorktree(worktree.id);
         if (session === undefined)
           return yield* new WorktreeGitRefused({
             code: "unavailable",
@@ -256,7 +256,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             code: "forbidden",
             message: "Only the change's owner commits its work.",
           });
-        const [session] = yield* (yield* SessionsRepo).listForWorktree(worktree.id);
+        const [session] = yield* (yield* SessionListsRepo).listForWorktree(worktree.id);
         if (session === undefined)
           return yield* new WorktreeGitRefused({
             code: "unavailable",
@@ -300,7 +300,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
             code: "forbidden",
             message: "Only the change's owner changes its branch.",
           });
-        const [session] = yield* (yield* SessionsRepo).listForWorktree(worktree.id);
+        const [session] = yield* (yield* SessionListsRepo).listForWorktree(worktree.id);
         if (session === undefined)
           return yield* new WorktreeGitRefused({
             code: "unavailable",
@@ -359,7 +359,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
     .handle("list", ({ params }) =>
       Effect.gen(function* () {
         const worktrees = yield* WorktreesRepo;
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionListsRepo;
         const changes = yield* WorktreeChangesRepo;
         const processes = yield* SessionProcessesRepo;
         yield* (yield* ProjectAccess).project(params.id);
@@ -592,7 +592,7 @@ export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (ha
     )
     .handle("detail", ({ params }) =>
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionListsRepo;
         const changes = yield* WorktreeChangesRepo;
         const checkpoints = yield* CheckpointsRepo;
         const processes = yield* SessionProcessesRepo;

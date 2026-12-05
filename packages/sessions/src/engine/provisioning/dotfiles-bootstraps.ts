@@ -1,8 +1,13 @@
 import {
-  SessionsRepo,
+  SessionLaunchRecordsRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserGitAuthorRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
+  type SessionsRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
@@ -151,10 +156,10 @@ export class DotfilesBootstraps extends Context.Service<
   static readonly make: Effect.Effect<
     DotfilesBootstrapsShape,
     never,
-    Scope.Scope | SessionsRepo | SessionWords | ExecutorPickups
+    Scope.Scope | SessionWords | ExecutorPickups | SessionLaunchRecordsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionLaunchRecordsRepo;
     const { noteLaunchWords, replaceLaunchWords } = yield* SessionWords;
     const { execAsPerson } = yield* ExecutorPickups;
 
@@ -401,13 +406,13 @@ export class DotfilesBootstraps extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     DotfilesBootstraps,
     never,
-    SessionsRepo | SessionWords | ExecutorPickups
+    SessionWords | ExecutorPickups | SessionLaunchRecordsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     DotfilesBootstraps,
     never,
     | (
-        | SessionsRepo
+        | SessionLaunchRecordsRepo
         | SealantClient
         | ResourceRuntime
         | CaptureDrainPolicy
@@ -419,6 +424,11 @@ export class DotfilesBootstraps extends Context.Service<
       )
     | SessionChannelTokensRepo
     | UserGitAuthorRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(ExecutorPickups.layer, SessionWords.layer))),
   );

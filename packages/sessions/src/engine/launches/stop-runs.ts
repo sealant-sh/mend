@@ -2,6 +2,8 @@ import {
   SessionNotFoundError,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
   SessionRunsRepo,
   AgentConversationRepo,
   ServiceForwardsRepo,
@@ -51,6 +53,11 @@ import {
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -147,7 +154,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionScopeRegistry
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
@@ -164,6 +170,9 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionReconciles
     | AgentEnds
     | WorkspaceTermination
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -175,6 +184,8 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     const conversations = yield* AgentConversationRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const serviceForwards = yield* ServiceForwardsRepo;
@@ -244,7 +255,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
       // anything ends: a process exiting under the stop's drain, or the drain's end, settles the
       // session too, and each settle then writes these words in place of its own (box,
       // 0.37.0-next.1396.preview.195: a racing settle left an idle stop reading `stopped`).
-      if (summary !== null) yield* sessions.setStopSummary(sessionId, summary);
+      if (summary !== null) yield* sessionLifecycle.setStopSummary(sessionId, summary);
       // The owner's Stop beats a replacement or a planned relaunch from the moment it is asked,
       // not from when its closes return (review 4 of mend#558, P2): a replacement that saves
       // and ends meanwhile launches nothing. Withdrawn only if the close is refused below. The
@@ -302,7 +313,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
         if (held === 0) {
           drainEndsExecutor = true;
           beganDrain = session.captureDrain === null;
-          yield* sessions.beginCaptureDrain(
+          yield* sessionCaptureDrains.beginCaptureDrain(
             sessionId,
             "stop",
             new Date(clock.currentTimeMillisUnsafe()),
@@ -382,7 +393,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
         // and so do their guards.
         if (beganDrain) yield* endDrain(sessionId);
         // Nothing stopped: the session does not read this stop's words.
-        if (summary !== null) yield* sessions.setStopSummary(sessionId, null);
+        if (summary !== null) yield* sessionLifecycle.setStopSummary(sessionId, null);
         // Its guards go only if no other Stop of the session is still under way; the count
         // itself is released once, as this stop ends (`stop`).
         if (guardedReplacement && sessionScopes.peek(sessionId).stopsAsked <= 1) {
@@ -396,8 +407,8 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
         // Marked before the clear: a replacement's pickup whose plan lands after it takes
         // that plan back off (`pickUpReplaced`).
         if (replacing.has(sessionId)) stoppedDuringReplacement.add(sessionId);
-        yield* sessions.clearRelaunch(sessionId);
-        yield* sessions.stopCaptureDrain(sessionId);
+        yield* sessionCaptureDrains.clearRelaunch(sessionId);
+        yield* sessionCaptureDrains.stopCaptureDrain(sessionId);
         // A replacement or relaunch this stop beat saved and ended its executor while the close
         // was under way: its drain is over and launches nothing, so no drain end settles the
         // session. This stop does, once nothing of it is live and the executor's end is
@@ -463,12 +474,12 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
         yield* Effect.logWarning("session engine: stop healed an active-but-settled row").pipe(
           Effect.annotateLogs({ sessionId, settledAt: String(afterSettle.settledAt) }),
         );
-        yield* sessions.setStatus(sessionId, "stopped", [afterSettle.status]);
+        yield* sessionLifecycle.setStatus(sessionId, "stopped", [afterSettle.status]);
       }
       // The settle carries the summary through the agent's run; a stopped session whose run
       // said otherwise (or that had none) still reads the one asked for.
       if (summary !== null && afterSettle.status === "stopped" && afterSettle.summary !== summary) {
-        yield* sessions.setSummary(sessionId, summary);
+        yield* sessionLifecycle.setSummary(sessionId, summary);
       }
       const cursor = {
         sealantRunId: activeRun?.sealantRunId ?? null,
@@ -573,7 +584,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionScopeRegistry
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
@@ -590,6 +600,9 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionReconciles
     | AgentEnds
     | WorkspaceTermination
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     StopRuns,
@@ -597,7 +610,6 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionScopeRegistry
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
@@ -671,6 +683,14 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

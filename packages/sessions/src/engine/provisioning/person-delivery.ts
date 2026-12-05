@@ -1,5 +1,6 @@
 import {
   SessionsRepo,
+  SessionExecutorsRepo,
   type ProjectsRepo,
   SessionProcessesRepo,
   ServicesRepo,
@@ -28,6 +29,11 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type WorktreeId, SealantWorkspaceId } from "@mend/domain";
 import { type Session } from "@mend/domain/workbench";
@@ -137,7 +143,6 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     PersonDeliveriesShape,
     never,
     | Scope.Scope
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | SessionPrincipals
@@ -145,9 +150,12 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | ExecutorIdentity
     | ExecutorLayouts
     | PersonHomeDeliveries
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const { capture } = yield* SessionPrincipals;
@@ -329,7 +337,7 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
               workspaceId,
               workspace: Effect.succeed(workspace),
               live: peopleLiveIn(workspaceId),
-              launcher: sessions
+              launcher: sessionExecutors
                 .executorSessionOf(workspaceId)
                 .pipe(Effect.map((creator) => creator?.ownerUserId ?? null)),
             })
@@ -341,7 +349,6 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
   static readonly layerNoDeps: Layer.Layer<
     PersonDeliveries,
     never,
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | SessionPrincipals
@@ -349,11 +356,12 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | ExecutorIdentity
     | ExecutorLayouts
     | PersonHomeDeliveries
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PersonDeliveries,
     never,
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | SessionScopeRegistry
@@ -397,6 +405,13 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

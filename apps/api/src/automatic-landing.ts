@@ -5,6 +5,7 @@ import {
   EventBus,
   ProjectsRepo,
   SessionsRepo,
+  SessionListsRepo,
   SettingsRepo,
   SlackInstallsRepo,
   SlackThreadsRepo,
@@ -143,6 +144,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
   Effect.gen(function* () {
     const conversations = yield* AgentConversationRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const projects = yield* ProjectsRepo;
     const settingsRepo = yield* SettingsRepo;
     const worktrees = yield* WorktreesRepo;
@@ -466,7 +468,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
 
     /** Every session that may have ended a turn while nobody was listening. */
     const sweep = Effect.fn("AutomaticLanding.sweep")(function* () {
-      for (const session of yield* sessions.listActive()) {
+      for (const session of yield* sessionLists.listActive()) {
         yield* consider(session.id).pipe(
           Effect.catchCause((cause) =>
             Effect.logWarning("automatic landing: session look failed").pipe(
@@ -546,7 +548,6 @@ export const AutomaticLandingLive: Layer.Layer<
   | ProjectsRepo
   | RequestIntentReader
   | ChangeActions
-  | SessionsRepo
   | SettingsRepo
   | SlackInstallsRepo
   | SlackThreadsRepo
@@ -554,6 +555,8 @@ export const AutomaticLandingLive: Layer.Layer<
   | WorktreeChangesRepo
   | WorktreeReads
   | WorktreesRepo
+  | SessionListsRepo
+  | SessionsRepo
 > = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;

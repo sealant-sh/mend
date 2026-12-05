@@ -2,6 +2,7 @@ import {
   type SessionOutcome,
   type NewSessionProcess,
   SessionNotFoundError,
+  SessionLifecycleRepo,
   SessionsRepo,
   SessionRunsRepo,
   type SessionProcessesRepo,
@@ -53,6 +54,12 @@ import {
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId, SealantRunId } from "@mend/domain";
 import type { Session, SessionRun } from "@mend/domain/workbench";
@@ -163,7 +170,6 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | Scope.Scope
     | SealantClient
     | ProtocolHost
-    | SessionsRepo
     | SessionRunsRepo
     | SessionPrincipals
     | SessionGates
@@ -173,10 +179,13 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | ProcessWatch
     | AgentEnds
     | SessionReconciles
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
     const protocolHost = yield* ProtocolHost;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessions = yield* SessionsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const { owned, forkSessionBackground } = yield* SessionPrincipals;
@@ -217,8 +226,8 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
             yield* sessionRuns.saveLastSeenSequence(sessionRun.sealantRunId, entry.sequence);
             // Denormalized latest-run progress for existing list/UI contracts only. Supervision
             // never reads this session-level mirror.
-            yield* sessions.saveLastSeenSequence(session.id, entry.sequence);
-            yield* sessions.notifyProgress(session.id, entry.sequence, entry.summary);
+            yield* sessionLifecycle.saveLastSeenSequence(session.id, entry.sequence);
+            yield* sessionLifecycle.notifyProgress(session.id, entry.sequence, entry.summary);
           }),
         ),
         Stream.runDrain,
@@ -409,7 +418,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
         recordsRun: true,
         process: (agent: NewSessionProcess): NewSessionProcess => agent,
         processEnv: (id: SessionProcessId) => ({ [MEND_AGENT_PROCESS_ENV]: id }),
-        opened: (sessionId: SessionId) => sessions.reopen(sessionId, "running"),
+        opened: (sessionId: SessionId) => sessionLifecycle.reopen(sessionId, "running"),
         supervise: (sessionId: SessionId, sealantRunId: SealantRunId) =>
           forkSupervision(sessionId, sealantRunId).pipe(Effect.asVoid),
       },
@@ -463,7 +472,6 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     never,
     | SealantClient
     | ProtocolHost
-    | SessionsRepo
     | SessionRunsRepo
     | SessionPrincipals
     | SessionGates
@@ -473,6 +481,8 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | ProcessWatch
     | AgentEnds
     | SessionReconciles
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LaunchSupervision,
@@ -537,6 +547,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | ProjectClusterBindingsRepo
     | SessionSocketHost
     | (
+        | SessionLifecycleRepo
         | SessionsRepo
         | SessionScopeRegistry
         | DeploymentConfig
@@ -556,6 +567,12 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

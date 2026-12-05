@@ -52,6 +52,13 @@ import {
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { type WorktreeId, SessionId, type SealantWorkspaceId } from "@mend/domain";
 import {
@@ -143,7 +150,6 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     SessionStopsShape,
     never,
     | SessionScopeRegistry
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | ExecutorIdentity
@@ -154,6 +160,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | SessionReconciles
     | ServiceStops
     | StopRuns
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -282,7 +289,6 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     SessionStops,
     never,
     | SessionScopeRegistry
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | ExecutorIdentity
@@ -293,6 +299,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | SessionReconciles
     | ServiceStops
     | StopRuns
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionStops,
@@ -377,6 +384,13 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

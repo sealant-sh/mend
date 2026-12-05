@@ -1,5 +1,5 @@
 import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo } from "@mend/db";
+import { type SessionsRepo } from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
 import { SealantPlatformError, SealantClient, type WorkspaceRef } from "@mend/sealant";
@@ -160,9 +160,9 @@ export class WorkspaceLookups extends Context.Service<WorkspaceLookups, Workspac
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
-    | SessionsRepo
     | NetworkConfig
     | SealantClient
     | CaptureDrainPolicy
+    | SessionsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

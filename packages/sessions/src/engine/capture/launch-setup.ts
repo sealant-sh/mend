@@ -1,4 +1,4 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
+import type { OrganizationSettingsRepo, SessionLifecycleRepo } from "@mend/db";
 import {
   SessionsRepo,
   HotWorkspacesRepo,
@@ -93,7 +93,6 @@ export class CaptureLaunchSetup extends Context.Service<
   static readonly make: Effect.Effect<
     CaptureLaunchSetupShape,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionPrincipals
@@ -103,6 +102,7 @@ export class CaptureLaunchSetup extends Context.Service<
     | UserAgentLoginsRepo
     | WorktreesRepo
     | SessionWords
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const channelTokens = yield* SessionChannelTokensRepo;
@@ -404,7 +404,6 @@ export class CaptureLaunchSetup extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     CaptureLaunchSetup,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionPrincipals
@@ -414,11 +413,11 @@ export class CaptureLaunchSetup extends Context.Service<
     | UserAgentLoginsRepo
     | WorktreesRepo
     | SessionWords
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureLaunchSetup,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionRepository
     | SessionScopeRegistry
@@ -432,6 +431,8 @@ export class CaptureLaunchSetup extends Context.Service<
     | WorktreesRepo
     | ResourceRuntime
     | CaptureDrainPolicy
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, SessionWords.layer)),

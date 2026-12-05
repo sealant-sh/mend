@@ -1,5 +1,10 @@
 import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo, SessionProcessesRepo, ServiceForwardsRepo, SetupRunsRepo } from "@mend/db";
+import {
+  type SessionsRepo,
+  SessionProcessesRepo,
+  ServiceForwardsRepo,
+  SetupRunsRepo,
+} from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
 import { holdsWorkspace, isWakeShell } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -376,12 +381,12 @@ export class DeferredWork extends Context.Service<DeferredWork, DeferredWorkShap
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
-    | SessionsRepo
     | NetworkConfig
     | CaptureDrainPolicy
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | SetupRunsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, DrainRegistry.layer)),

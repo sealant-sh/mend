@@ -52,6 +52,11 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type SessionId, type ServiceId, SealantWorkspaceId } from "@mend/domain";
 import {
@@ -136,7 +141,6 @@ export class ServicePlanRegistry extends Context.Service<
   static readonly make: Effect.Effect<
     ServicePlanRegistryShape,
     never,
-    | SessionsRepo
     | SessionWords
     | DrainRegistry
     | ExecutorWiring
@@ -147,6 +151,7 @@ export class ServicePlanRegistry extends Context.Service<
     | Scope.Scope
     | PreviewControlsRepo
     | PreviewsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -250,7 +255,6 @@ export class ServicePlanRegistry extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     ServicePlanRegistry,
     never,
-    | SessionsRepo
     | SessionWords
     | DrainRegistry
     | ExecutorWiring
@@ -260,12 +264,12 @@ export class ServicePlanRegistry extends Context.Service<
     | ServiceRecipes
     | PreviewControlsRepo
     | PreviewsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServicePlanRegistry,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
@@ -336,6 +340,12 @@ export class ServicePlanRegistry extends Context.Service<
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

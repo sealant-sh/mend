@@ -18,7 +18,7 @@ import {
   ProofArtifactsRepo,
   ProofArtifactsRepoLive,
   SessionProcessReposLayer,
-  SessionsRepoLive,
+  SessionReposLayer,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
   migrations,
@@ -61,7 +61,7 @@ const repos = Layer.mergeAll(
   ServicesRepoLive,
   ProofArtifactsRepoLive,
   SessionProcessReposLayer,
-  SessionsRepoLive,
+  SessionReposLayer,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
 ).pipe(Layer.provideMerge(db));

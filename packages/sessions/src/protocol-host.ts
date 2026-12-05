@@ -25,7 +25,7 @@ import {
   type HarnessTurn,
   SessionProcessObservationsRepo,
   SessionProcessesRepo,
-  SessionsRepo,
+  SessionLaunchRecordsRepo,
   McpAppsRepo,
 } from "@mend/db";
 import {
@@ -787,7 +787,7 @@ type ProtocolHostRequirements =
   | AgentConversationRepo
   | SessionProcessObservationsRepo
   | SessionProcessesRepo
-  | SessionsRepo
+  | SessionLaunchRecordsRepo
   | McpAppsRepo;
 
 /** The host with its session scope registry left open: `ProtocolHost.layerNoDeps`. */
@@ -802,7 +802,7 @@ const layerNoDeps: Layer.Layer<
     const turnTraces = makeTurnTraces(conversations.traceOf);
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const processes = yield* SessionProcessesRepo;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionLaunchRecordsRepo;
     const apps = yield* McpAppsRepo;
     const sessionScopes = yield* SessionScopeRegistry;
     const capturing = new Set<AgentItemId>();

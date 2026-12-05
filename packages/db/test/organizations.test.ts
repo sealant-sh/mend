@@ -13,7 +13,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import { MendDBLive } from "../src/client.ts";
 import { MEND_EVENTS_CHANNEL, MendPointer } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
 import {
   AuditEventsRepo,
   AuditEventsRepoLive,
@@ -59,7 +60,7 @@ const reposLayer = Layer.mergeAll(
   ProjectReposLayer,
   PushDevicesRepoLive,
   FoldersRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   HotWorkspacesRepoLive,
   AuditEventsRepoLive,
   SshKeyRevocationsRepoLive,
@@ -74,7 +75,7 @@ type Services =
   | ProjectSettingsRepo
   | PushDevicesRepo
   | FoldersRepo
-  | SessionsRepo
+  | SessionListsRepo
   | HotWorkspacesRepo
   | AuditEventsRepo
   | SshKeyRevocationsRepo
@@ -790,7 +791,7 @@ describe.skipIf(postgres.skip)("organizations", () => {
     const result = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionListsRepo;
         const hot = yield* HotWorkspacesRepo;
         const project = ProjectId.make("p-acme-api");
         yield* sql`
@@ -850,7 +851,7 @@ describe.skipIf(postgres.skip)("organizations", () => {
     const counts = await run(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionListsRepo;
         const before = yield* sessions.countUnsettledForOrganization(acme);
         yield* sql`
           INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha)

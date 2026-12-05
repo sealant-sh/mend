@@ -1,5 +1,17 @@
-import type { OrganizationSettingsRepo, CaptureRetentionRepo } from "@mend/db";
-import { SessionsRepo, HotWorkspacesRepo, AgentMemoryHomesRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  CaptureRetentionRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorsRepo,
+  SessionLifecycleRepo,
+  SessionListsRepo,
+} from "@mend/db";
+import {
+  SessionsRepo,
+  SessionExecutorEvidenceRepo,
+  HotWorkspacesRepo,
+  AgentMemoryHomesRepo,
+} from "@mend/db";
 import { SealantWorkspaceId } from "@mend/domain";
 import {
   type Session,
@@ -83,7 +95,6 @@ export class CaptureObservations extends Context.Service<
   static readonly make: Effect.Effect<
     CaptureObservationsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureApis
     | SealantClient
@@ -91,6 +102,8 @@ export class CaptureObservations extends Context.Service<
     | EvidenceFences
     | ExecutorIdentity
     | AgentMemoryHomesRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -98,6 +111,7 @@ export class CaptureObservations extends Context.Service<
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
+    const sessionExecutorEvidence = yield* SessionExecutorEvidenceRepo;
     const agentMemory = yield* AgentMemoryHomesRepo;
     const { capture } = yield* SessionPrincipals;
     const { fencedObservation, withEvidenceLock } = yield* EvidenceFences;
@@ -313,7 +327,7 @@ export class CaptureObservations extends Context.Service<
       // session that asked — and the fence cleared. Every answer moves the executor's evidence
       // version (cross-repo decision 18), whatever it said: a decision that read an older
       // version does not commit.
-      yield* sessions.publishExecutorReading({
+      yield* sessionExecutorEvidence.publishExecutorReading({
         sessionId: session.id,
         workspaceId,
         fence: { ticket: fence.ticket, holder: fence.holder },
@@ -526,7 +540,6 @@ export class CaptureObservations extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     CaptureObservations,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureApis
     | SealantClient
@@ -534,11 +547,12 @@ export class CaptureObservations extends Context.Service<
     | EvidenceFences
     | ExecutorIdentity
     | AgentMemoryHomesRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureObservations,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -550,6 +564,12 @@ export class CaptureObservations extends Context.Service<
     | CaptureDrainPolicy
     | AgentMemoryHomesRepo
     | CaptureRetentionRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

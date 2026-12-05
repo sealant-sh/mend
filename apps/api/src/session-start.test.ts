@@ -6,7 +6,11 @@ import {
   PreviewsRepo,
   PreviewTailnetPortsRepo,
   RemovalFencesRepo,
+  SessionListsRepo,
+  SessionLaunchRecordsRepo,
   SessionsRepo,
+  SessionExecutorsRepo,
+  SessionLifecycleRepo,
   SessionNotFoundError,
   SettingsRepo,
 } from "@mend/db";
@@ -171,7 +175,7 @@ const startWorld = (
 ) => {
   const effects: Array<string> = [];
   const provisions: Array<Parameters<EngineServices["sessionCreate"]["provision"]>[0]> = [];
-  const settlements: Array<Parameters<SessionsRepo["Service"]["settle"]>> = [];
+  const settlements: Array<Parameters<SessionLifecycleRepo["Service"]["settle"]>> = [];
   const fibers: Array<Fiber.Fiber<unknown, unknown>> = [];
   /** What each engine launch was asked to launch over. */
   const launches: Array<{ readonly over: LaunchOver | undefined }> = [];
@@ -208,50 +212,59 @@ const startWorld = (
             ),
         }),
         Layer.succeed(Budgets, budgets),
-        Layer.mock(SessionsRepo, {
-          listUnsettledForOwner: (userId) =>
-            note(`sessions.listUnsettledForOwner:${userId}`).pipe(
-              Effect.as(
-                Array.from({ length: options.live ?? 0 }, (_, index) =>
-                  makeSession(
-                    SessionId.make(`session-live-${index}`),
-                    PROJECT,
-                    WorktreeId.make("worktree-live"),
-                    userId,
+        Layer.mergeAll(
+          Layer.mock(SessionListsRepo, {
+            listUnsettledForOwner: (userId) =>
+              note(`sessions.listUnsettledForOwner:${userId}`).pipe(
+                Effect.as(
+                  Array.from({ length: options.live ?? 0 }, (_, index) =>
+                    makeSession(
+                      SessionId.make(`session-live-${index}`),
+                      PROJECT,
+                      WorktreeId.make("worktree-live"),
+                      userId,
+                    ),
                   ),
                 ),
               ),
-            ),
-          countUnsettledForOrganization: (organizationId) =>
-            note(`sessions.countUnsettledForOrganization:${organizationId}`).pipe(
-              Effect.as(options.live ?? 0),
-            ),
-          setLaunchOptions: (id, resolved) =>
-            note(`sessions.setLaunchOptions:${id}:${resolved.model}:${resolved.effort}`),
-          // The session as it stands while its launch goes on.
-          byId: (id) =>
-            note(`sessions.byId:${id}`).pipe(
-              Effect.andThen(
-                Effect.suspend(() =>
-                  current === null
-                    ? Effect.fail(new SessionNotFoundError({ sessionId: id }))
-                    : Effect.succeed(current),
+            countUnsettledForOrganization: (organizationId) =>
+              note(`sessions.countUnsettledForOrganization:${organizationId}`).pipe(
+                Effect.as(options.live ?? 0),
+              ),
+          }),
+          Layer.mock(SessionLaunchRecordsRepo, {
+            setLaunchOptions: (id, resolved) =>
+              note(`sessions.setLaunchOptions:${id}:${resolved.model}:${resolved.effort}`),
+          }),
+          Layer.mock(SessionsRepo, {
+            byId: (id) =>
+              note(`sessions.byId:${id}`).pipe(
+                Effect.andThen(
+                  Effect.suspend(() =>
+                    current === null
+                      ? Effect.fail(new SessionNotFoundError({ sessionId: id }))
+                      : Effect.succeed(current),
+                  ),
                 ),
               ),
-            ),
-          executorCreateOf: () => Effect.succeed(options.executorCreate ?? null),
-          settle: (id, outcome, summary) =>
-            Effect.sync(() => {
-              settlements.push([id, outcome, summary]);
-              if (current !== null)
-                current = new Session({
-                  ...current,
-                  status: outcome,
-                  summary,
-                  settledAt: new Date("2026-09-24T10:00:00.000Z"),
-                });
-            }),
-        }),
+          }),
+          Layer.mock(SessionExecutorsRepo, {
+            executorCreateOf: () => Effect.succeed(options.executorCreate ?? null),
+          }),
+          Layer.mock(SessionLifecycleRepo, {
+            settle: (id, outcome, summary) =>
+              Effect.sync(() => {
+                settlements.push([id, outcome, summary]);
+                if (current !== null)
+                  current = new Session({
+                    ...current,
+                    status: outcome,
+                    summary,
+                    settledAt: new Date("2026-09-24T10:00:00.000Z"),
+                  });
+              }),
+          }),
+        ),
         Layer.mergeAll(
           Layer.mock(LaunchActions, {
             launchUnderWay: () => false,

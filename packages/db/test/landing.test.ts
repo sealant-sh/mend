@@ -20,7 +20,8 @@ import {
   AgentConversationRepo,
   AgentConversationRepoLive,
 } from "../src/repos/agent-conversation.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import {
   ChangeLandingsRepo,
   ChangeLandingsRepoLive,
@@ -45,7 +46,7 @@ const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
   ChangeLandingsRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   ProjectReposLayer,
   AgentConversationRepoLive,
   WorktreeChangesRepoLive,

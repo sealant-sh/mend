@@ -9,7 +9,7 @@ import {
   PreviewControlsRepo,
   ProjectsRepo,
   ProjectServiceRecipesRepo,
-  SessionsRepo,
+  SessionListsRepo,
   WorktreesRepo,
 } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
@@ -67,7 +67,6 @@ const make: Effect.Effect<
   never,
   | ProjectsRepo
   | ProjectServiceRecipesRepo
-  | SessionsRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
   | SessionCreateActions
@@ -79,13 +78,14 @@ const make: Effect.Effect<
   | Budgets
   | Scope.Scope
   | PreviewTailnetPortsRepo
+  | SessionListsRepo
 > = Effect.gen(function* () {
   const previews = yield* PreviewsRepo;
   const previewTailnetPorts = yield* PreviewTailnetPortsRepo;
   const previewControls = yield* PreviewControlsRepo;
   const projects = yield* ProjectsRepo;
   const recipes = yield* ProjectServiceRecipesRepo;
-  const sessions = yield* SessionsRepo;
+  const sessions = yield* SessionListsRepo;
   const worktrees = yield* WorktreesRepo;
   const local = yield* ProjectLocalWorktrees;
   const sessionCreateActions = yield* SessionCreateActions;
@@ -93,7 +93,7 @@ const make: Effect.Effect<
   const serviceActions = yield* ServiceActions;
   const reads = yield* WorktreeReads;
   const { setup } = yield* PreviewSetupConfig;
-  const readContext = yield* Effect.context<PreviewReadNeeds | Budgets | SessionsRepo>();
+  const readContext = yield* Effect.context<PreviewReadNeeds | Budgets | SessionListsRepo>();
   const operations = yield* makeKeyedLocks<ProjectId>();
   const serialize = <A, E, R>(id: ProjectId, effect: Effect.Effect<A, E, R>) =>
     operations.withLock(id)(effect);
@@ -356,7 +356,6 @@ export const ProjectPreviewsLive: Layer.Layer<
   never,
   | ProjectsRepo
   | ProjectServiceRecipesRepo
-  | SessionsRepo
   | WorktreesRepo
   | ProjectLocalWorktrees
   | SessionCreateActions
@@ -367,4 +366,5 @@ export const ProjectPreviewsLive: Layer.Layer<
   | PreviewReadNeeds
   | Budgets
   | PreviewTailnetPortsRepo
+  | SessionListsRepo
 > = Layer.effect(ProjectPreviews, make);

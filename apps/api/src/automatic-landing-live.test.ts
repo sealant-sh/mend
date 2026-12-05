@@ -7,6 +7,7 @@ import {
   ProjectsRepo,
   SessionNotFoundError,
   SessionsRepo,
+  SessionListsRepo,
   SettingsRepo,
   SlackInstallsRepo,
   SlackThreadsRepo,
@@ -234,17 +235,23 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
           return next;
         }),
     }),
-    Layer.mock(SessionsRepo, {
-      byId: (id) => {
-        const slot = bySession(id);
-        return slot === undefined
-          ? Effect.fail(new SessionNotFoundError({ sessionId: id }))
-          : Effect.succeed(slot.session);
-      },
-      listActive: () => Effect.sync(() => (activeA ? [a.session] : [])),
-      listForWorktree: (id) =>
-        Effect.succeed(slots.filter((slot) => slot.worktree.id === id).map((slot) => slot.session)),
-    }),
+    Layer.mergeAll(
+      Layer.mock(SessionsRepo, {
+        byId: (id) => {
+          const slot = bySession(id);
+          return slot === undefined
+            ? Effect.fail(new SessionNotFoundError({ sessionId: id }))
+            : Effect.succeed(slot.session);
+        },
+      }),
+      Layer.mock(SessionListsRepo, {
+        listActive: () => Effect.sync(() => (activeA ? [a.session] : [])),
+        listForWorktree: (id) =>
+          Effect.succeed(
+            slots.filter((slot) => slot.worktree.id === id).map((slot) => slot.session),
+          ),
+      }),
+    ),
     Layer.mock(ProjectsRepo, {
       byId: (id) =>
         Effect.sync(() => {

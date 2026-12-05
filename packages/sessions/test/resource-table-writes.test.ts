@@ -3,7 +3,7 @@ import * as fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-import { SessionsRepo, WorktreesRepo } from "@mend/db";
+import { SessionListsRepo, SessionCaptureDrainsRepo, WorktreesRepo } from "@mend/db";
 import { ProjectId, SealantWorkspaceId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import { Session, Worktree } from "@mend/domain/workbench";
 import { SealantClient, SealantPrincipal } from "@mend/sealant";
@@ -165,11 +165,15 @@ const withWrites = <A, E>(
           },
         }),
         Layer.mock(WorktreesRepo, { byId: () => Effect.succeed(worktree) }),
-        Layer.mock(SessionsRepo, {
-          listForWorktree: () => Effect.succeed(options.mode === "offline" ? [] : [session]),
-          finalFlushedWorkspace: () =>
-            Effect.succeed(options.flushed ? session.sealantWorkspaceId : null),
-        }),
+        Layer.mergeAll(
+          Layer.mock(SessionListsRepo, {
+            listForWorktree: () => Effect.succeed(options.mode === "offline" ? [] : [session]),
+          }),
+          Layer.mock(SessionCaptureDrainsRepo, {
+            finalFlushedWorkspace: () =>
+              Effect.succeed(options.flushed ? session.sealantWorkspaceId : null),
+          }),
+        ),
         platform,
         capturedReads,
       ),

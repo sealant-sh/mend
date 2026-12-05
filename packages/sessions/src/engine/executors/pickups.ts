@@ -1,4 +1,10 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
+} from "@mend/db";
 import {
   WRITE_TOKEN_TTL_MS,
   SessionsRepo,
@@ -108,12 +114,12 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
   static readonly make: Effect.Effect<
     ExecutorPickupsShape,
     never,
-    | SessionsRepo
     | Scope.Scope
     | SealantClient
     | ExecutorIdentity
     | SessionChannelTokensRepo
     | UserGitAuthorRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -526,12 +532,11 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
   static readonly layerNoDeps: Layer.Layer<
     ExecutorPickups,
     never,
-    SessionsRepo | SealantClient | ExecutorIdentity | SessionChannelTokensRepo | UserGitAuthorRepo
+    SealantClient | ExecutorIdentity | SessionChannelTokensRepo | UserGitAuthorRepo | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorPickups,
     never,
-    | SessionsRepo
     | SealantClient
     | SessionScopeRegistry
     | DeploymentConfig
@@ -540,5 +545,10 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
     | NetworkConfig
     | SessionChannelTokensRepo
     | UserGitAuthorRepo
+    | SessionsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(ExecutorIdentity.layer)));
 }

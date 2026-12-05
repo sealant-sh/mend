@@ -41,11 +41,18 @@ import type {
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
   CaptureRetentionRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionCaptureObservationsRepo,
 } from "@mend/db";
 import {
   type RetirementStopRecord,
   type ExecutorRetirementRecord,
   SessionsRepo,
+  SessionListsRepo,
   type SessionProcessesRepo,
   ProjectsRepo,
   type OrganizationsRepo,
@@ -150,7 +157,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
   static readonly make: Effect.Effect<
     RetirementsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | ExecutorIdentity
@@ -170,12 +176,15 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | RetirementChecks
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const services = yield* ServicesRepo;
     const projects = yield* ProjectsRepo;
     const worktreesRepo = yield* WorktreesRepo;
@@ -485,7 +494,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
       if (capture === null || harnessLayoutConfig.flag !== "person") return;
       const live = new Set<string>();
       const now = clock.currentTimeMillisUnsafe();
-      for (const session of yield* sessions.listUnsettled()) {
+      for (const session of yield* sessionLists.listUnsettled()) {
         const workspaceId = session.sealantWorkspaceId;
         if (workspaceId === null || !ACTIVE_STATUSES.has(session.status)) continue;
         const lease = yield* capture.chains.leaseOf(session.worktreeId);
@@ -587,7 +596,6 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
   static readonly layerNoDeps: Layer.Layer<
     Retirements,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | ExecutorIdentity
     | DrainRegistry
@@ -606,11 +614,12 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | RetirementChecks
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     Retirements,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -693,6 +702,14 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

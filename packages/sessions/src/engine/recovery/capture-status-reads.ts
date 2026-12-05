@@ -40,9 +40,16 @@ import type {
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureObservationsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
+  SessionListsRepo,
   type SessionProcessesRepo,
   type ProjectsRepo,
   AgentConversationRepo,
@@ -125,7 +132,6 @@ export class CaptureStatusReads extends Context.Service<
   static readonly make: Effect.Effect<
     CaptureStatusReadsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SessionScopeRegistry
@@ -138,6 +144,8 @@ export class CaptureStatusReads extends Context.Service<
     | WorktreeLeases
     | WorkspaceLookups
     | StopRuns
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -148,6 +156,7 @@ export class CaptureStatusReads extends Context.Service<
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const { capture } = yield* SessionPrincipals;
     const { stop } = yield* StopRuns;
     const { drains } = yield* DrainRegistry;
@@ -274,7 +283,7 @@ export class CaptureStatusReads extends Context.Service<
 
     const captureHolds = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       if (capture === null) return [];
-      const members = yield* sessions.listForWorktree(worktreeId);
+      const members = yield* sessionLists.listForWorktree(worktreeId);
       const holds: Array<CaptureHold> = [];
       const looked = new Set<SealantWorkspaceId>();
       for (const member of members) {
@@ -332,7 +341,6 @@ export class CaptureStatusReads extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     CaptureStatusReads,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SealantClient
@@ -344,11 +352,12 @@ export class CaptureStatusReads extends Context.Service<
     | WorktreeLeases
     | WorkspaceLookups
     | StopRuns
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureStatusReads,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -428,6 +437,14 @@ export class CaptureStatusReads extends Context.Service<
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

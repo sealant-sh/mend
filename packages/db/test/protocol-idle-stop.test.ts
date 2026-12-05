@@ -11,7 +11,10 @@ import {
   AgentConversationRepo,
   AgentConversationRepoLive,
 } from "../src/repos/agent-conversation.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionCaptureDrainsRepo } from "../src/repos/agent-sessions/session-capture-drains.ts";
+import { SessionLifecycleRepo } from "../src/repos/agent-sessions/session-lifecycle.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import {
   SessionControlEventsRepo,
   SessionControlEventsRepoLive,
@@ -30,12 +33,18 @@ const scratchUrl = (() => {
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
-  SessionsRepoLive,
+  SessionReposLayer,
   SessionControlEventsRepoLive,
   AgentConversationRepoLive,
 ).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
 
-type Repos = SessionsRepo | SessionControlEventsRepo | AgentConversationRepo | SqlClient.SqlClient;
+type Repos =
+  | SessionsRepo
+  | SessionLifecycleRepo
+  | SessionCaptureDrainsRepo
+  | SessionControlEventsRepo
+  | AgentConversationRepo
+  | SqlClient.SqlClient;
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
@@ -68,6 +77,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         const sessions = yield* SessionsRepo;
+        const sessionLifecycle = yield* SessionLifecycleRepo;
         const ordered = Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b));
         yield* Effect.forEach(ordered, ([, migration]) => migration, { discard: true });
         yield* sql`
@@ -95,7 +105,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
         };
         for (const id of [IDLE, RECLAIM, TURNING, ASKING, SETTLED, QUIET, DRAINED, ...RACES]) {
           yield* sessions.create({ ...base, id });
-          yield* sessions.setStatus(id, "running", SessionStatus.literals);
+          yield* sessionLifecycle.setStatus(id, "running", SessionStatus.literals);
           yield* sql`
             INSERT INTO session_processes (id, session_id, sealant_workspace_id, kind, status)
             VALUES (${`agent-${id}`}, ${id}, 'ws-1', 'agent-protocol', 'running')`;
@@ -109,7 +119,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
             (id, session_id, process_id, turn_id, kind, provider_request_id, status)
           VALUES ('request-1', ${ASKING}, ${`agent-${ASKING}`}, ${`turn-${ASKING}`},
                   'user-input', 'provider-request-1', 'pending')`;
-        yield* sessions.settle(SETTLED, "completed", null);
+        yield* sessionLifecycle.settle(SETTLED, "completed", null);
       }),
     );
   });
@@ -126,7 +136,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
   it("lets exactly one of several workers claim an idle session", async () => {
     const claims = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionLifecycleRepo;
         return yield* Effect.all(
           Array.from({ length: 4 }, () => sessions.claimIdleStop(IDLE, LONG_AGO)),
           { concurrency: "unbounded" },
@@ -145,7 +155,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
   it("refuses a session with a turn in flight, a pending request, or that has settled", async () => {
     const claims = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionLifecycleRepo;
         return yield* Effect.all([
           sessions.claimIdleStop(TURNING, LONG_AGO),
           sessions.claimIdleStop(ASKING, LONG_AGO),
@@ -159,25 +169,32 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
   it("takes a stale claim again, gives one back, and clears it when the session reopens", async () => {
     await run(
       Effect.gen(function* () {
+        const sessionLifecycle = yield* SessionLifecycleRepo;
         const sessions = yield* SessionsRepo;
-        expect(yield* sessions.claimIdleStop(RECLAIM, LONG_AGO)).toBe(true);
+        expect(yield* sessionLifecycle.claimIdleStop(RECLAIM, LONG_AGO)).toBe(true);
         // This case owns the claim; a later evaluation can take it over as stale.
-        expect(yield* sessions.claimIdleStop(RECLAIM, LONG_AGO)).toBe(false);
-        expect(yield* sessions.claimIdleStop(RECLAIM, new Date(Date.now() + 60_000))).toBe(true);
+        expect(yield* sessionLifecycle.claimIdleStop(RECLAIM, LONG_AGO)).toBe(false);
+        expect(yield* sessionLifecycle.claimIdleStop(RECLAIM, new Date(Date.now() + 60_000))).toBe(
+          true,
+        );
 
-        yield* sessions.releaseIdleStop(RECLAIM);
+        yield* sessionLifecycle.releaseIdleStop(RECLAIM);
         expect((yield* sessions.byId(RECLAIM)).idleStoppedAt).toBeNull();
-        expect(yield* sessions.claimIdleStop(RECLAIM, LONG_AGO)).toBe(true);
+        expect(yield* sessionLifecycle.claimIdleStop(RECLAIM, LONG_AGO)).toBe(true);
 
         // The stop settles it; the next reply reopens it, and a later idle spell may claim again.
-        yield* sessions.settle(RECLAIM, "stopped", "idle · stopped after 15 min · reply to resume");
-        expect(yield* sessions.claimIdleStop(RECLAIM, LONG_AGO)).toBe(false);
+        yield* sessionLifecycle.settle(
+          RECLAIM,
+          "stopped",
+          "idle · stopped after 15 min · reply to resume",
+        );
+        expect(yield* sessionLifecycle.claimIdleStop(RECLAIM, LONG_AGO)).toBe(false);
         const stopped = yield* sessions.byId(RECLAIM);
         expect(stopped.status).toBe("stopped");
         expect(stopped.idleStoppedAt).not.toBeNull();
-        yield* sessions.reopen(RECLAIM, "running");
+        yield* sessionLifecycle.reopen(RECLAIM, "running");
         expect((yield* sessions.byId(RECLAIM)).idleStoppedAt).toBeNull();
-        expect(yield* sessions.claimIdleStop(RECLAIM, LONG_AGO)).toBe(true);
+        expect(yield* sessionLifecycle.claimIdleStop(RECLAIM, LONG_AGO)).toBe(true);
       }),
     );
   });
@@ -185,7 +202,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
   it("refuses a turn once the stop is claimed, and a queued turn keeps the claim away", async () => {
     const result = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionLifecycleRepo;
         const conversations = yield* AgentConversationRepo;
         const claimed = yield* sessions.claimIdleStop(QUIET, LONG_AGO);
         // The host was read before the claim; the turn arrives after it.
@@ -221,7 +238,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
         RACES,
         (id) =>
           Effect.gen(function* () {
-            const sessions = yield* SessionsRepo;
+            const sessions = yield* SessionLifecycleRepo;
             const conversations = yield* AgentConversationRepo;
             const [claimed, turn] = yield* Effect.all(
               [
@@ -265,7 +282,7 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
   it("stamps a terminal's client on the session and reads the stamps back for the terminal idle stop", async () => {
     const activity = await run(
       Effect.gen(function* () {
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionLifecycleRepo;
         const before = yield* sessions.terminalActivity([QUIET, SETTLED]);
         yield* sessions.touchTerminal(QUIET);
         return { before, after: yield* sessions.terminalActivity([QUIET, SETTLED]) };
@@ -280,20 +297,22 @@ describe.skipIf(postgres.skip)("the idle stop's claim, in Postgres", () => {
     const IDLE_WORDS = "idle · stopped after 15 min · mend resume --with shell reopens it";
     const read = await run(
       Effect.gen(function* () {
+        const sessionLifecycle = yield* SessionLifecycleRepo;
+        const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
         const sessions = yield* SessionsRepo;
-        yield* sessions.setStopSummary(DRAINED, IDLE_WORDS);
-        yield* sessions.beginCaptureDrain(DRAINED, "stop", new Date());
+        yield* sessionLifecycle.setStopSummary(DRAINED, IDLE_WORDS);
+        yield* sessionCaptureDrains.beginCaptureDrain(DRAINED, "stop", new Date());
         // The stop's own settle, then the process exiting under the drain, with no words.
-        yield* sessions.settle(DRAINED, "stopped", IDLE_WORDS);
-        yield* sessions.settle(DRAINED, "stopped", null);
+        yield* sessionLifecycle.settle(DRAINED, "stopped", IDLE_WORDS);
+        yield* sessionLifecycle.settle(DRAINED, "stopped", null);
         const draining = yield* sessions.byId(DRAINED);
         // The drain ends, and the settle after it brings its own words.
-        yield* sessions.endCaptureDrain(DRAINED);
-        yield* sessions.settle(DRAINED, "stopped", "harness exited");
+        yield* sessionCaptureDrains.endCaptureDrain(DRAINED);
+        yield* sessionLifecycle.settle(DRAINED, "stopped", "harness exited");
         const settled = yield* sessions.byId(DRAINED);
         // Running again: what the next settle writes is its own.
-        yield* sessions.reopen(DRAINED, "running");
-        yield* sessions.settle(DRAINED, "completed", "done");
+        yield* sessionLifecycle.reopen(DRAINED, "running");
+        yield* sessionLifecycle.settle(DRAINED, "completed", "done");
         return { draining, settled, again: yield* sessions.byId(DRAINED) };
       }),
     );

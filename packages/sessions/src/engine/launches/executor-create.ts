@@ -1,6 +1,8 @@
 import {
   SessionProcessesRepo,
   SessionsRepo,
+  SessionExecutorsRepo,
+  SessionLifecycleRepo,
   type OrganizationSettingsRepo,
   type ServiceForwardsRepo,
   type SetupRunsRepo,
@@ -50,6 +52,11 @@ import {
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { isLiveProcess } from "@mend/domain/workbench";
@@ -167,7 +174,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | Scope.Scope
     | SealantClient
     | WorkspaceCaller
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | WorktreeLeases
@@ -177,6 +183,9 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | LaunchRegistry
     | ProcessWatch
     | SessionReconciles
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -188,6 +197,8 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     // engine tells it when a creator is recorded, and asks it before restoring a process.
     const workspaceCaller = yield* WorkspaceCaller;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const { owned, capture } = yield* SessionPrincipals;
     const { leaseExecutorWorkspace } = yield* WorktreeLeases;
@@ -252,7 +263,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
           if (fence.kind === "found") {
             workspaceFound = fence.workspaceId;
           } else if (fence.kind === "cancelled") {
-            yield* sessions.clearExecutorCreate(sessionId, key);
+            yield* sessionExecutors.clearExecutorCreate(sessionId, key);
             const lease = yield* capture.chains.leaseOf(session.worktreeId);
             // A lease bound to this very key is this create's, and the fence says nothing was
             // or will be made under it: released whatever the previous executor reads. The row's
@@ -304,10 +315,10 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
         }
         const workspaceId = SealantWorkspaceId.make(workspaceFound);
         if (session.sealantWorkspaceId === workspaceId) {
-          yield* sessions.clearExecutorCreate(sessionId, key);
+          yield* sessionExecutors.clearExecutorCreate(sessionId, key);
           return "adopted" as const;
         }
-        yield* sessions.recordAcceptedWorkspace(
+        yield* sessionExecutors.recordAcceptedWorkspace(
           sessionId,
           workspaceId,
           createAskedAtOf(key) ?? new Date(clock.currentTimeMillisUnsafe()),
@@ -369,8 +380,8 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
           if (awaitingEnd) return;
           // The words first: a restart between the two writes leaves `starting` saying what was
           // observed, never `stopping` with an older run's words.
-          yield* sessions.setSummary(sessionId, LAUNCH_STOP_UNOBSERVED_SUMMARY);
-          yield* sessions.setStatus(sessionId, "stopping", [session.status]);
+          yield* sessionLifecycle.setSummary(sessionId, LAUNCH_STOP_UNOBSERVED_SUMMARY);
+          yield* sessionLifecycle.setStatus(sessionId, "stopping", [session.status]);
           yield* Effect.logWarning(
             "session engine: capture mode · executor create · its answer was lost · stop requested · end not observed yet · stopping",
           ).pipe(Effect.annotateLogs({ sessionId, workspaceId, outcome }));
@@ -389,7 +400,6 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     never,
     | SealantClient
     | WorkspaceCaller
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | WorktreeLeases
@@ -399,6 +409,9 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | LaunchRegistry
     | ProcessWatch
     | SessionReconciles
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorCreates,
@@ -408,6 +421,8 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | SessionProcessesRepo
     | (
         | SessionsRepo
+        | SessionExecutorsRepo
+        | SessionLifecycleRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo
@@ -482,6 +497,11 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

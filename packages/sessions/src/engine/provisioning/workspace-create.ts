@@ -32,6 +32,12 @@ import {
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { workspaceImagePackages } from "@mend/domain";
 import {
@@ -683,7 +689,6 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | HotWorkspacesRepo
     | SessionRepository
     | UserAgentLoginsRepo
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -700,6 +705,13 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

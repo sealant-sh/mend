@@ -52,6 +52,13 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -319,6 +326,13 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

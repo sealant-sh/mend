@@ -6,7 +6,9 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { AuditEventsRepo, AuditEventsRepoLive } from "../src/repos/audit-events.ts";
 import { CaptureChainsRepo } from "../src/repos/capture-store/capture-chains.ts";
 import { CaptureRetentionRepo } from "../src/repos/capture-store/capture-retention.ts";
@@ -57,7 +59,7 @@ const repos = Layer.mergeAll(
   ProjectServiceRecipesRepoLive,
   UpgradeTicketsRepoLive,
   HotWorkspacesRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   HarnessLayoutReposLayer,
   ScreensRepoLive,
   ServicesRepoLive,
@@ -79,6 +81,7 @@ const run = <A, E>(
     | UpgradeTicketsRepo
     | HotWorkspacesRepo
     | SessionsRepo
+    | SessionListsRepo
     | HarnessLayoutsRepo
     | ScreensRepo
     | ServicesRepo
@@ -960,7 +963,7 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
           });
         }
         yield* keep(removed);
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionListsRepo;
         expect({
           active: (yield* sessions.listActive())
             .map((session) => session.id)

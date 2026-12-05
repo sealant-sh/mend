@@ -1,6 +1,6 @@
 import {
   type ProjectNotFoundError,
-  SessionsRepo,
+  SessionListsRepo,
   AgentConversationRepo,
   ProjectsRepo,
   SessionRunsRepo,
@@ -22,6 +22,12 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -129,7 +135,6 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SessionScopeRegistry
     | SealantClient
     | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ServicesRepo
@@ -143,12 +148,13 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | CapturedHomes
     | Harvests
     | SharedConversationsRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
@@ -476,7 +482,6 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SessionScopeRegistry
     | SealantClient
     | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ServicesRepo
@@ -490,6 +495,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | CapturedHomes
     | Harvests
     | SharedConversationsRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionLiveness,
@@ -511,7 +517,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | SessionRepository
     | SessionRunsRepo
     | (
-        | SessionsRepo
+        | SessionListsRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo
@@ -528,6 +534,12 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

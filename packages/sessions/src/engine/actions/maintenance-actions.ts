@@ -112,7 +112,6 @@ export class MaintenanceActions extends Context.Service<
     never,
     | import("@mend/sealant").SealantClient
     | import("@mend/store").DeploymentConfig
-    | import("@mend/db").SessionsRepo
     | import("@mend/db").HotWorkspacesRepo
     | import("@mend/db").BoatKeysRepo
     | import("../../session-socket.ts").SessionSocketHost
@@ -194,6 +193,14 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").SessionHistoryRepo
     | import("@mend/db").SessionRollbacksRepo
     | import("@mend/db").CaptureRetentionRepo
+    | import("@mend/db").SessionExecutorsRepo
+    | import("@mend/db").SessionLifecycleRepo
+    | import("@mend/db").SessionsRepo
+    | import("@mend/db").SessionLaunchRecordsRepo
+    | import("@mend/db").SessionListsRepo
+    | import("@mend/db").SessionCaptureDrainsRepo
+    | import("@mend/db").SessionCaptureObservationsRepo
+    | import("@mend/db").SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

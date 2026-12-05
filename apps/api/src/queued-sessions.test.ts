@@ -16,7 +16,7 @@ import {
   ServicesRepoLive,
   SessionProcessReposLayer,
   SessionsRepo,
-  SessionsRepoLive,
+  SessionReposLayer,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
   MEND_EVENTS_CHANNEL,
@@ -76,7 +76,7 @@ const repos = Layer.mergeAll(
   QueuedSessionsRepoLive,
   ServicesRepoLive,
   SessionProcessReposLayer,
-  SessionsRepoLive,
+  SessionReposLayer,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
 ).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pg))));

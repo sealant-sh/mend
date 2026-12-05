@@ -40,11 +40,18 @@ import type {
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
+  SessionListsRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
   SessionRunsRepo,
   SessionsRepo,
+  SessionLifecycleRepo,
   SessionProcessesRepo,
   ScreensRepo,
   ServiceForwardsRepo,
@@ -158,7 +165,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
   static readonly make: Effect.Effect<
     SessionReconcilesShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
@@ -182,11 +188,14 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | DrainPasses
     | ProcessWatch
     | SessionSocketHost
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
     const channelTokens = yield* SessionChannelTokensRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const setupRuns = yield* SetupRunsRepo;
@@ -555,10 +564,10 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
           ? "running"
           : folded;
       if (liveness === "waiting") {
-        if (session.settledAt !== null) yield* sessions.reopen(sessionId, "running");
+        if (session.settledAt !== null) yield* sessionLifecycle.reopen(sessionId, "running");
         // From what this read, or from the `running` the reopen just wrote.
         if (session.status !== "waiting" || session.settledAt !== null)
-          yield* sessions.setStatus(
+          yield* sessionLifecycle.setStatus(
             sessionId,
             "waiting",
             session.settledAt === null ? [session.status] : ["running"],
@@ -566,15 +575,15 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
         return liveness;
       }
       if (liveness === "running") {
-        if (session.settledAt !== null) yield* sessions.reopen(sessionId, "running");
+        if (session.settledAt !== null) yield* sessionLifecycle.reopen(sessionId, "running");
         else if (session.status !== "running")
-          yield* sessions.setStatus(sessionId, "running", [session.status]);
+          yield* sessionLifecycle.setStatus(sessionId, "running", [session.status]);
         return liveness;
       }
       if (liveness === "idle") {
-        if (session.settledAt !== null) yield* sessions.reopen(sessionId, "idle");
+        if (session.settledAt !== null) yield* sessionLifecycle.reopen(sessionId, "idle");
         else if (session.status !== "idle")
-          yield* sessions.setStatus(sessionId, "idle", [session.status]);
+          yield* sessionLifecycle.setStatus(sessionId, "idle", [session.status]);
         return liveness;
       }
       if (session.settledAt === null) {
@@ -616,7 +625,6 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
   static readonly layerNoDeps: Layer.Layer<
     SessionReconciles,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
@@ -640,11 +648,12 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | DrainPasses
     | ProcessWatch
     | SessionSocketHost
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionReconciles,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -721,6 +730,14 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

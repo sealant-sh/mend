@@ -12,9 +12,15 @@ import type {
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionListsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
 } from "@mend/db";
 import {
+  SessionLaunchRecordsRepo,
   SessionsRepo,
+  SessionLifecycleRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   SessionProcessObservationsRepo,
@@ -128,20 +134,24 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
   static readonly make: Effect.Effect<
     CaptureHarvestsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | CapturedHomes
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
@@ -321,7 +331,8 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
       // a capture-mode switch landed the conversation's turns a second time).
       if (agent.kind === "agent-protocol" && providerSessionId !== null && native !== "") {
         const endCursor = cursorAtEndOf(harness, providerSessionId, native);
-        if (endCursor !== null) yield* sessions.setNativeIngestCursor(session.id, endCursor);
+        if (endCursor !== null)
+          yield* sessionLaunchRecords.setNativeIngestCursor(session.id, endCursor);
       }
       const canonical =
         native === "" ? null : ingestNativeSession(harness, native, "/workspace/repo");
@@ -343,7 +354,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
       );
       if (providerSessionId !== null) {
         yield* sessionProcessObservations.setProviderSessionId(agent.id, providerSessionId);
-        yield* sessions.setProviderSessionId(session.id, providerSessionId);
+        yield* sessionLaunchRecords.setProviderSessionId(session.id, providerSessionId);
       }
       yield* Effect.logInfo("session engine: harness state observed at capture").pipe(
         Effect.annotateLogs({ sessionId: session.id, captureN: head.n, seq: String(head.seq) }),
@@ -426,7 +437,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
       });
       if (live.providerSessionId !== null) {
         yield* sessionProcessObservations.setProviderSessionId(agent.id, live.providerSessionId);
-        yield* sessions.setProviderSessionId(session.id, live.providerSessionId);
+        yield* sessionLaunchRecords.setProviderSessionId(session.id, live.providerSessionId);
       }
       return { stateDir, manifest } satisfies LocatedHarnessState;
     });
@@ -447,13 +458,13 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
         const session = yield* sessions.byId(agentProcess.sessionId);
         if (session.hasTranscript === true) return;
         if (harvest === "captured") {
-          yield* sessions.setHasTranscript(session.id, true);
+          yield* sessionLifecycle.setHasTranscript(session.id, true);
           return;
         }
         if (capture !== null) {
           // A clean head read can prove absence. A failed head read is unknown and must remain
           // nullable so the dashboard does not hide a session whose transcript may still exist.
-          if (harvest === "absent") yield* sessions.setHasTranscript(session.id, false);
+          if (harvest === "absent") yield* sessionLifecycle.setHasTranscript(session.id, false);
           return;
         }
         const project = yield* projects.byId(session.projectId);
@@ -461,7 +472,7 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
           harnessHomePathOf(project.storePath, session.id),
           harness,
         );
-        yield* sessions.setHasTranscript(session.id, live);
+        yield* sessionLifecycle.setHasTranscript(session.id, live);
       }).pipe(
         Effect.catch((error) =>
           Effect.logWarning("session engine: transcript classification failed").pipe(
@@ -511,18 +522,19 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
   static readonly layerNoDeps: Layer.Layer<
     CaptureHarvests,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | CapturedHomes
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CaptureHarvests,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -548,6 +560,13 @@ export class CaptureHarvests extends Context.Service<CaptureHarvests, CaptureHar
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, CapturedHomes.layer)),

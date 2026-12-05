@@ -1,4 +1,4 @@
-import { SessionRunsRepo, SessionsRepo } from "@mend/db";
+import { SessionRunsRepo, SessionExecutorsRepo } from "@mend/db";
 import {
   OrganizationId,
   ProjectId,
@@ -133,7 +133,7 @@ const world = (
   });
   const roleOf = (userId: string) => (members.has(userId) ? ("member" as const) : null);
   const repos = Layer.mergeAll(
-    Layer.mock(SessionsRepo, {
+    Layer.mock(SessionExecutorsRepo, {
       executorSessionOf: (workspaceId) =>
         Effect.sync(() => {
           creatorReads.push(workspaceId);

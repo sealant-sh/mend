@@ -5,6 +5,7 @@ import { NativeHistoryError, readNativeHistorySeed } from "@mend/agent-protocol"
 import {
   type ProjectNotFoundError,
   SessionsRepo,
+  SessionLaunchRecordsRepo,
   AgentConversationRepo,
   ProjectsRepo,
   SessionHistoryRepo,
@@ -30,6 +31,11 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
 } from "@mend/db";
 import { type SessionId, type SealantRunId } from "@mend/domain";
 import {
@@ -138,7 +144,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     TurnBoundariesShape,
     never,
     | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -149,12 +154,15 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | CapturedHomes
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const conversations = yield* AgentConversationRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
@@ -441,7 +449,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
         fs.readFile(transcriptPath, "utf8").catch(() => null),
       );
       if (native === null || native === "") return;
-      const cursor = yield* sessions.nativeIngestCursor(session.id);
+      const cursor = yield* sessionLaunchRecords.nativeIngestCursor(session.id);
       const parsed = backfillFromNative(sourceAgent.harness, providerSessionId, native, cursor);
       if (parsed === null) return;
       const landed = yield* conversations.backfillConversation(
@@ -449,7 +457,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
         sourceAgent.id,
         parsed.turns,
       );
-      yield* sessions.setNativeIngestCursor(session.id, parsed.cursor);
+      yield* sessionLaunchRecords.setNativeIngestCursor(session.id, parsed.cursor);
       yield* Effect.logInfo("session engine: native history backfilled").pipe(
         Effect.annotateLogs({
           sessionId: session.id,
@@ -470,7 +478,6 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     TurnBoundaries,
     never,
     | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -481,6 +488,8 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | CapturedHomes
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TurnBoundaries,
@@ -508,6 +517,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | CheckpointsRepo
     | (
         | SessionsRepo
+        | SessionLaunchRecordsRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo
@@ -524,6 +534,11 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

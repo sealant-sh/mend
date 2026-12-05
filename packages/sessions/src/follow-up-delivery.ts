@@ -135,8 +135,8 @@ export const FollowUpDeliveryLive: Layer.Layer<
   | ReviewSlicesRepo
   | WorktreeChangesRepo
   | SessionProcessesRepo
-  | SessionsRepo
   | FollowUpLauncher
+  | SessionsRepo
 > = Layer.effect(
   FollowUpDelivery,
   Effect.gen(function* () {

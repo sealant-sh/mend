@@ -8,6 +8,7 @@ import {
   WorktreeChangesRepo,
   WorktreesRepo,
   ProjectNotFoundError,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   AgentTurnId,
@@ -277,6 +278,7 @@ const layer = Layer.mergeAll(
           )
         : Effect.fail(new SessionNotFoundError({ sessionId: id })),
   }),
+  Layer.mock(SessionListsRepo, {}),
   Layer.mock(WorktreesRepo, { byId: () => Effect.succeed(worktree) }),
   Layer.mock(WorktreeChangesRepo, {
     byWorktree: () => Effect.sync(() => (world.changeExists ? change : null)),

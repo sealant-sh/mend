@@ -51,6 +51,13 @@ import {
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type SessionProcessId, type SessionId, type ServiceId } from "@mend/domain";
 import {
@@ -300,7 +307,6 @@ export class ServiceDependencies extends Context.Service<
   static readonly layer: Layer.Layer<
     ServiceDependencies,
     never,
-    | SessionsRepo
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
@@ -378,6 +384,14 @@ export class ServiceDependencies extends Context.Service<
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

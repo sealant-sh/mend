@@ -52,6 +52,13 @@ import {
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
@@ -156,11 +163,11 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     never,
     | SessionStops
     | Scope.Scope
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionGates
     | SessionLiveness
     | ProcessExits
+    | SessionsRepo
   > = Effect.gen(function* () {
     const { stopAfterStoppedLaunch } = yield* SessionStops;
     const scope = yield* Effect.scope;
@@ -273,16 +280,15 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     LaunchGating,
     never,
     | SessionStops
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionGates
     | SessionLiveness
     | ProcessExits
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LaunchGating,
     never,
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionScopeRegistry
     | AgentConversationRepo
@@ -360,6 +366,14 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

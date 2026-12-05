@@ -15,7 +15,7 @@ import {
   SessionPagesRepo,
   SessionPagesRepoLive,
   SessionProcessReposLayer,
-  SessionsRepoLive,
+  SessionReposLayer,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
   migrations,
@@ -49,7 +49,7 @@ const repos = Layer.mergeAll(
   ServicesRepoLive,
   SessionPagesRepoLive,
   SessionProcessReposLayer,
-  SessionsRepoLive,
+  SessionReposLayer,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
 ).pipe(Layer.provideMerge(db));

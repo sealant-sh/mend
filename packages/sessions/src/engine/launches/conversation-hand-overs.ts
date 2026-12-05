@@ -54,6 +54,13 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLifecycleRepo,
 } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import type { SessionProcess, Session } from "@mend/domain/workbench";
@@ -173,7 +180,6 @@ export class ConversationHandOvers extends Context.Service<
     | SealantClient
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionWords
     | ExecutorEnds
@@ -183,6 +189,7 @@ export class ConversationHandOvers extends Context.Service<
     | ProcessExits
     | SessionReconciles
     | AgentEnds
+    | SessionsRepo
   > = Effect.gen(function* () {
     const { gatedLaunch } = yield* LaunchGating;
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
@@ -499,7 +506,6 @@ export class ConversationHandOvers extends Context.Service<
     | SealantClient
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionWords
     | ExecutorEnds
@@ -509,6 +515,7 @@ export class ConversationHandOvers extends Context.Service<
     | ProcessExits
     | SessionReconciles
     | AgentEnds
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationHandOvers,
@@ -594,6 +601,13 @@ export class ConversationHandOvers extends Context.Service<
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLifecycleRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

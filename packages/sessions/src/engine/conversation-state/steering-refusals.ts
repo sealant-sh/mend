@@ -50,6 +50,12 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -139,7 +145,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     never,
     | SealantClient
     | AgentConversationRepo
-    | SessionsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -147,6 +152,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | ExecutorLayouts
     | PersonDeliveries
     | OrganizationMembersRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
@@ -326,7 +332,6 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     never,
     | SealantClient
     | AgentConversationRepo
-    | SessionsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -334,12 +339,12 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | ExecutorLayouts
     | PersonDeliveries
     | OrganizationMembersRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SteeringRefusals,
     never,
     | AgentConversationRepo
-    | SessionsRepo
     | ProjectsRepo
     | SessionScopeRegistry
     | DeploymentConfig
@@ -406,6 +411,13 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

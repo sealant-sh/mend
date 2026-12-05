@@ -48,6 +48,12 @@ import type {
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
   CaptureRetentionRepo,
+  SessionLaunchRecordsRepo,
+  SessionExecutorsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   AgentTurnNotFoundError,
@@ -240,7 +246,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     never,
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | HarnessLayoutConfig
@@ -252,6 +257,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | TurnBoundaries
     | ConversationWaits
     | Scope.Scope
+    | SessionsRepo
   > = Effect.gen(function* () {
     const conversations = yield* AgentConversationRepo;
     const protocolHost = yield* ProtocolHost;
@@ -556,7 +562,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     never,
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | HarnessLayoutConfig
@@ -567,13 +572,13 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | SteeringRefusals
     | TurnBoundaries
     | ConversationWaits
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     Conversations,
     never,
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | HarnessLayoutConfig
@@ -643,6 +648,13 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

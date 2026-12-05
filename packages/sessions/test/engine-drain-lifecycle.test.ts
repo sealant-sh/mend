@@ -1,4 +1,4 @@
-import type { SessionsRepo } from "@mend/db";
+import type { SessionCaptureDrainsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
   type HostUserNamespaces,
@@ -221,7 +221,9 @@ const planTrail = () => {
   const trail: Array<string> = [];
   const idOf = (stored: string | null) =>
     stored === null ? "none" : String(planId(JSON.parse(stored)));
-  const wrap = (inner: SessionsRepo["Service"]): SessionsRepo["Service"] => ({
+  const wrap = (
+    inner: SessionCaptureDrainsRepo["Service"],
+  ): SessionCaptureDrainsRepo["Service"] => ({
     ...inner,
     relaunchOf: (id) =>
       inner
@@ -3132,19 +3134,21 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
             captured: memory,
             wrapCaptureChannel,
             sealantLayer: signalling(lifecycleLayer(created)),
-            wrapSessions: (inner) => ({
-              ...inner,
-              planRelaunch: (id, expected, resume, at) =>
-                Effect.suspend(() => {
-                  if (id !== removing) return inner.planRelaunch(id, expected, resume, at);
-                  plans += 1;
-                  if (plans > 20) return Effect.die(new Error("the launch's plan never ends"));
-                  // The removal lands between the launch's read of the column and its write.
-                  return inner
-                    .remove(id)
-                    .pipe(Effect.andThen(inner.planRelaunch(id, expected, resume, at)));
-                }),
-            }),
+            wrapSessions: {
+              captureDrains: (inner, sessions) => ({
+                ...inner,
+                planRelaunch: (id, expected, resume, at) =>
+                  Effect.suspend(() => {
+                    if (id !== removing) return inner.planRelaunch(id, expected, resume, at);
+                    plans += 1;
+                    if (plans > 20) return Effect.die(new Error("the launch's plan never ends"));
+                    // The removal lands between the launch's read of the column and its write.
+                    return sessions
+                      .remove(id)
+                      .pipe(Effect.andThen(inner.planRelaunch(id, expected, resume, at)));
+                  }),
+              }),
+            },
           },
         );
         expect(seen).toEqual({ launch: "SessionNotFoundError", plans: 1, created: 0, left: false });
@@ -3192,7 +3196,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
             captured: memory,
             wrapCaptureChannel,
             sealantLayer: signalling(lifecycleLayer(created)),
-            wrapSessions: plans.wrap,
+            wrapSessions: { captureDrains: plans.wrap },
           },
         );
         expect(launched).toBe("Success");
@@ -3240,7 +3244,7 @@ describe("SessionEngine lifecycle safety (review 2026-09-27)", () => {
             captured: memory,
             wrapCaptureChannel,
             sealantLayer: signalling(lifecycleLayer(created)),
-            wrapSessions: plans.wrap,
+            wrapSessions: { captureDrains: plans.wrap },
           },
         );
         expect(plans.trail.slice(-3)).toEqual(["read:recovered", "swap:moved", "read:another"]);
@@ -4288,10 +4292,12 @@ describe("SessionEngine Stop against every takeover of its drain (SLNT-111)", ()
             fixture: { world, tmp },
             captured: memory,
             wrapCaptureChannel,
-            wrapSessions: (inner) => ({
-              ...inner,
-              listUnsettled: () => unsettledRead.pass.pipe(Effect.andThen(inner.listUnsettled())),
-            }),
+            wrapSessions: {
+              lists: (inner) => ({
+                ...inner,
+                listUnsettled: () => unsettledRead.pass.pipe(Effect.andThen(inner.listUnsettled())),
+              }),
+            },
             drainPolicy: {
               pollInterval: Duration.millis(10),
               executorMaxSeconds: 1000,
@@ -4433,10 +4439,12 @@ describe("SessionEngine Stop against every takeover of its drain (SLNT-111)", ()
             fixture: { world, tmp },
             captured: memory,
             wrapCaptureChannel,
-            wrapSessions: (inner) => ({
-              ...inner,
-              byId: (id) => sessionRead.pass.pipe(Effect.andThen(inner.byId(id))),
-            }),
+            wrapSessions: {
+              sessions: (inner) => ({
+                ...inner,
+                byId: (id) => sessionRead.pass.pipe(Effect.andThen(inner.byId(id))),
+              }),
+            },
             drainPolicy: {
               pollInterval: Duration.millis(10),
               terminationWait: Duration.seconds(5),

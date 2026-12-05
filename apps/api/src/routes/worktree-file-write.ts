@@ -5,7 +5,7 @@ import {
   StoreFailure,
   WorktreeNotFound,
 } from "@mend/api-contracts";
-import { SessionsRepo } from "@mend/db";
+import { SessionListsRepo } from "@mend/db";
 import { SessionId, type WorktreeId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
 import { ChangeActions } from "@mend/sessions";
@@ -21,14 +21,14 @@ export const writeWorktreeContents = (
 ): Effect.Effect<
   { readonly path: string },
   WorktreeNotFound | RemovalInProgress | SessionNotSteerable | StoreFailure,
-  ProjectAccess | CurrentUser | SessionsRepo | ChangeActions
+  ProjectAccess | CurrentUser | SessionListsRepo | ChangeActions
 > =>
   Effect.gen(function* () {
     const worktree = yield* (yield* ProjectAccess)
       .worktree(id)
       .pipe(Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id }))));
     const caller = (yield* CurrentUser).user.id;
-    const members = yield* (yield* SessionsRepo).listForWorktree(id);
+    const members = yield* (yield* SessionListsRepo).listForWorktree(id);
     const first = members
       .filter((session) => session.ownerUserId === worktree.changeOwnerUserId)
       .toSorted((a, b) => a.createdAt.getTime() - b.createdAt.getTime())[0];

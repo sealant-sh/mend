@@ -17,7 +17,7 @@ import {
   SessionHistoryReposLayer,
   SessionProcessesRepo,
   SessionProcessReposLayer,
-  SessionsRepoLive,
+  SessionReposLayer,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -68,7 +68,7 @@ const repos = Layer.mergeAll(
   SessionHistoryReposLayer,
   CheckpointsRepoLive,
   SessionProcessReposLayer,
-  SessionsRepoLive,
+  SessionReposLayer,
   AgentConversationRepoLive,
 );
 const layer = Layer.mergeAll(repos, ProtocolHost.layer.pipe(Layer.provide(repos))).pipe(

@@ -54,6 +54,13 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
@@ -140,7 +147,6 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     never,
     | AgentHooks
     | SessionStops
-    | SessionsRepo
     | WorkspaceGitHooks
     | SessionProcessesRepo
     | ServicesRepo
@@ -166,6 +172,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ServicePlanRuns
     | ServiceAttempts
     | ServiceStops
+    | SessionsRepo
   > = Effect.gen(function* () {
     const { agentHook } = yield* AgentHooks;
     const { stopSession } = yield* SessionStops;
@@ -526,7 +533,6 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     never,
     | AgentHooks
     | SessionStops
-    | SessionsRepo
     | WorkspaceGitHooks
     | SessionProcessesRepo
     | ServicesRepo
@@ -552,11 +558,11 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ServicePlanRuns
     | ServiceAttempts
     | ServiceStops
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SocketClosures,
     never,
-    | SessionsRepo
     | WorkspaceGitHooks
     | SessionProcessesRepo
     | ServicesRepo
@@ -638,6 +644,14 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

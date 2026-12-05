@@ -53,6 +53,13 @@ import {
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   SealantWorkspaceId,
@@ -257,7 +264,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | Scope.Scope
     | SealantClient
     | ResourceRuntime
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ServicesRepo
@@ -276,6 +282,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ServiceRecords
     | SessionReconciles
     | ProcessWatch
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -695,7 +702,6 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     never,
     | SealantClient
     | ResourceRuntime
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ServicesRepo
@@ -714,13 +720,13 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ServiceRecords
     | SessionReconciles
     | ProcessWatch
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceAttempts,
     never,
     | SealantClient
     | ResourceRuntime
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ServicesRepo
@@ -796,6 +802,14 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

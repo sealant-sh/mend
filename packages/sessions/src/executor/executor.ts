@@ -229,10 +229,10 @@ export const OrganizationExecutorLive: Layer.Layer<
   | ExecutorTransport
   | SecretCipher
   | NetworkConfig
-  | SessionsRepo
   | ProjectsRepo
   | AgentConversationRepo
   | OrganizationMembersRepo
+  | SessionsRepo
 > = Layer.effect(
   OrganizationExecutor,
   Effect.gen(function* () {

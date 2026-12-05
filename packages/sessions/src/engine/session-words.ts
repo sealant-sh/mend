@@ -1,5 +1,5 @@
 import type { OrganizationSettingsRepo, SessionNotFoundError } from "@mend/db";
-import { SessionsRepo } from "@mend/db";
+import { SessionsRepo, SessionLifecycleRepo } from "@mend/db";
 import { SessionId, type SealantWorkspaceId } from "@mend/domain";
 import {
   withoutLaunchPhase,
@@ -88,6 +88,7 @@ type SessionWordsRequirementsNoDeps =
   | ResourceRuntime
   | CaptureDrainPolicy
   | SessionsRepo
+  | SessionLifecycleRepo
   | SessionPrincipals;
 /** The infrastructure the composition root provides. */
 type SessionWordsRequirements =
@@ -95,6 +96,7 @@ type SessionWordsRequirements =
   | ResourceRuntime
   | CaptureDrainPolicy
   | SessionsRepo
+  | SessionLifecycleRepo
   | SessionScopeRegistry
   | DeploymentConfig
   | OrganizationSettingsRepo
@@ -110,6 +112,7 @@ const build = Effect.gen(function* () {
   const drainPolicy = yield* CaptureDrainPolicy;
 
   const sessions = yield* SessionsRepo;
+  const sessionLifecycle = yield* SessionLifecycleRepo;
   const sealant = yield* SealantClient;
   const { capture } = yield* SessionPrincipals;
 
@@ -135,9 +138,9 @@ const build = Effect.gen(function* () {
       priorSummary !== null &&
       STALE_ON_START_PREFIXES.some((prefix) => priorSummary.startsWith(prefix))
     ) {
-      yield* sessions.setSummary(sessionId, null);
+      yield* sessionLifecycle.setSummary(sessionId, null);
     } else if (priorSummary !== reopened.summary) {
-      yield* sessions.setSummary(sessionId, priorSummary);
+      yield* sessionLifecycle.setSummary(sessionId, priorSummary);
     }
   });
 
@@ -145,7 +148,7 @@ const build = Effect.gen(function* () {
   const clearAgentStartingWords = Effect.fnUntraced(function* (sessionId: SessionId) {
     const current = yield* sessions.byId(sessionId);
     const next = withoutAgentStarting(current.summary);
-    if (next !== current.summary) yield* sessions.setSummary(sessionId, next);
+    if (next !== current.summary) yield* sessionLifecycle.setSummary(sessionId, next);
   });
 
   /**
@@ -164,7 +167,7 @@ const build = Effect.gen(function* () {
     }
     const before = withoutLaunchPhase(current.summary);
     const next = before === null ? words : `${before} · ${words}`;
-    if (next !== current.summary) yield* sessions.setSummary(sessionId, next);
+    if (next !== current.summary) yield* sessionLifecycle.setSummary(sessionId, next);
   });
 
   /**
@@ -216,7 +219,7 @@ const build = Effect.gen(function* () {
    */
   const noteLaunchWords = Effect.fnUntraced(function* (sessionId: SessionId, words: string) {
     const current = yield* sessions.byId(sessionId);
-    yield* sessions.setSummary(
+    yield* sessionLifecycle.setSummary(
       sessionId,
       current.summary === null ? words : `${current.summary} · ${words}`,
     );
@@ -293,7 +296,7 @@ const build = Effect.gen(function* () {
         .join("")
         .split(words)
         .join("");
-      yield* sessions.setSummary(sessionId, kept.length === 0 ? null : kept);
+      yield* sessionLifecycle.setSummary(sessionId, kept.length === 0 ? null : kept);
     }).pipe(
       Effect.ignore({
         log: "Warn",
@@ -310,7 +313,7 @@ const build = Effect.gen(function* () {
     const current = yield* sessions.byId(sessionId);
     const summary = current.summary;
     if (summary !== null && summary.includes(from)) {
-      yield* sessions.setSummary(sessionId, summary.replace(from, to));
+      yield* sessionLifecycle.setSummary(sessionId, summary.replace(from, to));
       return;
     }
     yield* noteLaunchWords(sessionId, to);

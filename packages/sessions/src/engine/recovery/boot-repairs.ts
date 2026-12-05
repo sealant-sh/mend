@@ -41,9 +41,16 @@ import type {
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
   CaptureRetentionRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
+  SessionLifecycleRepo,
   SessionProcessesRepo,
   ProjectsRepo,
   type OrganizationsRepo,
@@ -133,7 +140,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
   static readonly make: Effect.Effect<
     BootRepairsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
@@ -147,11 +153,18 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | LaunchGating
     | HandOvers
     | ProtocolLaunches
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const { capture, owned } = yield* SessionPrincipals;
@@ -257,7 +270,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
               ? null
               : yield* retried(
                   Effect.suspend(() =>
-                    sessions.executorAccessOf(protocolProcess.sealantWorkspaceId, owner),
+                    sessionExecutors.executorAccessOf(protocolProcess.sealantWorkspaceId, owner),
                   ),
                   "session engine: a rehydrate could not read who may work in its executor · retrying",
                   about,
@@ -391,12 +404,12 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     /** Re-attach to sessions that were live when the last process died. */
     /** One bounded pass over settled-but-unclassified sessions (see classifyTranscript). */
     const classifyUnclassifiedSessions = Effect.gen(function* () {
-      const rows = yield* sessions.listSettledUnclassified(500);
+      const rows = yield* sessionLists.listSettledUnclassified(500);
       for (const session of rows) {
         const shape = HARNESS_STATE[session.harness];
         if (shape === undefined) {
           // Not a harness Mend can resume (a shell, an arbitrary command): nothing to hide.
-          yield* sessions.setHasTranscript(session.id, true);
+          yield* sessionLifecycle.setHasTranscript(session.id, true);
           continue;
         }
         const project = yield* projects
@@ -415,7 +428,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
         );
         if (classification === "unknown") continue;
         if (classification === "captured") {
-          yield* sessions.setHasTranscript(session.id, true);
+          yield* sessionLifecycle.setHasTranscript(session.id, true);
           continue;
         }
         if (capture !== null) {
@@ -427,7 +440,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
           harnessHomePathOf(project.storePath, session.id),
           session.harness,
         );
-        yield* sessions.setHasTranscript(session.id, live);
+        yield* sessionLifecycle.setHasTranscript(session.id, live);
       }
     }).pipe(Effect.withSpan("SessionEngine.classifyUnclassifiedSessions"));
 
@@ -436,7 +449,6 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
   static readonly layerNoDeps: Layer.Layer<
     BootRepairs,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
@@ -450,11 +462,14 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | LaunchGating
     | HandOvers
     | ProtocolLaunches
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     BootRepairs,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -536,6 +551,14 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

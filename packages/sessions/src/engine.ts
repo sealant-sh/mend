@@ -57,6 +57,13 @@ import {
   type SessionRollbackWorkersRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
 import { type SealantClient, type PersonLayoutPlatform } from "@mend/sealant";
@@ -265,6 +272,45 @@ export const SessionEngineLayer: Layer.Layer<
   | ProjectsRepo
   | SessionHistoryRepo
   | SessionProcessesRepo
+  | AgentMemoryRepo
+  | HarnessLayoutsRepo
+  | OrganizationsRepo
+  | PreviewsRepo
+  | ProjectsRepo
+  | SessionHistoryRepo
+  | SessionLaunchRecordsRepo
+  | SessionLifecycleRepo
+  | SessionListsRepo
+  | SessionProcessesRepo
+  | SessionsRepo
+  | AgentMemoryRepo
+  | HarnessLayoutsRepo
+  | OrganizationsRepo
+  | PreviewsRepo
+  | ProjectsRepo
+  | SessionExecutorsRepo
+  | SessionHistoryRepo
+  | SessionProcessesRepo
+  | SessionsRepo
+  | AgentMemoryRepo
+  | HarnessLayoutsRepo
+  | OrganizationsRepo
+  | PreviewsRepo
+  | ProjectsRepo
+  | SessionCaptureDrainsRepo
+  | SessionHistoryRepo
+  | SessionProcessesRepo
+  | SessionsRepo
+  | AgentMemoryRepo
+  | HarnessLayoutsRepo
+  | OrganizationsRepo
+  | PreviewsRepo
+  | ProjectsRepo
+  | SessionCaptureObservationsRepo
+  | SessionExecutorEvidenceRepo
+  | SessionHistoryRepo
+  | SessionProcessesRepo
+  | SessionsRepo
 > = Layer.unwrap(
   Effect.gen(function* () {
     yield* EngineLease;

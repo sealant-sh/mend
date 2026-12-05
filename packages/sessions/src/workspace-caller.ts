@@ -1,4 +1,4 @@
-import { type ExecutorAccess, SessionRunsRepo, SessionsRepo } from "@mend/db";
+import { type ExecutorAccess, SessionRunsRepo, SessionExecutorsRepo } from "@mend/db";
 import { SealantRunId, SealantWorkspaceId } from "@mend/domain";
 import { canSeeProject, type OrganizationRole, type ProjectTenancy } from "@mend/domain/workbench";
 import {
@@ -170,11 +170,11 @@ const remember = <V>(cache: Map<string, V>, key: string, value: V) => {
 export const WorkspaceCallerLive: Layer.Layer<
   WorkspaceCaller,
   never,
-  SessionRunsRepo | SessionsRepo
+  SessionRunsRepo | SessionExecutorsRepo
 > = Layer.effect(
   WorkspaceCaller,
   Effect.gen(function* () {
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionExecutorsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const clock = yield* Clock.Clock;
     // A workspace's creator never changes, nor a run's workspace: an answer is kept for good, "none

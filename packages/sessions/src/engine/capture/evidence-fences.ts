@@ -1,5 +1,9 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo } from "@mend/db";
+import type {
+  OrganizationSettingsRepo,
+  SessionCaptureDrainsRepo,
+  SessionListsRepo,
+} from "@mend/db";
+import { SessionExecutorEvidenceRepo, SessionsRepo, SessionExecutorsRepo } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import { type Session, saveCoversUnsaved } from "@mend/domain/workbench";
@@ -55,12 +59,18 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
   static readonly make: Effect.Effect<
     EvidenceFencesShape,
     never,
-    SessionsRepo | Scope.Scope | ExecutorIdentity
+    | Scope.Scope
+    | ExecutorIdentity
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
+    const sessionExecutorEvidence = yield* SessionExecutorEvidenceRepo;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const { evidenceSettled, executorSealRecordOf, executorAnswersOf, leasedExecutorOf } =
       yield* ExecutorIdentity;
 
@@ -113,7 +123,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
       ask: (fence: EvidenceFence) => Effect.Effect<A | null, E, R>,
     ): Effect.Effect<A | null, E, R> =>
       Effect.acquireUseRelease(
-        sessions.openEvidenceFence(workspaceId, fenceHolder).pipe(
+        sessionExecutorEvidence.openEvidenceFence(workspaceId, fenceHolder).pipe(
           Effect.map((ticket): EvidenceFence | null => ({
             ticket,
             holder: fenceHolder,
@@ -133,7 +143,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
         (fence) =>
           fence === null || fence.published
             ? Effect.void
-            : sessions
+            : sessionExecutorEvidence
                 .closeEvidenceFence(fence.ticket, fence.answered ? "unpublished" : "unanswered")
                 .pipe(
                   Effect.catchCause((cause) =>
@@ -149,7 +159,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
      * whether it is settled. Null when nothing is kept.
      */
     const evidenceToken = Effect.fnUntraced(function* (workspaceId: string) {
-      const evidence = yield* sessions.executorEvidenceOf(workspaceId);
+      const evidence = yield* sessionExecutorEvidence.executorEvidenceOf(workspaceId);
       return {
         workspaceId,
         version: evidence?.version ?? 0,
@@ -164,7 +174,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
       readonly settled: boolean;
     }) {
       if (!token.settled || !(yield* evidenceSettled(token.workspaceId))) return false;
-      const now = yield* sessions.executorEvidenceOf(token.workspaceId);
+      const now = yield* sessionExecutorEvidence.executorEvidenceOf(token.workspaceId);
       return (now?.version ?? 0) === token.version;
     });
 
@@ -253,7 +263,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
       const recorded =
         holder === null
           ? null
-          : yield* sessions.executorResourceOf(SessionId.make(holder.executorId));
+          : yield* sessionExecutors.executorResourceOf(SessionId.make(holder.executorId));
       const resourceId =
         recorded !== null &&
         recorded.workspaceId === workspaceId &&
@@ -310,16 +320,23 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
       stopOptionsFor,
     });
   });
-  static readonly layerNoDeps: Layer.Layer<EvidenceFences, never, SessionsRepo | ExecutorIdentity> =
-    Layer.effect(this, this.make);
+  static readonly layerNoDeps: Layer.Layer<
+    EvidenceFences,
+    never,
+    ExecutorIdentity | SessionExecutorEvidenceRepo | SessionExecutorsRepo | SessionsRepo
+  > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     EvidenceFences,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
     | NetworkConfig
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionsRepo
+    | SessionCaptureDrainsRepo
+    | SessionListsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(ExecutorIdentity.layer)));
 }

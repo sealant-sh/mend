@@ -11,6 +11,10 @@ import {
   type SessionsRepo,
   type OrganizationSettingsRepo,
   type LinuxIdentitiesRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import { type Project, type Session } from "@mend/domain/workbench";
@@ -365,6 +369,10 @@ export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDelive
         | NetworkConfig
       )
     | LinuxIdentitiesRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

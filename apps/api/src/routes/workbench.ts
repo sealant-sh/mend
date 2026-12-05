@@ -138,6 +138,8 @@ import {
   WorktreesRepo,
   HarnessModelsRepo,
   SessionsRepo,
+  SessionListsRepo,
+  SessionExecutorsRepo,
   SessionInboxMarksRepo,
   type SessionAnnotationRow,
   type HistoryCursor,
@@ -876,7 +878,7 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
     .handle("detail", ({ params, query }) =>
       Effect.gen(function* () {
         const access = yield* ProjectAccess;
-        const sessions = yield* SessionsRepo;
+        const sessions = yield* SessionListsRepo;
         const changes = yield* WorktreeChangesRepo;
         const worktrees = yield* WorktreesRepo;
         const project = yield* access.project(params.id);
@@ -2916,7 +2918,7 @@ const withWorkspaceFacts = (rows: ReadonlyArray<Session>, lines: ResourceLines) 
     const launchers =
       missing.length === 0
         ? new Map<string, string>()
-        : yield* (yield* SessionsRepo).launchersOf(missing);
+        : yield* (yield* SessionExecutorsRepo).launchersOf(missing);
     const importedWaiting = yield* importedWaitingOf(rows);
     return rows.map((row) => {
       const launcher =
@@ -3069,7 +3071,7 @@ const INBOX_ENDED_SESSIONS = 100;
 const sessionInbox = Effect.gen(function* () {
   const caller = yield* CurrentUser;
   const projects = yield* (yield* ProjectAccess).visibleProjects();
-  const sessionRows = yield* (yield* SessionsRepo).listForInbox(
+  const sessionRows = yield* (yield* SessionListsRepo).listForInbox(
     projects.map((project) => project.id),
     caller.user.id,
     INBOX_ENDED_SESSIONS,
@@ -3094,7 +3096,7 @@ const sessionInboxRow = (id: SessionId) =>
     const project = yield* access.project(session.projectId);
     const [members, worktree, annotations] = yield* Effect.all(
       [
-        (yield* SessionsRepo).listForWorktree(session.worktreeId),
+        (yield* SessionListsRepo).listForWorktree(session.worktreeId),
         (yield* WorktreesRepo)
           .byId(session.worktreeId)
           .pipe(Effect.catchTag("WorktreeNotFoundError", () => Effect.succeed(null))),
@@ -3183,6 +3185,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
     )
     .handle("listActive", ({ query }) =>
       Effect.gen(function* () {
+        const sessionLists = yield* SessionListsRepo;
         const sessions = yield* SessionsRepo;
         const access = yield* ProjectAccess;
         // With the people live in each executor (docs/adr/0016, decision 13), in the same query,
@@ -3190,8 +3193,8 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const active = yield* withWorkspaceFacts(
           yield* access.filterByProject(
             (yield* (yield* LaunchActions).personLayoutPossible())
-              ? yield* sessions.listActiveView()
-              : yield* sessions.listActive(),
+              ? yield* sessionLists.listActiveView()
+              : yield* sessionLists.listActive(),
           ),
           "list",
         );
@@ -4028,6 +4031,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const steering = yield* SessionSteering;
         const session = yield* steering.owned(params.id);
         const sessions = yield* SessionsRepo;
+        const sessionLists = yield* SessionListsRepo;
         const projects = yield* ProjectsRepo;
         const processes = yield* SessionProcessesRepo;
         const services = yield* ServicesRepo;
@@ -4070,7 +4074,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         // (DELETE /worktrees/:id). The legacy-bench diff guard still protects a
         // bench whose LAST conversation is leaving.
         if (session.harness === "shell" && session.label === "bench") {
-          const siblings = yield* sessions.listForWorktree(session.worktreeId);
+          const siblings = yield* sessionLists.listForWorktree(session.worktreeId);
           if (siblings.every((sibling) => sibling.id === session.id)) {
             const reads = yield* WorktreeReads;
             const diff = (yield* reads
@@ -4182,7 +4186,7 @@ export const SessionsGroupLive = HttpApiBuilder.group(MendApi, "sessions", (hand
         const reach = yield* (yield* LaunchActions)
           .stopSessionReach(session.id)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
-        const members = yield* (yield* SessionsRepo).listForWorktree(session.worktreeId);
+        const members = yield* (yield* SessionListsRepo).listForWorktree(session.worktreeId);
         const users = yield* UsersRepo;
         const firstMessages = yield* (yield* AgentConversationRepo).firstMessages(
           members.flatMap((member) =>

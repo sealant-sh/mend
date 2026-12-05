@@ -3,7 +3,7 @@ import {
   ProjectEnvironmentRepo,
   ProjectSecretsRepo,
   ResourcesRepo,
-  SessionsRepo,
+  SessionListsRepo,
   type StoredResourceInstance,
 } from "@mend/db";
 import type { ProjectId, ResourceDefinitionId, WorktreeId } from "@mend/domain";
@@ -262,7 +262,7 @@ type RuntimeNeeds =
   | ProjectEnvironmentRepo
   | ProjectSecretsRepo
   | ResourceTableReads
-  | SessionsRepo
+  | SessionListsRepo
   | ResourceScopes;
 
 /**
@@ -286,7 +286,7 @@ export const ResourceRuntimeLive: Layer.Layer<ResourceRuntime, Config.ConfigErro
       const environment = yield* ProjectEnvironmentRepo;
       const secrets = yield* ProjectSecretsRepo;
       const reads = yield* ResourceTableReads;
-      const sessions = yield* SessionsRepo;
+      const sessions = yield* SessionListsRepo;
       const scopes = yield* ResourceScopes;
       // Starts and copies outlive the launch that asked for them.
       const scope = yield* Effect.scope;

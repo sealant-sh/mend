@@ -7,11 +7,17 @@ import type {
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionCaptureDrainsRepo,
+  SessionsRepo,
 } from "@mend/db";
 import {
   agentMemoryDigest,
   type PreReleaseMigrationRecord,
-  SessionsRepo,
+  SessionListsRepo,
+  SessionExecutorsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   SessionProcessesRepo,
@@ -76,7 +82,6 @@ export class PreReleaseMigration extends Context.Service<
   static readonly make: Effect.Effect<
     PreReleaseMigrationShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SessionProcessesRepo
@@ -87,9 +92,12 @@ export class PreReleaseMigration extends Context.Service<
     | OrganizationMembersRepo
     | HarnessLayoutsRepo
     | AgentMemoryRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const agentMemory = yield* AgentMemoryRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
@@ -334,8 +342,8 @@ export class PreReleaseMigration extends Context.Service<
      */
     const lastSharedExecutorOf = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
       let latest: { readonly workspaceId: string; readonly at: number } | null = null;
-      for (const member of yield* sessions.listForWorktree(worktreeId)) {
-        const launch = yield* sessions.executorLaunchOf(member.id);
+      for (const member of yield* sessionLists.listForWorktree(worktreeId)) {
+        const launch = yield* sessionExecutors.executorLaunchOf(member.id);
         if (launch === null) continue;
         if ((yield* harnessLayouts.launchLayout(launch.launchId))?.layout === "person") continue;
         const ran = (yield* processes.listForSession(member.id)).some(
@@ -387,7 +395,6 @@ export class PreReleaseMigration extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     PreReleaseMigration,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionProcessesRepo
     | WorktreesRepo
@@ -397,11 +404,12 @@ export class PreReleaseMigration extends Context.Service<
     | OrganizationMembersRepo
     | HarnessLayoutsRepo
     | AgentMemoryRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PreReleaseMigration,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -430,6 +438,13 @@ export class PreReleaseMigration extends Context.Service<
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureDrainsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

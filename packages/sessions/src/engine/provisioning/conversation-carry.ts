@@ -1,7 +1,7 @@
 import * as path from "node:path";
 
 import {
-  SessionsRepo,
+  SessionListsRepo,
   AgentMemoryRepo,
   SessionProcessesRepo,
   type OrganizationSettingsRepo,
@@ -21,6 +21,12 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
 } from "@mend/db";
 import { type Project, type Session } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
@@ -147,13 +153,13 @@ export class ConversationCarries extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
     | CapturedHomes
     | AgentMemoryRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
@@ -161,7 +167,7 @@ export class ConversationCarries extends Context.Service<
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
     const sealant = yield* SealantClient;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const agentMemory = yield* AgentMemoryRepo;
     const processes = yield* SessionProcessesRepo;
     const { capture } = yield* SessionPrincipals;
@@ -542,19 +548,18 @@ export class ConversationCarries extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | SessionWords
     | ExecutorPickups
     | CapturedHomes
     | AgentMemoryRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationCarries,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -584,6 +589,13 @@ export class ConversationCarries extends Context.Service<
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

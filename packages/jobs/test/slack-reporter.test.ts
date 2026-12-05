@@ -14,6 +14,7 @@ import {
   SessionNotFoundError,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionListsRepo,
   SlackInstallsRepo,
   SlackProofDeliveriesRepo,
   SlackThreadsRepo,
@@ -622,18 +623,22 @@ const world = (options: WorldOptions = {}) => {
             : null,
         ),
     }),
-    Layer.mock(SessionsRepo, {
-      byId: (id) =>
-        id === SESSION
-          ? Effect.sync(() => state.session)
-          : Effect.fail(new SessionNotFoundError({ sessionId: id })),
-      listActive: () =>
-        Effect.suspend(() => {
-          if (state.listActiveFailuresLeft === 0) return Effect.succeed([state.session]);
-          state.listActiveFailuresLeft -= 1;
-          return Effect.die("the database is down");
-        }),
-    }),
+    Layer.mergeAll(
+      Layer.mock(SessionsRepo, {
+        byId: (id) =>
+          id === SESSION
+            ? Effect.sync(() => state.session)
+            : Effect.fail(new SessionNotFoundError({ sessionId: id })),
+      }),
+      Layer.mock(SessionListsRepo, {
+        listActive: () =>
+          Effect.suspend(() => {
+            if (state.listActiveFailuresLeft === 0) return Effect.succeed([state.session]);
+            state.listActiveFailuresLeft -= 1;
+            return Effect.die("the database is down");
+          }),
+      }),
+    ),
     Layer.mock(SessionProcessesRepo, {
       listForSession: () => Effect.sync(() => state.processes),
     }),

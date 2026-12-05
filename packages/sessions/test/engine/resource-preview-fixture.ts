@@ -2,7 +2,7 @@ import {
   ResourceArchivesRepo,
   ProjectEnvironmentRepo,
   ProjectSecretsRepo,
-  SessionsRepo,
+  SessionListsRepo,
   ResourcesRepo,
   type StoredResourceInstance,
 } from "@mend/db";
@@ -98,7 +98,9 @@ export const resourcePreviewFixture = () => {
           forWorktree: () =>
             Effect.succeed({ kind: "absent", observed: "observed on the worktree" }),
         }),
-        Layer.mock(SessionsRepo, { listForProject: () => Effect.succeed([]) }),
+        Layer.mock(SessionListsRepo, {
+          listForProject: () => Effect.succeed([]),
+        }),
         Layer.succeed(ResourceScopes, {
           of: () =>
             Effect.succeed({

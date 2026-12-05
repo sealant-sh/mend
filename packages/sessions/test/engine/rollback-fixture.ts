@@ -18,7 +18,7 @@ import {
   SessionProcessesRepo,
   SessionProcessReposLayer,
   ServicesRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   makeHarnessLayoutsMemoryState,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
@@ -112,7 +112,7 @@ const infrastructure = MendDBLive.pipe(
 );
 const repos = Layer.mergeAll(
   SessionProcessReposLayer,
-  SessionsRepoLive,
+  SessionReposLayer,
   AgentConversationRepoLive,
   McpAppsRepoLive,
 );

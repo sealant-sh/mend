@@ -53,6 +53,13 @@ import {
   SessionRunActiveError,
   SessionRunsRepo,
   SessionsRepo,
+  SessionListsRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureObservationsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
   SettingsRepo,
   AgentMemoryHomesRepo,
   AgentMemoryImportsRepo,
@@ -3026,503 +3033,518 @@ export const sessionsLayer = (world: World) => {
   const stopSummaries = new Map<SessionId, string>();
   /** Each workspace's out-of-memory kills already said, as `SessionsRepo.noteMemoryKills`. */
   const memoryKillsSeen = new Map<string, number>();
-  return Layer.succeed(SessionsRepo, {
-    create: (input: NewSession) =>
-      Effect.sync(() => {
-        const session = new Session({
-          id: input.id,
-          projectId: input.projectId,
-          worktreeId: input.worktreeId,
-          harness: input.harness,
-          purpose: input.purpose ?? null,
-          autoLand: input.autoLand ?? null,
-          origin: input.origin,
-          providerSessionId: null,
-          label: input.label,
-          worktree: input.worktree,
-          branch: input.branch,
-          baseSha: input.baseSha,
-          baseRef: input.baseRef,
-          contextSnapshotId: input.contextSnapshotId,
-          referenceMounts: [],
-          extraMounts: [],
-          sealantRunId: null,
-          sealantWorkspaceId: null,
-          sealantSessionId: null,
-          workspaceExpiresAt: null,
-          workspaceTtlRenewedAt: null,
-          workspaceTtlRenewalFailedAt: null,
-          workspaceTtlRenewalError: null,
-          workspaceImage: null,
-          dotfiles: null,
-          ownerUserId: input.ownerUserId,
-          hasTranscript: null,
-          status: "starting",
-          summary: null,
-          lastSeenSequence: 0n,
-          recordHistoryComplete: true,
-          startedAt: null,
-          settledAt: null,
-          createdAt: world.clock.now(),
-          updatedAt: world.clock.now(),
-        });
-        // Migration 0166's insert trigger: the first session's owner owns the change.
-        const worktree = world.worktrees.get(session.worktreeId);
-        const first = ![...world.sessions.values()].some(
-          (other) => other.worktreeId === session.worktreeId,
-        );
-        if (worktree !== undefined && worktree.changeOwnerUserId === null && first) {
-          world.worktrees.set(
-            worktree.id,
-            new Worktree({ ...worktree, changeOwnerUserId: session.ownerUserId }),
+  return Layer.mergeAll(
+    Layer.succeed(SessionsRepo, {
+      create: (input: NewSession) =>
+        Effect.sync(() => {
+          const session = new Session({
+            id: input.id,
+            projectId: input.projectId,
+            worktreeId: input.worktreeId,
+            harness: input.harness,
+            purpose: input.purpose ?? null,
+            autoLand: input.autoLand ?? null,
+            origin: input.origin,
+            providerSessionId: null,
+            label: input.label,
+            worktree: input.worktree,
+            branch: input.branch,
+            baseSha: input.baseSha,
+            baseRef: input.baseRef,
+            contextSnapshotId: input.contextSnapshotId,
+            referenceMounts: [],
+            extraMounts: [],
+            sealantRunId: null,
+            sealantWorkspaceId: null,
+            sealantSessionId: null,
+            workspaceExpiresAt: null,
+            workspaceTtlRenewedAt: null,
+            workspaceTtlRenewalFailedAt: null,
+            workspaceTtlRenewalError: null,
+            workspaceImage: null,
+            dotfiles: null,
+            ownerUserId: input.ownerUserId,
+            hasTranscript: null,
+            status: "starting",
+            summary: null,
+            lastSeenSequence: 0n,
+            recordHistoryComplete: true,
+            startedAt: null,
+            settledAt: null,
+            createdAt: world.clock.now(),
+            updatedAt: world.clock.now(),
+          });
+          // Migration 0166's insert trigger: the first session's owner owns the change.
+          const worktree = world.worktrees.get(session.worktreeId);
+          const first = ![...world.sessions.values()].some(
+            (other) => other.worktreeId === session.worktreeId,
           );
-        }
-        world.sessions.set(session.id, session);
-        return session;
-      }),
-    byId: (id) => {
-      const found = world.sessions.get(id);
-      return found === undefined
-        ? Effect.fail(new SessionNotFoundError({ sessionId: id }))
-        : Effect.succeed(found);
-    },
-    listForProject: () => Effect.succeed([...world.sessions.values()]),
-    listForInbox: () => Effect.succeed([...world.sessions.values()]),
-    listForWorktree: (worktreeId) =>
-      Effect.succeed([...world.sessions.values()].filter((s) => s.worktreeId === worktreeId)),
-    listActive: () => Effect.succeed([]),
-    liveMarkNow: () => Effect.succeed(0),
-    listActiveView: () => Effect.die("not in test"),
-    listForProjectView: () => Effect.die("not in test"),
-    viewById: () => Effect.die("not in test"),
-    // As SessionsRepo.listUnsettled: a `starting` row only when asked for.
-    listUnsettled: (options) =>
-      Effect.succeed(
-        [...world.sessions.values()].filter(
-          (s) =>
-            !world.removedProjects.has(s.projectId) &&
-            s.settledAt === null &&
-            (options?.startingIncluded === true || s.status !== "starting"),
-        ),
-      ),
-    setSharedControl: () => Effect.die("not in test"),
-    listUnsettledForOwner: () => Effect.succeed([]),
-    countUnsettledForOrganization: () => Effect.succeed(0),
-    // Owners of the world's sessions, most recent first, then any the test names on top.
-    recentOwnersForProject: (projectId, since, excludeLabel) =>
-      Effect.sync(() => {
-        const fromSessions = [...world.sessions.values()]
-          .filter(
-            (session) =>
-              session.projectId === projectId &&
-              session.purpose !== "setup" &&
-              session.label !== excludeLabel &&
-              session.createdAt > since,
-          )
-          .toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-          .flatMap((session) => (session.ownerUserId === null ? [] : [session.ownerUserId]));
-        return [...new Set([...fromSessions, ...world.recentOwners])];
-      }),
-    listRecentlySettled: () =>
-      Effect.succeed(
-        [...world.sessions.values()].filter(
-          (s) =>
-            !world.removedProjects.has(s.projectId) &&
-            s.settledAt !== null &&
-            s.sealantWorkspaceId !== null,
-        ),
-      ),
-    setSealantIds: (id, sealantRunId, sealantWorkspaceId) =>
-      Effect.sync(() =>
-        update(id, {
-          sealantRunId,
-          sealantWorkspaceId,
-          workspaceExpiresAt: null,
-          workspaceTtlRenewedAt: null,
-          workspaceTtlRenewalFailedAt: null,
-          workspaceTtlRenewalError: null,
-          lastSeenSequence: 0n,
+          if (worktree !== undefined && worktree.changeOwnerUserId === null && first) {
+            world.worktrees.set(
+              worktree.id,
+              new Worktree({ ...worktree, changeOwnerUserId: session.ownerUserId }),
+            );
+          }
+          world.sessions.set(session.id, session);
+          return session;
         }),
-      ),
-    recordWorkspaceTtlRenewal: (id, workspaceId, expiresAt, renewedAt) =>
-      Effect.sync(() => {
-        if (world.sessions.get(id)?.sealantWorkspaceId !== workspaceId) return;
-        update(id, {
-          workspaceExpiresAt: expiresAt,
-          workspaceTtlRenewedAt: renewedAt,
-          workspaceTtlRenewalFailedAt: null,
-          workspaceTtlRenewalError: null,
-        });
-      }),
-    recordWorkspaceTtlRenewalFailure: (id, workspaceId, error, failedAt) =>
-      Effect.sync(() => {
-        if (world.sessions.get(id)?.sealantWorkspaceId !== workspaceId) return;
-        update(id, {
-          workspaceTtlRenewalFailedAt: failedAt,
-          workspaceTtlRenewalError: error,
-        });
-      }),
-    setSealantSessionId: (id, sealantSessionId) =>
-      Effect.sync(() => update(id, { sealantSessionId })),
-    setWorkspaceImage: (id, image) => Effect.sync(() => update(id, { workspaceImage: image })),
-    setDotfiles: (id, dotfiles) => Effect.sync(() => update(id, { dotfiles })),
-    setBoatKey: (id, boatKey) => Effect.sync(() => update(id, { boatKey })),
-    setHasTranscript: (id, hasTranscript) => Effect.sync(() => update(id, { hasTranscript })),
-    listSettledUnclassified: (limit) =>
-      Effect.succeed(
-        [...world.sessions.values()]
-          .filter(
-            (session) =>
-              !world.removedProjects.has(session.projectId) &&
-              session.settledAt !== null &&
-              session.hasTranscript === null,
-          )
-          .slice(0, limit),
-      ),
-    setReferenceMounts: (id: string, mounts: ReadonlyArray<SessionReferenceMount>) =>
-      Effect.sync(() => update(id, { referenceMounts: mounts })),
-    setExtraMounts: (id: string, mounts: ReadonlyArray<SessionExtraMount>) =>
-      Effect.sync(() => update(id, { extraMounts: mounts })),
-    setProviderSessionId: (id, providerSessionId) =>
-      Effect.sync(() => update(id, { providerSessionId })),
-    // As SessionsRepo: the first `running` stamps `started_at`, whichever verb writes it.
-    // Only from a status the caller names, as SessionsRepo moves it.
-    setStatus: (id, status, from) =>
-      Effect.sync(() => {
-        const current = world.sessions.get(id);
-        if (current === undefined || !from.includes(current.status)) return false;
-        update(id, {
-          status,
-          ...(status === "running" ? { startedAt: current.startedAt ?? world.clock.now() } : {}),
-        });
-        return true;
-      }),
-    setMode: (id, mode) => Effect.sync(() => update(id, { mode })),
-    nativeIngestCursor: () => Effect.succeed(null),
-    setNativeIngestCursor: () => Effect.void,
-    saveLastSeenSequence: (id, sequence) =>
-      Effect.sync(() => update(id, { lastSeenSequence: sequence })),
-    notifyProgress: () => Effect.void,
-    settle: (id, outcome, summary) =>
-      Effect.sync(() => {
-        const current = world.sessions.get(id);
-        // As SessionsRepo.settle: the first settle wins, until `reopen` clears it.
-        if (current?.settledAt != null) return;
-        // What a stop asked to read outlasts every settle (SessionsRepo.setStopSummary).
-        const words = stopSummaries.get(id) ?? summary;
-        // A stop drain holds the workspace: `stopping`, not settled (SessionsRepo.settle).
-        if (current?.captureDrain === "stop") {
-          update(id, { status: "stopping", summary: words, settledAt: null });
-        } else update(id, { status: outcome, summary: words, settledAt: world.clock.now() });
-      }),
-    reopen: (id, status) =>
-      Effect.sync(() => {
-        stopSummaries.delete(id);
-        update(id, {
-          status,
-          ...(status === "running"
-            ? { startedAt: world.sessions.get(id)?.startedAt ?? world.clock.now() }
-            : {}),
-          settledAt: null,
-          idleStoppedAt: null,
-          captureDiscardedAt: null,
-          captureDiscardedBy: null,
-        });
-      }),
-    claimIdleStop: () => Effect.succeed(true),
-    releaseIdleStop: (id) => Effect.sync(() => void stopSummaries.delete(id)),
-    setStopSummary: (id, summary) =>
-      Effect.sync(() => {
-        if (summary === null) stopSummaries.delete(id);
-        else stopSummaries.set(id, summary);
-      }),
-    touchTerminal: () => Effect.void,
-    terminalActivity: () => Effect.succeed(new Map()),
-    setSummary: (id, summary) => Effect.sync(() => update(id, { summary })),
-    noteMemoryKills: (_id, workspaceId, kills) =>
-      Effect.sync(() => {
-        const seen = memoryKillsSeen.get(workspaceId) ?? 0;
-        if (kills <= seen) return false;
-        memoryKillsSeen.set(workspaceId, kills);
-        return true;
-      }),
-    restate: (id, outcome, summary) =>
-      Effect.sync(() => {
-        if (world.sessions.get(id)?.settledAt != null) update(id, { status: outcome, summary });
-      }),
-    setHarness: (id, harness) => Effect.sync(() => update(id, { harness })),
-    setLaunchOptions: (id, options) => Effect.sync(() => update(id, options)),
-    setLabel: (id, label) => Effect.sync(() => update(id, { label })),
-    setLabelIfUnset: (id, label) =>
-      Effect.sync(() => {
-        if (world.sessions.get(id)?.label !== null) return false;
-        update(id, { label });
-        return true;
-      }),
-    remove: (id) =>
-      Effect.sync(() => {
-        world.sessions.delete(id);
-        world.relaunches.delete(id);
-      }),
-    recordCaptureObservation: (id, observation) =>
-      Effect.sync(() =>
-        update(id, {
-          capturePending: observation.pending,
-          capturePendingBytes: observation.pendingBytes,
-          captureRefused: observation.refused,
-          captureRegisteredAt: observation.registeredAt,
-          captureObservedAt: observation.observedAt,
-          ...(observation.incompleteReason === undefined
-            ? {}
-            : { captureIncompleteReason: observation.incompleteReason }),
-          ...(observation.incompleteDetail === undefined
-            ? {}
-            : { captureIncompleteDetail: observation.incompleteDetail }),
-          ...(observation.failing === undefined
-            ? {}
-            : observation.failing === null
-              ? { captureFailingSince: null, captureFailingError: null }
-              : {
-                  captureFailingSince:
-                    world.sessions.get(id)?.captureFailingSince ?? observation.failing.since,
-                  captureFailingError: observation.failing.error,
-                }),
-          ...overdueFields(observation),
+      byId: (id) => {
+        const found = world.sessions.get(id);
+        return found === undefined
+          ? Effect.fail(new SessionNotFoundError({ sessionId: id }))
+          : Effect.succeed(found);
+      },
+      viewById: () => Effect.die("not in test"),
+      setSharedControl: () => Effect.die("not in test"),
+      setLabel: (id, label) => Effect.sync(() => update(id, { label })),
+      setLabelIfUnset: (id, label) =>
+        Effect.sync(() => {
+          if (world.sessions.get(id)?.label !== null) return false;
+          update(id, { label });
+          return true;
         }),
-      ),
-    beginCaptureDrain: (id, reason, at) =>
-      Effect.sync(() => {
-        const current = world.sessions.get(id);
-        const drain = current?.captureDrain ?? reason;
-        update(id, {
-          captureDrain: drain,
-          captureDrainRequestedAt: current?.captureDrainRequestedAt ?? at,
-          captureDrainProgressAt: current?.captureDrainProgressAt ?? at,
-          ...(drain === "stop" && current?.settledAt != null
-            ? { status: "stopping" as const, settledAt: null }
-            : {}),
-        });
-      }),
-    planRelaunch: (id, expected, resume, at) =>
-      Effect.sync(() => {
-        if (!world.sessions.has(id)) return "gone";
-        if ((world.relaunches.get(id) ?? null) !== expected) return "moved";
-        const current = world.sessions.get(id);
-        world.relaunches.set(id, resume);
-        update(id, {
-          captureDrain: "relaunch",
-          captureDrainRequestedAt: current?.captureDrainRequestedAt ?? at,
-          captureDrainProgressAt: current?.captureDrainProgressAt ?? at,
-        });
-        return "written";
-      }),
-    swapRelaunch: (id, expected, next) =>
-      Effect.promise(() => world.beforeRelaunchSwap.current?.(next) ?? Promise.resolve()).pipe(
-        Effect.andThen(
-          Effect.sync(() => {
-            if (!world.sessions.has(id)) return "gone";
-            if ((world.relaunches.get(id) ?? null) !== expected) return "moved";
-            if (next === null) world.relaunches.delete(id);
-            else world.relaunches.set(id, next);
-            return "written";
+      remove: (id) =>
+        Effect.sync(() => {
+          world.sessions.delete(id);
+          world.relaunches.delete(id);
+        }),
+      requestRemoval: (id, at) =>
+        Effect.sync(() =>
+          update(id, { removalRequestedAt: world.sessions.get(id)?.removalRequestedAt ?? at }),
+        ),
+      listRemovalRequested: () =>
+        Effect.sync(() =>
+          [...world.sessions.values()].filter((s) => s.removalRequestedAt !== null),
+        ),
+    }),
+    Layer.succeed(SessionListsRepo, {
+      listForProject: () => Effect.succeed([...world.sessions.values()]),
+      listForInbox: () => Effect.succeed([...world.sessions.values()]),
+      listForWorktree: (worktreeId) =>
+        Effect.succeed([...world.sessions.values()].filter((s) => s.worktreeId === worktreeId)),
+      listActive: () => Effect.succeed([]),
+      liveMarkNow: () => Effect.succeed(0),
+      listActiveView: () => Effect.die("not in test"),
+      listForProjectView: () => Effect.die("not in test"),
+      listUnsettled: (options) =>
+        Effect.succeed(
+          [...world.sessions.values()].filter(
+            (s) =>
+              !world.removedProjects.has(s.projectId) &&
+              s.settledAt === null &&
+              (options?.startingIncluded === true || s.status !== "starting"),
+          ),
+        ),
+      listUnsettledForOwner: () => Effect.succeed([]),
+      countUnsettledForOrganization: () => Effect.succeed(0),
+      recentOwnersForProject: (projectId, since, excludeLabel) =>
+        Effect.sync(() => {
+          const fromSessions = [...world.sessions.values()]
+            .filter(
+              (session) =>
+                session.projectId === projectId &&
+                session.purpose !== "setup" &&
+                session.label !== excludeLabel &&
+                session.createdAt > since,
+            )
+            .toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+            .flatMap((session) => (session.ownerUserId === null ? [] : [session.ownerUserId]));
+          return [...new Set([...fromSessions, ...world.recentOwners])];
+        }),
+      listRecentlySettled: () =>
+        Effect.succeed(
+          [...world.sessions.values()].filter(
+            (s) =>
+              !world.removedProjects.has(s.projectId) &&
+              s.settledAt !== null &&
+              s.sealantWorkspaceId !== null,
+          ),
+        ),
+      listSettledUnclassified: (limit) =>
+        Effect.succeed(
+          [...world.sessions.values()]
+            .filter(
+              (session) =>
+                !world.removedProjects.has(session.projectId) &&
+                session.settledAt !== null &&
+                session.hasTranscript === null,
+            )
+            .slice(0, limit),
+        ),
+    }),
+    Layer.succeed(SessionLaunchRecordsRepo, {
+      setSealantIds: (id, sealantRunId, sealantWorkspaceId) =>
+        Effect.sync(() =>
+          update(id, {
+            sealantRunId,
+            sealantWorkspaceId,
+            workspaceExpiresAt: null,
+            workspaceTtlRenewedAt: null,
+            workspaceTtlRenewalFailedAt: null,
+            workspaceTtlRenewalError: null,
+            lastSeenSequence: 0n,
           }),
         ),
-      ),
-    clearRelaunch: (id) => Effect.sync(() => void world.relaunches.delete(id)),
-    stopCaptureDrain: (id) =>
-      Effect.sync(() => {
-        world.relaunches.delete(id);
-        const current = world.sessions.get(id);
-        if (current?.captureDrain == null) return;
-        update(id, {
-          captureDrain: "stop",
-          ...(current.settledAt !== null ? { status: "stopping" as const, settledAt: null } : {}),
-        });
-      }),
-    relaunchOf: (id) =>
-      Effect.sync(() => (world.sessions.has(id) ? (world.relaunches.get(id) ?? null) : null)),
-    markFinalFlush: (id, workspaceId) =>
-      Effect.sync(() => void world.finalFlushed.set(id, workspaceId)),
-    finalFlushedWorkspace: (id) => Effect.sync(() => world.finalFlushed.get(id) ?? null),
-    recordCaptureSaved: (id, saved) => Effect.sync(() => void world.captureSaved.set(id, saved)),
-    captureSavedOf: (id) => Effect.sync(() => world.captureSaved.get(id) ?? null),
-    recordCaptureUnsaved: (id, unsaved) =>
-      Effect.sync(() => void world.captureUnsaved.set(id, unsaved)),
-    captureUnsavedOf: (id) => Effect.sync(() => world.captureUnsaved.get(id) ?? null),
-    recordExecutorEvidence: (workspaceId, answer) =>
-      Effect.sync(() => addEvidence(workspaceId, answer)),
-    executorEvidenceOf: (workspaceId) =>
-      Effect.sync(() => world.executorEvidence.get(workspaceId) ?? null),
-    openEvidenceFence: (workspaceId, holder) =>
-      Effect.sync(() => {
-        fenceTickets += 1;
-        world.evidenceFences.set(fenceTickets, { workspaceId, holder, unpublished: false });
-        return fenceTickets;
-      }),
-    closeEvidenceFence: (ticket, outcome) =>
-      Effect.sync(() => {
-        if (outcome === "unanswered") {
-          world.evidenceFences.delete(ticket);
-          return;
-        }
-        const fence = world.evidenceFences.get(ticket);
-        if (fence !== undefined) fence.unpublished = true;
-      }),
-    evidenceFenced: (workspaceId) =>
-      Effect.sync(() =>
-        [...world.evidenceFences.values()].some((fence) => fence.workspaceId === workspaceId),
-      ),
-    // One transaction, as the repository's: all of it, or none of it.
-    publishExecutorReading: (reading) =>
-      Effect.sync(() => {
-        if (unsavedEvidenceWriteFailure.enabled && reading.unsaved !== null) {
-          throw new Error("executor evidence write failed");
-        }
-        observe(reading.sessionId, reading.observation);
-        world.observedPositions.set(reading.sessionId, reading.position);
-        if (reading.saved !== null) world.captureSaved.set(reading.sessionId, reading.saved);
-        if (reading.unsaved !== null) world.captureUnsaved.set(reading.sessionId, reading.unsaved);
-        const version = addEvidence(reading.workspaceId, reading.answer);
-        for (const [ticket, fence] of world.evidenceFences) {
-          if (
-            ticket === reading.fence.ticket ||
-            (fence.workspaceId === reading.workspaceId &&
-              ticket < reading.fence.ticket &&
-              (fence.unpublished || fence.holder !== reading.fence.holder))
-          ) {
-            world.evidenceFences.delete(ticket);
-          }
-        }
-        return version;
-      }),
-    captureObservedPositionOf: (id) => Effect.sync(() => world.observedPositions.get(id) ?? null),
-    recordCaptureDrainProgress: (id, at) =>
-      Effect.sync(() => {
-        if (world.sessions.get(id)?.captureDrain === null) return;
-        update(id, { captureDrainProgressAt: at, captureNotSavedAt: null });
-      }),
-    markCaptureNotSaved: (id, at) =>
-      Effect.sync(() => {
-        const current = world.sessions.get(id);
-        if (current === undefined || current.captureDrain === null) return false;
-        if (current.captureNotSavedAt !== null) return false;
-        update(id, { captureNotSavedAt: at });
-        return true;
-      }),
-    endCaptureDrain: (id, discarded) =>
-      Effect.sync(() =>
-        update(id, {
-          captureDrain: null,
-          captureDrainRequestedAt: null,
-          captureDrainProgressAt: null,
-          captureNotSavedAt: null,
-          captureIncompleteReason: null,
-          captureIncompleteDetail: null,
-          captureFailingSince: null,
-          captureFailingError: null,
-          captureOverdueStep: null,
-          captureOverdueSince: null,
-          captureOverdueRunningMs: null,
-          captureOverdueBoundMs: null,
-          ...(discarded === undefined
-            ? {}
-            : { captureDiscardedAt: discarded.at, captureDiscardedBy: discarded.by }),
+      recordWorkspaceTtlRenewal: (id, workspaceId, expiresAt, renewedAt) =>
+        Effect.sync(() => {
+          if (world.sessions.get(id)?.sealantWorkspaceId !== workspaceId) return;
+          update(id, {
+            workspaceExpiresAt: expiresAt,
+            workspaceTtlRenewedAt: renewedAt,
+            workspaceTtlRenewalFailedAt: null,
+            workspaceTtlRenewalError: null,
+          });
         }),
-      ),
-    listCaptureDrains: () =>
-      Effect.sync(() =>
-        [...world.sessions.values()].filter(
-          (s) => s.captureDrain !== null || world.relaunches.has(s.id),
+      recordWorkspaceTtlRenewalFailure: (id, workspaceId, error, failedAt) =>
+        Effect.sync(() => {
+          if (world.sessions.get(id)?.sealantWorkspaceId !== workspaceId) return;
+          update(id, {
+            workspaceTtlRenewalFailedAt: failedAt,
+            workspaceTtlRenewalError: error,
+          });
+        }),
+      setSealantSessionId: (id, sealantSessionId) =>
+        Effect.sync(() => update(id, { sealantSessionId })),
+      setWorkspaceImage: (id, image) => Effect.sync(() => update(id, { workspaceImage: image })),
+      setDotfiles: (id, dotfiles) => Effect.sync(() => update(id, { dotfiles })),
+      setBoatKey: (id, boatKey) => Effect.sync(() => update(id, { boatKey })),
+      setReferenceMounts: (id: string, mounts: ReadonlyArray<SessionReferenceMount>) =>
+        Effect.sync(() => update(id, { referenceMounts: mounts })),
+      setExtraMounts: (id: string, mounts: ReadonlyArray<SessionExtraMount>) =>
+        Effect.sync(() => update(id, { extraMounts: mounts })),
+      setProviderSessionId: (id, providerSessionId) =>
+        Effect.sync(() => update(id, { providerSessionId })),
+      setMode: (id, mode) => Effect.sync(() => update(id, { mode })),
+      nativeIngestCursor: () => Effect.succeed(null),
+      setNativeIngestCursor: () => Effect.void,
+      setHarness: (id, harness) => Effect.sync(() => update(id, { harness })),
+      setLaunchOptions: (id, options) => Effect.sync(() => update(id, options)),
+      setExecutorStartedAt: (id, at) => Effect.sync(() => update(id, { executorStartedAt: at })),
+    }),
+    Layer.succeed(SessionLifecycleRepo, {
+      setHasTranscript: (id, hasTranscript) => Effect.sync(() => update(id, { hasTranscript })),
+      setStatus: (id, status, from) =>
+        Effect.sync(() => {
+          const current = world.sessions.get(id);
+          if (current === undefined || !from.includes(current.status)) return false;
+          update(id, {
+            status,
+            ...(status === "running" ? { startedAt: current.startedAt ?? world.clock.now() } : {}),
+          });
+          return true;
+        }),
+      saveLastSeenSequence: (id, sequence) =>
+        Effect.sync(() => update(id, { lastSeenSequence: sequence })),
+      notifyProgress: () => Effect.void,
+      settle: (id, outcome, summary) =>
+        Effect.sync(() => {
+          const current = world.sessions.get(id);
+          // As SessionsRepo.settle: the first settle wins, until `reopen` clears it.
+          if (current?.settledAt != null) return;
+          // What a stop asked to read outlasts every settle (SessionsRepo.setStopSummary).
+          const words = stopSummaries.get(id) ?? summary;
+          // A stop drain holds the workspace: `stopping`, not settled (SessionsRepo.settle).
+          if (current?.captureDrain === "stop") {
+            update(id, { status: "stopping", summary: words, settledAt: null });
+          } else update(id, { status: outcome, summary: words, settledAt: world.clock.now() });
+        }),
+      reopen: (id, status) =>
+        Effect.sync(() => {
+          stopSummaries.delete(id);
+          update(id, {
+            status,
+            ...(status === "running"
+              ? { startedAt: world.sessions.get(id)?.startedAt ?? world.clock.now() }
+              : {}),
+            settledAt: null,
+            idleStoppedAt: null,
+            captureDiscardedAt: null,
+            captureDiscardedBy: null,
+          });
+        }),
+      claimIdleStop: () => Effect.succeed(true),
+      releaseIdleStop: (id) => Effect.sync(() => void stopSummaries.delete(id)),
+      setStopSummary: (id, summary) =>
+        Effect.sync(() => {
+          if (summary === null) stopSummaries.delete(id);
+          else stopSummaries.set(id, summary);
+        }),
+      touchTerminal: () => Effect.void,
+      terminalActivity: () => Effect.succeed(new Map()),
+      setSummary: (id, summary) => Effect.sync(() => update(id, { summary })),
+      noteMemoryKills: (_id, workspaceId, kills) =>
+        Effect.sync(() => {
+          const seen = memoryKillsSeen.get(workspaceId) ?? 0;
+          if (kills <= seen) return false;
+          memoryKillsSeen.set(workspaceId, kills);
+          return true;
+        }),
+      restate: (id, outcome, summary) =>
+        Effect.sync(() => {
+          if (world.sessions.get(id)?.settledAt != null) update(id, { status: outcome, summary });
+        }),
+    }),
+    Layer.succeed(SessionCaptureObservationsRepo, {
+      recordCaptureObservation: (id, observation) =>
+        Effect.sync(() =>
+          update(id, {
+            capturePending: observation.pending,
+            capturePendingBytes: observation.pendingBytes,
+            captureRefused: observation.refused,
+            captureRegisteredAt: observation.registeredAt,
+            captureObservedAt: observation.observedAt,
+            ...(observation.incompleteReason === undefined
+              ? {}
+              : { captureIncompleteReason: observation.incompleteReason }),
+            ...(observation.incompleteDetail === undefined
+              ? {}
+              : { captureIncompleteDetail: observation.incompleteDetail }),
+            ...(observation.failing === undefined
+              ? {}
+              : observation.failing === null
+                ? { captureFailingSince: null, captureFailingError: null }
+                : {
+                    captureFailingSince:
+                      world.sessions.get(id)?.captureFailingSince ?? observation.failing.since,
+                    captureFailingError: observation.failing.error,
+                  }),
+            ...overdueFields(observation),
+          }),
         ),
-      ),
-    setExecutorStartedAt: (id, at) => Effect.sync(() => update(id, { executorStartedAt: at })),
-    recordExecutorResource: (id, workspaceId, resourceId) =>
-      Effect.sync(() => {
-        if (world.sessions.get(id)?.sealantWorkspaceId === workspaceId) {
-          world.executorResources.set(id, { workspaceId, resourceId });
-        }
-      }),
-    executorResourceOf: (id) =>
-      Effect.sync(() => {
-        const found = world.executorResources.get(id);
-        const current = world.sessions.get(id)?.sealantWorkspaceId ?? null;
-        const launch = world.executorLaunches.get(id);
-        return found === undefined || current === null || found.workspaceId !== current
-          ? null
-          : {
-              workspaceId: current,
-              resourceId: found.resourceId,
-              launchId:
-                launch !== undefined && launch.workspaceId === current ? launch.launchId : null,
-            };
-      }),
-    executorLaunchOf: (id) =>
-      Effect.sync(() => {
-        const found = world.executorLaunches.get(id);
-        const current = world.sessions.get(id)?.sealantWorkspaceId ?? null;
-        return found === undefined || current === null || found.workspaceId !== current
-          ? null
-          : { workspaceId: current, launchId: found.launchId };
-      }),
-    executorSessionOf: (workspaceId) => Effect.sync(() => executorSessionIn(world, workspaceId)),
-    launchersOf: (workspaceIds) =>
-      Effect.sync(() => {
-        const launchers = new Map<string, string>();
-        for (const workspaceId of workspaceIds) {
-          const owner = executorSessionIn(world, workspaceId)?.ownerUserId;
-          if (owner !== undefined && owner !== null) launchers.set(workspaceId, owner);
-        }
-        return launchers;
-      }),
-    executorAccessOf: (workspaceId, askerUserId) =>
-      Effect.sync(() => {
-        const creator = executorSessionIn(world, workspaceId);
-        const project = creator === null ? undefined : world.projects.get(creator.projectId);
-        if (creator === null || creator.ownerUserId === null || project === undefined) return null;
-        // One organization in these worlds, `org-test`: a member's role is theirs in it.
-        const roleOf = (userId: string) =>
-          project.organizationId === "org-test" ? (world.members.get(userId) ?? null) : null;
-        return {
-          creatorUserId: creator.ownerUserId,
-          project,
-          creatorRole: roleOf(creator.ownerUserId),
-          askerRole: roleOf(askerUserId),
-        };
-      }),
-    recordExecutorCreate: (id, key) => Effect.sync(() => void world.executorCreates.set(id, key)),
-    clearExecutorCreate: (id, key) =>
-      Effect.sync(() => {
-        if (world.executorCreates.get(id) === key) world.executorCreates.delete(id);
-      }),
-    executorCreateOf: (id) => Effect.sync(() => world.executorCreates.get(id) ?? null),
-    listExecutorCreates: () =>
-      Effect.sync(() =>
-        [...world.executorCreates.entries()].map(([sessionId, key]) => ({
-          sessionId: SessionId.make(sessionId),
-          key,
-        })),
-      ),
-    recordAcceptedWorkspace: (id, workspaceId, executorStartedAt, launchId) =>
-      Effect.sync(() => {
-        world.executorCreates.delete(id);
-        world.executorResources.delete(id);
-        world.executorLaunches.set(id, { workspaceId, launchId });
-        update(id, {
-          sealantWorkspaceId: workspaceId,
-          executorStartedAt,
-          workspaceExpiresAt: null,
-          workspaceTtlRenewedAt: null,
-          workspaceTtlRenewalFailedAt: null,
-          workspaceTtlRenewalError: null,
-        });
-      }),
-    requestRemoval: (id, at) =>
-      Effect.sync(() =>
-        update(id, { removalRequestedAt: world.sessions.get(id)?.removalRequestedAt ?? at }),
-      ),
-    listRemovalRequested: () =>
-      Effect.sync(() => [...world.sessions.values()].filter((s) => s.removalRequestedAt !== null)),
-  });
+      recordCaptureSaved: (id, saved) => Effect.sync(() => void world.captureSaved.set(id, saved)),
+      captureSavedOf: (id) => Effect.sync(() => world.captureSaved.get(id) ?? null),
+      recordCaptureUnsaved: (id, unsaved) =>
+        Effect.sync(() => void world.captureUnsaved.set(id, unsaved)),
+      captureUnsavedOf: (id) => Effect.sync(() => world.captureUnsaved.get(id) ?? null),
+      captureObservedPositionOf: (id) => Effect.sync(() => world.observedPositions.get(id) ?? null),
+      markCaptureNotSaved: (id, at) =>
+        Effect.sync(() => {
+          const current = world.sessions.get(id);
+          if (current === undefined || current.captureDrain === null) return false;
+          if (current.captureNotSavedAt !== null) return false;
+          update(id, { captureNotSavedAt: at });
+          return true;
+        }),
+    }),
+    Layer.succeed(SessionCaptureDrainsRepo, {
+      beginCaptureDrain: (id, reason, at) =>
+        Effect.sync(() => {
+          const current = world.sessions.get(id);
+          const drain = current?.captureDrain ?? reason;
+          update(id, {
+            captureDrain: drain,
+            captureDrainRequestedAt: current?.captureDrainRequestedAt ?? at,
+            captureDrainProgressAt: current?.captureDrainProgressAt ?? at,
+            ...(drain === "stop" && current?.settledAt != null
+              ? { status: "stopping" as const, settledAt: null }
+              : {}),
+          });
+        }),
+      planRelaunch: (id, expected, resume, at) =>
+        Effect.sync(() => {
+          if (!world.sessions.has(id)) return "gone";
+          if ((world.relaunches.get(id) ?? null) !== expected) return "moved";
+          const current = world.sessions.get(id);
+          world.relaunches.set(id, resume);
+          update(id, {
+            captureDrain: "relaunch",
+            captureDrainRequestedAt: current?.captureDrainRequestedAt ?? at,
+            captureDrainProgressAt: current?.captureDrainProgressAt ?? at,
+          });
+          return "written";
+        }),
+      swapRelaunch: (id, expected, next) =>
+        Effect.promise(() => world.beforeRelaunchSwap.current?.(next) ?? Promise.resolve()).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              if (!world.sessions.has(id)) return "gone";
+              if ((world.relaunches.get(id) ?? null) !== expected) return "moved";
+              if (next === null) world.relaunches.delete(id);
+              else world.relaunches.set(id, next);
+              return "written";
+            }),
+          ),
+        ),
+      clearRelaunch: (id) => Effect.sync(() => void world.relaunches.delete(id)),
+      stopCaptureDrain: (id) =>
+        Effect.sync(() => {
+          world.relaunches.delete(id);
+          const current = world.sessions.get(id);
+          if (current?.captureDrain == null) return;
+          update(id, {
+            captureDrain: "stop",
+            ...(current.settledAt !== null ? { status: "stopping" as const, settledAt: null } : {}),
+          });
+        }),
+      relaunchOf: (id) =>
+        Effect.sync(() => (world.sessions.has(id) ? (world.relaunches.get(id) ?? null) : null)),
+      markFinalFlush: (id, workspaceId) =>
+        Effect.sync(() => void world.finalFlushed.set(id, workspaceId)),
+      finalFlushedWorkspace: (id) => Effect.sync(() => world.finalFlushed.get(id) ?? null),
+      recordCaptureDrainProgress: (id, at) =>
+        Effect.sync(() => {
+          if (world.sessions.get(id)?.captureDrain === null) return;
+          update(id, { captureDrainProgressAt: at, captureNotSavedAt: null });
+        }),
+      endCaptureDrain: (id, discarded) =>
+        Effect.sync(() =>
+          update(id, {
+            captureDrain: null,
+            captureDrainRequestedAt: null,
+            captureDrainProgressAt: null,
+            captureNotSavedAt: null,
+            captureIncompleteReason: null,
+            captureIncompleteDetail: null,
+            captureFailingSince: null,
+            captureFailingError: null,
+            captureOverdueStep: null,
+            captureOverdueSince: null,
+            captureOverdueRunningMs: null,
+            captureOverdueBoundMs: null,
+            ...(discarded === undefined
+              ? {}
+              : { captureDiscardedAt: discarded.at, captureDiscardedBy: discarded.by }),
+          }),
+        ),
+      listCaptureDrains: () =>
+        Effect.sync(() =>
+          [...world.sessions.values()].filter(
+            (s) => s.captureDrain !== null || world.relaunches.has(s.id),
+          ),
+        ),
+    }),
+    Layer.succeed(SessionExecutorEvidenceRepo, {
+      recordExecutorEvidence: (workspaceId, answer) =>
+        Effect.sync(() => addEvidence(workspaceId, answer)),
+      executorEvidenceOf: (workspaceId) =>
+        Effect.sync(() => world.executorEvidence.get(workspaceId) ?? null),
+      openEvidenceFence: (workspaceId, holder) =>
+        Effect.sync(() => {
+          fenceTickets += 1;
+          world.evidenceFences.set(fenceTickets, { workspaceId, holder, unpublished: false });
+          return fenceTickets;
+        }),
+      closeEvidenceFence: (ticket, outcome) =>
+        Effect.sync(() => {
+          if (outcome === "unanswered") {
+            world.evidenceFences.delete(ticket);
+            return;
+          }
+          const fence = world.evidenceFences.get(ticket);
+          if (fence !== undefined) fence.unpublished = true;
+        }),
+      evidenceFenced: (workspaceId) =>
+        Effect.sync(() =>
+          [...world.evidenceFences.values()].some((fence) => fence.workspaceId === workspaceId),
+        ),
+      publishExecutorReading: (reading) =>
+        Effect.sync(() => {
+          if (unsavedEvidenceWriteFailure.enabled && reading.unsaved !== null) {
+            throw new Error("executor evidence write failed");
+          }
+          observe(reading.sessionId, reading.observation);
+          world.observedPositions.set(reading.sessionId, reading.position);
+          if (reading.saved !== null) world.captureSaved.set(reading.sessionId, reading.saved);
+          if (reading.unsaved !== null)
+            world.captureUnsaved.set(reading.sessionId, reading.unsaved);
+          const version = addEvidence(reading.workspaceId, reading.answer);
+          for (const [ticket, fence] of world.evidenceFences) {
+            if (
+              ticket === reading.fence.ticket ||
+              (fence.workspaceId === reading.workspaceId &&
+                ticket < reading.fence.ticket &&
+                (fence.unpublished || fence.holder !== reading.fence.holder))
+            ) {
+              world.evidenceFences.delete(ticket);
+            }
+          }
+          return version;
+        }),
+    }),
+    Layer.succeed(SessionExecutorsRepo, {
+      recordExecutorResource: (id, workspaceId, resourceId) =>
+        Effect.sync(() => {
+          if (world.sessions.get(id)?.sealantWorkspaceId === workspaceId) {
+            world.executorResources.set(id, { workspaceId, resourceId });
+          }
+        }),
+      executorResourceOf: (id) =>
+        Effect.sync(() => {
+          const found = world.executorResources.get(id);
+          const current = world.sessions.get(id)?.sealantWorkspaceId ?? null;
+          const launch = world.executorLaunches.get(id);
+          return found === undefined || current === null || found.workspaceId !== current
+            ? null
+            : {
+                workspaceId: current,
+                resourceId: found.resourceId,
+                launchId:
+                  launch !== undefined && launch.workspaceId === current ? launch.launchId : null,
+              };
+        }),
+      executorLaunchOf: (id) =>
+        Effect.sync(() => {
+          const found = world.executorLaunches.get(id);
+          const current = world.sessions.get(id)?.sealantWorkspaceId ?? null;
+          return found === undefined || current === null || found.workspaceId !== current
+            ? null
+            : { workspaceId: current, launchId: found.launchId };
+        }),
+      executorSessionOf: (workspaceId) => Effect.sync(() => executorSessionIn(world, workspaceId)),
+      launchersOf: (workspaceIds) =>
+        Effect.sync(() => {
+          const launchers = new Map<string, string>();
+          for (const workspaceId of workspaceIds) {
+            const owner = executorSessionIn(world, workspaceId)?.ownerUserId;
+            if (owner !== undefined && owner !== null) launchers.set(workspaceId, owner);
+          }
+          return launchers;
+        }),
+      executorAccessOf: (workspaceId, askerUserId) =>
+        Effect.sync(() => {
+          const creator = executorSessionIn(world, workspaceId);
+          const project = creator === null ? undefined : world.projects.get(creator.projectId);
+          if (creator === null || creator.ownerUserId === null || project === undefined)
+            return null;
+          // One organization in these worlds, `org-test`: a member's role is theirs in it.
+          const roleOf = (userId: string) =>
+            project.organizationId === "org-test" ? (world.members.get(userId) ?? null) : null;
+          return {
+            creatorUserId: creator.ownerUserId,
+            project,
+            creatorRole: roleOf(creator.ownerUserId),
+            askerRole: roleOf(askerUserId),
+          };
+        }),
+      recordExecutorCreate: (id, key) => Effect.sync(() => void world.executorCreates.set(id, key)),
+      clearExecutorCreate: (id, key) =>
+        Effect.sync(() => {
+          if (world.executorCreates.get(id) === key) world.executorCreates.delete(id);
+        }),
+      executorCreateOf: (id) => Effect.sync(() => world.executorCreates.get(id) ?? null),
+      listExecutorCreates: () =>
+        Effect.sync(() =>
+          [...world.executorCreates.entries()].map(([sessionId, key]) => ({
+            sessionId: SessionId.make(sessionId),
+            key,
+          })),
+        ),
+      recordAcceptedWorkspace: (id, workspaceId, executorStartedAt, launchId) =>
+        Effect.sync(() => {
+          world.executorCreates.delete(id);
+          world.executorResources.delete(id);
+          world.executorLaunches.set(id, { workspaceId, launchId });
+          update(id, {
+            sealantWorkspaceId: workspaceId,
+            executorStartedAt,
+            workspaceExpiresAt: null,
+            workspaceTtlRenewedAt: null,
+            workspaceTtlRenewalFailedAt: null,
+            workspaceTtlRenewalError: null,
+          });
+        }),
+    }),
+  );
 };
 
 /** Shared changesLayer fixture for engine scenarios. */
@@ -4203,28 +4225,72 @@ const exposing = (
         }),
       ).pipe(Layer.provideMerge(layer));
 
-/** The sessions repo given, recording every session read by id in `reads`. */
+/** Every session repo the engine reads and writes. */
+type SessionRepos =
+  | SessionsRepo
+  | SessionListsRepo
+  | SessionLifecycleRepo
+  | SessionLaunchRecordsRepo
+  | SessionCaptureDrainsRepo
+  | SessionCaptureObservationsRepo
+  | SessionExecutorEvidenceRepo
+  | SessionExecutorsRepo;
+
+/** How a case sees the session repos; an absent one answers as it is. */
+export interface SessionReposWraps {
+  readonly sessions?: (inner: SessionsRepo["Service"]) => SessionsRepo["Service"];
+  readonly lists?: (inner: SessionListsRepo["Service"]) => SessionListsRepo["Service"];
+  /** `sessions` is the unwrapped sessions repo, for a case that removes a session mid-drain. */
+  readonly captureDrains?: (
+    inner: SessionCaptureDrainsRepo["Service"],
+    sessions: SessionsRepo["Service"],
+  ) => SessionCaptureDrainsRepo["Service"];
+}
+
+/** The session repos given, through `wraps`; the ones it does not name answer as they are. */
+const wrappedSessions = (
+  wraps: SessionReposWraps | undefined,
+  base: Layer.Layer<SessionRepos>,
+): Layer.Layer<SessionRepos> =>
+  wraps === undefined
+    ? base
+    : Layer.mergeAll(
+        Layer.effect(SessionsRepo, Effect.map(SessionsRepo, wraps.sessions ?? ((inner) => inner))),
+        Layer.effect(
+          SessionListsRepo,
+          Effect.map(SessionListsRepo, wraps.lists ?? ((inner) => inner)),
+        ),
+        Layer.effect(SessionLifecycleRepo, SessionLifecycleRepo),
+        Layer.effect(SessionLaunchRecordsRepo, SessionLaunchRecordsRepo),
+        Layer.effect(
+          SessionCaptureDrainsRepo,
+          Effect.gen(function* () {
+            const inner = yield* SessionCaptureDrainsRepo;
+            return wraps.captureDrains === undefined
+              ? inner
+              : wraps.captureDrains(inner, yield* SessionsRepo);
+          }),
+        ),
+        Layer.effect(SessionCaptureObservationsRepo, SessionCaptureObservationsRepo),
+        Layer.effect(SessionExecutorEvidenceRepo, SessionExecutorEvidenceRepo),
+        Layer.effect(SessionExecutorsRepo, SessionExecutorsRepo),
+      ).pipe(Layer.provide(base));
+
+/** The session repos given, recording every session read by id in `reads`. */
 const countingSessionReads = (
   reads: Array<string>,
-  base: Layer.Layer<SessionsRepo>,
-): Layer.Layer<SessionsRepo> =>
-  Layer.effect(
-    SessionsRepo,
-    Effect.map(SessionsRepo, (inner) => ({
-      ...inner,
-      byId: (id: SessionId) =>
-        Effect.sync(() => reads.push(id)).pipe(Effect.andThen(inner.byId(id))),
-    })),
-  ).pipe(Layer.provide(base));
-
-/** The sessions repo given, through `wrap` when a case gives one. */
-const wrappedSessions = (
-  wrap: ((inner: SessionsRepo["Service"]) => SessionsRepo["Service"]) | undefined,
-  base: Layer.Layer<SessionsRepo>,
-): Layer.Layer<SessionsRepo> =>
-  wrap === undefined
-    ? base
-    : Layer.effect(SessionsRepo, Effect.map(SessionsRepo, wrap)).pipe(Layer.provide(base));
+  base: Layer.Layer<SessionRepos>,
+): Layer.Layer<SessionRepos> =>
+  wrappedSessions(
+    {
+      sessions: (inner) => ({
+        ...inner,
+        byId: (id: SessionId) =>
+          Effect.sync(() => reads.push(id)).pipe(Effect.andThen(inner.byId(id))),
+      }),
+    },
+    base,
+  );
 
 /** Dependencies and persisted fixture state used by one engine scope. */
 interface EngineOptions {
@@ -4365,7 +4431,7 @@ interface EngineOptions {
   /** Every session row read by id (`SessionsRepo.byId`), in order. */
   readonly sessionReads?: Array<string>;
   /** Wraps the sessions repo the engine reads, so a case can hold one reader inside its read. */
-  readonly wrapSessions?: (inner: SessionsRepo["Service"]) => SessionsRepo["Service"];
+  readonly wrapSessions?: SessionReposWraps;
   /** Wraps the process rows the engine reads and writes, so a case can hold one write. */
   readonly wrapProcesses?: (
     inner: SessionProcessesRepo["Service"],

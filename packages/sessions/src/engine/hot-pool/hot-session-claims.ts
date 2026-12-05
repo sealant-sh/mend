@@ -3,6 +3,7 @@ import {
   type ProjectEnvironmentCorruptRecordError,
   HotWorkspacesRepo,
   SessionsRepo,
+  SessionListsRepo,
   OrganizationsRepo,
   SessionProcessesRepo,
   ServicesRepo,
@@ -55,6 +56,12 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -156,7 +163,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
   static readonly make: Effect.Effect<
     HotSessionClaimsShape,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionProcessesRepo
     | ServicesRepo
@@ -172,8 +178,11 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | HotWorkspaceInputs
     | HotPoolReconciles
     | OrganizationMembersRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
@@ -335,7 +344,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
      */
     const rebindExecutorScopes = Effect.fn("SessionEngine.rebindExecutorScopes")(function* () {
       const held = new Map<string, string | null>();
-      for (const session of yield* sessions.listUnsettled()) {
+      for (const session of yield* sessionLists.listUnsettled()) {
         if (session.sealantWorkspaceId !== null) {
           held.set(session.sealantWorkspaceId, session.ownerUserId);
         }
@@ -387,7 +396,6 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
   static readonly layerNoDeps: Layer.Layer<
     HotSessionClaims,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionProcessesRepo
     | ServicesRepo
@@ -403,11 +411,12 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | HotWorkspaceInputs
     | HotPoolReconciles
     | OrganizationMembersRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotSessionClaims,
     never,
-    | SessionsRepo
     | HotWorkspacesRepo
     | SessionProcessesRepo
     | ServicesRepo
@@ -489,6 +498,14 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

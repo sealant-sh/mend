@@ -8,6 +8,7 @@ import {
   ReviewCommentsRepo,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionListsRepo,
   SlackInstallsRepo,
   SlackProofDeliveriesRepo,
   SlackThreadsRepo,
@@ -313,6 +314,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
     const proofDeliveries = yield* SlackProofDeliveriesRepo;
     const installs = yield* SlackInstallsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const conversations = yield* AgentConversationRepo;
@@ -1062,7 +1064,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
      * thread started in the last two minutes is left unrecorded, so its first look posts.
      */
     const baseline = Effect.fn("SlackReporter.baseline")(function* () {
-      for (const session of yield* sessions.listActive()) {
+      for (const session of yield* sessionLists.listActive()) {
         const observed = yield* lookAt(session.id);
         if (observed !== null && !fresh(observed.thread.createdAt)) {
           seen.set(session.id, seenOf(observed, now()));
@@ -1121,7 +1123,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
             return ids.map((sessionId) => ({ sessionId, recount: false }));
           });
         case "Resync":
-          return Effect.map(sessions.listActive(), (active) =>
+          return Effect.map(sessionLists.listActive(), (active) =>
             active.map((session) => ({ sessionId: session.id, recount: true })),
           );
       }
@@ -1221,7 +1223,6 @@ export const SlackReportsLive: Layer.Layer<
   | ReviewCommentsRepo
   | SecretCipher
   | SessionProcessesRepo
-  | SessionsRepo
   | SlackApi
   | SlackInstallsRepo
   | SlackPreviewReads
@@ -1230,6 +1231,8 @@ export const SlackReportsLive: Layer.Layer<
   | WorktreeChangesRepo
   | WorktreeReads
   | ResourceStatusReads
+  | SessionListsRepo
+  | SessionsRepo
 > = Layer.effect(
   SlackReports,
   Effect.gen(function* () {

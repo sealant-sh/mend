@@ -7,10 +7,16 @@ import type {
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
   CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionsRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   agentMemoryDigest,
-  SessionsRepo,
+  SessionListsRepo,
+  SessionExecutorsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   SessionProcessesRepo,
@@ -212,7 +218,6 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     AgentMemoryReadsShape,
     never,
     | AgentMemoryMarks
-    | SessionsRepo
     | SessionPrincipals
     | SessionProcessesRepo
     | SessionWords
@@ -221,8 +226,11 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | ExecutorLayouts
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
-    const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const agentMemory = yield* AgentMemoryRepo;
     const agentMemoryHomes = yield* AgentMemoryHomesRepo;
     const processes = yield* SessionProcessesRepo;
@@ -334,8 +342,8 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       const leased = yield* launchLoginOfWorkspace(session, workspaceId);
       if (leased !== null) return leased;
       let launcher: Session | null = null;
-      for (const member of yield* sessions.listForWorktree(session.worktreeId)) {
-        const launch = yield* sessions.executorLaunchOf(member.id);
+      for (const member of yield* sessionLists.listForWorktree(session.worktreeId)) {
+        const launch = yield* sessionExecutors.executorLaunchOf(member.id);
         if (launch?.workspaceId !== workspaceId) continue;
         if (
           launcher === null ||
@@ -360,8 +368,8 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
       excludedWorkspace: string | null,
     ) {
       let latest: Session | null = null;
-      for (const member of yield* sessions.listForWorktree(worktreeId)) {
-        const launch = yield* sessions.executorLaunchOf(member.id);
+      for (const member of yield* sessionLists.listForWorktree(worktreeId)) {
+        const launch = yield* sessionExecutors.executorLaunchOf(member.id);
         if (launch === null || launch.workspaceId === excludedWorkspace) continue;
         const ran = (yield* processes.listForSession(member.id)).some(
           (process) => process.sealantWorkspaceId === launch.workspaceId,
@@ -570,7 +578,6 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     AgentMemoryReads,
     never,
     | AgentMemoryMarks
-    | SessionsRepo
     | SessionPrincipals
     | SessionProcessesRepo
     | SessionWords
@@ -579,11 +586,12 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | ExecutorLayouts
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentMemoryReads,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -611,6 +619,13 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

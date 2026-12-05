@@ -23,7 +23,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { TAILNET_PORT_QUIET_HOURS, TAILNET_PORT_RENEW_AFTER_HOURS } from "../src/repos/previews.ts";
 import { PreviewReposLayer } from "../src/repos/previews/index.ts";
 import { PreviewControlsRepo } from "../src/repos/previews/preview-controls.ts";
@@ -49,7 +50,7 @@ const cryptoWith = (bytes: (size: number) => Uint8Array) =>
     }),
   );
 const repoLayer = (crypto = cryptoWith(randomBytes)) =>
-  Layer.mergeAll(PreviewReposLayer, SessionsRepoLive, SessionProcessReposLayer).pipe(
+  Layer.mergeAll(PreviewReposLayer, SessionReposLayer, SessionProcessReposLayer).pipe(
     Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
     Layer.provide(crypto),
   );

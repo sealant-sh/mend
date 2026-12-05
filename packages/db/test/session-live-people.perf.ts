@@ -5,7 +5,8 @@ import { Effect } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, expect, it } from "vitest";
 
-import { SessionsRepo } from "../src/repos/agent-sessions.ts";
+import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { createLivePeopleFixture, PROJECT, WORKTREE } from "./session-live-people-fixture.ts";
 
 const { postgres, run, setup, teardown } = createLivePeopleFixture();
@@ -47,6 +48,7 @@ it("reads the list and the view within the budget of the plain reads (+5% or +20
   const report = await run(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;
+      const sessionLists = yield* SessionListsRepo;
       const sessions = yield* SessionsRepo;
       // Preserve the original busy-instance fixture: 300 live sessions and processes.
       yield* sql`
@@ -72,8 +74,8 @@ it("reads the list and the view within the budget of the plain reads (+5% or +20
       expect(fixture[0]).toEqual({ sessions: 303, live_processes: 304 });
       const id = SessionId.make("bulk-17");
       const queries = {
-        list: sessions.listActive().pipe(Effect.asVoid),
-        listView: sessions.listActiveView().pipe(Effect.asVoid),
+        list: sessionLists.listActive().pipe(Effect.asVoid),
+        listView: sessionLists.listActiveView().pipe(Effect.asVoid),
         byId: sessions.byId(id).pipe(Effect.asVoid),
         view: sessions.viewById(id).pipe(Effect.asVoid),
       };

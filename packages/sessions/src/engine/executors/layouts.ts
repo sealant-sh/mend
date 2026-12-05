@@ -1,6 +1,12 @@
-import type { OrganizationSettingsRepo } from "@mend/db";
-import {
+import type {
+  OrganizationSettingsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionListsRepo,
   SessionsRepo,
+} from "@mend/db";
+import {
+  SessionExecutorsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   HarnessLayoutsRepo,
@@ -81,7 +87,6 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
   static readonly make: Effect.Effect<
     ExecutorLayoutsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SealantClient
@@ -97,10 +102,11 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
     | SessionHistoryRepo
+    | SessionExecutorsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const channelTokens = yield* SessionChannelTokensRepo;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionExecutorsRepo;
     const agentLogins = yield* UserAgentLoginsRepo;
     const history = yield* SessionHistoryRepo;
     const organizations = yield* OrganizationMembersRepo;
@@ -350,7 +356,6 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
   static readonly layerNoDeps: Layer.Layer<
     ExecutorLayouts,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
@@ -365,11 +370,11 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
     | SessionHistoryRepo
+    | SessionExecutorsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorLayouts,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -387,6 +392,11 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
     | SessionHistoryRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

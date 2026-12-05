@@ -107,6 +107,13 @@ import {
   CaptureSummariesRepo,
   CaptureUploadAuthorityRepo,
   CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
 } from "@mend/db";
 import {
   AuditEventId,
@@ -595,6 +602,17 @@ export const createTenancyApi = async (
       readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
       readonly projectSettings?: Layer.PartialEffectful<ProjectSettingsRepo["Service"]>;
       readonly sessions?: Layer.PartialEffectful<SessionsRepo["Service"]>;
+      readonly sessionLists?: Layer.PartialEffectful<SessionListsRepo["Service"]>;
+      readonly sessionLifecycle?: Layer.PartialEffectful<SessionLifecycleRepo["Service"]>;
+      readonly sessionLaunchRecords?: Layer.PartialEffectful<SessionLaunchRecordsRepo["Service"]>;
+      readonly sessionCaptureDrains?: Layer.PartialEffectful<SessionCaptureDrainsRepo["Service"]>;
+      readonly sessionCaptureObservations?: Layer.PartialEffectful<
+        SessionCaptureObservationsRepo["Service"]
+      >;
+      readonly sessionExecutorEvidence?: Layer.PartialEffectful<
+        SessionExecutorEvidenceRepo["Service"]
+      >;
+      readonly sessionExecutors?: Layer.PartialEffectful<SessionExecutorsRepo["Service"]>;
       readonly hotWorkspaces?: Layer.PartialEffectful<HotWorkspacesRepo["Service"]>;
       readonly harnessModels?: Layer.PartialEffectful<HarnessModelsRepo["Service"]>;
       /** Each account's workspace SSH keys on the platform, and the gateway it reports. */
@@ -619,6 +637,27 @@ export const createTenancyApi = async (
       ...(options.implement?.sessions === undefined
         ? {}
         : { sessions: options.implement.sessions }),
+      ...(options.implement?.sessionLists === undefined
+        ? {}
+        : { sessionLists: options.implement.sessionLists }),
+      ...(options.implement?.sessionLifecycle === undefined
+        ? {}
+        : { sessionLifecycle: options.implement.sessionLifecycle }),
+      ...(options.implement?.sessionLaunchRecords === undefined
+        ? {}
+        : { sessionLaunchRecords: options.implement.sessionLaunchRecords }),
+      ...(options.implement?.sessionCaptureDrains === undefined
+        ? {}
+        : { sessionCaptureDrains: options.implement.sessionCaptureDrains }),
+      ...(options.implement?.sessionCaptureObservations === undefined
+        ? {}
+        : { sessionCaptureObservations: options.implement.sessionCaptureObservations }),
+      ...(options.implement?.sessionExecutorEvidence === undefined
+        ? {}
+        : { sessionExecutorEvidence: options.implement.sessionExecutorEvidence }),
+      ...(options.implement?.sessionExecutors === undefined
+        ? {}
+        : { sessionExecutors: options.implement.sessionExecutors }),
     },
     options.profiles,
   );

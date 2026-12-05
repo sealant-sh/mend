@@ -9,7 +9,7 @@ import {
   SessionHistoryRepo,
   SessionRollbacksRepo,
   AgentConversationRepo,
-  SessionsRepo,
+  type SessionsRepo,
   type OrganizationSettingsRepo,
   type SessionChannelTokensRepo,
   type UserAgentLoginsRepo,
@@ -20,6 +20,10 @@ import {
   type ExecutorRetirementsRepo,
   type HarnessLayoutsRepo,
   type SharedConversationsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionListsRepo,
 } from "@mend/db";
 import type {
   SessionId,
@@ -599,6 +603,10 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
     | SharedConversationsRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionListsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

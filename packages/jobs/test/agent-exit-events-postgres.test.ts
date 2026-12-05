@@ -18,7 +18,8 @@ import {
   SessionProcessObservationsRepo,
   SessionProcessReposLayer,
   SessionsRepo,
-  SessionsRepoLive,
+  SessionLifecycleRepo,
+  SessionReposLayer,
   SettingsRepoLive,
   SlackInstallsRepoLive,
   SlackThreadsRepoLive,
@@ -67,7 +68,7 @@ const scratchUrl = (() => {
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
-  SessionsRepoLive,
+  SessionReposLayer,
   SessionProcessReposLayer,
   ProjectReposLayer,
   AgentConversationRepoLive,
@@ -128,6 +129,7 @@ const seedSession = (
   Effect.gen(function* () {
     const sql = yield* SqlClient.SqlClient;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const changes = yield* WorktreeChangesRepo;
@@ -154,7 +156,7 @@ const seedSession = (
     });
     // The change's mirror, as the engine records it: a pass row's write notifies through it.
     yield* sql`UPDATE worktree_changes SET session_id = ${sessionId} WHERE id = ${change.id}`;
-    yield* sessions.setStatus(sessionId, status, SessionStatus.literals);
+    yield* sessionLifecycle.setStatus(sessionId, status, SessionStatus.literals);
     const create = (kind: SessionProcessKind) =>
       processes.create({
         sessionId,
@@ -302,7 +304,7 @@ const resumedAgentExits = Effect.fn("resumedAgentExits")(function* (
   turn: string,
   harness = "claude",
 ) {
-  const sessions = yield* SessionsRepo;
+  const sessions = yield* SessionLifecycleRepo;
   const processes = yield* SessionProcessesRepo;
   yield* sessions.reopen(seeded.sessionId, "running");
   const agent = yield* processes.create({
@@ -320,19 +322,19 @@ const resumedAgentExits = Effect.fn("resumedAgentExits")(function* (
 /** A resumed turn whose agent exits, leaving the session idle with its shell. */
 const turnThatEnds = Effect.fn("turnThatEnds")(function* (seeded: Seeded, turn: string) {
   yield* resumedAgentExits(seeded, turn);
-  yield* (yield* SessionsRepo).setStatus(seeded.sessionId, "idle", SessionStatus.literals);
+  yield* (yield* SessionLifecycleRepo).setStatus(seeded.sessionId, "idle", SessionStatus.literals);
 });
 
 /** A resumed turn with nothing else live: its agent's exit settles the session `completed`. */
 const turnThatCompletes = Effect.fn("turnThatCompletes")(function* (seeded: Seeded, turn: string) {
   yield* resumedAgentExits(seeded, turn);
-  yield* (yield* SessionsRepo).settle(seeded.sessionId, "completed", null);
+  yield* (yield* SessionLifecycleRepo).settle(seeded.sessionId, "completed", null);
 });
 
 /** The session's shell ends, and with nothing left live the session settles `completed`. */
 const shellEnds = Effect.fn("shellEnds")(function* (seeded: Seeded) {
   yield* (yield* SessionProcessesRepo).markExited(seeded.shellId, "exited", 0);
-  yield* (yield* SessionsRepo).settle(seeded.sessionId, "completed", null);
+  yield* (yield* SessionLifecycleRepo).settle(seeded.sessionId, "completed", null);
 });
 
 /** Polls `ready` until it holds or ten seconds pass. */
@@ -442,7 +444,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
     async () => {
       await run(
         Effect.gen(function* () {
-          const sessions = yield* SessionsRepo;
+          const sessions = yield* SessionLifecycleRepo;
           const sessionProcessObservations = yield* SessionProcessObservationsRepo;
           const processes = yield* SessionProcessesRepo;
           const finishing = yield* seedSession("finishing", "running", null);
@@ -486,6 +488,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
     async () => {
       await run(
         Effect.gen(function* () {
+          const sessionLifecycle = yield* SessionLifecycleRepo;
           const sessions = yield* SessionsRepo;
           const processes = yield* SessionProcessesRepo;
           const seeded = yield* seedSession("settle-through-stop", "idle", finishedTurn());
@@ -494,8 +497,8 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
 
           yield* processes.markExited(seeded.agentId, "exited", 0);
           yield* eventually(() => jobsFor(workers.observed(), seeded.changeId).length >= 2);
-          yield* sessions.setStatus(seeded.sessionId, "stopping", SessionStatus.literals);
-          yield* sessions.settle(seeded.sessionId, "completed", null);
+          yield* sessionLifecycle.setStatus(seeded.sessionId, "stopping", SessionStatus.literals);
+          yield* sessionLifecycle.settle(seeded.sessionId, "completed", null);
           yield* processes.markExited(marker.agentId, "exited", 0);
 
           yield* eventually(() => jobsFor(workers.observed(), marker.changeId).length >= 2);
@@ -519,7 +522,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
     async () => {
       await run(
         Effect.gen(function* () {
-          const sessions = yield* SessionsRepo;
+          const sessions = yield* SessionLifecycleRepo;
           const processes = yield* SessionProcessesRepo;
           const seeded = yield* seedSession("restart-mid-stop", "idle", finishedTurn());
           const marker = yield* seedSession("restart-marker", "idle", finishedTurn());
@@ -556,7 +559,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
     async () => {
       await run(
         Effect.gen(function* () {
-          const sessions = yield* SessionsRepo;
+          const sessions = yield* SessionLifecycleRepo;
           const processes = yield* SessionProcessesRepo;
           const seeded = yield* seedSession("restart-in-stop", "idle", finishedTurn());
           const marker = yield* seedSession("restart-in-stop-marker", "idle", finishedTurn());
@@ -688,7 +691,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
     async () => {
       await run(
         Effect.gen(function* () {
-          const sessions = yield* SessionsRepo;
+          const sessions = yield* SessionLifecycleRepo;
           const processes = yield* SessionProcessesRepo;
           const seeded = yield* seedSession("unseen-stopped", "idle", finishedTurn());
           const marker = yield* seedSession("unseen-stopped-marker", "idle", finishedTurn());
@@ -723,7 +726,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
     async () => {
       await run(
         Effect.gen(function* () {
-          const sessions = yield* SessionsRepo;
+          const sessions = yield* SessionLifecycleRepo;
           const processes = yield* SessionProcessesRepo;
           const seeded = yield* seedSession("unseen-attached", "idle", finishedTurn());
           const marker = yield* seedSession("unseen-attached-marker", "idle", finishedTurn());
@@ -796,7 +799,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
     async () => {
       await run(
         Effect.gen(function* () {
-          const sessions = yield* SessionsRepo;
+          const sessions = yield* SessionLifecycleRepo;
           const processes = yield* SessionProcessesRepo;
           const seeded = yield* seedSession("shell-rejoins", "idle", finishedTurn());
           const marker = yield* seedSession("shell-rejoins-marker", "idle", finishedTurn());
@@ -887,7 +890,7 @@ describe.skipIf(postgres.skip)("a terminal agent's exit under a live shell, thro
     async () => {
       await run(
         Effect.gen(function* () {
-          const sessions = yield* SessionsRepo;
+          const sessions = yield* SessionLifecycleRepo;
           const processes = yield* SessionProcessesRepo;
           const seeded = yield* seedSession("moves-while-stopping", "idle", finishedTurn());
           const marker = yield* seedSession("moves-while-stopping-marker", "idle", finishedTurn());

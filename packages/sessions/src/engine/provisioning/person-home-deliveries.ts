@@ -1,4 +1,5 @@
 import {
+  SessionExecutorsRepo,
   SessionsRepo,
   ProjectsRepo,
   SessionProcessesRepo,
@@ -27,6 +28,11 @@ import {
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLifecycleRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Session, type SessionDotfiles, AGENT_PROCESS_KINDS } from "@mend/domain/workbench";
@@ -161,12 +167,13 @@ export class PersonHomeDeliveries extends Context.Service<
     | AgentMemoryDelivery
     | SkillsDelivery
     | SecretFilesDelivery
-    | SessionsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | SessionWords
     | ExecutorPickups
     | PreReleaseMigration
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const { applyDefaultShellProfile } = yield* WorkspaceFiles;
     const { applyPersonDotfiles } = yield* PersonDotfiles;
@@ -175,6 +182,7 @@ export class PersonHomeDeliveries extends Context.Service<
     const { deliverAgentMemory } = yield* AgentMemoryDelivery;
     const { deliverPiProfile, deliverSkillsToWorkspace } = yield* SkillsDelivery;
     const { deliverSecretFiles } = yield* SecretFilesDelivery;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
@@ -351,7 +359,7 @@ export class PersonHomeDeliveries extends Context.Service<
           if ((records.get("first-done") ?? null) === null) {
             const image =
               session.workspaceImage ??
-              (yield* sessions.executorSessionOf(SealantWorkspaceId.make(workspace.id)))
+              (yield* sessionExecutors.executorSessionOf(SealantWorkspaceId.make(workspace.id)))
                 ?.workspaceImage ??
               project.workspaceImage;
             const dotfiles = yield* applyPersonDotfiles(
@@ -521,12 +529,13 @@ export class PersonHomeDeliveries extends Context.Service<
     | AgentMemoryDelivery
     | SkillsDelivery
     | SecretFilesDelivery
-    | SessionsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | SessionWords
     | ExecutorPickups
     | PreReleaseMigration
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PersonHomeDeliveries,
@@ -538,6 +547,7 @@ export class PersonHomeDeliveries extends Context.Service<
     | PersonLayoutPlatform
     | HarnessLayoutConfig
     | (
+        | SessionExecutorsRepo
         | SessionsRepo
         | SessionScopeRegistry
         | DeploymentConfig
@@ -576,6 +586,11 @@ export class PersonHomeDeliveries extends Context.Service<
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLifecycleRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

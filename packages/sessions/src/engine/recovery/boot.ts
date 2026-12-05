@@ -42,8 +42,15 @@ import type {
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
   CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
+  SessionListsRepo,
   SessionsRepo,
   SessionProcessesRepo,
   type ProjectsRepo,
@@ -120,7 +127,6 @@ import { Retirements } from "./retirements.ts";
 const boot: Effect.Effect<
   void,
   never,
-  | SessionsRepo
   | SessionPrincipals
   | Scope.Scope
   | SealantClient
@@ -146,6 +152,8 @@ const boot: Effect.Effect<
   | CaptureReaper
   | ExternalAgentObserver
   | HarnessLayoutsRepo
+  | SessionListsRepo
+  | SessionsRepo
 > = Effect.gen(function* () {
   // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
   // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -153,6 +161,7 @@ const boot: Effect.Effect<
   const scope = yield* Effect.scope;
   const sealant = yield* SealantClient;
   const drainPolicy = yield* CaptureDrainPolicy;
+  const sessionLists = yield* SessionListsRepo;
   const sessions = yield* SessionsRepo;
   const processes = yield* SessionProcessesRepo;
   const services = yield* ServicesRepo;
@@ -222,7 +231,7 @@ const boot: Effect.Effect<
    * lands. The platform TTL remains the belt for anything older.
    */
   const sweepLeftovers = Effect.fn("SessionEngine.sweepLeftovers")(function* () {
-    const settled = yield* sessions.listRecentlySettled();
+    const settled = yield* sessionLists.listRecentlySettled();
     for (const session of settled) {
       if (session.sealantWorkspaceId === null) continue;
       // The boot pass forked this session's whole tail itself, or a protocol recovery holds
@@ -443,7 +452,6 @@ const boot: Effect.Effect<
 export const RecoveryBootLayer: Layer.Layer<
   never,
   never,
-  | SessionsRepo
   | SessionScopeRegistry
   | DeploymentConfig
   | OrganizationSettingsRepo
@@ -527,6 +535,14 @@ export const RecoveryBootLayer: Layer.Layer<
   | SessionHistoryRepo
   | SessionRollbacksRepo
   | CaptureRetentionRepo
+  | SessionExecutorsRepo
+  | SessionLaunchRecordsRepo
+  | SessionLifecycleRepo
+  | SessionListsRepo
+  | SessionCaptureDrainsRepo
+  | SessionCaptureObservationsRepo
+  | SessionExecutorEvidenceRepo
+  | SessionsRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

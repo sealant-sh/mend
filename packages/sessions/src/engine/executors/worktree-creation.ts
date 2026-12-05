@@ -4,9 +4,14 @@ import type {
   HotWorkspacesRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import {
-  SessionsRepo,
+  type SessionsRepo,
   type SessionProcessesRepo,
   ServiceForwardsRepo,
   CheckpointsRepo,
@@ -240,7 +245,6 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | DeploymentConfig
     | OrganizationSettingsRepo
     | CaptureRuntime
-    | SessionsRepo
     | NetworkConfig
     | WorktreesRepo
     | SealantClient
@@ -260,6 +264,12 @@ export class WorktreeCreation extends Context.Service<WorktreeCreation, Worktree
     | AgentBridge
     | AgentMemoryHomesRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionPrincipals.layer, Checkpoints.layer)),

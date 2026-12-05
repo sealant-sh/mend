@@ -40,11 +40,18 @@ import type {
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
   SessionRunsRepo,
   SessionsRepo,
+  SessionCaptureDrainsRepo,
+  SessionLifecycleRepo,
   SessionProcessesRepo,
   ScreensRepo,
   ServiceForwardsRepo,
@@ -146,7 +153,6 @@ export class WorkspaceTermination extends Context.Service<
   static readonly make: Effect.Effect<
     WorkspaceTerminationShape,
     never,
-    | SessionsRepo
     | SealantClient
     | EvidenceFences
     | ExecutorIdentity
@@ -161,9 +167,14 @@ export class WorkspaceTermination extends Context.Service<
     | ExecutorWiring
     | ProcessWatch
     | SessionSocketHost
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const socketHost = yield* SessionSocketHost;
     const { terminating, workspaceInUse } = yield* DrainRegistry;
@@ -313,7 +324,7 @@ export class WorkspaceTermination extends Context.Service<
       sessionId: SessionId,
       discarded?: { readonly at: Date; readonly by: string },
     ) {
-      yield* sessions.endCaptureDrain(sessionId, discarded);
+      yield* sessionCaptureDrains.endCaptureDrain(sessionId, discarded);
       yield* settleIfStopping(sessionId);
     });
 
@@ -327,7 +338,7 @@ export class WorkspaceTermination extends Context.Service<
       yield* revokeExecutorTokens(sessionId, workspaceId);
       const session = yield* sessions.byId(sessionId);
       yield* releaseLeaseOfWorkspace(session, workspaceId);
-      if (session.captureDrain !== null) yield* sessions.endCaptureDrain(sessionId);
+      if (session.captureDrain !== null) yield* sessionCaptureDrains.endCaptureDrain(sessionId);
       yield* settleIfStopping(sessionId);
     });
 
@@ -394,7 +405,7 @@ export class WorkspaceTermination extends Context.Service<
         settled.summary !== null &&
         CLAIMED_STANDBY_WORDS.some((words) => settled.summary?.includes(words) === true)
       ) {
-        yield* sessions.restate(session.id, "failed", CLAIMED_STANDBY_ENDED);
+        yield* sessionLifecycle.restate(session.id, "failed", CLAIMED_STANDBY_ENDED);
       }
       yield* removeIfRequested(session.id);
       return "terminated" as const;
@@ -411,7 +422,6 @@ export class WorkspaceTermination extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceTermination,
     never,
-    | SessionsRepo
     | SealantClient
     | EvidenceFences
     | ExecutorIdentity
@@ -426,11 +436,13 @@ export class WorkspaceTermination extends Context.Service<
     | ExecutorWiring
     | ProcessWatch
     | SessionSocketHost
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorkspaceTermination,
     never,
-    | SessionsRepo
     | SealantClient
     | SessionScopeRegistry
     | DeploymentConfig
@@ -507,6 +519,14 @@ export class WorkspaceTermination extends Context.Service<
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionListsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

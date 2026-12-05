@@ -4,11 +4,17 @@ import type {
   HotWorkspacesRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
   type SessionNotFoundError,
+  SessionCaptureObservationsRepo,
   SessionsRepo,
+  SessionLifecycleRepo,
   SessionRunsRepo,
   type SessionProcessesRepo,
   AgentConversationRepo,
@@ -132,7 +138,6 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
   static readonly make: Effect.Effect<
     ExecutorEndsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | CaptureDrainPolicy
@@ -143,11 +148,16 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | WorkspaceLookups
     | SessionRunsRepo
     | AgentConversationRepo
+    | SessionCaptureObservationsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
     const drainPolicy = yield* CaptureDrainPolicy;
+    const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const { capture } = yield* SessionPrincipals;
     const { adjustHold } = yield* DrainRegistry;
@@ -247,7 +257,9 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
       const sealRecord =
         workspaceId === null ? null : yield* executorSealRecordOf(session, workspaceId);
       const unsaved = answers.unsaved;
-      const observedPosition = yield* sessions.captureObservedPositionOf(session.id);
+      const observedPosition = yield* sessionCaptureObservations.captureObservedPositionOf(
+        session.id,
+      );
       // The row's queue reading, when a claimed standby made it under its placeholder, is no
       // more this executor's unsaved work than the answers left out above (SLNT-1044).
       const placeholder =
@@ -496,7 +508,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
         ]);
         const reading = parseWorkspaceMemory(result.stdout);
         if (reading === null) return null;
-        const fresh = yield* sessions.noteMemoryKills(
+        const fresh = yield* sessionLifecycle.noteMemoryKills(
           agentProcess.sessionId,
           workspaceId,
           reading.kills,
@@ -552,7 +564,6 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
   static readonly layerNoDeps: Layer.Layer<
     ExecutorEnds,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | CaptureDrainPolicy
@@ -563,11 +574,13 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | WorkspaceLookups
     | SessionRunsRepo
     | AgentConversationRepo
+    | SessionCaptureObservationsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorEnds,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -584,6 +597,13 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     | AgentConversationRepo
     | AgentMemoryHomesRepo
     | CaptureRetentionRepo
+    | SessionCaptureObservationsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

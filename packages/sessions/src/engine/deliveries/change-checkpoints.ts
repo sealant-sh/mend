@@ -54,6 +54,13 @@ import {
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionLifecycleRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { type SessionId, Sha } from "@mend/domain";
 import { type CheckpointTrigger, type Checkpoint } from "@mend/domain/workbench";
@@ -139,13 +146,13 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     ChangeCheckpointsShape,
     never,
     | CaptureDrainPolicy
-    | SessionsRepo
     | SessionRunsRepo
     | WorktreesRepo
     | SessionPrincipals
     | LeaseHolderFlushes
     | Checkpoints
     | SessionStops
+    | SessionsRepo
   > = Effect.gen(function* () {
     const drainPolicy = yield* CaptureDrainPolicy;
     const sessions = yield* SessionsRepo;
@@ -278,19 +285,18 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     ChangeCheckpoints,
     never,
     | CaptureDrainPolicy
-    | SessionsRepo
     | SessionRunsRepo
     | WorktreesRepo
     | SessionPrincipals
     | LeaseHolderFlushes
     | Checkpoints
     | SessionStops
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ChangeCheckpoints,
     never,
     | CaptureDrainPolicy
-    | SessionsRepo
     | SessionRunsRepo
     | WorktreesRepo
     | SessionScopeRegistry
@@ -370,6 +376,14 @@ export class ChangeCheckpoints extends Context.Service<ChangeCheckpoints, Change
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

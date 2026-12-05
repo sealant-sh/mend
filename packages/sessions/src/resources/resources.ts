@@ -252,7 +252,6 @@ export const ResourcesLive: Layer.Layer<
   | ResourceTableWrites
   | ResourcesRepo
   | ProjectsRepo
-  | SessionsRepo
   | WorktreesRepo
   | WorktreeReads
   | ResourceTableReads
@@ -262,6 +261,7 @@ export const ResourcesLive: Layer.Layer<
   | ResourceStatusReads
   | UsersRepo
   | OrganizationMembersRepo
+  | SessionsRepo
 > = Layer.effect(
   Resources,
   Effect.gen(function* () {

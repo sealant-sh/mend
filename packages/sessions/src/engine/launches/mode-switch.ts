@@ -54,6 +54,13 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -245,7 +252,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     ModeSwitchesShape,
     never,
     | ProtocolLaunches
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
@@ -262,6 +268,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | AgentEnds
     | SwitchEndings
     | SharedConversationsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const { launchProtocol, resumeSession } = yield* ProtocolLaunches;
 
@@ -668,7 +675,6 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     ModeSwitches,
     never,
     | ProtocolLaunches
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
@@ -685,6 +691,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | AgentEnds
     | SwitchEndings
     | SharedConversationsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ModeSwitches,
@@ -771,6 +778,13 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

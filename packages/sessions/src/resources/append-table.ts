@@ -1,7 +1,7 @@
 import * as fs from "node:fs/promises";
 import path from "node:path";
 
-import { SessionsRepo, WorktreesRepo } from "@mend/db";
+import { WorktreesRepo, type SessionCaptureDrainsRepo, type SessionListsRepo } from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
 import { asSealantUser, SealantClient } from "@mend/sealant";
 import { Effect, Layer, Schema } from "effect";
@@ -221,7 +221,7 @@ mv -f -- "$tmp" "$target"
 const make: Effect.Effect<
   ResourceTableWrites["Service"],
   never,
-  SessionRepository | WorktreesRepo | SessionsRepo | SealantClient
+  SessionRepository | WorktreesRepo | SealantClient | SessionCaptureDrainsRepo | SessionListsRepo
 > = Effect.gen(function* () {
   const repository = yield* SessionRepository;
   const worktrees = yield* WorktreesRepo;
@@ -291,5 +291,5 @@ const make: Effect.Effect<
 export const ResourceTableWritesLive: Layer.Layer<
   ResourceTableWrites,
   never,
-  SessionRepository | WorktreesRepo | SessionsRepo | SealantClient
+  SessionRepository | WorktreesRepo | SealantClient | SessionCaptureDrainsRepo | SessionListsRepo
 > = Layer.effect(ResourceTableWrites, make);

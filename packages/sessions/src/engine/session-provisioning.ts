@@ -42,10 +42,17 @@ import type {
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
   CaptureRetentionRepo,
+  SessionListsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionCaptureObservationsRepo,
 } from "@mend/db";
 import {
   SessionRunsRepo,
   SessionsRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionExecutorsRepo,
   PreviewControlsRepo,
   WorktreesRepo,
   ProjectsRepo,
@@ -214,7 +221,6 @@ export class SessionProvisioning extends Context.Service<
     SessionProvisioningShape,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -230,9 +236,16 @@ export class SessionProvisioning extends Context.Service<
     | HotPoolReconciles
     | PreviewControlsRepo
     | HarnessLayoutsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const previews = yield* PreviewControlsRepo;
@@ -482,8 +495,8 @@ export class SessionProvisioning extends Context.Service<
         );
         if (!recorded) return;
       }
-      yield* sessions.setSealantIds(sessionId, sealantRunId, workspaceId);
-      yield* sessions.setStatus(sessionId, "running", [session.status]);
+      yield* sessionLaunchRecords.setSealantIds(sessionId, sealantRunId, workspaceId);
+      yield* sessionLifecycle.setStatus(sessionId, "running", [session.status]);
       yield* forkSupervision(sessionId, sealantRunId);
     });
 
@@ -494,9 +507,9 @@ export class SessionProvisioning extends Context.Service<
           (yield* processes.listLive()).map((process) => process.sealantWorkspaceId),
         );
         for (const workspaceId of workspaceIds) {
-          const creator = yield* sessions.executorSessionOf(workspaceId);
+          const creator = yield* sessionExecutors.executorSessionOf(workspaceId);
           if (creator === null || creator.ownerUserId === null) continue;
-          const launch = yield* sessions.executorLaunchOf(creator.id);
+          const launch = yield* sessionExecutors.executorLaunchOf(creator.id);
           if (launch === null || launch.workspaceId !== workspaceId) continue;
           if ((yield* layoutSteps.layoutOfLaunch(launch.launchId)) !== "person") continue;
           const workspace = yield* owned(creator.id)(
@@ -554,7 +567,6 @@ export class SessionProvisioning extends Context.Service<
     SessionProvisioning,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -570,12 +582,15 @@ export class SessionProvisioning extends Context.Service<
     | HotPoolReconciles
     | PreviewControlsRepo
     | HarnessLayoutsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionProvisioning,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -656,6 +671,14 @@ export class SessionProvisioning extends Context.Service<
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

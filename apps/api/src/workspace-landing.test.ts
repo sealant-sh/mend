@@ -4,6 +4,7 @@ import {
   ProjectsRepo,
   SessionNotFoundError,
   SessionsRepo,
+  SessionListsRepo,
   SlackInstallsRepo,
   SlackThreadsRepo,
   type NewAuditEvent,
@@ -115,14 +116,18 @@ const pullRequest = {
 
 const layer = Layer.mergeAll(
   WorkspaceGitHooksLive,
-  Layer.mock(SessionsRepo, {
-    byId: (id) =>
-      id === SESSION
-        ? Effect.sync(session)
-        : Effect.fail(new SessionNotFoundError({ sessionId: id })),
-    listForWorktree: () =>
-      Effect.sync(() => (world.first === null ? [session()] : [world.first, session()])),
-  }),
+  Layer.mergeAll(
+    Layer.mock(SessionsRepo, {
+      byId: (id) =>
+        id === SESSION
+          ? Effect.sync(session)
+          : Effect.fail(new SessionNotFoundError({ sessionId: id })),
+    }),
+    Layer.mock(SessionListsRepo, {
+      listForWorktree: () =>
+        Effect.sync(() => (world.first === null ? [session()] : [world.first, session()])),
+    }),
+  ),
   Layer.mock(ProjectsRepo, {
     byId: () => Effect.sync(project),
   }),

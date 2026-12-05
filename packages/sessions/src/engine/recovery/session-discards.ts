@@ -40,9 +40,16 @@ import type {
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionLaunchRecordsRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
+  SessionLifecycleRepo,
   SessionProcessesRepo,
   type ProjectsRepo,
   AgentConversationRepo,
@@ -129,7 +136,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
   static readonly make: Effect.Effect<
     SessionDiscardsShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SessionScopeRegistry
@@ -144,6 +150,8 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | WorkspaceTermination
     | SessionReconciles
     | StopRuns
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -152,6 +160,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     // Each session's live state, locks and background fibers in this process.
     const sessionScopes = yield* SessionScopeRegistry;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const { capture } = yield* SessionPrincipals;
     const { stop } = yield* StopRuns;
@@ -285,7 +294,7 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
             settledFirst.status === "stopped" &&
             settledFirst.summary === null
           ) {
-            yield* sessions.setSummary(sessionId, DISCARD_OVERTAKEN_SUMMARY);
+            yield* sessionLifecycle.setSummary(sessionId, DISCARD_OVERTAKEN_SUMMARY);
           }
           yield* removeIfRequested(sessionId);
           return;
@@ -372,7 +381,6 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
   static readonly layerNoDeps: Layer.Layer<
     SessionDiscards,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | ExecutorIdentity
@@ -386,11 +394,12 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | WorkspaceTermination
     | SessionReconciles
     | StopRuns
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionDiscards,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -470,6 +479,14 @@ export class SessionDiscards extends Context.Service<SessionDiscards, SessionDis
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -38,11 +38,18 @@ import type {
   HarnessLayoutsRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
+  SessionLaunchRecordsRepo,
+  SessionListsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
   type SessionNotFoundError,
   SessionRunsRepo,
+  SessionLifecycleRepo,
   SessionsRepo,
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
@@ -145,7 +152,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
   static readonly make: Effect.Effect<
     ProcessWatchShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SealantClient
@@ -166,11 +172,14 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SessionProcessObservationsRepo
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
     const protocolHost = yield* ProtocolHost;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const processObservations = yield* SessionProcessObservationsRepo;
@@ -198,7 +207,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
       outcome: SessionOutcome,
       summary: string | null,
     ) {
-      yield* sessions.settle(sessionId, outcome, summary);
+      yield* sessionLifecycle.settle(sessionId, outcome, summary);
       yield* endWaitingOfSettled(sessionId, outcome);
       yield* settleRunsOfSettled(sessionId);
       yield* screenProcess.stop(sessionId, "session-stopped").pipe(owned(sessionId));
@@ -526,7 +535,6 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
   static readonly layerNoDeps: Layer.Layer<
     ProcessWatch,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
@@ -546,11 +554,12 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SessionProcessObservationsRepo
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProcessWatch,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -626,6 +635,14 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

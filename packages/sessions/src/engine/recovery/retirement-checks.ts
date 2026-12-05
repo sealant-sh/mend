@@ -32,10 +32,16 @@ import type {
   OrganizationMembersRepo,
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionLifecycleRepo,
 } from "@mend/db";
 import {
   type RetirementStopRecord,
   SessionsRepo,
+  SessionListsRepo,
   SessionProcessesRepo,
   AgentConversationRepo,
   HarnessLayoutsRepo,
@@ -127,7 +133,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
   static readonly make: Effect.Effect<
     RetirementChecksShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
@@ -143,6 +148,8 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | ExecutorLayouts
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -151,6 +158,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     const conversations = yield* AgentConversationRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const worktreesRepo = yield* WorktreesRepo;
@@ -249,7 +257,7 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
       // process or a turn the agent reports: a launch under way for any session of the worktree,
       // a turn being queued, a queued turn not yet sent, an `install.sh` still running.
       const inFlight: Array<RetirementStopRecord> = [];
-      for (const member of yield* sessions.listForWorktree(holder.worktreeId)) {
+      for (const member of yield* sessionLists.listForWorktree(holder.worktreeId)) {
         const label = member.label ?? member.worktree;
         if (launchGate.underWay(member.id) || creatingExecutors.has(member.id)) {
           inFlight.push({ kind: "turn", label: `${label} · a start under way` });
@@ -385,7 +393,6 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
   static readonly layerNoDeps: Layer.Layer<
     RetirementChecks,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
@@ -401,11 +408,12 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | ExecutorLayouts
     | ExecutorRetirementsRepo
     | HarnessLayoutsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetirementChecks,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -469,6 +477,12 @@ export class RetirementChecks extends Context.Service<RetirementChecks, Retireme
     | SharedConversationsRepo
     | LinuxIdentitiesRepo
     | SessionHistoryRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

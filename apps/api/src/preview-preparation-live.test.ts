@@ -6,7 +6,7 @@ import {
   migrations,
   PreviewPreparationsRepo,
   PreviewPreparationsRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   WorktreeChangesRepoLive,
   WorktreesRepoLive,
 } from "@mend/db";
@@ -85,7 +85,7 @@ const workerLayer = () =>
   Layer.mergeAll(
     PreviewPreparationsRepoLive,
     AgentConversationRepoLive,
-    SessionsRepoLive,
+    SessionReposLayer,
     WorktreesRepoLive,
     WorktreeChangesRepoLive,
     CheckpointsRepoLive,

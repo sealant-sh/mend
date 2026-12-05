@@ -47,7 +47,6 @@ export class ServiceLifecycles extends Context.Service<ServiceLifecycles, Servic
   static readonly make: Effect.Effect<
     ServiceLifecyclesShape,
     never,
-    | SessionsRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | ServicesRepo
@@ -55,6 +54,7 @@ export class ServiceLifecycles extends Context.Service<ServiceLifecycles, Servic
     | ServiceObservationsRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -201,7 +201,6 @@ export class ServiceLifecycles extends Context.Service<ServiceLifecycles, Servic
   static readonly layer: Layer.Layer<
     ServiceLifecycles,
     never,
-    | SessionsRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | ServicesRepo
@@ -209,5 +208,6 @@ export class ServiceLifecycles extends Context.Service<ServiceLifecycles, Servic
     | ServiceObservationsRepo
     | PreviewControlsRepo
     | PreviewsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
 }

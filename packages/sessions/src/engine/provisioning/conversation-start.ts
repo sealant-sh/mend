@@ -1,6 +1,6 @@
 import { rewriteNativeConversation } from "@mend/agent-protocol";
 import {
-  SessionsRepo,
+  SessionListsRepo,
   SharedConversationsRepo,
   LinuxIdentitiesRepo,
   ImportedConversationsRepo,
@@ -17,6 +17,11 @@ import {
   type ExecutorRetirementsRepo,
   type HarnessLayoutsRepo,
   type SessionRollbacksRepo,
+  type SessionLifecycleRepo,
+  type SessionsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -210,7 +215,6 @@ export class ConversationStarts extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
     | ImportedConversationsRepo
     | SessionPrincipals
     | SessionWords
@@ -219,10 +223,11 @@ export class ConversationStarts extends Context.Service<
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | SessionHistoryRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const history = yield* SessionHistoryRepo;
     const importedConversations = yield* ImportedConversationsRepo;
 
@@ -616,7 +621,6 @@ export class ConversationStarts extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
     | ImportedConversationsRepo
     | SessionPrincipals
     | SessionWords
@@ -625,12 +629,12 @@ export class ConversationStarts extends Context.Service<
     | LinuxIdentitiesRepo
     | SharedConversationsRepo
     | SessionHistoryRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationStarts,
     never,
     | SealantClient
-    | SessionsRepo
     | ImportedConversationsRepo
     | SessionScopeRegistry
     | DeploymentConfig
@@ -655,6 +659,12 @@ export class ConversationStarts extends Context.Service<
     | HarnessLayoutsRepo
     | SessionHistoryRepo
     | SessionRollbacksRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

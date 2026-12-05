@@ -22,6 +22,7 @@ import {
   ProjectsRepo,
   ServicesRepo,
   SessionsRepo,
+  SessionListsRepo,
   SlackDefaultsRepo,
   SlackEventClaimsRepo,
   SlackInstallsRepo,
@@ -712,22 +713,26 @@ const world = (options: WorldOptions = {}) => {
           Effect.tap(() => Effect.sync(() => void claimed.add(eventId))),
         ),
     }),
-    Layer.mock(SessionsRepo, {
-      byId: (id) => {
-        const made = sessionsCreated.get(id);
-        if (made !== undefined) return Effect.succeed(made);
-        return earlierSession !== null && id === EARLIER
-          ? Effect.succeed(earlierSession)
-          : Effect.fail(new SessionNotFoundError({ sessionId: id }));
-      },
-      listForWorktree: (worktreeId) =>
-        Effect.sync(() =>
-          [
-            ...sessionsCreated.values(),
-            ...(earlierSession === null ? [] : [earlierSession]),
-          ].filter((made) => made.worktreeId === worktreeId),
-        ),
-    }),
+    Layer.mergeAll(
+      Layer.mock(SessionsRepo, {
+        byId: (id) => {
+          const made = sessionsCreated.get(id);
+          if (made !== undefined) return Effect.succeed(made);
+          return earlierSession !== null && id === EARLIER
+            ? Effect.succeed(earlierSession)
+            : Effect.fail(new SessionNotFoundError({ sessionId: id }));
+        },
+      }),
+      Layer.mock(SessionListsRepo, {
+        listForWorktree: (worktreeId) =>
+          Effect.sync(() =>
+            [
+              ...sessionsCreated.values(),
+              ...(earlierSession === null ? [] : [earlierSession]),
+            ].filter((made) => made.worktreeId === worktreeId),
+          ),
+      }),
+    ),
     // The change's owner, as the first session's insert stored it.
     Layer.mock(WorktreesRepo, {
       changeOwnerOf: (worktreeId) =>

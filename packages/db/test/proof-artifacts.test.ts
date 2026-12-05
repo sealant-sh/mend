@@ -18,7 +18,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { ProofArtifactsRepo, ProofArtifactsRepoLive } from "../src/repos/proof-artifacts.ts";
 import {
   PullRequestProofUploadsRepo,
@@ -33,7 +34,7 @@ scratchUrl.pathname = `/${SCRATCH_DB}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const reposLayer = Layer.mergeAll(
   ProofArtifactsRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   PullRequestProofUploadsRepoLive,
 ).pipe(
   Layer.provideMerge(

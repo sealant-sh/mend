@@ -3,6 +3,7 @@ import {
   type ProjectNotFoundError,
   whileAdmittedOrRefused,
   SessionsRepo,
+  SessionListsRepo,
   ProjectsRepo,
   WorktreesRepo,
   SessionRunsRepo,
@@ -57,6 +58,12 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type CheckpointId } from "@mend/domain";
 import {
@@ -196,7 +203,6 @@ export class WorktreeGitActions extends Context.Service<
     never,
     | SealantClient
     | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -215,10 +221,13 @@ export class WorktreeGitActions extends Context.Service<
     | WorkspaceWakes
     | ChangeCheckpoints
     | Scope.Scope
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
@@ -337,7 +346,7 @@ export class WorktreeGitActions extends Context.Service<
                   code: "forbidden",
                   message: "Only the change's owner runs Git actions on this worktree.",
                 });
-              const members = yield* sessions.listForWorktree(session.worktreeId);
+              const members = yield* sessionLists.listForWorktree(session.worktreeId);
               if (mutationScope === "checkout" || mutationScope === "files") {
                 for (const member of members) {
                   if (
@@ -566,7 +575,7 @@ export class WorktreeGitActions extends Context.Service<
               ),
             ),
           );
-          const members = yield* sessions.listForWorktree(worktree.id);
+          const members = yield* sessionLists.listForWorktree(worktree.id);
           const restore = yield* checkpoints.recordRestore({
             worktreeId: worktree.id,
             sessionId,
@@ -608,7 +617,6 @@ export class WorktreeGitActions extends Context.Service<
     never,
     | SealantClient
     | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
     | SessionProcessesRepo
     | ProjectsRepo
@@ -626,12 +634,13 @@ export class WorktreeGitActions extends Context.Service<
     | SessionProvisioning
     | WorkspaceWakes
     | ChangeCheckpoints
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorktreeGitActions,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ServiceForwardsRepo
@@ -713,6 +722,14 @@ export class WorktreeGitActions extends Context.Service<
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

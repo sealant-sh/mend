@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
 import { SessionProcessObservationsRepo } from "../src/repos/session-processes/session-process-observations.ts";
 import { SessionProcessesRepo } from "../src/repos/session-processes/session-processes.ts";
@@ -23,7 +24,7 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const reposLayer = Layer.mergeAll(SessionsRepoLive, SessionProcessReposLayer).pipe(
+const reposLayer = Layer.mergeAll(SessionReposLayer, SessionProcessReposLayer).pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
 );
 

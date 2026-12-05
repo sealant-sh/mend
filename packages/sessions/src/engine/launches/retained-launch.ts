@@ -3,6 +3,8 @@ import {
   whileAdmitted,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
   SessionRunsRepo,
   ProjectsRepo,
   SessionHistoryRepo,
@@ -55,6 +57,11 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import {
   SessionProcessId,
@@ -213,7 +220,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SealantClient
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo
@@ -249,6 +255,9 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | AgentEnds
     | SharedConversationsRepo
     | SessionHistoryRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const { launchRecords, screenBesideAgent } = yield* LaunchSupervision;
     const { protocolHooksFor, socketApiFor } = yield* LaunchHooksLink;
@@ -257,6 +266,8 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     const conversations = yield* AgentConversationRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const userDotfilesRepo = yield* UserDotfilesRepo;
     const secretFiles = yield* SecretFilesRepo;
     const sessionRuns = yield* SessionRunsRepo;
@@ -740,7 +751,9 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
           // A retained executor already has its mounts. Read its launch record, never provision
           // the project's current settings again; a joined session has no mount record of its own.
           yield* Effect.gen(function* () {
-            const holder = yield* sessions.executorSessionOf(SealantWorkspaceId.make(workspace.id));
+            const holder = yield* sessionExecutors.executorSessionOf(
+              SealantWorkspaceId.make(workspace.id),
+            );
             const mounted = holder ?? session;
             const repositorySessions =
               holder === null || holder.id === sessionId ? [sessionId] : [holder.id, sessionId];
@@ -760,7 +773,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
                 : { sessionId, user: startAs.user, env: inConversation?.env ?? startAs.env },
               startAs !== null &&
                 imageHasScreen(
-                  (yield* sessions.executorSessionOf(SealantWorkspaceId.make(workspace.id)))
+                  (yield* sessionExecutors.executorSessionOf(SealantWorkspaceId.make(workspace.id)))
                     ?.workspaceImage ?? session.workspaceImage,
                 ),
               session.purpose,
@@ -785,7 +798,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
             : yield* displayOfLaunch(
                 sessionId,
                 workspaceId,
-                (yield* sessions.executorSessionOf(workspaceId))?.workspaceImage ??
+                (yield* sessionExecutors.executorSessionOf(workspaceId))?.workspaceImage ??
                   session.workspaceImage,
                 startAs.user,
               );
@@ -857,12 +870,12 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
                       }),
                 });
               }
-              yield* sessions.setSealantIds(
+              yield* sessionLaunchRecords.setSealantIds(
                 sessionId,
                 records.recordsRun ? sealantRunId : null,
                 SealantWorkspaceId.make(workspace.id),
               );
-              yield* sessions.setSealantSessionId(sessionId, pty.id);
+              yield* sessionLaunchRecords.setSealantSessionId(sessionId, pty.id);
               return yield* unrecorded.record(
                 processes.create(
                   records.process({
@@ -900,7 +913,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
         ).pipe(Effect.onError(() => releaseRetainedTake));
         // The session runs this way from here on (SLNT-1235): its agent has started.
         const startedMode = launchModeOf(plan);
-        if (startedMode !== null) yield* sessions.setMode(sessionId, startedMode);
+        if (startedMode !== null) yield* sessionLaunchRecords.setMode(sessionId, startedMode);
         if (inConversation !== null && inConversation.fence !== null) {
           yield* bindConversationProcess(agentProcess, inConversation.fence).pipe(
             onFailureOrDefect((cause) =>
@@ -1107,7 +1120,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SealantClient
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo
@@ -1143,6 +1155,9 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | AgentEnds
     | SharedConversationsRepo
     | SessionHistoryRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RetainedLaunches,
@@ -1150,7 +1165,6 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SealantClient
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | UserDotfilesRepo
     | SecretFilesRepo
     | SessionRunsRepo
@@ -1225,6 +1239,14 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

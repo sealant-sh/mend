@@ -11,7 +11,7 @@ import {
   OrganizationReposLayer,
   ProjectReposLayer,
   SessionControlEventsRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   SlackLinksRepoLive,
   UserEvents,
   UsersRepoLive,
@@ -65,7 +65,7 @@ const reposLayer = Layer.mergeAll(
   OrganizationReposLayer,
   ProjectReposLayer,
   SessionControlEventsRepoLive,
-  SessionsRepoLive,
+  SessionReposLayer,
   SlackLinksRepoLive,
   UsersRepoLive,
 ).pipe(Layer.provideMerge(databaseLayer));

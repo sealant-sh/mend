@@ -4,6 +4,8 @@ import * as path from "node:path";
 import {
   SessionProcessesRepo,
   SessionsRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
   SessionHistoryRepo,
   AgentConversationRepo,
   type SessionNotFoundError,
@@ -57,6 +59,11 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -203,7 +210,6 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | FreshLaunches
     | SessionScopeRegistry
     | AgentConversationRepo
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | ExecutorLayouts
@@ -214,6 +220,9 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SessionLiveness
     | SessionReconciles
     | SessionHistoryRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const { launchInRetainedWorkspace } = yield* RetainedLaunches;
     const { launchInternal } = yield* FreshLaunches;
@@ -226,6 +235,8 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     const sessionScopes = yield* SessionScopeRegistry;
     const conversations = yield* AgentConversationRepo;
     const sessions = yield* SessionsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const history = yield* SessionHistoryRepo;
     const { capture } = yield* SessionPrincipals;
@@ -264,7 +275,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
         });
       }
       // A conversation from here on (SLNT-1235): a page that opens it while it starts reads so.
-      yield* sessions.setMode(sessionId, "conversation");
+      yield* sessionLaunchRecords.setMode(sessionId, "conversation");
       const previous = currentAgentProcess(rows);
       // A continuation that names neither a model nor an effort (a resume, a stopped session's
       // follow-up) runs on what the session was started with (docs/models-audit.md); a start
@@ -301,7 +312,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
       }
       // Admitted and composable: the model and effort this launch runs on are the session's
       // from here, written before the workspace builds so the row says what runs.
-      yield* sessions.setLaunchOptions(sessionId, {
+      yield* sessionLaunchRecords.setLaunchOptions(sessionId, {
         model: start.model ?? null,
         effort: start.effort ?? null,
       });
@@ -467,7 +478,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
             HarnessStateInvalidError: () => Effect.succeed(null),
           }),
         );
-        yield* sessions.reopen(sessionId, "running");
+        yield* sessionLifecycle.reopen(sessionId, "running");
         return yield* retainCurrentWorkspace
           ? launchInRetainedWorkspace(sessionId, agentLaunch(["bash"]))
           : launchInternal(sessionId, agentLaunch(["bash"], { state: located }));
@@ -564,17 +575,20 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
           argv = openingArgv;
         } else {
           argv = nativeResumeArgv(target, nativeImport.providerSessionId, terminal.argv);
-          yield* sessions.setProviderSessionId(sessionId, nativeImport.providerSessionId);
+          yield* sessionLaunchRecords.setProviderSessionId(
+            sessionId,
+            nativeImport.providerSessionId,
+          );
         }
       }
       if (retainCurrentWorkspace) argv = savedConversationArgv(target, manifest, null, argv);
       if (target !== session.harness) {
-        yield* sessions.setHarness(sessionId, target);
+        yield* sessionLaunchRecords.setHarness(sessionId, target);
         // The converted launch names no model: the new harness picks its own, and the row
         // says so rather than keeping the old harness's (docs/models-audit.md).
-        yield* sessions.setLaunchOptions(sessionId, { model: null, effort: null });
+        yield* sessionLaunchRecords.setLaunchOptions(sessionId, { model: null, effort: null });
       }
-      yield* sessions.reopen(sessionId, "running");
+      yield* sessionLifecycle.reopen(sessionId, "running");
       return yield* retainCurrentWorkspace
         ? launchInRetainedWorkspace(
             sessionId,
@@ -595,7 +609,6 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | FreshLaunches
     | SessionScopeRegistry
     | AgentConversationRepo
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionPrincipals
     | ExecutorLayouts
@@ -606,6 +619,9 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SessionLiveness
     | SessionReconciles
     | SessionHistoryRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ProtocolLaunches,
@@ -673,6 +689,8 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | (
         | SessionScopeRegistry
         | SessionsRepo
+        | SessionLaunchRecordsRepo
+        | SessionLifecycleRepo
         | DeploymentConfig
         | OrganizationSettingsRepo
         | CaptureRuntime
@@ -692,6 +710,11 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

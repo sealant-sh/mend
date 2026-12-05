@@ -38,12 +38,19 @@ import type {
   ExecutorRetirementsRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
+  SessionListsRepo,
+  SessionCaptureObservationsRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
   type SessionNotFoundError,
   SessionRunsRepo,
   SessionsRepo,
+  SessionLifecycleRepo,
   SessionProcessesRepo,
   ScreensRepo,
   ServiceForwardsRepo,
@@ -139,7 +146,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
   static readonly make: Effect.Effect<
     AgentEndsShape,
     never,
-    | SessionsRepo
     | SessionProcessesRepo
     | DeferredWork
     | SessionWords
@@ -150,8 +156,11 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionReconcileLink
     | Checkpoints
     | Harvests
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const gitHooks = yield* WorkspaceGitHooks;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
@@ -295,7 +304,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
           foldSessionLiveness(rows) === "settled" &&
           !endOwnership.pinsLiveness(agentProcess.id)
         ) {
-          yield* sessions.setStatus(sessionId, "stopping", [session.status]);
+          yield* sessionLifecycle.setStatus(sessionId, "stopping", [session.status]);
         }
       });
       // Capture mode: an agent that "exited" because its executor went away did not complete
@@ -341,10 +350,10 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
         // without that word and without Mend ending it — the looks above yield to any drain.
         const settled = yield* sessions.byId(agentProcess.sessionId);
         if (settled.settledAt !== null && settled.status !== lost.outcome) {
-          yield* sessions.setStatus(settled.id, lost.outcome, [settled.status]);
+          yield* sessionLifecycle.setStatus(settled.id, lost.outcome, [settled.status]);
         }
         if (settled.settledAt !== null && settled.summary !== lost.summary) {
-          yield* sessions.setSummary(settled.id, lost.summary);
+          yield* sessionLifecycle.setSummary(settled.id, lost.summary);
         }
         yield* (
           lost.outcome === "failed"
@@ -455,7 +464,6 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
   static readonly layerNoDeps: Layer.Layer<
     AgentEnds,
     never,
-    | SessionsRepo
     | SessionProcessesRepo
     | DeferredWork
     | SessionWords
@@ -466,11 +474,12 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | SessionReconcileLink
     | Checkpoints
     | Harvests
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentEnds,
     never,
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionScopeRegistry
     | DeploymentConfig
@@ -544,6 +553,13 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureObservationsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -8,7 +8,7 @@ import {
   ServiceObservationsRepo,
   ServicesRepo,
   SessionProcessesRepo,
-  SessionsRepo,
+  SessionListsRepo,
   WorktreeNotFoundError,
   WorktreesRepo,
 } from "@mend/db";
@@ -168,7 +168,7 @@ const world = () => {
                 ? Effect.succeed(state.local)
                 : Effect.fail(new WorktreeNotFoundError({ id })),
           }),
-          Layer.mock(SessionsRepo, {
+          Layer.mock(SessionListsRepo, {
             listForWorktree: () => Effect.succeed(state.holder === null ? [] : [state.holder]),
             listUnsettledForOwner: () => Effect.succeed([]),
             countUnsettledForOrganization: () => Effect.succeed(0),

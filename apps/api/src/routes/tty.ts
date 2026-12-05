@@ -4,6 +4,7 @@ import {
   SessionControlEventsRepo,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionLifecycleRepo,
   UpgradeTicketsRepo,
 } from "@mend/db";
 import { SessionId, SessionProcessId, type SealantWorkspaceId } from "@mend/domain";
@@ -184,6 +185,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
     const urlBearers = yield* UrlBearers;
     const budgets = yield* Budgets;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
     const steering = yield* SessionSteering;
     const sealant = yield* SealantClient;
@@ -439,7 +441,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
             // The terminal idle stop's clock on Boat (`terminalIdleReading`): stamped on attach,
             // every minute while the client stays, on typing at most every few seconds, and when
             // it leaves. A stamp that fails is said and skipped; the next one lands.
-            const touch = Effect.suspend(() => sessions.touchTerminal(sessionId)).pipe(
+            const touch = Effect.suspend(() => sessionLifecycle.touchTerminal(sessionId)).pipe(
               Effect.catchTag("TerminalTouchError", (error) =>
                 Effect.logWarning("terminal: a terminal-activity stamp did not land").pipe(
                   Effect.annotateLogs({ sessionId, cause: String(error.cause) }),

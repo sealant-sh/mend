@@ -2,6 +2,7 @@ import {
   ProjectClusterBindingsRepo,
   BoatKeysRepo,
   HotWorkspacesRepo,
+  SessionListsRepo,
   SessionsRepo,
   OrganizationsRepo,
   ProjectsRepo,
@@ -53,6 +54,12 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { type ProjectId, type OrganizationId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
@@ -130,7 +137,6 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | Scope.Scope
     | SealantClient
     | DeploymentConfig
-    | SessionsRepo
     | HotWorkspacesRepo
     | BoatKeysRepo
     | SessionSocketHost
@@ -142,6 +148,8 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | SocketApis
     | HotWorkspaceInputs
     | OrganizationMembersRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -149,6 +157,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
     const deployment = yield* DeploymentConfig;
+    const sessionLists = yield* SessionListsRepo;
     const sessions = yield* SessionsRepo;
     const hotWorkspaces = yield* HotWorkspacesRepo;
     const boatKeys = yield* BoatKeysRepo;
@@ -170,7 +179,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
       const since = new Date(
         clock.currentTimeMillisUnsafe() - Duration.toMillis(HOT_POOL_RECENT_OWNER_WINDOW),
       );
-      const recent = yield* sessions.recentOwnersForProject(
+      const recent = yield* sessionLists.recentOwnersForProject(
         project.id,
         since,
         INSTALL_SESSION_LABEL,
@@ -518,7 +527,6 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     never,
     | SealantClient
     | DeploymentConfig
-    | SessionsRepo
     | HotWorkspacesRepo
     | BoatKeysRepo
     | SessionSocketHost
@@ -530,13 +538,14 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | SocketApis
     | HotWorkspaceInputs
     | OrganizationMembersRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HotPoolReconciles,
     never,
     | SealantClient
     | DeploymentConfig
-    | SessionsRepo
     | HotWorkspacesRepo
     | BoatKeysRepo
     | SessionSocketHost
@@ -616,6 +625,14 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionCaptureObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

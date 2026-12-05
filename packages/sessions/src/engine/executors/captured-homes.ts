@@ -10,9 +10,15 @@ import type {
   LinuxIdentitiesRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionCaptureDrainsRepo,
+  SessionLifecycleRepo,
+  SessionsRepo,
 } from "@mend/db";
 import {
-  SessionsRepo,
+  SessionListsRepo,
+  SessionLaunchRecordsRepo,
   SessionChannelTokensRepo,
   UserGitAuthorRepo,
   SessionProcessesRepo,
@@ -158,18 +164,20 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
   static readonly make: Effect.Effect<
     CapturedHomesShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureObservations
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
     | ExecutorLayouts
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-    const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const processes = yield* SessionProcessesRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const projects = yield* ProjectsRepo;
@@ -182,7 +190,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
      * hold: never this session's conversation, though they share the person's saved directory.
      */
     const conversationsOfOtherSessions = Effect.fnUntraced(function* (session: Session) {
-      const others = (yield* sessions.listForWorktree(session.worktreeId)).filter(
+      const others = (yield* sessionLists.listForWorktree(session.worktreeId)).filter(
         (member) => member.id !== session.id && member.ownerUserId === session.ownerUserId,
       );
       if (others.length === 0) return new Set<string>();
@@ -222,7 +230,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
       const sharing =
         capture === null
           ? [session]
-          : (yield* sessions.listForWorktree(session.worktreeId)).filter(
+          : (yield* sessionLists.listForWorktree(session.worktreeId)).filter(
               (member) => place.kind !== "person" || member.ownerUserId === place.person,
             );
       const rows = yield* processes.listForSessions(sharing.map((row) => row.id));
@@ -334,7 +342,7 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
           }),
       });
       yield* sessionProcessObservations.setProviderSessionId(agent.id, providerSessionId);
-      yield* sessions.setProviderSessionId(session.id, providerSessionId);
+      yield* sessionLaunchRecords.setProviderSessionId(session.id, providerSessionId);
       return { stateDir, manifest } satisfies LocatedHarnessState;
     });
 
@@ -464,18 +472,18 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
   static readonly layerNoDeps: Layer.Layer<
     CapturedHomes,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | CaptureObservations
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
     | ExecutorLayouts
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     CapturedHomes,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -501,6 +509,13 @@ export class CapturedHomes extends Context.Service<CapturedHomes, CapturedHomesS
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

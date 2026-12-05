@@ -4,7 +4,7 @@ import {
   AgentTurnNotFoundError,
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
-  SessionsRepo,
+  SessionLaunchRecordsRepo,
 } from "@mend/db";
 import {
   AgentItemId,
@@ -405,7 +405,9 @@ const steeredWorld = (harness: "claude" | "codex") => {
       setProviderSessionId: () => Effect.void,
     }),
   );
-  const sessions = Layer.mock(SessionsRepo, { setProviderSessionId: () => Effect.void });
+  const sessions = Layer.mock(SessionLaunchRecordsRepo, {
+    setProviderSessionId: () => Effect.void,
+  });
   const host = ProtocolHost.layer.pipe(
     Layer.provide(
       Layer.mock(McpAppsRepo, {

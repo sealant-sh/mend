@@ -1,10 +1,15 @@
 import {
-  SessionsRepo,
+  SessionLaunchRecordsRepo,
   UserDotfilesRepo,
   InstanceRolesRepo,
   type SessionChannelTokensRepo,
   type UserGitAuthorRepo,
   type OrganizationSettingsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
+  type SessionsRepo,
 } from "@mend/db";
 import type { SessionId, WorkspaceImage } from "@mend/domain";
 import type {
@@ -178,7 +183,6 @@ export class PersonDotfiles extends Context.Service<PersonDotfiles, PersonDotfil
     PersonDotfilesShape,
     never,
     | Scope.Scope
-    | SessionsRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
@@ -188,9 +192,10 @@ export class PersonDotfiles extends Context.Service<PersonDotfiles, PersonDotfil
     | PersonLayoutPlatform
     | SessionWords
     | DotfilesBootstraps
+    | SessionLaunchRecordsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionLaunchRecordsRepo;
     const userDotfilesRepo = yield* UserDotfilesRepo;
     const dotfilesStore = yield* DotfilesStore;
     const dotfilesCloner = yield* DotfilesCloner;
@@ -477,7 +482,6 @@ export class PersonDotfiles extends Context.Service<PersonDotfiles, PersonDotfil
   static readonly layerNoDeps: Layer.Layer<
     PersonDotfiles,
     never,
-    | SessionsRepo
     | UserDotfilesRepo
     | DotfilesStore
     | DotfilesCloner
@@ -487,6 +491,7 @@ export class PersonDotfiles extends Context.Service<PersonDotfiles, PersonDotfil
     | PersonLayoutPlatform
     | SessionWords
     | DotfilesBootstraps
+    | SessionLaunchRecordsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PersonDotfiles,
@@ -499,7 +504,7 @@ export class PersonDotfiles extends Context.Service<PersonDotfiles, PersonDotfil
     | HarnessLayoutConfig
     | PersonLayoutPlatform
     | (
-        | SessionsRepo
+        | SessionLaunchRecordsRepo
         | SealantClient
         | ResourceRuntime
         | CaptureDrainPolicy
@@ -511,6 +516,11 @@ export class PersonDotfiles extends Context.Service<PersonDotfiles, PersonDotfil
       )
     | SessionChannelTokensRepo
     | UserGitAuthorRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(SessionWords.layer, DotfilesBootstraps.layer)),

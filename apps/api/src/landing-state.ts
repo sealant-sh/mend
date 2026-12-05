@@ -3,7 +3,7 @@ import {
   AuditEventsRepo,
   ChangeLandingsRepo,
   SessionGitOpsRepo,
-  SessionsRepo,
+  SessionListsRepo,
   type SessionGitOpRow,
   WorktreesRepo,
 } from "@mend/db";
@@ -210,7 +210,7 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
           Effect.map((read) => read.value.length),
           Effect.orElseSucceed(() => null),
         );
-  const sessions = yield* (yield* SessionsRepo).listForWorktree(worktree.id);
+  const sessions = yield* (yield* SessionListsRepo).listForWorktree(worktree.id);
   const gitOps = yield* SessionGitOpsRepo;
   const ops = yield* Effect.forEach(sessions, (session) => gitOps.listForSession(session.id));
   const conversations = yield* AgentConversationRepo;

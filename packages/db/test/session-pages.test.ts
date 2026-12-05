@@ -6,7 +6,8 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { SessionsRepo, SessionsRepoLive } from "../src/repos/agent-sessions.ts";
+import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { SessionPagesRepo, SessionPagesRepoLive } from "../src/repos/session-pages.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -15,7 +16,7 @@ const SCRATCH_DB = `mend_session_pages_test_${process.pid}_${Date.now()}`;
 const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${SCRATCH_DB}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const reposLayer = Layer.mergeAll(SessionPagesRepoLive, SessionsRepoLive).pipe(
+const reposLayer = Layer.mergeAll(SessionPagesRepoLive, SessionReposLayer).pipe(
   Layer.provideMerge(
     MendDBLive.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),

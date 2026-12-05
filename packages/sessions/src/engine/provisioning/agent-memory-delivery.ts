@@ -2,7 +2,7 @@ import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
 import {
-  SessionsRepo,
+  SessionListsRepo,
   AgentMemoryRepo,
   AgentMemoryHomesRepo,
   type OrganizationSettingsRepo,
@@ -22,6 +22,12 @@ import {
   type SharedConversationsRepo,
   type LinuxIdentitiesRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Project, type Session } from "@mend/domain/workbench";
@@ -158,7 +164,6 @@ export class AgentMemoryDelivery extends Context.Service<
     | WorkspaceFiles
     | Scope.Scope
     | SealantClient
-    | SessionsRepo
     | SessionPrincipals
     | AgentMemoryMarks
     | ExecutorIdentity
@@ -168,6 +173,7 @@ export class AgentMemoryDelivery extends Context.Service<
     | CapturedHomes
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionListsRepo
   > = Effect.gen(function* () {
     const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
@@ -176,7 +182,7 @@ export class AgentMemoryDelivery extends Context.Service<
     const clock = yield* Clock.Clock;
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     const agentMemory = yield* AgentMemoryRepo;
     const agentMemoryHomes = yield* AgentMemoryHomesRepo;
     const { capture } = yield* SessionPrincipals;
@@ -490,7 +496,6 @@ export class AgentMemoryDelivery extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
     | SessionPrincipals
     | AgentMemoryMarks
     | ExecutorIdentity
@@ -500,6 +505,7 @@ export class AgentMemoryDelivery extends Context.Service<
     | CapturedHomes
     | AgentMemoryHomesRepo
     | AgentMemoryRepo
+    | SessionListsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     AgentMemoryDelivery,
@@ -511,7 +517,7 @@ export class AgentMemoryDelivery extends Context.Service<
     | RemovalFencesRepo
     | ProjectServiceRecipesRepo
     | (
-        | SessionsRepo
+        | SessionListsRepo
         | SessionScopeRegistry
         | DeploymentConfig
         | OrganizationSettingsRepo
@@ -537,6 +543,12 @@ export class AgentMemoryDelivery extends Context.Service<
     | AgentMemoryRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

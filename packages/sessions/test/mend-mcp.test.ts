@@ -11,7 +11,7 @@ import {
   SessionProcessesRepo,
   SessionProcessReposLayer,
   SessionsRepo,
-  SessionsRepoLive,
+  SessionReposLayer,
   UsersRepo,
   migrations,
 } from "@mend/db";
@@ -363,7 +363,7 @@ describe.skipIf(postgres.skip)("Mend's MCP server over the session channel", () 
             origin: "mend",
           });
         }
-      }).pipe(Effect.provide(SessionsRepoLive.pipe(Layer.provideMerge(dbLayer))), Effect.scoped),
+      }).pipe(Effect.provide(SessionReposLayer.pipe(Layer.provideMerge(dbLayer))), Effect.scoped),
     );
   }, 60_000);
 

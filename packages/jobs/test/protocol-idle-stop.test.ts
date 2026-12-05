@@ -5,7 +5,8 @@ import {
   ServicesRepo,
   SessionControlEventsRepo,
   SessionProcessesRepo,
-  SessionsRepo,
+  SessionListsRepo,
+  SessionLifecycleRepo,
   WorktreesRepo,
   type NewSessionControlEvent,
 } from "@mend/db";
@@ -199,26 +200,31 @@ const world = (options: WorldOptions = {}) => {
   };
   const platform = makeFakeTerminalPlatform();
   const layer = Layer.mergeAll(
-    Layer.mock(SessionsRepo, {
-      listUnsettled: () =>
-        Effect.sync(() => (state.session.settledAt === null ? [state.session] : [])),
-      claimIdleStop: (_id, retryBefore) =>
-        Effect.sync(() => {
-          if (state.session.settledAt !== null) return false;
-          if (state.idleStoppedAt !== null && state.idleStoppedAt >= retryBefore) return false;
-          state.idleStoppedAt = new Date();
-          return true;
-        }),
-      releaseIdleStop: () =>
-        Effect.sync(() => {
-          state.idleStoppedAt = null;
-          state.released += 1;
-        }),
-      terminalActivity: () =>
-        Effect.sync(
-          () => new Map(state.terminalActiveAt === null ? [] : [[SESSION, state.terminalActiveAt]]),
-        ),
-    }),
+    Layer.mergeAll(
+      Layer.mock(SessionListsRepo, {
+        listUnsettled: () =>
+          Effect.sync(() => (state.session.settledAt === null ? [state.session] : [])),
+      }),
+      Layer.mock(SessionLifecycleRepo, {
+        claimIdleStop: (_id, retryBefore) =>
+          Effect.sync(() => {
+            if (state.session.settledAt !== null) return false;
+            if (state.idleStoppedAt !== null && state.idleStoppedAt >= retryBefore) return false;
+            state.idleStoppedAt = new Date();
+            return true;
+          }),
+        releaseIdleStop: () =>
+          Effect.sync(() => {
+            state.idleStoppedAt = null;
+            state.released += 1;
+          }),
+        terminalActivity: () =>
+          Effect.sync(
+            () =>
+              new Map(state.terminalActiveAt === null ? [] : [[SESSION, state.terminalActiveAt]]),
+          ),
+      }),
+    ),
     Layer.mock(WorktreesRepo, {
       byId: () =>
         Effect.succeed(

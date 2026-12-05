@@ -52,6 +52,13 @@ import {
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type SessionId, type ServiceId } from "@mend/domain";
 import {
@@ -167,13 +174,13 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     ServicePlanRunsShape,
     never,
     | Scope.Scope
-    | SessionsRepo
     | ServiceLifecycles
     | ServiceRecipes
     | ServiceRecords
     | ServicePlanRegistry
     | ServiceAttempts
     | ServiceDependencies
+    | SessionsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sessions = yield* SessionsRepo;
@@ -568,18 +575,17 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
   static readonly layerNoDeps: Layer.Layer<
     ServicePlanRuns,
     never,
-    | SessionsRepo
     | ServiceLifecycles
     | ServiceRecipes
     | ServiceRecords
     | ServicePlanRegistry
     | ServiceAttempts
     | ServiceDependencies
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServicePlanRuns,
     never,
-    | SessionsRepo
     | SessionProcessesRepo
     | ServiceForwardsRepo
     | ServicesRepo
@@ -657,6 +663,14 @@ export class ServicePlanRuns extends Context.Service<ServicePlanRuns, ServicePla
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

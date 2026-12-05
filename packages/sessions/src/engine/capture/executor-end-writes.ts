@@ -1,5 +1,11 @@
 import type { OrganizationSettingsRepo } from "@mend/db";
-import { SessionsRepo, SessionChannelTokensRepo } from "@mend/db";
+import {
+  SessionsRepo,
+  SessionExecutorsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureObservationsRepo,
+  SessionChannelTokensRepo,
+} from "@mend/db";
 import type { SessionNotFoundError } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { CAPTURE_EXECUTOR_RETAINED } from "@mend/domain/workbench";
@@ -43,11 +49,14 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
   static readonly make: Effect.Effect<
     ExecutorEndWritesShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SealantClient
     | SessionChannelTokensRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -57,6 +66,9 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
     const sealant = yield* SealantClient;
     const channelTokens = yield* SessionChannelTokensRepo;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
+    const sessionCaptureObservations = yield* SessionCaptureObservationsRepo;
     const { capture } = yield* SessionPrincipals;
 
     /** A removal asked while the workspace was up happens once it has gone. */
@@ -80,7 +92,7 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
      */
     const revokeExecutorTokens = (sessionId: SessionId, workspaceId: SealantWorkspaceId) =>
       Effect.gen(function* () {
-        const launch = yield* sessions.executorLaunchOf(sessionId);
+        const launch = yield* sessionExecutors.executorLaunchOf(sessionId);
         yield* channelTokens.revokeLaunch(
           launch !== null && launch.workspaceId === workspaceId ? launch.launchId : sessionId,
         );
@@ -102,11 +114,11 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
     ) {
       if (capture === null) return;
       const workspaceId = SealantWorkspaceId.make(workspace.id);
-      const recorded = yield* sessions.executorResourceOf(sessionId);
+      const recorded = yield* sessionExecutors.executorResourceOf(sessionId);
       if (recorded !== null && recorded.workspaceId === workspaceId) return;
       // Only the runtime of the launch recorded with this workspace: a runtime another launch
       // made is another physical executor (sealant's `runtime.launchId`).
-      const launch = yield* sessions.executorLaunchOf(sessionId);
+      const launch = yield* sessionExecutors.executorLaunchOf(sessionId);
       const resourceId = yield* sealant
         .runtimeResourceId(
           workspace.id,
@@ -114,7 +126,7 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
         )
         .pipe(Effect.catch(() => Effect.succeed(null)));
       if (resourceId !== null) {
-        yield* sessions.recordExecutorResource(sessionId, workspaceId, resourceId);
+        yield* sessionExecutors.recordExecutorResource(sessionId, workspaceId, resourceId);
       }
     });
 
@@ -137,7 +149,7 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
       ) {
         return;
       }
-      yield* sessions.setSummary(sessionId, words);
+      yield* sessionLifecycle.setSummary(sessionId, words);
     });
 
     /**
@@ -173,9 +185,9 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
           current.status === "idle" ||
           current.status === "starting")
       ) {
-        yield* sessions.setStatus(sessionId, "stopping", [current.status]);
+        yield* sessionLifecycle.setStatus(sessionId, "stopping", [current.status]);
       }
-      yield* sessions.recordCaptureObservation(sessionId, {
+      yield* sessionCaptureObservations.recordCaptureObservation(sessionId, {
         pending: current.capturePending ?? 0,
         pendingBytes: current.capturePendingBytes,
         refused: current.captureRefused,
@@ -184,7 +196,10 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
         incompleteReason: retained ? CAPTURE_EXECUTOR_RETAINED : "in-progress",
         incompleteDetail: detail,
       });
-      yield* sessions.markCaptureNotSaved(sessionId, new Date(clock.currentTimeMillisUnsafe()));
+      yield* sessionCaptureObservations.markCaptureNotSaved(
+        sessionId,
+        new Date(clock.currentTimeMillisUnsafe()),
+      );
     });
 
     return ExecutorEndWrites.of({
@@ -198,16 +213,18 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
   static readonly layerNoDeps: Layer.Layer<
     ExecutorEndWrites,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionScopeRegistry
     | SealantClient
     | SessionChannelTokensRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ExecutorEndWrites,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -215,5 +232,9 @@ export class ExecutorEndWrites extends Context.Service<ExecutorEndWrites, Execut
     | NetworkConfig
     | SealantClient
     | SessionChannelTokensRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(SessionPrincipals.layer)));
 }

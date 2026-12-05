@@ -49,6 +49,11 @@ import {
   type SharedConversationsRepo,
   type ExecutorRetirementsRepo,
   type SessionRollbacksRepo,
+  type SessionLifecycleRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -128,12 +133,12 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     never,
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | ProjectsRepo
     | ExecutorIdentity
     | ConversationStarts
     | EventPublisher
     | OrganizationMembersRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -289,12 +294,12 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     never,
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | ProjectsRepo
     | ExecutorIdentity
     | ConversationStarts
     | EventPublisher
     | OrganizationMembersRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ConversationWaits,
@@ -370,6 +375,11 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     | SharedConversationsRepo
     | ExecutorRetirementsRepo
     | SessionRollbacksRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(ExecutorIdentity.layer, ConversationStarts.layer)),

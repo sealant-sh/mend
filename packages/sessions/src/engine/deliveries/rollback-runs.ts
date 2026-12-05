@@ -57,6 +57,13 @@ import {
   type ExecutorRetirementsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -363,7 +370,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     never,
     | SealantClient
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ProjectsRepo
@@ -388,6 +394,7 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | SessionRollbackWorkersRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const protocolHost = yield* ProtocolHost;
@@ -862,7 +869,6 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     never,
     | SealantClient
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ProjectsRepo
@@ -887,13 +893,13 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | SessionRollbackWorkersRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RollbackRuns,
     never,
     | SealantClient
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ProjectsRepo
@@ -975,6 +981,14 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | SessionRollbacksRepo
     | SessionRollbackWorkersRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

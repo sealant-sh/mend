@@ -1,5 +1,5 @@
 import { BudgetExceeded } from "@mend/api-contracts";
-import { SessionsRepo } from "@mend/db";
+import { SessionListsRepo } from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
 import { Effect } from "effect";
 
@@ -30,7 +30,7 @@ export const budgetExceeded = (name: BudgetName, limits: BudgetLimits) =>
 export const requireSessionRoom = (userId: string, organizationId: OrganizationId) =>
   Effect.gen(function* () {
     const { limits } = yield* Budgets;
-    const sessions = yield* SessionsRepo;
+    const sessions = yield* SessionListsRepo;
     if (limits.accountLiveSessions > 0) {
       const mine = yield* sessions.listUnsettledForOwner(userId);
       if (overCeiling(mine.length, limits.accountLiveSessions)) {

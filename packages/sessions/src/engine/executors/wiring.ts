@@ -1,5 +1,5 @@
 import type { SetupRunsRepo } from "@mend/db";
-import { SessionsRepo, DopplerRepo, McpServersRepo } from "@mend/db";
+import { SessionsRepo, SessionLaunchRecordsRepo, DopplerRepo, McpServersRepo } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type ProjectId } from "@mend/domain";
 import { SealantClient, type WorkspaceRef } from "@mend/sealant";
 import { Effect, Config, Clock, Context, Layer } from "effect";
@@ -52,10 +52,16 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
   static readonly make: Effect.Effect<
     ExecutorWiringShape,
     never,
-    SessionsRepo | SealantClient | SetupRunsRepo | McpServersRepo | DopplerRepo
+    | SealantClient
+    | SetupRunsRepo
+    | McpServersRepo
+    | DopplerRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const mcpServers = yield* McpServersRepo;
     const doppler = yield* DopplerRepo;
     const launchSockets = yield* LaunchExecutorSockets;
@@ -176,7 +182,7 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
           onFailure: (error) =>
             Effect.gen(function* () {
               const failedAt = new Date(yield* Clock.currentTimeMillis);
-              yield* sessions.recordWorkspaceTtlRenewalFailure(
+              yield* sessionLaunchRecords.recordWorkspaceTtlRenewalFailure(
                 sessionId,
                 workspaceId,
                 error.message,
@@ -189,7 +195,7 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
           onSuccess: (expiresAt) =>
             Effect.gen(function* () {
               const renewedAt = new Date(yield* Clock.currentTimeMillis);
-              yield* sessions.recordWorkspaceTtlRenewal(
+              yield* sessionLaunchRecords.recordWorkspaceTtlRenewal(
                 sessionId,
                 workspaceId,
                 expiresAt,
@@ -214,6 +220,11 @@ export class ExecutorWiring extends Context.Service<ExecutorWiring, ExecutorWiri
   static readonly layer: Layer.Layer<
     ExecutorWiring,
     never,
-    SessionsRepo | SealantClient | SetupRunsRepo | McpServersRepo | DopplerRepo
+    | SealantClient
+    | SetupRunsRepo
+    | McpServersRepo
+    | DopplerRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
 }

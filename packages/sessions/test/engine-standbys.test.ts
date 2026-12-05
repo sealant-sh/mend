@@ -5,7 +5,6 @@ import {
   CaptureChainsRepo,
   HotWorkspacesRepo,
   SessionGitOpsRepo,
-  type SessionsRepo,
   type SessionGitOpRow,
   UserDotfilesRepo,
   linuxLoginNameOf,
@@ -65,6 +64,7 @@ import {
 import { makeStandbyClock, signal, signalled } from "./engine/clock-fixture.ts";
 import { engineServices, type EngineServices } from "./engine/engine-services.ts";
 import {
+  type SessionReposWraps,
   captureAnswer,
   drawnLine,
   gitOpsStubLayer,
@@ -291,7 +291,7 @@ describe("SessionEngine capture mode", () => {
       readonly captureOps?: Parameters<typeof sealantLaunchLayer>[11];
       readonly drainPolicy?: { readonly terminationWait: Duration.Duration };
       readonly wrapPool?: (layer: Layer.Layer<HotWorkspacesRepo>) => Layer.Layer<HotWorkspacesRepo>;
-      readonly wrapSessions?: (inner: SessionsRepo["Service"]) => SessionsRepo["Service"];
+      readonly wrapSessions?: SessionReposWraps;
     },
     body: (input: {
       readonly engine: EngineServices;
@@ -601,10 +601,12 @@ describe("SessionEngine capture mode", () => {
             captureOps: core.captureOps,
             drainPolicy: noWait,
             wrapPool: holding,
-            wrapSessions: (inner) => ({
-              ...inner,
-              create: (input) => sessionCreate.hold(inner.create(input)),
-            }),
+            wrapSessions: {
+              sessions: (inner) => ({
+                ...inner,
+                create: (input) => sessionCreate.hold(inner.create(input)),
+              }),
+            },
           },
           ({ engine, pool, clock, projectId }) =>
             Effect.gen(function* () {

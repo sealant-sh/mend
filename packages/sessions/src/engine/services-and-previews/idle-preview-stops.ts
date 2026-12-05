@@ -1,5 +1,6 @@
 import {
   SessionsRepo,
+  SessionListsRepo,
   SessionProcessesRepo,
   ServicesRepo,
   PreviewsRepo,
@@ -52,6 +53,12 @@ import {
   type LinuxIdentitiesRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import { type SessionProcessId, type PreviewId } from "@mend/domain";
 import { isWakeShell } from "@mend/domain/workbench";
@@ -113,7 +120,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     never,
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | SessionGates
@@ -126,6 +132,8 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | ProcessOwnership
     | PreviewControlsRepo
     | PreviewsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -133,6 +141,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     const conversations = yield* AgentConversationRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const previews = yield* PreviewsRepo;
@@ -178,7 +187,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
               .byId(service.sessionId)
               .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
             if (session === null) return false;
-            for (const member of yield* sessions.listForWorktree(session.worktreeId)) {
+            for (const member of yield* sessionLists.listForWorktree(session.worktreeId)) {
               if (member.captureDrain !== null) return false;
               if (
                 launchGate.underWay(member.id) ||
@@ -234,7 +243,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     never,
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | SessionGates
@@ -247,6 +255,8 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | ProcessOwnership
     | PreviewControlsRepo
     | PreviewsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     IdlePreviewStops,
@@ -254,7 +264,6 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | SealantClient
     | WorkspaceCaller
     | AgentConversationRepo
-    | SessionsRepo
     | SessionProcessesRepo
     | ServicesRepo
     | ProjectServiceRecipesRepo
@@ -332,6 +341,14 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | AgentMemoryHomesRepo
     | SessionHistoryRepo
     | CaptureRetentionRepo
+    | SessionsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionCaptureObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -57,6 +57,13 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import type { SessionId, ServiceId, SessionProcessId, AgentTurnId, PreviewId } from "@mend/domain";
 import type {
@@ -348,7 +355,6 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     never,
     | IdlePreviewStops
     | Scope.Scope
-    | SessionsRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | ServiceRecords
@@ -362,6 +368,7 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | SessionProvisioning
     | PreviewPreparations
     | PreviewStarts
+    | SessionsRepo
   > = Effect.gen(function* () {
     const { stopIdlePreview } = yield* IdlePreviewStops;
     const scope = yield* Effect.scope;
@@ -457,7 +464,6 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     ServiceActions,
     never,
     | IdlePreviewStops
-    | SessionsRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | ServiceRecords
@@ -471,6 +477,7 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | SessionProvisioning
     | PreviewPreparations
     | PreviewStarts
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceActions,
@@ -560,6 +567,13 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

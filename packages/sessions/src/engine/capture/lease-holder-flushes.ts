@@ -2,6 +2,11 @@ import type {
   OrganizationSettingsRepo,
   AgentMemoryHomesRepo,
   CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -63,13 +68,13 @@ export class LeaseHolderFlushes extends Context.Service<
   static readonly make: Effect.Effect<
     LeaseHolderFlushesShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
     | CaptureObservations
     | DrainRegistry
     | WorktreeLeases
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -262,18 +267,17 @@ export class LeaseHolderFlushes extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     LeaseHolderFlushes,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | ExecutorIdentity
     | CaptureObservations
     | DrainRegistry
     | WorktreeLeases
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LeaseHolderFlushes,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -289,6 +293,12 @@ export class LeaseHolderFlushes extends Context.Service<
     | ResourceRuntime
     | AgentMemoryHomesRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

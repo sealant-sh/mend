@@ -4,7 +4,18 @@ import { join } from "node:path";
 
 import { Auth } from "@mend/auth";
 import type { OrganizationMembership, RetainedProject, SignIn } from "@mend/db";
-import { MemberNotFoundError, ProjectNameTakenError, ScratchProjectExistsError } from "@mend/db";
+import {
+  MemberNotFoundError,
+  ProjectNameTakenError,
+  ScratchProjectExistsError,
+  SessionListsRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+} from "@mend/db";
 import {
   AgentConversationRepo,
   FolderNotFoundError,
@@ -327,6 +338,13 @@ export interface TenancyWorld {
     | ProjectsRepo
     | ProjectSettingsRepo
     | SessionsRepo
+    | SessionListsRepo
+    | SessionLifecycleRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
     | WorktreesRepo
     | WorktreeChangesRepo
     | SessionProcessesRepo
@@ -429,6 +447,17 @@ export const createTenancyWorld = async (
     readonly projects?: Layer.PartialEffectful<ProjectsRepo["Service"]>;
     readonly projectSettings?: Layer.PartialEffectful<ProjectSettingsRepo["Service"]>;
     readonly sessions?: Layer.PartialEffectful<SessionsRepo["Service"]>;
+    readonly sessionLists?: Layer.PartialEffectful<SessionListsRepo["Service"]>;
+    readonly sessionLifecycle?: Layer.PartialEffectful<SessionLifecycleRepo["Service"]>;
+    readonly sessionLaunchRecords?: Layer.PartialEffectful<SessionLaunchRecordsRepo["Service"]>;
+    readonly sessionCaptureDrains?: Layer.PartialEffectful<SessionCaptureDrainsRepo["Service"]>;
+    readonly sessionCaptureObservations?: Layer.PartialEffectful<
+      SessionCaptureObservationsRepo["Service"]
+    >;
+    readonly sessionExecutorEvidence?: Layer.PartialEffectful<
+      SessionExecutorEvidenceRepo["Service"]
+    >;
+    readonly sessionExecutors?: Layer.PartialEffectful<SessionExecutorsRepo["Service"]>;
   } = {},
   profiles: Partial<Record<HarnessUser, { readonly name: string; readonly email: string }>> = {},
 ): Promise<TenancyWorld> => {
@@ -1000,47 +1029,7 @@ export const createTenancyWorld = async (
       "sessions",
       {
         byId: (id) => found(sessions, id, () => new SessionNotFoundError({ sessionId: id })),
-        touchTerminal: () => Effect.void,
-        listForWorktree: (worktreeId) =>
-          Effect.succeed([...sessions.values()].filter((row) => row.worktreeId === worktreeId)),
-        listActive: () => Effect.succeed([...sessions.values()]),
-        listActiveView: () => Effect.succeed([...sessions.values()]),
-        // Who launched each executor: the owner of the first session in the world that names it
-        // (the harness's stand-in for "the session whose own launch made it").
-        launchersOf: (workspaceIds) =>
-          Effect.sync(() => {
-            const launchers = new Map<string, string>();
-            for (const row of sessions.values()) {
-              const workspace = row.sealantWorkspaceId;
-              if (
-                workspace !== null &&
-                row.ownerUserId !== null &&
-                workspaceIds.includes(workspace) &&
-                !launchers.has(workspace)
-              ) {
-                launchers.set(workspace, row.ownerUserId);
-              }
-            }
-            return launchers;
-          }),
         viewById: (id) => found(sessions, id, () => new SessionNotFoundError({ sessionId: id })),
-        listForProjectView: (projectId) =>
-          Effect.succeed([...sessions.values()].filter((row) => row.projectId === projectId)),
-        // The world's sessions are few: the inbox lists every one in the visible projects.
-        listForInbox: (projectIds) =>
-          Effect.succeed(
-            [...sessions.values()].filter((row) => projectIds.includes(row.projectId)),
-          ),
-        listUnsettled: () => Effect.succeed([...sessions.values()]),
-        // What the session budgets count (docs/adr/0004): every session in the world is unsettled.
-        countUnsettledForOrganization: (organizationId) =>
-          Effect.succeed(
-            [...sessions.values()].filter(
-              (row) => projects.get(row.projectId)?.organizationId === organizationId,
-            ).length,
-          ),
-        listUnsettledForOwner: (userId) =>
-          Effect.succeed([...sessions.values()].filter((row) => row.ownerUserId === userId)),
         setSharedControl: (id, enabledByUserId) =>
           Effect.gen(function* () {
             const row = yield* found(
@@ -1057,6 +1046,98 @@ export const createTenancyWorld = async (
             return updated;
           }),
         ...implement.sessions,
+      },
+      calls,
+    ),
+    recording(
+      SessionListsRepo,
+      "sessions",
+      {
+        listForWorktree: (worktreeId) =>
+          Effect.succeed([...sessions.values()].filter((row) => row.worktreeId === worktreeId)),
+        listActive: () => Effect.succeed([...sessions.values()]),
+        listActiveView: () => Effect.succeed([...sessions.values()]),
+        listForProjectView: (projectId) =>
+          Effect.succeed([...sessions.values()].filter((row) => row.projectId === projectId)),
+        listForInbox: (projectIds) =>
+          Effect.succeed(
+            [...sessions.values()].filter((row) => projectIds.includes(row.projectId)),
+          ),
+        listUnsettled: () => Effect.succeed([...sessions.values()]),
+        countUnsettledForOrganization: (organizationId) =>
+          Effect.succeed(
+            [...sessions.values()].filter(
+              (row) => projects.get(row.projectId)?.organizationId === organizationId,
+            ).length,
+          ),
+        listUnsettledForOwner: (userId) =>
+          Effect.succeed([...sessions.values()].filter((row) => row.ownerUserId === userId)),
+        ...implement.sessionLists,
+      },
+      calls,
+    ),
+    recording(
+      SessionLifecycleRepo,
+      "sessions",
+      {
+        touchTerminal: () => Effect.void,
+        ...implement.sessionLifecycle,
+      },
+      calls,
+    ),
+    recording(
+      SessionLaunchRecordsRepo,
+      "sessions",
+      {
+        ...implement.sessionLaunchRecords,
+      },
+      calls,
+    ),
+    recording(
+      SessionCaptureDrainsRepo,
+      "sessions",
+      {
+        ...implement.sessionCaptureDrains,
+      },
+      calls,
+    ),
+    recording(
+      SessionCaptureObservationsRepo,
+      "sessions",
+      {
+        ...implement.sessionCaptureObservations,
+      },
+      calls,
+    ),
+    recording(
+      SessionExecutorEvidenceRepo,
+      "sessions",
+      {
+        ...implement.sessionExecutorEvidence,
+      },
+      calls,
+    ),
+    recording(
+      SessionExecutorsRepo,
+      "sessions",
+      {
+        launchersOf: (workspaceIds) =>
+          Effect.sync(() => {
+            const launchers = new Map<string, string>();
+            for (const row of sessions.values()) {
+              const workspace = row.sealantWorkspaceId;
+              if (
+                workspace !== null &&
+                row.ownerUserId !== null &&
+                workspaceIds.includes(workspace) &&
+                !launchers.has(workspace)
+              ) {
+                launchers.set(workspace, row.ownerUserId);
+              }
+            }
+            return launchers;
+          }),
+        ...implement.sessionExecutors,
       },
       calls,
     ),

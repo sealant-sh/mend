@@ -9,6 +9,7 @@ import {
   PushDevicesRepo,
   SessionNotFoundError,
   SessionProcessesRepo,
+  SessionListsRepo,
   SessionsRepo,
   SlackInstallsRepo,
   SlackThreadsRepo,
@@ -183,13 +184,17 @@ const makeWorld = (
   const queried: Array<ReadonlyArray<string>> = [];
   let failNext = options.failure ?? false;
   const dependencies = Layer.mergeAll(
-    Layer.mock(SessionsRepo, {
-      listActive: () => Effect.sync(() => (options.unknown ? [] : [session])),
-      byId: (id) =>
-        id === SESSION
-          ? Effect.sync(() => session)
-          : Effect.fail(new SessionNotFoundError({ sessionId: id })),
-    }),
+    Layer.mergeAll(
+      Layer.mock(SessionListsRepo, {
+        listActive: () => Effect.sync(() => (options.unknown ? [] : [session])),
+      }),
+      Layer.mock(SessionsRepo, {
+        byId: (id) =>
+          id === SESSION
+            ? Effect.sync(() => session)
+            : Effect.fail(new SessionNotFoundError({ sessionId: id })),
+      }),
+    ),
     Layer.mock(SessionProcessesRepo, {
       listForSession: () => Effect.sync(() => processRows),
     }),

@@ -1,6 +1,7 @@
 import {
   type SessionNotFoundError,
   type ProjectNotFoundError,
+  SessionExecutorsRepo,
   SessionsRepo,
   SessionProcessesRepo,
   type AgentConversationRepo,
@@ -55,6 +56,12 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import { type Session, workspaceWakeLaunchId } from "@mend/domain/workbench";
@@ -164,8 +171,14 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   static readonly make: Effect.Effect<
     WorkspaceWakesShape,
     never,
-    SessionsRepo | SessionProcessesRepo | WorkspaceFiles | ProcessWatch | FreshLaunches
+    | SessionProcessesRepo
+    | WorkspaceFiles
+    | ProcessWatch
+    | FreshLaunches
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
+    const sessionExecutors = yield* SessionExecutorsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
@@ -183,7 +196,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
         session.sealantWorkspaceId !== null ||
         session.sealantRunId !== null ||
         session.sealantSessionId !== null ||
-        (yield* sessions.executorCreateOf(session.id)) !== null
+        (yield* sessionExecutors.executorCreateOf(session.id)) !== null
       ) {
         return false;
       }
@@ -251,14 +264,18 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceWakes,
     never,
-    SessionsRepo | SessionProcessesRepo | WorkspaceFiles | ProcessWatch | FreshLaunches
+    | SessionProcessesRepo
+    | WorkspaceFiles
+    | ProcessWatch
+    | FreshLaunches
+    | SessionExecutorsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorkspaceWakes,
     never,
     | AgentConversationRepo
     | ProtocolHost
-    | SessionsRepo
     | SessionProcessesRepo
     | ProjectsRepo
     | HarnessLayoutConfig
@@ -338,6 +355,14 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionsRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(FreshLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer)),

@@ -53,6 +53,13 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -151,7 +158,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     never,
     | Scope.Scope
     | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
@@ -172,6 +178,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | OrganizationMembersRepo
     | SharedConversationsRepo
     | SessionHistoryRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const conversations = yield* AgentConversationRepo;
@@ -453,7 +460,6 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     HandOvers,
     never,
     | AgentConversationRepo
-    | SessionsRepo
     | SessionRunsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
@@ -474,6 +480,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | OrganizationMembersRepo
     | SharedConversationsRepo
     | SessionHistoryRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     HandOvers,
@@ -559,6 +566,13 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

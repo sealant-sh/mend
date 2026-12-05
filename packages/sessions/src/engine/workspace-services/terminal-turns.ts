@@ -3,6 +3,7 @@ import {
   SessionControlEventsRepo,
   type SessionNotFoundError,
   CheckpointsRepo,
+  SessionLaunchRecordsRepo,
   SessionsRepo,
   SessionProcessesRepo,
   AgentConversationRepo,
@@ -87,10 +88,11 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     | SessionScopeRegistry
     | SealantClient
     | AgentConversationRepo
-    | SessionsRepo
     | SessionProcessesRepo
     | CheckpointsRepo
     | Transcripts
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -100,6 +102,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     const sessionScopes = yield* SessionScopeRegistry;
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
+    const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
     const checkpoints = yield* CheckpointsRepo;
@@ -133,7 +136,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
         Effect.gen(function* () {
           const native = yield* liveTranscriptOf(agent);
           if (native === null) return 0;
-          const cursor = yield* sessions.nativeIngestCursor(agent.sessionId);
+          const cursor = yield* sessionLaunchRecords.nativeIngestCursor(agent.sessionId);
           const parsed = backfillFromNative(harness, providerSessionId, native, cursor, {
             finishedOnly: true,
           });
@@ -145,7 +148,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
             agent.id,
             parsed.turns.map((turn) => ({ ...turn, author })),
           );
-          yield* sessions.setNativeIngestCursor(agent.sessionId, parsed.cursor);
+          yield* sessionLaunchRecords.setNativeIngestCursor(agent.sessionId, parsed.cursor);
           if (landed > 0) {
             yield* Effect.logInfo("session engine: terminal turns landed").pipe(
               Effect.annotateLogs({ sessionId: agent.sessionId, processId, turns: landed }),
@@ -249,16 +252,16 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     | SessionScopeRegistry
     | SealantClient
     | AgentConversationRepo
-    | SessionsRepo
     | SessionProcessesRepo
     | CheckpointsRepo
     | Transcripts
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     TerminalTurns,
     never,
     | SealantClient
-    | SessionsRepo
     | SessionProcessesRepo
     | SessionScopeRegistry
     | AgentConversationRepo
@@ -266,5 +269,7 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     | SessionPagesRepo
     | CheckpointsRepo
     | LinuxIdentitiesRepo
+    | SessionLaunchRecordsRepo
+    | SessionsRepo
   > = memoizedLayer(() => this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(Transcripts.layer))));
 }

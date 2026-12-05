@@ -10,6 +10,7 @@ import {
   PushDevicesRepo,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionListsRepo,
   SlackInstallsRepo,
   SlackThreadsRepo,
 } from "@mend/db";
@@ -295,6 +296,7 @@ const logged = <E>(effect: Effect.Effect<void, E>) =>
 export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
   Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const processes = yield* SessionProcessesRepo;
     const projects = yield* ProjectsRepo;
     const devices = yield* PushDevicesRepo;
@@ -459,7 +461,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
     });
 
     // Baseline: whatever is live right now was live before we were listening.
-    const active = yield* sessions.listActive();
+    const active = yield* sessionLists.listActive();
     for (const session of active) {
       const currentAgent = currentAgentProcess(yield* processes.listForSession(session.id));
       lastPhase.set(session.id, sessionPhase(session, currentAgent));
@@ -492,7 +494,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
      */
     const resync = Effect.gen(function* () {
       const followed = new Set<string>([...lastPhase.keys(), ...watchedTurns.keys()]);
-      for (const session of yield* sessions.listActive()) followed.add(session.id);
+      for (const session of yield* sessionLists.listActive()) followed.add(session.id);
       for (const sessionId of followed) {
         yield* logged(
           observe(sessionId).pipe(

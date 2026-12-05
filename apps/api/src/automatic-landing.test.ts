@@ -5,6 +5,7 @@ import {
   ProjectsRepo,
   SessionNotFoundError,
   SessionsRepo,
+  SessionListsRepo,
   SettingsRepo,
   SlackInstallsRepo,
   SlackThreadsRepo,
@@ -346,14 +347,18 @@ const layer = Layer.mergeAll(
         return next === null ? Effect.die("no such turn") : Effect.succeed(next);
       }),
   }),
-  Layer.mock(SessionsRepo, {
-    byId: (id) =>
-      id === SESSION
-        ? Effect.sync(session)
-        : Effect.fail(new SessionNotFoundError({ sessionId: id })),
-    listActive: () => Effect.sync(() => [session()]),
-    listForWorktree: () => Effect.sync(() => [session(), ...world.siblings]),
-  }),
+  Layer.mergeAll(
+    Layer.mock(SessionsRepo, {
+      byId: (id) =>
+        id === SESSION
+          ? Effect.sync(session)
+          : Effect.fail(new SessionNotFoundError({ sessionId: id })),
+    }),
+    Layer.mock(SessionListsRepo, {
+      listActive: () => Effect.sync(() => [session()]),
+      listForWorktree: () => Effect.sync(() => [session(), ...world.siblings]),
+    }),
+  ),
   Layer.mock(ProjectsRepo, {
     byId: () => Effect.sync(project),
   }),

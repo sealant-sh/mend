@@ -6,6 +6,7 @@ import {
   ProjectNotFoundError,
   SessionNotFoundError,
   SessionProcessesRepo,
+  SessionListsRepo,
   SessionsRepo,
   SettingsRepo,
   WorktreeChangesRepo,
@@ -189,14 +190,18 @@ const makeWorld = (events: Events, options: Options) => {
   const dependencies = Layer.mergeAll(
     capture,
     memory.layer,
-    Layer.mock(SessionsRepo, {
-      liveMarkNow: () => Effect.succeed(0),
-      listActive: () => Effect.sync(() => (options.baseline === "unknown" ? [] : [session])),
-      byId: (id) =>
-        id === SESSION
-          ? Effect.sync(() => session)
-          : Effect.fail(new SessionNotFoundError({ sessionId: id })),
-    }),
+    Layer.mergeAll(
+      Layer.mock(SessionListsRepo, {
+        liveMarkNow: () => Effect.succeed(0),
+        listActive: () => Effect.sync(() => (options.baseline === "unknown" ? [] : [session])),
+      }),
+      Layer.mock(SessionsRepo, {
+        byId: (id) =>
+          id === SESSION
+            ? Effect.sync(() => session)
+            : Effect.fail(new SessionNotFoundError({ sessionId: id })),
+      }),
+    ),
     Layer.mock(SessionProcessesRepo, {
       listForSession: () => Effect.sync(() => processes),
     }),

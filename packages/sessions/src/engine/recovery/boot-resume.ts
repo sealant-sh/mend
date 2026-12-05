@@ -41,9 +41,16 @@ import type {
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
   CaptureRetentionRepo,
+  SessionLifecycleRepo,
+  SessionLaunchRecordsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
+  SessionExecutorsRepo,
+  SessionListsRepo,
+  SessionCaptureDrainsRepo,
   SessionProcessesRepo,
   type ProjectsRepo,
   type OrganizationsRepo,
@@ -123,7 +130,6 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
   static readonly make: Effect.Effect<
     BootResumeShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | Scope.Scope
     | SealantClient
@@ -146,10 +152,17 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SocketApis
     | BootRepairs
     | SessionProvisioning
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealant = yield* SealantClient;
     const sessions = yield* SessionsRepo;
+    const sessionExecutors = yield* SessionExecutorsRepo;
+    const sessionLists = yield* SessionListsRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
     const screens = yield* ScreensRepo;
@@ -268,9 +281,9 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
       const createsUnanswered = new Set(
         capture === null
           ? []
-          : (yield* sessions.listExecutorCreates()).map((pending) => pending.sessionId),
+          : (yield* sessionExecutors.listExecutorCreates()).map((pending) => pending.sessionId),
       );
-      const unsettled = yield* sessions.listUnsettled({ startingIncluded: true });
+      const unsettled = yield* sessionLists.listUnsettled({ startingIncluded: true });
       for (const session of unsettled) {
         if (reattached.has(session.id)) continue;
         if (session.status === "starting" && createsUnanswered.has(session.id)) continue;
@@ -512,7 +525,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
       // heartbeat is refused after a restart, and the drain can only stall.
       if (capture !== null) {
         const holders = [
-          ...(yield* sessions.listCaptureDrains()),
+          ...(yield* sessionCaptureDrains.listCaptureDrains()),
           ...(yield* sessions.listRemovalRequested()),
           ...unsettled,
         ];
@@ -588,7 +601,6 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
   static readonly layerNoDeps: Layer.Layer<
     BootResume,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SealantClient
     | SessionProcessesRepo
@@ -610,11 +622,14 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SocketApis
     | BootRepairs
     | SessionProvisioning
+    | SessionCaptureDrainsRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     BootResume,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -696,6 +711,14 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLifecycleRepo
+    | SessionExecutorsRepo
+    | SessionLaunchRecordsRepo
+    | SessionListsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

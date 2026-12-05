@@ -10,7 +10,7 @@ import {
   MendDBLive,
   SessionStartsRepoLive,
   SessionsRepo,
-  SessionsRepoLive,
+  SessionReposLayer,
   migrations,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
@@ -42,7 +42,7 @@ const pg = PgClient.layer({
   url: Redacted.make(scratchUrl.toString()),
   transformResultNames: Str.snakeToCamel,
 });
-const repos = Layer.mergeAll(SessionStartsRepoLive, SessionsRepoLive).pipe(
+const repos = Layer.mergeAll(SessionStartsRepoLive, SessionReposLayer).pipe(
   Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pg))),
 );
 const reposRuntime = ManagedRuntime.make(repos);

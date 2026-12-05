@@ -44,6 +44,10 @@ import {
   type PreviewsRepo,
   type WorktreeChangesRepo,
   type CheckpointsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionListsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import {
@@ -175,7 +179,7 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
   static readonly make: Effect.Effect<
     ServiceRecipesShape,
     never,
-    PreviewUrls | SessionsRepo | ProjectServiceRecipesRepo | SessionRepository | WorkspaceFiles
+    PreviewUrls | ProjectServiceRecipesRepo | SessionRepository | WorkspaceFiles | SessionsRepo
   > = Effect.gen(function* () {
     const previewUrls = yield* PreviewUrls;
     const sessions = yield* SessionsRepo;
@@ -297,7 +301,7 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
   static readonly layerNoDeps: Layer.Layer<
     ServiceRecipes,
     never,
-    PreviewUrls | SessionsRepo | ProjectServiceRecipesRepo | SessionRepository | WorkspaceFiles
+    PreviewUrls | ProjectServiceRecipesRepo | SessionRepository | WorkspaceFiles | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceRecipes,
@@ -368,6 +372,10 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
         | AgentBridge
       )
     | PreviewUrls
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionListsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(WorkspaceFiles.layer))),
   );

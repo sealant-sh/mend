@@ -57,6 +57,13 @@ import {
   type AgentMemoryHomesRepo,
   type SessionRollbacksRepo,
   type CaptureRetentionRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
+  type SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import {
@@ -406,7 +413,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     LaunchActionsShape,
     never,
     | AgentConversationRepo
-    | SessionsRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | SessionGates
@@ -422,6 +428,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | WorkspaceWakes
     | Retirements
     | SessionDiscards
+    | SessionsRepo
   > = Effect.gen(function* () {
     const conversations = yield* AgentConversationRepo;
     const sessions = yield* SessionsRepo;
@@ -555,7 +562,6 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     LaunchActions,
     never,
     | AgentConversationRepo
-    | SessionsRepo
     | RemovalFencesRepo
     | SessionPrincipals
     | SessionGates
@@ -571,6 +577,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | WorkspaceWakes
     | Retirements
     | SessionDiscards
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LaunchActions,
@@ -660,6 +667,13 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

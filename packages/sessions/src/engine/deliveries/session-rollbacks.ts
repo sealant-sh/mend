@@ -55,6 +55,13 @@ import {
   type SharedConversationsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionLaunchRecordsRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionCaptureObservationsRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -545,7 +552,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     never,
     | SealantClient
     | CaptureDrainPolicy
-    | SessionsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -558,6 +564,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SessionHistoryRepo
     | SessionRollbackWorkersRepo
     | SessionRollbacksRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const drainPolicy = yield* CaptureDrainPolicy;
@@ -722,7 +729,6 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     never,
     | SealantClient
     | CaptureDrainPolicy
-    | SessionsRepo
     | ProjectsRepo
     | PersonLayoutPlatform
     | SessionPrincipals
@@ -735,6 +741,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SessionHistoryRepo
     | SessionRollbackWorkersRepo
     | SessionRollbacksRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRollbacks,
@@ -825,6 +832,13 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SessionRollbackWorkersRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionLaunchRecordsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

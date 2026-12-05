@@ -42,9 +42,16 @@ import type {
   AgentMemoryHomesRepo,
   SessionRollbacksRepo,
   CaptureRetentionRepo,
+  SessionLaunchRecordsRepo,
+  SessionListsRepo,
+  SessionExecutorsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
+  SessionLifecycleRepo,
+  SessionCaptureDrainsRepo,
   SessionProcessesRepo,
   type ProjectsRepo,
   type OrganizationsRepo,
@@ -137,7 +144,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
   static readonly make: Effect.Effect<
     PlannedRelaunchesShape,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionProcessesRepo
     | ExecutorEndWrites
@@ -156,6 +162,9 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | FreshLaunches
     | PreviewPreparations
     | ExecutorRetirementsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -163,6 +172,8 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     const conversations = yield* AgentConversationRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
+    const sessionLifecycle = yield* SessionLifecycleRepo;
+    const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
     const processes = yield* SessionProcessesRepo;
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
@@ -311,7 +322,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
             yield* Effect.logWarning(`session engine: ${words}`).pipe(
               Effect.annotateLogs({ sessionId, launchCorrelationId: plan.launchCorrelationId }),
             );
-            yield* sessions.setSummary(sessionId, words);
+            yield* sessionLifecycle.setSummary(sessionId, words);
           }
           return "retained" as const;
         });
@@ -407,7 +418,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         // the next pass, read again then.
         const finishRelaunch = oneLaunch(session.id)(
           Effect.gen(function* () {
-            const stored = yield* sessions.relaunchOf(session.id);
+            const stored = yield* sessionCaptureDrains.relaunchOf(session.id);
             if (stored === null || relaunching.has(session.id) || stopUnderWay(session.id)) {
               return;
             }
@@ -491,7 +502,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         // workspace now is theirs.
         if (
           session.captureDrain === "relaunch" &&
-          (yield* sessions.relaunchOf(session.id)) !== null
+          (yield* sessionCaptureDrains.relaunchOf(session.id)) !== null
         ) {
           const outcome = yield* drainThenTerminate(session.id, workspaceId, "relaunch", true);
           if (outcome === "terminated" || outcome === "stop-requested" || outcome === "gone") {
@@ -514,7 +525,6 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
   static readonly layerNoDeps: Layer.Layer<
     PlannedRelaunches,
     never,
-    | SessionsRepo
     | SessionPrincipals
     | SessionProcessesRepo
     | ExecutorEndWrites
@@ -533,11 +543,13 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | FreshLaunches
     | PreviewPreparations
     | ExecutorRetirementsRepo
+    | SessionCaptureDrainsRepo
+    | SessionLifecycleRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     PlannedRelaunches,
     never,
-    | SessionsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo
@@ -620,6 +632,14 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionHistoryRepo
     | SessionRollbacksRepo
     | CaptureRetentionRepo
+    | SessionLaunchRecordsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
+    | SessionExecutorsRepo
+    | SessionCaptureDrainsRepo
+    | SessionCaptureObservationsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

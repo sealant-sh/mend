@@ -22,6 +22,11 @@ import {
   type OrganizationSettingsRepo,
   type AgentMemoryHomesRepo,
   type CaptureRetentionRepo,
+  type SessionCaptureDrainsRepo,
+  type SessionExecutorEvidenceRepo,
+  type SessionExecutorsRepo,
+  type SessionLifecycleRepo,
+  type SessionListsRepo,
 } from "@mend/db";
 import { type SessionId, type OrganizationId } from "@mend/domain";
 import {
@@ -144,13 +149,13 @@ export class SessionRepositoryLinks extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
     | ProjectsRepo
     | WorktreesRepo
     | SessionRepositoriesRepo
     | SessionPrincipals
     | WorktreeCreation
     | OrganizationMembersRepo
+    | SessionsRepo
   > = Effect.gen(function* () {
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
@@ -545,13 +550,13 @@ export class SessionRepositoryLinks extends Context.Service<
     never,
     | WorkspaceFiles
     | SealantClient
-    | SessionsRepo
     | ProjectsRepo
     | WorktreesRepo
     | SessionRepositoriesRepo
     | SessionPrincipals
     | WorktreeCreation
     | OrganizationMembersRepo
+    | SessionsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRepositoryLinks,
@@ -590,6 +595,11 @@ export class SessionRepositoryLinks extends Context.Service<
     | OrganizationMembersRepo
     | AgentMemoryHomesRepo
     | CaptureRetentionRepo
+    | SessionCaptureDrainsRepo
+    | SessionExecutorEvidenceRepo
+    | SessionExecutorsRepo
+    | SessionLifecycleRepo
+    | SessionListsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -8,6 +8,7 @@ import {
   SessionGitOpsRepo,
   SessionProcessesRepo,
   SessionsRepo,
+  SessionListsRepo,
   UsersRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
@@ -440,7 +441,6 @@ const refusalWords = (error: PushRefusedError): string =>
 export const LandingLive: Layer.Layer<
   Landing,
   never,
-  | SessionsRepo
   | RemovalFencesRepo
   | ProjectsRepo
   | WorktreesRepo
@@ -453,10 +453,13 @@ export const LandingLive: Layer.Layer<
   | LandingGit
   | PullRequests
   | TourRequests
+  | SessionListsRepo
+  | SessionsRepo
 > = Layer.effect(
   Landing,
   Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
+    const sessionLists = yield* SessionListsRepo;
     const admissions = yield* RemovalFencesRepo;
     const projects = yield* ProjectsRepo;
     const worktrees = yield* WorktreesRepo;
@@ -565,7 +568,7 @@ export const LandingLive: Layer.Layer<
       const remoteBranch = nextLandingBranch({
         requested: input.remoteBranch,
         landings: history,
-        agentBranches: yield* agentBranchesOf(yield* sessions.listForWorktree(worktree.id)),
+        agentBranches: yield* agentBranchesOf(yield* sessionLists.listForWorktree(worktree.id)),
         worktreeBranch: worktree.branch,
         protectedBranches: [project.defaultBranch, base],
       });
@@ -908,7 +911,7 @@ export const LandingLive: Layer.Layer<
       const { project, worktree } = place;
       const availability = pullRequestAvailability(project.originUrl);
       if (!availability.available) return skipped(availability.reason);
-      const members = yield* sessions.listForWorktree(worktree.id);
+      const members = yield* sessionLists.listForWorktree(worktree.id);
       const owner = worktree.changeOwnerUserId;
       if (owner === null) return skipped("the change has no owner");
       const agentBranches = yield* agentBranchesOf(members);
