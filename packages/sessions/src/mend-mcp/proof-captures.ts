@@ -330,14 +330,12 @@ export const ProofCapturesLive: Layer.Layer<
               screenId: screen.id,
               fromSeq: yield* lastSeq(screen.id).pipe(
                 Effect.onError(() =>
-                  recorder
-                    .stop(started.success)
-                    .pipe(
-                      Effect.ignore({
-                        log: "Debug",
-                        message: "proof captures: stop failed; skipped",
-                      }),
-                    ),
+                  recorder.stop(started.success).pipe(
+                    Effect.ignore({
+                      log: "Warn",
+                      message: "proof captures: stop failed; skipped",
+                    }),
+                  ),
                 ),
               ),
             };
@@ -405,22 +403,20 @@ export const ProofCapturesLive: Layer.Layer<
           Effect.onError(() =>
             recordingId === undefined
               ? Effect.void
-              : recorder
-                  .stop(recordingId)
-                  .pipe(
-                    Effect.ignore({
-                      log: "Debug",
-                      message: "proof captures: stop failed; skipped",
-                    }),
-                    Effect.andThen(
-                      unavailable(artifact, "Mend could not store the screen video").pipe(
-                        Effect.ignore({
-                          log: "Warn",
-                          message: "proof captures: the video was not marked unavailable",
-                        }),
-                      ),
+              : recorder.stop(recordingId).pipe(
+                  Effect.ignore({
+                    log: "Warn",
+                    message: "proof captures: stop failed; skipped",
+                  }),
+                  Effect.andThen(
+                    unavailable(artifact, "Mend could not store the screen video").pipe(
+                      Effect.ignore({
+                        log: "Warn",
+                        message: "proof captures: the video was not marked unavailable",
+                      }),
                     ),
                   ),
+                ),
           ),
         );
         return resultOf(saved, png, "video" in params ? "video" : "other", screenWait);

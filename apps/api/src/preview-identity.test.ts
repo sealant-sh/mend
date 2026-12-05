@@ -5,6 +5,7 @@ import {
   PreviewGrantsRepo,
   type PreviewGrantSubject,
   previewTicketScope,
+  PreviewReadError,
   PreviewsRepo,
   type TicketCredential,
   UpgradeTicketsRepo,
@@ -80,7 +81,8 @@ const wait = (hold: Hold) =>
 const FEWEST_STEPS_BEFORE_YIELD = 8;
 const MOST_STEPS_BEFORE_YIELD = 40;
 
-const connectionLost = () => Effect.die("connection lost");
+const connectionLost = () =>
+  Effect.fail(new PreviewReadError({ cause: new Error("connection lost") }));
 
 const makeWorld = () => {
   const revoked = new Set<string>();
@@ -1201,29 +1203,31 @@ describe("preview identity: tickets", () => {
     ),
   );
 
-  it.effect("storage that dies answers that admission is unavailable, never a defect", () =>
-    Effect.scoped(
-      Effect.gen(function* () {
-        const world = makeWorld();
-        const { identity } = yield* identityIn({
-          ...world,
-          previewsRepo: { ...world.previewsRepo, byLabel: connectionLost, byId: connectionLost },
-        });
-        const stream = yield* openStream();
-        const admitted = yield* Effect.exit(
-          identity.withViewer({ origin: ORIGIN, grant: null }, stream.write),
-        );
-        const issued = yield* Effect.exit(
-          identity.issueTicket({
-            previewId: PREVIEW,
-            opener: { userId: "alice", credential: "session:alice-1" },
-          }),
-        );
-        expect([failureTag(admitted), failureTag(issued)]).toEqual([
-          "PreviewUnavailable",
-          "PreviewUnavailable",
-        ]);
-      }),
-    ).pipe(Effect.provideService(References.MinimumLogLevel, "None")),
+  it.effect(
+    "storage that does not answer answers that admission is unavailable, never a defect",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const world = makeWorld();
+          const { identity } = yield* identityIn({
+            ...world,
+            previewsRepo: { ...world.previewsRepo, byLabel: connectionLost, byId: connectionLost },
+          });
+          const stream = yield* openStream();
+          const admitted = yield* Effect.exit(
+            identity.withViewer({ origin: ORIGIN, grant: null }, stream.write),
+          );
+          const issued = yield* Effect.exit(
+            identity.issueTicket({
+              previewId: PREVIEW,
+              opener: { userId: "alice", credential: "session:alice-1" },
+            }),
+          );
+          expect([failureTag(admitted), failureTag(issued)]).toEqual([
+            "PreviewUnavailable",
+            "PreviewUnavailable",
+          ]);
+        }),
+      ).pipe(Effect.provideService(References.MinimumLogLevel, "None")),
   );
 });

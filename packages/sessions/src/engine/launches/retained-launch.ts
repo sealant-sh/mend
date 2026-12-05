@@ -807,7 +807,7 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
                     : Effect.void,
                 ),
                 Effect.ignore({
-                  log: "Debug",
+                  log: "Warn",
                   message: "session engine: end broken start failed; skipped",
                 }),
               ),

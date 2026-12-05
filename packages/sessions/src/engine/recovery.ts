@@ -715,20 +715,20 @@ const build = Effect.gen(function* () {
     owned(sessionId)(
       Effect.gen(function* () {
         yield* stopServices(sessionId, { kind: "system", reason: "session-ended" }).pipe(
-          Effect.ignore({ log: "Debug", message: "session engine: stop services failed; skipped" }),
+          Effect.ignore({ log: "Warn", message: "session engine: stop services failed; skipped" }),
         );
         for (const shell of yield* processes.listForSession(sessionId)) {
           if (shell.kind === "shell" && isLiveProcess(shell)) {
             yield* stopShell(shell.id).pipe(
               Effect.ignore({
-                log: "Debug",
+                log: "Warn",
                 message: "session engine: stop shell failed; skipped",
               }),
             );
           }
         }
         yield* stop(sessionId, summary).pipe(
-          Effect.ignore({ log: "Debug", message: "session engine: stop failed; skipped" }),
+          Effect.ignore({ log: "Warn", message: "session engine: stop failed; skipped" }),
         );
       }),
     );
@@ -2912,18 +2912,16 @@ const build = Effect.gen(function* () {
           "session engine: a rehydrate could not read what it hosts · retrying",
           about,
         );
-        yield* protocolHost
-          .rehydrate(input)
-          .pipe(
-            Effect.tapError(() =>
-              relaunchProtocolProcess(protocolProcess).pipe(
-                Effect.ignore({
-                  log: "Warn",
-                  message: "session engine: relaunch protocol process failed; skipped",
-                }),
-              ),
+        yield* protocolHost.rehydrate(input).pipe(
+          Effect.tapError(() =>
+            relaunchProtocolProcess(protocolProcess).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "session engine: relaunch protocol process failed; skipped",
+              }),
             ),
-          );
+          ),
+        );
         if (yield* protocolHost.has(protocolProcess.id)) {
           yield* renewWorkspaceLease(
             protocolProcess.sessionId,

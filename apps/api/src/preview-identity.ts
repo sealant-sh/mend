@@ -204,7 +204,10 @@ export const makePreviewIdentityLayer = (
         const at = previewAtOrigin(routed, origin);
         if (at === null) return yield* new PreviewNotFound();
         const held = "label" in at ? null : yield* previews.byTailnetPort(at.tailnetPort);
-        const preview = "label" in at ? yield* previews.byLabel(at.label) : (held?.preview ?? null);
+        const preview =
+          "label" in at
+            ? yield* previews.byLabel(at.label).pipe(Effect.mapError(unavailable))
+            : (held?.preview ?? null);
         if (preview === null || preview.state !== "kept") return yield* new PreviewNotFound();
         const tailnetPort = "tailnetPort" in at ? at.tailnetPort : null;
         if (previewOriginOf(routed, { label: preview.label, tailnetPort }) !== origin) {
@@ -292,7 +295,7 @@ export const makePreviewIdentityLayer = (
         readonly opener: SignedInAccount;
       }) {
         const routed = yield* routing;
-        const preview = yield* previews.byId(request.previewId);
+        const preview = yield* previews.byId(request.previewId).pipe(Effect.mapError(unavailable));
         if (preview === null || preview.state !== "kept") return yield* new PreviewNotFound();
         yield* canSee(request.opener, preview);
         const tailnetPort =

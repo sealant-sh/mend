@@ -1,4 +1,4 @@
-import { Effect, Logger } from "effect";
+import { Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { makeHeadPeopleCheck } from "./head-people.ts";
@@ -64,17 +64,8 @@ describe("whether a worktree's head holds people", () => {
     expect(reads).toBe(2);
   });
 
-  it("says a defect while reading, and answers the same no it does not keep", async () => {
+  it("fails on a defect while reading, a bug and not an unreadable head, and remembers nothing", async () => {
     let reads = 0;
-    const logs: Array<{ level: string; message: string }> = [];
-    const captureLogs = Logger.layer([
-      Logger.make(({ logLevel, message }) => {
-        logs.push({
-          level: logLevel,
-          message: Array.isArray(message) ? message.join(" ") : String(message),
-        });
-      }),
-    ]);
     const broken = makeHeadPeopleCheck({
       head: (_worktreeId: string) => Effect.succeed({ key: "m/1", n: 1 }),
       holdsPeople: () =>
@@ -83,13 +74,8 @@ describe("whether a worktree's head holds people", () => {
           throw new Error("manifest parser bug");
         }),
     });
-    const look = broken("wt-1").pipe(Effect.provide(captureLogs));
-    expect(await Effect.runPromise(look)).toBe(false);
-    expect(await Effect.runPromise(look)).toBe(false);
+    expect(Exit.isFailure(await Effect.runPromiseExit(broken("wt-1")))).toBe(true);
+    expect(Exit.isFailure(await Effect.runPromiseExit(broken("wt-1")))).toBe(true);
     expect(reads).toBe(2);
-    expect(logs).toEqual([
-      { level: "Warn", message: "session engine: whether a head holds people could not be read" },
-      { level: "Warn", message: "session engine: whether a head holds people could not be read" },
-    ]);
   });
 });

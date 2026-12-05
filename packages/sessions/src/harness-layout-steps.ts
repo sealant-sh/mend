@@ -1493,14 +1493,12 @@ export const makeHarnessLayoutSteps = (deps: {
         if (yield* platform.sshAsRoot(entry.workspace)) {
           sshResets.delete(workspaceId);
           if (entry.told)
-            yield* entry
-              .notify(true)
-              .pipe(
-                Effect.ignore({
-                  log: "Warn",
-                  message: "harness layout steps: notify failed; skipped",
-                }),
-              );
+            yield* entry.notify(true).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "harness layout steps: notify failed; skipped",
+              }),
+            );
           return;
         }
         entry.told = true;

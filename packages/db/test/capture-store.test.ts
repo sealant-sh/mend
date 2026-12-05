@@ -650,7 +650,9 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
         yield* repo.acceptSummary(worktreeId, zero.id, "claimed");
         const nested = yield* Effect.exit(sql.withTransaction(repo.publishObservedSummary(input)));
         if (!Exit.isFailure(nested)) throw new Error("publication must own its transaction");
-        expect(Cause.squash(nested.cause)).toBe("summary publication requires its own transaction");
+        expect(Cause.squash(nested.cause)).toMatchObject({
+          message: "summary publication requires its own transaction",
+        });
         expect(yield* repo.summaryOf(zero.id)).toMatchObject({ key: "claimed", state: "claimed" });
         yield* sql`DELETE FROM worktrees WHERE id = ${worktreeId}`;
         expect(yield* repo.publishObservedSummary(input)).toBe(false);

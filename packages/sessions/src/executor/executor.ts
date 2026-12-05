@@ -562,7 +562,7 @@ export const OrganizationExecutorLive: Layer.Layer<
             if (flow.stage === "service")
               yield* transport
                 .revoke(yield* addressOf(config), flow.registration, flow.tool)
-                .pipe(Effect.ignore({ log: "Debug", message: "executor: revoke failed; skipped" }));
+                .pipe(Effect.ignore({ log: "Warn", message: "executor: revoke failed; skipped" }));
             return yield* exchanged.failure;
           }
           const target: ExecutorLinkTarget = row.subject === "member" ? "member" : "person";
@@ -584,7 +584,7 @@ export const OrganizationExecutorLive: Layer.Layer<
           if (flow.tool.subject !== exchanged.success.subject) {
             yield* revokeCredentials(yield* addressOf(config), credentials).pipe(
               Effect.ignore({
-                log: "Debug",
+                log: "Warn",
                 message: "executor: revoke credentials failed; skipped",
               }),
             );

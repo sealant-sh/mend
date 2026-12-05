@@ -13,7 +13,6 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDBLive } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { uniqueViolationConstraint } from "../src/repos/unique-violation.ts";
 import { WorktreesRepo, WorktreesRepoLive } from "../src/repos/worktrees.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -149,14 +148,12 @@ describe.skipIf(postgres.skip)("worktrees.handoff in Postgres", () => {
           const repo = yield* WorktreesRepo;
           return yield* repo.create({ ...row(id, PROJECT_A, handoff), name }).pipe(
             Effect.as("created"),
-            Effect.catchDefect((defect) => Effect.succeed(uniqueViolationConstraint(defect))),
+            Effect.catchTag("WorktreeKeyTakenError", (error) => Effect.succeed(error.key)),
           );
         }),
       );
-    expect(await refusedKey("fix-login-2", "fix-login-2", provenance)).toBe(
-      "worktrees_project_handoff_checkpoint_key",
-    );
-    expect(await refusedKey("fix-login-3", "fix-login", null)).toBe("worktrees_project_name_key");
+    expect(await refusedKey("fix-login-2", "fix-login-2", provenance)).toBe("handoff-checkpoint");
+    expect(await refusedKey("fix-login-3", "fix-login", null)).toBe("name");
     const elsewhere = await run(
       Effect.gen(function* () {
         const repo = yield* WorktreesRepo;

@@ -674,7 +674,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                 settleSession(sessionId, "failed", `launch failed: ${failureWords(cause)}`),
               ),
               Effect.ignore({
-                log: "Debug",
+                log: "Warn",
                 message: "session engine: drain hot workspace failed; skipped",
               }),
             ),
@@ -721,7 +721,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
         );
         yield* drainHotWorkspace(claimedEntry, { keepWorktree: true }).pipe(
           Effect.ignore({
-            log: "Debug",
+            log: "Warn",
             message: "session engine: drain hot workspace failed; skipped",
           }),
         );
@@ -946,14 +946,12 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
         });
       const abandonExecutor = (workspace: WorkspaceRef, message: string) =>
         capture === null
-          ? sealant
-              .stopWorkspace(workspace.id)
-              .pipe(
-                Effect.ignore({
-                  log: "Debug",
-                  message: "session engine: stop workspace failed; skipped",
-                }),
-              )
+          ? sealant.stopWorkspace(workspace.id).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "session engine: stop workspace failed; skipped",
+              }),
+            )
           : Effect.logWarning(
               "session engine: capture mode · the launch failed after its executor was created · draining it",
             ).pipe(
@@ -1389,22 +1387,20 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
       // mode binds nothing: sealantd materialised the head capture, claimed the lease, and
       // the harness starts on the executor's own disk.
       if (capture === null) {
-        yield* sealant
-          .bindWorkspace(workspace.id, { subpath: session.worktree })
-          .pipe(
-            onFailureOrDefect((cause) =>
-              settleSession(
-                sessionId,
-                "failed",
-                `launch failed: could not bind the worktree — ${failureWords(cause)}`,
-              ).pipe(
-                Effect.ignore({
-                  log: "Warn",
-                  message: "session engine: settle session failed; skipped",
-                }),
-              ),
+        yield* sealant.bindWorkspace(workspace.id, { subpath: session.worktree }).pipe(
+          onFailureOrDefect((cause) =>
+            settleSession(
+              sessionId,
+              "failed",
+              `launch failed: could not bind the worktree — ${failureWords(cause)}`,
+            ).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "session engine: settle session failed; skipped",
+              }),
             ),
-          );
+          ),
+        );
         yield* bindLinkedProjects(workspace, project, ownerUserId);
       }
       yield* sessions.setWorkspaceImage(sessionId, workspaceImage);
@@ -1496,7 +1492,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
             // Belt: never leave the staging tarball in the worktree.
             Effect.ensuring(
               Effect.promise(() => fs.rm(stagedPath, { force: true })).pipe(
-                Effect.ignore({ log: "Debug", message: "session engine: rm failed; skipped" }),
+                Effect.ignore({ log: "Warn", message: "session engine: rm failed; skipped" }),
               ),
             ),
           );
@@ -2102,7 +2098,7 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
                 }),
               ),
               Effect.ignore({
-                log: "Debug",
+                log: "Warn",
                 message: "session engine: end broken start failed; skipped",
               }),
             ),

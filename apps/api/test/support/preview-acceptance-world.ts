@@ -153,7 +153,7 @@ export const acceptanceGateway = (
         asked.push(request);
         onStart(request);
         const preview = yield* Effect.flatMap(PreviewsRepo, (previews) =>
-          previews.byId(request.previewId),
+          previews.byId(request.previewId).pipe(Effect.orDie),
         );
         const key = SERVICE_KEYS.find((candidate) => candidate === preview?.serviceName);
         const start = key === undefined ? undefined : options.starts?.[key];

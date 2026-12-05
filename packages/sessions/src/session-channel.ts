@@ -624,7 +624,7 @@ export const handleSessionRequest = async (
       respond(202, { status: "stopping" });
       void run(
         Effect.ignore(api.stopSession(), {
-          log: "Debug",
+          log: "Warn",
           message: "session channel: stop session failed; skipped",
         }),
       );

@@ -119,7 +119,7 @@ export const guardSocket = <E>(
     }).pipe(
       Effect.andThen(write(new Socket.CloseEvent(1008, "access revoked"))),
       Effect.ignore({
-        log: "Debug",
+        log: "Warn",
         message: "connections: the revoked socket could not be closed",
       }),
     );

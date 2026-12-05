@@ -1,5 +1,6 @@
 import {
   AgentConversationRepo,
+  FollowUpLeaseRenewError,
   FollowUpsRepo,
   ReviewCommentsRepo,
   ReviewSlicesRepo,
@@ -333,11 +334,16 @@ const testLayer = (world: TestWorld) => {
         });
         return { followUp, attemptId, leaseExpiresAt };
       }),
-    renewClaim: (_id, attemptId, leaseExpiresAt) =>
+    renewClaim: (id, attemptId, leaseExpiresAt) =>
       Effect.suspend(() => {
         if (world.renewalDefectsRemaining > 0) {
           world.renewalDefectsRemaining -= 1;
-          return Effect.die("transient lease renewal failure");
+          return Effect.fail(
+            new FollowUpLeaseRenewError({
+              followUpId: id,
+              cause: new Error("transient lease renewal failure"),
+            }),
+          );
         }
         return Effect.sync(() => {
           if (world.followUp?.status !== "delivering" || world.deliveryAttemptId !== attemptId) {
@@ -874,7 +880,7 @@ describe("FollowUpDelivery", () => {
     }).pipe(Effect.provide(testLayer(world)));
   });
 
-  it.effect("renews a slow launch lease after a transient database defect", () => {
+  it.effect("renews a slow launch lease after a renewal the database did not take", () => {
     const world = makeWorld("held");
     world.renewalDefectsRemaining = 1;
     return Effect.gen(function* () {

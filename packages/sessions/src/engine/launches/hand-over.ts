@@ -383,14 +383,12 @@ export const makeHandOvers = (deps: HandOversDeps) =>
                         words,
                       });
                     }
-                    yield* conversations
-                      .failTurn(turnId, words)
-                      .pipe(
-                        Effect.ignore({
-                          log: "Warn",
-                          message: "session engine: fail turn failed; skipped",
-                        }),
-                      );
+                    yield* conversations.failTurn(turnId, words).pipe(
+                      Effect.ignore({
+                        log: "Warn",
+                        message: "session engine: fail turn failed; skipped",
+                      }),
+                    );
                     const previous = agentProcess.runsAs ?? session.ownerUserId;
                     // No process takes the conversation's queue: the turns behind the waiting one,
                     // never sent, end with the stopped process, as at any stop.
@@ -616,14 +614,12 @@ export const makeHandOvers = (deps: HandOversDeps) =>
               Effect.flatMap((hit) =>
                 hit === null
                   ? Effect.void
-                  : conversations
-                      .setTurnMemoryLimit(turn.id, hit)
-                      .pipe(
-                        Effect.ignore({
-                          log: "Warn",
-                          message: "session engine: set turn memory limit failed; skipped",
-                        }),
-                      ),
+                  : conversations.setTurnMemoryLimit(turn.id, hit).pipe(
+                      Effect.ignore({
+                        log: "Warn",
+                        message: "session engine: set turn memory limit failed; skipped",
+                      }),
+                    ),
               ),
               forkSealantBackground(scope),
             );

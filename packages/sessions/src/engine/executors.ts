@@ -9,7 +9,6 @@ import {
   type SessionOutcome,
   WRITE_TOKEN_TTL_MS,
   type NewSessionRun,
-  whileAdmitted,
   whileAdmittedOrRefused,
   dieOnAdmissionRefusal,
   type AdmissionRefusal,
@@ -461,6 +460,24 @@ type ExecutorsRequirements =
   | ResourceRuntime
   | HotWorkspacesRepo
   | SetupRunsRepo;
+
+/** A checkpoint a removal's mark or a rollback's fence refused: a gap, said in the log. */
+const checkpointRefused = (
+  session: Session,
+  trigger: CheckpointTrigger,
+  refusal: AdmissionRefusal,
+) =>
+  Effect.logWarning(
+    "session engine: checkpoint not taken · a removal or a rollback holds the worktree",
+  ).pipe(
+    Effect.annotateLogs({
+      sessionId: session.id,
+      trigger,
+      error: String(refusal._tag === "RemovalFencedError" ? refusal.cause : refusal),
+    }),
+    Effect.as(null),
+  );
+
 const build = Effect.gen(function* () {
   // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
   // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -1569,22 +1586,6 @@ const build = Effect.gen(function* () {
           Effect.as(null),
         ),
       ),
-    );
-
-  const checkpointRefused = (
-    session: Session,
-    trigger: CheckpointTrigger,
-    refusal: AdmissionRefusal,
-  ) =>
-    Effect.logWarning(
-      "session engine: checkpoint not taken · a removal or a rollback holds the worktree",
-    ).pipe(
-      Effect.annotateLogs({
-        sessionId: session.id,
-        trigger,
-        error: String(refusal._tag === "RemovalFencedError" ? refusal.cause : refusal),
-      }),
-      Effect.as(null),
     );
 
   const refreshChangeHead = Effect.fnUntraced(function* (session: Session) {

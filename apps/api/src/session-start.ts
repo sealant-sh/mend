@@ -595,26 +595,24 @@ const make: Effect.Effect<SessionStart["Service"], never, SessionStartRequiremen
       const running =
         answer.slot === "when-free"
           ? budgets.withLaunchSlotWhenFree(userId, attempt)
-          : budgets
-              .withLaunchSlot(userId, attempt)
-              .pipe(
-                Effect.tap((launched) =>
-                  launched === null
-                    ? settleUnlaunched(
-                        session,
-                        budgetMessage(
-                          "accountLaunchesInFlight",
-                          budgets.limits.accountLaunchesInFlight,
-                        ),
-                      ).pipe(
-                        Effect.ignore({
-                          log: "Warn",
-                          message: "session start: settle unlaunched failed; skipped",
-                        }),
-                      )
-                    : Effect.void,
-                ),
-              );
+          : budgets.withLaunchSlot(userId, attempt).pipe(
+              Effect.tap((launched) =>
+                launched === null
+                  ? settleUnlaunched(
+                      session,
+                      budgetMessage(
+                        "accountLaunchesInFlight",
+                        budgets.limits.accountLaunchesInFlight,
+                      ),
+                    ).pipe(
+                      Effect.ignore({
+                        log: "Warn",
+                        message: "session start: settle unlaunched failed; skipped",
+                      }),
+                    )
+                  : Effect.void,
+              ),
+            );
       // Detached from the caller: a client that goes away, or an answer given before the launch
       // ended, never cuts the launch short.
       // Its own span, parented on the caller's explicitly: it outlives the request that started it.

@@ -747,14 +747,12 @@ const build = Effect.gen(function* () {
             : yield* sealant.workspaceStatus(workspaceId).pipe(
                 Effect.tap((status) =>
                   workspaceIsLive(status)
-                    ? sealant
-                        .expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS)
-                        .pipe(
-                          Effect.ignore({
-                            log: "Debug",
-                            message: "session engine: expire workspace failed; skipped",
-                          }),
-                        )
+                    ? sealant.expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS).pipe(
+                        Effect.ignore({
+                          log: "Warn",
+                          message: "session engine: expire workspace failed; skipped",
+                        }),
+                      )
                     : Effect.void,
                 ),
                 Effect.map(workspaceIsLive),

@@ -359,7 +359,7 @@ export const makeWorkspaceFiles = Effect.gen(function* () {
       ),
       Effect.ensuring(
         Effect.promise(() => fs.rm(importDir, { recursive: true, force: true })).pipe(
-          Effect.ignore({ log: "Debug", message: "session engine: rm failed; skipped" }),
+          Effect.ignore({ log: "Warn", message: "session engine: rm failed; skipped" }),
         ),
       ),
     );

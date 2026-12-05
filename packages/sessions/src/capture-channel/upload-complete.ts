@@ -53,21 +53,17 @@ export const makeUploadComplete = (session: SessionContext) => {
     }));
     // Any failure that is not the write-once refusal aborts the upload before the 500, so
     // the executor's retry starts from fresh URLs rather than an upload in an unknown state.
-    const outcome = yield* blobs
-      .completeMultipart(input.key, input.upload_id, parts)
-      .pipe(
-        Effect.catch((error) =>
-          blobs
-            .abortMultipart(input.key, input.upload_id)
-            .pipe(
-              Effect.ignore({
-                log: "Debug",
-                message: "upload complete: abort multipart failed; skipped",
-              }),
-              Effect.andThen(storeError("completing a multipart upload", input.key)(error)),
-            ),
+    const outcome = yield* blobs.completeMultipart(input.key, input.upload_id, parts).pipe(
+      Effect.catch((error) =>
+        blobs.abortMultipart(input.key, input.upload_id).pipe(
+          Effect.ignore({
+            log: "Debug",
+            message: "upload complete: abort multipart failed; skipped",
+          }),
+          Effect.andThen(storeError("completing a multipart upload", input.key)(error)),
         ),
-      );
+      ),
+    );
     if (!outcome.written) {
       return yield* new CaptureRouteError({
         status: 409,
@@ -83,7 +79,7 @@ export const makeUploadComplete = (session: SessionContext) => {
       // Nothing references the object before register, so removing it is safe.
       yield* blobs
         .remove(input.key)
-        .pipe(Effect.ignore({ log: "Debug", message: "upload complete: remove failed; skipped" }));
+        .pipe(Effect.ignore({ log: "Warn", message: "upload complete: remove failed; skipped" }));
       ledger.delete(input.key);
       return yield* new CaptureRouteError({
         status: 409,

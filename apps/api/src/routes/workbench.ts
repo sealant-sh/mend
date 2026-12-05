@@ -2070,7 +2070,7 @@ export const ProjectEnvironmentGroupLive = HttpApiBuilder.group(
                 yield* environment
                   .remove(params.id, plaintext.id, plaintext.revision)
                   .pipe(
-                    Effect.ignore({ log: "Debug", message: "workbench: remove failed; skipped" }),
+                    Effect.ignore({ log: "Warn", message: "workbench: remove failed; skipped" }),
                   );
                 plaintextByName.delete(entry.name);
                 action = "moved";
@@ -2158,7 +2158,7 @@ const evictPlaintextCopy = (projectId: ProjectId, name: string) =>
     if (copy === undefined) return;
     yield* environment
       .remove(projectId, copy.id, copy.revision)
-      .pipe(Effect.ignore({ log: "Debug", message: "workbench: remove failed; skipped" }));
+      .pipe(Effect.ignore({ log: "Warn", message: "workbench: remove failed; skipped" }));
   });
 
 /** …and a plaintext write may not take a name that is currently a secret (never a silent downgrade). */

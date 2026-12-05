@@ -667,7 +667,7 @@ const connectKey = (holder: KeyHolder, pasted: string) =>
           // Another connect won: the account made here holds nothing yet, so it goes.
           clients.removeBoatAccount(account.boatAccountId).pipe(
             Effect.ignore({
-              log: "Debug",
+              log: "Warn",
               message: "boat key: remove boat account failed; skipped",
             }),
             Effect.andThen(

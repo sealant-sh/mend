@@ -78,6 +78,7 @@ import {
   makeScreensMemory,
   ScreensRepo,
   RemovalFenced,
+  RemovalFencedError,
   RemovalFencesRepo,
   SessionAdmissionId,
   makeEventPublisherMemory,
@@ -4449,7 +4450,12 @@ export const withPreparedEngineEffect = <B, A, E>(
                 world.sessions.get(sessionId)?.status ?? "",
               );
               if (world.removalMarkedSessions.has(sessionId) && !live) {
-                return Effect.die(new RemovalFenced(`session ${sessionId} is being removed`));
+                return Effect.fail(
+                  new RemovalFencedError({
+                    sessionId,
+                    cause: new RemovalFenced(`session ${sessionId} is being removed`),
+                  }),
+                );
               }
               const id = SessionAdmissionId.make(`adm_${world.admissions.size + 1}_${sessionId}`);
               world.admissions.set(id, sessionId);

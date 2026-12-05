@@ -383,14 +383,12 @@ export const makeProofAttachments: Effect.Effect<
                 }),
               ),
             () =>
-              workspace
-                .exec(removeDirectoryArgv(directory))
-                .pipe(
-                  Effect.ignore({
-                    log: "Warn",
-                    message: "proof attachments: exec failed; skipped",
-                  }),
-                ),
+              workspace.exec(removeDirectoryArgv(directory)).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "proof attachments: exec failed; skipped",
+                }),
+              ),
           );
         });
       const attempted = yield* run().pipe(Effect.result);

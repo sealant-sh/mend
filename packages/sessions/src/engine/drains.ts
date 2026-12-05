@@ -1297,7 +1297,7 @@ const build = Effect.gen(function* () {
       yield* socketHost.stop(sessionId);
       yield* channelTokens
         .revoke(sessionId)
-        .pipe(Effect.ignore({ log: "Debug", message: "session engine: revoke failed; skipped" }));
+        .pipe(Effect.ignore({ log: "Warn", message: "session engine: revoke failed; skipped" }));
       yield* removeIfRequested(sessionId);
       return lookup.kind === "gone" ? ("gone" as const) : ("terminated" as const);
     }).pipe(
@@ -1553,7 +1553,7 @@ const build = Effect.gen(function* () {
     if (current.firstOutputAt === null) {
       yield* clearAgentStartingWords(sessionId).pipe(
         Effect.ignore({
-          log: "Debug",
+          log: "Warn",
           message: "session engine: clear agent starting words failed; skipped",
         }),
       );
@@ -1713,15 +1713,13 @@ const build = Effect.gen(function* () {
       // The workspace is still up: the last moment `gh` can run in it before the sweep below
       // may stop it (a pull request the agent opened itself is found here). Bounded, and
       // never in the way of the settle.
-      yield* gitHooks
-        .agentEnded({ sessionId: session.id, worktreeId: session.worktreeId })
-        .pipe(
-          Effect.timeout("20 seconds"),
-          Effect.ignore({
-            log: "Warn",
-            message: "session engine: the landing worker's agent-end check failed",
-          }),
-        );
+      yield* gitHooks.agentEnded({ sessionId: session.id, worktreeId: session.worktreeId }).pipe(
+        Effect.timeout("20 seconds"),
+        Effect.ignore({
+          log: "Warn",
+          message: "session engine: the landing worker's agent-end check failed",
+        }),
+      );
       yield* reconcileSession(agentProcess.sessionId, { sweep });
       if (workspaceId !== null && !queueHeld.has(workspaceId)) {
         yield* runDeferredDetached(workspaceId, "none");

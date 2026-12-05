@@ -1215,7 +1215,8 @@ const ADMITTED: Readonly<
   "references.refresh": { status: 500, calls: ["gitAccess.mode"] },
   "references.forProject": { status: 500, calls: ["references.listForProject"] },
   "references.selectForProject": { status: 500, calls: ["references.setForProject"] },
-  "folders.create": { status: 500, calls: ["folderStore.create"] },
+  // A directory the request made but no row took is removed however the request ends.
+  "folders.create": { status: 500, calls: ["folderStore.create", "folderStore.remove"] },
   "folders.rename": { status: 500, calls: ["folders.rename"] },
   "folders.remove": { status: 500, calls: ["folders.remove"] },
   "folders.files": { status: 500, calls: ["folderStore.list"] },

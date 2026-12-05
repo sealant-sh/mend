@@ -15,7 +15,7 @@ import {
   type WorktreeHandoff,
 } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
-import type { SessionEngine } from "@mend/sessions";
+import { HandoffReplayedError, type SessionEngine, WorktreeNameTakenError } from "@mend/sessions";
 import { skippedFreshen, Store, StoreConfig } from "@mend/store";
 import { buildHandoffBundle, makeHandoffWorld, sh } from "@mend/store/testing";
 import { Deferred, Effect, Exit, Layer } from "effect";
@@ -27,8 +27,6 @@ import { ids, makeSession } from "../../test/support/tenancy-harness.ts";
 const sharedA = ids("shared-a");
 const NOW = new Date("2026-10-18T07:42:05Z");
 const BUNDLE = { "content-type": GIT_BUNDLE_CONTENT_TYPE };
-const NAME_KEY = "worktrees_project_name_key";
-const CHECKPOINT_KEY = "worktrees_project_handoff_checkpoint_key";
 
 let tmp: string;
 let world: ReturnType<typeof makeHandoffWorld>;
@@ -84,7 +82,8 @@ const unlaunched = (id: SessionId, worktreeId: WorktreeId, owner: string): Sessi
     startedAt: null,
   });
 
-const uniqueViolation = (constraint: string) => ({ code: "23505", constraint });
+const nameTaken = (name: string) =>
+  new WorktreeNameTakenError({ branch: name, message: `"${name}" was taken meanwhile` });
 
 const worldWith = async (
   limits: Parameters<typeof createTenancyApi>[0] = {},
@@ -107,19 +106,19 @@ const worldWith = async (
       const gate = seen.provisionGates.shift();
       if (gate !== undefined) yield* Deferred.await(gate);
       if (input.start.kind !== "handoff")
-        return yield* Effect.die("a base start in a handoff test");
+        return yield* Effect.die(new Error("a base start in a handoff test"));
       const { admitted, ownerUserId } = input.start;
       if (input.name !== null && seen.namesRacing.delete(input.name)) {
-        return yield* Effect.die(uniqueViolation(NAME_KEY));
+        return yield* nameTaken(input.name);
       }
       const landing = input.name === null ? undefined : seen.landsFirst.get(input.name);
       if (input.name !== null && landing !== undefined) {
         seen.landsFirst.delete(input.name);
         api?.world.addWorktree(landing);
-        return yield* Effect.die(uniqueViolation(NAME_KEY));
+        return yield* nameTaken(input.name);
       }
       if (checkpoints.has(admitted.snapshot)) {
-        return yield* Effect.die(uniqueViolation(CHECKPOINT_KEY));
+        return yield* new HandoffReplayedError({ message: "this handoff has its worktree" });
       }
       checkpoints.add(admitted.snapshot);
       const handoff: WorktreeHandoff = {

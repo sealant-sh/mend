@@ -1001,14 +1001,12 @@ export const makeWorkspaceCreates = (deps: WorkspaceCreatesDeps) =>
         ),
         report,
         Effect.onInterrupt(() =>
-          input
-            .onFailure("workspace provisioning was interrupted")
-            .pipe(
-              Effect.ignore({
-                log: "Warn",
-                message: "session engine: a provisioning failure was not reported",
-              }),
-            ),
+          input.onFailure("workspace provisioning was interrupted").pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: a provisioning failure was not reported",
+            }),
+          ),
         ),
       );
       if (input.onCreated !== undefined) yield* input.onCreated(workspace);
@@ -1020,14 +1018,12 @@ export const makeWorkspaceCreates = (deps: WorkspaceCreatesDeps) =>
       if (carried !== null) {
         const refuseRevocation = (message: string) =>
           (input.abandon === undefined
-            ? sealant
-                .stopWorkspace(workspace.id)
-                .pipe(
-                  Effect.ignore({
-                    log: "Debug",
-                    message: "session engine: stop workspace failed; skipped",
-                  }),
-                )
+            ? sealant.stopWorkspace(workspace.id).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: stop workspace failed; skipped",
+                }),
+              )
             : input.abandon(workspace, message)
           ).pipe(Effect.andThen(Effect.fail(new DotfilesResolveError({ message }))), report);
         const answer = yield* sealant.revokeAccess(workspace.id, carried).pipe(Effect.result);

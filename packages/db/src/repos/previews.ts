@@ -99,8 +99,8 @@ export class PreviewsRepo extends Context.Service<
     readonly byIds: (
       ids: ReadonlyArray<PreviewId>,
     ) => Effect.Effect<ReadonlyMap<PreviewId, Preview>>;
-    readonly byId: (id: PreviewId) => Effect.Effect<Preview | null>;
-    readonly byLabel: (label: PreviewLabel) => Effect.Effect<Preview | null>;
+    readonly byId: (id: PreviewId) => Effect.Effect<Preview | null, PreviewReadError>;
+    readonly byLabel: (label: PreviewLabel) => Effect.Effect<Preview | null, PreviewReadError>;
     /** The preview's control; a preview with no row is `PREVIEW_CONTROL_INITIAL`. */
     readonly controlOf: (id: PreviewId) => Effect.Effect<PreviewControl>;
     /**
@@ -560,7 +560,7 @@ export const PreviewsRepoLive: Layer.Layer<PreviewsRepo, never, MendDB | Crypto.
           .where(where)
           .limit(1)
           .pipe(
-            Effect.orDie,
+            Effect.mapError((cause) => new PreviewReadError({ cause })),
             Effect.flatMap(([row]) =>
               row === undefined ? Effect.succeed(null) : decodePreview(row),
             ),

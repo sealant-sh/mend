@@ -63,6 +63,7 @@ import {
   type FencedRow,
   type FenceTaken,
   RemovalFenced,
+  RemovalFencedError,
   RemovalFenceId,
   RemovalFencesRepo,
   RemovedProjectRefused,
@@ -739,7 +740,12 @@ export const createTenancyApi = async (
           !LIVE_STATES.has(session.status) &&
           (marked(`project:${session.projectId}`) || marked(`worktree:${session.worktreeId}`));
         return refused
-          ? Effect.die(new RemovalFenced(`session ${sessionId} is being removed`))
+          ? Effect.fail(
+              new RemovalFencedError({
+                sessionId,
+                cause: new RemovalFenced(`session ${sessionId} is being removed`),
+              }),
+            )
           : Effect.succeed(SessionAdmissionId.make(`adm_${sessionId}`));
       }),
     renewAdmission: () => Effect.void,

@@ -32,7 +32,7 @@ import {
 import { harnessHomePathOf } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, SessionOptions, WorkspacePhase } from "@sealant/sdk";
-import { Deferred, Duration, Effect, Fiber, Layer } from "effect";
+import { Deferred, Duration, Effect, Exit, Fiber, Layer } from "effect";
 import { describe, expect } from "vitest";
 
 import { OPENCODE_SEED } from "../src/harness-seeds.ts";
@@ -247,10 +247,10 @@ describe("SessionEngine", () => {
   it.each(["references", "links"] as const)(
     "refuses to launch when the project's %s cannot be read, rather than mount them unchecked",
     async (failing) => {
-      // A read that fails refuses as a finding does (fail closed): what it could not list would
-      // be mounted without its git config checked.
+      // A read that fails ends the launch before anything is made (fail closed): what it could not
+      // list would be mounted without its git config checked.
       const created: CreateOptions[] = [];
-      const broken = Effect.die("the database is not answering");
+      const broken = Effect.die(new Error("the database is not answering"));
       await withEngine(
         (world, tmp) =>
           Effect.gen(function* () {
@@ -264,14 +264,8 @@ describe("SessionEngine", () => {
               ownerUserId: "user-fixture",
               start: { kind: "base", base: null },
             });
-            const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.flip);
-            expect(
-              refused._tag === "DotfilesResolveError" ? refused.message : refused._tag,
-            ).toContain(
-              failing === "references"
-                ? "could not read this project's selected references"
-                : "could not read this project's linked projects",
-            );
+            const refused = yield* engine.launch(session.id, ["codex"]).pipe(Effect.exit);
+            expect(Exit.isFailure(refused)).toBe(true);
             expect(created).toHaveLength(0);
           }),
         {

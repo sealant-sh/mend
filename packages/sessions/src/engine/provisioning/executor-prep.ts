@@ -187,26 +187,22 @@ export const makeExecutorPrep = Effect.gen(function* () {
       identityTickets,
     );
     const stop = (message: string) =>
-      input
-        .onFailure(message)
-        .pipe(
-          Effect.ignore({
-            log: "Warn",
-            message: "session engine: a provisioning failure was not reported",
-          }),
-          Effect.andThen(
-            input.abandon === undefined
-              ? sealant
-                  .stopWorkspace(workspace.id)
-                  .pipe(
-                    Effect.ignore({
-                      log: "Debug",
-                      message: "session engine: stop workspace failed; skipped",
-                    }),
-                  )
-              : input.abandon(workspace, message),
-          ),
-        );
+      input.onFailure(message).pipe(
+        Effect.ignore({
+          log: "Warn",
+          message: "session engine: a provisioning failure was not reported",
+        }),
+        Effect.andThen(
+          input.abandon === undefined
+            ? sealant.stopWorkspace(workspace.id).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: stop workspace failed; skipped",
+                }),
+              )
+            : input.abandon(workspace, message),
+        ),
+      );
     // The helper reaches everyone through PATH, not prompt engineering.
     // Git's ssh becomes the transport shim the same way: system config, so
     // every process in the workspace — agent, shell, service — pushes and
