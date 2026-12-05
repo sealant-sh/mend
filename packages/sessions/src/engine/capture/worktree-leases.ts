@@ -99,8 +99,8 @@ export interface WorktreeLeasesShape {
   >;
   readonly awaitWorktreeHolder: (
     session: Session,
-    _ownLaunch: string | null,
-    _deadline: number | undefined,
+    ownLaunch: string | null,
+    deadline?: number,
   ) => Effect.Effect<
     | {
         kind: "free";
