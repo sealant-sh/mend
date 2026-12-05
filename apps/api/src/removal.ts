@@ -88,6 +88,20 @@ export interface RemovalCaller {
   readonly managesProject: boolean;
 }
 
+export interface RemovalShape {
+  /** `force`: the change owner's explicit override; it lifts only what LIFTED_BY_FORCE lifts. */
+  readonly worktree: (
+    worktree: Worktree,
+    caller: RemovalCaller,
+    force: boolean,
+  ) => Effect.Effect<RemovalReport, WorktreeNotFound | RemovalForbidden | RemovalRefused>;
+  /** Refused while any worktree, anyone's, has work running, saving or not on origin. */
+  readonly project: (
+    project: Project,
+    caller: RemovalCaller,
+  ) => Effect.Effect<ProjectRemovalReport, NotFound | RemovalRefused>;
+}
+
 /**
  * The one place a worktree or a project is removed (docs/adr/0007-landing.md, "Worktree removal";
  * ADR 0003). Each removal marks its row, reads every fact that could stand in the way, lets
@@ -95,44 +109,40 @@ export interface RemovalCaller {
  * It never stops a session or a Service on the caller's behalf. Running it again after a refusal,
  * a crash or a second request ends with the row gone or the same refusal.
  */
-export class Removal extends Context.Service<
-  Removal,
-  {
-    /** `force`: the change owner's explicit override; it lifts only what LIFTED_BY_FORCE lifts. */
-    readonly worktree: (
-      worktree: Worktree,
-      caller: RemovalCaller,
-      force: boolean,
-    ) => Effect.Effect<RemovalReport, WorktreeNotFound | RemovalForbidden | RemovalRefused>;
-    /** Refused while any worktree, anyone's, has work running, saving or not on origin. */
-    readonly project: (
-      project: Project,
-      caller: RemovalCaller,
-    ) => Effect.Effect<ProjectRemovalReport, NotFound | RemovalRefused>;
-    readonly disk: (viewer: Viewer) => Effect.Effect<RemovedProjectsDisk>;
-    readonly removed: (viewer: Viewer) => Effect.Effect<ReadonlyArray<RemovedProject>>;
-    readonly restore: (
-      id: ProjectId,
-      viewer: Viewer,
-      name?: string,
-    ) => Effect.Effect<
-      Project,
-      NotFound | ProjectRetentionForbidden | ProjectRestoreUnavailable | ProjectNameConflict
-    >;
-    readonly purge: (
-      id: ProjectId,
-      viewer: Viewer,
-      confirm: string,
-    ) => Effect.Effect<
-      ProjectPurgeReport,
-      | NotFound
-      | ProjectRetentionForbidden
-      | PurgeNotConfirmed
-      | ProjectPurgeIncomplete
-      | RemovalRefused
-    >;
-  }
->()("@mend/api/Removal") {}
+export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api/Removal") {}
+
+export interface RemovedProjectsShape {
+  readonly disk: (viewer: Viewer) => Effect.Effect<RemovedProjectsDisk>;
+  readonly removed: (viewer: Viewer) => Effect.Effect<ReadonlyArray<RemovedProject>>;
+  readonly restore: (
+    id: ProjectId,
+    viewer: Viewer,
+    name?: string,
+  ) => Effect.Effect<
+    Project,
+    NotFound | ProjectRetentionForbidden | ProjectRestoreUnavailable | ProjectNameConflict
+  >;
+  readonly purge: (
+    id: ProjectId,
+    viewer: Viewer,
+    confirm: string,
+  ) => Effect.Effect<
+    ProjectPurgeReport,
+    | NotFound
+    | ProjectRetentionForbidden
+    | PurgeNotConfirmed
+    | ProjectPurgeIncomplete
+    | RemovalRefused
+  >;
+}
+
+/**
+ * Projects a removal kept (ADR 0003): what their files hold on disk, the list a person sees, a
+ * restore, and a purge that deletes what a removal kept.
+ */
+export class RemovedProjects extends Context.Service<RemovedProjects, RemovedProjectsShape>()(
+  "@mend/api/RemovedProjects",
+) {}
 
 /**
  * A session start in a worktree or project a removal has marked, refused before the route does
@@ -206,12 +216,42 @@ interface Member {
   readonly role: SessionRole;
 }
 
+/** Deletes the proof artifacts a worktree's change stored. */
+const removeProofIn =
+  (changes: WorktreeChangesRepo["Service"], blobs: BlobStore["Service"]) =>
+  (worktreeId: WorktreeId) =>
+  Effect.gen(function* () {
+    const change = yield* changes.byWorktree(worktreeId);
+    if (change === null) return;
+    for (const blob of yield* blobs.list(proofBlobPrefix(change.id)))
+      yield* blobs.remove(blob.key);
+  }).pipe(
+    Effect.tapError((error) =>
+      Effect.logWarning("proof artifacts: blob cleanup failed; retry removal").pipe(
+        Effect.annotateLogs({ worktreeId, operation: error.operation }),
+      ),
+    ),
+  );
+
+/** Keeps mark `id` fresh for as long as `work` runs, checking or deleting. */
+const renewingIn =
+  (fences: RemovalFencesRepo["Service"]) =>
+  <A, E>(row: FencedRow, id: RemovalFenceId, work: Effect.Effect<A, E>) =>
+  Effect.gen(function* () {
+    const renew = Effect.gen(function* () {
+      while (true) {
+        yield* Effect.sleep(REMOVAL_FENCE_RENEW_EVERY);
+        if (!(yield* fences.renew(row, id))) return;
+      }
+    });
+    const renewal = yield* Effect.forkChild(Effect.interruptible(renew));
+    return yield* work.pipe(Effect.ensuring(Fiber.interrupt(renewal)));
+  });
+
 export const RemovalLive: Layer.Layer<
   Removal,
   never,
   | StandingServices
-  | AuditEventsRepo
-  | CaptureRuntime
   | RemovalFencesRepo
   | ResourceRemoval
   | ServiceForwardsRepo
@@ -220,23 +260,17 @@ export const RemovalLive: Layer.Layer<
   | MaintenanceActions
   | SessionRepositoriesRepo
   | SetupRunsRepo
-  | StoreServices
   | BlobStore
   | UsersRepo
   | WorktreeChangesRepo
   | WorktreesRepo
-  | CaptureRetentionRepo
-  | CaptureUploadAuthorityRepo
   | SessionsRepo
   | ProjectsRepo
   | SessionProcessesRepo
+  | StoreWorktrees
 > = Layer.effect(
   Removal,
   Effect.gen(function* () {
-    const capture = yield* CaptureRuntime;
-    const uploadAuthority = yield* CaptureUploadAuthorityRepo;
-    const captureRetention = yield* CaptureRetentionRepo;
-    const audit = yield* AuditEventsRepo;
     const fences = yield* RemovalFencesRepo;
     const worktrees = yield* WorktreesRepo;
     const projects = yield* ProjectsRepo;
@@ -250,23 +284,10 @@ export const RemovalLive: Layer.Layer<
     const users = yield* UsersRepo;
     const changeActions = yield* ChangeActions;
     const maintenanceActions = yield* MaintenanceActions;
-    const storeRepositories = yield* StoreRepositories;
     const storeWorktrees = yield* StoreWorktrees;
     const resources = yield* ResourceRemoval;
     const blobs = yield* BlobStore;
-    const removeProof = (worktreeId: WorktreeId) =>
-      Effect.gen(function* () {
-        const change = yield* changes.byWorktree(worktreeId);
-        if (change === null) return;
-        for (const blob of yield* blobs.list(proofBlobPrefix(change.id)))
-          yield* blobs.remove(blob.key);
-      }).pipe(
-        Effect.tapError((error) =>
-          Effect.logWarning("proof artifacts: blob cleanup failed; retry removal").pipe(
-            Effect.annotateLogs({ worktreeId, operation: error.operation }),
-          ),
-        ),
-      );
+    const removeProof = removeProofIn(changes, blobs);
     // What reading a change's standing asks for: landings, the worktree's files, origin.
     const standingServices = yield* Effect.context<StandingServices>();
 
@@ -406,18 +427,7 @@ export const RemovalLive: Layer.Layer<
       return { ...holds, standing, nestedRepositories: nested } satisfies WorktreeFacts;
     });
 
-    /** Keeps mark `id` fresh for as long as `work` runs, checking or deleting. */
-    const renewing = <A, E>(row: FencedRow, id: RemovalFenceId, work: Effect.Effect<A, E>) =>
-      Effect.gen(function* () {
-        const renew = Effect.gen(function* () {
-          while (true) {
-            yield* Effect.sleep(REMOVAL_FENCE_RENEW_EVERY);
-            if (!(yield* fences.renew(row, id))) return;
-          }
-        });
-        const renewal = yield* Effect.forkChild(Effect.interruptible(renew));
-        return yield* work.pipe(Effect.ensuring(Fiber.interrupt(renewal)));
-      });
+    const renewing = renewingIn(fences);
 
     /**
      * Marks the worktree, then reads who may remove it and what stands in the way under that
@@ -610,6 +620,41 @@ export const RemovalLive: Layer.Layer<
       );
     });
 
+    return Removal.of({ worktree: removeWorktree, project: removeProject });
+  }),
+);
+
+export const RemovedProjectsLive: Layer.Layer<
+  RemovedProjects,
+  never,
+  | AuditEventsRepo
+  | CaptureRuntime
+  | RemovalFencesRepo
+  | ResourceRemoval
+  | BlobStore
+  | WorktreeChangesRepo
+  | WorktreesRepo
+  | CaptureRetentionRepo
+  | CaptureUploadAuthorityRepo
+  | ProjectsRepo
+  | StoreRepositories
+> = Layer.effect(
+  RemovedProjects,
+  Effect.gen(function* () {
+    const capture = yield* CaptureRuntime;
+    const uploadAuthority = yield* CaptureUploadAuthorityRepo;
+    const captureRetention = yield* CaptureRetentionRepo;
+    const audit = yield* AuditEventsRepo;
+    const fences = yield* RemovalFencesRepo;
+    const worktrees = yield* WorktreesRepo;
+    const projects = yield* ProjectsRepo;
+    const changes = yield* WorktreeChangesRepo;
+    const storeRepositories = yield* StoreRepositories;
+    const resources = yield* ResourceRemoval;
+    const blobs = yield* BlobStore;
+    const removeProof = removeProofIn(changes, blobs);
+    const renewing = renewingIn(fences);
+
     const disk = Effect.fnUntraced(function* (viewer: Viewer) {
       // An owner answers for the organization's disk: a departed member's kept project too.
       const kept = (yield* projects.removedForOrganization(viewer.organizationId)).filter(
@@ -675,7 +720,7 @@ export const RemovalLive: Layer.Layer<
       return kept;
     });
 
-    const restore = Effect.fn("Removal.restore")(function* (
+    const restore = Effect.fn("RemovedProjects.restore")(function* (
       id: ProjectId,
       viewer: Viewer,
       name?: string,
@@ -879,6 +924,6 @@ export const RemovalLive: Layer.Layer<
       );
     });
 
-    return { worktree: removeWorktree, project: removeProject, removed, restore, purge, disk };
+    return RemovedProjects.of({ removed, restore, purge, disk });
   }),
 );

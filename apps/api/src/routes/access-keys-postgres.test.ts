@@ -107,7 +107,7 @@ import { GithubIdentity } from "../github-identity.ts";
 import { MemberRemovalLive } from "../member-removal.ts";
 import { ProjectCreationLive } from "../project-creation.ts";
 import { RemovalFenceLive } from "../removal-refusal.ts";
-import { Removal } from "../removal.ts";
+import { Removal, RemovedProjects } from "../removal.ts";
 import { SessionSteering, SessionSteeringLive } from "../session-steering.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
@@ -212,6 +212,7 @@ const unused = Layer.mergeAll(
   Layer.mock(GithubIdentity, {}),
   Layer.mock(SessionRepositoriesRepo, { listForProject: () => Effect.succeed([]) }),
   Layer.mock(Removal, {}),
+  Layer.mock(RemovedProjects, {}),
   Layer.succeed(DeploymentConfig, {
     mode: "local",
     sessionEndpoint: undefined,

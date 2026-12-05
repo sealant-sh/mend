@@ -101,7 +101,7 @@ import { errorBoundary } from "../error-boundary.ts";
 import { GithubIdentity } from "../github-identity.ts";
 import { ProjectCreation } from "../project-creation.ts";
 import { RemovalFenceLive } from "../removal-refusal.ts";
-import { Removal } from "../removal.ts";
+import { Removal, RemovedProjects } from "../removal.ts";
 import { TenancyConfig } from "../tenancy.ts";
 import { AuthMiddlewareLive } from "./api-live.ts";
 import { Gh } from "./github.ts";
@@ -392,6 +392,7 @@ type ProjectRouteServices =
   | ResourcesRepo
   | RemovalFencesRepo
   | Removal
+  | RemovedProjects
   | TenancyConfig
   | ResourceStatusReads;
 
@@ -421,6 +422,7 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
   }),
   Layer.mock(RemovalFencesRepo, {}),
   Layer.mock(Removal, {}),
+  Layer.mock(RemovedProjects, {}),
   Layer.succeed(
     SourcePolicy,
     makeSourcePolicy({

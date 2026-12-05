@@ -268,7 +268,7 @@ import { ProjectCreationLive } from "../../src/project-creation.ts";
 import { ProjectPreviews } from "../../src/project-previews.ts";
 import { ProjectPullRequests } from "../../src/project-pull-requests.ts";
 import { QueuedSessions } from "../../src/queued-sessions.ts";
-import { RemovalLive } from "../../src/removal.ts";
+import { RemovalLive, RemovedProjectsLive } from "../../src/removal.ts";
 import { apiResponseHeaders } from "../../src/response-headers.ts";
 import { MendApiLive } from "../../src/routes/api-live.ts";
 import { BoatKeyRemovalWait, type RemovalWait } from "../../src/routes/boat-key.ts";
@@ -1573,6 +1573,7 @@ export const createTenancyApi = async (
     Layer.mock(QueuedSessions, {}),
     Layer.mock(SessionStarts, {}),
     RemovalLive,
+    RemovedProjectsLive,
     options.terminalProjects === undefined
       ? TerminalProjectsLive
       : Layer.succeed(TerminalProjects, options.terminalProjects),

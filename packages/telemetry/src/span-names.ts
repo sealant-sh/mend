@@ -582,7 +582,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.project.install_dependencies",
     "install project dependencies",
   ],
-  "Removal.restore": ["mend.project.restore", "restore removed project"],
+  "RemovedProjects.restore": ["mend.project.restore", "restore removed project"],
   "InstallRunner.run": ["mend.project.run_install_session", "run dependency install session"],
   // handoff
   "ConversationImport.importAs": ["mend.handoff.import_conversation", "import agent conversation"],

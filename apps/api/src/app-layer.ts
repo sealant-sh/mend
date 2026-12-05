@@ -388,7 +388,7 @@ import { ProjectPullRequestsLive } from "./project-pull-requests.ts";
 import { PullRequestAdoptionLive } from "./pull-request-adoption.ts";
 import { RegistrationPolicyLive } from "./registration-policy.ts";
 import { RemoteCredentialCheckLive } from "./remote-credential-check.ts";
-import { RemovalLive } from "./removal.ts";
+import { RemovalLive, RemovedProjectsLive } from "./removal.ts";
 import { type ReviewPassJob, runReviewPass } from "./review-pass-worker.ts";
 import { GhLive } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLive } from "./routes/machine.ts";
@@ -1327,7 +1327,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       ResourcesLive.pipe(Layer.provide(ResourceDatabasesLayer)),
       ResourceDefinitionsLive.pipe(Layer.provide(ResourceTableWritesLive)),
     ).pipe(Layer.provide(Layer.merge(ResourceImageResolverLive, WorktreeServiceRestartsLive))),
-    RemovalLive.pipe(
+    Layer.mergeAll(RemovalLive, RemovedProjectsLive).pipe(
       Layer.provide(landingGit),
       Layer.provide(ResourceRemovalLive.pipe(Layer.provide(ResourceScopesLayer))),
     ),

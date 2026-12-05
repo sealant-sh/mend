@@ -277,7 +277,7 @@ import { LIVE_STATES } from "../live-states.ts";
 import { listProjectBranches } from "../project-branch-reads.ts";
 import { ProjectCreation } from "../project-creation.ts";
 import { renameProject } from "../project-operations.ts";
-import { Removal } from "../removal.ts";
+import { Removal, RemovedProjects } from "../removal.ts";
 import { HostEnvironment } from "../services/host-environment.ts";
 import {
   resolveWorkspaceEnvironmentWithSealant,
@@ -712,27 +712,27 @@ export const ProjectsGroupLive = HttpApiBuilder.group(MendApi, "projects", (hand
         const viewer = yield* (yield* ProjectAccess).viewer();
         return viewer === null
           ? new RemovedProjectsDisk({ projects: 0, bytes: 0, sharedBytes: 0 })
-          : yield* (yield* Removal).disk(viewer);
+          : yield* (yield* RemovedProjects).disk(viewer);
       }),
     )
     .handle("removed", () =>
       Effect.gen(function* () {
         const viewer = yield* (yield* ProjectAccess).viewer();
-        return viewer === null ? [] : yield* (yield* Removal).removed(viewer);
+        return viewer === null ? [] : yield* (yield* RemovedProjects).removed(viewer);
       }),
     )
     .handle("restore", ({ params, payload }) =>
       Effect.gen(function* () {
         const viewer = yield* (yield* ProjectAccess).viewer();
         if (viewer === null) return yield* new NotFound({ id: params.id });
-        return yield* (yield* Removal).restore(params.id, viewer, payload.name);
+        return yield* (yield* RemovedProjects).restore(params.id, viewer, payload.name);
       }),
     )
     .handle("purge", ({ params, payload }) =>
       Effect.gen(function* () {
         const viewer = yield* (yield* ProjectAccess).viewer();
         if (viewer === null) return yield* new NotFound({ id: params.id });
-        return yield* (yield* Removal).purge(params.id, viewer, payload.confirm);
+        return yield* (yield* RemovedProjects).purge(params.id, viewer, payload.confirm);
       }),
     )
     .handle("list", () =>
