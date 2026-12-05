@@ -50,7 +50,7 @@ import {
 } from "effect";
 import { HttpRouter, HttpServer, HttpServerResponse } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { SqlClient } from "effect/sql";
+import { SqlClient, type SqlError } from "effect/sql";
 import { expect, vi } from "vitest";
 
 import { ProjectAccess } from "../../src/access.ts";
@@ -124,7 +124,10 @@ export const pg = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
   maxConnections: 6,
 });
-export const databaseLayer = MendDB.layer.pipe(Layer.provideMerge(pg));
+export const databaseLayer: Layer.Layer<
+  MendDB | PgClient.PgClient | SqlClient.SqlClient,
+  SqlError.SqlError
+> = MendDB.layer.pipe(Layer.provideMerge(pg));
 export const repos = Layer.mergeAll(
   UpgradeTicketsRepo.layer,
   PreviewGrantsRepo.layer,

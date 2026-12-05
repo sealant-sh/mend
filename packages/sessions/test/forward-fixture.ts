@@ -251,8 +251,9 @@ export const scriptedSealant = (
   return { layer, ledger: read };
 };
 
-export const adapterLayer = (sealant: Layer.Layer<SealantPlatformServices>) =>
-  ForwardAdapter.layer.pipe(Layer.provide(sealant));
+export const adapterLayer = (
+  sealant: Layer.Layer<SealantPlatformServices>,
+): Layer.Layer<ForwardAdapter> => ForwardAdapter.layer.pipe(Layer.provide(sealant));
 
 /** Every `forward.dial` record the adapter logs. */
 export const dialLog = () => {

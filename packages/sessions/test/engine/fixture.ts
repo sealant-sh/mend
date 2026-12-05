@@ -339,12 +339,12 @@ export const captureAnswer = (
 /** Every platform method dies — these tests exercise the platform-free paths. */
 /** The server's `APP_URL` in every engine fixture: what a workspace gets as `MEND_ORIGIN`. */
 export const FIXTURE_ORIGIN = PublicOrigin.make("https://mend.test");
-export const networkConfigLayer = Layer.succeed(
+export const networkConfigLayer: Layer.Layer<NetworkConfig> = Layer.succeed(
   NetworkConfig,
   makePublicNetwork(FIXTURE_ORIGIN, []),
 );
 
-export const sealantDeadLayer = sealantPlatformLayer({
+export const sealantDeadLayer: Layer.Layer<SealantPlatformServices> = sealantPlatformLayer({
   ...deadSealantClient,
   // Some lifecycle tests only need supervision to remain attached while they inspect the index.
   readRun: () => Effect.never,
@@ -380,7 +380,7 @@ export const sessionPagesLayerOf = (
 export const boatKeysLayer = (
   accounts: ReadonlyMap<string, string> = new Map(),
   personAccounts: ReadonlyMap<string, string> = new Map(),
-) => {
+): Layer.Layer<BoatKeysRepo> => {
   const launchKey = (organizationId: string, userId: string | null): BoatLaunchKey => {
     const own = userId === null ? undefined : personAccounts.get(`${organizationId}/${userId}`);
     if (own !== undefined) return { decidedBy: "person", sealantBoatAccountId: own };
@@ -397,23 +397,26 @@ export const boatKeysLayer = (
 /** Each organization's choice of where its new sessions run (SLNT-794); none unless a test sets one. */
 export const organizationRuntimesLayer = (
   choices: ReadonlyMap<string, SessionRuntime> = new Map(),
-) =>
+): Layer.Layer<OrganizationSettingsRepo> =>
   Layer.mock(OrganizationSettingsRepo, {
     sessionRuntime: (organizationId) => Effect.sync(() => choices.get(organizationId) ?? null),
   });
 
-export const hotWorkspacesEmptyLayer = Layer.succeed(HotWorkspacesRepo, {
-  create: () => Effect.die("not in test"),
-  byId: () => Effect.succeed(null),
-  listForProject: () => Effect.succeed([]),
-  listAll: () => Effect.succeed([]),
-  setReady: () => Effect.void,
-  setBaseSha: () => Effect.void,
-  setFailed: () => Effect.void,
-  retire: () => Effect.succeed(false),
-  claim: () => Effect.succeed(null),
-  remove: () => Effect.void,
-});
+export const hotWorkspacesEmptyLayer: Layer.Layer<HotWorkspacesRepo> = Layer.succeed(
+  HotWorkspacesRepo,
+  {
+    create: () => Effect.die("not in test"),
+    byId: () => Effect.succeed(null),
+    listForProject: () => Effect.succeed([]),
+    listAll: () => Effect.succeed([]),
+    setReady: () => Effect.void,
+    setBaseSha: () => Effect.void,
+    setFailed: () => Effect.void,
+    retire: () => Effect.succeed(false),
+    claim: () => Effect.succeed(null),
+    remove: () => Effect.void,
+  },
+);
 
 /**
  * The image engine scenarios launch on unless a test names one: Mend's built-in image without the
@@ -426,7 +429,9 @@ export const imageWithoutScreen: WorkspaceImage = {
 };
 
 /** Shared settingsLayer fixture for engine scenarios. */
-export const settingsLayer = (workspaceImage: WorkspaceImage = imageWithoutScreen) =>
+export const settingsLayer = (
+  workspaceImage: WorkspaceImage = imageWithoutScreen,
+): Layer.Layer<SettingsRepo> =>
   Layer.succeed(SettingsRepo, {
     // Launches read what the project inherits (its organization's defaults over the instance's),
     // never the instance document alone.
@@ -651,7 +656,7 @@ export const sealantLaunchLayer = (
      */
     readonly timeline?: (runId: string) => ReadonlyArray<TimelineEntry>;
   },
-) => {
+): Layer.Layer<SealantPlatformServices> => {
   let nextPty = 0;
   const ptys = new Map<string, InteractiveSession>();
   const argvOfPty = new Map<string, ReadonlyArray<string>>();
@@ -1163,7 +1168,7 @@ const terminalTurnsStub: ConversationTerminalTurnsRepo["Service"] = {
 export const recordedTurnsLayer = (
   turns: Array<AgentTurn>,
   beforeList: () => Effect.Effect<void> = () => Effect.void,
-) =>
+): Layer.Layer<ConversationRepos> =>
   conversationStubLayer({
     turns: {
       listTurns: (sessionId) =>
@@ -1319,7 +1324,7 @@ export const protocolTurnsStubLayer: Layer.Layer<ProtocolTurns> = Layer.succeed(
 });
 
 /** Shared protocolHostStubLayer fixture for engine scenarios. */
-export const protocolHostStubLayer = Layer.succeed(ProtocolHost, {
+export const protocolHostStubLayer: Layer.Layer<ProtocolHost> = Layer.succeed(ProtocolHost, {
   detachAfter: (_processId, stop) => stop,
   attach: () => Effect.die("not in test"),
   rehydrate: () => Effect.die("not in test"),
@@ -1341,7 +1346,7 @@ export const recordingProtocolHostLayer = (
   /** Whose login each attached process's workspace launched with (docs/adr/0013). */
   launchLogins: Array<string | null> = [],
   beforeAttach: () => Effect.Effect<void, SealantPlatformError> = () => Effect.void,
-) =>
+): Layer.Layer<ProtocolHost | ProtocolTurns> =>
   Layer.mergeAll(
     Layer.succeed(ProtocolHost, {
       detachAfter: (_processId, stop) => stop,
@@ -1397,7 +1402,7 @@ export const recordingProtocolHostLayer = (
   );
 
 /** Services bind no real sockets in these worlds. */
-export const serviceHostStubLayer = Layer.succeed(ServiceHost, {
+export const serviceHostStubLayer: Layer.Layer<ServiceHost> = Layer.succeed(ServiceHost, {
   bindAddresses: () => Effect.succeed(["127.0.0.1"]),
   start: () => Effect.succeed({ hostPort: 43127, boundAddresses: ["127.0.0.1"] }),
   hold: () => Effect.void,
@@ -1416,14 +1421,17 @@ export const forwardAdapterReadyLayer: Layer.Layer<ForwardAdapter> = adapterLaye
 export const servedSocketApis = new Map<SessionId, SessionSocketApi>();
 
 /** Shared sessionSocketStubLayer fixture for engine scenarios. */
-export const sessionSocketStubLayer = Layer.succeed(SessionSocketHost, {
-  start: (sessionId, api) =>
-    Effect.sync(() => {
-      servedSocketApis.set(sessionId, api);
-      return "/tmp/mend-test-socket-dir";
-    }),
-  stop: () => Effect.void,
-});
+export const sessionSocketStubLayer: Layer.Layer<SessionSocketHost> = Layer.succeed(
+  SessionSocketHost,
+  {
+    start: (sessionId, api) =>
+      Effect.sync(() => {
+        servedSocketApis.set(sessionId, api);
+        return "/tmp/mend-test-socket-dir";
+      }),
+    stop: () => Effect.void,
+  },
+);
 
 /** What each pickup write exec redeemed, by the argv the platform was handed. */
 export const pickedUpWrites = new WeakMap<
@@ -1453,7 +1461,9 @@ export const redeemPickupExec = (
 };
 
 /** Which of their own logins each person's sessions get: every one, unless a test says. */
-export const agentLoginsLayerOf = (selectedOnly: ReadonlySet<string> = new Set()) =>
+export const agentLoginsLayerOf = (
+  selectedOnly: ReadonlySet<string> = new Set(),
+): Layer.Layer<UserAgentLoginsRepo> =>
   Layer.succeed(UserAgentLoginsRepo, {
     forUser: (userId) =>
       Effect.succeed(new AgentLogins({ selectedOnly: selectedOnly.has(userId) })),
@@ -1471,7 +1481,7 @@ export const invalidAccount = (provider: "claude" | "codex") =>
   });
 
 /** Every account's git author is its registration name and email unless a test says. */
-export const gitAuthorStubLayer = Layer.succeed(UserGitAuthorRepo, {
+export const gitAuthorStubLayer: Layer.Layer<UserGitAuthorRepo> = Layer.succeed(UserGitAuthorRepo, {
   resolve: (userId) =>
     Effect.succeed(
       new ResolvedGitAuthor({
@@ -1485,15 +1495,18 @@ export const gitAuthorStubLayer = Layer.succeed(UserGitAuthorRepo, {
 });
 
 /** Shared userDotfilesStubLayer fixture for engine scenarios. */
-export const userDotfilesStubLayer = Layer.succeed(UserDotfilesRepo, {
-  repository: () => Effect.succeed(null),
-  setRepository: (_userId: string, value: DotfilesRepository | null) => Effect.succeed(value),
-  startAgentsAfterInstall: () => Effect.succeed(false),
-  setStartAgentsAfterInstall: (_userId: string, value: boolean) => Effect.succeed(value),
-});
+export const userDotfilesStubLayer: Layer.Layer<UserDotfilesRepo> = Layer.succeed(
+  UserDotfilesRepo,
+  {
+    repository: () => Effect.succeed(null),
+    setRepository: (_userId: string, value: DotfilesRepository | null) => Effect.succeed(value),
+    startAgentsAfterInstall: () => Effect.succeed(false),
+    setStartAgentsAfterInstall: (_userId: string, value: boolean) => Effect.succeed(value),
+  },
+);
 
 /** Shared dotfilesStoreStubLayer fixture for engine scenarios. */
-export const dotfilesStoreStubLayer = Layer.succeed(DotfilesStore, {
+export const dotfilesStoreStubLayer: Layer.Layer<DotfilesStore> = Layer.succeed(DotfilesStore, {
   snapshot: () => Effect.die("not in test"),
   current: () => Effect.succeed(null),
   archive: () => Effect.succeed(null),
@@ -1501,7 +1514,7 @@ export const dotfilesStoreStubLayer = Layer.succeed(DotfilesStore, {
 });
 
 /** Shared skillsStubLayer fixture for engine scenarios. */
-export const skillsStubLayer = Layer.succeed(SkillsRepo, {
+export const skillsStubLayer: Layer.Layer<SkillsRepo> = Layer.succeed(SkillsRepo, {
   listForUser: () => Effect.succeed([]),
   listForProject: () => Effect.succeed([]),
   byId: () => Effect.die("not in test"),
@@ -1641,7 +1654,7 @@ export const skillsForLaunchLayer = (
   });
 
 /** Shared mendKeysStubLayer fixture for engine scenarios. */
-export const mendKeysStubLayer = Layer.succeed(MendKeys, {
+export const mendKeysStubLayer: Layer.Layer<MendKeys> = Layer.succeed(MendKeys, {
   ensure: () =>
     Effect.succeed({
       publicKey: "ssh-ed25519 TEST",
@@ -1652,7 +1665,7 @@ export const mendKeysStubLayer = Layer.succeed(MendKeys, {
 });
 
 /** No signer is ever connected in these worlds. */
-export const agentBridgeStubLayer = Layer.succeed(AgentBridge, {
+export const agentBridgeStubLayer: Layer.Layer<AgentBridge> = Layer.succeed(AgentBridge, {
   attach: () => Effect.die("not in test"),
   status: () => Effect.succeed({ connected: false, clientName: null, since: null }),
   socketPath: () => "/tmp/mend-test-bridge.sock",
@@ -1721,7 +1734,7 @@ export const assertAgentNamesMendMcpOnce = (argv: ReadonlyArray<string>): void =
 };
 
 /** Shared gitOpsStubLayer fixture for engine scenarios. */
-export const gitOpsStubLayer = Layer.succeed(SessionGitOpsRepo, {
+export const gitOpsStubLayer: Layer.Layer<SessionGitOpsRepo> = Layer.succeed(SessionGitOpsRepo, {
   record: (op) =>
     Effect.succeed({
       ...op,
@@ -1973,7 +1986,9 @@ const sameWait = (held: AgentWait | null, expected: AgentWait | null) =>
       held.since.getTime() === expected.since.getTime();
 
 /** Shared sessionProcessesLayer fixture for engine scenarios. */
-export const sessionProcessesLayer = (world: World) => {
+export const sessionProcessesLayer = (
+  world: World,
+): Layer.Layer<SessionProcessesRepo | SessionProcessObservationsRepo> => {
   const endLive = (
     process: SessionProcess,
     outcome: "exited" | "stopped",
@@ -2662,7 +2677,7 @@ export interface WorldSetupRun {
 }
 
 /** The store's claim rules (`decideSetupClaim`) over the world's rows, on the world's clock. */
-export const setupRunsLayer = (world: World) => {
+export const setupRunsLayer = (world: World): Layer.Layer<SetupRunsRepo> => {
   const at = () => world.clock.now().getTime();
   const held = (claimId: string) =>
     world.setupRuns.find(
@@ -2743,7 +2758,17 @@ export const setupRunsLayer = (world: World) => {
 };
 
 /** Shared serviceStateLayer fixture for engine scenarios. */
-export const serviceStateLayer = (world: World, serviceRows = servicesLayer(world)) =>
+export const serviceStateLayer = (
+  world: World,
+  serviceRows = servicesLayer(world),
+): Layer.Layer<
+  | SetupRunsRepo
+  | ServicesRepo
+  | ServiceForwardsRepo
+  | ServiceObservationsRepo
+  | PreviewControlsRepo
+  | PreviewsRepo
+> =>
   Layer.mergeAll(
     setupRunsLayer(world),
     serviceRows,
@@ -2753,7 +2778,7 @@ export const serviceStateLayer = (world: World, serviceRows = servicesLayer(worl
   );
 
 /** Every remote in these worlds is public: the policy's own tests cover refusals and pinning. */
-export const sourcePolicyLayer = Layer.succeed(
+export const sourcePolicyLayer: Layer.Layer<SourcePolicy> = Layer.succeed(
   SourcePolicy,
   makeSourcePolicy({
     profile: "operator",
@@ -2763,13 +2788,15 @@ export const sourcePolicyLayer = Layer.succeed(
 );
 
 /** The organization's audit log, kept in the world. */
-export const auditLayer = (world: World) =>
+export const auditLayer = (world: World): Layer.Layer<AuditEventsRepo> =>
   Layer.mock(AuditEventsRepo, {
     record: (event) => Effect.sync(() => void world.audit.push(event)),
   });
 
 /** One organization, `org-test`, whose members the world names. */
-export const organizationsLayer = (world: World) => {
+export const organizationsLayer = (
+  world: World,
+): Layer.Layer<OrganizationsRepo | OrganizationMembersRepo> => {
   const membershipOf = (userId: string) => {
     const role = world.members.get(userId);
     return role === undefined
@@ -2817,33 +2844,42 @@ export const organizationsLayer = (world: World) => {
 };
 
 /** No organization folders selected in these worlds. */
-export const foldersEmptyLayer = Layer.mock(FoldersRepo, {
+export const foldersEmptyLayer: Layer.Layer<FoldersRepo> = Layer.mock(FoldersRepo, {
   listForProject: () => Effect.succeed([]),
 });
 
 /** Shared projectLinksEmptyLayer fixture for engine scenarios. */
-export const projectLinksEmptyLayer = Layer.succeed(ProjectLinksRepo, {
-  create: () => Effect.die("not in test"),
-  byId: (id) => Effect.fail(new ProjectLinkNotFoundError({ linkId: id })),
-  listForProject: () => Effect.succeed([]),
-  listAllForProject: () => Effect.succeed([]),
-  remove: () => Effect.void,
-});
+export const projectLinksEmptyLayer: Layer.Layer<ProjectLinksRepo> = Layer.succeed(
+  ProjectLinksRepo,
+  {
+    create: () => Effect.die("not in test"),
+    byId: (id) => Effect.fail(new ProjectLinkNotFoundError({ linkId: id })),
+    listForProject: () => Effect.succeed([]),
+    listAllForProject: () => Effect.succeed([]),
+    remove: () => Effect.void,
+  },
+);
 
 /** No declared mounts in these worlds. */
-export const projectMountsEmptyLayer = Layer.succeed(ProjectMountsRepo, {
-  create: () => Effect.die("not in test"),
-  byId: (id) => Effect.fail(new ProjectMountNotFoundError({ mountId: id })),
-  listForProject: () => Effect.succeed([]),
-  remove: () => Effect.void,
-});
+export const projectMountsEmptyLayer: Layer.Layer<ProjectMountsRepo> = Layer.succeed(
+  ProjectMountsRepo,
+  {
+    create: () => Effect.die("not in test"),
+    byId: (id) => Effect.fail(new ProjectMountNotFoundError({ mountId: id })),
+    listForProject: () => Effect.succeed([]),
+    remove: () => Effect.void,
+  },
+);
 
 /** No project-level recipes in these worlds — the file is the only source. */
-export const projectRecipesEmptyLayer = Layer.succeed(ProjectServiceRecipesRepo, {
-  listForProject: () => Effect.succeed([]),
-  create: () => Effect.die("not in test"),
-  remove: () => Effect.void,
-});
+export const projectRecipesEmptyLayer: Layer.Layer<ProjectServiceRecipesRepo> = Layer.succeed(
+  ProjectServiceRecipesRepo,
+  {
+    listForProject: () => Effect.succeed([]),
+    create: () => Effect.die("not in test"),
+    remove: () => Effect.void,
+  },
+);
 
 /**
  * The project env store as the engine reads it at launch: Configuration rows and sealed
@@ -2852,7 +2888,7 @@ export const projectRecipesEmptyLayer = Layer.succeed(ProjectServiceRecipesRepo,
  */
 export const projectEnvironmentLayer = (
   read: () => { readonly revision: number; readonly variables: Record<string, string> },
-) =>
+): Layer.Layer<ProjectEnvironmentRepo> =>
   Layer.succeed(ProjectEnvironmentRepo, {
     snapshot: (projectId) =>
       Effect.sync(() => {
@@ -2892,7 +2928,7 @@ export const projectSecretsLayer = (
       { readonly binding: BrokeredSecretBinding; readonly placeholder: string }
     >;
   },
-) =>
+): Layer.Layer<ProjectSecretsRepo> =>
   Layer.succeed(ProjectSecretsRepo, {
     snapshot: () =>
       Effect.sync(() => new ProjectSecretsSnapshot({ revision: read().revision, secrets: [] })),
@@ -2932,7 +2968,7 @@ export const projectClusterBindingsLayer = (
     }>;
     readonly serviceAccount: string | null;
   },
-) =>
+): Layer.Layer<ProjectClusterBindingsRepo> =>
   Layer.succeed(ProjectClusterBindingsRepo, {
     snapshot: (projectId) =>
       Effect.sync(() => {
@@ -2963,7 +2999,7 @@ export const projectClusterBindingsLayer = (
 export const emptyClusterBindings = () => ({ revision: 0, bindings: [], serviceAccount: null });
 
 /** Shared secretCipherStubLayer fixture for engine scenarios. */
-export const secretCipherStubLayer = Layer.succeed(SecretCipher, {
+export const secretCipherStubLayer: Layer.Layer<SecretCipher> = Layer.succeed(SecretCipher, {
   encrypt: (plaintext) => Effect.succeed(`sealed:${plaintext}`),
   decrypt: (sealed) => Effect.succeed(sealed.replace(/^sealed:/, "")),
 });
@@ -2975,7 +3011,7 @@ export const emptyEnvironment = () => ({ revision: 0, variables: {} });
 export const emptySecrets = () => ({ revision: 0, secrets: {} });
 
 /** No references in these worlds — launches mount nothing extra. */
-export const referencesEmptyLayer = Layer.succeed(ReferencesRepo, {
+export const referencesEmptyLayer: Layer.Layer<ReferencesRepo> = Layer.succeed(ReferencesRepo, {
   create: () => Effect.die("not in test"),
   byId: (id) => Effect.fail(new ReferenceNotFoundError({ referenceId: id })),
   byName: () => Effect.succeed(null),
@@ -2989,7 +3025,7 @@ export const referencesEmptyLayer = Layer.succeed(ReferencesRepo, {
 });
 
 /** Shared projectsLayer fixture for engine scenarios. */
-export const projectsLayer = (world: World) =>
+export const projectsLayer = (world: World): Layer.Layer<ProjectsRepo | ProjectSettingsRepo> =>
   Layer.mergeAll(
     Layer.succeed(ProjectsRepo, {
       removedById: () => Effect.succeed(null),
@@ -3049,7 +3085,18 @@ export const unsavedEvidenceWriteFailure = { enabled: false };
 let fenceTickets = 0;
 
 /** Shared sessionsLayer fixture for engine scenarios. */
-export const sessionsLayer = (world: World) => {
+export const sessionsLayer = (
+  world: World,
+): Layer.Layer<
+  | SessionsRepo
+  | SessionListsRepo
+  | SessionLaunchRecordsRepo
+  | SessionLifecycleRepo
+  | SessionCaptureObservationsRepo
+  | SessionCaptureDrainsRepo
+  | SessionExecutorEvidenceRepo
+  | SessionExecutorsRepo
+> => {
   const update = (id: string, patch: Partial<Session>) => {
     const current = world.sessions.get(id);
     if (current !== undefined) {
@@ -3614,7 +3661,7 @@ export const sessionsLayer = (world: World) => {
 };
 
 /** Shared changesLayer fixture for engine scenarios. */
-export const changesLayer = (world: World) =>
+export const changesLayer = (world: World): Layer.Layer<WorktreeChangesRepo> =>
   Layer.succeed(WorktreeChangesRepo, {
     ensureForWorktree: (projectId, worktreeId, branch, baseSha) =>
       Effect.sync(() => {
@@ -3669,7 +3716,7 @@ export const changesLayer = (world: World) =>
   });
 
 /** The change reads the engine counts files with: `world.changedFiles` files per worktree. */
-export const worktreeReadsLayer = (world: World) =>
+export const worktreeReadsLayer = (world: World): Layer.Layer<WorktreeReads> =>
   Layer.mock(WorktreeReads, {
     changedFiles: (_projectId, worktreeId) =>
       Effect.succeed({
@@ -3683,7 +3730,7 @@ export const worktreeReadsLayer = (world: World) =>
   });
 
 /** Shared worktreesLayer fixture for engine scenarios. */
-export const worktreesLayer = (world: World) =>
+export const worktreesLayer = (world: World): Layer.Layer<WorktreesRepo> =>
   Layer.succeed(WorktreesRepo, {
     setBranch: (id, branch) =>
       Effect.sync(() => {
@@ -3786,7 +3833,7 @@ export const worktreesLayer = (world: World) =>
   });
 
 /** Shared sessionRunsLayer fixture for engine scenarios. */
-export const sessionRunsLayer = (world: World) => {
+export const sessionRunsLayer = (world: World): Layer.Layer<SessionRunsRepo> => {
   const listForSession = (sessionId: string) =>
     [...world.sessionRuns.values()]
       .filter((run) => run.sessionId === sessionId)
@@ -3862,7 +3909,7 @@ export const sessionRunsLayer = (world: World) => {
 };
 
 /** Shared checkpointsLayer fixture for engine scenarios. */
-export const checkpointsLayer = (world: World) =>
+export const checkpointsLayer = (world: World): Layer.Layer<CheckpointsRepo> =>
   Layer.succeed(CheckpointsRepo, {
     // The unique `(worktree_id, ordinal)` index, as Postgres enforces it: a taken ordinal is
     // the typed conflict carrying the row that got there first, never a second row.

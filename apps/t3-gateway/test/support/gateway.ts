@@ -1,11 +1,16 @@
+import type * as NodeServices from "@effect/platform-node/NodeServices";
 import { serveObserved } from "@mend/network/http-observation";
 import { EnvironmentHttpApi } from "@mend/t3-contracts";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
+import type * as Etag from "effect/http/Etag";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import type * as HttpClient from "effect/http/HttpClient";
+import type * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpServer from "effect/http/HttpServer";
+import type { ServeError } from "effect/http/HttpServerError";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Stream from "effect/Stream";
@@ -24,7 +29,8 @@ import {
   MendClientFetchLayer,
   gatewayHttpServerLayer,
 } from "../../src/server.ts";
-import { GatewayStateLayer } from "../../src/state-layer.ts";
+import { type GatewayStateServices, GatewayStateLayer } from "../../src/state-layer.ts";
+import type { GatewayStateError } from "../../src/state.ts";
 import { WebSocketTickets } from "../../src/tickets.ts";
 import { mendClient, mendClientFrom } from "./mend-clients.ts";
 
@@ -127,7 +133,19 @@ export const gatewayTestLayer = (
      */
     readonly parser?: FindParser["Service"];
   } = {},
-) =>
+): Layer.Layer<
+  | MendClients
+  | GatewayConfig
+  | HttpPlatform.HttpPlatform
+  | Etag.Generator
+  | WebSocketTickets
+  | GatewayEnvironment
+  | GatewayStateServices
+  | HttpServer.HttpServer
+  | HttpClient.HttpClient
+  | NodeServices.NodeServices,
+  GatewayStateError | ServeError
+> =>
   serveObserved(
     options.launchObserver === undefined &&
       options.eventConsumed === undefined &&
