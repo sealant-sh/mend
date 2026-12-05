@@ -274,7 +274,8 @@ export const McpServersRepoLive: Layer.Layer<McpServersRepo, never, MendDB> = La
               .where(eq(mcpServers.id, current.id))
               .returning()
               .pipe(Effect.orDie);
-            if (replaced === undefined) return yield* Effect.die(new Error("MCP server update lost the row"));
+            if (replaced === undefined)
+              return yield* Effect.die(new Error("MCP server update lost the row"));
             return toServer(replaced);
           }),
         )

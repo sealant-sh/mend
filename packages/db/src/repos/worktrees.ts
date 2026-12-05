@@ -217,7 +217,8 @@ export const WorktreesRepoLive: Layer.Layer<WorktreesRepo, never, MendDB | PgCli
                 : Effect.fail(new WorktreeKeyTakenError({ key, cause: error }));
             }),
           );
-        if (row === undefined) return yield* Effect.die(new Error("worktree insert returned no row"));
+        if (row === undefined)
+          return yield* Effect.die(new Error("worktree insert returned no row"));
         yield* notifyEvent(pg, {
           type: "worktree",
           worktreeId: row.id,

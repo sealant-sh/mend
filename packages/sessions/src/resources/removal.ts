@@ -307,7 +307,8 @@ const make: Effect.Effect<
         });
         stored = yield* archives.byProject(project.id);
       }
-      if (stored === null) return yield* Effect.die(new Error("resource archive inventory was not stored"));
+      if (stored === null)
+        return yield* Effect.die(new Error("resource archive inventory was not stored"));
       const names = new Map(
         stored.archive.volumes.map((volume) => [volume.instanceKey, volume.resourceName]),
       );

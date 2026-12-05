@@ -146,7 +146,14 @@ export const ExecutorIdentityLive: Layer.Layer<ExecutorIdentity, Config.ConfigEr
             });
             return yield* work.pipe(
               Effect.tap(() => attempt(() => connection.query("COMMIT"))),
-              Effect.onError(() => attempt(() => connection.query("ROLLBACK")).pipe(Effect.ignore({ log: "Warn", message: "executor identity: attempt failed; skipped" }))),
+              Effect.onError(() =>
+                attempt(() => connection.query("ROLLBACK")).pipe(
+                  Effect.ignore({
+                    log: "Warn",
+                    message: "executor identity: attempt failed; skipped",
+                  }),
+                ),
+              ),
             );
           }),
         );

@@ -2069,7 +2069,9 @@ export const ProjectEnvironmentGroupLive = HttpApiBuilder.group(
               if (plaintext !== undefined) {
                 yield* environment
                   .remove(params.id, plaintext.id, plaintext.revision)
-                  .pipe(Effect.ignore({ log: "Debug", message: "workbench: remove failed; skipped" }));
+                  .pipe(
+                    Effect.ignore({ log: "Debug", message: "workbench: remove failed; skipped" }),
+                  );
                 plaintextByName.delete(entry.name);
                 action = "moved";
               }
@@ -2154,7 +2156,9 @@ const evictPlaintextCopy = (projectId: ProjectId, name: string) =>
     if (Option.isNone(snapshot)) return;
     const copy = snapshot.value.variables.find((variable) => variable.name === name);
     if (copy === undefined) return;
-    yield* environment.remove(projectId, copy.id, copy.revision).pipe(Effect.ignore({ log: "Debug", message: "workbench: remove failed; skipped" }));
+    yield* environment
+      .remove(projectId, copy.id, copy.revision)
+      .pipe(Effect.ignore({ log: "Debug", message: "workbench: remove failed; skipped" }));
   });
 
 /** …and a plaintext write may not take a name that is currently a secret (never a silent downgrade). */
@@ -5193,7 +5197,9 @@ export const SessionChangesGroupLive = HttpApiBuilder.group(MendApi, "sessionCha
                     payload: { worktreeId: worktreeRow.id, captureId: head.id },
                     idempotencyKey: `summary-observe:${head.id}`,
                   })
-                  .pipe(Effect.ignore({ log: "Warn", message: "workbench: enqueue failed; skipped" }));
+                  .pipe(
+                    Effect.ignore({ log: "Warn", message: "workbench: enqueue failed; skipped" }),
+                  );
               }
               const stamp: ReadStamp = {
                 source: "capture",

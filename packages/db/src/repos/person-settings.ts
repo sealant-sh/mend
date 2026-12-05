@@ -63,7 +63,8 @@ const make: Effect.Effect<PersonSettingsRepo["Service"], never, MendDB> = Effect
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die(new Error("person settings upsert returned no row"));
+      if (row === undefined)
+        return yield* Effect.die(new Error("person settings upsert returned no row"));
       return personSettingsFromRow(row);
     }),
   };

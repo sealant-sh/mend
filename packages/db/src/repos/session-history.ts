@@ -211,7 +211,9 @@ export const SessionHistoryRepoLive: Layer.Layer<SessionHistoryRepo, never, PgCl
               Effect.gen(function* () {
                 const manifest = Schema.decodeUnknownSync(NativeHistorySeed)(seed);
                 if (files.length !== manifest.files.length)
-                  return yield* Effect.die(new Error("Native seed manifest does not cover its files."));
+                  return yield* Effect.die(
+                    new Error("Native seed manifest does not cover its files."),
+                  );
                 for (const file of manifest.files) {
                   const bytes = files.find((item) => item.relativePath === file.relativePath);
                   if (
@@ -219,7 +221,9 @@ export const SessionHistoryRepoLive: Layer.Layer<SessionHistoryRepo, never, PgCl
                     Buffer.byteLength(bytes.content) !== file.byteLength ||
                     createHash("sha256").update(bytes.content).digest("hex") !== file.sha256
                   )
-                    return yield* Effect.die(new Error("Native seed file digest differs from its manifest."));
+                    return yield* Effect.die(
+                      new Error("Native seed file digest differs from its manifest."),
+                    );
                 }
                 yield* sql`INSERT INTO session_native_seeds (id, manifest) VALUES (${seed.id}, ${JSON.stringify(manifest)}::jsonb) ON CONFLICT DO NOTHING`;
                 const stored = yield* sql<{
@@ -266,7 +270,9 @@ export const SessionHistoryRepoLive: Layer.Layer<SessionHistoryRepo, never, PgCl
                   const [dispatched] =
                     yield* sql`SELECT id FROM agent_turns WHERE session_id=${sessionId} AND (provider_turn_id IS NOT NULL OR started_at IS NOT NULL) LIMIT 1`;
                   if (dispatched !== undefined)
-                    return yield* Effect.die(new Error("An origin cannot be sealed after native dispatch."));
+                    return yield* Effect.die(
+                      new Error("An origin cannot be sealed after native dispatch."),
+                    );
                 }
                 if (
                   ready !== null &&
@@ -274,7 +280,9 @@ export const SessionHistoryRepoLive: Layer.Layer<SessionHistoryRepo, never, PgCl
                   (ready.anchor.kind !== "threadStart" ||
                     ready.originProof?.beforeFirstDispatch !== true)
                 )
-                  return yield* Effect.die(new Error("An empty native origin requires a pre-dispatch proof."));
+                  return yield* Effect.die(
+                    new Error("An empty native origin requires a pre-dispatch proof."),
+                  );
                 const inserted =
                   yield* sql`INSERT INTO session_turn_boundaries (id, session_id, turn_id, checkpoint_id, seed_id, observation) VALUES (${id}, ${sessionId}, ${turnId}, ${ready?.checkpointId ?? null}, ${ready?.nativeSeedId ?? null}, ${JSON.stringify(encodeObservation(observation))}::jsonb) ON CONFLICT DO NOTHING RETURNING id`;
                 if (inserted.length === 0) return;

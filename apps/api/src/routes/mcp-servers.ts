@@ -35,7 +35,8 @@ const unseal = (sealed: string) =>
       .decrypt(sealed)
       .pipe(Effect.catchTag("SecretCipherError", Effect.die));
     return yield* Option.match(decodeSecrets(plaintext), {
-      onNone: () => Effect.die(new Error("an MCP server's sealed secrets are not an object of strings")),
+      onNone: () =>
+        Effect.die(new Error("an MCP server's sealed secrets are not an object of strings")),
       onSome: Effect.succeed,
     });
   });

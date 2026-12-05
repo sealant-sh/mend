@@ -1963,7 +1963,8 @@ export const AgentConversationRepoLive: Layer.Layer<
                 ),
               )
               .returning();
-            if (changed === undefined) return yield* Effect.die(new Error("locked steer disappeared"));
+            if (changed === undefined)
+              return yield* Effect.die(new Error("locked steer disappeared"));
             return { steer: toSteer(changed), changed: true };
           }),
         )
@@ -2005,7 +2006,8 @@ export const AgentConversationRepoLive: Layer.Layer<
               })
               .where(eq(agentTurnSteers.id, id))
               .returning();
-            if (changed === undefined) return yield* Effect.die(new Error("locked steer disappeared"));
+            if (changed === undefined)
+              return yield* Effect.die(new Error("locked steer disappeared"));
             return { steer: toSteer(changed), changed: true };
           }),
         )
@@ -2230,7 +2232,8 @@ export const AgentConversationRepoLive: Layer.Layer<
           endedAt: ended === null ? null : now,
         })
         .returning();
-      if (row === undefined) return yield* Effect.die(new Error("harness turn insert returned no row"));
+      if (row === undefined)
+        return yield* Effect.die(new Error("harness turn insert returned no row"));
       return toTurn(row);
     });
 
@@ -2843,7 +2846,8 @@ export const AgentConversationRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die(new Error("agent request upsert returned no row"));
+      if (row === undefined)
+        return yield* Effect.die(new Error("agent request upsert returned no row"));
       yield* notify(input.sessionId);
       return toRequest(row);
     });

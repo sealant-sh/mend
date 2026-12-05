@@ -1368,7 +1368,9 @@ export const ClaudeAdapter: AgentAdapter = {
           request_id: crypto.randomUUID(),
           request: { subtype: "initialize" },
         };
-        yield* send(reinitialize).pipe(Effect.ignore({ log: "Warn", message: "claude: send failed; skipped" }));
+        yield* send(reinitialize).pipe(
+          Effect.ignore({ log: "Warn", message: "claude: send failed; skipped" }),
+        );
       }
 
       return {

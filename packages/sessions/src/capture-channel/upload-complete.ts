@@ -60,7 +60,10 @@ export const makeUploadComplete = (session: SessionContext) => {
           blobs
             .abortMultipart(input.key, input.upload_id)
             .pipe(
-              Effect.ignore({ log: "Debug", message: "upload complete: abort multipart failed; skipped" }),
+              Effect.ignore({
+                log: "Debug",
+                message: "upload complete: abort multipart failed; skipped",
+              }),
               Effect.andThen(storeError("completing a multipart upload", input.key)(error)),
             ),
         ),
@@ -78,7 +81,9 @@ export const makeUploadComplete = (session: SessionContext) => {
     const assembled = yield* blobs.head(input.key).pipe(Effect.catch(() => Effect.succeed(null)));
     if (assembled !== null && declared !== undefined && assembled.size !== declared) {
       // Nothing references the object before register, so removing it is safe.
-      yield* blobs.remove(input.key).pipe(Effect.ignore({ log: "Debug", message: "upload complete: remove failed; skipped" }));
+      yield* blobs
+        .remove(input.key)
+        .pipe(Effect.ignore({ log: "Debug", message: "upload complete: remove failed; skipped" }));
       ledger.delete(input.key);
       return yield* new CaptureRouteError({
         status: 409,

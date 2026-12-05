@@ -6,13 +6,7 @@ import {
   NotFound,
   StoreFailure,
 } from "@mend/api-contracts";
-import {
-  AuditEventsRepo,
-  SessionsRepo,
-  type SignIn,
-  StoreRefsRepo,
-  WorktreesRepo,
-} from "@mend/db";
+import { AuditEventsRepo, SessionsRepo, type SignIn, StoreRefsRepo, WorktreesRepo } from "@mend/db";
 import { Sha, type ProjectId } from "@mend/domain";
 import {
   handoffWorktreeName,

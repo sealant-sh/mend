@@ -96,7 +96,12 @@ export const makeAuthorizedSends = (
       const source = sourceOf(threadId);
       return source === null || runsOf(source).some((run) => run.id === runId)
         ? Effect.void
-        : refreshConversation(threadId).pipe(Effect.ignore({ log: "Warn", message: "send authorized: refresh conversation failed; skipped" }));
+        : refreshConversation(threadId).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "send authorized: refresh conversation failed; skipped",
+            }),
+          );
     });
   const sendAuthorized: ThreadCommands["send"] = (command) =>
     Effect.gen(function* () {

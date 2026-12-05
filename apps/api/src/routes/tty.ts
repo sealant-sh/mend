@@ -486,7 +486,10 @@ export const TtyRoutes = HttpRouter.use((router) =>
                   ),
                 onFailure: () => write(new Socket.CloseEvent(1011, "terminal output was cut")),
               }),
-              Effect.ignore({ log: "Debug", message: "tty: the terminal's closing frames were not sent" }),
+              Effect.ignore({
+                log: "Debug",
+                message: "tty: the terminal's closing frames were not sent",
+              }),
             );
             yield* Effect.forkScoped(pumpOutput);
 
@@ -497,9 +500,15 @@ export const TtyRoutes = HttpRouter.use((router) =>
               if (overFrame !== null) return overFrame;
               const input = ttyInputOf(data, typing);
               if (input?.kind === "resize")
-                return Effect.ignore(attachment.resize(input.cols, input.rows), { log: "Debug", message: "tty: resize failed; skipped" });
+                return Effect.ignore(attachment.resize(input.cols, input.rows), {
+                  log: "Debug",
+                  message: "tty: resize failed; skipped",
+                });
               if (input?.kind !== "input") return Effect.void;
-              const sent = Effect.ignore(attachment.write(input.data), { log: "Debug", message: "tty: write failed; skipped" });
+              const sent = Effect.ignore(attachment.write(input.data), {
+                log: "Debug",
+                message: "tty: write failed; skipped",
+              });
               return isTyping(input.data) ? Effect.andThen(sent, typed) : sent;
             });
             return HttpServerResponse.empty();

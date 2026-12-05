@@ -94,7 +94,9 @@ export const makeFrameGuard = <E>(
       if (closed) return Effect.void;
       if (limit <= 0 || frameSize(data) <= limit) return null;
       closed = true;
-      return write(new Socket.CloseEvent(1009, "frame over budget")).pipe(Effect.ignore({ log: "Debug", message: "socket budgets: write failed; skipped" }));
+      return write(new Socket.CloseEvent(1009, "frame over budget")).pipe(
+        Effect.ignore({ log: "Debug", message: "socket budgets: write failed; skipped" }),
+      );
     },
   };
 };

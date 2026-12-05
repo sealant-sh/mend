@@ -277,7 +277,11 @@ export const runStarterLayer = Layer.effect(
         return;
       }
 
-      yield* issues.returnToTriage(issueId, run.id).pipe(Effect.ignore({ log: "Warn", message: "run starter: return to triage failed; skipped" }));
+      yield* issues
+        .returnToTriage(issueId, run.id)
+        .pipe(
+          Effect.ignore({ log: "Warn", message: "run starter: return to triage failed; skipped" }),
+        );
       // The failure mini-brief needs a recording to sum; without one, the
       // settle summary is all there is — a gap, carried as content. The row is
       // re-read because the in-memory run predates setSealantIds.
@@ -324,7 +328,11 @@ export const runStarterLayer = Layer.effect(
       const settled = yield* sealant.waitRun(sdkRun.id).pipe(untraced);
       if (settled.status === "completed") {
         yield* runs.settle(run.id, "completed", null);
-        yield* issues.markReview(issue.id).pipe(Effect.ignore({ log: "Warn", message: "run starter: mark review failed; skipped" }));
+        yield* issues
+          .markReview(issue.id)
+          .pipe(
+            Effect.ignore({ log: "Warn", message: "run starter: mark review failed; skipped" }),
+          );
         yield* afterCompleted(run, issue);
         return;
       }
@@ -437,7 +445,9 @@ export const runStarterLayer = Layer.effect(
     const start = Effect.fnUntraced(function* (issue: Issue) {
       const run = yield* runs.create(issue.id, "initial");
       // Mark mending before forking so the next dispatcher tick sees the slot taken.
-      yield* issues.markMending(issue.id).pipe(Effect.ignore({ log: "Warn", message: "run starter: mark mending failed; skipped" }));
+      yield* issues
+        .markMending(issue.id)
+        .pipe(Effect.ignore({ log: "Warn", message: "run starter: mark mending failed; skipped" }));
       yield* launch(run, issue);
     });
 

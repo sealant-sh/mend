@@ -189,7 +189,8 @@ export const SlackInstallsRepoLive: Layer.Layer<SlackInstallsRepo, never, MendDB
                     : Effect.die(error),
                 ),
               );
-            if (row === undefined) return yield* Effect.die(new Error("slack install upsert returned no row"));
+            if (row === undefined)
+              return yield* Effect.die(new Error("slack install upsert returned no row"));
             return {
               install: toInstall(row),
               previous: previous === undefined ? null : toInstall(previous),

@@ -89,7 +89,11 @@ export const KeysBridgeRoutes = HttpRouter.use((router) =>
             const handle = yield* bridge.attach(caller.userId, {
               name: clientName,
               send: (frame) => {
-                runFork(write(frame).pipe(Effect.ignore({ log: "Debug", message: "keys bridge: write failed; skipped" })));
+                runFork(
+                  write(frame).pipe(
+                    Effect.ignore({ log: "Debug", message: "keys bridge: write failed; skipped" }),
+                  ),
+                );
               },
             });
             // Git access says whether the computer is connected: its page hears it connect and go.

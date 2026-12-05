@@ -144,7 +144,8 @@ export const SessionRepositoriesRepoLive: Layer.Layer<
               : Effect.die(error),
           ),
         );
-      if (row === undefined) return yield* Effect.die(new Error("session repository insert returned no row"));
+      if (row === undefined)
+        return yield* Effect.die(new Error("session repository insert returned no row"));
       yield* announce(row);
       return toSessionRepository(row);
     });

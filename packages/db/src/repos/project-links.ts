@@ -66,7 +66,8 @@ export const ProjectLinksRepoLive: Layer.Layer<ProjectLinksRepo, never, MendDB> 
         .values({ id: ProjectLinkId.make(crypto.randomUUID()), ...link })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die(new Error("project link insert returned no row"));
+      if (row === undefined)
+        return yield* Effect.die(new Error("project link insert returned no row"));
       return toProjectLink(row);
     });
 

@@ -180,19 +180,19 @@ export const JobRunnerLive: Layer.Layer<JobRunner, Config.ConfigError> = Layer.e
     const ensureQueue = (name: string) =>
       Effect.tryPromise({
         try: () => {
-        const known = knownQueues.get(name);
-        if (known !== undefined) return known;
-        const ready = (async () => {
-          await boss.createQueue(name);
-          // Prime pg-boss's metadata cache before taking a transaction connection. Only the
-          // lookup and insert below belong in that bounded critical section.
-          await boss.findJobs(name, { id: "00000000-0000-0000-0000-000000000000" });
-        })().catch((cause: unknown) => {
-          knownQueues.delete(name);
-          throw cause;
-        });
-        knownQueues.set(name, ready);
-        return ready;
+          const known = knownQueues.get(name);
+          if (known !== undefined) return known;
+          const ready = (async () => {
+            await boss.createQueue(name);
+            // Prime pg-boss's metadata cache before taking a transaction connection. Only the
+            // lookup and insert below belong in that bounded critical section.
+            await boss.findJobs(name, { id: "00000000-0000-0000-0000-000000000000" });
+          })().catch((cause: unknown) => {
+            knownQueues.delete(name);
+            throw cause;
+          });
+          knownQueues.set(name, ready);
+          return ready;
         },
         catch: (cause) => new JobEnqueueError({ job: name, cause }),
       });

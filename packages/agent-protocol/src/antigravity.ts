@@ -681,7 +681,9 @@ export const AntigravityAdapter: AgentAdapter = {
           if (rehydrate?.resolvedProviderRequestIds.has(providerRequestId) === true) return;
           const turnId = openTurns[0] ?? null;
           if (turnId === null) {
-            yield* send({ id, result: CANCELLED }).pipe(Effect.ignore({ log: "Warn", message: "antigravity: send failed; skipped" }));
+            yield* send({ id, result: CANCELLED }).pipe(
+              Effect.ignore({ log: "Warn", message: "antigravity: send failed; skipped" }),
+            );
             return;
           }
           const asked = objectField(params, "toolCall");
@@ -1011,7 +1013,9 @@ export const AntigravityAdapter: AgentAdapter = {
         for (const [providerRequestId, pending] of pendingServer) {
           if (pending.turnId !== turnId) continue;
           pendingServer.delete(providerRequestId);
-          yield* send({ id: pending.id, result: CANCELLED }).pipe(Effect.ignore({ log: "Warn", message: "antigravity: send failed; skipped" }));
+          yield* send({ id: pending.id, result: CANCELLED }).pipe(
+            Effect.ignore({ log: "Warn", message: "antigravity: send failed; skipped" }),
+          );
           yield* publish({ _tag: "request.resolved", providerRequestId, disposition: "cancelled" });
         }
       });
@@ -1085,7 +1089,9 @@ export const AntigravityAdapter: AgentAdapter = {
         if (closed) return;
         closed = true;
         for (const pending of pendingServer.values()) {
-          yield* send({ id: pending.id, result: CANCELLED }).pipe(Effect.ignore({ log: "Warn", message: "antigravity: send failed; skipped" }));
+          yield* send({ id: pending.id, result: CANCELLED }).pipe(
+            Effect.ignore({ log: "Warn", message: "antigravity: send failed; skipped" }),
+          );
         }
         pendingServer.clear();
         const closing = protocolError("close", "Antigravity adapter closed.", null);

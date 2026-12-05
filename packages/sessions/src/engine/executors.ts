@@ -1171,7 +1171,10 @@ const build = Effect.gen(function* () {
               ? Effect.void
               : launchSockets.unbind(reported.controlScope),
           ),
-          Effect.ignore({ log: "Debug", message: "session engine: the executor's launch socket was not unbound" }),
+          Effect.ignore({
+            log: "Debug",
+            message: "session engine: the executor's launch socket was not unbound",
+          }),
         );
 
   /**
@@ -1456,7 +1459,9 @@ const build = Effect.gen(function* () {
                 }
                 if (!retry) {
                   return yield* Effect.die(
-                    new Error(`checkpoint ordinal ${ordinal} of worktree ${worktree.id} was taken twice underneath the writer`),
+                    new Error(
+                      `checkpoint ordinal ${ordinal} of worktree ${worktree.id} was taken twice underneath the writer`,
+                    ),
                   );
                 }
                 yield* Effect.logWarning(
@@ -1707,17 +1712,17 @@ const build = Effect.gen(function* () {
           "WorktreeKeyTakenError",
           (error): Effect.Effect<never, WorktreeNameTakenError | HandoffReplayedError> =>
             error.key === "name"
-            ? Effect.fail(
-                new WorktreeNameTakenError({
-                  branch: created.branch,
-                  message: `A worktree named "${input.name ?? identity.directory}" was made in this project meanwhile. Choose another name.`,
-                }),
-              )
-            : Effect.fail(
-                new HandoffReplayedError({
-                  message: "This handoff already has its worktree in this project.",
-                }),
-              ),
+              ? Effect.fail(
+                  new WorktreeNameTakenError({
+                    branch: created.branch,
+                    message: `A worktree named "${input.name ?? identity.directory}" was made in this project meanwhile. Choose another name.`,
+                  }),
+                )
+              : Effect.fail(
+                  new HandoffReplayedError({
+                    message: "This handoff already has its worktree in this project.",
+                  }),
+                ),
         ),
       );
     yield* completeWorktreeCreation(project, row);
@@ -3286,7 +3291,12 @@ const build = Effect.gen(function* () {
         .filter((turn) => turn.processId === agentProcess.id && turn.startedAt !== null)
         .at(-1);
       if (last !== undefined) yield* conversations.setTurnMemoryLimit(last.id, hit);
-    }).pipe(Effect.ignore({ log: "Warn", message: "session engine: the memory-limit stop was not said on the agent's last turn" }));
+    }).pipe(
+      Effect.ignore({
+        log: "Warn",
+        message: "session engine: the memory-limit stop was not said on the agent's last turn",
+      }),
+    );
 
   /**
    * A Service attempt's end and its forward's close, in one lifecycle transition: a start

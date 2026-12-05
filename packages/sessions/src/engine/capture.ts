@@ -534,7 +534,9 @@ const build = Effect.gen(function* () {
       const published = deployment.sessionEndpoint;
       const token = secretEnv["MEND_SESSION_TOKEN"];
       if (published === undefined || token === undefined) {
-        return yield* Effect.die(new Error("capture mode: a launch needs the session channel token"));
+        return yield* Effect.die(
+          new Error("capture mode: a launch needs the session channel token"),
+        );
       }
       const endpoint = overSocket ? { url: EXECUTOR_SOCKET_CHANNEL_URL } : published;
       const session = yield* sessions.byId(sessionId).pipe(Effect.option);
@@ -856,13 +858,16 @@ const build = Effect.gen(function* () {
       named?: string | null,
     ): Effect.Effect<A, CaptureRouteError> =>
       Effect.gen(function* () {
-        if (capture === null) return yield* Effect.die(new Error("capture routes outside capture mode"));
+        if (capture === null)
+          return yield* Effect.die(new Error("capture routes outside capture mode"));
         const found = yield* sessions.byId(sessionId).pipe(Effect.option);
         if (Option.isNone(found)) {
           const entry = yield* hotWorkspaces.byId(sessionId);
           const prepare = sessionRepo.prepareStandby;
           if (entry === null || prepare === undefined) {
-            return yield* Effect.die(new Error("capture routes: no session and no standby for this id"));
+            return yield* Effect.die(
+              new Error("capture routes: no session and no standby for this id"),
+            );
           }
           const alias = standbyWorktreeAlias(sessionId);
           const epoch = standbyEpochOf(entry.createdAt);
@@ -2983,7 +2988,12 @@ const build = Effect.gen(function* () {
       yield* channelTokens.revokeLaunch(
         launch !== null && launch.workspaceId === workspaceId ? launch.launchId : sessionId,
       );
-    }).pipe(Effect.ignore({ log: "Warn", message: "session engine: the executor's launch tokens were not revoked" }));
+    }).pipe(
+      Effect.ignore({
+        log: "Warn",
+        message: "session engine: the executor's launch tokens were not revoked",
+      }),
+    );
 
   /**
    * Capture mode: the executor's runtime identity (`details().runtime.resourceId`), recorded

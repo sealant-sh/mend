@@ -241,7 +241,8 @@ export const SkillsRepoLive: Layer.Layer<SkillsRepo, never, MendDB | PgClient.Pg
             })
             .returning()
             .pipe(Effect.orDie);
-          if (created === undefined) return yield* Effect.die(new Error("skill insert returned no row"));
+          if (created === undefined)
+            return yield* Effect.die(new Error("skill insert returned no row"));
           return created;
         });
 
@@ -304,7 +305,8 @@ export const SkillsRepoLive: Layer.Layer<SkillsRepo, never, MendDB | PgClient.Pg
                 .where(eq(skills.id, skillId))
                 .returning()
                 .pipe(Effect.orDie);
-              if (updated === undefined) return yield* Effect.die(new Error("skill update lost the row"));
+              if (updated === undefined)
+                return yield* Effect.die(new Error("skill update lost the row"));
               return { bundle: toBundle(updated), owner: rowOwner };
             }),
           )

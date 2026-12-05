@@ -117,14 +117,21 @@ export const makeSecretFilesDelivery = Effect.gen(function* () {
         : yield* secretCipher
             .encrypt(encodeSecretFilesRecord({ workspaceId: workspace.id, files: next }))
             .pipe(Effect.orElseSucceed(() => null));
-    yield* sealant.exec(workspace.id, secretFilesRecordExec(nextRecord)).pipe(Effect.ignore({ log: "Warn", message: "session engine: exec failed; skipped" }));
+    yield* sealant
+      .exec(workspace.id, secretFilesRecordExec(nextRecord))
+      .pipe(Effect.ignore({ log: "Warn", message: "session engine: exec failed; skipped" }));
     for (const outcome of done.values()) {
       if (outcome.outcome !== "moved") continue;
       const words = `secret file ~/${outcome.path} · under a directory sessions now save · moved to ${outcome.movedTo ?? `~/${SECRET_FILES_SET_ASIDE}`}`;
       yield* Effect.logWarning(`session engine: ${words}`).pipe(
         Effect.annotateLogs({ sessionId: session.id, path: `~/${outcome.path}` }),
       );
-      yield* noteLaunchWords(session.id, words).pipe(Effect.ignore({ log: "Warn", message: "session engine: note launch words failed; skipped" }));
+      yield* noteLaunchWords(session.id, words).pipe(
+        Effect.ignore({
+          log: "Warn",
+          message: "session engine: note launch words failed; skipped",
+        }),
+      );
     }
     const left = reserved.filter((file) => !done.has(file.path));
     if (result.exitCode !== 0 || left.length > 0) {
@@ -246,7 +253,9 @@ export const makeSecretFilesDelivery = Effect.gen(function* () {
         Effect.onExit((exit) =>
           Exit.isSuccess(exit)
             ? Effect.void
-            : run(secretFilesCleanupExec(paths, stamp)).pipe(Effect.ignore({ log: "Warn", message: "session engine: run failed; skipped" })),
+            : run(secretFilesCleanupExec(paths, stamp)).pipe(
+                Effect.ignore({ log: "Warn", message: "session engine: run failed; skipped" }),
+              ),
         ),
       );
     }
@@ -292,7 +301,9 @@ export const makeSecretFilesDelivery = Effect.gen(function* () {
         : yield* secretCipher
             .encrypt(encodeSecretFilesRecord({ workspaceId: workspace.id, files: next }))
             .pipe(Effect.orElseSucceed(() => null));
-    yield* run(secretFilesRecordExec(nextRecord)).pipe(Effect.ignore({ log: "Warn", message: "session engine: run failed; skipped" }));
+    yield* run(secretFilesRecordExec(nextRecord)).pipe(
+      Effect.ignore({ log: "Warn", message: "session engine: run failed; skipped" }),
+    );
     for (const outcome of foldSecretFileOutcomes(outcomes)) {
       yield* (
         outcome.outcome === "refused"

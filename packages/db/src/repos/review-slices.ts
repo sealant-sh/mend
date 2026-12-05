@@ -145,7 +145,8 @@ export const ReviewSlicesRepoLive: Layer.Layer<ReviewSlicesRepo, never, MendDB> 
         .pipe(Effect.orDie);
       if (row !== undefined) return toReviewSlice(row);
       const existing = yield* byIdempotencyKey(slice.changeId, slice.idempotencyKey);
-      if (existing === null) return yield* Effect.die(new Error("review slice conflict returned no row"));
+      if (existing === null)
+        return yield* Effect.die(new Error("review slice conflict returned no row"));
       return existing;
     });
 

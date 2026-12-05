@@ -950,7 +950,8 @@ export const SessionsRepoLive: Layer.Layer<SessionsRepo, never, MendDB | PgClien
           .values({ ...session, recordHistoryComplete: true })
           .returning()
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die(new Error("session insert returned no row"));
+        if (row === undefined)
+          return yield* Effect.die(new Error("session insert returned no row"));
         // The insert's own trigger (0166) records its owner in `worktree_session_owners`.
         const created = toSession(row);
         yield* notifyEvent(pg, {
@@ -2085,7 +2086,8 @@ export const SessionsRepoLive: Layer.Layer<SessionsRepo, never, MendDB | PgClien
           .values({ workspaceId, holder })
           .returning({ ticket: executorEvidenceFences.ticket })
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die(new Error("evidence fence insert returned no row"));
+        if (row === undefined)
+          return yield* Effect.die(new Error("evidence fence insert returned no row"));
         return row.ticket;
       });
 

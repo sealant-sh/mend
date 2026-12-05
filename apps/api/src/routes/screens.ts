@@ -250,7 +250,9 @@ export const makeScreenSocketRoutes = (timing: ScreenSocketTiming) =>
               const closeWith = (event: Socket.CloseEvent) =>
                 Effect.suspend(() => {
                   closing = true;
-                  return write(event).pipe(Effect.ignore({ log: "Debug", message: "screens: write failed; skipped" }));
+                  return write(event).pipe(
+                    Effect.ignore({ log: "Debug", message: "screens: write failed; skipped" }),
+                  );
                 });
               // Leaving the organization closes it; shared control going off does not (D2).
               yield* held.opened(closeWith, caller.stillAdmitted);
@@ -281,14 +283,25 @@ export const makeScreenSocketRoutes = (timing: ScreenSocketTiming) =>
                       yield* Queue.offer(inbound, data);
                     }
                   }
-                }).pipe(Effect.ignore({ log: "Debug", message: "screens: the viewer's input stream ended with an error" }), Effect.ensuring(Queue.end(inbound))),
+                }).pipe(
+                  Effect.ignore({
+                    log: "Debug",
+                    message: "screens: the viewer's input stream ended with an error",
+                  }),
+                  Effect.ensuring(Queue.end(inbound)),
+                ),
               );
               const bytes: ViewerBytes = {
                 read: Queue.take(inbound).pipe(
                   Effect.tap((data) => room.release(Math.min(UPLOAD_HOLD_BYTES, data.byteLength))),
                   Effect.orElseSucceed(() => null),
                 ),
-                write: (data) => (closing ? Effect.void : write(data).pipe(Effect.ignore({ log: "Debug", message: "screens: write failed; skipped" }))),
+                write: (data) =>
+                  closing
+                    ? Effect.void
+                    : write(data).pipe(
+                        Effect.ignore({ log: "Debug", message: "screens: write failed; skipped" }),
+                      ),
                 unsent: Effect.sync(() => tcp.writableLength),
               };
 
@@ -323,7 +336,9 @@ export const makeScreenSocketRoutes = (timing: ScreenSocketTiming) =>
                 Effect.scoped(
                   Effect.gen(function* () {
                     yield* watch.open(connection, caller.userId, sessionId);
-                    yield* write(JSON.stringify(hello)).pipe(Effect.ignore({ log: "Debug", message: "screens: write failed; skipped" }));
+                    yield* write(JSON.stringify(hello)).pipe(
+                      Effect.ignore({ log: "Debug", message: "screens: write failed; skipped" }),
+                    );
                     return yield* screens.watch({ sessionId, connection, mayTakeInput }, bytes);
                   }),
                 ),

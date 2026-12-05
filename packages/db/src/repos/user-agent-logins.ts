@@ -49,7 +49,8 @@ export const UserAgentLoginsRepoLive: Layer.Layer<UserAgentLoginsRepo, never, Me
           })
           .returning({ selectedOnly: userAgentLogins.selectedOnly })
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die(new Error("agent logins upsert returned no row"));
+        if (row === undefined)
+          return yield* Effect.die(new Error("agent logins upsert returned no row"));
         return new AgentLogins({ selectedOnly: row.selectedOnly });
       });
 

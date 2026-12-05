@@ -798,9 +798,7 @@ const build = Effect.gen(function* () {
     return yield* Effect.gen(function* () {
       const status = yield* sealant.workspaceStatus(session.sealantWorkspaceId ?? "");
       return workspaceIsLive(status);
-    }).pipe(
-      Effect.catch(() => Effect.succeed(false)),
-    );
+    }).pipe(Effect.catch(() => Effect.succeed(false)));
   });
 
   /**

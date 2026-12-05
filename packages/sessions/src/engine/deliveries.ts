@@ -495,7 +495,12 @@ const build = Effect.gen(function* () {
         capture !== null,
       ).pipe(Effect.result);
       if (Result.isSuccess(taken)) {
-        yield* refreshChangeHead(session).pipe(Effect.ignore({ log: "Warn", message: "session engine: refresh change head failed; skipped" }));
+        yield* refreshChangeHead(session).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: refresh change head failed; skipped",
+          }),
+        );
         return taken.success;
       }
       if (taken.failure._tag !== "CapturesBehindError") return yield* taken.failure;
@@ -526,7 +531,12 @@ const build = Effect.gen(function* () {
       sealantRunId: latestRun?.sealantRunId ?? null,
       sequence: latestRun?.lastSeenSequence ?? 0n,
     });
-    yield* refreshChangeHead(session).pipe(Effect.ignore({ log: "Warn", message: "session engine: refresh change head failed; skipped" }));
+    yield* refreshChangeHead(session).pipe(
+      Effect.ignore({
+        log: "Warn",
+        message: "session engine: refresh change head failed; skipped",
+      }),
+    );
     return checkpoint;
   });
 
@@ -758,7 +768,11 @@ const build = Effect.gen(function* () {
           Effect.ensuring(
             pack === null
               ? Effect.void
-              : sealant.exec(live.workspace.id, ["rm", "-f", pack]).pipe(Effect.ignore({ log: "Warn", message: "session engine: exec failed; skipped" })),
+              : sealant
+                  .exec(live.workspace.id, ["rm", "-f", pack])
+                  .pipe(
+                    Effect.ignore({ log: "Warn", message: "session engine: exec failed; skipped" }),
+                  ),
           ),
         );
         if (ran.exitCode !== 0)
@@ -788,7 +802,12 @@ const build = Effect.gen(function* () {
           result,
           notify: members.map((member) => member.id),
         });
-        yield* refreshChangeHead(live.session).pipe(Effect.ignore({ log: "Warn", message: "session engine: refresh change head failed; skipped" }));
+        yield* refreshChangeHead(live.session).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: refresh change head failed; skipped",
+          }),
+        );
         yield* Effect.logInfo("session engine: worktree went back to a checkpoint").pipe(
           Effect.annotateLogs({
             sessionId,

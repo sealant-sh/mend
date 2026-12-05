@@ -123,11 +123,19 @@ export const executorSession = (target: ExecutorTarget) => {
       const tool = yield* grant("tool");
       const service = yield* grant("service").pipe(
         // However the second grant ended, the first is revoked: nothing else holds it.
-        Effect.onError(() => transport.revoke(target, registration, tool).pipe(Effect.ignore({ log: "Debug", message: "sign in: revoke failed; skipped" }))),
+        Effect.onError(() =>
+          transport
+            .revoke(target, registration, tool)
+            .pipe(Effect.ignore({ log: "Debug", message: "sign in: revoke failed; skipped" })),
+        ),
       );
       if (tool.subject !== service.subject) {
-        yield* transport.revoke(target, registration, tool).pipe(Effect.ignore({ log: "Debug", message: "sign in: revoke failed; skipped" }));
-        yield* transport.revoke(target, registration, service).pipe(Effect.ignore({ log: "Debug", message: "sign in: revoke failed; skipped" }));
+        yield* transport
+          .revoke(target, registration, tool)
+          .pipe(Effect.ignore({ log: "Debug", message: "sign in: revoke failed; skipped" }));
+        yield* transport
+          .revoke(target, registration, service)
+          .pipe(Effect.ignore({ log: "Debug", message: "sign in: revoke failed; skipped" }));
         return yield* invalid();
       }
       return { registration, tool, service };

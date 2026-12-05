@@ -300,7 +300,8 @@ export const ResourcesRepoLive: Layer.Layer<ResourcesRepo, never, MendDB> = Laye
                 ),
               )
               .for("update");
-            if (identity === undefined) return yield* Effect.die(new Error("resource identity is absent"));
+            if (identity === undefined)
+              return yield* Effect.die(new Error("resource identity is absent"));
             const others = yield* tx
               .select({ spec: resourceInstances.spec })
               .from(resourceInstances)

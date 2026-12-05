@@ -190,10 +190,20 @@ export const makeExecutorPrep = Effect.gen(function* () {
       input
         .onFailure(message)
         .pipe(
-          Effect.ignore({ log: "Warn", message: "session engine: a provisioning failure was not reported" }),
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: a provisioning failure was not reported",
+          }),
           Effect.andThen(
             input.abandon === undefined
-              ? sealant.stopWorkspace(workspace.id).pipe(Effect.ignore({ log: "Debug", message: "session engine: stop workspace failed; skipped" }))
+              ? sealant
+                  .stopWorkspace(workspace.id)
+                  .pipe(
+                    Effect.ignore({
+                      log: "Debug",
+                      message: "session engine: stop workspace failed; skipped",
+                    }),
+                  )
               : input.abandon(workspace, message),
           ),
         );
@@ -316,7 +326,12 @@ export const makeExecutorPrep = Effect.gen(function* () {
             onFailureOrDefect((cause) =>
               input
                 .onFailure(failureWords(cause), Option.getOrUndefined(Cause.findErrorOption(cause)))
-                .pipe(Effect.ignore({ log: "Warn", message: "session engine: a provisioning failure was not reported" })),
+                .pipe(
+                  Effect.ignore({
+                    log: "Warn",
+                    message: "session engine: a provisioning failure was not reported",
+                  }),
+                ),
             ),
           );
         if (result.exitCode !== 0) {

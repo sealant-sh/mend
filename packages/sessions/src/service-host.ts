@@ -524,7 +524,13 @@ export const ServiceHostLive: Layer.Layer<
             }
             const verdict = yield* checkReady(adapter, target, input.ready ?? TCP_READY);
             yield* Effect.promise(() => observeVerdict(input, verdict));
-          }).pipe(asSealantUser(input.ownerUserId), Effect.ignore({ log: "Warn", message: "service host: a forward's readiness check failed" })),
+          }).pipe(
+            asSealantUser(input.ownerUserId),
+            Effect.ignore({
+              log: "Warn",
+              message: "service host: a forward's readiness check failed",
+            }),
+          ),
         );
         active.set(input.serviceId, {
           servers,
@@ -724,7 +730,9 @@ export const ServiceHostLive: Layer.Layer<
                 entry.flows.delete(key);
               }
             }
-          }).pipe(Effect.ignore({ log: "Warn", message: "service host: idle UDP flows were not swept" })),
+          }).pipe(
+            Effect.ignore({ log: "Warn", message: "service host: idle UDP flows were not swept" }),
+          ),
         );
         active.set(input.serviceId, {
           servers: [],

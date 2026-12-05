@@ -465,7 +465,16 @@ const build = Effect.gen(function* () {
         // Recorded as an agent's is (docs/adr/0016, decision 1): the person it runs as.
         runsAs: startAs === null ? null : (openedBy ?? session.ownerUserId),
       })
-      .pipe(Effect.onError(() => closeProcessPty(shellWorkspaceId, pty.id).pipe(Effect.ignore({ log: "Debug", message: "session engine: close process pty failed; skipped" }))));
+      .pipe(
+        Effect.onError(() =>
+          closeProcessPty(shellWorkspaceId, pty.id).pipe(
+            Effect.ignore({
+              log: "Debug",
+              message: "session engine: close process pty failed; skipped",
+            }),
+          ),
+        ),
+      );
     yield* renewWorkspaceLease(sessionId, shellProcess.sealantWorkspaceId);
     // A shell rejoining a settled session's retained workspace makes it idle again.
     yield* reconcileSession(sessionId, { sweep: false });
@@ -556,7 +565,8 @@ const build = Effect.gen(function* () {
     }
     const control = previewId === null ? null : yield* previews.controlOf(previewId);
     if (control?._tag === "Stopped") return { _tag: "Stopped" } as const;
-    const snapshot = previewId === null ? null : yield* previews.gatewaySnapshot(previewId).pipe(Effect.orDie);
+    const snapshot =
+      previewId === null ? null : yield* previews.gatewaySnapshot(previewId).pipe(Effect.orDie);
     const sourceId =
       snapshot?.resolution._tag === "Dormant"
         ? snapshot.resolution.source.serviceId

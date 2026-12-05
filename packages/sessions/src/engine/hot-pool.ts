@@ -632,7 +632,11 @@ const build = Effect.gen(function* () {
     // subsequent cold start still refuses readably, naming the bindings.
     const clusterBindings = yield* projectClusterBindings
       .snapshot(projectId)
-      .pipe(Effect.catchTag("ProjectNotFoundError", () => Effect.die(new Error("project row vanished"))));
+      .pipe(
+        Effect.catchTag("ProjectNotFoundError", () =>
+          Effect.die(new Error("project row vanished")),
+        ),
+      );
     const warmSkipped =
       deployment.mode !== "kubernetes" &&
       (clusterBindings.bindings.length > 0 || clusterBindings.serviceAccount !== null);
@@ -745,7 +749,12 @@ const build = Effect.gen(function* () {
                   workspaceIsLive(status)
                     ? sealant
                         .expireWorkspace(workspaceId, WORKSPACE_TTL_SECONDS)
-                        .pipe(Effect.ignore({ log: "Debug", message: "session engine: expire workspace failed; skipped" }))
+                        .pipe(
+                          Effect.ignore({
+                            log: "Debug",
+                            message: "session engine: expire workspace failed; skipped",
+                          }),
+                        )
                     : Effect.void,
                 ),
                 Effect.map(workspaceIsLive),
@@ -1080,7 +1089,10 @@ const build = Effect.gen(function* () {
       [...held.entries()],
       ([workspaceId, ownerUserId]) =>
         bindExecutorScope({ id: workspaceId }, "reported").pipe(
-          Effect.ignore({ log: "Warn", message: "session engine: bind executor scope failed; skipped" }),
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: bind executor scope failed; skipped",
+          }),
           asSealantUser(ownerUserId),
         ),
       { concurrency: 4, discard: true },

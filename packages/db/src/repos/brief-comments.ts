@@ -83,7 +83,8 @@ export const BriefCommentsRepoLive: Layer.Layer<
         .values({ id: BriefCommentId.make(crypto.randomUUID()), ...input })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die(new Error("brief comment insert returned no row"));
+      if (row === undefined)
+        return yield* Effect.die(new Error("brief comment insert returned no row"));
       const comment = toComment(row);
       yield* notify(input.briefId);
       return comment;

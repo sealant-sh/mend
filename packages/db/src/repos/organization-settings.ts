@@ -113,7 +113,8 @@ export const OrganizationSettingsRepoLive: Layer.Layer<OrganizationSettingsRepo,
           .onConflictDoNothing()
           .pipe(Effect.orDie);
         const [written] = yield* read;
-        if (written === undefined) return yield* Effect.die(new Error("organization settings row missing"));
+        if (written === undefined)
+          return yield* Effect.die(new Error("organization settings row missing"));
         return yield* organizationSettingsFromRow(written);
       });
 
@@ -151,7 +152,8 @@ export const OrganizationSettingsRepoLive: Layer.Layer<OrganizationSettingsRepo,
                 .where(eq(organizationSettingsTable.organizationId, organizationId))
                 .limit(1)
                 .for("update");
-              if (row === undefined) return yield* Effect.die(new Error("organization settings row missing"));
+              if (row === undefined)
+                return yield* Effect.die(new Error("organization settings row missing"));
               const next = update(yield* organizationSettingsFromRow(row));
               const values = yield* columns(next);
               yield* tx

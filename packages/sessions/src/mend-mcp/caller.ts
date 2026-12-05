@@ -74,7 +74,8 @@ export const asCaller =
     Effect.serviceOption(MendMcpCaller).pipe(
       Effect.flatMap(
         Option.match({
-          onNone: () => Effect.die(new Error("an MCP request reached a tool without the channel's caller")),
+          onNone: () =>
+            Effect.die(new Error("an MCP request reached a tool without the channel's caller")),
           onSome: (caller) => handler(input, caller),
         }),
       ),

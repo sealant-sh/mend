@@ -776,7 +776,8 @@ export const OrganizationsRepoLive: Layer.Layer<
         })
         .returning()
         .pipe(Effect.orDie);
-      if (row === undefined) return yield* Effect.die(new Error("invitation insert returned no row"));
+      if (row === undefined)
+        return yield* Effect.die(new Error("invitation insert returned no row"));
       yield* announce(invitation.organizationId);
       const minted: MintedInvitation = { invitation: toInvitation(row), token };
       return minted;
@@ -901,7 +902,8 @@ export const OrganizationsRepoLive: Layer.Layer<
         .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
       const organization = yield* byId(organizationId).pipe(Effect.orDie);
       const member = yield* memberRow(organizationId, user.id);
-      if (member === null) return yield* Effect.die(new Error("accepted invitation left no membership"));
+      if (member === null)
+        return yield* Effect.die(new Error("accepted invitation left no membership"));
       yield* announce(organizationId);
       return { organization, member };
     });

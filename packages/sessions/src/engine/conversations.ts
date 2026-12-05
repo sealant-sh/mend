@@ -789,12 +789,17 @@ const build = Effect.gen(function* () {
           Cause.hasInterruptsOnly(cause)
             ? Effect.void
             : settleSession(sessionId, "failed", launchEndWords(Cause.squash(cause))).pipe(
-                Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }),
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: settle session failed; skipped",
+                }),
               ),
         ),
       );
     if (held !== null) return held;
-    yield* settleSession(sessionId, "failed", `hold failed: ${slot.refused}`).pipe(Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }));
+    yield* settleSession(sessionId, "failed", `hold failed: ${slot.refused}`).pipe(
+      Effect.ignore({ log: "Warn", message: "session engine: settle session failed; skipped" }),
+    );
     return yield* sessions.byId(sessionId);
   });
 

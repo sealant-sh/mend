@@ -327,7 +327,12 @@ export const makeProofAttachments: Effect.Effect<
                           pullRequest: input.number,
                           uploadedBy: input.target.ownerUserId,
                         })
-                        .pipe(Effect.ignore({ log: "Warn", message: "proof attachments: record failed; skipped" }));
+                        .pipe(
+                          Effect.ignore({
+                            log: "Warn",
+                            message: "proof attachments: record failed; skipped",
+                          }),
+                        );
                     }
                   }
                 }
@@ -377,7 +382,15 @@ export const makeProofAttachments: Effect.Effect<
                     );
                 }),
               ),
-            () => workspace.exec(removeDirectoryArgv(directory)).pipe(Effect.ignore({ log: "Warn", message: "proof attachments: exec failed; skipped" })),
+            () =>
+              workspace
+                .exec(removeDirectoryArgv(directory))
+                .pipe(
+                  Effect.ignore({
+                    log: "Warn",
+                    message: "proof attachments: exec failed; skipped",
+                  }),
+                ),
           );
         });
       const attempted = yield* run().pipe(Effect.result);

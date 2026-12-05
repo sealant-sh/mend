@@ -433,7 +433,12 @@ export const makeStops = Effect.gen(function* () {
     const atFinal = workspaceId !== null && (yield* endsAtFinal(workspaceId));
     const markNow = Effect.gen(function* () {
       yield* tryCheckpoint(session, "user-mark", cursor);
-      yield* refreshChangeHead(session).pipe(Effect.ignore({ log: "Warn", message: "session engine: refresh change head failed; skipped" }));
+      yield* refreshChangeHead(session).pipe(
+        Effect.ignore({
+          log: "Warn",
+          message: "session engine: refresh change head failed; skipped",
+        }),
+      );
     });
     if (!atFinal) yield* markNow;
     // The workspace outlives the PTY just long enough to harvest, then
@@ -454,7 +459,12 @@ export const makeStops = Effect.gen(function* () {
           deferToFinal(workspaceId, (reading) =>
             Effect.gen(function* () {
               yield* tryCheckpoint(session, "user-mark", cursor, observedOf(reading));
-              yield* refreshChangeHead(session).pipe(Effect.ignore({ log: "Warn", message: "session engine: refresh change head failed; skipped" }));
+              yield* refreshChangeHead(session).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: refresh change head failed; skipped",
+                }),
+              );
             }),
           );
         inFlight.tail = true;

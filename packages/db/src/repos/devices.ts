@@ -206,7 +206,8 @@ export const DevicesRepoLive: Layer.Layer<DevicesRepo, never, MendDB | PgClient.
           })
           .returning({ code: pairingCodes.code, expiresAt: pairingCodes.expiresAt })
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die(new Error("pairing code insert returned no row"));
+        if (row === undefined)
+          return yield* Effect.die(new Error("pairing code insert returned no row"));
         return new PairingCode(row);
       });
 
@@ -242,7 +243,8 @@ export const DevicesRepoLive: Layer.Layer<DevicesRepo, never, MendDB | PgClient.
           })
           .returning(selectedDevice)
           .pipe(Effect.orDie);
-        if (device === undefined) return yield* Effect.die(new Error("device token insert returned no row"));
+        if (device === undefined)
+          return yield* Effect.die(new Error("device token insert returned no row"));
         yield* notifyEvent(sql, { type: "user", userId: input.userId, facet: "devices" });
         return new PairedDevice(device);
       });
@@ -385,7 +387,8 @@ export const DevicesRepoLive: Layer.Layer<DevicesRepo, never, MendDB | PgClient.
           })
           .returning(selectedCliAuth)
           .pipe(Effect.orDie);
-        if (row === undefined) return yield* Effect.die(new Error("cli auth insert returned no row"));
+        if (row === undefined)
+          return yield* Effect.die(new Error("cli auth insert returned no row"));
         return new CliAuthRequest(row);
       });
 

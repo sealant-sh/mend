@@ -128,7 +128,9 @@ const build = Effect.gen(function* () {
 
   if (deployment.mode === "kubernetes" && deployment.sessionEndpoint === undefined) {
     return yield* Effect.die(
-      new Error("MEND_DEPLOYMENT_MODE=kubernetes requires MEND_SESSION_ENDPOINT_LISTEN / _URL on the session worker — a workspace Pod on another node cannot reach a Unix socket, so without the network channel every session would be unreachable."),
+      new Error(
+        "MEND_DEPLOYMENT_MODE=kubernetes requires MEND_SESSION_ENDPOINT_LISTEN / _URL on the session worker — a workspace Pod on another node cannot reach a Unix socket, so without the network channel every session would be unreachable.",
+      ),
     );
   }
 
@@ -136,13 +138,17 @@ const build = Effect.gen(function* () {
 
   if (captureStoreOn && deployment.sessionEndpoint === undefined) {
     return yield* Effect.die(
-      new Error("The capture store (the default; MEND_SESSION_STORE unset or `captured`) requires MEND_SESSION_ENDPOINT_LISTEN / _URL — the executor reaches the capture routes over the network session channel, never a socket. DEVELOPMENT.md §Environment names the values for this machine."),
+      new Error(
+        "The capture store (the default; MEND_SESSION_STORE unset or `captured`) requires MEND_SESSION_ENDPOINT_LISTEN / _URL — the executor reaches the capture routes over the network session channel, never a socket. DEVELOPMENT.md §Environment names the values for this machine.",
+      ),
     );
   }
 
   if (captureStoreOn && !captureRuntime.enabled) {
     return yield* Effect.die(
-      new Error("The capture store is selected but the capture runtime was not provided to the session engine."),
+      new Error(
+        "The capture store is selected but the capture runtime was not provided to the session engine.",
+      ),
     );
   }
 

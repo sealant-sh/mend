@@ -666,7 +666,10 @@ const connectKey = (holder: KeyHolder, pasted: string) =>
         Effect.catchTag("BoatKeyTakenError", () =>
           // Another connect won: the account made here holds nothing yet, so it goes.
           clients.removeBoatAccount(account.boatAccountId).pipe(
-            Effect.ignore({ log: "Debug", message: "boat key: remove boat account failed; skipped" }),
+            Effect.ignore({
+              log: "Debug",
+              message: "boat key: remove boat account failed; skipped",
+            }),
             Effect.andThen(
               Effect.fail(
                 new BoatKeyConflict({

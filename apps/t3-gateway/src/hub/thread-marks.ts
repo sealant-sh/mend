@@ -90,7 +90,12 @@ export const makeThreadMarks = (
                 : changeKept(sessionId, (queue) => {
                     queue.held = wasHeld;
                     return true;
-                  }).pipe(Effect.ignore({ log: "Warn", message: "thread marks: change kept failed; skipped" })),
+                  }).pipe(
+                    Effect.ignore({
+                      log: "Warn",
+                      message: "thread marks: change kept failed; skipped",
+                    }),
+                  ),
             ),
             Effect.mapError(
               () =>

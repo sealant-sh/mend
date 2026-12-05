@@ -369,7 +369,12 @@ export const makeTerminals = (host: TerminalHost): Terminals => {
   const settled = (key: string) =>
     Effect.suspend(() => {
       const inFlight = acquiring.get(key);
-      return inFlight === undefined ? Effect.void : Effect.ignore(Deferred.await(inFlight), { log: "Debug", message: "terminals: await failed; skipped" });
+      return inFlight === undefined
+        ? Effect.void
+        : Effect.ignore(Deferred.await(inFlight), {
+            log: "Debug",
+            message: "terminals: await failed; skipped",
+          });
     });
 
   const start = (session: BearerSession, input: StartInput) =>

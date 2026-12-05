@@ -234,7 +234,9 @@ export const makeAgentMemoryDelivery = (deps: AgentMemoryDeliveryDeps) =>
           "rm",
           "-rf",
           path.posix.join(home, plan.incoming),
-        ]).pipe(Effect.ignore({ log: "Warn", message: "session engine: exec as person failed; skipped" }));
+        ]).pipe(
+          Effect.ignore({ log: "Warn", message: "session engine: exec as person failed; skipped" }),
+        );
         yield* Effect.logInfo(
           "session engine: agent memory not delivered · the image has no node",
         ).pipe(Effect.annotateLogs({ sessionId: session.id, person: as.person.name }));

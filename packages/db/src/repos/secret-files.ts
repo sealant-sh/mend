@@ -156,7 +156,8 @@ export const SecretFilesRepoLive: Layer.Layer<SecretFilesRepo, never, MendDB> = 
               .where(eq(userSecretFiles.id, current.id))
               .returning()
               .pipe(Effect.orDie);
-            if (replaced === undefined) return yield* Effect.die(new Error("secret file update lost the row"));
+            if (replaced === undefined)
+              return yield* Effect.die(new Error("secret file update lost the row"));
             return { file: toFile(replaced), action: "replaced" as const };
           }),
         )

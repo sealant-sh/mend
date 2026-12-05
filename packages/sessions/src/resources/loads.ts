@@ -483,7 +483,12 @@ export const ResourceLoadsLive: Layer.Layer<ResourceLoads, never, Needs> = Layer
                     current,
                     "the upload did not finish",
                   );
-              }).pipe(Effect.ignore({ log: "Warn", message: "loads: an interrupted upload was not marked failed" })),
+              }).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "loads: an interrupted upload was not marked failed",
+                }),
+              ),
             ),
             Effect.ensuring(Effect.sync(() => feeding.delete(id))),
           );

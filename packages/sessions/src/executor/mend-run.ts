@@ -456,7 +456,12 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
               Effect.all([
                 transport.revoke(endpoint, credentials.registration, credentials.tool),
                 transport.revoke(endpoint, credentials.registration, credentials.service),
-              ]).pipe(Effect.ignore({ log: "Warn", message: "mend run: the unrecorded link's grants were not revoked" })),
+              ]).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "mend run: the unrecorded link's grants were not revoked",
+                }),
+              ),
             (unrecorded) =>
               Effect.gen(function* () {
                 const sealedCredentials = yield* cipher

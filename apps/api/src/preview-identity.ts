@@ -192,7 +192,6 @@ export const makePreviewIdentityLayer = (
 
       const unavailable = () => new PreviewUnavailable({ operation: "admit" });
 
-
       const routing = Effect.suspend(() =>
         config.routing === null
           ? Effect.fail(new PreviewUnavailable({ operation: "address" }))

@@ -253,7 +253,9 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
                     TUNNEL_REFUSAL_CLOSE[opened.issue.reason],
                     opened.issue.reason,
                   ),
-                ).pipe(Effect.ignore({ log: "Debug", message: "service tunnel: write failed; skipped" }));
+                ).pipe(
+                  Effect.ignore({ log: "Debug", message: "service tunnel: write failed; skipped" }),
+                );
               }
               return;
             }
@@ -272,7 +274,10 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
                 Effect.catchTag("ForwardIoFailure", (failure) =>
                   write(new Socket.CloseEvent(1011, `reset: ${failure.reason}`)),
                 ),
-                Effect.ignore({ log: "Debug", message: "service tunnel: the workspace-to-client copy ended with an error" }),
+                Effect.ignore({
+                  log: "Debug",
+                  message: "service tunnel: the workspace-to-client copy ended with an error",
+                }),
               ),
             );
 
@@ -296,7 +301,10 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
               Effect.catchTag("ForwardIoFailure", (failure) =>
                 write(new Socket.CloseEvent(1011, `reset: ${failure.reason}`)),
               ),
-              Effect.ignore({ log: "Debug", message: "service tunnel: the client-to-workspace copy ended with an error" }),
+              Effect.ignore({
+                log: "Debug",
+                message: "service tunnel: the client-to-workspace copy ended with an error",
+              }),
             );
           }),
         );

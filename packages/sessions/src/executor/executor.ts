@@ -582,7 +582,12 @@ export const OrganizationExecutorLive: Layer.Layer<
             service: exchanged.success,
           };
           if (flow.tool.subject !== exchanged.success.subject) {
-            yield* revokeCredentials(yield* addressOf(config), credentials).pipe(Effect.ignore({ log: "Debug", message: "executor: revoke credentials failed; skipped" }));
+            yield* revokeCredentials(yield* addressOf(config), credentials).pipe(
+              Effect.ignore({
+                log: "Debug",
+                message: "executor: revoke credentials failed; skipped",
+              }),
+            );
             return yield* failure(
               "Both Executor consents must name the same member. Start linking again.",
             );

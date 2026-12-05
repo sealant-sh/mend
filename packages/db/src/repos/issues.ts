@@ -100,7 +100,8 @@ export const IssuesRepoLive: Layer.Layer<IssuesRepo, never, MendDB | PgClient.Pg
               }
 
               const [updated] = yield* tx.select().from(issues).where(eq(issues.id, id)).limit(1);
-              if (updated === undefined) return yield* Effect.die(new Error("queued issue disappeared"));
+              if (updated === undefined)
+                return yield* Effect.die(new Error("queued issue disappeared"));
               return toIssue(updated);
             }),
           )

@@ -127,7 +127,8 @@ export const SessionRunsRepoLive: Layer.Layer<SessionRunsRepo, never, MendDB> = 
               status: "running",
             })
             .returning();
-          if (created === undefined) return yield* Effect.die(new Error("session run insert returned no row"));
+          if (created === undefined)
+            return yield* Effect.die(new Error("session run insert returned no row"));
           return toSessionRun(created);
         }),
       );

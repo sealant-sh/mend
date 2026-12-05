@@ -425,7 +425,12 @@ export const makeSocketApis = (deps: SocketApisDeps) =>
             const session = yield* sessions.byId(sessionId);
             yield* gitHooks.branchesPushed({ sessionId, worktreeId: session.worktreeId });
           }
-        }).pipe(Effect.ignore({ log: "Warn", message: "session engine: a pushed branch was not reported to the landing worker" })),
+        }).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: a pushed branch was not reported to the landing worker",
+          }),
+        ),
     });
 
     /**

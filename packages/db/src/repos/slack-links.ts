@@ -268,7 +268,8 @@ export const SlackLinksRepoLive: Layer.Layer<SlackLinksRepo, never, MendDB> = La
               })
               .returning()
               .pipe(Effect.orDie);
-            if (row === undefined) return yield* Effect.die(new Error("slack link insert returned no row"));
+            if (row === undefined)
+              return yield* Effect.die(new Error("slack link insert returned no row"));
             return {
               link: toLink(row),
               request: spent.request,

@@ -719,10 +719,17 @@ const build = Effect.gen(function* () {
         );
         for (const shell of yield* processes.listForSession(sessionId)) {
           if (shell.kind === "shell" && isLiveProcess(shell)) {
-            yield* stopShell(shell.id).pipe(Effect.ignore({ log: "Debug", message: "session engine: stop shell failed; skipped" }));
+            yield* stopShell(shell.id).pipe(
+              Effect.ignore({
+                log: "Debug",
+                message: "session engine: stop shell failed; skipped",
+              }),
+            );
           }
         }
-        yield* stop(sessionId, summary).pipe(Effect.ignore({ log: "Debug", message: "session engine: stop failed; skipped" }));
+        yield* stop(sessionId, summary).pipe(
+          Effect.ignore({ log: "Debug", message: "session engine: stop failed; skipped" }),
+        );
       }),
     );
 
@@ -1773,7 +1780,14 @@ const build = Effect.gen(function* () {
         // agent's row, and a drain the platform ends at once never writes `stopping`.
         yield* forkSealantBackground(
           stopWorkspaceQuietly(session.id, { force: true, reason: "stop" }).pipe(
-            Effect.andThen(reconcileSession(session.id, { sweep: false }).pipe(Effect.ignore({ log: "Warn", message: "session engine: reconcile session failed; skipped" }))),
+            Effect.andThen(
+              reconcileSession(session.id, { sweep: false }).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: reconcile session failed; skipped",
+                }),
+              ),
+            ),
             asSealantUser(session.ownerUserId),
           ),
           scope,
@@ -2479,7 +2493,12 @@ const build = Effect.gen(function* () {
           if (Option.isSome(notSaved)) {
             return harnessLayouts
               .noteRetiring(workspaceId, { reason: notSaved.value.message })
-              .pipe(Effect.ignore({ log: "Warn", message: "session engine: note retiring failed; skipped" }));
+              .pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: note retiring failed; skipped",
+                }),
+              );
           }
           return unmark(
             [],
@@ -2568,7 +2587,9 @@ const build = Effect.gen(function* () {
       yield* forkMigration(holder.worktreeId);
     }
     if (stops.length > 0) return;
-    yield* replaceRetiring(holder, workspaceId, null).pipe(Effect.ignore({ log: "Warn", message: "session engine: replace retiring failed; skipped" }));
+    yield* replaceRetiring(holder, workspaceId, null).pipe(
+      Effect.ignore({ log: "Warn", message: "session engine: replace retiring failed; skipped" }),
+    );
   });
 
   /**
@@ -2894,13 +2915,25 @@ const build = Effect.gen(function* () {
         yield* protocolHost
           .rehydrate(input)
           .pipe(
-            Effect.tapError(() => relaunchProtocolProcess(protocolProcess).pipe(Effect.ignore({ log: "Warn", message: "session engine: relaunch protocol process failed; skipped" }))),
+            Effect.tapError(() =>
+              relaunchProtocolProcess(protocolProcess).pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "session engine: relaunch protocol process failed; skipped",
+                }),
+              ),
+            ),
           );
         if (yield* protocolHost.has(protocolProcess.id)) {
           yield* renewWorkspaceLease(
             protocolProcess.sessionId,
             protocolProcess.sealantWorkspaceId,
-          ).pipe(Effect.ignore({ log: "Warn", message: "session engine: renew workspace lease failed; skipped" }));
+          ).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: renew workspace lease failed; skipped",
+            }),
+          );
           yield* Effect.logInfo("session engine: protocol process rehydrated").pipe(
             Effect.annotateLogs({
               processId: protocolProcess.id,
@@ -3116,7 +3149,15 @@ const build = Effect.gen(function* () {
     // Sessions settled before transcripts were classified: read the store once, bounded, so
     // the dashboard can hide dead ends from before this column existed. Forked: it reads
     // harness state under the harvest permit a supervisor forked above may be holding.
-    yield* forkSealantBackground(classifyUnclassifiedSessions.pipe(Effect.ignore({ log: "Warn", message: "session engine: classify unclassified sessions failed; skipped" })), scope);
+    yield* forkSealantBackground(
+      classifyUnclassifiedSessions.pipe(
+        Effect.ignore({
+          log: "Warn",
+          message: "session engine: classify unclassified sessions failed; skipped",
+        }),
+      ),
+      scope,
+    );
     // A launch a restart cut short reads `starting` with nothing left to end it: taken here
     // too, before any launch of this engine runs (SLNT-1478). One whose executor create is still
     // unanswered is the capture reaper's to resolve (`resolveExecutorCreates`).
@@ -3136,7 +3177,12 @@ const build = Effect.gen(function* () {
       }
       // Live rows own the verdict: the re-forked watchers end them and the fold follows.
       if (sessionsWithLiveProcesses.has(session.id)) {
-        yield* reconcileSession(session.id, { sweep: false }).pipe(Effect.ignore({ log: "Warn", message: "session engine: reconcile session failed; skipped" }));
+        yield* reconcileSession(session.id, { sweep: false }).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: reconcile session failed; skipped",
+          }),
+        );
         continue;
       }
       // Every process ended but nobody folded (the fiber died mid-tail): fold now — the row
@@ -3150,7 +3196,12 @@ const build = Effect.gen(function* () {
         isAgentProcessKind(process.kind),
       );
       if (hadAgent) {
-        yield* reconcileSession(session.id, { sweep: false }).pipe(Effect.ignore({ log: "Warn", message: "session engine: reconcile session failed; skipped" }));
+        yield* reconcileSession(session.id, { sweep: false }).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: reconcile session failed; skipped",
+          }),
+        );
         const folded = yield* sessions.byId(session.id).pipe(Effect.option);
         if (Option.isSome(folded) && folded.value.settledAt !== null) {
           bootSwept.add(session.id);
@@ -3388,7 +3439,9 @@ const build = Effect.gen(function* () {
     // Expose in-workspace controls once the rows are reconciled; everything that reaches the
     // platform runs forked, after them.
     for (const socketSessionId of socketSessions) {
-      yield* socketHost.start(socketSessionId, socketApiFor(socketSessionId)).pipe(Effect.ignore({ log: "Warn", message: "session engine: start failed; skipped" }));
+      yield* socketHost
+        .start(socketSessionId, socketApiFor(socketSessionId))
+        .pipe(Effect.ignore({ log: "Warn", message: "session engine: start failed; skipped" }));
     }
     // Restart policy v2: surviving protocol pipes are rehydrated in place — a Mend restart is
     // never, by itself, the end of a protocol session. Last, once the sockets are up (the
@@ -3632,7 +3685,13 @@ const build = Effect.gen(function* () {
       Effect.flatMap((live) =>
         Effect.forEach(
           live.filter((process) => process.kind === "agent-pty"),
-          (process) => returnToConversation(process.id).pipe(Effect.ignore({ log: "Warn", message: "session engine: return to conversation failed; skipped" })),
+          (process) =>
+            returnToConversation(process.id).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "session engine: return to conversation failed; skipped",
+              }),
+            ),
           { discard: true },
         ),
       ),
