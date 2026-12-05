@@ -5,11 +5,12 @@ import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 
-import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
+import { SealantClients } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { PrincipalSealantProcesses } from "./platform-processes.ts";
 import { PrincipalSealantRuns } from "./platform-runs.ts";
+import { PrincipalSealantPlatformLayer } from "./principal-platform-layer.ts";
 import { asSealantUser } from "./principal.ts";
 import { withSealantRequestPriority } from "./request-priority.ts";
 import { SealantSdkLayer } from "./sdk.ts";
@@ -128,8 +129,8 @@ beforeEach(() => {
 
 /** The server's composition: one SDK layer under the per-principal client. */
 const platform = () =>
-  PrincipalSealantPlatformLive.pipe(
-    Layer.provide(SealantClientsLive),
+  PrincipalSealantPlatformLayer.pipe(
+    Layer.provide(SealantClients.layer),
     Layer.provide(SealantSdkLayer),
     Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
     Layer.provide(

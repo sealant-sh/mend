@@ -2,7 +2,7 @@ import { ConfigProvider, Effect, Layer, Option, Tracer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { describe, expect, it } from "vitest";
 
-import { telemetryLayer } from "./layer.ts";
+import { telemetryLayer } from "./telemetry-layer.ts";
 import { currentTraceCarrier } from "./trace-carrier.ts";
 import {
   currentOrigin,

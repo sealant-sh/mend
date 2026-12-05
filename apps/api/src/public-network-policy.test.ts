@@ -46,7 +46,7 @@ import {
   ServiceActions,
   MaintenanceActions,
 } from "@mend/sessions";
-import { AgentBridge, AgentBridgeLive, MendKeys, MendKeysConfig, MendKeysLive } from "@mend/store";
+import { AgentBridge, MendKeys, MendKeysConfig } from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
 import { HttpRouter } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
@@ -121,7 +121,7 @@ const startServer = async () => {
           : Option.some({ user: found.user, expiresAt: found.session.expiresAt });
       }),
   });
-  const keysLayer = Layer.mergeAll(MendKeysLive, AgentBridgeLive).pipe(
+  const keysLayer = Layer.mergeAll(MendKeys.layer, AgentBridge.layer).pipe(
     Layer.provide(Layer.succeed(MendKeysConfig, { root })),
   );
   // These capabilities must never run in rejected upgrade requests. Unimplemented

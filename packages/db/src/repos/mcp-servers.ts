@@ -108,7 +108,165 @@ export class McpServersRepo extends Context.Service<
     /** Drop the server's sign-in and note when; null when there is no server by that name. */
     readonly forgetSignIn: (userId: string, name: string) => Effect.Effect<McpServer | null>;
   }
->()("@mend/db/McpServersRepo") {}
+>()("@mend/db/McpServersRepo") {
+  static readonly layer: Layer.Layer<McpServersRepo, never, MendDB> = Layer.effect(
+    McpServersRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const list = Effect.fnUntraced(function* (userId: string) {
+        return (yield* rowsOf(db, userId)).map(toServer);
+      });
+
+      const forLaunch = Effect.fnUntraced(function* (userId: string) {
+        return (yield* rowsOf(db, userId))
+          .filter((row) => row.enabled)
+          .map((row) => ({
+            id: row.id,
+            name: decodeName(row.name),
+            ...savedOfRow(row),
+            signIn: signInOf(row),
+            signInResetAt: row.signInResetAt,
+          }));
+      });
+
+      const savedOf = Effect.fnUntraced(function* (userId: string, name: McpServerName) {
+        const [row] = yield* db
+          .select({ transport: mcpServers.transport, sealedSecrets: mcpServers.sealedSecrets })
+          .from(mcpServers)
+          .where(and(mine(userId), eq(mcpServers.name, name)))
+          .pipe(Effect.orDie);
+        return row === undefined ? null : savedOfRow(row);
+      });
+
+      const save = Effect.fnUntraced(function* (userId: string, input: McpServerSave) {
+        const issue = saveIssue(input);
+        if (issue !== null) return yield* new McpServerInvalidError({ message: issue });
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* serializePersonWrites(tx, userId);
+              const existing = yield* rowsOf(tx, userId);
+              const current = existing.find((row) => row.name === input.name);
+              const fields = {
+                transport: storedOf(input),
+                secretNames: [...input.secretNames],
+                sealedSecrets: input.sealedSecrets,
+              };
+              if (current === undefined) {
+                if (existing.length >= MCP_SERVER_LIMITS.servers) {
+                  return yield* new McpServerInvalidError({
+                    message: `you already keep ${MCP_SERVER_LIMITS.servers} MCP servers, the most Mend holds per person`,
+                  });
+                }
+                const [created] = yield* tx
+                  .insert(mcpServers)
+                  .values({
+                    id: McpServerId.make(crypto.randomUUID()),
+                    scope: "person",
+                    userId,
+                    name: input.name,
+                    ...fields,
+                    enabled: input.enabled ?? true,
+                  })
+                  .returning()
+                  .pipe(Effect.orDie);
+                if (created === undefined)
+                  return yield* Effect.die(new Error("MCP server insert returned no row"));
+                return toServer(created);
+              }
+              const retargeted = signInTargetOf(savedOfRow(current)) !== signInTargetOf(input);
+              const [replaced] = yield* tx
+                .update(mcpServers)
+                .set({
+                  ...fields,
+                  ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
+                  ...(retargeted ? SIGN_IN_FORGOTTEN : {}),
+                  updatedAt: yield* DateTime.nowAsDate,
+                })
+                .where(eq(mcpServers.id, current.id))
+                .returning()
+                .pipe(Effect.orDie);
+              if (replaced === undefined)
+                return yield* Effect.die(new Error("MCP server update lost the row"));
+              return toServer(replaced);
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+      });
+
+      const remove = Effect.fnUntraced(function* (userId: string, name: string) {
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* serializePersonWrites(tx, userId);
+              const deleted = yield* tx
+                .delete(mcpServers)
+                .where(and(mine(userId), eq(mcpServers.name, name)))
+                .returning({ id: mcpServers.id })
+                .pipe(Effect.orDie);
+              return deleted.length > 0;
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
+      });
+
+      const keepSignIn = Effect.fnUntraced(function* (userId: string, input: McpSignInObserved) {
+        const server = and(
+          mine(userId),
+          sql`lower(${mcpServers.name}) = lower(${input.serverName})`,
+          sql`${mcpServers.transport}->>'_tag' IN ('http', 'sse')`,
+          sql`${mcpServers.transport}->>'url' = ${input.serverUrl}`,
+        );
+        const kept = yield* db
+          .update(mcpServers)
+          .set({
+            sealedSignIn: input.sealed,
+            signInKey: input.key,
+            signInExpiresAt: input.expiresAt,
+            signInObservedAt: sql`now()`,
+          })
+          .where(
+            and(
+              server,
+              or(
+                isNull(mcpServers.signInResetAt),
+                lte(mcpServers.signInResetAt, input.processStartedAt),
+              ),
+              or(
+                isNull(mcpServers.signInExpiresAt),
+                lt(mcpServers.signInExpiresAt, input.expiresAt),
+              ),
+            ),
+          )
+          .returning({ id: mcpServers.id })
+          .pipe(Effect.orDie);
+        if (kept.length > 0) return "kept" satisfies McpSignInKept;
+        const [row] = yield* db
+          .select({ resetAt: mcpServers.signInResetAt })
+          .from(mcpServers)
+          .where(server)
+          .pipe(Effect.orDie);
+        if (row === undefined) return "no-server" satisfies McpSignInKept;
+        return row.resetAt !== null && row.resetAt > input.processStartedAt
+          ? ("reset" satisfies McpSignInKept)
+          : ("older" satisfies McpSignInKept);
+      });
+
+      const forgetSignIn = Effect.fnUntraced(function* (userId: string, name: string) {
+        const [forgotten] = yield* db
+          .update(mcpServers)
+          .set(SIGN_IN_FORGOTTEN)
+          .where(and(mine(userId), eq(mcpServers.name, name)))
+          .returning()
+          .pipe(Effect.orDie);
+        return forgotten === undefined ? null : toServer(forgotten);
+      });
+
+      return { list, forLaunch, savedOf, save, remove, keepSignIn, forgetSignIn };
+    }),
+  );
+}
 
 type Tx = Pick<MendDatabase, "select" | "insert" | "update" | "delete" | "execute">;
 type Row = typeof mcpServers.$inferSelect;
@@ -195,158 +353,3 @@ const saveIssue = (input: McpServerSave): string | null => {
   }
   return null;
 };
-
-export const McpServersRepoLive: Layer.Layer<McpServersRepo, never, MendDB> = Layer.effect(
-  McpServersRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const list = Effect.fnUntraced(function* (userId: string) {
-      return (yield* rowsOf(db, userId)).map(toServer);
-    });
-
-    const forLaunch = Effect.fnUntraced(function* (userId: string) {
-      return (yield* rowsOf(db, userId))
-        .filter((row) => row.enabled)
-        .map((row) => ({
-          id: row.id,
-          name: decodeName(row.name),
-          ...savedOfRow(row),
-          signIn: signInOf(row),
-          signInResetAt: row.signInResetAt,
-        }));
-    });
-
-    const savedOf = Effect.fnUntraced(function* (userId: string, name: McpServerName) {
-      const [row] = yield* db
-        .select({ transport: mcpServers.transport, sealedSecrets: mcpServers.sealedSecrets })
-        .from(mcpServers)
-        .where(and(mine(userId), eq(mcpServers.name, name)))
-        .pipe(Effect.orDie);
-      return row === undefined ? null : savedOfRow(row);
-    });
-
-    const save = Effect.fnUntraced(function* (userId: string, input: McpServerSave) {
-      const issue = saveIssue(input);
-      if (issue !== null) return yield* new McpServerInvalidError({ message: issue });
-      return yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* serializePersonWrites(tx, userId);
-            const existing = yield* rowsOf(tx, userId);
-            const current = existing.find((row) => row.name === input.name);
-            const fields = {
-              transport: storedOf(input),
-              secretNames: [...input.secretNames],
-              sealedSecrets: input.sealedSecrets,
-            };
-            if (current === undefined) {
-              if (existing.length >= MCP_SERVER_LIMITS.servers) {
-                return yield* new McpServerInvalidError({
-                  message: `you already keep ${MCP_SERVER_LIMITS.servers} MCP servers, the most Mend holds per person`,
-                });
-              }
-              const [created] = yield* tx
-                .insert(mcpServers)
-                .values({
-                  id: McpServerId.make(crypto.randomUUID()),
-                  scope: "person",
-                  userId,
-                  name: input.name,
-                  ...fields,
-                  enabled: input.enabled ?? true,
-                })
-                .returning()
-                .pipe(Effect.orDie);
-              if (created === undefined)
-                return yield* Effect.die(new Error("MCP server insert returned no row"));
-              return toServer(created);
-            }
-            const retargeted = signInTargetOf(savedOfRow(current)) !== signInTargetOf(input);
-            const [replaced] = yield* tx
-              .update(mcpServers)
-              .set({
-                ...fields,
-                ...(input.enabled === undefined ? {} : { enabled: input.enabled }),
-                ...(retargeted ? SIGN_IN_FORGOTTEN : {}),
-                updatedAt: yield* DateTime.nowAsDate,
-              })
-              .where(eq(mcpServers.id, current.id))
-              .returning()
-              .pipe(Effect.orDie);
-            if (replaced === undefined)
-              return yield* Effect.die(new Error("MCP server update lost the row"));
-            return toServer(replaced);
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-    });
-
-    const remove = Effect.fnUntraced(function* (userId: string, name: string) {
-      return yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* serializePersonWrites(tx, userId);
-            const deleted = yield* tx
-              .delete(mcpServers)
-              .where(and(mine(userId), eq(mcpServers.name, name)))
-              .returning({ id: mcpServers.id })
-              .pipe(Effect.orDie);
-            return deleted.length > 0;
-          }),
-        )
-        .pipe(Effect.catchTag("SqlError", (error) => Effect.die(error)));
-    });
-
-    const keepSignIn = Effect.fnUntraced(function* (userId: string, input: McpSignInObserved) {
-      const server = and(
-        mine(userId),
-        sql`lower(${mcpServers.name}) = lower(${input.serverName})`,
-        sql`${mcpServers.transport}->>'_tag' IN ('http', 'sse')`,
-        sql`${mcpServers.transport}->>'url' = ${input.serverUrl}`,
-      );
-      const kept = yield* db
-        .update(mcpServers)
-        .set({
-          sealedSignIn: input.sealed,
-          signInKey: input.key,
-          signInExpiresAt: input.expiresAt,
-          signInObservedAt: sql`now()`,
-        })
-        .where(
-          and(
-            server,
-            or(
-              isNull(mcpServers.signInResetAt),
-              lte(mcpServers.signInResetAt, input.processStartedAt),
-            ),
-            or(isNull(mcpServers.signInExpiresAt), lt(mcpServers.signInExpiresAt, input.expiresAt)),
-          ),
-        )
-        .returning({ id: mcpServers.id })
-        .pipe(Effect.orDie);
-      if (kept.length > 0) return "kept" satisfies McpSignInKept;
-      const [row] = yield* db
-        .select({ resetAt: mcpServers.signInResetAt })
-        .from(mcpServers)
-        .where(server)
-        .pipe(Effect.orDie);
-      if (row === undefined) return "no-server" satisfies McpSignInKept;
-      return row.resetAt !== null && row.resetAt > input.processStartedAt
-        ? ("reset" satisfies McpSignInKept)
-        : ("older" satisfies McpSignInKept);
-    });
-
-    const forgetSignIn = Effect.fnUntraced(function* (userId: string, name: string) {
-      const [forgotten] = yield* db
-        .update(mcpServers)
-        .set(SIGN_IN_FORGOTTEN)
-        .where(and(mine(userId), eq(mcpServers.name, name)))
-        .returning()
-        .pipe(Effect.orDie);
-      return forgotten === undefined ? null : toServer(forgotten);
-    });
-
-    return { list, forLaunch, savedOf, save, remove, keepSignIn, forgetSignIn };
-  }),
-);

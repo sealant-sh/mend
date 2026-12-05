@@ -8,21 +8,6 @@ import { MendDB } from "../client.ts";
 import { userDopplerConnections, userDopplerProjects } from "../schema/workbench.ts";
 
 const Connection = Schema.Struct({ sealedToken: Schema.String, updatedAt: Schema.Date });
-export class DopplerRepo extends Context.Service<
-  DopplerRepo,
-  {
-    readonly connection: (userId: string) => Effect.Effect<typeof Connection.Type | null>;
-    readonly save: (userId: string, sealedToken: string) => Effect.Effect<void>;
-    readonly disconnect: (userId: string) => Effect.Effect<boolean>;
-    readonly mappings: (userId: string) => Effect.Effect<ReadonlyArray<DopplerMapping>>;
-    readonly use: (
-      userId: string,
-      projectId: ProjectId,
-      selection: DopplerSelection,
-    ) => Effect.Effect<void>;
-    readonly removeMapping: (userId: string, projectId: ProjectId) => Effect.Effect<boolean>;
-  }
->()("@mend/db/DopplerRepo") {}
 
 const makeDopplerRepo: Effect.Effect<DopplerRepo["Service"], never, MendDB> = Effect.gen(
   function* () {
@@ -98,8 +83,24 @@ const makeDopplerRepo: Effect.Effect<DopplerRepo["Service"], never, MendDB> = Ef
   },
 );
 
-/** Ciphertext only, with every query constrained to the caller or launch person. */
-export const DopplerRepoLive: Layer.Layer<DopplerRepo, never, MendDB> = Layer.effect(
+export class DopplerRepo extends Context.Service<
   DopplerRepo,
-  makeDopplerRepo,
-);
+  {
+    readonly connection: (userId: string) => Effect.Effect<typeof Connection.Type | null>;
+    readonly save: (userId: string, sealedToken: string) => Effect.Effect<void>;
+    readonly disconnect: (userId: string) => Effect.Effect<boolean>;
+    readonly mappings: (userId: string) => Effect.Effect<ReadonlyArray<DopplerMapping>>;
+    readonly use: (
+      userId: string,
+      projectId: ProjectId,
+      selection: DopplerSelection,
+    ) => Effect.Effect<void>;
+    readonly removeMapping: (userId: string, projectId: ProjectId) => Effect.Effect<boolean>;
+  }
+>()("@mend/db/DopplerRepo") {
+  /** Ciphertext only, with every query constrained to the caller or launch person. */
+  static readonly layer: Layer.Layer<DopplerRepo, never, MendDB> = Layer.effect(
+    DopplerRepo,
+    makeDopplerRepo,
+  );
+}

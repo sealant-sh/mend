@@ -46,69 +46,72 @@ export class ProjectLinksRepo extends Context.Service<
     >;
     readonly remove: (id: ProjectLinkId) => Effect.Effect<void>;
   }
->()("@mend/db/ProjectLinksRepo") {}
+>()("@mend/db/ProjectLinksRepo") {
+  static readonly layer: Layer.Layer<ProjectLinksRepo, never, MendDB> = Layer.effect(
+    ProjectLinksRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const listedTarget = inArray(
+        projectLinks.linkedProjectId,
+        db.select({ id: projects.id }).from(projects).where(projectListed),
+      );
+
+      const create = Effect.fnUntraced(function* (link: NewProjectLink) {
+        const [row] = yield* db
+          .insert(projectLinks)
+          .values({ id: ProjectLinkId.make(crypto.randomUUID()), ...link })
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error("project link insert returned no row"));
+        return toProjectLink(row);
+      });
+
+      const byId = Effect.fnUntraced(function* (id: ProjectLinkId) {
+        const [row] = yield* db
+          .select()
+          .from(projectLinks)
+          .where(eq(projectLinks.id, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new ProjectLinkNotFoundError({ linkId: id });
+        return toProjectLink(row);
+      });
+
+      const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* db
+          .select()
+          .from(projectLinks)
+          .where(and(listedTarget, eq(projectLinks.projectId, projectId)))
+          .orderBy(asc(projectLinks.name))
+          .pipe(Effect.orDie);
+        return rows.map(toProjectLink);
+      });
+
+      const listAllForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* db
+          .select({
+            link: projectLinks,
+            targetListed: sql<boolean>`${projectLinks.linkedProjectId} IN (SELECT id FROM projects WHERE removed_at IS NULL)`,
+          })
+          .from(projectLinks)
+          .where(eq(projectLinks.projectId, projectId))
+          .orderBy(asc(projectLinks.name))
+          .pipe(Effect.orDie);
+        return rows.map((row) => ({
+          link: toProjectLink(row.link),
+          targetListed: row.targetListed,
+        }));
+      });
+
+      const remove = Effect.fnUntraced(function* (id: ProjectLinkId) {
+        yield* db.delete(projectLinks).where(eq(projectLinks.id, id)).pipe(Effect.orDie);
+      });
+
+      return { create, byId, listForProject, listAllForProject, remove };
+    }),
+  );
+}
 
 const toProjectLink = (row: typeof projectLinks.$inferSelect): ProjectLink => new ProjectLink(row);
-
-export const ProjectLinksRepoLive: Layer.Layer<ProjectLinksRepo, never, MendDB> = Layer.effect(
-  ProjectLinksRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const listedTarget = inArray(
-      projectLinks.linkedProjectId,
-      db.select({ id: projects.id }).from(projects).where(projectListed),
-    );
-
-    const create = Effect.fnUntraced(function* (link: NewProjectLink) {
-      const [row] = yield* db
-        .insert(projectLinks)
-        .values({ id: ProjectLinkId.make(crypto.randomUUID()), ...link })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("project link insert returned no row"));
-      return toProjectLink(row);
-    });
-
-    const byId = Effect.fnUntraced(function* (id: ProjectLinkId) {
-      const [row] = yield* db
-        .select()
-        .from(projectLinks)
-        .where(eq(projectLinks.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new ProjectLinkNotFoundError({ linkId: id });
-      return toProjectLink(row);
-    });
-
-    const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* db
-        .select()
-        .from(projectLinks)
-        .where(and(listedTarget, eq(projectLinks.projectId, projectId)))
-        .orderBy(asc(projectLinks.name))
-        .pipe(Effect.orDie);
-      return rows.map(toProjectLink);
-    });
-
-    const listAllForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* db
-        .select({
-          link: projectLinks,
-          targetListed: sql<boolean>`${projectLinks.linkedProjectId} IN (SELECT id FROM projects WHERE removed_at IS NULL)`,
-        })
-        .from(projectLinks)
-        .where(eq(projectLinks.projectId, projectId))
-        .orderBy(asc(projectLinks.name))
-        .pipe(Effect.orDie);
-      return rows.map((row) => ({ link: toProjectLink(row.link), targetListed: row.targetListed }));
-    });
-
-    const remove = Effect.fnUntraced(function* (id: ProjectLinkId) {
-      yield* db.delete(projectLinks).where(eq(projectLinks.id, id)).pipe(Effect.orDie);
-    });
-
-    return { create, byId, listForProject, listAllForProject, remove };
-  }),
-);

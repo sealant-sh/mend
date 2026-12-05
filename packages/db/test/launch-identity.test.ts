@@ -5,12 +5,11 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import {
   hashSessionChannelToken,
   SessionChannelTokensRepo,
-  SessionChannelTokensRepoLive,
 } from "../src/repos/session-channel-tokens.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -29,8 +28,8 @@ const scratchLayer = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
   transformQueryNames: Str.camelToSnake,
 });
-const reposLayer = SessionChannelTokensRepoLive.pipe(
-  Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
+const reposLayer = SessionChannelTokensRepo.layer.pipe(
+  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));

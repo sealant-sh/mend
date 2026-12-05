@@ -14,15 +14,12 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  OrganizationSettingsRepo,
-  OrganizationSettingsRepoLive,
-} from "../src/repos/organization-settings.ts";
-import { PersonSettingsRepo, PersonSettingsRepoLive } from "../src/repos/person-settings.ts";
-import { SessionDefaultsRepo, SessionDefaultsRepoLive } from "../src/repos/session-defaults.ts";
-import { SettingsRepo, SettingsRepoLive } from "../src/repos/settings.ts";
+import { OrganizationSettingsRepo } from "../src/repos/organization-settings.ts";
+import { PersonSettingsRepo } from "../src/repos/person-settings.ts";
+import { SessionDefaultsRepo } from "../src/repos/session-defaults.ts";
+import { SettingsRepo } from "../src/repos/settings.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -35,12 +32,12 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const reposLayer = Layer.mergeAll(
-  OrganizationSettingsRepoLive,
-  PersonSettingsRepoLive,
-  SessionDefaultsRepoLive,
-  SettingsRepoLive,
+  OrganizationSettingsRepo.layer,
+  PersonSettingsRepo.layer,
+  SessionDefaultsRepo.layer,
+  SettingsRepo.layer,
 ).pipe(
-  Layer.provideMerge(MendDBLive),
+  Layer.provideMerge(MendDB.layer),
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) })),
 );
 

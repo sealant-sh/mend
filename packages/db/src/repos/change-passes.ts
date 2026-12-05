@@ -56,168 +56,174 @@ export class ChangePassesRepo extends Context.Service<
       diffDigest: string,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/ChangePassesRepo") {}
+>()("@mend/db/ChangePassesRepo") {
+  static readonly layer: Layer.Layer<ChangePassesRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      ChangePassesRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const sql = yield* PgClient.PgClient;
+
+        const notify = Effect.fnUntraced(function* (changeId: ChangeId) {
+          const [row] = yield* db
+            .select({
+              sessionId: worktreeChanges.sessionId,
+              worktreeId: worktreeChanges.worktreeId,
+              projectId: worktreeChanges.projectId,
+            })
+            .from(worktreeChanges)
+            .where(eq(worktreeChanges.id, changeId))
+            .limit(1)
+            .pipe(Effect.orDie);
+          // A change no session ever inhabited has no one listening on the legacy key.
+          if (row === undefined || row.sessionId === null) return;
+          yield* notifyEvent(sql, {
+            type: "session-change",
+            changeId,
+            worktreeId: row.worktreeId,
+            sessionId: row.sessionId,
+            projectId: row.projectId,
+          });
+        });
+
+        const queue = Effect.fnUntraced(function* (changeId: ChangeId, kind: PassKind) {
+          yield* db
+            .insert(changePasses)
+            .values({ changeId, kind, status: "queued", detail: null, findings: null })
+            .onConflictDoUpdate({
+              target: [changePasses.changeId, changePasses.kind],
+              set: {
+                status: "queued",
+                detail: null,
+                findings: null,
+                startedAt: yield* DateTime.nowAsDate,
+                finishedAt: null,
+              },
+              setWhere: inArray(changePasses.status, ["completed", "failed"]),
+            })
+            .pipe(ignoreDeletedChange(db, changeId), Effect.orDie);
+          yield* notify(changeId);
+        });
+
+        const begin = Effect.fnUntraced(function* (changeId: ChangeId, kind: PassKind) {
+          const written = yield* db
+            .insert(changePasses)
+            .values({ changeId, kind, status: "running", detail: null, findings: null })
+            .onConflictDoUpdate({
+              target: [changePasses.changeId, changePasses.kind],
+              set: {
+                status: "running",
+                detail: null,
+                findings: null,
+                startedAt: yield* DateTime.nowAsDate,
+                finishedAt: null,
+              },
+            })
+            .returning({ changeId: changePasses.changeId })
+            .pipe(ignoreDeletedChange(db, changeId), Effect.orDie);
+          if (written === undefined) return false;
+          yield* notify(changeId);
+          return true;
+        });
+
+        const complete = Effect.fnUntraced(function* (
+          changeId: ChangeId,
+          kind: PassKind,
+          findings: number | null,
+        ) {
+          yield* db
+            .update(changePasses)
+            .set({
+              status: "completed",
+              findings,
+              detail: null,
+              finishedAt: yield* DateTime.nowAsDate,
+            })
+            .where(and(eq(changePasses.changeId, changeId), eq(changePasses.kind, kind)))
+            .pipe(Effect.orDie);
+          yield* notify(changeId);
+        });
+
+        const fail = Effect.fnUntraced(function* (
+          changeId: ChangeId,
+          kind: PassKind,
+          detail: string,
+        ) {
+          yield* db
+            .update(changePasses)
+            .set({
+              status: "failed",
+              detail: escapePostgresText(detail).slice(0, 1000),
+              finishedAt: yield* DateTime.nowAsDate,
+            })
+            .where(and(eq(changePasses.changeId, changeId), eq(changePasses.kind, kind)))
+            .pipe(Effect.orDie);
+          yield* notify(changeId);
+        });
+
+        const listForChange = Effect.fnUntraced(function* (changeId: ChangeId) {
+          // Old workers could die or disappear without writing an outcome. Expire those rows
+          // lazily with the same deadline as the worker, without touching queued/finished passes.
+          const now = yield* DateTime.nowAsDate;
+          const expired = yield* db
+            .update(changePasses)
+            .set({
+              status: "failed",
+              detail: REVIEW_PASS_TIMEOUT_DETAIL,
+              findings: null,
+              finishedAt: now,
+            })
+            .where(
+              and(
+                eq(changePasses.changeId, changeId),
+                eq(changePasses.status, "running"),
+                lte(changePasses.startedAt, new Date(now.getTime() - REVIEW_PASS_TIMEOUT_MS)),
+              ),
+            )
+            .returning({ kind: changePasses.kind })
+            .pipe(Effect.orDie);
+          if (expired.length > 0) yield* notify(changeId);
+          const rows = yield* db
+            .select()
+            .from(changePasses)
+            .where(eq(changePasses.changeId, changeId))
+            .orderBy(asc(changePasses.kind))
+            .pipe(Effect.orDie);
+          return yield* Effect.forEach(rows, decodeRow);
+        });
+
+        const preparedDigest = Effect.fnUntraced(function* (changeId: ChangeId, kind: PassKind) {
+          const [row] = yield* db
+            .select({ diffDigest: changeReviewPreps.diffDigest })
+            .from(changeReviewPreps)
+            .where(and(eq(changeReviewPreps.changeId, changeId), eq(changeReviewPreps.kind, kind)))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row?.diffDigest ?? null;
+        });
+
+        const recordPrep = Effect.fnUntraced(function* (
+          changeId: ChangeId,
+          kind: PassKind,
+          diffDigest: string,
+        ) {
+          yield* db
+            .insert(changeReviewPreps)
+            .values({ changeId, kind, diffDigest })
+            .onConflictDoUpdate({
+              target: [changeReviewPreps.changeId, changeReviewPreps.kind],
+              set: { diffDigest, preparedAt: yield* DateTime.nowAsDate },
+            })
+            .pipe(ignoreDeletedChange(db, changeId), Effect.orDie);
+        });
+
+        return { queue, begin, complete, fail, listForChange, preparedDigest, recordPrep };
+      }),
+    );
+}
 
 const decodeRow = (row: typeof changePasses.$inferSelect) =>
   decodePass(row).pipe(
     Effect.map((decoded) => new ChangePass(decoded)),
     Effect.orDie,
   );
-
-export const ChangePassesRepoLive: Layer.Layer<
-  ChangePassesRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  ChangePassesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const sql = yield* PgClient.PgClient;
-
-    const notify = Effect.fnUntraced(function* (changeId: ChangeId) {
-      const [row] = yield* db
-        .select({
-          sessionId: worktreeChanges.sessionId,
-          worktreeId: worktreeChanges.worktreeId,
-          projectId: worktreeChanges.projectId,
-        })
-        .from(worktreeChanges)
-        .where(eq(worktreeChanges.id, changeId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      // A change no session ever inhabited has no one listening on the legacy key.
-      if (row === undefined || row.sessionId === null) return;
-      yield* notifyEvent(sql, {
-        type: "session-change",
-        changeId,
-        worktreeId: row.worktreeId,
-        sessionId: row.sessionId,
-        projectId: row.projectId,
-      });
-    });
-
-    const queue = Effect.fnUntraced(function* (changeId: ChangeId, kind: PassKind) {
-      yield* db
-        .insert(changePasses)
-        .values({ changeId, kind, status: "queued", detail: null, findings: null })
-        .onConflictDoUpdate({
-          target: [changePasses.changeId, changePasses.kind],
-          set: {
-            status: "queued",
-            detail: null,
-            findings: null,
-            startedAt: yield* DateTime.nowAsDate,
-            finishedAt: null,
-          },
-          setWhere: inArray(changePasses.status, ["completed", "failed"]),
-        })
-        .pipe(ignoreDeletedChange(db, changeId), Effect.orDie);
-      yield* notify(changeId);
-    });
-
-    const begin = Effect.fnUntraced(function* (changeId: ChangeId, kind: PassKind) {
-      const written = yield* db
-        .insert(changePasses)
-        .values({ changeId, kind, status: "running", detail: null, findings: null })
-        .onConflictDoUpdate({
-          target: [changePasses.changeId, changePasses.kind],
-          set: {
-            status: "running",
-            detail: null,
-            findings: null,
-            startedAt: yield* DateTime.nowAsDate,
-            finishedAt: null,
-          },
-        })
-        .returning({ changeId: changePasses.changeId })
-        .pipe(ignoreDeletedChange(db, changeId), Effect.orDie);
-      if (written === undefined) return false;
-      yield* notify(changeId);
-      return true;
-    });
-
-    const complete = Effect.fnUntraced(function* (
-      changeId: ChangeId,
-      kind: PassKind,
-      findings: number | null,
-    ) {
-      yield* db
-        .update(changePasses)
-        .set({ status: "completed", findings, detail: null, finishedAt: yield* DateTime.nowAsDate })
-        .where(and(eq(changePasses.changeId, changeId), eq(changePasses.kind, kind)))
-        .pipe(Effect.orDie);
-      yield* notify(changeId);
-    });
-
-    const fail = Effect.fnUntraced(function* (changeId: ChangeId, kind: PassKind, detail: string) {
-      yield* db
-        .update(changePasses)
-        .set({
-          status: "failed",
-          detail: escapePostgresText(detail).slice(0, 1000),
-          finishedAt: yield* DateTime.nowAsDate,
-        })
-        .where(and(eq(changePasses.changeId, changeId), eq(changePasses.kind, kind)))
-        .pipe(Effect.orDie);
-      yield* notify(changeId);
-    });
-
-    const listForChange = Effect.fnUntraced(function* (changeId: ChangeId) {
-      // Old workers could die or disappear without writing an outcome. Expire those rows
-      // lazily with the same deadline as the worker, without touching queued/finished passes.
-      const now = yield* DateTime.nowAsDate;
-      const expired = yield* db
-        .update(changePasses)
-        .set({
-          status: "failed",
-          detail: REVIEW_PASS_TIMEOUT_DETAIL,
-          findings: null,
-          finishedAt: now,
-        })
-        .where(
-          and(
-            eq(changePasses.changeId, changeId),
-            eq(changePasses.status, "running"),
-            lte(changePasses.startedAt, new Date(now.getTime() - REVIEW_PASS_TIMEOUT_MS)),
-          ),
-        )
-        .returning({ kind: changePasses.kind })
-        .pipe(Effect.orDie);
-      if (expired.length > 0) yield* notify(changeId);
-      const rows = yield* db
-        .select()
-        .from(changePasses)
-        .where(eq(changePasses.changeId, changeId))
-        .orderBy(asc(changePasses.kind))
-        .pipe(Effect.orDie);
-      return yield* Effect.forEach(rows, decodeRow);
-    });
-
-    const preparedDigest = Effect.fnUntraced(function* (changeId: ChangeId, kind: PassKind) {
-      const [row] = yield* db
-        .select({ diffDigest: changeReviewPreps.diffDigest })
-        .from(changeReviewPreps)
-        .where(and(eq(changeReviewPreps.changeId, changeId), eq(changeReviewPreps.kind, kind)))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row?.diffDigest ?? null;
-    });
-
-    const recordPrep = Effect.fnUntraced(function* (
-      changeId: ChangeId,
-      kind: PassKind,
-      diffDigest: string,
-    ) {
-      yield* db
-        .insert(changeReviewPreps)
-        .values({ changeId, kind, diffDigest })
-        .onConflictDoUpdate({
-          target: [changeReviewPreps.changeId, changeReviewPreps.kind],
-          set: { diffDigest, preparedAt: yield* DateTime.nowAsDate },
-        })
-        .pipe(ignoreDeletedChange(db, changeId), Effect.orDie);
-    });
-
-    return { queue, begin, complete, fail, listForChange, preparedDigest, recordPrep };
-  }),
-);

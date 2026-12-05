@@ -75,7 +75,125 @@ export class SessionPagesRepo extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<ReadonlyArray<PageRef>, SessionPageStorageError>;
   }
->()("@mend/db/SessionPagesRepo") {}
+>()("@mend/db/SessionPagesRepo") {
+  static readonly layer: Layer.Layer<SessionPagesRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      SessionPagesRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const pg = yield* PgClient.PgClient;
+
+        const byCall = (sessionId: SessionId, callKey: string) =>
+          db
+            .select()
+            .from(sessionPages)
+            .where(and(eq(sessionPages.sessionId, sessionId), eq(sessionPages.callKey, callKey)))
+            .limit(1)
+            .pipe(
+              Effect.mapError(storageFailed),
+              Effect.map((rows) => rows[0] ?? null),
+            );
+
+        const notifyPagePublished = Effect.fnUntraced(function* (sessionId: SessionId) {
+          const [session] = yield* db
+            .select({ projectId: agentSessions.projectId })
+            .from(agentSessions)
+            .where(eq(agentSessions.id, sessionId))
+            .limit(1)
+            .pipe(Effect.orDie);
+          if (session === undefined) return;
+          yield* notifyEvent(pg, { type: "session", sessionId, projectId: session.projectId });
+        });
+
+        const publish = Effect.fnUntraced(function* ({ agentProcessId, ...page }: NewSessionPage) {
+          const sha256 = digestOf(page.html);
+          const written = yield* db
+            .transaction((tx) =>
+              Effect.gen(function* () {
+                const [inserted] = yield* tx
+                  .insert(sessionPages)
+                  .values({
+                    id: PageId.make(crypto.randomUUID()),
+                    ...page,
+                    sha256,
+                    bytes: Buffer.byteLength(page.html, "utf8"),
+                  })
+                  .onConflictDoNothing({ target: [sessionPages.sessionId, sessionPages.callKey] })
+                  .returning();
+                if (inserted === undefined) return null;
+                return {
+                  row: inserted,
+                  itemAdded: yield* ensurePageItem(tx, inserted, agentProcessId),
+                };
+              }),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                isForeignKeyViolation(cause)
+                  ? new SessionPageSessionNotFoundError({ sessionId: page.sessionId })
+                  : storageFailed(cause),
+              ),
+            );
+          if (written !== null) {
+            if (written.itemAdded) yield* notifyAgentConversation(db, pg, page.sessionId);
+            yield* notifyPagePublished(page.sessionId);
+            return written.row;
+          }
+          const first = yield* byCall(page.sessionId, page.callKey);
+          if (first === null)
+            return yield* Effect.die(new Error("session page conflict without a stored row"));
+          if (
+            first.sha256 !== sha256 ||
+            first.title !== page.title ||
+            first.height !== page.height ||
+            first.accountId !== page.accountId
+          ) {
+            return yield* new SessionPageConflictError({
+              sessionId: page.sessionId,
+              callKey: page.callKey,
+            });
+          }
+          const repaired = yield* db
+            .transaction((tx) => ensurePageItem(tx, first, agentProcessId))
+            .pipe(Effect.mapError(storageFailed));
+          if (repaired) yield* notifyAgentConversation(db, pg, page.sessionId);
+          return first;
+        });
+
+        const byId = Effect.fnUntraced(function* (id: PageId) {
+          const [row] = yield* db
+            .select()
+            .from(sessionPages)
+            .where(eq(sessionPages.id, id))
+            .limit(1)
+            .pipe(Effect.mapError(storageFailed));
+          return row ?? null;
+        });
+
+        const refById = Effect.fnUntraced(function* (id: PageId) {
+          const [row] = yield* db
+            .select(PAGE_REF_COLUMNS)
+            .from(sessionPages)
+            .where(eq(sessionPages.id, id))
+            .limit(1)
+            .pipe(Effect.mapError(storageFailed));
+          return row === undefined ? null : pageRefOf(row);
+        });
+
+        const listForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+          const rows = yield* db
+            .select(PAGE_REF_COLUMNS)
+            .from(sessionPages)
+            .where(eq(sessionPages.sessionId, sessionId))
+            .orderBy(asc(sessionPages.publishedAt), asc(sessionPages.id))
+            .pipe(Effect.mapError(storageFailed));
+          return rows.map(pageRefOf);
+        });
+
+        return { publish, byId, refById, listForSession };
+      }),
+    );
+}
 
 const digestOf = (html: string) => createHash("sha256").update(html, "utf8").digest("hex");
 
@@ -113,124 +231,3 @@ const ensurePageItem = Effect.fnUntraced(function* (
     .values(pageItemRow(ref, { processId: agent.id, turnId: turn.id, seq, eventIndex: 0 }));
   return true;
 });
-
-export const SessionPagesRepoLive: Layer.Layer<
-  SessionPagesRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  SessionPagesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const pg = yield* PgClient.PgClient;
-
-    const byCall = (sessionId: SessionId, callKey: string) =>
-      db
-        .select()
-        .from(sessionPages)
-        .where(and(eq(sessionPages.sessionId, sessionId), eq(sessionPages.callKey, callKey)))
-        .limit(1)
-        .pipe(
-          Effect.mapError(storageFailed),
-          Effect.map((rows) => rows[0] ?? null),
-        );
-
-    const notifyPagePublished = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [session] = yield* db
-        .select({ projectId: agentSessions.projectId })
-        .from(agentSessions)
-        .where(eq(agentSessions.id, sessionId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (session === undefined) return;
-      yield* notifyEvent(pg, { type: "session", sessionId, projectId: session.projectId });
-    });
-
-    const publish = Effect.fnUntraced(function* ({ agentProcessId, ...page }: NewSessionPage) {
-      const sha256 = digestOf(page.html);
-      const written = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            const [inserted] = yield* tx
-              .insert(sessionPages)
-              .values({
-                id: PageId.make(crypto.randomUUID()),
-                ...page,
-                sha256,
-                bytes: Buffer.byteLength(page.html, "utf8"),
-              })
-              .onConflictDoNothing({ target: [sessionPages.sessionId, sessionPages.callKey] })
-              .returning();
-            if (inserted === undefined) return null;
-            return {
-              row: inserted,
-              itemAdded: yield* ensurePageItem(tx, inserted, agentProcessId),
-            };
-          }),
-        )
-        .pipe(
-          Effect.mapError((cause) =>
-            isForeignKeyViolation(cause)
-              ? new SessionPageSessionNotFoundError({ sessionId: page.sessionId })
-              : storageFailed(cause),
-          ),
-        );
-      if (written !== null) {
-        if (written.itemAdded) yield* notifyAgentConversation(db, pg, page.sessionId);
-        yield* notifyPagePublished(page.sessionId);
-        return written.row;
-      }
-      const first = yield* byCall(page.sessionId, page.callKey);
-      if (first === null)
-        return yield* Effect.die(new Error("session page conflict without a stored row"));
-      if (
-        first.sha256 !== sha256 ||
-        first.title !== page.title ||
-        first.height !== page.height ||
-        first.accountId !== page.accountId
-      ) {
-        return yield* new SessionPageConflictError({
-          sessionId: page.sessionId,
-          callKey: page.callKey,
-        });
-      }
-      const repaired = yield* db
-        .transaction((tx) => ensurePageItem(tx, first, agentProcessId))
-        .pipe(Effect.mapError(storageFailed));
-      if (repaired) yield* notifyAgentConversation(db, pg, page.sessionId);
-      return first;
-    });
-
-    const byId = Effect.fnUntraced(function* (id: PageId) {
-      const [row] = yield* db
-        .select()
-        .from(sessionPages)
-        .where(eq(sessionPages.id, id))
-        .limit(1)
-        .pipe(Effect.mapError(storageFailed));
-      return row ?? null;
-    });
-
-    const refById = Effect.fnUntraced(function* (id: PageId) {
-      const [row] = yield* db
-        .select(PAGE_REF_COLUMNS)
-        .from(sessionPages)
-        .where(eq(sessionPages.id, id))
-        .limit(1)
-        .pipe(Effect.mapError(storageFailed));
-      return row === undefined ? null : pageRefOf(row);
-    });
-
-    const listForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const rows = yield* db
-        .select(PAGE_REF_COLUMNS)
-        .from(sessionPages)
-        .where(eq(sessionPages.sessionId, sessionId))
-        .orderBy(asc(sessionPages.publishedAt), asc(sessionPages.id))
-        .pipe(Effect.mapError(storageFailed));
-      return rows.map(pageRefOf);
-    });
-
-    return { publish, byId, refById, listForSession };
-  }),
-);

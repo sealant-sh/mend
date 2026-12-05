@@ -380,8 +380,6 @@ export interface LandingShape {
   >;
 }
 
-export class Landing extends Context.Service<Landing, LandingShape>()("@mend/landing/Landing") {}
-
 /** The change's pull request on GitHub: refreshed on request, or adopted when opened outside Mend. */
 export interface LandingPullRequestsShape {
   /**
@@ -403,11 +401,6 @@ export interface LandingPullRequestsShape {
     input: AdoptInput,
   ) => Effect.Effect<Adoption, LandingNotStartedError | PullRequestStepError>;
 }
-
-export class LandingPullRequests extends Context.Service<
-  LandingPullRequests,
-  LandingPullRequestsShape
->()("@mend/landing/LandingPullRequests") {}
 
 // ─── Links ──────────────────────────────────────────────────────────────────
 
@@ -919,23 +912,25 @@ const makeLanding: Effect.Effect<
   };
 });
 
-export const LandingLive: Layer.Layer<
-  Landing,
-  never,
-  | RemovalFencesRepo
-  | WorktreesRepo
-  | WorktreeChangesRepo
-  | ChangeLandingsRepo
-  | ChangeToursRepo
-  | UsersRepo
-  | SessionGitOpsRepo
-  | LandingGit
-  | PullRequests
-  | TourRequests
-  | SessionListsRepo
-  | SessionsRepo
-  | ProjectsRepo
-> = Layer.effect(Landing, makeLanding);
+export class Landing extends Context.Service<Landing, LandingShape>()("@mend/landing/Landing") {
+  static readonly layer: Layer.Layer<
+    Landing,
+    never,
+    | RemovalFencesRepo
+    | WorktreesRepo
+    | WorktreeChangesRepo
+    | ChangeLandingsRepo
+    | ChangeToursRepo
+    | UsersRepo
+    | SessionGitOpsRepo
+    | LandingGit
+    | PullRequests
+    | TourRequests
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
+  > = Layer.effect(Landing, makeLanding);
+}
 
 const makeLandingPullRequests: Effect.Effect<
   LandingPullRequestsShape,
@@ -1103,16 +1098,21 @@ const makeLandingPullRequests: Effect.Effect<
   return { refreshPullRequest, adoptPullRequest };
 });
 
-export const LandingPullRequestsLive: Layer.Layer<
+export class LandingPullRequests extends Context.Service<
   LandingPullRequests,
-  never,
-  | WorktreesRepo
-  | WorktreeChangesRepo
-  | ChangeLandingsRepo
-  | SessionGitOpsRepo
-  | PullRequests
-  | SessionListsRepo
-  | SessionsRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
-> = Layer.effect(LandingPullRequests, makeLandingPullRequests);
+  LandingPullRequestsShape
+>()("@mend/landing/LandingPullRequests") {
+  static readonly layer: Layer.Layer<
+    LandingPullRequests,
+    never,
+    | WorktreesRepo
+    | WorktreeChangesRepo
+    | ChangeLandingsRepo
+    | SessionGitOpsRepo
+    | PullRequests
+    | SessionListsRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+  > = Layer.effect(LandingPullRequests, makeLandingPullRequests);
+}

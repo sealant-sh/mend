@@ -1,4 +1,5 @@
 export * from "./client.ts";
+export * from "./pg-layer.ts";
 export * from "./errors.ts";
 export * from "./events.ts";
 export * from "./events-bus.ts";

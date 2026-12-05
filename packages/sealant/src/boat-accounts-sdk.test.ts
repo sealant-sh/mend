@@ -10,7 +10,7 @@ import { BOAT_FAILURE_KINDS } from "@sealant/sdk";
 import { Effect, Layer, Option, Redacted } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { SealantClients, SealantClientsLive } from "./client.ts";
+import { SealantClients } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { SealantSdkLayer } from "./sdk.ts";
@@ -75,7 +75,7 @@ const run = <A, E>(use: (clients: SealantClients["Service"]) => Effect.Effect<A,
     }).pipe(
       Effect.result,
       Effect.provide(
-        SealantClientsLive.pipe(
+        SealantClients.layer.pipe(
           Layer.provide(SealantSdkLayer),
           Layer.provide(Layer.succeed(SealantEnv, { baseUrl, serviceKey: Option.none() })),
           Layer.provide(

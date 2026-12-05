@@ -1,5 +1,6 @@
 import { ScreensRepo } from "@mend/db";
 import type { ScreenId, SessionId, ViewerConnectionId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
   SCREEN_LIMITS,
@@ -68,7 +69,7 @@ export const makeScreenControl = Effect.fnUntraced(function* (hands: Hands) {
   const screens = yield* ScreensRepo;
   const host = yield* ScreenHost;
   const scope = yield* Scope.Scope;
-  const context = yield* Effect.context<BlobStore>();
+  const context = yield* capturedServices<BlobStore>();
   const timers = new Map<ScreenId, Armed>();
   /** Every change to a screen's row or timer this process makes, one at a time per screen. */
   const locks = yield* makeKeyedLocks<ScreenId>();

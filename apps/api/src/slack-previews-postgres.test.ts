@@ -2,37 +2,32 @@ import { NodeCrypto } from "@effect/platform-node";
 import { PgClient } from "@effect/sql-pg";
 import {
   AgentConversationReposLayer,
-  ChangeLandingsRepoLive,
-  ChangePassesRepoLive,
-  ChangeToursRepoLive,
   ExecutorReposLayer,
-  MendDBLive,
   migrations,
   notifyEvent,
   openEvents,
   type PreviewPreparationClaim,
   PreviewPreparationsRepo,
-  PreviewPreparationsRepoLive,
   PreviewsRepo,
   PreviewControlsRepo,
   PreviewReposLayer,
   ProjectsRepo,
   ProjectReposLayer,
-  ReviewCommentsRepoLive,
   ServiceObservationsRepo,
-  ServiceObservationsRepoLive,
-  ServicesRepoLive,
   SessionProcessReposLayer,
   SessionReposLayer,
   SlackInstallsRepo,
-  SlackInstallsRepoLive,
   SlackThreadsRepo,
-  SlackThreadsRepoLive,
-  SlackProofDeliveriesRepoLive,
-  WorktreeChangesRepoLive,
   EventBus,
-  EventBusLive,
   makeEventBus,
+  ChangeLandingsRepo,
+  ChangePassesRepo,
+  ChangeToursRepo,
+  MendDB,
+  ReviewCommentsRepo,
+  ServicesRepo,
+  SlackProofDeliveriesRepo,
+  WorktreeChangesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -45,7 +40,7 @@ import {
   SessionId,
   WorktreeId,
 } from "@mend/domain";
-import { SlackReportsLive } from "@mend/jobs";
+import { SlackReports } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { ResourceStatusReadsNone } from "@mend/sessions";
 import { WorktreeReads } from "@mend/sessions";
@@ -130,26 +125,26 @@ const pg = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
   maxConnections: 6,
 });
-const database = MendDBLive.pipe(Layer.provideMerge(pg));
+const database = MendDB.layer.pipe(Layer.provideMerge(pg));
 const repos = Layer.mergeAll(
   ExecutorReposLayer,
   AgentConversationReposLayer,
-  ChangeLandingsRepoLive,
-  ChangePassesRepoLive,
-  ChangeToursRepoLive,
+  ChangeLandingsRepo.layer,
+  ChangePassesRepo.layer,
+  ChangeToursRepo.layer,
   ExecutorReposLayer,
-  PreviewPreparationsRepoLive,
+  PreviewPreparationsRepo.layer,
   PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
   ProjectReposLayer,
-  ReviewCommentsRepoLive,
-  ServiceObservationsRepoLive,
-  ServicesRepoLive,
+  ReviewCommentsRepo.layer,
+  ServiceObservationsRepo.layer,
+  ServicesRepo.layer,
   SessionProcessReposLayer,
   SessionReposLayer,
-  SlackInstallsRepoLive,
-  SlackThreadsRepoLive,
-  SlackProofDeliveriesRepoLive,
-  WorktreeChangesRepoLive,
+  SlackInstallsRepo.layer,
+  SlackThreadsRepo.layer,
+  SlackProofDeliveriesRepo.layer,
+  WorktreeChangesRepo.layer,
 ).pipe(Layer.provideMerge(database));
 const outside = Layer.mergeAll(
   slack.layer,
@@ -172,9 +167,9 @@ const outside = Layer.mergeAll(
 );
 /** The worker's half as main.ts composes it: the bus, the reporter, Slack's preview read. */
 const worker = SlackReportEventsLive.pipe(
-  Layer.provide(EventBusLive),
+  Layer.provide(EventBus.layer),
   Layer.provide(
-    SlackReportsLive.pipe(
+    SlackReports.layer.pipe(
       Layer.provide(ResourceStatusReadsNone),
       Layer.provide(SlackPreviewReadsLive),
     ),
@@ -499,7 +494,7 @@ describe.skipIf(postgres.skip)("Slack previews, from Postgres to the thread", ()
         SlackReportEventsLive.pipe(
           Layer.provide(gappedBus),
           Layer.provide(
-            SlackReportsLive.pipe(
+            SlackReports.layer.pipe(
               Layer.provide(ResourceStatusReadsNone),
               Layer.provide(SlackPreviewReadsLive),
             ),

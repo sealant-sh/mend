@@ -13,8 +13,8 @@ import {
   pairGroup,
   userDevicesGroup,
 } from "@mend/api-contracts";
-import { Auth, AuthLive, RegistrationPolicy } from "@mend/auth";
-import { DevicesRepo, DevicesRepoLive, MendDBLive, migrations } from "@mend/db";
+import { Auth, RegistrationPolicy } from "@mend/auth";
+import { DevicesRepo, migrations, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import {
@@ -49,7 +49,7 @@ const config = ConfigProvider.layer(
     MEND_STATIC_TOKEN: "",
   }),
 );
-const databaseLayer = MendDBLive.pipe(
+const databaseLayer = MendDB.layer.pipe(
   Layer.provideMerge(
     PgClient.layer({
       url: Redacted.make(databaseUrl.toString()),
@@ -59,7 +59,7 @@ const databaseLayer = MendDBLive.pipe(
   ),
 );
 const runtime = ManagedRuntime.make(
-  Layer.mergeAll(AuthLive, DevicesRepoLive).pipe(
+  Layer.mergeAll(Auth.layer, DevicesRepo.layer).pipe(
     Layer.provideMerge(databaseLayer),
     Layer.provideMerge(Layer.succeed(NetworkConfig, network)),
     Layer.provide(

@@ -82,10 +82,10 @@ export const loadPublicNetwork: Effect.Effect<PublicNetwork, Config.ConfigError>
 /** Runtime authority for the public addresses accepted and displayed by this process. */
 export class NetworkConfig extends Context.Service<NetworkConfig, PublicNetwork>()(
   "@mend/network/NetworkConfig",
-) {}
-
-/** Environment-backed public network configuration, decoded once when the layer starts. */
-export const NetworkConfigLive: Layer.Layer<NetworkConfig, Config.ConfigError> = Layer.effect(
-  NetworkConfig,
-  loadPublicNetwork,
-);
+) {
+  /** Environment-backed public network configuration, decoded once when the layer starts. */
+  static readonly layer: Layer.Layer<NetworkConfig, Config.ConfigError> = Layer.effect(
+    NetworkConfig,
+    loadPublicNetwork,
+  );
+}

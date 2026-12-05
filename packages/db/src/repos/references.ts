@@ -62,139 +62,139 @@ export class ReferencesRepo extends Context.Service<
       referenceIds: ReadonlyArray<ReferenceId>,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/ReferencesRepo") {}
+>()("@mend/db/ReferencesRepo") {
+  static readonly layer: Layer.Layer<ReferencesRepo, never, MendDB> = Layer.effect(
+    ReferencesRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const create = Effect.fnUntraced(function* (reference: NewReference) {
+        const [row] = yield* db
+          .insert(referenceRepos)
+          .values({
+            ...reference,
+            originUrl: redactRepositoryUrl(reference.originUrl),
+            refreshedAt: yield* DateTime.nowAsDate,
+          })
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error("reference insert returned no row"));
+        return toReference(row);
+      });
+
+      const byId = Effect.fnUntraced(function* (id: ReferenceId) {
+        const [row] = yield* db
+          .select()
+          .from(referenceRepos)
+          .where(eq(referenceRepos.id, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new ReferenceNotFoundError({ referenceId: id });
+        return toReference(row);
+      });
+
+      const byName = Effect.fnUntraced(function* (organizationId: OrganizationId, name: string) {
+        const [row] = yield* db
+          .select()
+          .from(referenceRepos)
+          .where(
+            and(eq(referenceRepos.organizationId, organizationId), eq(referenceRepos.name, name)),
+          )
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toReference(row);
+      });
+
+      const listAll = Effect.fnUntraced(function* () {
+        const rows = yield* db.select().from(referenceRepos).pipe(Effect.orDie);
+        return rows.map(toReference);
+      });
+
+      const listForOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
+        const rows = yield* db
+          .select()
+          .from(referenceRepos)
+          .where(eq(referenceRepos.organizationId, organizationId))
+          .orderBy(asc(referenceRepos.name))
+          .pipe(Effect.orDie);
+        return rows.map(toReference);
+      });
+
+      const byIdsInOrganization = Effect.fnUntraced(function* (
+        organizationId: OrganizationId,
+        ids: ReadonlyArray<ReferenceId>,
+      ) {
+        if (ids.length === 0) return [];
+        const rows = yield* db
+          .select()
+          .from(referenceRepos)
+          .where(
+            and(
+              eq(referenceRepos.organizationId, organizationId),
+              inArray(referenceRepos.id, [...ids]),
+            ),
+          )
+          .pipe(Effect.orDie);
+        return rows.map(toReference);
+      });
+
+      const remove = Effect.fnUntraced(function* (id: ReferenceId) {
+        yield* db.delete(referenceRepos).where(eq(referenceRepos.id, id)).pipe(Effect.orDie);
+      });
+
+      const setHead = Effect.fnUntraced(function* (id: ReferenceId, head: Sha) {
+        const now = yield* DateTime.nowAsDate;
+        yield* db
+          .update(referenceRepos)
+          .set({ headSha: head, refreshedAt: now, updatedAt: now })
+          .where(eq(referenceRepos.id, id))
+          .pipe(Effect.orDie);
+      });
+
+      const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* db
+          .select({ reference: referenceRepos })
+          .from(referenceRepos)
+          .innerJoin(projectReferences, eq(projectReferences.referenceId, referenceRepos.id))
+          .where(eq(projectReferences.projectId, projectId))
+          .orderBy(asc(referenceRepos.name))
+          .pipe(Effect.orDie);
+        return rows.map(({ reference }) => toReference(reference));
+      });
+
+      const setForProject = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        referenceIds: ReadonlyArray<ReferenceId>,
+      ) {
+        yield* db
+          .delete(projectReferences)
+          .where(eq(projectReferences.projectId, projectId))
+          .pipe(Effect.orDie);
+        if (referenceIds.length === 0) return;
+        yield* db
+          .insert(projectReferences)
+          .values(referenceIds.map((referenceId) => ({ projectId, referenceId })))
+          .onConflictDoNothing()
+          .pipe(Effect.orDie);
+      });
+
+      return {
+        create,
+        byId,
+        byName,
+        listAll,
+        listForOrganization,
+        byIdsInOrganization,
+        remove,
+        setHead,
+        listForProject,
+        setForProject,
+      };
+    }),
+  );
+}
 
 // A credential in the URL never leaves here, whatever an older server stored.
 const toReference = (row: typeof referenceRepos.$inferSelect): Reference =>
   new Reference({ ...row, originUrl: redactRepositoryUrl(row.originUrl) });
-
-export const ReferencesRepoLive: Layer.Layer<ReferencesRepo, never, MendDB> = Layer.effect(
-  ReferencesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const create = Effect.fnUntraced(function* (reference: NewReference) {
-      const [row] = yield* db
-        .insert(referenceRepos)
-        .values({
-          ...reference,
-          originUrl: redactRepositoryUrl(reference.originUrl),
-          refreshedAt: yield* DateTime.nowAsDate,
-        })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("reference insert returned no row"));
-      return toReference(row);
-    });
-
-    const byId = Effect.fnUntraced(function* (id: ReferenceId) {
-      const [row] = yield* db
-        .select()
-        .from(referenceRepos)
-        .where(eq(referenceRepos.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new ReferenceNotFoundError({ referenceId: id });
-      return toReference(row);
-    });
-
-    const byName = Effect.fnUntraced(function* (organizationId: OrganizationId, name: string) {
-      const [row] = yield* db
-        .select()
-        .from(referenceRepos)
-        .where(
-          and(eq(referenceRepos.organizationId, organizationId), eq(referenceRepos.name, name)),
-        )
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toReference(row);
-    });
-
-    const listAll = Effect.fnUntraced(function* () {
-      const rows = yield* db.select().from(referenceRepos).pipe(Effect.orDie);
-      return rows.map(toReference);
-    });
-
-    const listForOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
-      const rows = yield* db
-        .select()
-        .from(referenceRepos)
-        .where(eq(referenceRepos.organizationId, organizationId))
-        .orderBy(asc(referenceRepos.name))
-        .pipe(Effect.orDie);
-      return rows.map(toReference);
-    });
-
-    const byIdsInOrganization = Effect.fnUntraced(function* (
-      organizationId: OrganizationId,
-      ids: ReadonlyArray<ReferenceId>,
-    ) {
-      if (ids.length === 0) return [];
-      const rows = yield* db
-        .select()
-        .from(referenceRepos)
-        .where(
-          and(
-            eq(referenceRepos.organizationId, organizationId),
-            inArray(referenceRepos.id, [...ids]),
-          ),
-        )
-        .pipe(Effect.orDie);
-      return rows.map(toReference);
-    });
-
-    const remove = Effect.fnUntraced(function* (id: ReferenceId) {
-      yield* db.delete(referenceRepos).where(eq(referenceRepos.id, id)).pipe(Effect.orDie);
-    });
-
-    const setHead = Effect.fnUntraced(function* (id: ReferenceId, head: Sha) {
-      const now = yield* DateTime.nowAsDate;
-      yield* db
-        .update(referenceRepos)
-        .set({ headSha: head, refreshedAt: now, updatedAt: now })
-        .where(eq(referenceRepos.id, id))
-        .pipe(Effect.orDie);
-    });
-
-    const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* db
-        .select({ reference: referenceRepos })
-        .from(referenceRepos)
-        .innerJoin(projectReferences, eq(projectReferences.referenceId, referenceRepos.id))
-        .where(eq(projectReferences.projectId, projectId))
-        .orderBy(asc(referenceRepos.name))
-        .pipe(Effect.orDie);
-      return rows.map(({ reference }) => toReference(reference));
-    });
-
-    const setForProject = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      referenceIds: ReadonlyArray<ReferenceId>,
-    ) {
-      yield* db
-        .delete(projectReferences)
-        .where(eq(projectReferences.projectId, projectId))
-        .pipe(Effect.orDie);
-      if (referenceIds.length === 0) return;
-      yield* db
-        .insert(projectReferences)
-        .values(referenceIds.map((referenceId) => ({ projectId, referenceId })))
-        .onConflictDoNothing()
-        .pipe(Effect.orDie);
-    });
-
-    return {
-      create,
-      byId,
-      byName,
-      listAll,
-      listForOrganization,
-      byIdsInOrganization,
-      remove,
-      setHead,
-      listForProject,
-      setForProject,
-    };
-  }),
-);

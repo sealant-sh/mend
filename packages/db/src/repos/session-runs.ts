@@ -92,166 +92,169 @@ export class SessionRunsRepo extends Context.Service<
       summary: string | null,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/SessionRunsRepo") {}
+>()("@mend/db/SessionRunsRepo") {
+  static readonly layer: Layer.Layer<SessionRunsRepo, never, MendDB> = Layer.effect(
+    SessionRunsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const activeForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const [row] = yield* db
+          .select()
+          .from(sessionRuns)
+          .where(and(eq(sessionRuns.sessionId, sessionId), isNull(sessionRuns.settledAt)))
+          .orderBy(desc(sessionRuns.ordinal))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toSessionRun(row);
+      });
+
+      const insertRun = (input: NewSessionRun) =>
+        db.transaction((tx) =>
+          Effect.gen(function* () {
+            const [current] = yield* tx
+              .select({ ordinal: max(sessionRuns.ordinal) })
+              .from(sessionRuns)
+              .where(eq(sessionRuns.sessionId, input.sessionId));
+            const [created] = yield* tx
+              .insert(sessionRuns)
+              .values({
+                ...input,
+                ordinal: (current?.ordinal ?? -1) + 1,
+                status: "running",
+              })
+              .returning();
+            if (created === undefined)
+              return yield* Effect.die(new Error("session run insert returned no row"));
+            return toSessionRun(created);
+          }),
+        );
+
+      /**
+       * The insert, and what its refusal means. Only the one-active index, by its name, is the typed
+       * refusal; the primary key and the ordinal colliding are defects, as before. The run that
+       * holds the index is read after the refusal: the one open now, which is what a caller acts
+       * on. When none is open any more (it settled meanwhile), the insert is asked once more over
+       * the freed index.
+       */
+      const createOnce = (
+        input: NewSessionRun,
+        retryFreed: boolean,
+      ): Effect.Effect<SessionRun, SessionRunActiveError> =>
+        insertRun(input).pipe(
+          Effect.catch((error) =>
+            Effect.gen(function* () {
+              if (uniqueViolationConstraint(error) !== ONE_ACTIVE_INDEX) {
+                return yield* Effect.die(error);
+              }
+              const activeRun = yield* activeForSession(input.sessionId);
+              if (activeRun !== null && activeRun.sealantRunId !== input.sealantRunId) {
+                return yield* new SessionRunActiveError({
+                  sessionId: input.sessionId,
+                  sealantRunId: input.sealantRunId,
+                  activeRun,
+                });
+              }
+              if (activeRun === null && retryFreed) return yield* createOnce(input, false);
+              return yield* Effect.die(error);
+            }),
+          ),
+        );
+
+      const create = (input: NewSessionRun) => createOnce(input, true);
+
+      const bySealantRunId = Effect.fnUntraced(function* (id: SealantRunId) {
+        const [row] = yield* db
+          .select()
+          .from(sessionRuns)
+          .where(eq(sessionRuns.sealantRunId, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toSessionRun(row);
+      });
+
+      const listForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const rows = yield* db
+          .select()
+          .from(sessionRuns)
+          .where(eq(sessionRuns.sessionId, sessionId))
+          .orderBy(asc(sessionRuns.ordinal))
+          .pipe(Effect.orDie);
+        return rows.map(toSessionRun);
+      });
+
+      const latestForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const [row] = yield* db
+          .select()
+          .from(sessionRuns)
+          .where(eq(sessionRuns.sessionId, sessionId))
+          .orderBy(desc(sessionRuns.ordinal))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toSessionRun(row);
+      });
+
+      const listActive = Effect.fnUntraced(function* () {
+        const rows = yield* db
+          .select()
+          .from(sessionRuns)
+          .where(
+            and(isNull(sessionRuns.settledAt), sessionInListedProject(db, sessionRuns.sessionId)),
+          )
+          .orderBy(asc(sessionRuns.createdAt))
+          .pipe(Effect.orDie);
+        return rows.map(toSessionRun);
+      });
+
+      const saveLastSeenSequence = Effect.fnUntraced(function* (
+        id: SealantRunId,
+        sequence: bigint,
+      ) {
+        yield* db
+          .update(sessionRuns)
+          .set({ lastSeenSequence: sequence, updatedAt: yield* DateTime.nowAsDate })
+          .where(and(eq(sessionRuns.sealantRunId, id), lt(sessionRuns.lastSeenSequence, sequence)))
+          .pipe(Effect.orDie);
+      });
+
+      const settle = Effect.fnUntraced(function* (
+        id: SealantRunId,
+        outcome: SessionRunOutcome,
+        summary: string | null,
+      ) {
+        const now = yield* DateTime.nowAsDate;
+        yield* db
+          .update(sessionRuns)
+          .set({ status: outcome, summary, settledAt: now, updatedAt: now })
+          .where(and(eq(sessionRuns.sealantRunId, id), isNull(sessionRuns.settledAt)))
+          .pipe(Effect.orDie);
+      });
+
+      const restate = Effect.fnUntraced(function* (
+        id: SealantRunId,
+        outcome: SessionRunOutcome,
+        summary: string | null,
+      ) {
+        yield* db
+          .update(sessionRuns)
+          .set({ status: outcome, summary, updatedAt: yield* DateTime.nowAsDate })
+          .where(and(eq(sessionRuns.sealantRunId, id), isNotNull(sessionRuns.settledAt)))
+          .pipe(Effect.orDie);
+      });
+
+      return {
+        create,
+        bySealantRunId,
+        listForSession,
+        latestForSession,
+        activeForSession,
+        listActive,
+        saveLastSeenSequence,
+        settle,
+        restate,
+      };
+    }),
+  );
+}
 
 const toSessionRun = (row: typeof sessionRuns.$inferSelect): SessionRun => new SessionRun(row);
-
-export const SessionRunsRepoLive: Layer.Layer<SessionRunsRepo, never, MendDB> = Layer.effect(
-  SessionRunsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const activeForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select()
-        .from(sessionRuns)
-        .where(and(eq(sessionRuns.sessionId, sessionId), isNull(sessionRuns.settledAt)))
-        .orderBy(desc(sessionRuns.ordinal))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toSessionRun(row);
-    });
-
-    const insertRun = (input: NewSessionRun) =>
-      db.transaction((tx) =>
-        Effect.gen(function* () {
-          const [current] = yield* tx
-            .select({ ordinal: max(sessionRuns.ordinal) })
-            .from(sessionRuns)
-            .where(eq(sessionRuns.sessionId, input.sessionId));
-          const [created] = yield* tx
-            .insert(sessionRuns)
-            .values({
-              ...input,
-              ordinal: (current?.ordinal ?? -1) + 1,
-              status: "running",
-            })
-            .returning();
-          if (created === undefined)
-            return yield* Effect.die(new Error("session run insert returned no row"));
-          return toSessionRun(created);
-        }),
-      );
-
-    /**
-     * The insert, and what its refusal means. Only the one-active index, by its name, is the typed
-     * refusal; the primary key and the ordinal colliding are defects, as before. The run that
-     * holds the index is read after the refusal: the one open now, which is what a caller acts
-     * on. When none is open any more (it settled meanwhile), the insert is asked once more over
-     * the freed index.
-     */
-    const createOnce = (
-      input: NewSessionRun,
-      retryFreed: boolean,
-    ): Effect.Effect<SessionRun, SessionRunActiveError> =>
-      insertRun(input).pipe(
-        Effect.catch((error) =>
-          Effect.gen(function* () {
-            if (uniqueViolationConstraint(error) !== ONE_ACTIVE_INDEX) {
-              return yield* Effect.die(error);
-            }
-            const activeRun = yield* activeForSession(input.sessionId);
-            if (activeRun !== null && activeRun.sealantRunId !== input.sealantRunId) {
-              return yield* new SessionRunActiveError({
-                sessionId: input.sessionId,
-                sealantRunId: input.sealantRunId,
-                activeRun,
-              });
-            }
-            if (activeRun === null && retryFreed) return yield* createOnce(input, false);
-            return yield* Effect.die(error);
-          }),
-        ),
-      );
-
-    const create = (input: NewSessionRun) => createOnce(input, true);
-
-    const bySealantRunId = Effect.fnUntraced(function* (id: SealantRunId) {
-      const [row] = yield* db
-        .select()
-        .from(sessionRuns)
-        .where(eq(sessionRuns.sealantRunId, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toSessionRun(row);
-    });
-
-    const listForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const rows = yield* db
-        .select()
-        .from(sessionRuns)
-        .where(eq(sessionRuns.sessionId, sessionId))
-        .orderBy(asc(sessionRuns.ordinal))
-        .pipe(Effect.orDie);
-      return rows.map(toSessionRun);
-    });
-
-    const latestForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select()
-        .from(sessionRuns)
-        .where(eq(sessionRuns.sessionId, sessionId))
-        .orderBy(desc(sessionRuns.ordinal))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toSessionRun(row);
-    });
-
-    const listActive = Effect.fnUntraced(function* () {
-      const rows = yield* db
-        .select()
-        .from(sessionRuns)
-        .where(
-          and(isNull(sessionRuns.settledAt), sessionInListedProject(db, sessionRuns.sessionId)),
-        )
-        .orderBy(asc(sessionRuns.createdAt))
-        .pipe(Effect.orDie);
-      return rows.map(toSessionRun);
-    });
-
-    const saveLastSeenSequence = Effect.fnUntraced(function* (id: SealantRunId, sequence: bigint) {
-      yield* db
-        .update(sessionRuns)
-        .set({ lastSeenSequence: sequence, updatedAt: yield* DateTime.nowAsDate })
-        .where(and(eq(sessionRuns.sealantRunId, id), lt(sessionRuns.lastSeenSequence, sequence)))
-        .pipe(Effect.orDie);
-    });
-
-    const settle = Effect.fnUntraced(function* (
-      id: SealantRunId,
-      outcome: SessionRunOutcome,
-      summary: string | null,
-    ) {
-      const now = yield* DateTime.nowAsDate;
-      yield* db
-        .update(sessionRuns)
-        .set({ status: outcome, summary, settledAt: now, updatedAt: now })
-        .where(and(eq(sessionRuns.sealantRunId, id), isNull(sessionRuns.settledAt)))
-        .pipe(Effect.orDie);
-    });
-
-    const restate = Effect.fnUntraced(function* (
-      id: SealantRunId,
-      outcome: SessionRunOutcome,
-      summary: string | null,
-    ) {
-      yield* db
-        .update(sessionRuns)
-        .set({ status: outcome, summary, updatedAt: yield* DateTime.nowAsDate })
-        .where(and(eq(sessionRuns.sealantRunId, id), isNotNull(sessionRuns.settledAt)))
-        .pipe(Effect.orDie);
-    });
-
-    return {
-      create,
-      bySealantRunId,
-      listForSession,
-      latestForSession,
-      activeForSession,
-      listActive,
-      saveLastSeenSequence,
-      settle,
-      restate,
-    };
-  }),
-);

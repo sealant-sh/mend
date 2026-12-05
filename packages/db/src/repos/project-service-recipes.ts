@@ -41,7 +41,64 @@ export class ProjectServiceRecipesRepo extends Context.Service<
     ) => Effect.Effect<ServiceRecipe, RecipeNameTakenError>;
     readonly remove: (projectId: ProjectId, name: string) => Effect.Effect<void>;
   }
->()("@mend/db/ProjectServiceRecipesRepo") {}
+>()("@mend/db/ProjectServiceRecipesRepo") {
+  static readonly layer: Layer.Layer<ProjectServiceRecipesRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      ProjectServiceRecipesRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const pg = yield* PgClient.PgClient;
+
+        const notify = (projectId: ProjectId) =>
+          notifyEvent(pg, { type: "project", projectId }).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "project service recipes: notify event failed; skipped",
+            }),
+          );
+
+        const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+          const rows = yield* db
+            .select()
+            .from(projectServiceRecipes)
+            .where(eq(projectServiceRecipes.projectId, projectId))
+            .orderBy(asc(projectServiceRecipes.name))
+            .pipe(Effect.orDie);
+          return rows.map(toRecipe);
+        });
+
+        const create = Effect.fnUntraced(function* (input: NewProjectServiceRecipe) {
+          const inserted = yield* db
+            .insert(projectServiceRecipes)
+            .values(input)
+            .onConflictDoNothing()
+            .returning()
+            .pipe(Effect.orDie);
+          const row = inserted[0];
+          if (row === undefined) {
+            return yield* new RecipeNameTakenError({ name: input.name });
+          }
+          yield* notify(input.projectId);
+          return toRecipe(row);
+        });
+
+        const remove = Effect.fnUntraced(function* (projectId: ProjectId, name: string) {
+          yield* db
+            .delete(projectServiceRecipes)
+            .where(
+              and(
+                eq(projectServiceRecipes.projectId, projectId),
+                eq(projectServiceRecipes.name, name),
+              ),
+            )
+            .pipe(Effect.orDie);
+          yield* notify(projectId);
+        });
+
+        return { listForProject, create, remove };
+      }),
+    );
+}
 
 const toRecipe = (row: {
   readonly name: string;
@@ -59,60 +116,3 @@ const toRecipe = (row: {
     source: "project",
     shadowedBy: null,
   });
-
-export const ProjectServiceRecipesRepoLive: Layer.Layer<
-  ProjectServiceRecipesRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  ProjectServiceRecipesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const pg = yield* PgClient.PgClient;
-
-    const notify = (projectId: ProjectId) =>
-      notifyEvent(pg, { type: "project", projectId }).pipe(
-        Effect.ignore({
-          log: "Warn",
-          message: "project service recipes: notify event failed; skipped",
-        }),
-      );
-
-    const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* db
-        .select()
-        .from(projectServiceRecipes)
-        .where(eq(projectServiceRecipes.projectId, projectId))
-        .orderBy(asc(projectServiceRecipes.name))
-        .pipe(Effect.orDie);
-      return rows.map(toRecipe);
-    });
-
-    const create = Effect.fnUntraced(function* (input: NewProjectServiceRecipe) {
-      const inserted = yield* db
-        .insert(projectServiceRecipes)
-        .values(input)
-        .onConflictDoNothing()
-        .returning()
-        .pipe(Effect.orDie);
-      const row = inserted[0];
-      if (row === undefined) {
-        return yield* new RecipeNameTakenError({ name: input.name });
-      }
-      yield* notify(input.projectId);
-      return toRecipe(row);
-    });
-
-    const remove = Effect.fnUntraced(function* (projectId: ProjectId, name: string) {
-      yield* db
-        .delete(projectServiceRecipes)
-        .where(
-          and(eq(projectServiceRecipes.projectId, projectId), eq(projectServiceRecipes.name, name)),
-        )
-        .pipe(Effect.orDie);
-      yield* notify(projectId);
-    });
-
-    return { listForProject, create, remove };
-  }),
-);

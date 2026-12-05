@@ -9,11 +9,11 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
-import { ServicesRepo, ServicesRepoLive } from "../src/repos/services.ts";
+import { ServicesRepo } from "../src/repos/services.ts";
 import { SessionProcessReposLayer } from "../src/repos/session-processes/index.ts";
 import { SessionProcessesRepo } from "../src/repos/session-processes/session-processes.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -30,10 +30,10 @@ const scratchUrl = (() => {
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
-  ServicesRepoLive,
+  ServicesRepo.layer,
   SessionReposLayer,
   SessionProcessReposLayer,
-).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))));
 
 type Repos = ServicesRepo | SessionsRepo | SessionProcessesRepo | SqlClient.SqlClient;
 

@@ -3,6 +3,7 @@ import type { Duplex } from "node:stream";
 
 import { EventBus } from "@mend/db";
 import type { PreviewId, SealantWorkspaceId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import { asSealantUser } from "@mend/sealant";
 import { type ForwardAdapter, WorkspaceCaller } from "@mend/sessions";
 import { quietWhenIdle } from "@mend/telemetry";
@@ -199,7 +200,7 @@ export const PreviewGatewayLive: Layer.Layer<
     const connections = yield* ConnectionRegistry;
     const bus = yield* EventBus;
     const clock = yield* Clock.Clock;
-    const run = Effect.runCallbackWith(yield* Effect.context<PreviewIdentity | PreviewConfig>());
+    const run = Effect.runCallbackWith(yield* capturedServices<PreviewIdentity | PreviewConfig>());
     const { appUrl } = yield* PreviewConfig;
     const backOf = (preview: PreviewViewer["preview"]) =>
       `${appUrl}/projects/${encodeURIComponent(preview.projectId)}`;

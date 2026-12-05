@@ -89,7 +89,7 @@ import { SlackPreviewReads } from "./slack-preview-reads.ts";
 
 /**
  * The Slack thread reporter (docs/adr/0006-slack.md, "What Mend posts, and where"): the sibling of
- * `SessionNotifierLive` whose sink is the Slack thread a session was started from. Asked to report
+ * `SessionNotifierLayer` whose sink is the Slack thread a session was started from. Asked to report
  * (`SlackReports`, fed from the process's events bus), it re-reads the sessions that have a Slack
  * thread, and keeps the thread in step:
  *
@@ -1299,37 +1299,37 @@ const targetKey = (target: SlackReportTarget): string =>
 export class SlackReports extends Context.Service<
   SlackReports,
   { readonly request: (target: SlackReportTarget) => Effect.Effect<void> }
->()("@mend/jobs/SlackReports") {}
-
-export const SlackReportsLive: Layer.Layer<
-  SlackReports,
-  never,
-  | ChangeLandingsRepo
-  | ChangePassesRepo
-  | ChangeToursRepo
-  | ReviewCommentsRepo
-  | SecretCipher
-  | SlackApi
-  | SlackInstallsRepo
-  | SlackPreviewReads
-  | SlackProofDeliveriesRepo
-  | SlackThreadsRepo
-  | WorktreeChangesRepo
-  | WorktreeReads
-  | ResourceStatusReads
-  | SessionListsRepo
-  | SessionsRepo
-  | ConversationItemsRepo
-  | ConversationRequestsRepo
-  | ConversationTurnsRepo
-  | ExecutorCallsRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
-> = Layer.effect(
-  SlackReports,
-  Effect.gen(function* () {
-    const reporter = yield* makeSlackReporter();
-    yield* reporter.baseline();
-    return { request: reporter.request };
-  }),
-);
+>()("@mend/jobs/SlackReports") {
+  static readonly layer: Layer.Layer<
+    SlackReports,
+    never,
+    | ChangeLandingsRepo
+    | ChangePassesRepo
+    | ChangeToursRepo
+    | ReviewCommentsRepo
+    | SecretCipher
+    | SlackApi
+    | SlackInstallsRepo
+    | SlackPreviewReads
+    | SlackProofDeliveriesRepo
+    | SlackThreadsRepo
+    | WorktreeChangesRepo
+    | WorktreeReads
+    | ResourceStatusReads
+    | SessionListsRepo
+    | SessionsRepo
+    | ConversationItemsRepo
+    | ConversationRequestsRepo
+    | ConversationTurnsRepo
+    | ExecutorCallsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+  > = Layer.effect(
+    SlackReports,
+    Effect.gen(function* () {
+      const reporter = yield* makeSlackReporter();
+      yield* reporter.baseline();
+      return { request: reporter.request };
+    }),
+  );
+}

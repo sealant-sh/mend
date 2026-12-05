@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import * as path from "node:path";
 
 import { PgClient } from "@effect/sql-pg";
-import { MendDBLive, migrations, ScreensRepo, ScreensRepoLive } from "@mend/db";
+import { migrations, ScreensRepo, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
   type ScreenId,
@@ -17,7 +17,7 @@ import {
   ViewerConnectionId,
 } from "@mend/domain";
 import type { Screen, ScreenAction, ScreenInputEvent } from "@mend/domain/workbench";
-import { BlobStoreFsLive } from "@mend/store";
+import { BlobStore } from "@mend/store";
 import { Deferred, Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll } from "vitest";
@@ -48,9 +48,9 @@ const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
     ),
   );
 
-const storedReposLayer = ScreensRepoLive.pipe(
+const storedReposLayer = ScreensRepo.layer.pipe(
   Layer.provideMerge(
-    MendDBLive.pipe(
+    MendDB.layer.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
     ),
   ),
@@ -117,7 +117,7 @@ export const blobRoot = mkdtempSync(path.join(tmpdir(), "mend-screens-blobs-"));
 const screensLayer = ScreensLive.pipe(
   Layer.provide(screenHostLayer(world)),
   Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world)))),
-  Layer.provide(BlobStoreFsLive(blobRoot)),
+  Layer.provide(BlobStore.layerFs(blobRoot)),
   Layer.provide(ScreenWorkersLive),
   Layer.provideMerge(reposLayer),
 );

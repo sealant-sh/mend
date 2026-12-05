@@ -2,11 +2,11 @@ import { createHash, randomBytes } from "node:crypto";
 
 import {
   DevicesRepo,
-  PreviewPreparationsRepoLive,
   PreviewsRepo,
-  ServiceObservationsRepoLive,
-  ServicesRepoLive,
   SessionProcessReposLayer,
+  PreviewPreparationsRepo,
+  ServiceObservationsRepo,
+  ServicesRepo,
 } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import { SlackPreviewReads } from "@mend/jobs";
@@ -38,9 +38,9 @@ import { describeWorktreePreviews, SlackPreviewReadsLive } from "../preview-read
 
 const SHARED_WORKTREE = WorktreeId.make("wt-p-shared");
 const previewReads = Layer.mergeAll(
-  PreviewPreparationsRepoLive,
-  ServiceObservationsRepoLive,
-  ServicesRepoLive,
+  PreviewPreparationsRepo.layer,
+  ServiceObservationsRepo.layer,
+  ServicesRepo.layer,
   SessionProcessReposLayer,
 );
 /** What a Slack thread reads of the shared worktree's previews. */

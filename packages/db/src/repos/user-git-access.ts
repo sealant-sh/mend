@@ -20,35 +20,35 @@ export class UserGitAccessRepo extends Context.Service<
     readonly mode: (userId: string) => Effect.Effect<GitAccessMode | null>;
     readonly setMode: (userId: string, mode: GitAccessMode) => Effect.Effect<GitAccessMode>;
   }
->()("@mend/db/UserGitAccessRepo") {}
+>()("@mend/db/UserGitAccessRepo") {
+  static readonly layer: Layer.Layer<UserGitAccessRepo, never, MendDB> = Layer.effect(
+    UserGitAccessRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
 
-export const UserGitAccessRepoLive: Layer.Layer<UserGitAccessRepo, never, MendDB> = Layer.effect(
-  UserGitAccessRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
+      const mode = Effect.fnUntraced(function* (userId: string) {
+        const [row] = yield* db
+          .select()
+          .from(userGitAccess)
+          .where(eq(userGitAccess.userId, userId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : row.mode;
+      });
 
-    const mode = Effect.fnUntraced(function* (userId: string) {
-      const [row] = yield* db
-        .select()
-        .from(userGitAccess)
-        .where(eq(userGitAccess.userId, userId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : row.mode;
-    });
+      const setMode = Effect.fnUntraced(function* (userId: string, value: GitAccessMode) {
+        yield* db
+          .insert(userGitAccess)
+          .values({ userId, mode: value })
+          .onConflictDoUpdate({
+            target: userGitAccess.userId,
+            set: { mode: value, updatedAt: yield* DateTime.nowAsDate },
+          })
+          .pipe(Effect.orDie);
+        return value;
+      });
 
-    const setMode = Effect.fnUntraced(function* (userId: string, value: GitAccessMode) {
-      yield* db
-        .insert(userGitAccess)
-        .values({ userId, mode: value })
-        .onConflictDoUpdate({
-          target: userGitAccess.userId,
-          set: { mode: value, updatedAt: yield* DateTime.nowAsDate },
-        })
-        .pipe(Effect.orDie);
-      return value;
-    });
-
-    return { mode, setMode };
-  }),
-);
+      return { mode, setMode };
+    }),
+  );
+}

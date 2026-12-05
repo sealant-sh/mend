@@ -11,11 +11,12 @@ import { ConfigProvider, Effect, Layer, Option } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 import { afterEach, describe, expect, it } from "vitest";
 
-import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
+import { SealantClients } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { PrincipalSealantProcesses } from "./platform-processes.ts";
 import { PrincipalSealantWorkspaces } from "./platform-workspaces.ts";
+import { PrincipalSealantPlatformLayer } from "./principal-platform-layer.ts";
 import { asSealantUser } from "./principal.ts";
 import { SealantSdkLayer } from "./sdk.ts";
 
@@ -174,8 +175,8 @@ describe("a Mend server with telemetry on", () => {
 
     const layer = Layer.merge(
       telemetry,
-      PrincipalSealantPlatformLive.pipe(
-        Layer.provide(SealantClientsLive),
+      PrincipalSealantPlatformLayer.pipe(
+        Layer.provide(SealantClients.layer),
         Layer.provide(SealantSdkLayer),
         Layer.provide(
           Layer.succeed(SealantEnv, { baseUrl: sealant.baseUrl, serviceKey: Option.none() }),

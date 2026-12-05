@@ -39,7 +39,7 @@ import { TestClock } from "@mend/test-ci/effect-vitest";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { ProtocolIdleStop, ProtocolIdleStopLive } from "../src/protocol-idle-stop.ts";
+import { ProtocolIdleStop } from "../src/protocol-idle-stop.ts";
 import { makeFakeTerminalPlatform } from "./fake-terminal-platform.ts";
 
 const SESSION = SessionId.make("session-1");
@@ -340,7 +340,7 @@ const world = (options: WorldOptions = {}) => {
     Effect.runSync(
       Effect.gen(function* () {
         return yield* ProtocolIdleStop;
-      }).pipe(Effect.provide(ProtocolIdleStopLive.pipe(Layer.provide(layer)))),
+      }).pipe(Effect.provide(ProtocolIdleStop.layer.pipe(Layer.provide(layer)))),
     );
   return { state, worker, sweep, platform };
 };

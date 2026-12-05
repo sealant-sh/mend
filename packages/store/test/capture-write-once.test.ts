@@ -6,7 +6,7 @@ import { it as effectIt, TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Exit, Fiber, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   captureKeys,
   readCaptureFileBytes,
@@ -79,8 +79,8 @@ const replaceInPlace = (root: string, key: string, bytes: Uint8Array) => {
 describe("capture proofs are bound to the store and stand only once nothing can replace the bytes", () => {
   it("#9 a pack verified in one store proves nothing about the same key in another", async () => {
     const { key, good, bad } = packPair("wt-identity");
-    const first = BlobStoreFsLive(freshDir("first"));
-    const second = BlobStoreFsLive(freshDir("second"));
+    const first = BlobStore.layerFs(freshDir("first"));
+    const second = BlobStore.layerFs(freshDir("second"));
     await run(uploadObjects(new Map([[key, good]])), first);
     await run(uploadObjects(new Map([[key, bad]])), second);
     expect(await outcome(verifyPackPayloads([key]), first)).toBe("read");
@@ -99,7 +99,7 @@ describe("capture proofs are bound to the store and stand only once nothing can 
         identity: `garage-like:${root}`,
         replaceableUntil: () => Effect.succeed(Date.now() + 15 * 60 * 1000),
       })),
-    ).pipe(Layer.provide(BlobStoreFsLive(root)));
+    ).pipe(Layer.provide(BlobStore.layerFs(root)));
     await run(uploadObjects(new Map([[key, good]])), replaceable);
     expect(await outcome(verifyPackPayloads([key]), replaceable)).toBe("read");
     expect(await run(storedObjectProblem(key), replaceable)).toBeNull();
@@ -128,7 +128,7 @@ describe("capture proofs are bound to the store and stand only once nothing can 
         identity: `garage-like:${root}`,
         replaceableUntil: () => Effect.succeed(Date.now() + 15 * 60 * 1000),
       })),
-    ).pipe(Layer.provide(BlobStoreFsLive(root)));
+    ).pipe(Layer.provide(BlobStore.layerFs(root)));
     await run(uploadObjects(new Map([[disguised, good]])), replaceable);
     expect(await outcome(verifyPackPayloads([disguised]), replaceable)).toBe("read");
     replaceInPlace(root, disguised, bad);
@@ -151,7 +151,7 @@ describe("capture proofs are bound to the store and stand only once nothing can 
             identity: `garage-like:${root}`,
             replaceableUntil: () => Effect.succeed(urlsExpireAt),
           })),
-        ).pipe(Layer.provide(BlobStoreFsLive(root)));
+        ).pipe(Layer.provide(BlobStore.layerFs(root)));
         const problem = (reuseProofs: boolean) =>
           storedObjectProblem(key, { reuseProofs }).pipe(Effect.provide(replaceable));
         yield* uploadObjects(new Map([[key, good]])).pipe(Effect.provide(replaceable));
@@ -214,7 +214,7 @@ describe("capture proofs are bound to the store and stand only once nothing can 
                 );
               }),
           })),
-        ).pipe(Layer.provide(BlobStoreFsLive(freshDir("stalled"))));
+        ).pipe(Layer.provide(BlobStore.layerFs(freshDir("stalled"))));
 
         yield* Effect.gen(function* () {
           yield* uploadObjects(new Map(packs.map((pack) => [pack.key, pack.good])));
@@ -266,7 +266,7 @@ describe("capture proofs are bound to the store and stand only once nothing can 
           return inner.get(key);
         },
       })),
-    ).pipe(Layer.provide(BlobStoreFsLive(freshDir("many-files-blobs"))));
+    ).pipe(Layer.provide(BlobStore.layerFs(freshDir("many-files-blobs"))));
     await run(uploadObjects(snapshot.objects), counting);
     const manifest = buildManifest({
       worktreeId: "wt-pass",
@@ -298,8 +298,8 @@ describe("capture proofs are bound to the store and stand only once nothing can 
     fs.mkdirSync(path.join(tree, "sub"));
     fs.writeFileSync(path.join(tree, "sub", "b.txt"), "b\n");
     const snapshot = snapshotDirectory(tree, captureKeys("wt-dir-packs", 1), { format: 2 });
-    const first = BlobStoreFsLive(freshDir("dirs-first"));
-    const second = BlobStoreFsLive(freshDir("dirs-second"));
+    const first = BlobStore.layerFs(freshDir("dirs-first"));
+    const second = BlobStore.layerFs(freshDir("dirs-second"));
     await run(uploadObjects(snapshot.objects), first);
     const dirPack = snapshot.dirPacks[0];
     if (dirPack === undefined) throw new Error("the snapshot wrote no dir pack");
@@ -320,8 +320,8 @@ describe("capture proofs are bound to the store and stand only once nothing can 
 
   it("#9 an object already stored is accepted only as the bytes its key names", async () => {
     const { key, good, bad } = packPair("wt-present");
-    const store = BlobStoreFsLive(freshDir("present"));
-    const other = BlobStoreFsLive(freshDir("present-bad"));
+    const store = BlobStore.layerFs(freshDir("present"));
+    const other = BlobStore.layerFs(freshDir("present-bad"));
     await run(uploadObjects(new Map([[key, good]])), store);
     await run(uploadObjects(new Map([[key, bad]])), other);
     expect(await run(storedObjectProblem(key), store)).toBeNull();

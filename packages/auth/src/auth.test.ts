@@ -3,11 +3,11 @@ import { ConfigProvider, Effect, Layer, Result, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import {
-  AuthLive,
   createAuthHandler,
   RegistrationPolicy,
   sessionCookiePolicy,
   type RegistrationDecision,
+  Auth,
 } from "./auth.ts";
 
 const decodeOrigin = Schema.decodeUnknownSync(PublicOrigin);
@@ -204,7 +204,7 @@ describe("the Better Auth origin policy", () => {
     });
     const result = await Effect.runPromise(
       Layer.build(
-        AuthLive.pipe(
+        Auth.layer.pipe(
           Layer.provide(networkLayer),
           Layer.provide(registrationLayer),
           Layer.provide(config),

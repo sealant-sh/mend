@@ -130,76 +130,6 @@ export const screenCallDigest = (call: ScreenCallArguments): string =>
     )
     .digest("hex");
 
-export class ScreensRepo extends Context.Service<
-  ScreensRepo,
-  {
-    /**
-     * The session's screen in this workspace, reserving a display on its first launch there. The
-     * session keeps its display number in a later workspace when that number is free there.
-     */
-    readonly reserve: (at: {
-      readonly sessionId: SessionId;
-      readonly workspaceId: SealantWorkspaceId;
-    }) => Effect.Effect<Screen, ScreenDisplaysFullError>;
-    readonly byId: (id: ScreenId) => Effect.Effect<Screen | null>;
-    /** The screen holding the session's display, or null once it is released. */
-    readonly ofSession: (sessionId: SessionId) => Effect.Effect<Screen | null>;
-    /** The session's latest screen, including its stopped screen after the display was released. */
-    readonly latestForSession: (sessionId: SessionId) => Effect.Effect<Screen | null>;
-    readonly setLife: (
-      id: ScreenId,
-      change: ScreenLifeChange,
-    ) => Effect.Effect<Screen, ScreenNotFoundError>;
-    /**
-     * The session ended: the reservation `id` gives its display back, if it still holds it. Only
-     * that reservation: one the session takes after it is a new row, and keeps its display. Once
-     * is enough.
-     */
-    readonly release: (id: ScreenId) => Effect.Effect<void>;
-    /** Every screen still holding a display, oldest first. */
-    readonly listHeld: () => Effect.Effect<ReadonlyArray<Screen>>;
-    /** Every screen holding a display, whatever its life. */
-    readonly held: () => Effect.Effect<ReadonlyArray<Screen>>;
-    /**
-     * Applies `transitionInput` under the screen's lock and stores what it decided; an entry the
-     * transition logs carries `frame`.
-     */
-    readonly control: (
-      id: ScreenId,
-      event: ScreenInputEvent,
-      owner: string | null,
-      frame?: ScreenFrameRef | null,
-    ) => Effect.Effect<ScreenInputTransition, ScreenNotFoundError>;
-    readonly append: (
-      entry: NewScreenLogEntry,
-    ) => Effect.Effect<ScreenLogEntry, ScreenNotFoundError>;
-    readonly log: (id: ScreenId) => Effect.Effect<ReadonlyArray<ScreenLogEntry>>;
-    /** When the screen's latest entry of one of `bodies` was written; null for none. */
-    readonly lastLoggedAt: (
-      id: ScreenId,
-      bodies: ReadonlyArray<ScreenLogBody["_tag"]>,
-    ) => Effect.Effect<Date | null>;
-    /**
-     * Claims a tool call before any input. A retry with the same key and arguments answers what
-     * the first did; the same key with other arguments answers `CallReused`.
-     */
-    readonly claim: (call: {
-      readonly screenId: ScreenId;
-      readonly callKey: string;
-      readonly args: ScreenCallArguments;
-    }) => Effect.Effect<ScreenCallClaim, ScreenNotFoundError>;
-    /** Records a claimed call's outcome and its agent's entry, once; a repeat answers the first. */
-    readonly settle: (call: {
-      readonly screenId: ScreenId;
-      readonly callKey: string;
-      readonly outcome: ScreenCallOutcome;
-      readonly answer: ScreenAgentAnswer | null;
-    }) => Effect.Effect<SettledScreenCall>;
-    /** Mend booted: no open call can still finish, so each reads `outcome_unknown`. */
-    readonly boot: () => Effect.Effect<number>;
-  }
->()("@mend/db/ScreensRepo") {}
-
 const DISPLAYS = { first: 10, last: 99 } as const;
 const RESERVE_ATTEMPTS = DISPLAYS.last - DISPLAYS.first + 2;
 
@@ -312,346 +242,6 @@ const appendIn = Effect.fnUntraced(function* (tx: Tx, screenId: ScreenId, writte
 });
 
 type Database = MendDB | PgClient.PgClient;
-
-export const ScreensRepoLive: Layer.Layer<ScreensRepo, never, Database> = Layer.effect(
-  ScreensRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const pg = yield* PgClient.PgClient;
-
-    /** A session's screen changed: who holds it, whether it runs, or its log. */
-    const announce = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select({ projectId: agentSessions.projectId })
-        .from(agentSessions)
-        .where(eq(agentSessions.id, sessionId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined) return;
-      yield* notifyEvent(pg, { type: "screen", sessionId, projectId: row.projectId });
-    });
-
-    const reserve = Effect.fnUntraced(function* (at: {
-      readonly sessionId: SessionId;
-      readonly workspaceId: SealantWorkspaceId;
-    }) {
-      const reserved = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            const [latest] = yield* tx
-              .select({ display: screens.display })
-              .from(screens)
-              .where(eq(screens.sessionId, at.sessionId))
-              .orderBy(desc(screens.createdAt))
-              .limit(1);
-            for (let attempt = 0; attempt < RESERVE_ATTEMPTS; attempt++) {
-              const held = yield* heldRow(tx, at.sessionId);
-              if (held?.workspaceId === at.workspaceId) return held;
-              if (held !== null) yield* releaseRow(tx, held, ENDED_BY_WORKSPACE);
-              const taken = yield* tx
-                .select({ display: screens.display })
-                .from(screens)
-                .where(and(eq(screens.workspaceId, at.workspaceId), isNull(screens.releasedAt)));
-              const display = freeDisplay(
-                new Set(taken.map((row) => row.display)),
-                latest?.display ?? null,
-              );
-              if (display === null) return null;
-              const [inserted] = yield* tx
-                .insert(screens)
-                .values({
-                  id: ScreenId.make(crypto.randomUUID()),
-                  sessionId: at.sessionId,
-                  workspaceId: at.workspaceId,
-                  display,
-                  life: encodeLife({ _tag: "NotStarted" }),
-                  input: encodeInput(SCREEN_INPUT_INITIAL),
-                })
-                .onConflictDoNothing()
-                .returning();
-              if (inserted !== undefined) return inserted;
-            }
-            return null;
-          }),
-        )
-        .pipe(Effect.orDie);
-      if (reserved === null) {
-        return yield* new ScreenDisplaysFullError({ workspaceId: at.workspaceId });
-      }
-      yield* announce(at.sessionId);
-      return toScreen(reserved);
-    });
-
-    const byId = Effect.fnUntraced(function* (id: ScreenId) {
-      const [row] = yield* db
-        .select()
-        .from(screens)
-        .where(eq(screens.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toScreen(row);
-    });
-
-    const ofSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select()
-        .from(screens)
-        .where(and(eq(screens.sessionId, sessionId), isNull(screens.releasedAt)))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toScreen(row);
-    });
-
-    const latestForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select()
-        .from(screens)
-        .where(eq(screens.sessionId, sessionId))
-        .orderBy(desc(screens.createdAt))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toScreen(row);
-    });
-
-    const setLife = Effect.fnUntraced(function* (id: ScreenId, change: ScreenLifeChange) {
-      const [row] = yield* db
-        .update(screens)
-        .set({
-          life: encodeLife(change.life),
-          processId: "processId" in change ? change.processId : null,
-          updatedAt: yield* DateTime.nowAsDate,
-        })
-        .where(eq(screens.id, id))
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new ScreenNotFoundError({ screenId: id });
-      yield* announce(row.sessionId);
-      return toScreen(row);
-    });
-
-    const release = Effect.fnUntraced(function* (id: ScreenId) {
-      const released = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            const [held] = yield* tx
-              .select()
-              .from(screens)
-              .where(and(eq(screens.id, id), isNull(screens.releasedAt)))
-              .for("update");
-            if (held === undefined) return null;
-            yield* releaseRow(tx, held, ENDED_BY_SESSION);
-            return held.sessionId;
-          }),
-        )
-        .pipe(Effect.orDie);
-      if (released !== null) yield* announce(released);
-    });
-
-    const listHeld = Effect.fnUntraced(function* () {
-      const rows = yield* db
-        .select()
-        .from(screens)
-        .where(and(isNull(screens.releasedAt), sessionInListedProject(db, screens.sessionId)))
-        .orderBy(asc(screens.createdAt))
-        .pipe(Effect.orDie);
-      return rows.map(toScreen);
-    });
-
-    const held = Effect.fnUntraced(function* () {
-      const rows = yield* db
-        .select()
-        .from(screens)
-        .where(isNull(screens.releasedAt))
-        .pipe(Effect.orDie);
-      return rows.map(toScreen);
-    });
-
-    const control = Effect.fnUntraced(function* (
-      id: ScreenId,
-      event: ScreenInputEvent,
-      owner: string | null,
-      frame: ScreenFrameRef | null = null,
-    ) {
-      const decided = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            const [row] = yield* tx
-              .select({ input: screens.input, sessionId: screens.sessionId })
-              .from(screens)
-              .where(eq(screens.id, id))
-              .for("update");
-            if (row === undefined) return null;
-            const transition = transitionInput(
-              Schema.decodeSync(ScreenInput)(row.input),
-              event,
-              owner,
-            );
-            if (transition._tag === "Changed") {
-              yield* tx
-                .update(screens)
-                .set({
-                  input: encodeInput(transition.next),
-                  updatedAt: yield* DateTime.nowAsDate,
-                })
-                .where(eq(screens.id, id));
-              if (transition.log !== null) yield* appendIn(tx, id, { ...transition.log, frame });
-            }
-            return { transition, sessionId: row.sessionId };
-          }),
-        )
-        .pipe(Effect.orDie);
-      if (decided === null) return yield* new ScreenNotFoundError({ screenId: id });
-      if (decided.transition._tag === "Changed") yield* announce(decided.sessionId);
-      return decided.transition;
-    });
-
-    const append = Effect.fnUntraced(function* ({ screenId, ...written }: NewScreenLogEntry) {
-      const appended = yield* db
-        .transaction((tx) => appendIn(tx, screenId, written))
-        .pipe(Effect.orDie);
-      if (appended === null) return yield* new ScreenNotFoundError({ screenId });
-      yield* announce(appended.sessionId);
-      return appended.entry;
-    });
-
-    const log = Effect.fnUntraced(function* (id: ScreenId) {
-      const rows = yield* db
-        .select()
-        .from(screenLog)
-        .where(eq(screenLog.screenId, id))
-        .orderBy(asc(screenLog.seq))
-        .pipe(Effect.orDie);
-      return rows.map(toEntry);
-    });
-
-    const lastLoggedAt = Effect.fnUntraced(function* (
-      id: ScreenId,
-      bodies: ReadonlyArray<ScreenLogBody["_tag"]>,
-    ) {
-      if (bodies.length === 0) return null;
-      const [row] = yield* db
-        .select({ at: screenLog.at })
-        .from(screenLog)
-        .where(
-          and(
-            eq(screenLog.screenId, id),
-            inArray(sql<string>`${screenLog.body}->>'_tag'`, [...bodies]),
-          ),
-        )
-        .orderBy(desc(screenLog.seq))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row?.at ?? null;
-    });
-
-    const claim = Effect.fnUntraced(function* (call: {
-      readonly screenId: ScreenId;
-      readonly callKey: string;
-      readonly args: ScreenCallArguments;
-    }) {
-      const argsSha256 = screenCallDigest(call.args);
-      const [inserted] = yield* db
-        .insert(screenCalls)
-        .values({ screenId: call.screenId, callKey: call.callKey, argsSha256 })
-        .onConflictDoNothing()
-        .returning({ callKey: screenCalls.callKey })
-        .pipe(
-          Effect.catch((cause) =>
-            isForeignKeyViolation(cause)
-              ? Effect.fail(new ScreenNotFoundError({ screenId: call.screenId }))
-              : Effect.die(cause),
-          ),
-        );
-      if (inserted !== undefined) return CLAIMED;
-      const [first] = yield* db
-        .select()
-        .from(screenCalls)
-        .where(and(eq(screenCalls.screenId, call.screenId), eq(screenCalls.callKey, call.callKey)))
-        .pipe(Effect.orDie);
-      if (first === undefined)
-        return yield* Effect.die(new Error("screen call conflict without a stored row"));
-      return claimOf({ argsSha256: first.argsSha256, settled: settledOf(first) }, argsSha256);
-    });
-
-    const settle = Effect.fnUntraced(function* (call: {
-      readonly screenId: ScreenId;
-      readonly callKey: string;
-      readonly outcome: ScreenCallOutcome;
-      readonly answer: ScreenAgentAnswer | null;
-    }) {
-      const settled = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            const where = and(
-              eq(screenCalls.screenId, call.screenId),
-              eq(screenCalls.callKey, call.callKey),
-            );
-            const [claimed] = yield* tx.select().from(screenCalls).where(where).for("update");
-            if (claimed === undefined)
-              return yield* Effect.die(new Error("settled a screen call never claimed"));
-            const before = settledOf(claimed);
-            if (before !== null) return { call: before, episodeOf: null, logged: null };
-            const { answer } = call;
-            const appended =
-              answer === null
-                ? null
-                : yield* appendIn(tx, call.screenId, {
-                    actor: agentActor(call.callKey, answer),
-                    body: answer.body,
-                    frame: answer.frame,
-                  });
-            const seq = appended?.entry.seq ?? null;
-            yield* tx
-              .update(screenCalls)
-              .set({ outcome: call.outcome, logSeq: seq, settledAt: yield* DateTime.nowAsDate })
-              .where(where);
-            const episode =
-              appended !== null &&
-              (yield* ensureScreenEpisode(tx, appended.sessionId, appended.entry));
-            return {
-              call: { outcome: call.outcome, seq },
-              episodeOf: episode ? appended.sessionId : null,
-              logged: appended?.sessionId ?? null,
-            };
-          }),
-        )
-        .pipe(Effect.orDie);
-      if (settled.episodeOf !== null) {
-        yield* notifyAgentConversation(db, pg, settled.episodeOf);
-      }
-      if (settled.logged !== null) yield* announce(settled.logged);
-      return settled.call;
-    });
-
-    const boot = Effect.fnUntraced(function* () {
-      const settled = yield* db
-        .update(screenCalls)
-        .set({ outcome: "outcome_unknown", settledAt: yield* DateTime.nowAsDate })
-        .where(isNull(screenCalls.outcome))
-        .returning({ callKey: screenCalls.callKey })
-        .pipe(Effect.orDie);
-      return settled.length;
-    });
-
-    return {
-      reserve,
-      byId,
-      ofSession,
-      latestForSession,
-      setLife,
-      release,
-      listHeld,
-      held,
-      control,
-      append,
-      log,
-      lastLoggedAt,
-      claim,
-      settle,
-      boot,
-    };
-  }),
-);
 
 interface MemoryRow {
   screen: Screen;
@@ -802,7 +392,419 @@ export const makeScreensMemory = (): ScreensRepo["Service"] => {
   };
 };
 
-export const ScreensRepoMemory: Layer.Layer<ScreensRepo> = Layer.sync(
+export class ScreensRepo extends Context.Service<
   ScreensRepo,
-  makeScreensMemory,
-);
+  {
+    /**
+     * The session's screen in this workspace, reserving a display on its first launch there. The
+     * session keeps its display number in a later workspace when that number is free there.
+     */
+    readonly reserve: (at: {
+      readonly sessionId: SessionId;
+      readonly workspaceId: SealantWorkspaceId;
+    }) => Effect.Effect<Screen, ScreenDisplaysFullError>;
+    readonly byId: (id: ScreenId) => Effect.Effect<Screen | null>;
+    /** The screen holding the session's display, or null once it is released. */
+    readonly ofSession: (sessionId: SessionId) => Effect.Effect<Screen | null>;
+    /** The session's latest screen, including its stopped screen after the display was released. */
+    readonly latestForSession: (sessionId: SessionId) => Effect.Effect<Screen | null>;
+    readonly setLife: (
+      id: ScreenId,
+      change: ScreenLifeChange,
+    ) => Effect.Effect<Screen, ScreenNotFoundError>;
+    /**
+     * The session ended: the reservation `id` gives its display back, if it still holds it. Only
+     * that reservation: one the session takes after it is a new row, and keeps its display. Once
+     * is enough.
+     */
+    readonly release: (id: ScreenId) => Effect.Effect<void>;
+    /** Every screen still holding a display, oldest first. */
+    readonly listHeld: () => Effect.Effect<ReadonlyArray<Screen>>;
+    /** Every screen holding a display, whatever its life. */
+    readonly held: () => Effect.Effect<ReadonlyArray<Screen>>;
+    /**
+     * Applies `transitionInput` under the screen's lock and stores what it decided; an entry the
+     * transition logs carries `frame`.
+     */
+    readonly control: (
+      id: ScreenId,
+      event: ScreenInputEvent,
+      owner: string | null,
+      frame?: ScreenFrameRef | null,
+    ) => Effect.Effect<ScreenInputTransition, ScreenNotFoundError>;
+    readonly append: (
+      entry: NewScreenLogEntry,
+    ) => Effect.Effect<ScreenLogEntry, ScreenNotFoundError>;
+    readonly log: (id: ScreenId) => Effect.Effect<ReadonlyArray<ScreenLogEntry>>;
+    /** When the screen's latest entry of one of `bodies` was written; null for none. */
+    readonly lastLoggedAt: (
+      id: ScreenId,
+      bodies: ReadonlyArray<ScreenLogBody["_tag"]>,
+    ) => Effect.Effect<Date | null>;
+    /**
+     * Claims a tool call before any input. A retry with the same key and arguments answers what
+     * the first did; the same key with other arguments answers `CallReused`.
+     */
+    readonly claim: (call: {
+      readonly screenId: ScreenId;
+      readonly callKey: string;
+      readonly args: ScreenCallArguments;
+    }) => Effect.Effect<ScreenCallClaim, ScreenNotFoundError>;
+    /** Records a claimed call's outcome and its agent's entry, once; a repeat answers the first. */
+    readonly settle: (call: {
+      readonly screenId: ScreenId;
+      readonly callKey: string;
+      readonly outcome: ScreenCallOutcome;
+      readonly answer: ScreenAgentAnswer | null;
+    }) => Effect.Effect<SettledScreenCall>;
+    /** Mend booted: no open call can still finish, so each reads `outcome_unknown`. */
+    readonly boot: () => Effect.Effect<number>;
+  }
+>()("@mend/db/ScreensRepo") {
+  static readonly layer: Layer.Layer<ScreensRepo, never, Database> = Layer.effect(
+    ScreensRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+      const pg = yield* PgClient.PgClient;
+
+      /** A session's screen changed: who holds it, whether it runs, or its log. */
+      const announce = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const [row] = yield* db
+          .select({ projectId: agentSessions.projectId })
+          .from(agentSessions)
+          .where(eq(agentSessions.id, sessionId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined) return;
+        yield* notifyEvent(pg, { type: "screen", sessionId, projectId: row.projectId });
+      });
+
+      const reserve = Effect.fnUntraced(function* (at: {
+        readonly sessionId: SessionId;
+        readonly workspaceId: SealantWorkspaceId;
+      }) {
+        const reserved = yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              const [latest] = yield* tx
+                .select({ display: screens.display })
+                .from(screens)
+                .where(eq(screens.sessionId, at.sessionId))
+                .orderBy(desc(screens.createdAt))
+                .limit(1);
+              for (let attempt = 0; attempt < RESERVE_ATTEMPTS; attempt++) {
+                const held = yield* heldRow(tx, at.sessionId);
+                if (held?.workspaceId === at.workspaceId) return held;
+                if (held !== null) yield* releaseRow(tx, held, ENDED_BY_WORKSPACE);
+                const taken = yield* tx
+                  .select({ display: screens.display })
+                  .from(screens)
+                  .where(and(eq(screens.workspaceId, at.workspaceId), isNull(screens.releasedAt)));
+                const display = freeDisplay(
+                  new Set(taken.map((row) => row.display)),
+                  latest?.display ?? null,
+                );
+                if (display === null) return null;
+                const [inserted] = yield* tx
+                  .insert(screens)
+                  .values({
+                    id: ScreenId.make(crypto.randomUUID()),
+                    sessionId: at.sessionId,
+                    workspaceId: at.workspaceId,
+                    display,
+                    life: encodeLife({ _tag: "NotStarted" }),
+                    input: encodeInput(SCREEN_INPUT_INITIAL),
+                  })
+                  .onConflictDoNothing()
+                  .returning();
+                if (inserted !== undefined) return inserted;
+              }
+              return null;
+            }),
+          )
+          .pipe(Effect.orDie);
+        if (reserved === null) {
+          return yield* new ScreenDisplaysFullError({ workspaceId: at.workspaceId });
+        }
+        yield* announce(at.sessionId);
+        return toScreen(reserved);
+      });
+
+      const byId = Effect.fnUntraced(function* (id: ScreenId) {
+        const [row] = yield* db
+          .select()
+          .from(screens)
+          .where(eq(screens.id, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toScreen(row);
+      });
+
+      const ofSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const [row] = yield* db
+          .select()
+          .from(screens)
+          .where(and(eq(screens.sessionId, sessionId), isNull(screens.releasedAt)))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toScreen(row);
+      });
+
+      const latestForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const [row] = yield* db
+          .select()
+          .from(screens)
+          .where(eq(screens.sessionId, sessionId))
+          .orderBy(desc(screens.createdAt))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toScreen(row);
+      });
+
+      const setLife = Effect.fnUntraced(function* (id: ScreenId, change: ScreenLifeChange) {
+        const [row] = yield* db
+          .update(screens)
+          .set({
+            life: encodeLife(change.life),
+            processId: "processId" in change ? change.processId : null,
+            updatedAt: yield* DateTime.nowAsDate,
+          })
+          .where(eq(screens.id, id))
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new ScreenNotFoundError({ screenId: id });
+        yield* announce(row.sessionId);
+        return toScreen(row);
+      });
+
+      const release = Effect.fnUntraced(function* (id: ScreenId) {
+        const released = yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              const [held] = yield* tx
+                .select()
+                .from(screens)
+                .where(and(eq(screens.id, id), isNull(screens.releasedAt)))
+                .for("update");
+              if (held === undefined) return null;
+              yield* releaseRow(tx, held, ENDED_BY_SESSION);
+              return held.sessionId;
+            }),
+          )
+          .pipe(Effect.orDie);
+        if (released !== null) yield* announce(released);
+      });
+
+      const listHeld = Effect.fnUntraced(function* () {
+        const rows = yield* db
+          .select()
+          .from(screens)
+          .where(and(isNull(screens.releasedAt), sessionInListedProject(db, screens.sessionId)))
+          .orderBy(asc(screens.createdAt))
+          .pipe(Effect.orDie);
+        return rows.map(toScreen);
+      });
+
+      const held = Effect.fnUntraced(function* () {
+        const rows = yield* db
+          .select()
+          .from(screens)
+          .where(isNull(screens.releasedAt))
+          .pipe(Effect.orDie);
+        return rows.map(toScreen);
+      });
+
+      const control = Effect.fnUntraced(function* (
+        id: ScreenId,
+        event: ScreenInputEvent,
+        owner: string | null,
+        frame: ScreenFrameRef | null = null,
+      ) {
+        const decided = yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              const [row] = yield* tx
+                .select({ input: screens.input, sessionId: screens.sessionId })
+                .from(screens)
+                .where(eq(screens.id, id))
+                .for("update");
+              if (row === undefined) return null;
+              const transition = transitionInput(
+                Schema.decodeSync(ScreenInput)(row.input),
+                event,
+                owner,
+              );
+              if (transition._tag === "Changed") {
+                yield* tx
+                  .update(screens)
+                  .set({
+                    input: encodeInput(transition.next),
+                    updatedAt: yield* DateTime.nowAsDate,
+                  })
+                  .where(eq(screens.id, id));
+                if (transition.log !== null) yield* appendIn(tx, id, { ...transition.log, frame });
+              }
+              return { transition, sessionId: row.sessionId };
+            }),
+          )
+          .pipe(Effect.orDie);
+        if (decided === null) return yield* new ScreenNotFoundError({ screenId: id });
+        if (decided.transition._tag === "Changed") yield* announce(decided.sessionId);
+        return decided.transition;
+      });
+
+      const append = Effect.fnUntraced(function* ({ screenId, ...written }: NewScreenLogEntry) {
+        const appended = yield* db
+          .transaction((tx) => appendIn(tx, screenId, written))
+          .pipe(Effect.orDie);
+        if (appended === null) return yield* new ScreenNotFoundError({ screenId });
+        yield* announce(appended.sessionId);
+        return appended.entry;
+      });
+
+      const log = Effect.fnUntraced(function* (id: ScreenId) {
+        const rows = yield* db
+          .select()
+          .from(screenLog)
+          .where(eq(screenLog.screenId, id))
+          .orderBy(asc(screenLog.seq))
+          .pipe(Effect.orDie);
+        return rows.map(toEntry);
+      });
+
+      const lastLoggedAt = Effect.fnUntraced(function* (
+        id: ScreenId,
+        bodies: ReadonlyArray<ScreenLogBody["_tag"]>,
+      ) {
+        if (bodies.length === 0) return null;
+        const [row] = yield* db
+          .select({ at: screenLog.at })
+          .from(screenLog)
+          .where(
+            and(
+              eq(screenLog.screenId, id),
+              inArray(sql<string>`${screenLog.body}->>'_tag'`, [...bodies]),
+            ),
+          )
+          .orderBy(desc(screenLog.seq))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row?.at ?? null;
+      });
+
+      const claim = Effect.fnUntraced(function* (call: {
+        readonly screenId: ScreenId;
+        readonly callKey: string;
+        readonly args: ScreenCallArguments;
+      }) {
+        const argsSha256 = screenCallDigest(call.args);
+        const [inserted] = yield* db
+          .insert(screenCalls)
+          .values({ screenId: call.screenId, callKey: call.callKey, argsSha256 })
+          .onConflictDoNothing()
+          .returning({ callKey: screenCalls.callKey })
+          .pipe(
+            Effect.catch((cause) =>
+              isForeignKeyViolation(cause)
+                ? Effect.fail(new ScreenNotFoundError({ screenId: call.screenId }))
+                : Effect.die(cause),
+            ),
+          );
+        if (inserted !== undefined) return CLAIMED;
+        const [first] = yield* db
+          .select()
+          .from(screenCalls)
+          .where(
+            and(eq(screenCalls.screenId, call.screenId), eq(screenCalls.callKey, call.callKey)),
+          )
+          .pipe(Effect.orDie);
+        if (first === undefined)
+          return yield* Effect.die(new Error("screen call conflict without a stored row"));
+        return claimOf({ argsSha256: first.argsSha256, settled: settledOf(first) }, argsSha256);
+      });
+
+      const settle = Effect.fnUntraced(function* (call: {
+        readonly screenId: ScreenId;
+        readonly callKey: string;
+        readonly outcome: ScreenCallOutcome;
+        readonly answer: ScreenAgentAnswer | null;
+      }) {
+        const settled = yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              const where = and(
+                eq(screenCalls.screenId, call.screenId),
+                eq(screenCalls.callKey, call.callKey),
+              );
+              const [claimed] = yield* tx.select().from(screenCalls).where(where).for("update");
+              if (claimed === undefined)
+                return yield* Effect.die(new Error("settled a screen call never claimed"));
+              const before = settledOf(claimed);
+              if (before !== null) return { call: before, episodeOf: null, logged: null };
+              const { answer } = call;
+              const appended =
+                answer === null
+                  ? null
+                  : yield* appendIn(tx, call.screenId, {
+                      actor: agentActor(call.callKey, answer),
+                      body: answer.body,
+                      frame: answer.frame,
+                    });
+              const seq = appended?.entry.seq ?? null;
+              yield* tx
+                .update(screenCalls)
+                .set({ outcome: call.outcome, logSeq: seq, settledAt: yield* DateTime.nowAsDate })
+                .where(where);
+              const episode =
+                appended !== null &&
+                (yield* ensureScreenEpisode(tx, appended.sessionId, appended.entry));
+              return {
+                call: { outcome: call.outcome, seq },
+                episodeOf: episode ? appended.sessionId : null,
+                logged: appended?.sessionId ?? null,
+              };
+            }),
+          )
+          .pipe(Effect.orDie);
+        if (settled.episodeOf !== null) {
+          yield* notifyAgentConversation(db, pg, settled.episodeOf);
+        }
+        if (settled.logged !== null) yield* announce(settled.logged);
+        return settled.call;
+      });
+
+      const boot = Effect.fnUntraced(function* () {
+        const settled = yield* db
+          .update(screenCalls)
+          .set({ outcome: "outcome_unknown", settledAt: yield* DateTime.nowAsDate })
+          .where(isNull(screenCalls.outcome))
+          .returning({ callKey: screenCalls.callKey })
+          .pipe(Effect.orDie);
+        return settled.length;
+      });
+
+      return {
+        reserve,
+        byId,
+        ofSession,
+        latestForSession,
+        setLife,
+        release,
+        listHeld,
+        held,
+        control,
+        append,
+        log,
+        lastLoggedAt,
+        claim,
+        settle,
+        boot,
+      };
+    }),
+  );
+
+  static readonly layerMemory: Layer.Layer<ScreensRepo> = Layer.sync(
+    ScreensRepo,
+    makeScreensMemory,
+  );
+}

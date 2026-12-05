@@ -4,10 +4,10 @@ import type { OtlpTracer } from "effect/observability";
 import { describe, expect, it } from "vitest";
 
 import { enrichSpan } from "./enrich.ts";
-import { enabledTelemetryLayer } from "./layer.ts";
 import { telemetrySettings } from "./settings.ts";
 import { summarizeSql } from "./sql-summary.ts";
 import { resetStrayCalls } from "./stray-calls.ts";
+import { enabledTelemetryLayer } from "./telemetry-layer.ts";
 import { detachTrace } from "./trace-shape.ts";
 import { templatePath } from "./url-template.ts";
 

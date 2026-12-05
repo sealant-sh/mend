@@ -1,7 +1,7 @@
 import { Schema } from "effect";
 
 /**
- * Phone notifications (`SessionNotifierLive`, packages/jobs/src/session-notifier.ts): which news
+ * Phone notifications (`SessionNotifierLayer`, packages/jobs/src/session-notifier.ts): which news
  * about a session reaches a person's phones. A person's own setting, never an instance's or an
  * organization's.
  *

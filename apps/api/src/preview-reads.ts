@@ -7,6 +7,7 @@ import {
   SessionProcessesRepo,
 } from "@mend/db";
 import type { ServiceId, SessionId, WorktreeId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   previewStatusesOf,
   unpreparedStatusOf,
@@ -134,7 +135,7 @@ export const SlackPreviewReadsLive: Layer.Layer<
   Effect.gen(function* () {
     const { appUrl } = yield* NetworkConfig;
     const { setup } = yield* PreviewSetupConfig;
-    const reads = yield* Effect.context<PreviewReads>();
+    const reads = yield* capturedServices<PreviewReads>();
     const previews = yield* PreviewsRepo;
     return {
       forWorktree: (worktreeId) =>

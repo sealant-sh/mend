@@ -1,7 +1,7 @@
 import * as os from "node:os";
 import { Worker } from "node:worker_threads";
 
-import { Data, Deferred, Duration, Effect, Exit, Layer, Semaphore, type Scope } from "effect";
+import { Deferred, Duration, Effect, Exit, Layer, Schema, Semaphore, type Scope } from "effect";
 import * as Context from "effect/Context";
 
 import type { FramebufferRead } from "./rfb-framebuffer.ts";
@@ -37,9 +37,9 @@ export const SCREEN_WORKERS_AT_ONCE = Math.max(1, Math.min(4, os.availableParall
 export const DECODE_DEADLINE = Duration.seconds(2);
 export const ENCODE_DEADLINE = Duration.seconds(2);
 
-export class WorkerStopped extends Data.TaggedError("WorkerStopped")<{
-  readonly reason: "deadline" | "failed";
-}> {}
+export class WorkerStopped extends Schema.TaggedError<WorkerStopped>()("WorkerStopped", {
+  reason: Schema.Literals(["deadline", "failed"]),
+}) {}
 
 export interface Decoder {
   readonly decode: (bytes: Uint8Array) => Effect.Effect<FramebufferRead, WorkerStopped>;

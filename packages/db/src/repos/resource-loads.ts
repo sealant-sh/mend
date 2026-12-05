@@ -49,7 +49,88 @@ export class ResourceLoadsRepo extends Context.Service<
     ) => Effect.Effect<void>;
     readonly progress: (id: ResourceLoadId, bytes: number) => Effect.Effect<void>;
   }
->()("@mend/db/ResourceLoadsRepo") {}
+>()("@mend/db/ResourceLoadsRepo") {
+  static readonly layer: Layer.Layer<ResourceLoadsRepo, never, MendDB> = Layer.effect(
+    ResourceLoadsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+      return ResourceLoadsRepo.of({
+        begin: (row) =>
+          Effect.gen(function* () {
+            const written = yield* db
+              .insert(resourceLoads)
+              .values(row)
+              .onConflictDoNothing()
+              .returning()
+              .pipe(Effect.orDie);
+            if (written.length === 0)
+              return yield* new ResourceLoadBusy({
+                message: "a load into this database is already running",
+              });
+            return row;
+          }),
+        get: (id) =>
+          Effect.gen(function* () {
+            const [row] = yield* db
+              .select()
+              .from(resourceLoads)
+              .where(eq(resourceLoads.id, id))
+              .pipe(Effect.orDie);
+            return row === undefined ? null : yield* decode(row).pipe(Effect.orDie);
+          }),
+        latest: (projectId) =>
+          db
+            .select()
+            .from(resourceLoads)
+            .where(eq(resourceLoads.projectId, projectId))
+            .orderBy(desc(resourceLoads.createdAt), desc(resourceLoads.id))
+            .pipe(
+              Effect.orDie,
+              Effect.flatMap((rows) =>
+                Effect.forEach(rows, (row) => decode(row).pipe(Effect.orDie)),
+              ),
+              Effect.map((rows) => {
+                const seen = new Set<string>();
+                return rows.filter((row) => {
+                  const key = `${row.instanceKey}:${row.database}`;
+                  if (seen.has(key)) return false;
+                  seen.add(key);
+                  return true;
+                });
+              }),
+            ),
+        live: () =>
+          db
+            .select()
+            .from(resourceLoads)
+            .where(inArray(resourceLoads.phase, LIVE))
+            .pipe(
+              Effect.orDie,
+              Effect.flatMap((rows) =>
+                Effect.forEach(rows, (row) => decode(row).pipe(Effect.orDie)),
+              ),
+            ),
+        advance: (row, phase, patch) => {
+          if (!loadCanAdvance(row.phase, phase))
+            return Effect.die(new Error(`invalid load transition ${row.phase} to ${phase}`));
+          return db
+            .update(resourceLoads)
+            .set({ phase, ...patch })
+            .where(and(eq(resourceLoads.id, row.id), eq(resourceLoads.phase, row.phase)))
+            .pipe(Effect.orDie, Effect.asVoid);
+        },
+        progress: (id, bytesDone) =>
+          db
+            .update(resourceLoads)
+            .set({ bytesDone })
+            .where(
+              and(eq(resourceLoads.id, id), inArray(resourceLoads.phase, ["receiving", "pulling"])),
+            )
+            .pipe(Effect.orDie, Effect.asVoid),
+      });
+    }),
+  );
+}
 
 const decode = Schema.decodeUnknownEffect(StoredResourceLoad);
 const LIVE: ReadonlyArray<ResourceLoadPhase> = [
@@ -59,80 +140,3 @@ const LIVE: ReadonlyArray<ResourceLoadPhase> = [
   "installing",
   "saving",
 ];
-
-export const ResourceLoadsRepoLive: Layer.Layer<ResourceLoadsRepo, never, MendDB> = Layer.effect(
-  ResourceLoadsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    return ResourceLoadsRepo.of({
-      begin: (row) =>
-        Effect.gen(function* () {
-          const written = yield* db
-            .insert(resourceLoads)
-            .values(row)
-            .onConflictDoNothing()
-            .returning()
-            .pipe(Effect.orDie);
-          if (written.length === 0)
-            return yield* new ResourceLoadBusy({
-              message: "a load into this database is already running",
-            });
-          return row;
-        }),
-      get: (id) =>
-        Effect.gen(function* () {
-          const [row] = yield* db
-            .select()
-            .from(resourceLoads)
-            .where(eq(resourceLoads.id, id))
-            .pipe(Effect.orDie);
-          return row === undefined ? null : yield* decode(row).pipe(Effect.orDie);
-        }),
-      latest: (projectId) =>
-        db
-          .select()
-          .from(resourceLoads)
-          .where(eq(resourceLoads.projectId, projectId))
-          .orderBy(desc(resourceLoads.createdAt), desc(resourceLoads.id))
-          .pipe(
-            Effect.orDie,
-            Effect.flatMap((rows) => Effect.forEach(rows, (row) => decode(row).pipe(Effect.orDie))),
-            Effect.map((rows) => {
-              const seen = new Set<string>();
-              return rows.filter((row) => {
-                const key = `${row.instanceKey}:${row.database}`;
-                if (seen.has(key)) return false;
-                seen.add(key);
-                return true;
-              });
-            }),
-          ),
-      live: () =>
-        db
-          .select()
-          .from(resourceLoads)
-          .where(inArray(resourceLoads.phase, LIVE))
-          .pipe(
-            Effect.orDie,
-            Effect.flatMap((rows) => Effect.forEach(rows, (row) => decode(row).pipe(Effect.orDie))),
-          ),
-      advance: (row, phase, patch) => {
-        if (!loadCanAdvance(row.phase, phase))
-          return Effect.die(new Error(`invalid load transition ${row.phase} to ${phase}`));
-        return db
-          .update(resourceLoads)
-          .set({ phase, ...patch })
-          .where(and(eq(resourceLoads.id, row.id), eq(resourceLoads.phase, row.phase)))
-          .pipe(Effect.orDie, Effect.asVoid);
-      },
-      progress: (id, bytesDone) =>
-        db
-          .update(resourceLoads)
-          .set({ bytesDone })
-          .where(
-            and(eq(resourceLoads.id, id), inArray(resourceLoads.phase, ["receiving", "pulling"])),
-          )
-          .pipe(Effect.orDie, Effect.asVoid),
-    });
-  }),
-);

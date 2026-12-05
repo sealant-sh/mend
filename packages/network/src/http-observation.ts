@@ -1,4 +1,4 @@
-import { Cause, Clock, Context, Data, Effect, Exit, Layer, Option, Stream, Tracer } from "effect";
+import { Cause, Clock, Context, Effect, Exit, Layer, Option, Schema, Stream, Tracer } from "effect";
 import {
   Headers,
   HttpBody,
@@ -34,9 +34,9 @@ interface HttpObservation {
   readonly durationMillis: number;
 }
 
-class HttpRequestFailed extends Data.TaggedError("HttpRequestFailed")<{
-  readonly message: string;
-}> {}
+class HttpRequestFailed extends Schema.TaggedError<HttpRequestFailed>()("HttpRequestFailed", {
+  message: Schema.String,
+}) {}
 
 class MatchedRoute extends Context.Service<
   MatchedRoute,

@@ -5,7 +5,7 @@ import { Duration, Effect, Fiber, Layer, Redacted, type Scope, Stream } from "ef
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { listenEvents } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
 import { type BackfillTurnInput } from "../src/repos/agent-conversation.ts";
@@ -15,7 +15,7 @@ import { ConversationItemsRepo } from "../src/repos/agent-conversation/conversat
 import { ConversationTerminalTurnsRepo } from "../src/repos/agent-conversation/conversation-terminal-turns.ts";
 import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
 import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
-import { SessionPagesRepo, SessionPagesRepoLive } from "../src/repos/session-pages.ts";
+import { SessionPagesRepo } from "../src/repos/session-pages.ts";
 import { newAttempt, sendNext } from "./dispatch.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -24,9 +24,9 @@ const SCRATCH_DB = `mend_page_items_test_${process.pid}_${Date.now()}`;
 const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${SCRATCH_DB}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const reposLayer = Layer.mergeAll(SessionPagesRepoLive, AgentConversationReposLayer).pipe(
+const reposLayer = Layer.mergeAll(SessionPagesRepo.layer, AgentConversationReposLayer).pipe(
   Layer.provideMerge(
-    MendDBLive.pipe(
+    MendDB.layer.pipe(
       Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
     ),
   ),

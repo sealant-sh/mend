@@ -355,7 +355,7 @@ const runWorld = (
     }),
   );
 
-describe("SessionNotifierLive event worker", () => {
+describe("SessionNotifierLayer event worker", () => {
   it.effect("records a known terminal baseline silently and closes its listener", () =>
     runWorld(
       (world) =>

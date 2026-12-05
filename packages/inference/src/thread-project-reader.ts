@@ -249,57 +249,57 @@ export class ThreadProjectReader extends Context.Service<
       input: ThreadProjectInput,
     ) => Effect.Effect<ThreadProjectAnswer, InferenceError>;
   }
->()("@mend/inference/ThreadProjectReader") {}
+>()("@mend/inference/ThreadProjectReader") {
+  static readonly layer: Layer.Layer<ThreadProjectReader, Config.ConfigError, InferenceProvider> =
+    Layer.effect(
+      ThreadProjectReader,
+      Effect.gen(function* () {
+        const provider = yield* InferenceProvider;
+        const claudeModel = yield* Config.String("MEND_INFERENCE_SLACK_MODEL_CLAUDE").pipe(
+          Config.orElse(() => Config.succeed(CLAUDE_MODEL)),
+        );
+        const codexModel = yield* Config.String("MEND_INFERENCE_SLACK_MODEL_CODEX").pipe(
+          Config.orElse(() => Config.succeed(CODEX_MODEL)),
+        );
+        const outputSchema: Record<string, unknown> = {
+          ...Schema.toJsonSchemaDocument(Answer).schema,
+        };
 
-export const ThreadProjectReaderLive: Layer.Layer<
-  ThreadProjectReader,
-  Config.ConfigError,
-  InferenceProvider
-> = Layer.effect(
-  ThreadProjectReader,
-  Effect.gen(function* () {
-    const provider = yield* InferenceProvider;
-    const claudeModel = yield* Config.String("MEND_INFERENCE_SLACK_MODEL_CLAUDE").pipe(
-      Config.orElse(() => Config.succeed(CLAUDE_MODEL)),
-    );
-    const codexModel = yield* Config.String("MEND_INFERENCE_SLACK_MODEL_CODEX").pipe(
-      Config.orElse(() => Config.succeed(CODEX_MODEL)),
-    );
-    const outputSchema: Record<string, unknown> = {
-      ...Schema.toJsonSchemaDocument(Answer).schema,
-    };
-
-    const read = Effect.fn("ThreadProjectReader.read")(function* (input: ThreadProjectInput) {
-      if (input.candidates.length === 0) return NO_THREAD_PROJECT;
-      const attempt = (arm: { readonly provider: "claude" | "codex"; readonly model: string }) =>
-        provider.respond({
-          context: "slack-project",
-          system: SYSTEM,
-          prompt: prompt(input),
-          outputSchema,
-          provider: arm.provider,
-          model: arm.model,
-          maxRounds: 1,
+        const read = Effect.fn("ThreadProjectReader.read")(function* (input: ThreadProjectInput) {
+          if (input.candidates.length === 0) return NO_THREAD_PROJECT;
+          const attempt = (arm: {
+            readonly provider: "claude" | "codex";
+            readonly model: string;
+          }) =>
+            provider.respond({
+              context: "slack-project",
+              system: SYSTEM,
+              prompt: prompt(input),
+              outputSchema,
+              provider: arm.provider,
+              model: arm.model,
+              maxRounds: 1,
+            });
+          const answer = yield* attempt({ provider: "claude", model: claudeModel }).pipe(
+            Effect.catch((error) =>
+              isUnusableAccountError(error)
+                ? attempt({ provider: "codex", model: codexModel })
+                : Effect.fail(error),
+            ),
+          );
+          const decoded = yield* Schema.decodeUnknownEffect(Answer)(answer).pipe(
+            Effect.mapError(
+              (error) =>
+                new InferenceError({
+                  message: `the thread's project did not match its schema: ${error.message}`,
+                  cause: error,
+                }),
+            ),
+          );
+          return checkThreadProjectAnswer(input, decoded);
         });
-      const answer = yield* attempt({ provider: "claude", model: claudeModel }).pipe(
-        Effect.catch((error) =>
-          isUnusableAccountError(error)
-            ? attempt({ provider: "codex", model: codexModel })
-            : Effect.fail(error),
-        ),
-      );
-      const decoded = yield* Schema.decodeUnknownEffect(Answer)(answer).pipe(
-        Effect.mapError(
-          (error) =>
-            new InferenceError({
-              message: `the thread's project did not match its schema: ${error.message}`,
-              cause: error,
-            }),
-        ),
-      );
-      return checkThreadProjectAnswer(input, decoded);
-    });
 
-    return { read };
-  }),
-);
+        return { read };
+      }),
+    );
+}

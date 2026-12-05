@@ -229,7 +229,7 @@ export const workspaceProcessUserObstacleOf = (
 export const CONTROL_PLANE_UNREADABLE =
   "the Sealant control plane could not be asked whether it runs processes as a user";
 
-export const PersonLayoutPlatformLive: Layer.Layer<
+export const PersonLayoutPlatformLayer: Layer.Layer<
   PersonLayoutPlatform,
   never,
   SealantClients | SealantPlatformServices

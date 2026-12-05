@@ -7,7 +7,7 @@ import { describe, expect } from "vitest";
 
 import { SealantClients, toWorkspaceRuntimes } from "./client.ts";
 import { SealantPlatformError } from "./errors.ts";
-import { WorkspaceRuntimesReport, WorkspaceRuntimesReportLive } from "./workspace-runtimes.ts";
+import { WorkspaceRuntimesReport } from "./workspace-runtimes.ts";
 
 /** sealant's wire answer, as the SDK hands it over: plain objects, not Mend's classes. */
 const sdkReport: SdkWorkspaceRuntimes = JSON.parse(
@@ -16,7 +16,7 @@ const sdkReport: SdkWorkspaceRuntimes = JSON.parse(
 
 const reportOver = (answers: Array<"answer" | "fail">) => {
   const asked = { count: 0 };
-  const layer = WorkspaceRuntimesReportLive.pipe(
+  const layer = WorkspaceRuntimesReport.layer.pipe(
     Layer.provide(
       Layer.mock(SealantClients, {
         connectedAccounts: () => {

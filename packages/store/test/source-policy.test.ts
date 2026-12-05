@@ -303,7 +303,7 @@ describe("pinning a checked remote (DNS rebinding)", () => {
     try {
       const script = `
         import { Effect } from ${JSON.stringify(pathToFileURL(createRequire(import.meta.url).resolve("effect")).href)};
-        import { SourcePolicy, SourcePolicyLive } from ${JSON.stringify(new URL("../src/source-policy.ts", import.meta.url).href)};
+        import { SourcePolicy } from ${JSON.stringify(new URL("../src/source-policy.ts", import.meta.url).href)};
         import { noSignerGitEnv } from ${JSON.stringify(new URL("../src/git-auth.ts", import.meta.url).href)};
         import { git } from ${JSON.stringify(new URL("../src/git.ts", import.meta.url).href)};
         const result = await Effect.runPromise(Effect.gen(function* () {
@@ -319,7 +319,7 @@ describe("pinning a checked remote (DNS rebinding)", () => {
             redirects: yield* git(["config", "--get-urlmatch", "http.followRedirects", source], process.cwd(), pinned),
             resetCA: yield* read("http.sslCAInfo", policy.pinnedEnv(checked, { GIT_CONFIG_COUNT: "0", GIT_CONFIG_PARAMETERS: "" }), [1]),
           };
-        }).pipe(Effect.provide(SourcePolicyLive)));
+        }).pipe(Effect.provide(SourcePolicy.layer)));
         process.stdout.write(JSON.stringify(result));
       `;
       const stdout = await new Promise<string>((resolve, reject) => {

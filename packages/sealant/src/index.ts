@@ -1,6 +1,7 @@
 export * from "./accounts.ts";
 export * from "./boat-accounts.ts";
 export * from "./client.ts";
+export * from "./principal-platform-layer.ts";
 export { imageBuildFailure, platformErrorCode, toPlatformError } from "./platform-call.ts";
 export * from "./platform-captures.ts";
 export * from "./platform-control-plane.ts";

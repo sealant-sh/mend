@@ -4,19 +4,17 @@ import * as path from "node:path";
 
 import { PgClient } from "@effect/sql-pg";
 import {
-  MendDBLive,
   ScreensRepo,
-  ScreensRepoLive,
   SessionChannelTokensRepo,
-  SessionChannelTokensRepoMemory,
   SessionProcessesRepo,
   SessionProcessReposLayer,
-  UsersRepoLive,
   migrations,
+  MendDB,
+  UsersRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { SealantWorkspaceId, SessionId, SessionProcessId, ViewerConnectionId } from "@mend/domain";
-import { BlobStoreFsLive, DeploymentConfig, StoreConfig } from "@mend/store";
+import { DeploymentConfig, StoreConfig, BlobStore } from "@mend/store";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -64,7 +62,7 @@ const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   );
 
 const world = makeScreenWorld();
-const dbLayer = MendDBLive.pipe(
+const dbLayer = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
 );
 const registry = SessionChannelRegistryLive;
@@ -76,7 +74,7 @@ const deployment = Layer.succeed(DeploymentConfig, {
 const screens = ScreensLive.pipe(
   Layer.provide(screenHostLayer(world)),
   Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world)))),
-  Layer.provide(BlobStoreFsLive(path.join(scratch, "blobs"))),
+  Layer.provide(BlobStore.layerFs(path.join(scratch, "blobs"))),
   Layer.provide(ScreenWorkersLive),
 );
 /** The process that serves HTTP: one `Screens`, and Mend's MCP server asking it. */
@@ -94,11 +92,15 @@ const appLayer = Layer.mergeAll(
     Layer.provide(AccessPoliciesStandard),
     Layer.provide(Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") })),
     Layer.provideMerge(screens),
-    Layer.provide(UsersRepoLive),
+    Layer.provide(UsersRepo.layer),
   ),
 ).pipe(
   Layer.provideMerge(
-    Layer.mergeAll(ScreensRepoLive, SessionProcessReposLayer, SessionChannelTokensRepoMemory),
+    Layer.mergeAll(
+      ScreensRepo.layer,
+      SessionProcessReposLayer,
+      SessionChannelTokensRepo.layerMemory,
+    ),
   ),
   Layer.provideMerge(dbLayer),
 );
@@ -216,7 +218,7 @@ beforeAll(async () => {
         sessionId: SESSION,
         workspaceId: SealantWorkspaceId.make("ws-1"),
       });
-    }).pipe(Effect.provide(Layer.provideMerge(ScreensRepoLive, dbLayer)), Effect.scoped),
+    }).pipe(Effect.provide(Layer.provideMerge(ScreensRepo.layer, dbLayer)), Effect.scoped),
   );
   world.screenProcess.set(SESSION, SCREEN_PROCESS);
 }, 120_000);

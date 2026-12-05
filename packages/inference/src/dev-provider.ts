@@ -20,7 +20,11 @@ const MAX_TOOL_TURNS = 12;
  *
  * Requires ANTHROPIC_API_KEY; model via MEND_DEV_INFERENCE_MODEL.
  */
-export const devDirectProviderLayer = Layer.effect(
+export const devDirectProviderLayer: Layer.Layer<
+  InferenceProvider,
+  Config.ConfigError,
+  InferenceCallsRepo
+> = Layer.effect(
   InferenceProvider,
   Effect.gen(function* () {
     const audit = yield* InferenceCallsRepo;

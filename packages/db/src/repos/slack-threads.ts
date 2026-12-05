@@ -128,189 +128,189 @@ export class SlackThreadsRepo extends Context.Service<
       readonly limit: number;
     }) => Effect.Effect<ReadonlyArray<SlackOwnedSession>>;
   }
->()("@mend/db/SlackThreadsRepo") {}
+>()("@mend/db/SlackThreadsRepo") {
+  static readonly layer: Layer.Layer<SlackThreadsRepo, never, MendDB> = Layer.effect(
+    SlackThreadsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
 
-export const SlackThreadsRepoLive: Layer.Layer<SlackThreadsRepo, never, MendDB> = Layer.effect(
-  SlackThreadsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
+      const record = Effect.fnUntraced(function* (input: NewSlackThreadSession) {
+        const [row] = yield* db.insert(slackThreads).values(input).returning().pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error("slack thread insert returned no row"));
+        return row;
+      });
 
-    const record = Effect.fnUntraced(function* (input: NewSlackThreadSession) {
-      const [row] = yield* db.insert(slackThreads).values(input).returning().pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("slack thread insert returned no row"));
-      return row;
-    });
+      const latestInThread = Effect.fnUntraced(function* (thread: SlackThreadRef) {
+        const [row] = yield* db
+          .select()
+          .from(slackThreads)
+          .where(
+            and(
+              eq(slackThreads.teamId, thread.teamId),
+              eq(slackThreads.channelId, thread.channelId),
+              eq(slackThreads.threadTs, thread.threadTs),
+            ),
+          )
+          .orderBy(desc(slackThreads.createdAt), desc(slackThreads.sessionId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row ?? null;
+      });
 
-    const latestInThread = Effect.fnUntraced(function* (thread: SlackThreadRef) {
-      const [row] = yield* db
-        .select()
-        .from(slackThreads)
-        .where(
-          and(
-            eq(slackThreads.teamId, thread.teamId),
-            eq(slackThreads.channelId, thread.channelId),
-            eq(slackThreads.threadTs, thread.threadTs),
-          ),
-        )
-        .orderBy(desc(slackThreads.createdAt), desc(slackThreads.sessionId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row ?? null;
-    });
+      const forSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const [row] = yield* db
+          .select()
+          .from(slackThreads)
+          .where(eq(slackThreads.sessionId, sessionId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row ?? null;
+      });
 
-    const forSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select()
-        .from(slackThreads)
-        .where(eq(slackThreads.sessionId, sessionId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row ?? null;
-    });
+      const setStatusTs = Effect.fnUntraced(function* (
+        sessionId: SessionId,
+        statusTs: string,
+        reported: SlackReportedStatus,
+      ) {
+        yield* db
+          .update(slackThreads)
+          .set({ statusTs, reportedState: reported.state, reportedStatus: reported.status })
+          .where(eq(slackThreads.sessionId, sessionId))
+          .pipe(Effect.orDie);
+      });
 
-    const setStatusTs = Effect.fnUntraced(function* (
-      sessionId: SessionId,
-      statusTs: string,
-      reported: SlackReportedStatus,
-    ) {
-      yield* db
-        .update(slackThreads)
-        .set({ statusTs, reportedState: reported.state, reportedStatus: reported.status })
-        .where(eq(slackThreads.sessionId, sessionId))
-        .pipe(Effect.orDie);
-    });
+      const claimStatus = Effect.fnUntraced(function* (
+        sessionId: SessionId,
+        from: { readonly state: SlackSessionState | null; readonly status: string | null },
+        to: SlackReportedStatus,
+      ) {
+        const moved = yield* db
+          .update(slackThreads)
+          .set({ reportedState: to.state, reportedStatus: to.status })
+          .where(
+            and(
+              eq(slackThreads.sessionId, sessionId),
+              isNotNull(slackThreads.statusTs),
+              from.state === null
+                ? isNull(slackThreads.reportedState)
+                : eq(slackThreads.reportedState, from.state),
+              from.status === null
+                ? isNull(slackThreads.reportedStatus)
+                : eq(slackThreads.reportedStatus, from.status),
+            ),
+          )
+          .returning({ sessionId: slackThreads.sessionId })
+          .pipe(Effect.orDie);
+        return moved.length === 1;
+      });
 
-    const claimStatus = Effect.fnUntraced(function* (
-      sessionId: SessionId,
-      from: { readonly state: SlackSessionState | null; readonly status: string | null },
-      to: SlackReportedStatus,
-    ) {
-      const moved = yield* db
-        .update(slackThreads)
-        .set({ reportedState: to.state, reportedStatus: to.status })
-        .where(
-          and(
-            eq(slackThreads.sessionId, sessionId),
-            isNotNull(slackThreads.statusTs),
-            from.state === null
-              ? isNull(slackThreads.reportedState)
-              : eq(slackThreads.reportedState, from.state),
-            from.status === null
-              ? isNull(slackThreads.reportedStatus)
-              : eq(slackThreads.reportedStatus, from.status),
-          ),
-        )
-        .returning({ sessionId: slackThreads.sessionId })
-        .pipe(Effect.orDie);
-      return moved.length === 1;
-    });
+      const ownsRequestReaction = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const [own] = yield* db
+          .select({
+            teamId: slackThreads.teamId,
+            channelId: slackThreads.channelId,
+            requestTs: slackThreads.requestTs,
+          })
+          .from(slackThreads)
+          .where(eq(slackThreads.sessionId, sessionId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (own === undefined) return false;
+        const [latest] = yield* db
+          .select({ sessionId: slackThreads.sessionId })
+          .from(slackThreads)
+          .where(
+            and(
+              eq(slackThreads.teamId, own.teamId),
+              eq(slackThreads.channelId, own.channelId),
+              eq(slackThreads.requestTs, own.requestTs),
+            ),
+          )
+          .orderBy(desc(slackThreads.createdAt), desc(slackThreads.sessionId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return latest?.sessionId === sessionId;
+      });
 
-    const ownsRequestReaction = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [own] = yield* db
-        .select({
-          teamId: slackThreads.teamId,
-          channelId: slackThreads.channelId,
-          requestTs: slackThreads.requestTs,
-        })
-        .from(slackThreads)
-        .where(eq(slackThreads.sessionId, sessionId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (own === undefined) return false;
-      const [latest] = yield* db
-        .select({ sessionId: slackThreads.sessionId })
-        .from(slackThreads)
-        .where(
-          and(
-            eq(slackThreads.teamId, own.teamId),
-            eq(slackThreads.channelId, own.channelId),
-            eq(slackThreads.requestTs, own.requestTs),
-          ),
-        )
-        .orderBy(desc(slackThreads.createdAt), desc(slackThreads.sessionId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return latest?.sessionId === sessionId;
-    });
+      const source = alias(agentSessions, "source");
+      const sessionsReached = Effect.fnUntraced(function* (
+        by:
+          | { readonly worktreeId: WorktreeId }
+          | { readonly worktreeOf: SessionId }
+          | { readonly projectId: ProjectId },
+      ) {
+        const reached =
+          "worktreeId" in by
+            ? eq(agentSessions.worktreeId, by.worktreeId)
+            : "worktreeOf" in by
+              ? inArray(
+                  agentSessions.worktreeId,
+                  db
+                    .select({ worktreeId: source.worktreeId })
+                    .from(source)
+                    .where(eq(source.id, by.worktreeOf)),
+                )
+              : eq(agentSessions.projectId, by.projectId);
+        const rows = yield* db
+          .select({ sessionId: slackThreads.sessionId })
+          .from(slackThreads)
+          .innerJoin(agentSessions, eq(agentSessions.id, slackThreads.sessionId))
+          .where(reached)
+          .orderBy(slackThreads.sessionId)
+          .pipe(Effect.orDie);
+        return rows.map((row) => row.sessionId);
+      });
 
-    const source = alias(agentSessions, "source");
-    const sessionsReached = Effect.fnUntraced(function* (
-      by:
-        | { readonly worktreeId: WorktreeId }
-        | { readonly worktreeOf: SessionId }
-        | { readonly projectId: ProjectId },
-    ) {
-      const reached =
-        "worktreeId" in by
-          ? eq(agentSessions.worktreeId, by.worktreeId)
-          : "worktreeOf" in by
-            ? inArray(
-                agentSessions.worktreeId,
-                db
-                  .select({ worktreeId: source.worktreeId })
-                  .from(source)
-                  .where(eq(source.id, by.worktreeOf)),
-              )
-            : eq(agentSessions.projectId, by.projectId);
-      const rows = yield* db
-        .select({ sessionId: slackThreads.sessionId })
-        .from(slackThreads)
-        .innerJoin(agentSessions, eq(agentSessions.id, slackThreads.sessionId))
-        .where(reached)
-        .orderBy(slackThreads.sessionId)
-        .pipe(Effect.orDie);
-      return rows.map((row) => row.sessionId);
-    });
+      const claimPost = Effect.fnUntraced(function* (sessionId: SessionId, key: string) {
+        const inserted = yield* db
+          .insert(slackThreadPosts)
+          .values({ sessionId, key })
+          .onConflictDoNothing()
+          .returning({ key: slackThreadPosts.key })
+          .pipe(Effect.orDie);
+        return inserted.length === 1;
+      });
 
-    const claimPost = Effect.fnUntraced(function* (sessionId: SessionId, key: string) {
-      const inserted = yield* db
-        .insert(slackThreadPosts)
-        .values({ sessionId, key })
-        .onConflictDoNothing()
-        .returning({ key: slackThreadPosts.key })
-        .pipe(Effect.orDie);
-      return inserted.length === 1;
-    });
+      const listForOwner = Effect.fnUntraced(function* (input: {
+        readonly teamId: string;
+        readonly ownerUserId: string;
+        readonly limit: number;
+      }) {
+        const rows = yield* db
+          .select({
+            ...getTableColumns(slackThreads),
+            projectId: agentSessions.projectId,
+            label: agentSessions.label,
+            harness: agentSessions.harness,
+            branch: agentSessions.branch,
+            status: agentSessions.status,
+          })
+          .from(slackThreads)
+          .innerJoin(agentSessions, eq(agentSessions.id, slackThreads.sessionId))
+          .where(
+            and(
+              eq(slackThreads.teamId, input.teamId),
+              eq(agentSessions.ownerUserId, input.ownerUserId),
+            ),
+          )
+          .orderBy(desc(slackThreads.createdAt), desc(slackThreads.sessionId))
+          .limit(input.limit)
+          .pipe(Effect.orDie);
+        return rows;
+      });
 
-    const listForOwner = Effect.fnUntraced(function* (input: {
-      readonly teamId: string;
-      readonly ownerUserId: string;
-      readonly limit: number;
-    }) {
-      const rows = yield* db
-        .select({
-          ...getTableColumns(slackThreads),
-          projectId: agentSessions.projectId,
-          label: agentSessions.label,
-          harness: agentSessions.harness,
-          branch: agentSessions.branch,
-          status: agentSessions.status,
-        })
-        .from(slackThreads)
-        .innerJoin(agentSessions, eq(agentSessions.id, slackThreads.sessionId))
-        .where(
-          and(
-            eq(slackThreads.teamId, input.teamId),
-            eq(agentSessions.ownerUserId, input.ownerUserId),
-          ),
-        )
-        .orderBy(desc(slackThreads.createdAt), desc(slackThreads.sessionId))
-        .limit(input.limit)
-        .pipe(Effect.orDie);
-      return rows;
-    });
-
-    return {
-      record,
-      latestInThread,
-      forSession,
-      setStatusTs,
-      claimStatus,
-      ownsRequestReaction,
-      sessionsReached,
-      claimPost,
-      listForOwner,
-    };
-  }),
-);
+      return {
+        record,
+        latestInThread,
+        forSession,
+        setStatusTs,
+        claimStatus,
+        ownsRequestReaction,
+        sessionsReached,
+        claimPost,
+        listForOwner,
+      };
+    }),
+  );
+}

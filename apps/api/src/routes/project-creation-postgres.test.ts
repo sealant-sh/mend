@@ -9,30 +9,29 @@ import { Auth } from "@mend/auth";
 import {
   AuditEventsRepo,
   HotWorkspacesRepo,
-  InstanceRolesRepoLive,
-  MendDBLive,
   migrations,
   OrganizationsRepo,
   OrganizationMembersRepo,
   OrganizationReposLayer,
-  OrganizationSettingsRepoLive,
-  SettingsRepoLive,
   ProjectsRepo,
   ProjectReposLayer,
   ResourcesRepo,
   ServiceForwardsRepo,
-  ServicesRepoLive,
   SessionProcessReposLayer,
   SessionRepositoriesRepo,
-  ImportedConversationsRepoLive,
   SessionReposLayer,
-  SkillsRepoLive,
-  UserGitAccessRepoLive,
   UserGitAuthorRepo,
-  UserGitAuthorRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
-  EventPublisherLive,
+  InstanceRolesRepo,
+  MendDB,
+  OrganizationSettingsRepo,
+  SettingsRepo,
+  ServicesRepo,
+  ImportedConversationsRepo,
+  SkillsRepo,
+  UserGitAccessRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
+  EventPublisher,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/domain";
@@ -119,7 +118,7 @@ const authLayer: Layer.Layer<Auth> = Layer.succeed(Auth, {
 const storeRoot = fs.mkdtempSync(path.join(os.tmpdir(), "mend-project-creation-"));
 
 const databaseLayer = (startupParameters?: Readonly<Record<string, string>>) =>
-  MendDBLive.pipe(
+  MendDB.layer.pipe(
     Layer.provideMerge(
       PgClient.layer({
         url: Redacted.make(databaseUrl.toString()),
@@ -131,19 +130,19 @@ const databaseLayer = (startupParameters?: Readonly<Record<string, string>>) =>
   );
 const repos = Layer.mergeAll(
   ProjectReposLayer,
-  OrganizationSettingsRepoLive,
-  SettingsRepoLive,
+  OrganizationSettingsRepo.layer,
+  SettingsRepo.layer,
   workspaceRuntimesReportOf(DOCKER_AND_BOAT),
   OrganizationReposLayer,
-  UserGitAuthorRepoLive,
-  UserGitAccessRepoLive,
-  InstanceRolesRepoLive,
-  ImportedConversationsRepoLive,
+  UserGitAuthorRepo.layer,
+  UserGitAccessRepo.layer,
+  InstanceRolesRepo.layer,
+  ImportedConversationsRepo.layer,
   SessionReposLayer,
-  SkillsRepoLive,
-  WorktreesRepoLive,
-  WorktreeChangesRepoLive,
-  ServicesRepoLive,
+  SkillsRepo.layer,
+  WorktreesRepo.layer,
+  WorktreeChangesRepo.layer,
+  ServicesRepo.layer,
   SessionProcessReposLayer,
 );
 const unused = Layer.mergeAll(
@@ -191,7 +190,7 @@ const dependencies = (startupParameters?: Readonly<Record<string, string>>) =>
     Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
     ProjectAccessLive,
     ProjectCreationLive,
-    AdoptionsLive.pipe(Layer.provide(EventPublisherLive)),
+    AdoptionsLive.pipe(Layer.provide(EventPublisher.layer)),
   ).pipe(
     Layer.provideMerge(
       Layer.mergeAll(

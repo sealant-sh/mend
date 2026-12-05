@@ -3,15 +3,13 @@ import { buffer } from "node:stream/consumers";
 
 import { PgClient } from "@effect/sql-pg";
 import {
-  MendDBLive,
   migrations,
   ProofArtifactsRepo,
-  ProofArtifactsRepoLive,
   ProjectReposLayer,
-  SlackInstallsRepoLive,
   SlackProofDeliveriesRepo,
-  SlackProofDeliveriesRepoLive,
-  SlackThreadsRepoLive,
+  MendDB,
+  SlackInstallsRepo,
+  SlackThreadsRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -32,11 +30,11 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { JobRunner, JobEnqueueError, type JobSpec } from "../src/job-runner.ts";
 import {
-  ProofArtifactsWithSlackDeliveryLive,
+  ProofArtifactsWithSlackDeliveryLayer,
   reconcileSlackProof,
   runSlackProof,
   slackProofJob,
-  SlackProofWorkerLive,
+  SlackProofWorkerLayer,
 } from "../src/slack-proof-jobs.ts";
 
 const postgres = postgresTestConfig();
@@ -45,12 +43,12 @@ const databaseUrl = new URL(postgres.adminUrl);
 databaseUrl.pathname = `/${database}`;
 const pg = PgClient.layer({ url: Redacted.make(databaseUrl.toString()), maxConnections: 4 });
 const repositories = Layer.mergeAll(
-  ProofArtifactsRepoLive,
+  ProofArtifactsRepo.layer,
   ProjectReposLayer,
-  SlackInstallsRepoLive,
-  SlackProofDeliveriesRepoLive,
-  SlackThreadsRepoLive,
-).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pg))));
+  SlackInstallsRepo.layer,
+  SlackProofDeliveriesRepo.layer,
+  SlackThreadsRepo.layer,
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pg))));
 const admin = (query: string) =>
   Effect.runPromise(
     Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(query)).pipe(
@@ -172,7 +170,7 @@ const fixture = () => {
             new SecretCipherError({ operation: "decrypt", message: "invalid test token" }),
           ),
   });
-  const layer = ProofArtifactsWithSlackDeliveryLive.pipe(
+  const layer = ProofArtifactsWithSlackDeliveryLayer.pipe(
     Layer.provideMerge(Layer.mergeAll(repositories, queue, slackLayer, blobs, cipher)),
   );
   return {
@@ -262,7 +260,7 @@ describe.skipIf(postgres.skip)("Slack proof jobs with Postgres and fake Slack", 
     await Effect.runPromise(
       Effect.gen(function* () {
         yield* h.prepare;
-        yield* Layer.build(SlackProofWorkerLive);
+        yield* Layer.build(SlackProofWorkerLayer);
         const handler = h.handlers.get("slack-deliver-proof");
         if (handler === undefined) return yield* Effect.die("worker not registered");
         const repo = yield* ProofArtifactsRepo;

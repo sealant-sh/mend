@@ -6,10 +6,11 @@ import { Deferred, Effect, Fiber, Layer, Option, Redacted, Stream } from "effect
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 import { type WebSocket, WebSocketServer } from "ws";
 
-import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
+import { SealantClients } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
 import { PrincipalSealantProcesses } from "./platform-processes.ts";
+import { PrincipalSealantPlatformLayer } from "./principal-platform-layer.ts";
 import { asSealantUser } from "./principal.ts";
 import { SealantSdkLayer } from "./sdk.ts";
 
@@ -77,8 +78,8 @@ beforeEach(() => {
 });
 
 const platform = () =>
-  PrincipalSealantPlatformLive.pipe(
-    Layer.provide(SealantClientsLive),
+  PrincipalSealantPlatformLayer.pipe(
+    Layer.provide(SealantClients.layer),
     Layer.provide(SealantSdkLayer),
     Layer.provide(
       Layer.succeed(SealantEnv, {

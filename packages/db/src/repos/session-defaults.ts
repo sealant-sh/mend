@@ -9,28 +9,6 @@ import { userSessionDefaults } from "../schema/workbench.ts";
 const decodeDefaults = Schema.decodeUnknownEffect(SessionDefaults);
 const encodeDefaults = Schema.encodeEffect(SessionDefaults);
 
-/**
- * A person's new-session defaults (`SessionDefaults`): the agent, model and effort the composer
- * picks first, on every device they sign in from.
- */
-export class SessionDefaultsRepo extends Context.Service<
-  SessionDefaultsRepo,
-  {
-    /** The person's defaults; none chosen when they never saved any. */
-    readonly forUser: (userId: string) => Effect.Effect<SessionDefaults>;
-    readonly set: (userId: string, defaults: SessionDefaults) => Effect.Effect<SessionDefaults>;
-    /**
-     * Keep `defaults` only if the person has none saved yet, and answer what is saved and whether
-     * these were kept: a browser that kept defaults of its own before they moved here hands them
-     * over once, and a second browser doing the same later changes nothing.
-     */
-    readonly adopt: (
-      userId: string,
-      defaults: SessionDefaults,
-    ) => Effect.Effect<{ readonly saved: SessionDefaults; readonly adopted: boolean }>;
-  }
->()("@mend/db/SessionDefaultsRepo") {}
-
 const make: Effect.Effect<SessionDefaultsRepo["Service"], never, MendDB> = Effect.gen(function* () {
   const db = yield* MendDB;
 
@@ -83,5 +61,29 @@ const make: Effect.Effect<SessionDefaultsRepo["Service"], never, MendDB> = Effec
   return { forUser, set, adopt };
 });
 
-export const SessionDefaultsRepoLive: Layer.Layer<SessionDefaultsRepo, never, MendDB> =
-  Layer.effect(SessionDefaultsRepo, make);
+/**
+ * A person's new-session defaults (`SessionDefaults`): the agent, model and effort the composer
+ * picks first, on every device they sign in from.
+ */
+export class SessionDefaultsRepo extends Context.Service<
+  SessionDefaultsRepo,
+  {
+    /** The person's defaults; none chosen when they never saved any. */
+    readonly forUser: (userId: string) => Effect.Effect<SessionDefaults>;
+    readonly set: (userId: string, defaults: SessionDefaults) => Effect.Effect<SessionDefaults>;
+    /**
+     * Keep `defaults` only if the person has none saved yet, and answer what is saved and whether
+     * these were kept: a browser that kept defaults of its own before they moved here hands them
+     * over once, and a second browser doing the same later changes nothing.
+     */
+    readonly adopt: (
+      userId: string,
+      defaults: SessionDefaults,
+    ) => Effect.Effect<{ readonly saved: SessionDefaults; readonly adopted: boolean }>;
+  }
+>()("@mend/db/SessionDefaultsRepo") {
+  static readonly layer: Layer.Layer<SessionDefaultsRepo, never, MendDB> = Layer.effect(
+    SessionDefaultsRepo,
+    make,
+  );
+}

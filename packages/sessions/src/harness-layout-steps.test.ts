@@ -4,7 +4,6 @@ import {
   type HarnessLayoutsMemoryState,
   OrganizationMembersRepo,
   SessionChannelTokensRepo,
-  SessionChannelTokensRepoMemory,
   WRITE_TOKEN_TTL_MS,
   harnessLayoutReposMemory,
   makeHarnessLayoutsMemoryState,
@@ -2828,7 +2827,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
 
 /** Runs `body` over the memory token store (`homeForWrite`'s tests). */
 const run = <A, E>(body: Effect.Effect<A, E, SessionChannelTokensRepo>) =>
-  Effect.runPromise(body.pipe(Effect.provide(SessionChannelTokensRepoMemory)));
+  Effect.runPromise(body.pipe(Effect.provide(SessionChannelTokensRepo.layerMemory)));
 
 /**
  * A one-off write's home and token (mend#615 review 2, findings 615-r2-2 and 615-r2-3): each write's

@@ -1,5 +1,5 @@
 import { PgClient } from "@effect/sql-pg";
-import { migrations, RemovalFencesRepo, RemovalFencesRepoLive } from "@mend/db";
+import { migrations, RemovalFencesRepo } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import type { Project, Session, Worktree } from "@mend/domain/workbench";
 import { Effect, Layer, ManagedRuntime, Redacted } from "effect";
@@ -33,7 +33,7 @@ export const removalDatabase = async (world: {
     );
   await admin(`CREATE DATABASE ${name}`);
   const runtime = ManagedRuntime.make(
-    RemovalFencesRepoLive.pipe(Layer.provideMerge(pgLayer(url.toString()))),
+    RemovalFencesRepo.layer.pipe(Layer.provideMerge(pgLayer(url.toString()))),
   );
   const drop = async () => {
     await runtime.dispose();

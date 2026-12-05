@@ -4,14 +4,9 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  type SetupClaim,
-  type SetupClaimRequest,
-  SetupRunsRepo,
-  SetupRunsRepoLive,
-} from "../src/repos/setup-runs.ts";
+import { type SetupClaim, type SetupClaimRequest, SetupRunsRepo } from "../src/repos/setup-runs.ts";
 import { uniqueViolationConstraint } from "../src/repos/unique-violation.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -24,9 +19,9 @@ const scratchUrl = (() => {
   return url.toString();
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const reposLayer = SetupRunsRepoLive.pipe(
+const reposLayer = SetupRunsRepo.layer.pipe(
   Layer.provideMerge(
-    MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) }))),
+    MendDB.layer.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) }))),
   ),
 );
 

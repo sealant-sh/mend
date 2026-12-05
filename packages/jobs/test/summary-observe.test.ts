@@ -46,7 +46,7 @@ import { buildManifest, uploadObjects } from "@mend/store/testing";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { SummaryObserver, SummaryObserverLive } from "../src/summary-observe.ts";
+import { SummaryObserver } from "../src/summary-observe.ts";
 
 /**
  * The observed pass (ADR-0002 "Review"): a posted summary is `claimed` until a runner recomputes
@@ -58,7 +58,7 @@ describe("summary-observe", () => {
   const runtime = CaptureRuntimeLive.pipe(Layer.provide(world.layer));
   const reads = WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer));
   const layer = Layer.mergeAll(
-    SummaryObserverLive.pipe(
+    SummaryObserver.layer.pipe(
       Layer.provide(runtime),
       Layer.provide(reads),
       Layer.provide(world.layer),
@@ -369,7 +369,7 @@ const observationHarness = () => {
       ),
     ),
   );
-  const layer = SummaryObserverLive.pipe(
+  const layer = SummaryObserver.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         runtime,

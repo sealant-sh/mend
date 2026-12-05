@@ -47,7 +47,11 @@ export class Dispatcher extends Context.Service<
     readonly run: () => Effect.Effect<void>;
   }
 >()("@mend/jobs/Dispatcher") {
-  static readonly layer = Layer.effect(
+  static readonly layer: Layer.Layer<
+    Dispatcher,
+    Config.ConfigError,
+    IssuesRepo | RunStarter | SettingsRepo
+  > = Layer.effect(
     Dispatcher,
     Effect.gen(function* () {
       const issues = yield* IssuesRepo;

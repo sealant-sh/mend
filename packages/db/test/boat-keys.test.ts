@@ -5,9 +5,9 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { BoatKeysRepo, BoatKeysRepoLive } from "../src/repos/boat-keys.ts";
+import { BoatKeysRepo } from "../src/repos/boat-keys.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -19,9 +19,9 @@ const scratchUrl = (() => {
   return url.toString();
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const reposLayer = BoatKeysRepoLive.pipe(
+const reposLayer = BoatKeysRepo.layer.pipe(
   Layer.provideMerge(
-    MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) }))),
+    MendDB.layer.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) }))),
   ),
 );
 

@@ -20,21 +20,24 @@ export class UserEvents extends Context.Service<
     readonly changed: (userId: string, facet: UserEventFacet) => Effect.Effect<void>;
     readonly leftOrganization: (userId: string, organizationId: string) => Effect.Effect<void>;
   }
->()("@mend/db/UserEvents") {}
+>()("@mend/db/UserEvents") {
+  static readonly layer: Layer.Layer<UserEvents, never, PgClient.PgClient> = Layer.effect(
+    UserEvents,
+    Effect.gen(function* () {
+      const sql = yield* PgClient.PgClient;
 
-export const UserEventsLive: Layer.Layer<UserEvents, never, PgClient.PgClient> = Layer.effect(
-  UserEvents,
-  Effect.gen(function* () {
-    const sql = yield* PgClient.PgClient;
+      const changed = Effect.fnUntraced(function* (userId: string, facet: UserEventFacet) {
+        yield* notifyEvent(sql, { type: "user", userId, facet });
+      });
 
-    const changed = Effect.fnUntraced(function* (userId: string, facet: UserEventFacet) {
-      yield* notifyEvent(sql, { type: "user", userId, facet });
-    });
+      const leftOrganization = Effect.fnUntraced(function* (
+        userId: string,
+        organizationId: string,
+      ) {
+        yield* notifyEvent(sql, { type: "user", userId, facet: "access", organizationId });
+      });
 
-    const leftOrganization = Effect.fnUntraced(function* (userId: string, organizationId: string) {
-      yield* notifyEvent(sql, { type: "user", userId, facet: "access", organizationId });
-    });
-
-    return { changed, leftOrganization };
-  }),
-);
+      return { changed, leftOrganization };
+    }),
+  );
+}

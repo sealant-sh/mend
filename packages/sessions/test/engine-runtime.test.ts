@@ -13,7 +13,6 @@ import {
 } from "@mend/domain/workbench";
 import {
   SealantClients,
-  SealantClientsLive,
   SealantSdkLayer,
   SealantEnv,
   SealantIdentityStore,
@@ -560,7 +559,7 @@ describe("the server's session runtime choice", () => {
         const address = core.address();
         if (address === null || typeof address === "string")
           throw new Error("sealant did not listen");
-        const clients = SealantClientsLive.pipe(
+        const clients = SealantClients.layer.pipe(
           Layer.provide(SealantSdkLayer),
           Layer.provide(
             Layer.succeed(SealantEnv, {

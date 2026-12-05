@@ -139,7 +139,341 @@ export class FollowUpsRepo extends Context.Service<
       sealantRunId: SealantRunId,
     ) => Effect.Effect<FollowUp>;
   }
->()("@mend/db/FollowUpsRepo") {}
+>()("@mend/db/FollowUpsRepo") {
+  static readonly layer: Layer.Layer<FollowUpsRepo, never, MendDB> = Layer.effect(
+    FollowUpsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const byId = Effect.fnUntraced(function* (id: FollowUpId) {
+        const [row] = yield* db
+          .select()
+          .from(followUps)
+          .where(eq(followUps.id, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toFollowUp(row);
+      });
+
+      const byIdempotencyKey = Effect.fnUntraced(function* (sessionId: SessionId, key: string) {
+        const [row] = yield* db
+          .select()
+          .from(followUps)
+          .where(and(eq(followUps.sessionId, sessionId), eq(followUps.idempotencyKey, key)))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toFollowUp(row);
+      });
+
+      const withSessionLock = <A, E, R>(
+        sessionId: SessionId,
+        effect: Effect.Effect<A, E, R>,
+      ): Effect.Effect<A, E, R> =>
+        db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(
+                sql`select pg_advisory_xact_lock(hashtext(${`mend:follow-up:${sessionId}`}))`,
+              );
+              return yield* effect.pipe(
+                Effect.mapError((error) => new FollowUpLockBodyError(error)),
+              );
+            }),
+          )
+          .pipe(
+            Effect.catch((error) =>
+              error instanceof FollowUpLockBodyError ? Effect.fail(error.error) : Effect.die(error),
+            ),
+          );
+
+      const createOrGet = Effect.fnUntraced(function* (input: NewFollowUpBundle) {
+        const existing = yield* byIdempotencyKey(input.sessionId, input.idempotencyKey);
+        if (existing !== null) return existing;
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx
+                .update(followUps)
+                .set({ status: "superseded" })
+                .where(
+                  and(
+                    eq(followUps.sessionId, input.sessionId),
+                    inArray(followUps.status, ["pending", "delivery_failed"]),
+                  ),
+                );
+              const [created] = yield* tx
+                .insert(followUps)
+                .values({
+                  id: FollowUpId.make(crypto.randomUUID()),
+                  ...input,
+                })
+                .returning();
+              if (created === undefined)
+                return yield* Effect.die(new Error("follow-up insert returned no row"));
+              return toFollowUp(created);
+            }),
+          )
+          .pipe(Effect.orDie);
+      });
+
+      const activeForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const [row] = yield* db
+          .select()
+          .from(followUps)
+          .where(
+            and(
+              eq(followUps.sessionId, sessionId),
+              inArray(followUps.status, ["pending", "delivering", "delivery_failed"]),
+            ),
+          )
+          .orderBy(desc(followUps.createdAt))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toFollowUp(row);
+      });
+
+      const deliveringForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const [row] = yield* db
+          .select()
+          .from(followUps)
+          .where(and(eq(followUps.sessionId, sessionId), eq(followUps.status, "delivering")))
+          .orderBy(desc(followUps.deliveryStartedAt))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toDeliveryAttempt(row);
+      });
+
+      const attemptForFollowUp = Effect.fnUntraced(function* (id: FollowUpId) {
+        const [row] = yield* db
+          .select()
+          .from(followUps)
+          .where(eq(followUps.id, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toDeliveryAttempt(row);
+      });
+
+      const updateStatus = Effect.fnUntraced(function* (
+        id: FollowUpId,
+        values: Partial<typeof followUps.$inferInsert>,
+      ) {
+        const [row] = yield* db
+          .update(followUps)
+          .set(values)
+          .where(eq(followUps.id, id))
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error(`follow-up ${id} disappeared during update`));
+        return toFollowUp(row);
+      });
+
+      const markPending = (id: FollowUpId) =>
+        updateStatus(id, {
+          status: "pending",
+          deliveryError: null,
+          deliveryStartedAt: null,
+          deliveryAttemptId: null,
+          deliveryLeaseExpiresAt: null,
+        });
+
+      const claimDelivery = Effect.fnUntraced(function* (
+        id: FollowUpId,
+        attemptId: string,
+        leaseExpiresAt: Date,
+      ) {
+        const [row] = yield* db
+          .update(followUps)
+          .set({
+            status: "delivering",
+            deliveryError: null,
+            deliveryStartedAt: yield* DateTime.nowAsDate,
+            deliveryAttemptId: attemptId,
+            deliveryLeaseExpiresAt: leaseExpiresAt,
+          })
+          .where(
+            and(eq(followUps.id, id), inArray(followUps.status, ["pending", "delivery_failed"])),
+          )
+          .returning()
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toDeliveryAttempt(row);
+      });
+
+      const renewClaim = Effect.fnUntraced(function* (
+        id: FollowUpId,
+        attemptId: string,
+        leaseExpiresAt: Date,
+      ) {
+        const rows = yield* db
+          .update(followUps)
+          .set({ deliveryLeaseExpiresAt: leaseExpiresAt })
+          .where(
+            and(
+              eq(followUps.id, id),
+              eq(followUps.status, "delivering"),
+              eq(followUps.deliveryAttemptId, attemptId),
+            ),
+          )
+          .returning({ id: followUps.id })
+          .pipe(Effect.mapError((cause) => new FollowUpLeaseRenewError({ followUpId: id, cause })));
+        return rows.length === 1;
+      });
+
+      const releaseClaim = Effect.fnUntraced(function* (
+        id: FollowUpId,
+        attemptId: string,
+        outcome:
+          | { readonly status: "pending" }
+          | { readonly status: "delivery_failed"; readonly message: string },
+      ) {
+        const [row] = yield* db
+          .update(followUps)
+          .set(
+            outcome.status === "pending"
+              ? {
+                  status: "pending",
+                  deliveryError: null,
+                  deliveryStartedAt: null,
+                  deliveryAttemptId: null,
+                  deliveryLeaseExpiresAt: null,
+                }
+              : {
+                  status: "delivery_failed",
+                  deliveryError: outcome.message,
+                  deliveryAttemptId: null,
+                  deliveryLeaseExpiresAt: null,
+                },
+          )
+          .where(
+            and(
+              eq(followUps.id, id),
+              eq(followUps.status, "delivering"),
+              eq(followUps.deliveryAttemptId, attemptId),
+            ),
+          )
+          .returning()
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toFollowUp(row);
+      });
+
+      const reconcileDelivered = Effect.fnUntraced(function* (
+        id: FollowUpId,
+        processId: SessionProcessId,
+        sealantRunId: SealantRunId,
+      ) {
+        return yield* updateStatus(id, {
+          status: "delivered",
+          deliveryProcessId: processId,
+          deliverySealantRunId: sealantRunId,
+          deliveryError: null,
+          deliveryAttemptId: null,
+          deliveryLeaseExpiresAt: null,
+          deliveredAt: yield* DateTime.nowAsDate,
+        });
+      });
+
+      const lastSentBy = Effect.fnUntraced(function* (changeId: ChangeId, userId: string) {
+        const [row] = yield* db
+          .select({
+            id: followUps.id,
+            checkpointBId: followUps.checkpointBId,
+            createdAt: followUps.createdAt,
+          })
+          .from(followUps)
+          .where(
+            and(
+              eq(followUps.changeId, changeId),
+              eq(followUps.requestedBy, userId),
+              isNotNull(followUps.checkpointBId),
+            ),
+          )
+          .orderBy(desc(followUps.createdAt))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined || row.checkpointBId === null) return null;
+        return { followUpId: row.id, checkpointBId: row.checkpointBId, sentAt: row.createdAt };
+      });
+
+      const turnsForChange = Effect.fnUntraced(function* (changeId: ChangeId) {
+        // A follow-up's turn carries `follow-up:<id>` as its launch correlation (FollowUpDelivery).
+        const rows = yield* db
+          .select({
+            followUp: followUps,
+            harness: agentSessions.harness,
+            turnId: agentTurns.id,
+            ordinal: agentTurns.ordinal,
+            status: agentTurns.status,
+            startedAt: agentTurns.startedAt,
+            endedAt: agentTurns.endedAt,
+            createdAt: agentTurns.createdAt,
+          })
+          .from(followUps)
+          .innerJoin(
+            agentTurns,
+            and(
+              eq(agentTurns.sessionId, followUps.sessionId),
+              eq(agentTurns.launchCorrelationId, sql`'follow-up:' || ${followUps.id}`),
+            ),
+          )
+          .innerJoin(agentSessions, eq(agentSessions.id, followUps.sessionId))
+          .where(eq(followUps.changeId, changeId))
+          .orderBy(asc(agentTurns.createdAt))
+          .pipe(Effect.orDie);
+        if (rows.length === 0) return [];
+        const messages = yield* db
+          .select({ turnId: agentItems.turnId, text: agentItems.text })
+          .from(agentItems)
+          .where(
+            and(
+              inArray(
+                agentItems.turnId,
+                rows.map((row) => row.turnId),
+              ),
+              eq(agentItems.kind, "assistant-message"),
+            ),
+          )
+          .orderBy(asc(agentItems.seq))
+          .pipe(Effect.orDie);
+        const last = new Map<string, string>();
+        for (const message of messages) {
+          if (message.text !== null && message.text.trim() !== "") {
+            last.set(message.turnId, message.text);
+          }
+        }
+        return rows.map(
+          (row): FollowUpTurn => ({
+            followUp: toFollowUp(row.followUp),
+            harness: row.harness,
+            turnId: row.turnId,
+            ordinal: row.ordinal,
+            status: row.status,
+            startedAt: row.startedAt,
+            endedAt: row.endedAt,
+            createdAt: row.createdAt,
+            lastMessage: last.get(row.turnId) ?? null,
+          }),
+        );
+      });
+
+      return {
+        lastSentBy,
+        turnsForChange,
+        createOrGet,
+        withSessionLock,
+        byId,
+        byIdempotencyKey,
+        activeForSession,
+        deliveringForSession,
+        attemptForFollowUp,
+        markPending,
+        claimDelivery,
+        renewClaim,
+        releaseClaim,
+        reconcileDelivered,
+      };
+    }),
+  );
+}
 
 const toFollowUp = (row: typeof followUps.$inferSelect): FollowUp => new FollowUp(row);
 
@@ -148,333 +482,3 @@ const toDeliveryAttempt = (row: typeof followUps.$inferSelect): FollowUpDelivery
   attemptId: row.deliveryAttemptId,
   leaseExpiresAt: row.deliveryLeaseExpiresAt,
 });
-
-export const FollowUpsRepoLive: Layer.Layer<FollowUpsRepo, never, MendDB> = Layer.effect(
-  FollowUpsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const byId = Effect.fnUntraced(function* (id: FollowUpId) {
-      const [row] = yield* db
-        .select()
-        .from(followUps)
-        .where(eq(followUps.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toFollowUp(row);
-    });
-
-    const byIdempotencyKey = Effect.fnUntraced(function* (sessionId: SessionId, key: string) {
-      const [row] = yield* db
-        .select()
-        .from(followUps)
-        .where(and(eq(followUps.sessionId, sessionId), eq(followUps.idempotencyKey, key)))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toFollowUp(row);
-    });
-
-    const withSessionLock = <A, E, R>(
-      sessionId: SessionId,
-      effect: Effect.Effect<A, E, R>,
-    ): Effect.Effect<A, E, R> =>
-      db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx.execute(
-              sql`select pg_advisory_xact_lock(hashtext(${`mend:follow-up:${sessionId}`}))`,
-            );
-            return yield* effect.pipe(Effect.mapError((error) => new FollowUpLockBodyError(error)));
-          }),
-        )
-        .pipe(
-          Effect.catch((error) =>
-            error instanceof FollowUpLockBodyError ? Effect.fail(error.error) : Effect.die(error),
-          ),
-        );
-
-    const createOrGet = Effect.fnUntraced(function* (input: NewFollowUpBundle) {
-      const existing = yield* byIdempotencyKey(input.sessionId, input.idempotencyKey);
-      if (existing !== null) return existing;
-      return yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx
-              .update(followUps)
-              .set({ status: "superseded" })
-              .where(
-                and(
-                  eq(followUps.sessionId, input.sessionId),
-                  inArray(followUps.status, ["pending", "delivery_failed"]),
-                ),
-              );
-            const [created] = yield* tx
-              .insert(followUps)
-              .values({
-                id: FollowUpId.make(crypto.randomUUID()),
-                ...input,
-              })
-              .returning();
-            if (created === undefined)
-              return yield* Effect.die(new Error("follow-up insert returned no row"));
-            return toFollowUp(created);
-          }),
-        )
-        .pipe(Effect.orDie);
-    });
-
-    const activeForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select()
-        .from(followUps)
-        .where(
-          and(
-            eq(followUps.sessionId, sessionId),
-            inArray(followUps.status, ["pending", "delivering", "delivery_failed"]),
-          ),
-        )
-        .orderBy(desc(followUps.createdAt))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toFollowUp(row);
-    });
-
-    const deliveringForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const [row] = yield* db
-        .select()
-        .from(followUps)
-        .where(and(eq(followUps.sessionId, sessionId), eq(followUps.status, "delivering")))
-        .orderBy(desc(followUps.deliveryStartedAt))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toDeliveryAttempt(row);
-    });
-
-    const attemptForFollowUp = Effect.fnUntraced(function* (id: FollowUpId) {
-      const [row] = yield* db
-        .select()
-        .from(followUps)
-        .where(eq(followUps.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toDeliveryAttempt(row);
-    });
-
-    const updateStatus = Effect.fnUntraced(function* (
-      id: FollowUpId,
-      values: Partial<typeof followUps.$inferInsert>,
-    ) {
-      const [row] = yield* db
-        .update(followUps)
-        .set(values)
-        .where(eq(followUps.id, id))
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error(`follow-up ${id} disappeared during update`));
-      return toFollowUp(row);
-    });
-
-    const markPending = (id: FollowUpId) =>
-      updateStatus(id, {
-        status: "pending",
-        deliveryError: null,
-        deliveryStartedAt: null,
-        deliveryAttemptId: null,
-        deliveryLeaseExpiresAt: null,
-      });
-
-    const claimDelivery = Effect.fnUntraced(function* (
-      id: FollowUpId,
-      attemptId: string,
-      leaseExpiresAt: Date,
-    ) {
-      const [row] = yield* db
-        .update(followUps)
-        .set({
-          status: "delivering",
-          deliveryError: null,
-          deliveryStartedAt: yield* DateTime.nowAsDate,
-          deliveryAttemptId: attemptId,
-          deliveryLeaseExpiresAt: leaseExpiresAt,
-        })
-        .where(and(eq(followUps.id, id), inArray(followUps.status, ["pending", "delivery_failed"])))
-        .returning()
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toDeliveryAttempt(row);
-    });
-
-    const renewClaim = Effect.fnUntraced(function* (
-      id: FollowUpId,
-      attemptId: string,
-      leaseExpiresAt: Date,
-    ) {
-      const rows = yield* db
-        .update(followUps)
-        .set({ deliveryLeaseExpiresAt: leaseExpiresAt })
-        .where(
-          and(
-            eq(followUps.id, id),
-            eq(followUps.status, "delivering"),
-            eq(followUps.deliveryAttemptId, attemptId),
-          ),
-        )
-        .returning({ id: followUps.id })
-        .pipe(Effect.mapError((cause) => new FollowUpLeaseRenewError({ followUpId: id, cause })));
-      return rows.length === 1;
-    });
-
-    const releaseClaim = Effect.fnUntraced(function* (
-      id: FollowUpId,
-      attemptId: string,
-      outcome:
-        | { readonly status: "pending" }
-        | { readonly status: "delivery_failed"; readonly message: string },
-    ) {
-      const [row] = yield* db
-        .update(followUps)
-        .set(
-          outcome.status === "pending"
-            ? {
-                status: "pending",
-                deliveryError: null,
-                deliveryStartedAt: null,
-                deliveryAttemptId: null,
-                deliveryLeaseExpiresAt: null,
-              }
-            : {
-                status: "delivery_failed",
-                deliveryError: outcome.message,
-                deliveryAttemptId: null,
-                deliveryLeaseExpiresAt: null,
-              },
-        )
-        .where(
-          and(
-            eq(followUps.id, id),
-            eq(followUps.status, "delivering"),
-            eq(followUps.deliveryAttemptId, attemptId),
-          ),
-        )
-        .returning()
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toFollowUp(row);
-    });
-
-    const reconcileDelivered = Effect.fnUntraced(function* (
-      id: FollowUpId,
-      processId: SessionProcessId,
-      sealantRunId: SealantRunId,
-    ) {
-      return yield* updateStatus(id, {
-        status: "delivered",
-        deliveryProcessId: processId,
-        deliverySealantRunId: sealantRunId,
-        deliveryError: null,
-        deliveryAttemptId: null,
-        deliveryLeaseExpiresAt: null,
-        deliveredAt: yield* DateTime.nowAsDate,
-      });
-    });
-
-    const lastSentBy = Effect.fnUntraced(function* (changeId: ChangeId, userId: string) {
-      const [row] = yield* db
-        .select({
-          id: followUps.id,
-          checkpointBId: followUps.checkpointBId,
-          createdAt: followUps.createdAt,
-        })
-        .from(followUps)
-        .where(
-          and(
-            eq(followUps.changeId, changeId),
-            eq(followUps.requestedBy, userId),
-            isNotNull(followUps.checkpointBId),
-          ),
-        )
-        .orderBy(desc(followUps.createdAt))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined || row.checkpointBId === null) return null;
-      return { followUpId: row.id, checkpointBId: row.checkpointBId, sentAt: row.createdAt };
-    });
-
-    const turnsForChange = Effect.fnUntraced(function* (changeId: ChangeId) {
-      // A follow-up's turn carries `follow-up:<id>` as its launch correlation (FollowUpDelivery).
-      const rows = yield* db
-        .select({
-          followUp: followUps,
-          harness: agentSessions.harness,
-          turnId: agentTurns.id,
-          ordinal: agentTurns.ordinal,
-          status: agentTurns.status,
-          startedAt: agentTurns.startedAt,
-          endedAt: agentTurns.endedAt,
-          createdAt: agentTurns.createdAt,
-        })
-        .from(followUps)
-        .innerJoin(
-          agentTurns,
-          and(
-            eq(agentTurns.sessionId, followUps.sessionId),
-            eq(agentTurns.launchCorrelationId, sql`'follow-up:' || ${followUps.id}`),
-          ),
-        )
-        .innerJoin(agentSessions, eq(agentSessions.id, followUps.sessionId))
-        .where(eq(followUps.changeId, changeId))
-        .orderBy(asc(agentTurns.createdAt))
-        .pipe(Effect.orDie);
-      if (rows.length === 0) return [];
-      const messages = yield* db
-        .select({ turnId: agentItems.turnId, text: agentItems.text })
-        .from(agentItems)
-        .where(
-          and(
-            inArray(
-              agentItems.turnId,
-              rows.map((row) => row.turnId),
-            ),
-            eq(agentItems.kind, "assistant-message"),
-          ),
-        )
-        .orderBy(asc(agentItems.seq))
-        .pipe(Effect.orDie);
-      const last = new Map<string, string>();
-      for (const message of messages) {
-        if (message.text !== null && message.text.trim() !== "") {
-          last.set(message.turnId, message.text);
-        }
-      }
-      return rows.map(
-        (row): FollowUpTurn => ({
-          followUp: toFollowUp(row.followUp),
-          harness: row.harness,
-          turnId: row.turnId,
-          ordinal: row.ordinal,
-          status: row.status,
-          startedAt: row.startedAt,
-          endedAt: row.endedAt,
-          createdAt: row.createdAt,
-          lastMessage: last.get(row.turnId) ?? null,
-        }),
-      );
-    });
-
-    return {
-      lastSentBy,
-      turnsForChange,
-      createOrGet,
-      withSessionLock,
-      byId,
-      byIdempotencyKey,
-      activeForSession,
-      deliveringForSession,
-      attemptForFollowUp,
-      markPending,
-      claimDelivery,
-      renewClaim,
-      releaseClaim,
-      reconcileDelivered,
-    };
-  }),
-);

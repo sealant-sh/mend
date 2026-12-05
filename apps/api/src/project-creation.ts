@@ -8,6 +8,7 @@ import {
   UserGitAuthorRepo,
 } from "@mend/db";
 import { type OrganizationId, ProjectId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   firstCommitAuthor,
   type Project,
@@ -65,7 +66,7 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
     const authors = yield* UserGitAuthorRepo;
     const access = yield* UserGitAccessRepo;
     const storeRepositories = yield* StoreRepositories;
-    const imageContext = yield* Effect.context<
+    const imageContext = yield* capturedServices<
       OrganizationSettingsRepo | SettingsRepo | DeploymentConfig | WorkspaceRuntimesReport
     >();
     const refuse = (message: string) => Effect.fail(new ProjectCreationRefused({ message }));

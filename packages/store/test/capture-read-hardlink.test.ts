@@ -5,7 +5,7 @@ import * as path from "node:path";
 import { Effect } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { type BlobStore, BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   type DirEntry,
   captureKeys,
@@ -39,7 +39,7 @@ const freshDir = (label: string) => {
   return at;
 };
 const runWith = <A, E>(blobRoot: string, effect: Effect.Effect<A, E, BlobStore>) =>
-  Effect.runPromise(effect.pipe(Effect.provide(BlobStoreFsLive(blobRoot))));
+  Effect.runPromise(effect.pipe(Effect.provide(BlobStore.layerFs(blobRoot))));
 const outcome = <A, E extends { readonly _tag: string }, R>(effect: Effect.Effect<A, E, R>) =>
   effect.pipe(
     Effect.map(() => "ok"),

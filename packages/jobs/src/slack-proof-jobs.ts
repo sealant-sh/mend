@@ -6,6 +6,7 @@ import {
   SlackThreadsRepo,
 } from "@mend/db";
 import { AgentTurnId, SessionId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import type { ProofArtifact } from "@mend/domain/workbench";
 import { SlackApi, SlackApiError } from "@mend/slack/client";
 import { BlobStore, SecretCipher } from "@mend/store";
@@ -41,7 +42,7 @@ const enqueue = Effect.fnUntraced(function* (artifact: ProofArtifact) {
  * Wraps the capture repository at the process boundary, after its transaction commits. A failed
  * enqueue must not turn a stored capture into a tool failure; reconciliation recovers the gap.
  */
-export const ProofArtifactsWithSlackDeliveryLive: Layer.Layer<
+export const ProofArtifactsWithSlackDeliveryLayer: Layer.Layer<
   ProofArtifactsRepo,
   never,
   ProofArtifactsRepo | SlackThreadsRepo | JobRunner
@@ -49,7 +50,7 @@ export const ProofArtifactsWithSlackDeliveryLive: Layer.Layer<
   ProofArtifactsRepo,
   Effect.gen(function* () {
     const artifacts = yield* ProofArtifactsRepo;
-    const context = yield* Effect.context<SlackThreadsRepo | JobRunner>();
+    const context = yield* capturedServices<SlackThreadsRepo | JobRunner>();
     const notify = (artifact: ProofArtifact | null) =>
       artifact === null
         ? Effect.void
@@ -170,11 +171,11 @@ type DeliveryServices =
   | SlackApi;
 
 /** The worker owns registration and a scoped scan at boot and every thirty seconds. */
-export const SlackProofWorkerLive: Layer.Layer<never, never, DeliveryServices | JobRunner> =
+export const SlackProofWorkerLayer: Layer.Layer<never, never, DeliveryServices | JobRunner> =
   Layer.effectDiscard(
     Effect.gen(function* () {
       const jobs = yield* JobRunner;
-      const context = yield* Effect.context<DeliveryServices | JobRunner>();
+      const context = yield* capturedServices<DeliveryServices | JobRunner>();
       yield* jobs.work(JOB_NAME, (payload) =>
         runSlackProof(payload).pipe(Effect.provideContext(context), Effect.orDie),
       );

@@ -5,13 +5,12 @@ import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import {
   type NewSessionRun,
   SessionRunActiveError,
   SessionRunsRepo,
-  SessionRunsRepoLive,
 } from "../src/repos/session-runs.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -30,8 +29,8 @@ const scratchLayer = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
   transformQueryNames: Str.camelToSnake,
 });
-const reposLayer = SessionRunsRepoLive.pipe(
-  Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))),
+const reposLayer = SessionRunsRepo.layer.pipe(
+  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
 );
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

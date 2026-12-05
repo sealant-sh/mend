@@ -1,14 +1,14 @@
 import { createHash } from "node:crypto";
 import { performance } from "node:perf_hooks";
 
-import { MigratorLive, PgLive } from "@mend/db";
+import { MigratorLayer, PgLayer } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { ConfigProvider, Effect, Layer, Option, Schema } from "effect";
 import { Pool } from "pg";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 
-import { Auth, AuthLive, PASSWORD_RESET_TTL_MS, RegistrationPolicy } from "./auth.ts";
+import { Auth, PASSWORD_RESET_TTL_MS, RegistrationPolicy } from "./auth.ts";
 
 /**
  * Deactivated accounts lose every way in (docs/adr/0003-organizations-and-tenancy.md): browser
@@ -37,7 +37,7 @@ const ACCESS_KEY = `mak_key-1_${KEY_SECRET}`;
 const OLD_PASSWORD = "disposable-deactivation-password";
 const NEW_PASSWORD = "a-new-disposable-password";
 
-const authLayer = AuthLive.pipe(
+const authLayer = Auth.layer.pipe(
   Layer.provide(Layer.succeed(NetworkConfig, network)),
   Layer.provide(
     Layer.succeed(RegistrationPolicy, {
@@ -125,8 +125,8 @@ describe.skipIf(postgres.skip)("deactivation and password reset in migrated Post
     databaseCreated = true;
     await Effect.runPromise(
       Layer.build(
-        MigratorLive.pipe(
-          Layer.provide(PgLive),
+        MigratorLayer.pipe(
+          Layer.provide(PgLayer),
           Layer.provide(
             ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: scratchUrl })),
           ),

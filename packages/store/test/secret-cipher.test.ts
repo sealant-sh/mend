@@ -6,7 +6,7 @@ import { Effect, Layer } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { MendKeysConfig } from "../src/git-auth.ts";
-import { SecretCipher, SecretCipherError, SecretCipherLive } from "../src/secret-cipher.ts";
+import { SecretCipher, SecretCipherError } from "../src/secret-cipher.ts";
 
 const roots: Array<string> = [];
 const freshRoot = () => {
@@ -26,7 +26,7 @@ const withCipher = <A, E>(
     Effect.gen(function* () {
       const cipher = yield* SecretCipher;
       return yield* use(cipher);
-    }).pipe(Effect.provide(SecretCipherLive.pipe(Layer.provide(MendKeysConfig.layerFor(root))))),
+    }).pipe(Effect.provide(SecretCipher.layer.pipe(Layer.provide(MendKeysConfig.layerFor(root))))),
   );
 
 const decryptFailure = (input: string, keyRoot: string) =>
@@ -34,7 +34,9 @@ const decryptFailure = (input: string, keyRoot: string) =>
     Effect.gen(function* () {
       const cipher = yield* SecretCipher;
       return yield* cipher.decrypt(input).pipe(Effect.flip);
-    }).pipe(Effect.provide(SecretCipherLive.pipe(Layer.provide(MendKeysConfig.layerFor(keyRoot))))),
+    }).pipe(
+      Effect.provide(SecretCipher.layer.pipe(Layer.provide(MendKeysConfig.layerFor(keyRoot)))),
+    ),
   );
 
 describe("SecretCipher", () => {

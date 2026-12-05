@@ -11,6 +11,7 @@ import type {
   SessionProcessId,
   ViewerConnectionId,
 } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   type Screen,
   type ScreenActParams,
@@ -206,8 +207,8 @@ export const ScreensLive: Layer.Layer<
     const screens = yield* ScreensRepo;
     const host = yield* ScreenHost;
     const scope = yield* Scope.Scope;
-    const blobs = yield* Effect.context<BlobStore>();
-    const dialling = yield* Effect.context<ScreenHost | ForwardAdapter>();
+    const blobs = yield* capturedServices<BlobStore>();
+    const dialling = yield* capturedServices<ScreenHost | ForwardAdapter>();
     const hands: Hands = yield* makeHands(
       (screen): Effect.Effect<void> => Effect.asVoid(control.ended(screen.id)),
     );

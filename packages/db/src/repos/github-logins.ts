@@ -17,35 +17,6 @@ const HeldGithubLogin = Schema.Struct({
 });
 export type HeldGithubLogin = typeof HeldGithubLogin.Type;
 
-/**
- * Each person's GitHub logins, kept by Mend for their own calls to GitHub's API (docs/adr/0028):
- * one copy per connected account. Every query is constrained to one person; nothing here reads or
- * writes a plaintext token.
- */
-export class GithubLoginsRepo extends Context.Service<
-  GithubLoginsRepo,
-  {
-    /** Every copy Mend holds for the person, the most recently kept first. */
-    readonly held: (userId: string) => Effect.Effect<ReadonlyArray<HeldGithubLogin>>;
-    /** Keeps this login as the copy of its connected account, in place of an earlier one. */
-    readonly keep: (
-      userId: string,
-      login: Omit<HeldGithubLogin, "updatedAt">,
-    ) => Effect.Effect<void>;
-    /** Removes the copy of this connected account; whether one went. */
-    readonly forgetAccount: (userId: string, accountId: string) => Effect.Effect<boolean>;
-    /**
-     * Removes the copy GitHub refused, only while it is still that copy: a login connected again
-     * meanwhile stays. Whether one went.
-     */
-    readonly forgetRefused: (
-      userId: string,
-      accountId: string,
-      sealedToken: string,
-    ) => Effect.Effect<boolean>;
-  }
->()("@mend/db/GithubLoginsRepo") {}
-
 /** Whether a delete removed a row. */
 const removed = (rows: ReadonlyArray<unknown>) => rows.length > 0;
 
@@ -111,7 +82,36 @@ const makeGithubLoginsRepo: Effect.Effect<GithubLoginsRepo["Service"], never, Me
   },
 );
 
-export const GithubLoginsRepoLive: Layer.Layer<GithubLoginsRepo, never, MendDB> = Layer.effect(
+/**
+ * Each person's GitHub logins, kept by Mend for their own calls to GitHub's API (docs/adr/0028):
+ * one copy per connected account. Every query is constrained to one person; nothing here reads or
+ * writes a plaintext token.
+ */
+export class GithubLoginsRepo extends Context.Service<
   GithubLoginsRepo,
-  makeGithubLoginsRepo,
-);
+  {
+    /** Every copy Mend holds for the person, the most recently kept first. */
+    readonly held: (userId: string) => Effect.Effect<ReadonlyArray<HeldGithubLogin>>;
+    /** Keeps this login as the copy of its connected account, in place of an earlier one. */
+    readonly keep: (
+      userId: string,
+      login: Omit<HeldGithubLogin, "updatedAt">,
+    ) => Effect.Effect<void>;
+    /** Removes the copy of this connected account; whether one went. */
+    readonly forgetAccount: (userId: string, accountId: string) => Effect.Effect<boolean>;
+    /**
+     * Removes the copy GitHub refused, only while it is still that copy: a login connected again
+     * meanwhile stays. Whether one went.
+     */
+    readonly forgetRefused: (
+      userId: string,
+      accountId: string,
+      sealedToken: string,
+    ) => Effect.Effect<boolean>;
+  }
+>()("@mend/db/GithubLoginsRepo") {
+  static readonly layer: Layer.Layer<GithubLoginsRepo, never, MendDB> = Layer.effect(
+    GithubLoginsRepo,
+    makeGithubLoginsRepo,
+  );
+}

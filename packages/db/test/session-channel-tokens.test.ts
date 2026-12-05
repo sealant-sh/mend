@@ -1,6 +1,5 @@
 import {
   SessionChannelTokensRepo,
-  SessionChannelTokensRepoMemory,
   WRITE_TOKEN_TTL_MS,
   hashSessionChannelToken,
   mintSessionChannelToken,
@@ -44,7 +43,7 @@ describe("session channel tokens", () => {
       const a2 = yield* repo.issue("sess-a", "launch-a2");
       expect(yield* repo.verify("sess-a", a)).toBeNull();
       expect(yield* repo.verify("sess-a", a2)).toBe("launch-a2");
-    }).pipe(Effect.provide(SessionChannelTokensRepoMemory)),
+    }).pipe(Effect.provide(SessionChannelTokensRepo.layerMemory)),
   );
 
   it.effect(
@@ -83,7 +82,7 @@ describe("session channel tokens", () => {
           accountId: null,
           writeOnly: false,
         });
-      }).pipe(Effect.provide(SessionChannelTokensRepoMemory)),
+      }).pipe(Effect.provide(SessionChannelTokensRepo.layerMemory)),
   );
 
   describe("a one-off write's token (mend#615 review 3)", () => {
@@ -117,7 +116,7 @@ describe("session channel tokens", () => {
           // The launch's end takes every token of it.
           yield* repo.revokeLaunch("launch-1");
           expect(yield* repo.resolve(other)).toBeNull();
-        }).pipe(Effect.provide(SessionChannelTokensRepoMemory)),
+        }).pipe(Effect.provide(SessionChannelTokensRepo.layerMemory)),
     );
 
     it.effect("lapses once its time is up, whatever became of its write", () =>
@@ -131,7 +130,7 @@ describe("session channel tokens", () => {
         expect(yield* repo.resolve(paste)).toBeNull();
         // A person's own token has no such time.
         expect((yield* repo.resolve(own))?.accountId).toBe("user-maria");
-      }).pipe(Effect.provide(SessionChannelTokensRepoMemory)),
+      }).pipe(Effect.provide(SessionChannelTokensRepo.layerMemory)),
     );
   });
 });

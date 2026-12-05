@@ -6,7 +6,6 @@ import {
   NameSessionJob,
   normalizeLabel,
   SessionNamer,
-  SessionNamerLive,
   type SessionNamingInput,
   withoutFirstPrompt,
 } from "./session-namer.ts";
@@ -29,7 +28,7 @@ const nameWith = (
     return yield* namer.name(over);
   }).pipe(
     Effect.provide(
-      SessionNamerLive.pipe(
+      SessionNamer.layer.pipe(
         Layer.provide(
           Layer.succeed(InferenceProvider, {
             respond: (request) => {

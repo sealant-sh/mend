@@ -160,18 +160,8 @@ export class DevicesRepo extends Context.Service<
       CliAuthUnknownError | CliAuthSpentError | CliAuthPendingError | CliAuthDeniedError
     >;
   }
->()("@mend/db/DevicesRepo") {}
-
-const selectedDevice = {
-  id: deviceTokens.id,
-  name: deviceTokens.name,
-  platform: deviceTokens.platform,
-  createdAt: deviceTokens.createdAt,
-  lastUsedAt: deviceTokens.lastUsedAt,
-};
-
-export const DevicesRepoLive: Layer.Layer<DevicesRepo, never, MendDB | PgClient.PgClient> =
-  Layer.effect(
+>()("@mend/db/DevicesRepo") {
+  static readonly layer: Layer.Layer<DevicesRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     DevicesRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -518,3 +508,12 @@ export const DevicesRepoLive: Layer.Layer<DevicesRepo, never, MendDB | PgClient.
       };
     }),
   );
+}
+
+const selectedDevice = {
+  id: deviceTokens.id,
+  name: deviceTokens.name,
+  platform: deviceTokens.platform,
+  createdAt: deviceTokens.createdAt,
+  lastUsedAt: deviceTokens.lastUsedAt,
+};

@@ -1,5 +1,6 @@
 import { AuditEventsRepo, ProjectsRepo, WorktreeChangesRepo } from "@mend/db";
 import { ChangeId, type WorktreeId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import { JobRunner } from "@mend/jobs";
 import { type AdoptInput, LandingPullRequests } from "@mend/landing";
 import { WorkspaceGitHooks } from "@mend/sessions";
@@ -51,7 +52,7 @@ export const PullRequestAdoptionLive: Layer.Layer<
     const changes = yield* WorktreeChangesRepo;
     const projects = yield* ProjectsRepo;
     // The handlers run outside any request: they carry the audit log with them.
-    const audit = yield* Effect.context<AuditEventsRepo>();
+    const audit = yield* capturedServices<AuditEventsRepo>();
 
     /** Look once, in the background; what came of it is logged, and an adoption audited. */
     const adopt = (changeId: ChangeId, openedInTurn?: AdoptInput["openedInTurn"]) =>

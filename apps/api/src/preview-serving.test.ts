@@ -2,7 +2,7 @@ import { createServer } from "node:http";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { Auth } from "@mend/auth";
-import { type TicketCredential, EventBusLive } from "@mend/db";
+import { type TicketCredential, EventBus } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ForwardSessionOwner } from "@mend/sealant";
 import {
@@ -119,7 +119,7 @@ describe.skipIf(postgres.skip)("the API's HTTP tier with previews on", () => {
       },
     ).pipe(
       Layer.provide(ConnectionRegistryLive),
-      Layer.provide(EventBusLive),
+      Layer.provide(EventBus.layer),
       Layer.provide(
         Layer.mergeAll(
           ResourceRuntimeNone,

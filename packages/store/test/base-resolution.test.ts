@@ -9,8 +9,8 @@ import { testStore } from "@mend/store/test-store";
 import { expect, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 
-import { AgentBridgeLive } from "../src/agent-bridge.ts";
-import { MendKeysConfig, MendKeysLive } from "../src/git-auth.ts";
+import { AgentBridge } from "../src/agent-bridge.ts";
+import { MendKeysConfig, MendKeys } from "../src/git-auth.ts";
 import { gitCommitOf } from "../src/git.ts";
 import { preparedRemoteEnvironment } from "../src/remote-operation-env.ts";
 import { makeSourcePolicy } from "../src/source-policy.ts";
@@ -349,7 +349,7 @@ it("preserves the actual source-policy refusal for an unchecked rewritten origin
         expect(requests).toEqual([]);
       }).pipe(
         Effect.provide(
-          Layer.mergeAll(MendKeysLive, AgentBridgeLive).pipe(
+          Layer.mergeAll(MendKeys.layer, AgentBridge.layer).pipe(
             Layer.provide(MendKeysConfig.layerFor(path.join(tmp, "keys"))),
           ),
         ),

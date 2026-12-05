@@ -28,71 +28,71 @@ export class UserDotfilesRepo extends Context.Service<
     readonly startAgentsAfterInstall: (userId: string) => Effect.Effect<boolean>;
     readonly setStartAgentsAfterInstall: (userId: string, value: boolean) => Effect.Effect<boolean>;
   }
->()("@mend/db/UserDotfilesRepo") {}
+>()("@mend/db/UserDotfilesRepo") {
+  static readonly layer: Layer.Layer<UserDotfilesRepo, never, MendDB> = Layer.effect(
+    UserDotfilesRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const repository = Effect.fnUntraced(function* (userId: string) {
+        const [row] = yield* db
+          .select()
+          .from(userDotfiles)
+          .where(eq(userDotfiles.userId, userId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined || row.repository === null) return null;
+        return decodeRepository(row.repository);
+      });
+
+      const setRepository = Effect.fnUntraced(function* (
+        userId: string,
+        value: DotfilesRepository | null,
+      ) {
+        yield* db
+          .insert(userDotfiles)
+          .values({ userId, repository: value, updatedAt: yield* DateTime.nowAsDate })
+          .onConflictDoUpdate({
+            target: userDotfiles.userId,
+            set: { repository: value, updatedAt: yield* DateTime.nowAsDate },
+          })
+          .pipe(Effect.orDie);
+        return value;
+      });
+
+      const startAgentsAfterInstall = Effect.fnUntraced(function* (userId: string) {
+        const [row] = yield* db
+          .select({ value: userDotfiles.startAgentsAfterInstall })
+          .from(userDotfiles)
+          .where(eq(userDotfiles.userId, userId))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row?.value ?? false;
+      });
+
+      const setStartAgentsAfterInstall = Effect.fnUntraced(function* (
+        userId: string,
+        value: boolean,
+      ) {
+        yield* db
+          .insert(userDotfiles)
+          .values({
+            userId,
+            repository: null,
+            startAgentsAfterInstall: value,
+            updatedAt: yield* DateTime.nowAsDate,
+          })
+          .onConflictDoUpdate({
+            target: userDotfiles.userId,
+            set: { startAgentsAfterInstall: value, updatedAt: yield* DateTime.nowAsDate },
+          })
+          .pipe(Effect.orDie);
+        return value;
+      });
+
+      return { repository, setRepository, startAgentsAfterInstall, setStartAgentsAfterInstall };
+    }),
+  );
+}
 
 const decodeRepository = Schema.decodeUnknownSync(DotfilesRepository);
-
-export const UserDotfilesRepoLive: Layer.Layer<UserDotfilesRepo, never, MendDB> = Layer.effect(
-  UserDotfilesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const repository = Effect.fnUntraced(function* (userId: string) {
-      const [row] = yield* db
-        .select()
-        .from(userDotfiles)
-        .where(eq(userDotfiles.userId, userId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined || row.repository === null) return null;
-      return decodeRepository(row.repository);
-    });
-
-    const setRepository = Effect.fnUntraced(function* (
-      userId: string,
-      value: DotfilesRepository | null,
-    ) {
-      yield* db
-        .insert(userDotfiles)
-        .values({ userId, repository: value, updatedAt: yield* DateTime.nowAsDate })
-        .onConflictDoUpdate({
-          target: userDotfiles.userId,
-          set: { repository: value, updatedAt: yield* DateTime.nowAsDate },
-        })
-        .pipe(Effect.orDie);
-      return value;
-    });
-
-    const startAgentsAfterInstall = Effect.fnUntraced(function* (userId: string) {
-      const [row] = yield* db
-        .select({ value: userDotfiles.startAgentsAfterInstall })
-        .from(userDotfiles)
-        .where(eq(userDotfiles.userId, userId))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row?.value ?? false;
-    });
-
-    const setStartAgentsAfterInstall = Effect.fnUntraced(function* (
-      userId: string,
-      value: boolean,
-    ) {
-      yield* db
-        .insert(userDotfiles)
-        .values({
-          userId,
-          repository: null,
-          startAgentsAfterInstall: value,
-          updatedAt: yield* DateTime.nowAsDate,
-        })
-        .onConflictDoUpdate({
-          target: userDotfiles.userId,
-          set: { startAgentsAfterInstall: value, updatedAt: yield* DateTime.nowAsDate },
-        })
-        .pipe(Effect.orDie);
-      return value;
-    });
-
-    return { repository, setRepository, startAgentsAfterInstall, setStartAgentsAfterInstall };
-  }),
-);

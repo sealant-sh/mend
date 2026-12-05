@@ -7,25 +7,21 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { ConversationItemsRepo } from "../src/repos/agent-conversation/conversation-items.ts";
 import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
 import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
-import { DevicesRepoLive } from "../src/repos/devices.ts";
+import { DevicesRepo } from "../src/repos/devices.ts";
 import {
   type ImportedConversation,
   ImportedConversationsRepo,
-  ImportedConversationsRepoLive,
 } from "../src/repos/imported-conversations.ts";
-import {
-  MemberRevocationsRepo,
-  MemberRevocationsRepoLive,
-} from "../src/repos/member-revocations.ts";
-import { SlackLinksRepoLive } from "../src/repos/slack-links.ts";
-import { UsersRepoLive } from "../src/repos/users.ts";
+import { MemberRevocationsRepo } from "../src/repos/member-revocations.ts";
+import { SlackLinksRepo } from "../src/repos/slack-links.ts";
+import { UsersRepo } from "../src/repos/users.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -34,13 +30,13 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
-const dbLayer = MendDBLive.pipe(Layer.provideMerge(scratchLayer));
+const dbLayer = MendDB.layer.pipe(Layer.provideMerge(scratchLayer));
 const layer = Layer.mergeAll(
-  ImportedConversationsRepoLive,
+  ImportedConversationsRepo.layer,
   AgentConversationReposLayer,
   SessionReposLayer,
-  MemberRevocationsRepoLive.pipe(
-    Layer.provide(Layer.mergeAll(UsersRepoLive, DevicesRepoLive, SlackLinksRepoLive)),
+  MemberRevocationsRepo.layer.pipe(
+    Layer.provide(Layer.mergeAll(UsersRepo.layer, DevicesRepo.layer, SlackLinksRepo.layer)),
   ),
 ).pipe(Layer.provideMerge(dbLayer));
 type Services = Layer.Success<typeof layer>;

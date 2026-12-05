@@ -23,25 +23,25 @@ export class InferenceCallsRepo extends Context.Service<
   {
     readonly record: (call: NewInferenceCall) => Effect.Effect<void>;
   }
->()("@mend/db/InferenceCallsRepo") {}
+>()("@mend/db/InferenceCallsRepo") {
+  static readonly layer: Layer.Layer<InferenceCallsRepo, never, MendDB> = Layer.effect(
+    InferenceCallsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
 
-export const InferenceCallsRepoLive: Layer.Layer<InferenceCallsRepo, never, MendDB> = Layer.effect(
-  InferenceCallsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
+      const record = Effect.fnUntraced(function* (call: NewInferenceCall) {
+        yield* db
+          .insert(inferenceCalls)
+          .values({
+            id: InferenceCallId.make(crypto.randomUUID()),
+            ...call,
+            input: toPostgresJsonb(call.input),
+            output: toPostgresJsonb(call.output),
+          })
+          .pipe(Effect.orDie);
+      });
 
-    const record = Effect.fnUntraced(function* (call: NewInferenceCall) {
-      yield* db
-        .insert(inferenceCalls)
-        .values({
-          id: InferenceCallId.make(crypto.randomUUID()),
-          ...call,
-          input: toPostgresJsonb(call.input),
-          output: toPostgresJsonb(call.output),
-        })
-        .pipe(Effect.orDie);
-    });
-
-    return { record };
-  }),
-);
+      return { record };
+    }),
+  );
+}

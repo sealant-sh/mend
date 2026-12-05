@@ -5,29 +5,23 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
-import { SlackDefaultsRepo, SlackDefaultsRepoLive } from "../src/repos/slack-defaults.ts";
+import { SlackDefaultsRepo } from "../src/repos/slack-defaults.ts";
 import {
   SLACK_EVENT_CLAIM_RETENTION_MS,
   SlackEventClaimsRepo,
-  SlackEventClaimsRepoLive,
 } from "../src/repos/slack-event-claims.ts";
-import {
-  type NewSlackInstall,
-  SlackInstallsRepo,
-  SlackInstallsRepoLive,
-} from "../src/repos/slack-installs.ts";
+import { type NewSlackInstall, SlackInstallsRepo } from "../src/repos/slack-installs.ts";
 import {
   hashSlackLinkCode,
   mintSlackLinkCode,
   SLACK_LINK_CODE_TTL_MS,
   SlackLinksRepo,
-  SlackLinksRepoLive,
 } from "../src/repos/slack-links.ts";
-import { SlackThreadsRepo, SlackThreadsRepoLive } from "../src/repos/slack-threads.ts";
+import { SlackThreadsRepo } from "../src/repos/slack-threads.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 describe("slack link codes", () => {
@@ -52,13 +46,13 @@ const scratchUrl = (() => {
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
-  SlackInstallsRepoLive,
-  SlackLinksRepoLive,
-  SlackDefaultsRepoLive,
-  SlackThreadsRepoLive,
-  SlackEventClaimsRepoLive,
+  SlackInstallsRepo.layer,
+  SlackLinksRepo.layer,
+  SlackDefaultsRepo.layer,
+  SlackThreadsRepo.layer,
+  SlackEventClaimsRepo.layer,
   SessionReposLayer,
-).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))));
 
 type Repos =
   | SlackInstallsRepo

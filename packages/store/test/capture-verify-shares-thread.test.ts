@@ -8,7 +8,7 @@ import { monitorEventLoopDelay } from "node:perf_hooks";
 import { Effect } from "effect";
 import { afterAll, expect, it } from "vitest";
 
-import { BlobStoreFsLive } from "../src/blob-store.ts";
+import { BlobStore } from "../src/blob-store.ts";
 import {
   type CaptureManifest,
   type DirEntry,
@@ -155,7 +155,7 @@ it(
   async () => {
     const keys = captureKeys("wt-shares-thread", 1);
     const { objects, section, members } = buildTree(keys);
-    const layer = BlobStoreFsLive(path.join(scratch, "blobs"));
+    const layer = BlobStore.layerFs(path.join(scratch, "blobs"));
     await Effect.runPromise(uploadObjects(objects).pipe(Effect.provide(layer)));
     const manifest: CaptureManifest = {
       worktree_id: "wt-shares-thread",

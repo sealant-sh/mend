@@ -5,9 +5,7 @@ import * as path from "node:path";
 import {
   DopplerRepo,
   MessageSettingsRepo,
-  SessionRepositoriesRepoMemory,
   InstanceRolesRepo,
-  SessionChannelTokensRepoMemory,
   harnessLayoutReposMemory,
   ScreensRepo,
   RemovalFencesRepo,
@@ -15,6 +13,8 @@ import {
   makeEventPublisherMemory,
   EngineLease,
   CaptureRetentionRepo,
+  SessionRepositoriesRepo,
+  SessionChannelTokensRepo,
 } from "@mend/db";
 import {
   ProjectId,
@@ -31,7 +31,7 @@ import {
   SessionProcess,
   SessionRun,
 } from "@mend/domain/workbench";
-import { PersonLayoutPlatformNone, SealantPlatformError } from "@mend/sealant";
+import { SealantPlatformError, PersonLayoutPlatform } from "@mend/sealant";
 import {
   AccessPoliciesStandard,
   CaptureRuntimeOff,
@@ -49,10 +49,10 @@ import {
 } from "@mend/sessions";
 import {
   StoreConfig,
-  DeploymentConfigColocated,
   harnessHomePathOf,
   processStatePathOf,
   StoreServicesLayer,
+  DeploymentConfig,
 } from "@mend/store";
 import { testStore } from "@mend/store/test-store";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -1137,8 +1137,8 @@ describe("SessionEngine", () => {
       Layer.provide(Layer.merge(serviceHostStubLayer, forwardAdapterReadyLayer)),
       Layer.provide(Layer.merge(PreviewUrlsNone, networkConfigLayer)),
       Layer.provide(sessionSocketStubLayer),
-      Layer.provide(SessionChannelTokensRepoMemory),
-      Layer.provide(DeploymentConfigColocated),
+      Layer.provide(SessionChannelTokensRepo.layerMemory),
+      Layer.provide(DeploymentConfig.layerColocated),
       Layer.provide(Layer.merge(CaptureRuntimeOff, Layer.mock(CaptureRetentionRepo, {}))),
       Layer.provide(mendKeysStubLayer),
       Layer.provide(
@@ -1152,7 +1152,7 @@ describe("SessionEngine", () => {
           referencesEmptyLayer,
           projectMountsEmptyLayer,
           projectLinksEmptyLayer,
-          SessionRepositoriesRepoMemory,
+          SessionRepositoriesRepo.layerMemory,
           organizationsLayer(world),
           auditLayer(world),
           Layer.succeed(ScreensRepo, world.screens),
@@ -1194,7 +1194,7 @@ describe("SessionEngine", () => {
           makeEventPublisherMemory().layer,
           makeImportedConversationsMemory().layer,
           harnessLayoutReposMemory(),
-          PersonLayoutPlatformNone,
+          PersonLayoutPlatform.layerNone,
           HarnessLayoutConfigShared,
           ResourceRuntimeNone,
           ResourceStatusReadsNone,

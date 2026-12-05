@@ -87,7 +87,162 @@ export class HotWorkspacesRepo extends Context.Service<
     ) => Effect.Effect<HotWorkspace | null>;
     readonly remove: (id: SessionId) => Effect.Effect<void>;
   }
->()("@mend/db/HotWorkspacesRepo") {}
+>()("@mend/db/HotWorkspacesRepo") {
+  static readonly layer: Layer.Layer<HotWorkspacesRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      HotWorkspacesRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const pg = yield* PgClient.PgClient;
+
+        /**
+         * The project's ready workspaces moved: one was warmed, became ready, failed, was claimed or
+         * dropped. What each person is shown is read again, their own only.
+         */
+        const announce = (rows: ReadonlyArray<{ readonly projectId: ProjectId }>) =>
+          Effect.forEach(
+            new Set(rows.map((row) => row.projectId)),
+            (projectId) => notifyEvent(pg, { type: "hot-workspaces", projectId }),
+            { discard: true },
+          );
+        const moved = { projectId: hotWorkspaces.projectId };
+
+        const create = Effect.fnUntraced(function* (entry: NewHotWorkspace) {
+          const [row] = yield* db
+            .insert(hotWorkspaces)
+            .values(entry)
+            .returning()
+            .pipe(Effect.orDie);
+          if (row === undefined)
+            return yield* Effect.die(new Error("hot workspace insert returned no row"));
+          yield* announce([row]);
+          return toHotWorkspace(row);
+        });
+
+        const byId = Effect.fnUntraced(function* (id: SessionId) {
+          const [row] = yield* db
+            .select()
+            .from(hotWorkspaces)
+            .where(eq(hotWorkspaces.id, id))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : toHotWorkspace(row);
+        });
+
+        const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+          const rows = yield* db
+            .select()
+            .from(hotWorkspaces)
+            .where(eq(hotWorkspaces.projectId, projectId))
+            .orderBy(asc(hotWorkspaces.createdAt))
+            .pipe(Effect.orDie);
+          return rows.map(toHotWorkspace);
+        });
+
+        const listAll = Effect.fnUntraced(function* () {
+          const rows = yield* db
+            .select()
+            .from(hotWorkspaces)
+            .orderBy(asc(hotWorkspaces.createdAt))
+            .pipe(Effect.orDie);
+          return rows.map(toHotWorkspace);
+        });
+
+        const setReady = Effect.fnUntraced(function* (id: SessionId, stamps: HotWorkspaceStamps) {
+          const rows = yield* db
+            .update(hotWorkspaces)
+            .set({ ...stamps, status: "ready", error: null, updatedAt: yield* DateTime.nowAsDate })
+            .where(eq(hotWorkspaces.id, id))
+            .returning(moved)
+            .pipe(Effect.orDie);
+          yield* announce(rows);
+        });
+
+        const setBaseSha = Effect.fnUntraced(function* (id: SessionId, baseSha: Sha) {
+          yield* db
+            .update(hotWorkspaces)
+            .set({ baseSha, updatedAt: yield* DateTime.nowAsDate })
+            .where(eq(hotWorkspaces.id, id))
+            .pipe(Effect.orDie);
+        });
+
+        const setFailed = Effect.fnUntraced(function* (id: SessionId, error: string) {
+          const rows = yield* db
+            .update(hotWorkspaces)
+            .set({ status: "failed", error, updatedAt: yield* DateTime.nowAsDate })
+            .where(eq(hotWorkspaces.id, id))
+            .returning(moved)
+            .pipe(Effect.orDie);
+          yield* announce(rows);
+        });
+
+        const retire = Effect.fnUntraced(function* (id: SessionId, error: string) {
+          const rows = yield* db
+            .update(hotWorkspaces)
+            .set({ status: "failed", error, updatedAt: yield* DateTime.nowAsDate })
+            .where(and(eq(hotWorkspaces.id, id), ne(hotWorkspaces.status, "claimed")))
+            .returning(moved)
+            .pipe(Effect.orDie);
+          yield* announce(rows);
+          return rows.length > 0;
+        });
+
+        const claim = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          fingerprint: string,
+          ownerUserId: string,
+        ) {
+          // A skeleton was provisioned AS its owner (its workspace carries that user's connected
+          // accounts), so only that owner's sessions may claim it (docs/SEALANT-IDENTITY.md).
+          const oldestReady = db
+            .select({ id: hotWorkspaces.id })
+            .from(hotWorkspaces)
+            .where(
+              and(
+                eq(hotWorkspaces.projectId, projectId),
+                eq(hotWorkspaces.status, "ready"),
+                eq(hotWorkspaces.fingerprint, fingerprint),
+                eq(hotWorkspaces.ownerUserId, ownerUserId),
+              ),
+            )
+            .orderBy(asc(hotWorkspaces.createdAt))
+            .limit(1)
+            .for("update", { skipLocked: true });
+          const [row] = yield* db
+            .update(hotWorkspaces)
+            .set({ status: "claimed", updatedAt: yield* DateTime.nowAsDate })
+            .where(inArray(hotWorkspaces.id, oldestReady))
+            .returning()
+            .pipe(Effect.orDie);
+          if (row === undefined) return null;
+          yield* announce([row]);
+          return toHotWorkspace(row);
+        });
+
+        const remove = Effect.fnUntraced(function* (id: SessionId) {
+          const rows = yield* db
+            .delete(hotWorkspaces)
+            .where(eq(hotWorkspaces.id, id))
+            .returning(moved)
+            .pipe(Effect.orDie);
+          yield* announce(rows);
+        });
+
+        return {
+          create,
+          byId,
+          listForProject,
+          listAll,
+          setReady,
+          setBaseSha,
+          setFailed,
+          retire,
+          claim,
+          remove,
+        };
+      }),
+    );
+}
 
 const decodeWorkspaceImage = Schema.decodeUnknownSync(WorkspaceImage);
 const decodeDotfiles = Schema.decodeUnknownSync(SessionDotfiles);
@@ -100,157 +255,3 @@ const toHotWorkspace = (row: typeof hotWorkspaces.$inferSelect): HotWorkspace =>
     dotfiles: row.dotfiles === null ? null : decodeDotfiles(row.dotfiles),
     environment: row.environment === null ? null : decodeEnvironment(row.environment),
   });
-
-export const HotWorkspacesRepoLive: Layer.Layer<
-  HotWorkspacesRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  HotWorkspacesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const pg = yield* PgClient.PgClient;
-
-    /**
-     * The project's ready workspaces moved: one was warmed, became ready, failed, was claimed or
-     * dropped. What each person is shown is read again, their own only.
-     */
-    const announce = (rows: ReadonlyArray<{ readonly projectId: ProjectId }>) =>
-      Effect.forEach(
-        new Set(rows.map((row) => row.projectId)),
-        (projectId) => notifyEvent(pg, { type: "hot-workspaces", projectId }),
-        { discard: true },
-      );
-    const moved = { projectId: hotWorkspaces.projectId };
-
-    const create = Effect.fnUntraced(function* (entry: NewHotWorkspace) {
-      const [row] = yield* db.insert(hotWorkspaces).values(entry).returning().pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("hot workspace insert returned no row"));
-      yield* announce([row]);
-      return toHotWorkspace(row);
-    });
-
-    const byId = Effect.fnUntraced(function* (id: SessionId) {
-      const [row] = yield* db
-        .select()
-        .from(hotWorkspaces)
-        .where(eq(hotWorkspaces.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toHotWorkspace(row);
-    });
-
-    const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* db
-        .select()
-        .from(hotWorkspaces)
-        .where(eq(hotWorkspaces.projectId, projectId))
-        .orderBy(asc(hotWorkspaces.createdAt))
-        .pipe(Effect.orDie);
-      return rows.map(toHotWorkspace);
-    });
-
-    const listAll = Effect.fnUntraced(function* () {
-      const rows = yield* db
-        .select()
-        .from(hotWorkspaces)
-        .orderBy(asc(hotWorkspaces.createdAt))
-        .pipe(Effect.orDie);
-      return rows.map(toHotWorkspace);
-    });
-
-    const setReady = Effect.fnUntraced(function* (id: SessionId, stamps: HotWorkspaceStamps) {
-      const rows = yield* db
-        .update(hotWorkspaces)
-        .set({ ...stamps, status: "ready", error: null, updatedAt: yield* DateTime.nowAsDate })
-        .where(eq(hotWorkspaces.id, id))
-        .returning(moved)
-        .pipe(Effect.orDie);
-      yield* announce(rows);
-    });
-
-    const setBaseSha = Effect.fnUntraced(function* (id: SessionId, baseSha: Sha) {
-      yield* db
-        .update(hotWorkspaces)
-        .set({ baseSha, updatedAt: yield* DateTime.nowAsDate })
-        .where(eq(hotWorkspaces.id, id))
-        .pipe(Effect.orDie);
-    });
-
-    const setFailed = Effect.fnUntraced(function* (id: SessionId, error: string) {
-      const rows = yield* db
-        .update(hotWorkspaces)
-        .set({ status: "failed", error, updatedAt: yield* DateTime.nowAsDate })
-        .where(eq(hotWorkspaces.id, id))
-        .returning(moved)
-        .pipe(Effect.orDie);
-      yield* announce(rows);
-    });
-
-    const retire = Effect.fnUntraced(function* (id: SessionId, error: string) {
-      const rows = yield* db
-        .update(hotWorkspaces)
-        .set({ status: "failed", error, updatedAt: yield* DateTime.nowAsDate })
-        .where(and(eq(hotWorkspaces.id, id), ne(hotWorkspaces.status, "claimed")))
-        .returning(moved)
-        .pipe(Effect.orDie);
-      yield* announce(rows);
-      return rows.length > 0;
-    });
-
-    const claim = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      fingerprint: string,
-      ownerUserId: string,
-    ) {
-      // A skeleton was provisioned AS its owner (its workspace carries that user's connected
-      // accounts), so only that owner's sessions may claim it (docs/SEALANT-IDENTITY.md).
-      const oldestReady = db
-        .select({ id: hotWorkspaces.id })
-        .from(hotWorkspaces)
-        .where(
-          and(
-            eq(hotWorkspaces.projectId, projectId),
-            eq(hotWorkspaces.status, "ready"),
-            eq(hotWorkspaces.fingerprint, fingerprint),
-            eq(hotWorkspaces.ownerUserId, ownerUserId),
-          ),
-        )
-        .orderBy(asc(hotWorkspaces.createdAt))
-        .limit(1)
-        .for("update", { skipLocked: true });
-      const [row] = yield* db
-        .update(hotWorkspaces)
-        .set({ status: "claimed", updatedAt: yield* DateTime.nowAsDate })
-        .where(inArray(hotWorkspaces.id, oldestReady))
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined) return null;
-      yield* announce([row]);
-      return toHotWorkspace(row);
-    });
-
-    const remove = Effect.fnUntraced(function* (id: SessionId) {
-      const rows = yield* db
-        .delete(hotWorkspaces)
-        .where(eq(hotWorkspaces.id, id))
-        .returning(moved)
-        .pipe(Effect.orDie);
-      yield* announce(rows);
-    });
-
-    return {
-      create,
-      byId,
-      listForProject,
-      listAll,
-      setReady,
-      setBaseSha,
-      setFailed,
-      retire,
-      claim,
-      remove,
-    };
-  }),
-);

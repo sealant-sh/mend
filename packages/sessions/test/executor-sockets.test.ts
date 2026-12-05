@@ -7,7 +7,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import * as tls from "node:tls";
 
-import { SessionChannelTokensRepo, SessionChannelTokensRepoMemory } from "@mend/db";
+import { SessionChannelTokensRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { BlobStoreConfig, BlobStorePresignEndpoint, makeS3BlobStore } from "@mend/store";
 import { Effect, Layer, ManagedRuntime, Schema } from "effect";
@@ -163,7 +163,7 @@ beforeAll(async () => {
       Layer.provideMerge(
         Layer.mergeAll(
           SessionChannelRegistryLive,
-          SessionChannelTokensRepoMemory,
+          SessionChannelTokensRepo.layerMemory,
           BlobStoreConfig.layerFor(
             { kind: "dir", root: path.join(root, "blobs") },
             `http://127.0.0.1:${storePort}`,
@@ -657,7 +657,7 @@ describe("capture.sock in front of an https object store", () => {
         Layer.provide(
           Layer.mergeAll(
             SessionChannelRegistryLive,
-            SessionChannelTokensRepoMemory,
+            SessionChannelTokensRepo.layerMemory,
             BlobStoreConfig.layerFor(
               { kind: "dir", root: path.join(dir, "blobs") },
               `https://localhost:${port}`,
@@ -872,7 +872,7 @@ describe("the store capture.sock relays to, from the configuration", () => {
         Layer.provideMerge(
           Layer.mergeAll(
             SessionChannelRegistryLive,
-            SessionChannelTokensRepoMemory,
+            SessionChannelTokensRepo.layerMemory,
             BlobStoreConfig.layerFor(
               {
                 kind: "s3",

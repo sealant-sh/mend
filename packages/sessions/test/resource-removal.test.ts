@@ -1,13 +1,11 @@
 import { PgClient } from "@effect/sql-pg";
 import {
-  MendDBLive,
   migrations,
   ProjectsRepo,
   ProjectReposLayer,
   ResourceArchivesRepo,
-  ResourceArchivesRepoLive,
   ResourcesRepo,
-  ResourcesRepoLive,
+  MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, ProjectId, WorktreeId } from "@mend/domain";
@@ -126,9 +124,11 @@ const scope: ResourceScope = {
     }),
 };
 const scopes = Layer.succeed(ResourceScopes, { of: () => Effect.succeed(scope) });
-const repos = Layer.mergeAll(ResourcesRepoLive, ProjectReposLayer, ResourceArchivesRepoLive).pipe(
-  Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pg))),
-);
+const repos = Layer.mergeAll(
+  ResourcesRepo.layer,
+  ProjectReposLayer,
+  ResourceArchivesRepo.layer,
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pg))));
 const runtime = ManagedRuntime.make(
   ResourceRemovalLive.pipe(Layer.provideMerge(Layer.merge(repos, scopes))),
 );

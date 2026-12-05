@@ -11,13 +11,10 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import {
-  OrganizationSettingsRepo,
-  OrganizationSettingsRepoLive,
-} from "../src/repos/organization-settings.ts";
-import { BuiltInSettings, SettingsRepo, SettingsRepoLive } from "../src/repos/settings.ts";
+import { OrganizationSettingsRepo } from "../src/repos/organization-settings.ts";
+import { BuiltInSettings, SettingsRepo } from "../src/repos/settings.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -31,8 +28,8 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const reposLayer = Layer.mergeAll(OrganizationSettingsRepoLive, SettingsRepoLive).pipe(
-  Layer.provideMerge(MendDBLive),
+const reposLayer = Layer.mergeAll(OrganizationSettingsRepo.layer, SettingsRepo.layer).pipe(
+  Layer.provideMerge(MendDB.layer),
   Layer.provideMerge(scratchLayer),
 );
 
@@ -234,9 +231,9 @@ describe.skipIf(postgres.skip)("organization settings, in Postgres", () => {
   it("on a Boat server, gives a new organization a copy of an environment Boat runs", async () => {
     const boatBuiltIn = Layer.succeed(BuiltInSettings, builtInSettingsFor("boat", "x86_64"));
     const boatServer = Layer.mergeAll(
-      OrganizationSettingsRepoLive.pipe(Layer.provide(boatBuiltIn)),
-      SettingsRepoLive.pipe(Layer.provide(boatBuiltIn)),
-    ).pipe(Layer.provideMerge(MendDBLive), Layer.provideMerge(scratchLayer));
+      OrganizationSettingsRepo.layer.pipe(Layer.provide(boatBuiltIn)),
+      SettingsRepo.layer.pipe(Layer.provide(boatBuiltIn)),
+    ).pipe(Layer.provideMerge(MendDB.layer), Layer.provideMerge(scratchLayer));
     const onBoat = await Effect.runPromise(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;

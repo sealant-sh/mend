@@ -10,18 +10,18 @@ import {
   ExecutorLinksRepo,
   ExecutorCallsRepo,
   ExecutorReposLayer,
-  MendDBLive,
   OrganizationReposLayer,
   ProjectReposLayer,
   SessionReposLayer,
   migrations,
   MEND_EVENTS_CHANNEL,
   MendPointer,
+  MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, SessionId } from "@mend/domain";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { MendKeysConfig, SecretCipher, SecretCipherLive } from "@mend/store";
+import { MendKeysConfig, SecretCipher } from "@mend/store";
 import { Effect, Layer, Option, Queue, Redacted, Schema } from "effect";
 import { McpSchema } from "effect/ai";
 import { SqlClient } from "effect/sql";
@@ -50,7 +50,7 @@ const url = new URL(pg.adminUrl);
 url.pathname = `/${database}`;
 const root = mkdtempSync(join(tmpdir(), "exbuild-executor-test-"));
 const admin = PgClient.layer({ url: Redacted.make(pg.adminUrl) });
-const databaseLayer = MendDBLive.pipe(
+const databaseLayer = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.href), maxConnections: 6 })),
 );
 const repos = Layer.mergeAll(
@@ -60,7 +60,7 @@ const repos = Layer.mergeAll(
   OrganizationReposLayer,
   AgentConversationReposLayer,
 ).pipe(Layer.provideMerge(databaseLayer));
-const cipher = SecretCipherLive.pipe(Layer.provide(MendKeysConfig.layerFor(root)));
+const cipher = SecretCipher.layer.pipe(Layer.provide(MendKeysConfig.layerFor(root)));
 const ORG = OrganizationId.make("org-executor");
 const SESSION = SessionId.make("session-executor");
 const caller = (accountId: string | null, key: string | null = null): Caller => ({

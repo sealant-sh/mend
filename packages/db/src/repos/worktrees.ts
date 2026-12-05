@@ -131,7 +131,293 @@ export class WorktreesRepo extends Context.Service<
      */
     readonly newestLiveSessionId: (id: WorktreeId) => Effect.Effect<SessionId | null>;
   }
->()("@mend/db/WorktreesRepo") {}
+>()("@mend/db/WorktreesRepo") {
+  static readonly layer: Layer.Layer<WorktreesRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      WorktreesRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const pg = yield* PgClient.PgClient;
+
+        const create = Effect.fnUntraced(function* (worktree: NewWorktreeRow) {
+          const [project] = yield* db
+            .select({
+              uses: projects.newWorktreesUseProjectResources,
+              accessPolicy: projects.accessPolicy,
+            })
+            .from(projects)
+            .where(and(eq(projects.id, worktree.projectId), projectListed))
+            .pipe(Effect.orDie);
+          const now = yield* DateTime.nowAsDate;
+          const pin =
+            worktree.accessPolicy ??
+            (project === undefined
+              ? null
+              : (() => {
+                  const policy = decodeProjectPolicy(project.accessPolicy);
+                  return accessPolicyPin(policy.rules, policy.source, now);
+                })());
+          const [row] = yield* db
+            .insert(worktrees)
+            .values({
+              ...worktree,
+              accessPolicy: pin === null ? null : encodePin(pin),
+              usesProjectResources: project?.uses ?? true,
+            })
+            .returning()
+            .pipe(
+              Effect.catch((error) => {
+                const key = takenKeyOf(error);
+                return key === null
+                  ? Effect.die(error)
+                  : Effect.fail(new WorktreeKeyTakenError({ key, cause: error }));
+              }),
+            );
+          if (row === undefined)
+            return yield* Effect.die(new Error("worktree insert returned no row"));
+          yield* notifyEvent(pg, {
+            type: "worktree",
+            worktreeId: row.id,
+            projectId: row.projectId,
+          });
+          return toWorktree(row);
+        });
+
+        const byId = Effect.fnUntraced(function* (id: WorktreeId) {
+          const [row] = yield* db
+            .select()
+            .from(worktrees)
+            .where(eq(worktrees.id, id))
+            .limit(1)
+            .pipe(Effect.orDie);
+          if (row === undefined) return yield* new WorktreeNotFoundError({ id });
+          return toWorktree(row);
+        });
+
+        const byName = Effect.fnUntraced(function* (projectId: ProjectId, name: string) {
+          const [row] = yield* db
+            .select()
+            .from(worktrees)
+            .where(and(eq(worktrees.projectId, projectId), eq(worktrees.name, name)))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : toWorktree(row);
+        });
+
+        const byHandoffCheckpoint = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          checkpoint: Sha,
+        ) {
+          const [row] = yield* db
+            .select()
+            .from(worktrees)
+            .where(
+              and(
+                eq(worktrees.projectId, projectId),
+                sql`${worktrees.handoff}->>'checkpoint' = ${checkpoint}`,
+              ),
+            )
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : toWorktree(row);
+        });
+
+        const handoffPacks = Effect.fnUntraced(function* (excludingProject?: ProjectId) {
+          const rows = yield* db
+            .select({ deltaPack: sql<string>`${worktrees.handoff}->>'deltaPack'` })
+            .from(worktrees)
+            .where(
+              and(
+                isNotNull(worktrees.handoff),
+                excludingProject === undefined
+                  ? undefined
+                  : ne(worktrees.projectId, excludingProject),
+              ),
+            )
+            .pipe(Effect.orDie);
+          return rows.map((row) => row.deltaPack);
+        });
+
+        const byDirectory = Effect.fnUntraced(function* (projectId: ProjectId, directory: string) {
+          const [row] = yield* db
+            .select()
+            .from(worktrees)
+            .where(and(eq(worktrees.projectId, projectId), eq(worktrees.directory, directory)))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : toWorktree(row);
+        });
+
+        const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+          const rows = yield* db
+            .select()
+            .from(worktrees)
+            .where(eq(worktrees.projectId, projectId))
+            .orderBy(desc(worktrees.createdAt))
+            .pipe(Effect.orDie);
+          return rows.map(toWorktree);
+        });
+
+        const listByIds = Effect.fnUntraced(function* (ids: ReadonlyArray<WorktreeId>) {
+          if (ids.length === 0) return [];
+          const rows = yield* db
+            .select()
+            .from(worktrees)
+            .where(inArray(worktrees.id, [...ids]))
+            .pipe(Effect.orDie);
+          return rows.map(toWorktree);
+        });
+
+        const setBase = Effect.fnUntraced(function* (
+          id: WorktreeId,
+          baseSha: Sha,
+          baseRef: string | null,
+        ) {
+          yield* db
+            .update(worktrees)
+            .set({ baseSha, baseRef, updatedAt: yield* DateTime.nowAsDate })
+            .where(eq(worktrees.id, id))
+            .pipe(Effect.orDie);
+        });
+
+        const setAccessPolicy = Effect.fnUntraced(function* (
+          id: WorktreeId,
+          pin: WorktreeAccessPolicyPin,
+        ) {
+          const [row] = yield* db
+            .update(worktrees)
+            .set({ accessPolicy: encodePin(pin), updatedAt: yield* DateTime.nowAsDate })
+            .where(eq(worktrees.id, id))
+            .returning({ projectId: worktrees.projectId })
+            .pipe(Effect.orDie);
+          if (row !== undefined) {
+            yield* notifyEvent(pg, { type: "worktree", worktreeId: id, projectId: row.projectId });
+          }
+        });
+
+        const rename = Effect.fnUntraced(function* (id: WorktreeId, name: string, branch: string) {
+          const [row] = yield* db
+            .update(worktrees)
+            .set({ name, branch, updatedAt: yield* DateTime.nowAsDate })
+            .where(eq(worktrees.id, id))
+            .returning({ projectId: worktrees.projectId })
+            .pipe(Effect.orDie);
+          if (row !== undefined) {
+            yield* notifyEvent(pg, { type: "worktree", worktreeId: id, projectId: row.projectId });
+          }
+        });
+
+        const setBranch = Effect.fnUntraced(function* (id: WorktreeId, branch: string) {
+          yield* pg
+            .withTransaction(
+              Effect.gen(function* () {
+                const at = yield* DateTime.nowAsDate;
+                const [row] = yield* db
+                  .update(worktrees)
+                  .set({ branch, updatedAt: at })
+                  .where(eq(worktrees.id, id))
+                  .returning({ projectId: worktrees.projectId });
+                if (row === undefined) return;
+                const members = yield* db
+                  .update(agentSessions)
+                  .set({ branch, updatedAt: at })
+                  .where(eq(agentSessions.worktreeId, id))
+                  .returning({ id: agentSessions.id });
+                yield* notifyEvent(pg, {
+                  type: "worktree",
+                  worktreeId: id,
+                  projectId: row.projectId,
+                });
+                for (const member of members)
+                  yield* notifyEvent(pg, {
+                    type: "session",
+                    sessionId: member.id,
+                    projectId: row.projectId,
+                  });
+              }),
+            )
+            .pipe(Effect.orDie);
+        });
+
+        const remove = Effect.fnUntraced(function* (id: WorktreeId) {
+          return yield* pg
+            .withTransaction(
+              Effect.gen(function* () {
+                const [member] = yield* pg<{
+                  readonly id: string;
+                }>`SELECT id FROM agent_sessions WHERE worktree_id=${id} ORDER BY id LIMIT 1`;
+                if (member !== undefined)
+                  yield* checkHistoryFence(pg, SessionId.make(member.id)).pipe(Effect.orDie);
+                const [row] = yield* db
+                  .delete(worktrees)
+                  .where(eq(worktrees.id, id))
+                  .returning({ projectId: worktrees.projectId })
+                  .pipe(Effect.orDie);
+                if (row !== undefined) {
+                  yield* notifyEvent(pg, {
+                    type: "worktree",
+                    worktreeId: id,
+                    projectId: row.projectId,
+                  });
+                }
+              }),
+            )
+            .pipe(Effect.orDie);
+        });
+
+        const changeOwnerOf = Effect.fnUntraced(function* (id: WorktreeId) {
+          const [row] = yield* db
+            .select({ owner: worktrees.changeOwnerUserId })
+            .from(worktrees)
+            .where(eq(worktrees.id, id))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row?.owner ?? null;
+        });
+
+        const nestedRepositories = Effect.fnUntraced(function* (id: WorktreeId) {
+          return yield* pg<{ readonly path: string; readonly branch: string }>`
+          SELECT path, branch FROM worktree_nested_repositories
+          WHERE worktree_id = ${id} ORDER BY path`.pipe(Effect.orDie);
+        });
+
+        const newestLiveSessionId = Effect.fnUntraced(function* (id: WorktreeId) {
+          const [row] = yield* db
+            .select({ id: agentSessions.id })
+            .from(agentSessions)
+            .where(
+              and(
+                eq(agentSessions.worktreeId, id),
+                inArray(agentSessions.status, [...LIVE_SESSION_STATUSES]),
+              ),
+            )
+            .orderBy(desc(agentSessions.createdAt), asc(agentSessions.id))
+            .limit(1)
+            .pipe(Effect.orDie);
+          return row === undefined ? null : SessionId.make(row.id);
+        });
+
+        return {
+          setBranch,
+          create,
+          byId,
+          byName,
+          byHandoffCheckpoint,
+          handoffPacks,
+          byDirectory,
+          listForProject,
+          listByIds,
+          setBase,
+          setAccessPolicy,
+          rename,
+          remove,
+          changeOwnerOf,
+          nestedRepositories,
+          newestLiveSessionId,
+        };
+      }),
+    );
+}
 
 const decodeHandoff = Schema.decodeUnknownSync(WorktreeHandoff);
 const decodePin = Schema.decodeUnknownSync(WorktreeAccessPolicyPin);
@@ -175,289 +461,3 @@ type ExactKeys<A, B> = [Exclude<keyof A, keyof B> | Exclude<keyof B, keyof A>] e
   : never;
 const worktreeSeamIntact: ExactKeys<WorktreeRowShape, Worktree> = true;
 void worktreeSeamIntact;
-
-export const WorktreesRepoLive: Layer.Layer<WorktreesRepo, never, MendDB | PgClient.PgClient> =
-  Layer.effect(
-    WorktreesRepo,
-    Effect.gen(function* () {
-      const db = yield* MendDB;
-      const pg = yield* PgClient.PgClient;
-
-      const create = Effect.fnUntraced(function* (worktree: NewWorktreeRow) {
-        const [project] = yield* db
-          .select({
-            uses: projects.newWorktreesUseProjectResources,
-            accessPolicy: projects.accessPolicy,
-          })
-          .from(projects)
-          .where(and(eq(projects.id, worktree.projectId), projectListed))
-          .pipe(Effect.orDie);
-        const now = yield* DateTime.nowAsDate;
-        const pin =
-          worktree.accessPolicy ??
-          (project === undefined
-            ? null
-            : (() => {
-                const policy = decodeProjectPolicy(project.accessPolicy);
-                return accessPolicyPin(policy.rules, policy.source, now);
-              })());
-        const [row] = yield* db
-          .insert(worktrees)
-          .values({
-            ...worktree,
-            accessPolicy: pin === null ? null : encodePin(pin),
-            usesProjectResources: project?.uses ?? true,
-          })
-          .returning()
-          .pipe(
-            Effect.catch((error) => {
-              const key = takenKeyOf(error);
-              return key === null
-                ? Effect.die(error)
-                : Effect.fail(new WorktreeKeyTakenError({ key, cause: error }));
-            }),
-          );
-        if (row === undefined)
-          return yield* Effect.die(new Error("worktree insert returned no row"));
-        yield* notifyEvent(pg, {
-          type: "worktree",
-          worktreeId: row.id,
-          projectId: row.projectId,
-        });
-        return toWorktree(row);
-      });
-
-      const byId = Effect.fnUntraced(function* (id: WorktreeId) {
-        const [row] = yield* db
-          .select()
-          .from(worktrees)
-          .where(eq(worktrees.id, id))
-          .limit(1)
-          .pipe(Effect.orDie);
-        if (row === undefined) return yield* new WorktreeNotFoundError({ id });
-        return toWorktree(row);
-      });
-
-      const byName = Effect.fnUntraced(function* (projectId: ProjectId, name: string) {
-        const [row] = yield* db
-          .select()
-          .from(worktrees)
-          .where(and(eq(worktrees.projectId, projectId), eq(worktrees.name, name)))
-          .limit(1)
-          .pipe(Effect.orDie);
-        return row === undefined ? null : toWorktree(row);
-      });
-
-      const byHandoffCheckpoint = Effect.fnUntraced(function* (
-        projectId: ProjectId,
-        checkpoint: Sha,
-      ) {
-        const [row] = yield* db
-          .select()
-          .from(worktrees)
-          .where(
-            and(
-              eq(worktrees.projectId, projectId),
-              sql`${worktrees.handoff}->>'checkpoint' = ${checkpoint}`,
-            ),
-          )
-          .limit(1)
-          .pipe(Effect.orDie);
-        return row === undefined ? null : toWorktree(row);
-      });
-
-      const handoffPacks = Effect.fnUntraced(function* (excludingProject?: ProjectId) {
-        const rows = yield* db
-          .select({ deltaPack: sql<string>`${worktrees.handoff}->>'deltaPack'` })
-          .from(worktrees)
-          .where(
-            and(
-              isNotNull(worktrees.handoff),
-              excludingProject === undefined
-                ? undefined
-                : ne(worktrees.projectId, excludingProject),
-            ),
-          )
-          .pipe(Effect.orDie);
-        return rows.map((row) => row.deltaPack);
-      });
-
-      const byDirectory = Effect.fnUntraced(function* (projectId: ProjectId, directory: string) {
-        const [row] = yield* db
-          .select()
-          .from(worktrees)
-          .where(and(eq(worktrees.projectId, projectId), eq(worktrees.directory, directory)))
-          .limit(1)
-          .pipe(Effect.orDie);
-        return row === undefined ? null : toWorktree(row);
-      });
-
-      const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
-        const rows = yield* db
-          .select()
-          .from(worktrees)
-          .where(eq(worktrees.projectId, projectId))
-          .orderBy(desc(worktrees.createdAt))
-          .pipe(Effect.orDie);
-        return rows.map(toWorktree);
-      });
-
-      const listByIds = Effect.fnUntraced(function* (ids: ReadonlyArray<WorktreeId>) {
-        if (ids.length === 0) return [];
-        const rows = yield* db
-          .select()
-          .from(worktrees)
-          .where(inArray(worktrees.id, [...ids]))
-          .pipe(Effect.orDie);
-        return rows.map(toWorktree);
-      });
-
-      const setBase = Effect.fnUntraced(function* (
-        id: WorktreeId,
-        baseSha: Sha,
-        baseRef: string | null,
-      ) {
-        yield* db
-          .update(worktrees)
-          .set({ baseSha, baseRef, updatedAt: yield* DateTime.nowAsDate })
-          .where(eq(worktrees.id, id))
-          .pipe(Effect.orDie);
-      });
-
-      const setAccessPolicy = Effect.fnUntraced(function* (
-        id: WorktreeId,
-        pin: WorktreeAccessPolicyPin,
-      ) {
-        const [row] = yield* db
-          .update(worktrees)
-          .set({ accessPolicy: encodePin(pin), updatedAt: yield* DateTime.nowAsDate })
-          .where(eq(worktrees.id, id))
-          .returning({ projectId: worktrees.projectId })
-          .pipe(Effect.orDie);
-        if (row !== undefined) {
-          yield* notifyEvent(pg, { type: "worktree", worktreeId: id, projectId: row.projectId });
-        }
-      });
-
-      const rename = Effect.fnUntraced(function* (id: WorktreeId, name: string, branch: string) {
-        const [row] = yield* db
-          .update(worktrees)
-          .set({ name, branch, updatedAt: yield* DateTime.nowAsDate })
-          .where(eq(worktrees.id, id))
-          .returning({ projectId: worktrees.projectId })
-          .pipe(Effect.orDie);
-        if (row !== undefined) {
-          yield* notifyEvent(pg, { type: "worktree", worktreeId: id, projectId: row.projectId });
-        }
-      });
-
-      const setBranch = Effect.fnUntraced(function* (id: WorktreeId, branch: string) {
-        yield* pg
-          .withTransaction(
-            Effect.gen(function* () {
-              const at = yield* DateTime.nowAsDate;
-              const [row] = yield* db
-                .update(worktrees)
-                .set({ branch, updatedAt: at })
-                .where(eq(worktrees.id, id))
-                .returning({ projectId: worktrees.projectId });
-              if (row === undefined) return;
-              const members = yield* db
-                .update(agentSessions)
-                .set({ branch, updatedAt: at })
-                .where(eq(agentSessions.worktreeId, id))
-                .returning({ id: agentSessions.id });
-              yield* notifyEvent(pg, {
-                type: "worktree",
-                worktreeId: id,
-                projectId: row.projectId,
-              });
-              for (const member of members)
-                yield* notifyEvent(pg, {
-                  type: "session",
-                  sessionId: member.id,
-                  projectId: row.projectId,
-                });
-            }),
-          )
-          .pipe(Effect.orDie);
-      });
-
-      const remove = Effect.fnUntraced(function* (id: WorktreeId) {
-        return yield* pg
-          .withTransaction(
-            Effect.gen(function* () {
-              const [member] = yield* pg<{
-                readonly id: string;
-              }>`SELECT id FROM agent_sessions WHERE worktree_id=${id} ORDER BY id LIMIT 1`;
-              if (member !== undefined)
-                yield* checkHistoryFence(pg, SessionId.make(member.id)).pipe(Effect.orDie);
-              const [row] = yield* db
-                .delete(worktrees)
-                .where(eq(worktrees.id, id))
-                .returning({ projectId: worktrees.projectId })
-                .pipe(Effect.orDie);
-              if (row !== undefined) {
-                yield* notifyEvent(pg, {
-                  type: "worktree",
-                  worktreeId: id,
-                  projectId: row.projectId,
-                });
-              }
-            }),
-          )
-          .pipe(Effect.orDie);
-      });
-
-      const changeOwnerOf = Effect.fnUntraced(function* (id: WorktreeId) {
-        const [row] = yield* db
-          .select({ owner: worktrees.changeOwnerUserId })
-          .from(worktrees)
-          .where(eq(worktrees.id, id))
-          .limit(1)
-          .pipe(Effect.orDie);
-        return row?.owner ?? null;
-      });
-
-      const nestedRepositories = Effect.fnUntraced(function* (id: WorktreeId) {
-        return yield* pg<{ readonly path: string; readonly branch: string }>`
-          SELECT path, branch FROM worktree_nested_repositories
-          WHERE worktree_id = ${id} ORDER BY path`.pipe(Effect.orDie);
-      });
-
-      const newestLiveSessionId = Effect.fnUntraced(function* (id: WorktreeId) {
-        const [row] = yield* db
-          .select({ id: agentSessions.id })
-          .from(agentSessions)
-          .where(
-            and(
-              eq(agentSessions.worktreeId, id),
-              inArray(agentSessions.status, [...LIVE_SESSION_STATUSES]),
-            ),
-          )
-          .orderBy(desc(agentSessions.createdAt), asc(agentSessions.id))
-          .limit(1)
-          .pipe(Effect.orDie);
-        return row === undefined ? null : SessionId.make(row.id);
-      });
-
-      return {
-        setBranch,
-        create,
-        byId,
-        byName,
-        byHandoffCheckpoint,
-        handoffPacks,
-        byDirectory,
-        listForProject,
-        listByIds,
-        setBase,
-        setAccessPolicy,
-        rename,
-        remove,
-        changeOwnerOf,
-        nestedRepositories,
-        newestLiveSessionId,
-      };
-    }),
-  );

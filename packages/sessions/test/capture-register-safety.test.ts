@@ -5,7 +5,6 @@ import * as path from "node:path";
 import { CaptureChainsRepo, CaptureSealsRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
 import {
-  BlobStoreFsLive,
   type CaptureManifest,
   captureKeys,
   type DirEntry,
@@ -15,6 +14,7 @@ import {
   sha256Hex,
   WORKTREE_TREE_REF,
   type WorktreeTreeKind,
+  BlobStore,
 } from "@mend/store";
 import {
   buildManifest,
@@ -103,7 +103,7 @@ const worldOf = (
   verifier: Layer.Layer<CaptureGitVerifier> = CaptureGitVerifierOff,
 ) => {
   const memory = makeMemoryCaptureStore();
-  const blobs = BlobStoreFsLive(freshDir("blobs"));
+  const blobs = BlobStore.layerFs(freshDir("blobs"));
   const channel = CaptureChannelLive.pipe(
     Layer.provide(memory.layer),
     Layer.provide(blobs),

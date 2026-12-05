@@ -40,7 +40,7 @@ import {
   startXvnc,
   type Xvnc,
 } from "@mend/sessions/testing";
-import { BlobStore, BlobStoreFsLive, GitError } from "@mend/store";
+import { BlobStore, GitError } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Clock, Deferred, Effect, Fiber, Layer, Redacted } from "effect";
 import { BufferSource, Input, MP4 } from "mediabunny";
@@ -103,7 +103,7 @@ describe.skipIf(!dockerReady)("proof captures ordered behind real screen actions
     const calls = new Map<string, ProofArtifactId>();
     const screenWorld = makeScreenWorld();
     screenWorld.xvncPort = xvnc.port;
-    const blobs = BlobStoreFsLive(join(root, crypto.randomUUID()));
+    const blobs = BlobStore.layerFs(join(root, crypto.randomUUID()));
     const storedScreens = Layer.succeed(ScreensRepo, {
       ...repo,
       control: (id, event, owner, frame) =>

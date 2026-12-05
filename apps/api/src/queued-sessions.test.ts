@@ -6,23 +6,22 @@ import {
   QueueSessionRequest,
 } from "@mend/api-contracts";
 import {
-  InstanceRolesRepoLive,
-  MendDBLive,
   OrganizationReposLayer,
   ProjectsRepo,
   ProjectReposLayer,
   QueuedSessionsRepo,
-  QueuedSessionsRepoLive,
-  ServicesRepoLive,
   SessionProcessReposLayer,
   SessionsRepo,
   SessionReposLayer,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
   MEND_EVENTS_CHANNEL,
   MendPointer,
   migrations,
-  EventPublisherLive,
+  InstanceRolesRepo,
+  MendDB,
+  ServicesRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
+  EventPublisher,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -70,16 +69,16 @@ const pg = PgClient.layer({
   transformResultNames: Str.snakeToCamel,
 });
 const repos = Layer.mergeAll(
-  InstanceRolesRepoLive,
+  InstanceRolesRepo.layer,
   OrganizationReposLayer,
   ProjectReposLayer,
-  QueuedSessionsRepoLive,
-  ServicesRepoLive,
+  QueuedSessionsRepo.layer,
+  ServicesRepo.layer,
   SessionProcessReposLayer,
   SessionReposLayer,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
-).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(pg))));
+  WorktreeChangesRepo.layer,
+  WorktreesRepo.layer,
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pg))));
 const reposRuntime = ManagedRuntime.make(repos);
 
 const ORG = OrganizationId.make("org-northwind");
@@ -161,7 +160,7 @@ const makeProcess = async (options: { readonly refuseCreate?: boolean } = {}) =>
     }),
   );
   const layer = QueuedSessionsLive.pipe(
-    Layer.provideMerge(Layer.fresh(AdoptionsLive.pipe(Layer.provide(EventPublisherLive)))),
+    Layer.provideMerge(Layer.fresh(AdoptionsLive.pipe(Layer.provide(EventPublisher.layer)))),
     Layer.provide(sessionStart),
     Layer.provide(ProjectAccessLive),
   );

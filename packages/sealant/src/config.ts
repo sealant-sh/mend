@@ -14,7 +14,7 @@ export class SealantEnv extends Context.Service<
     readonly serviceKey: Option.Option<Redacted.Redacted>;
   }
 >()("@mend/sealant/SealantEnv") {
-  static readonly layer = Layer.effect(
+  static readonly layer: Layer.Layer<SealantEnv, Config.ConfigError> = Layer.effect(
     SealantEnv,
     Effect.gen(function* () {
       const baseUrl = yield* Config.String("SEALANT_BASE_URL").pipe(

@@ -13,14 +13,13 @@ import {
   CaptureUploadPolicyDefault,
 } from "@mend/sessions";
 import { makeMemoryCaptureStore } from "@mend/sessions/testing";
-import { BlobStore, BlobStoreFsLive, captureKeys, packIdxKeyOf } from "@mend/store";
+import { BlobStore, captureKeys, packIdxKeyOf } from "@mend/store";
 import { Effect, Layer } from "effect";
 import * as FastCheck from "fast-check";
 import { describe, expect, it } from "vitest";
 
 import {
   CaptureRetention,
-  CaptureRetentionLive,
   KEEP_ALL_MS,
   KEEP_HOURLY_MS,
   MULTIPART_ORPHAN_MS,
@@ -199,7 +198,7 @@ const makeRetentionFixture = () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "mend-retention-"));
   const blobRoot = path.join(scratch, "blobs");
   const memory = makeMemoryCaptureStore();
-  const blobs = BlobStoreFsLive(blobRoot);
+  const blobs = BlobStore.layerFs(blobRoot);
   const channel = CaptureChannelLive.pipe(
     Layer.provide(CaptureGitVerifierOff),
     Layer.provide(CaptureSourcesOff),
@@ -214,7 +213,7 @@ const makeRetentionFixture = () => {
     Layer.provide(blobs),
   );
   const layer = Layer.mergeAll(
-    CaptureRetentionLive.pipe(
+    CaptureRetention.layer.pipe(
       Layer.provide(runtime),
       Layer.provide(memory.layer),
       Layer.provide(Layer.mock(WorktreesRepo, { handoffPacks: () => Effect.succeed([]) })),

@@ -41,7 +41,7 @@ import {
   connect,
   type Xvnc,
 } from "@mend/sessions/testing";
-import { BlobStoreFsLive } from "@mend/store";
+import { BlobStore } from "@mend/store";
 import {
   type Config,
   ConfigProvider,
@@ -801,7 +801,7 @@ describe.skipIf(!dockerReady)(
       return ScreensLive.pipe(
         Layer.provide(host),
         Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world)))),
-        Layer.provide(BlobStoreFsLive(blobs)),
+        Layer.provide(BlobStore.layerFs(blobs)),
         Layer.provide(
           ScreenWorkersLive.pipe(
             Layer.provide(
@@ -1032,7 +1032,7 @@ describe.skipIf(!dockerReady || !existsSync(chromiumPath))(
       const deps = Layer.mergeAll(host, forwards, Layer.succeed(ScreensRepo, repo));
       const screens = ScreensLive.pipe(
         Layer.provide(deps),
-        Layer.provide(BlobStoreFsLive(blobs)),
+        Layer.provide(BlobStore.layerFs(blobs)),
         Layer.provide(
           ScreenWorkersLive.pipe(
             Layer.provide(

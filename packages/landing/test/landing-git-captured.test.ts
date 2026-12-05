@@ -27,7 +27,7 @@ import {
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { LandingGitCapturedLive, landedRefOf } from "../src/landing-git-captured.ts";
+import { LandingGitCapturedLayer, landedRefOf } from "../src/landing-git-captured.ts";
 import { Landing, LandingGit } from "../src/landing.ts";
 import { withCapturedFixture } from "./captured-fixture.ts";
 import { checkpointOf, makeWorld } from "./world.ts";
@@ -798,7 +798,7 @@ describe("a capture-backed landing's checkpoint", () => {
         launchUnderWay: () => false,
       }),
     );
-    const layer = LandingGitCapturedLive.pipe(
+    const layer = LandingGitCapturedLayer.pipe(
       Layer.provide(
         Layer.mergeAll(
           engine,
@@ -836,7 +836,7 @@ describe("a capture-backed landing's checkpoint", () => {
         launchUnderWay: () => false,
       }),
     );
-    const layer = LandingGitCapturedLive.pipe(
+    const layer = LandingGitCapturedLayer.pipe(
       Layer.provide(
         Layer.mergeAll(
           engine,

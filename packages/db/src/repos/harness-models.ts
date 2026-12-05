@@ -24,7 +24,45 @@ export class HarnessModelsRepo extends Context.Service<
     /** One harness's catalog; a harness nobody listed models for gets an empty one. */
     readonly forHarness: (harness: string) => Effect.Effect<HarnessModelCatalog>;
   }
->()("@mend/db/HarnessModelsRepo") {}
+>()("@mend/db/HarnessModelsRepo") {
+  static readonly layer: Layer.Layer<HarnessModelsRepo, never, MendDB> = Layer.effect(
+    HarnessModelsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const list = Effect.fnUntraced(function* () {
+        const rows = yield* db
+          .select()
+          .from(harnessModels)
+          .orderBy(asc(harnessModels.harness), asc(harnessModels.position), asc(harnessModels.id))
+          .pipe(Effect.orDie);
+        const byHarness = new Map<string, Array<HarnessModel>>();
+        for (const row of rows) {
+          const models = byHarness.get(row.harness) ?? [];
+          models.push(toModel(row));
+          byHarness.set(row.harness, models);
+        }
+        return [...byHarness.entries()].map(([harness, models]) =>
+          harnessModelCatalog(harness, models),
+        );
+      });
+
+      const forHarness = Effect.fnUntraced(function* (harness: string) {
+        const rows = yield* db
+          .select()
+          .from(harnessModels)
+          .where(eq(harnessModels.harness, harness))
+          .orderBy(asc(harnessModels.position), asc(harnessModels.id))
+          .pipe(Effect.orDie);
+        return rows.length === 0
+          ? emptyHarnessModelCatalog(harness)
+          : harnessModelCatalog(harness, rows.map(toModel));
+      });
+
+      return { list, forHarness };
+    }),
+  );
+}
 
 const toModel = (row: typeof harnessModels.$inferSelect): HarnessModel =>
   new HarnessModel({
@@ -33,41 +71,3 @@ const toModel = (row: typeof harnessModels.$inferSelect): HarnessModel =>
     isDefault: row.isDefault,
     efforts: row.efforts ?? null,
   });
-
-export const HarnessModelsRepoLive: Layer.Layer<HarnessModelsRepo, never, MendDB> = Layer.effect(
-  HarnessModelsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const list = Effect.fnUntraced(function* () {
-      const rows = yield* db
-        .select()
-        .from(harnessModels)
-        .orderBy(asc(harnessModels.harness), asc(harnessModels.position), asc(harnessModels.id))
-        .pipe(Effect.orDie);
-      const byHarness = new Map<string, Array<HarnessModel>>();
-      for (const row of rows) {
-        const models = byHarness.get(row.harness) ?? [];
-        models.push(toModel(row));
-        byHarness.set(row.harness, models);
-      }
-      return [...byHarness.entries()].map(([harness, models]) =>
-        harnessModelCatalog(harness, models),
-      );
-    });
-
-    const forHarness = Effect.fnUntraced(function* (harness: string) {
-      const rows = yield* db
-        .select()
-        .from(harnessModels)
-        .where(eq(harnessModels.harness, harness))
-        .orderBy(asc(harnessModels.position), asc(harnessModels.id))
-        .pipe(Effect.orDie);
-      return rows.length === 0
-        ? emptyHarnessModelCatalog(harness)
-        : harnessModelCatalog(harness, rows.map(toModel));
-    });
-
-    return { list, forHarness };
-  }),
-);

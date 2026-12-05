@@ -13,8 +13,6 @@ import {
   DEFAULT_RAW_CACHE_LIMITS,
   parseImmutableTree,
   RawBlobCache,
-  RawBlobCacheLive,
-  RawBlobCacheOff,
   RawCacheLimits,
   type RawBlobTarget,
   RawReadError,
@@ -102,7 +100,7 @@ const slow = (...names: string[]) => {
 };
 type Limits = typeof DEFAULT_RAW_CACHE_LIMITS;
 const cacheLayer = (limits: Partial<Limits> = {}) =>
-  RawBlobCacheLive.pipe(
+  RawBlobCache.layer.pipe(
     Layer.provide(StoreConfig.layerFor(root)),
     Layer.provide(Layer.succeed(RawCacheLimits, { ...DEFAULT_RAW_CACHE_LIMITS, ...limits })),
   );
@@ -476,7 +474,7 @@ it("a process that opens no raw files keeps no cache directory", async () => {
     Effect.gen(function* () {
       expect(yield* Effect.scoped(openOnly(tree, "one.bin"))).toBeNull();
       expect(yield* Effect.flip(read(tree))).toBeInstanceOf(RawReadError);
-    }).pipe(Effect.provide(RawBlobCacheOff)),
+    }).pipe(Effect.provide(RawBlobCache.layerOff)),
   );
   expect(fs.existsSync(rawRoot())).toBe(false);
   expect(unpacks()).toBe(0);

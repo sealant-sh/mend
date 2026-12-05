@@ -12,7 +12,6 @@ import {
   type ExecOutput,
   type PublishInput,
   PullRequests,
-  PullRequestsLive,
   PullRequestStepError,
   PullRequestWorkspaces,
   type OpenedInTurn,
@@ -158,7 +157,7 @@ const lateFileWorkspace = (mode: LateWriteFailure) => {
         catch: () => new PullRequestStepError({ message: "native fixture remove failed" }),
       });
     });
-  const layer = PullRequestsLive.pipe(
+  const layer = PullRequests.layer.pipe(
     Layer.provide(noProof),
     Layer.provide(
       Layer.succeed(PullRequestWorkspaces, {
@@ -279,7 +278,7 @@ const fakeGitHub = (options: {
         return { exitCode: 2, stdout: "", stderr: `unknown gh call ${argv.join(" ")}` };
     }
   };
-  const layer = PullRequestsLive.pipe(
+  const layer = PullRequests.layer.pipe(
     Layer.provide(noProof),
     Layer.provide(
       Layer.succeed(PullRequestWorkspaces, {

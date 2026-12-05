@@ -55,7 +55,7 @@ The pieces Slack can reuse already exist:
 
 - `SecretCipher` (`packages/store/src/secret-cipher.ts`) seals a value with AES-256-GCM under
   `secrets.key`. `project_secrets` uses it. No organization-scoped secret table exists.
-- `SessionNotifierLive` (`packages/jobs/src/session-notifier.ts`) listens on `mend_events`, folds
+- `SessionNotifierLayer` (`packages/jobs/src/session-notifier.ts`) listens on `mend_events`, folds
   session and turn state, and pushes to phones. A Slack reporter is the same shape with a different
   sink.
 - `ProjectAccess.projectAs(userId, id)`, `visibleProjectsOf(userId)` and
@@ -78,7 +78,7 @@ them. Socket Mode apps cannot be listed in the Slack Marketplace.
 Mend connects to Slack and Slack never connects to Mend. That works the same on a `loopback`,
 `private` or `public` instance, and it adds no route to the public exposure gate.
 
-The Socket Mode client runs in the worker (`WorkerLive`, next to `SessionNotifierLive`), with one
+The Socket Mode client runs in the worker (`WorkerLive`, next to `SessionNotifierLayer`), with one
 connection per installed organization per worker process. Every envelope is acknowledged as soon as
 it arrives, before any work. Slack may deliver an event twice, or to two workers, so the event is
 claimed once in Postgres by its Slack `event_id` before anything acts on it. A claimed event is done
@@ -342,7 +342,7 @@ An organization owner decides how much goes into Slack, as Cursor's admins do:
 Status copy follows the product voice. It states what was observed and gives no verdict:
 `completed · observed`, never "done", "looks good" or "safe to merge".
 
-The reporter is a sibling of `SessionNotifierLive`. It hears the process's events bus (one LISTEN
+The reporter is a sibling of `SessionNotifierLayer`. It hears the process's events bus (one LISTEN
 per process, ADR 0017), re-reads the sessions that have a Slack thread, and applies the same guards:
 a session first seen mid-flight is recorded without posting, and state older than two minutes is not
 announced. With the preview gateway on, a change to a session or a Service, or a preview's

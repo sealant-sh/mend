@@ -6,13 +6,10 @@ import type { PgClient } from "@effect/sql-pg";
 import {
   sessionCookiePolicy,
   Auth,
-  AuthLive,
   ExecutorIdentity,
-  ExecutorIdentityLive,
   type ExecutorIdentityFailure,
 } from "@mend/auth";
 import {
-  MemberRevocationsRepoLive,
   type ConversationAdmissionsRepo,
   type ConversationDispatchRepo,
   type ConversationSteersRepo,
@@ -23,135 +20,126 @@ import {
   type ConversationProtocolStateRepo,
   AgentConversationReposLayer,
   SessionHistoryReposLayer,
-  ImportedConversationsRepoLive,
-  McpAppsRepoLive,
-  BriefCommentsRepoLive,
-  BriefsRepoLive,
   type CaptureChainsRepo,
   type CaptureSealsRepo,
   type CaptureSummariesRepo,
   type CaptureUploadAuthorityRepo,
   type CaptureRetentionRepo,
   CaptureStoreReposLayer,
-  type StoreRefsRepo,
-  StoreRefsRepoLive,
-  type MendDB,
+  StoreRefsRepo,
+  MendDB,
   ChangePassesRepo,
-  ChangePassesRepoLive,
   type ProjectsRepo,
   ProjectReposLayer,
   SessionsRepo,
   SessionReposLayer,
-  SealantIdentityStoreLive,
+  SealantIdentityStoreLayer,
   SettingsRepo,
-  ChangesRepoLive,
-  type CheckpointsRepo,
-  ChangeLandingsRepoLive,
-  ChangeToursRepoLive,
-  CheckpointsRepoLive,
-  FollowUpsRepoLive,
-  HotWorkspacesRepoLive,
-  BoatKeysRepoLive,
-  InferenceCallsRepoLive,
-  IssuesRepoLive,
-  MendDBLive,
-  MigratorLive,
-  PgLive,
+  CheckpointsRepo,
+  MigratorLayer,
+  PgLayer,
   EngineLease,
   type EngineLeaseHeldError,
   EngineLeaseLost,
-  ProjectClusterBindingsRepoLive,
-  ProjectLocalWorktreesRepoLive,
-  ProjectEnvironmentRepoLive,
-  ProjectMountsRepoLive,
-  ProjectLinksRepoLive,
-  ProjectSecretsRepoLive,
-  ProjectServiceRecipesRepoLive,
-  ResourceArchivesRepoLive,
-  ResourcesRepoLive,
-  ResourceLoadsRepoLive,
-  SessionRepositoriesRepoLive,
-  AccessPoliciesRepoLive,
-  AuditEventsRepoLive,
-  SessionControlEventsRepoLive,
-  SessionSharedControlRepoLive,
-  FoldersRepoLive,
   OrganizationReposLayer,
-  OrganizationSettingsRepoLive,
-  InstanceRolesRepoLive,
-  NotificationSettingsRepoLive,
-  SessionInboxMarksRepoLive,
-  QueuedSessionsRepoLive,
-  SessionStartsRepoLive,
-  UserAgentLoginsRepoLive,
-  MessageSettingsRepoLive,
-  SettleSettingsRepoLive,
-  PersonSettingsRepoLive,
-  SessionDefaultsRepoLive,
-  PiProfilesRepoLive,
   AgentMemoryReposLayer,
-  SecretFilesRepoLive,
-  SavedLayoutsRepoLive,
-  McpServersRepoLive,
-  DopplerRepoLive,
-  GithubLoginsRepoLive,
   ExecutorReposLayer,
-  ExecutorInstancesRepoLive,
-  SshKeyRevocationsRepoLive,
-  HarnessModelsRepoLive,
-  PushDevicesRepoLive,
-  DevicesRepoLive,
-  AccessKeysRepoLive,
-  ReferencesRepoLive,
-  ReviewCommentsRepoLive,
-  ReviewSlicesRepoLive,
-  RunsRepoLive,
-  ServiceForwardsRepoLive,
-  ServiceObservationsRepoLive,
-  SetupRunsRepoLive,
-  ServicesRepoLive,
   PreviewReposLayer,
-  ScreensRepoLive,
-  PreviewGrantsRepoLive,
-  PreviewPreparationsRepoLive,
-  SkillsRepoLive,
-  SlackDefaultsRepoLive,
-  SlackEventClaimsRepoLive,
-  SlackInstallsRepoLive,
-  SlackLinksRepoLive,
-  SlackThreadsRepoLive,
-  SlackProofDeliveriesRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
-  RemovalFencesRepoLive,
-  SessionGitOpsRepoLive,
   type SessionProcessesRepo,
   SessionProcessReposLayer,
-  SessionRunsRepoLive,
-  SessionChannelTokensRepoLive,
-  type SessionPagesRepo,
-  SessionPagesRepoLive,
-  ProofArtifactsRepoLive,
-  PullRequestProofUploadsRepoLive,
+  SessionPagesRepo,
   PullRequestProofUploadsRepo,
   ProofArtifactsRepo,
-  type ScreensRepo,
-  type WorktreeChangesRepo,
+  ScreensRepo,
+  WorktreeChangesRepo,
   BuiltInSettings,
-  SettingsRepoLive,
-  UserDotfilesRepoLive,
-  UserGitAccessRepoLive,
-  UserGitAuthorRepoLive,
   HarnessLayoutReposLayer,
-  UserEventsLive,
-  EventPublisherLive,
-  type UsersRepo,
-  UsersRepoLive,
-  UpgradeTicketsRepoLive,
-  EventBusLive,
+  UsersRepo,
   type SessionNotFoundError,
+  MemberRevocationsRepo,
+  ImportedConversationsRepo,
+  McpAppsRepo,
+  BriefCommentsRepo,
+  BriefsRepo,
+  ChangesRepo,
+  ChangeLandingsRepo,
+  ChangeToursRepo,
+  FollowUpsRepo,
+  HotWorkspacesRepo,
+  BoatKeysRepo,
+  InferenceCallsRepo,
+  IssuesRepo,
+  ProjectClusterBindingsRepo,
+  ProjectLocalWorktreesRepo,
+  ProjectEnvironmentRepo,
+  ProjectMountsRepo,
+  ProjectLinksRepo,
+  ProjectSecretsRepo,
+  ProjectServiceRecipesRepo,
+  ResourceArchivesRepo,
+  ResourcesRepo,
+  ResourceLoadsRepo,
+  SessionRepositoriesRepo,
+  AccessPoliciesRepo,
+  AuditEventsRepo,
+  SessionControlEventsRepo,
+  SessionSharedControlRepo,
+  FoldersRepo,
+  OrganizationSettingsRepo,
+  InstanceRolesRepo,
+  NotificationSettingsRepo,
+  SessionInboxMarksRepo,
+  QueuedSessionsRepo,
+  SessionStartsRepo,
+  UserAgentLoginsRepo,
+  MessageSettingsRepo,
+  SettleSettingsRepo,
+  PersonSettingsRepo,
+  SessionDefaultsRepo,
+  PiProfilesRepo,
+  SecretFilesRepo,
+  SavedLayoutsRepo,
+  McpServersRepo,
+  DopplerRepo,
+  GithubLoginsRepo,
+  ExecutorInstancesRepo,
+  SshKeyRevocationsRepo,
+  HarnessModelsRepo,
+  PushDevicesRepo,
+  DevicesRepo,
+  AccessKeysRepo,
+  ReferencesRepo,
+  ReviewCommentsRepo,
+  ReviewSlicesRepo,
+  RunsRepo,
+  ServiceForwardsRepo,
+  ServiceObservationsRepo,
+  SetupRunsRepo,
+  ServicesRepo,
+  PreviewGrantsRepo,
+  PreviewPreparationsRepo,
+  SkillsRepo,
+  SlackDefaultsRepo,
+  SlackEventClaimsRepo,
+  SlackInstallsRepo,
+  SlackLinksRepo,
+  SlackThreadsRepo,
+  SlackProofDeliveriesRepo,
+  WorktreesRepo,
+  RemovalFencesRepo,
+  SessionGitOpsRepo,
+  SessionRunsRepo,
+  SessionChannelTokensRepo,
+  UserDotfilesRepo,
+  UserGitAccessRepo,
+  UserGitAuthorRepo,
+  UserEvents,
+  EventPublisher,
+  UpgradeTicketsRepo,
+  EventBus,
 } from "@mend/db";
 import { builtInSettingsFor, type ChangeId, type SessionId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   ComposeTourJob,
   CompileBriefJob,
@@ -163,71 +151,62 @@ import {
   BriefCompiler,
   ChangeReader,
   ChangeSuggester,
-  ChangeSuggesterLive,
   type InferenceError,
   CommentRouter,
   FailureSummarizer,
   liveToolsLayer,
-  RequestIntentReaderLive,
   sealantProviderLayer,
   SessionNamer,
-  SessionNamerLive,
-  ThreadProjectReaderLive,
   TourComposer,
+  RequestIntentReader,
+  ThreadProjectReader,
 } from "@mend/inference";
 import {
-  CaptureRetentionLive,
-  CaptureRetentionScheduleLive,
-  DependencyInstallerLive,
-  DependencyInstallWorkerLive,
-  ExpoPushSenderLive,
-  InstallRunnerEngineLive,
+  CaptureRetentionScheduleLayer,
+  DependencyInstallWorkerLayer,
+  ExpoPushSenderLayer,
   Dispatcher,
   JobRunner,
-  ProofArtifactsWithSlackDeliveryLive,
-  SlackProofWorkerLive,
-  ProtocolIdleStopLive,
-  ProtocolIdleStopScheduleLive,
-  TerminalIdleStopLive,
-  TerminalIdleStopScheduleLive,
-  ReviewPrepLive,
+  ProofArtifactsWithSlackDeliveryLayer,
+  SlackProofWorkerLayer,
+  ProtocolIdleStopScheduleLayer,
+  TerminalIdleStopScheduleLayer,
+  ReviewPrepLayer,
   runStarterLayer,
-  SessionNotifierLive,
-  SlackReportsLive,
+  SessionNotifierLayer,
   startRunToolLayer,
-  SummaryObserverLive,
-  SummaryObserveWorkerLive,
+  SummaryObserveWorkerLayer,
   type PushSendError,
+  CaptureRetention,
+  DependencyInstaller,
+  InstallRunner,
+  ProtocolIdleStop,
+  TerminalIdleStop,
+  SlackReports,
+  SummaryObserver,
 } from "@mend/jobs";
 import {
   LandingDescriptions,
-  LandingDescriptionsLive,
   type LandingGit,
-  LandingGitCapturedLive,
-  LandingGitColocatedLive,
-  LandingLive,
-  LandingPullRequestsLive,
-  type PullRequests,
-  PullRequestsLive,
+  LandingGitCapturedLayer,
+  LandingGitColocatedLayer,
+  PullRequests,
   PullRequestWorkspaces,
-  PullRequestWorkspacesLive,
+  PullRequestWorkspacesLayer,
+  Landing,
+  LandingPullRequests,
 } from "@mend/landing";
-import {
-  previewFrameAncestors,
-  trustedProxyCidrs,
-  NetworkConfig,
-  NetworkConfigLive,
-} from "@mend/network";
+import { previewFrameAncestors, trustedProxyCidrs, NetworkConfig } from "@mend/network";
 import { serveObserved } from "@mend/network/http-observation";
 import {
   asSealantUser,
-  PersonLayoutPlatformLive,
-  ResourceScopesLive,
-  CallerServicesLive,
+  PersonLayoutPlatformLayer,
   type SealantClients,
   SealantEnv,
-  SealantLiveFromEnv,
-  WorkspaceRuntimesReportLive,
+  SealantFromEnvLayer,
+  ResourceScopes,
+  CallerServices,
+  WorkspaceRuntimesReport,
 } from "@mend/sealant";
 import {
   ProofCapturesLive,
@@ -302,37 +281,27 @@ import {
   WorktreeReadsColocatedLive,
   type SessionEngineServices,
 } from "@mend/sessions";
-import { SlackApiLive } from "@mend/slack/client";
-import { SlackSocketLive } from "@mend/slack/socket";
+import { SlackApi } from "@mend/slack/client";
+import { SlackSocket } from "@mend/slack/socket";
 import {
-  type AgentBridge,
-  AgentBridgeLive,
-  type BlobStore,
-  BlobStoreConfigLive,
-  BlobStoreLive,
+  AgentBridge,
+  BlobStore,
   DeploymentConfig,
-  type DotfilesStore,
-  DotfilesStoreLive,
+  DotfilesStore,
   FolderStore,
-  FolderStoreLive,
-  type MendKeys,
-  type RawBlobCache,
-  RawBlobCacheLive,
-  RawBlobCacheOff,
-  MendKeysConfigLive,
-  MendKeysLive,
-  type SecretCipher,
-  SecretCipherLive,
-  type GitOpsRunner,
-  GitOpsRunnerLive,
+  MendKeys,
+  RawBlobCache,
+  SecretCipher,
+  GitOpsRunner,
   StoreConfig,
   COLOCATED_STORE_DEPRECATION,
-  DeploymentConfigLive,
   sessionRuntimeOfferOf,
-  SourcePolicyLive,
   StoreRemotes,
   StoreServicesLayer,
   type StoreServices,
+  BlobStoreConfig,
+  MendKeysConfig,
+  SourcePolicy,
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
 import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
@@ -432,109 +401,109 @@ const BuiltInSettingsLive: Layer.Layer<never, Config.ConfigError> = Layer.effect
       serverImageArchitecture,
     );
   }),
-).pipe(Layer.provide(DeploymentConfigLive));
+).pipe(Layer.provide(DeploymentConfig.layer));
 
 /** Every repository, over the database below them (`DatabaseLayer`). */
 const RepositoriesLayer = Layer.mergeAll(
-  McpAppsRepoLive,
+  McpAppsRepo.layer,
   AgentConversationReposLayer,
   SessionHistoryReposLayer,
-  ImportedConversationsRepoLive,
-  UserDotfilesRepoLive,
-  UserGitAccessRepoLive,
-  UserGitAuthorRepoLive,
+  ImportedConversationsRepo.layer,
+  UserDotfilesRepo.layer,
+  UserGitAccessRepo.layer,
+  UserGitAuthorRepo.layer,
   HarnessLayoutReposLayer,
-  UsersRepoLive,
-  UserEventsLive,
-  EventPublisherLive,
-  HotWorkspacesRepoLive,
-  BoatKeysRepoLive,
-  SessionGitOpsRepoLive,
+  UsersRepo.layer,
+  UserEvents.layer,
+  EventPublisher.layer,
+  HotWorkspacesRepo.layer,
+  BoatKeysRepo.layer,
+  SessionGitOpsRepo.layer,
   SessionProcessReposLayer,
-  ServicesRepoLive,
+  ServicesRepo.layer,
   PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
-  PreviewGrantsRepoLive,
-  ScreensRepoLive,
-  PreviewPreparationsRepoLive,
-  ServiceForwardsRepoLive,
-  ServiceObservationsRepoLive,
-  SetupRunsRepoLive,
-  SessionRunsRepoLive,
-  CheckpointsRepoLive,
-  AccessPoliciesRepoLive,
-  AuditEventsRepoLive,
-  SessionControlEventsRepoLive,
-  SessionSharedControlRepoLive,
-  FoldersRepoLive,
+  PreviewGrantsRepo.layer,
+  ScreensRepo.layer,
+  PreviewPreparationsRepo.layer,
+  ServiceForwardsRepo.layer,
+  ServiceObservationsRepo.layer,
+  SetupRunsRepo.layer,
+  SessionRunsRepo.layer,
+  CheckpointsRepo.layer,
+  AccessPoliciesRepo.layer,
+  AuditEventsRepo.layer,
+  SessionControlEventsRepo.layer,
+  SessionSharedControlRepo.layer,
+  FoldersRepo.layer,
   OrganizationReposLayer,
   // A new organization's row copies the server's image, the built-in one until an operator saves.
-  OrganizationSettingsRepoLive.pipe(Layer.provide(BuiltInSettingsLive)),
-  InstanceRolesRepoLive,
+  OrganizationSettingsRepo.layer.pipe(Layer.provide(BuiltInSettingsLive)),
+  InstanceRolesRepo.layer,
   ProjectReposLayer,
-  ProjectClusterBindingsRepoLive,
-  ProjectEnvironmentRepoLive,
-  ProjectMountsRepoLive,
-  ProjectLinksRepoLive,
-  ProjectSecretsRepoLive,
-  ProjectServiceRecipesRepoLive,
-  ResourceArchivesRepoLive,
-  ResourcesRepoLive,
-  ResourceLoadsRepoLive,
-  SessionRepositoriesRepoLive,
-  SettingsRepoLive.pipe(Layer.provide(BuiltInSettingsLive)),
-  SkillsRepoLive,
-  SlackInstallsRepoLive,
-  SlackLinksRepoLive,
-  SlackDefaultsRepoLive,
-  SlackThreadsRepoLive,
-  SlackProofDeliveriesRepoLive,
-  SlackEventClaimsRepoLive,
-  InferenceCallsRepoLive,
-  FollowUpsRepoLive,
-  ReviewCommentsRepoLive,
-  ReviewSlicesRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
-  ProjectLocalWorktreesRepoLive,
-  RemovalFencesRepoLive,
-  NotificationSettingsRepoLive,
-  SessionInboxMarksRepoLive,
-  QueuedSessionsRepoLive,
-  SessionStartsRepoLive,
-  UserAgentLoginsRepoLive,
-  MessageSettingsRepoLive,
-  SettleSettingsRepoLive,
-  PersonSettingsRepoLive,
-  SessionDefaultsRepoLive,
-  PiProfilesRepoLive,
+  ProjectClusterBindingsRepo.layer,
+  ProjectEnvironmentRepo.layer,
+  ProjectMountsRepo.layer,
+  ProjectLinksRepo.layer,
+  ProjectSecretsRepo.layer,
+  ProjectServiceRecipesRepo.layer,
+  ResourceArchivesRepo.layer,
+  ResourcesRepo.layer,
+  ResourceLoadsRepo.layer,
+  SessionRepositoriesRepo.layer,
+  SettingsRepo.layer.pipe(Layer.provide(BuiltInSettingsLive)),
+  SkillsRepo.layer,
+  SlackInstallsRepo.layer,
+  SlackLinksRepo.layer,
+  SlackDefaultsRepo.layer,
+  SlackThreadsRepo.layer,
+  SlackProofDeliveriesRepo.layer,
+  SlackEventClaimsRepo.layer,
+  InferenceCallsRepo.layer,
+  FollowUpsRepo.layer,
+  ReviewCommentsRepo.layer,
+  ReviewSlicesRepo.layer,
+  WorktreeChangesRepo.layer,
+  WorktreesRepo.layer,
+  ProjectLocalWorktreesRepo.layer,
+  RemovalFencesRepo.layer,
+  NotificationSettingsRepo.layer,
+  SessionInboxMarksRepo.layer,
+  QueuedSessionsRepo.layer,
+  SessionStartsRepo.layer,
+  UserAgentLoginsRepo.layer,
+  MessageSettingsRepo.layer,
+  SettleSettingsRepo.layer,
+  PersonSettingsRepo.layer,
+  SessionDefaultsRepo.layer,
+  PiProfilesRepo.layer,
   AgentMemoryReposLayer,
-  SecretFilesRepoLive,
-  SavedLayoutsRepoLive,
-  McpServersRepoLive,
-  DopplerRepoLive,
-  GithubLoginsRepoLive,
+  SecretFilesRepo.layer,
+  SavedLayoutsRepo.layer,
+  McpServersRepo.layer,
+  DopplerRepo.layer,
+  GithubLoginsRepo.layer,
   ExecutorReposLayer,
-  ExecutorInstancesRepoLive,
-  SshKeyRevocationsRepoLive,
-  HarnessModelsRepoLive,
-  PushDevicesRepoLive,
-  DevicesRepoLive,
-  AccessKeysRepoLive,
-  ChangeToursRepoLive,
-  ChangeLandingsRepoLive,
-  ChangePassesRepoLive,
-  ReferencesRepoLive,
-  IssuesRepoLive,
-  ChangesRepoLive,
-  RunsRepoLive,
-  BriefsRepoLive,
-  BriefCommentsRepoLive,
+  ExecutorInstancesRepo.layer,
+  SshKeyRevocationsRepo.layer,
+  HarnessModelsRepo.layer,
+  PushDevicesRepo.layer,
+  DevicesRepo.layer,
+  AccessKeysRepo.layer,
+  ChangeToursRepo.layer,
+  ChangeLandingsRepo.layer,
+  ChangePassesRepo.layer,
+  ReferencesRepo.layer,
+  IssuesRepo.layer,
+  ChangesRepo.layer,
+  RunsRepo.layer,
+  BriefsRepo.layer,
+  BriefCommentsRepo.layer,
   SessionReposLayer,
-  SessionChannelTokensRepoLive,
-  SessionPagesRepoLive,
-  ProofArtifactsRepoLive,
-  PullRequestProofUploadsRepoLive,
-  UpgradeTicketsRepoLive,
+  SessionChannelTokensRepo.layer,
+  SessionPagesRepo.layer,
+  ProofArtifactsRepo.layer,
+  PullRequestProofUploadsRepo.layer,
+  UpgradeTicketsRepo.layer,
 );
 
 /**
@@ -546,9 +515,9 @@ const RepositoriesLayer = Layer.mergeAll(
 const DatabaseLayer: Layer.Layer<
   MendDB | PgClient.PgClient | SqlClient.SqlClient,
   Config.ConfigError | SqlError.SqlError | Migrator.MigrationError
-> = Layer.mergeAll(PgLive, MendDBLive.pipe(Layer.provide(PgLive))).pipe(
+> = Layer.mergeAll(PgLayer, MendDB.layer.pipe(Layer.provide(PgLayer))).pipe(
   // Migration 0230 copies the server's built-in image, which depends on its runtime.
-  Layer.provide(MigratorLive.pipe(Layer.provide(BuiltInSettingsLive), Layer.provide(PgLive))),
+  Layer.provide(MigratorLayer.pipe(Layer.provide(BuiltInSettingsLive), Layer.provide(PgLayer))),
 );
 
 // ─── The central store (host-side git) + the session engine over it ────────
@@ -556,23 +525,23 @@ const DatabaseLayer: Layer.Layer<
 // same layer reference, provided once at the root).
 const StoreLive = StoreServicesLayer.pipe(Layer.provide(StoreConfig.layer));
 // The per-user dotfiles store shares the same root (bare git repos under _dotfiles/).
-const DotfilesStoreLayer: Layer.Layer<DotfilesStore, Config.ConfigError> = DotfilesStoreLive.pipe(
+const DotfilesStoreLayer: Layer.Layer<DotfilesStore, Config.ConfigError> = DotfilesStore.layer.pipe(
   Layer.provide(StoreConfig.layer),
 );
 // Organization folders share it too (_organizations/<id>/folders/).
-const FolderStoreLayer: Layer.Layer<FolderStore, Config.ConfigError> = FolderStoreLive.pipe(
+const FolderStoreLayer: Layer.Layer<FolderStore, Config.ConfigError> = FolderStore.layer.pipe(
   Layer.provide(StoreConfig.layer),
 );
-const KeysLive: Layer.Layer<MendKeys, Config.ConfigError> = MendKeysLive.pipe(
-  Layer.provide(MendKeysConfigLive),
+const KeysLive: Layer.Layer<MendKeys, Config.ConfigError> = MendKeys.layer.pipe(
+  Layer.provide(MendKeysConfig.layer),
 );
 // Project secrets are sealed at rest with a key beside the deploy key (secrets.key, 0600).
-const SecretCipherLayer: Layer.Layer<SecretCipher, Config.ConfigError> = SecretCipherLive.pipe(
-  Layer.provide(MendKeysConfigLive),
+const SecretCipherLayer: Layer.Layer<SecretCipher, Config.ConfigError> = SecretCipher.layer.pipe(
+  Layer.provide(MendKeysConfig.layer),
 );
 // One bridge instance: the WS route attaches signers, the API and engine ask it.
-const BridgeLive: Layer.Layer<AgentBridge, Config.ConfigError> = AgentBridgeLive.pipe(
-  Layer.provide(MendKeysConfigLive),
+const BridgeLive: Layer.Layer<AgentBridge, Config.ConfigError> = AgentBridge.layer.pipe(
+  Layer.provide(MendKeysConfig.layer),
 );
 const ServiceHostLayer = ServiceHostLive.pipe(Layer.provide(ForwardAdapterLive));
 // The processes this server hosts and what is said into their conversations: two services over
@@ -584,11 +553,11 @@ const McpAppRequestsLayer = McpAppRequestsLive.pipe(Layer.provide(ProtocolHostLa
 const SessionChannelRegistryLayer = SessionChannelRegistryLive;
 const SessionSocketHostLayer = SessionSocketHostLive.pipe(
   Layer.provide(StoreConfig.layer),
-  Layer.provide(DeploymentConfigLive),
+  Layer.provide(DeploymentConfig.layer),
   Layer.provide(SessionChannelRegistryLayer),
 );
 const SessionChannelNetworkLayer = SessionChannelNetworkHostLive.pipe(
-  Layer.provide(DeploymentConfigLive),
+  Layer.provide(DeploymentConfig.layer),
   Layer.provide(SessionChannelRegistryLayer),
 );
 // `src/page-check-worker.ts` from source, `dist/page-check-worker.js` once bundled.
@@ -682,7 +651,7 @@ const SessionEngineLayer = SessionEngineBaseLive.pipe(
   Layer.provide(ProtocolHostLayer),
   Layer.provide(SessionSocketHostLayer),
   Layer.provide(DotfilesStoreLayer),
-  Layer.provide(DeploymentConfigLive),
+  Layer.provide(DeploymentConfig.layer),
   // Whether this host's kernel lets workspaces' Docker services start: a launch on one that
   // refuses fails before it builds (the machine view's `userNamespaces`, read the same way).
   Layer.provide(WorkspaceHostUserNamespacesLive),
@@ -692,7 +661,7 @@ const SessionEngineLayer = SessionEngineBaseLive.pipe(
 // over it, plus the pointer repositories. Built for every install except one that opted back
 // into the deprecated co-located store. The runner is given the same bucket const the layers
 // above read, so both are one bucket.
-const BlobStoreLayer = BlobStoreLive.pipe(Layer.provide(BlobStoreConfigLive));
+const BlobStoreLayer = BlobStore.layer.pipe(Layer.provide(BlobStoreConfig.layer));
 const CaptureStoreLayer: Layer.Layer<
   | BlobStore
   | GitOpsRunner
@@ -706,13 +675,13 @@ const CaptureStoreLayer: Layer.Layer<
   StoreServices | StoreConfig | MendDB | PgClient.PgClient
 > = Layer.mergeAll(
   BlobStoreLayer,
-  GitOpsRunnerLive.pipe(Layer.provide(BlobStoreLayer)),
+  GitOpsRunner.layer.pipe(Layer.provide(BlobStoreLayer)),
   CaptureStoreReposLayer,
-  StoreRefsRepoLive,
+  StoreRefsRepo.layer,
 );
 // A project's resources on Sealant (docs/adr/0019): every launch prepares them, and the routes and
 // every session's channel act on the same runtime.
-const ResourceScopesLayer = ResourceScopesLive.pipe(Layer.provide(SealantEnv.layer));
+const ResourceScopesLayer = ResourceScopes.layer.pipe(Layer.provide(SealantEnv.layer));
 const ResourceRuntimeLayer = ResourceRuntimeLive.pipe(
   Layer.provide(Layer.merge(ResourceImageResolverLive, ResourceScopesLayer)),
 );
@@ -731,8 +700,8 @@ const PullRequestsLayer: Layer.Layer<
   | BlobStore
   | SessionProcessesRepo
 > = Layer.mergeAll(
-  PullRequestWorkspacesLive,
-  PullRequestsLive.pipe(Layer.provide(PullRequestWorkspacesLive)),
+  PullRequestWorkspacesLayer,
+  PullRequests.layer.pipe(Layer.provide(PullRequestWorkspacesLayer)),
 );
 const FollowUpDeliveryLayer = FollowUpDeliveryLive.pipe(Layer.provide(FollowUpLauncherLayer));
 
@@ -784,7 +753,7 @@ const ServerLive = Layer.unwrap(
       Layer.provide(sealantProviderLayer),
       Layer.provide(McpAppRequestsLayer),
       Layer.provide(ProjectCreationLive),
-      Layer.provide(PullRequestWorkspacesLive),
+      Layer.provide(PullRequestWorkspacesLayer),
       // Sessions started while their project still clones wait on this process's adoptions, and
       // start through the same SessionStart as every other session.
       Layer.provide(QueuedSessionsLive),
@@ -811,13 +780,13 @@ const ServerLive = Layer.unwrap(
       Layer.provide(
         MemberRemovalLive.pipe(
           Layer.provide(SshKeyRevokerLive),
-          Layer.provide(MemberRevocationsRepoLive),
+          Layer.provide(MemberRevocationsRepo.layer),
         ),
       ),
       Layer.provide(ConnectionRegistryLive),
       // One LISTEN per process, fanned out to every SSE stream; under MEND_MODE=all the worker's
       // event workers share it (one memoized layer).
-      Layer.provide(EventBusLive),
+      Layer.provide(EventBus.layer),
     );
     // The process that creates projects decides the repositories a crash left unclaimed.
     return Layer.merge(served, UnsettledRepositorySweepLive);
@@ -937,7 +906,7 @@ const InferenceWorkersLive = Layer.effectDiscard(
     // Session auto-naming (`session-naming.ts`): a job with the prompt inline (a composed start)
     // names at once; one without reads the first message from Mend's record, else polls the
     // harness's transcript, retried until the first prompt exists.
-    const naming = yield* Effect.context<
+    const naming = yield* capturedServices<
       | SessionsRepo
       | ProjectsRepo
       | SettingsRepo
@@ -969,8 +938,8 @@ const InferenceWorkersLive = Layer.effectDiscard(
 const SlackWorkerLive = Layer.mergeAll(
   SlackSocketsLive,
   SlackLinkedMentionWorkerLive,
-  SlackProofWorkerLive,
-).pipe(Layer.provide(SlackRunnerLive), Layer.provide(SlackSocketLive));
+  SlackProofWorkerLayer,
+).pipe(Layer.provide(SlackRunnerLive), Layer.provide(SlackSocket.layer));
 
 const WorkerLive = Layer.mergeAll(
   Layer.effectDiscard(
@@ -993,8 +962,8 @@ const WorkerLive = Layer.mergeAll(
   // Constructing the engine resumes supervision of unsettled sessions.
   SessionEngineLayer,
   // Pushes to registered phones when a session settles or waits on the user.
-  SessionNotifierLive.pipe(
-    Layer.provide(ExpoPushSenderLive.pipe(Layer.provide(FetchHttpClient.layer))),
+  SessionNotifierLayer.pipe(
+    Layer.provide(ExpoPushSenderLayer.pipe(Layer.provide(FetchHttpClient.layer))),
   ),
   // Mentions of Mend in Slack start sessions as the linked person.
   SlackWorkerLive,
@@ -1011,40 +980,42 @@ const WorkerLive = Layer.mergeAll(
   // Answers `mend land` inside a workspace: the change's owner's landing, as the Land panel's.
   WorkspaceLandingLive,
   // Queues tour + suggestion passes at settle, per the automation cascade.
-  ReviewPrepLive,
+  ReviewPrepLayer,
   // Capture mode (ADR-0002 "Review", "Retention"): the observed pass over posted summaries,
   // and the hourly retention sweep. Both are inert under the co-located store.
-  SummaryObserveWorkerLive.pipe(Layer.provide(SummaryObserverLive)),
-  CaptureRetentionScheduleLive.pipe(Layer.provide(CaptureRetentionLive)),
+  SummaryObserveWorkerLayer.pipe(Layer.provide(SummaryObserver.layer)),
+  CaptureRetentionScheduleLayer.pipe(Layer.provide(CaptureRetention.layer)),
   // Archives a removed member's workspace SSH keys the platform did not take at removal, until
   // none of theirs is active (docs/WORKSPACE-SSH.md).
   SshKeyRevocationScheduleLive.pipe(Layer.provide(SshKeyRevokerLive)),
   // Stops a protocol agent idle past MEND_PROTOCOL_IDLE_STOP_MINUTES, once across workers.
-  ProtocolIdleStopScheduleLive.pipe(Layer.provide(ProtocolIdleStopLive)),
+  ProtocolIdleStopScheduleLayer.pipe(Layer.provide(ProtocolIdleStop.layer)),
   // On Boat, stops a terminal session whose terminals have been quiet as long, the same way.
-  TerminalIdleStopScheduleLive.pipe(Layer.provide(TerminalIdleStopLive)),
+  TerminalIdleStopScheduleLayer.pipe(Layer.provide(TerminalIdleStop.layer)),
   // The Mend-controlled install that feeds the per-project dependency cache (decision 9).
-  DependencyInstallWorkerLive.pipe(
-    Layer.provide(DependencyInstallerLive.pipe(Layer.provide(InstallRunnerEngineLive))),
+  DependencyInstallWorkerLayer.pipe(
+    Layer.provide(DependencyInstaller.layer.pipe(Layer.provide(InstallRunner.layer))),
   ),
 ).pipe(
   // Every worker that hears events is on the process's events bus (shared with the HTTP half
   // under MEND_MODE=all): one LISTEN per process, which reconnects after the database drops and
   // tells each subscriber to `resync`. A LISTEN of a worker's own pinned a pool connection, and
   // ended that worker for good when its connection dropped.
-  Layer.provide(EventBusLive),
+  Layer.provide(EventBus.layer),
   Layer.provide(Dispatcher.layer),
   Layer.provide(BriefCompiler.layer),
   Layer.provide(FailureSummarizer.layer),
   Layer.provide(CommentRouter.layer),
   Layer.provide(ChangeReader.layer),
   Layer.provide(TourComposer.layer),
-  Layer.provide(ChangeSuggesterLive),
+  Layer.provide(ChangeSuggester.layer),
   // The Slack reporter, which the bus subscription and the Slack runner both ask to report.
-  Layer.provide(SlackReportsLive.pipe(Layer.provide(SlackPreviewReadsLive))),
+  Layer.provide(SlackReports.layer.pipe(Layer.provide(SlackPreviewReadsLive))),
   // The session namer, the Slack runner's reading of a thread for its project, and the reading
   // of a request's intent that automatic landing asks for.
-  Layer.provide(Layer.mergeAll(SessionNamerLive, ThreadProjectReaderLive, RequestIntentReaderLive)),
+  Layer.provide(
+    Layer.mergeAll(SessionNamer.layer, ThreadProjectReader.layer, RequestIntentReader.layer),
+  ),
   // Landing as a session's owner, for automatic landing and Slack's "Push and open pull request".
   Layer.provide(OwnerLandingLive),
   Layer.provide(liveToolsLayer),
@@ -1070,7 +1041,7 @@ const WorkerLive = Layer.mergeAll(
 const DataLayer = Layer.mergeAll(
   AccessPoliciesFromDatabase,
   LaunchExecutorSocketsFromEnv.pipe(
-    Layer.provide(Layer.merge(SessionChannelRegistryLayer, BlobStoreConfigLive)),
+    Layer.provide(Layer.merge(SessionChannelRegistryLayer, BlobStoreConfig.layer)),
   ),
 );
 
@@ -1099,10 +1070,10 @@ const HostLayer = Layer.mergeAll(
  * supports is read from sealant and kept a minute (SLNT-795). Tiers, top down: the client by
  * workspace creator reads the caller, which reads the report, which reads the clients.
  */
-const SealantClientsLayer = SealantLiveFromEnv.pipe(Layer.provide(SealantIdentityStoreLive));
+const SealantClientsLayer = SealantFromEnvLayer.pipe(Layer.provide(SealantIdentityStoreLayer));
 
 /** Where this instance answers, and the forwards and Services it runs for workspaces. */
-const NetworkLayer = Layer.mergeAll(NetworkConfigLive, ForwardAdapterLive, ServiceHostLayer);
+const NetworkLayer = Layer.mergeAll(NetworkConfig.layer, ForwardAdapterLive, ServiceHostLayer);
 
 /**
  * Who a request is (better-auth, under the registration policy), and the integrations that act
@@ -1111,7 +1082,7 @@ const NetworkLayer = Layer.mergeAll(NetworkConfigLive, ForwardAdapterLive, Servi
  * GitHub, over the executor identity and the sealed secrets.
  */
 const IdentityLayer = Layer.mergeAll(
-  AuthLive.pipe(Layer.provide(RegistrationPolicyLive)),
+  Auth.layer.pipe(Layer.provide(RegistrationPolicyLive)),
   Layer.mergeAll(
     Layer.mergeAll(
       OrganizationExecutorLive,
@@ -1120,13 +1091,13 @@ const IdentityLayer = Layer.mergeAll(
     ).pipe(
       Layer.provide(
         MendRunExecutorLive.pipe(
-          Layer.provide(CallerServicesLive.pipe(Layer.provide(SealantEnv.layer))),
+          Layer.provide(CallerServices.layer.pipe(Layer.provide(SealantEnv.layer))),
           Layer.provide(StoreConfig.layer),
         ),
       ),
       Layer.provide(ExecutorTransportLive),
     ),
-    SlackApiLive,
+    SlackApi.layer,
     DopplerApiLive,
     GithubApiLive,
   ),
@@ -1139,11 +1110,11 @@ const IdentityLayer = Layer.mergeAll(
  * platform's person-layout surface, passed through to sealant's SDK.
  */
 const DeploymentLayer = Layer.mergeAll(
-  DeploymentConfigLive,
-  SourcePolicyLive,
+  DeploymentConfig.layer,
+  SourcePolicy.layer,
   DotfilesClonerLive,
   HarnessLayoutConfigLive,
-  PersonLayoutPlatformLive,
+  PersonLayoutPlatformLayer,
 );
 
 /**
@@ -1154,12 +1125,12 @@ const DeploymentLayer = Layer.mergeAll(
 const overPlatform = <A, E, R>(upper: Layer.Layer<A, E, R>) =>
   upper.pipe(
     Layer.provide(Layer.merge(DeploymentLayer, IdentityLayer)),
-    Layer.provide(ExecutorIdentityLive),
+    Layer.provide(ExecutorIdentity.layer),
     Layer.provide(SecretCipherLayer),
     Layer.provide(NetworkLayer),
     Layer.provide(SealantPlatformByWorkspaceCreator),
     Layer.provide(WorkspaceCallerLive),
-    Layer.provide(WorkspaceRuntimesReportLive),
+    Layer.provide(WorkspaceRuntimesReport.layer),
     Layer.provide(SealantClientsLayer),
     Layer.provide(Layer.merge(DataLayer, HostLayer)),
     Layer.provide(RepositoriesLayer),
@@ -1247,7 +1218,9 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   // Only the API serves raw file reads: it keeps its own unpack cache under the store root, and
   // a worker-only process keeps none, so no two processes share one.
   const rawBlobCache: Layer.Layer<RawBlobCache, Config.ConfigError> =
-    mode === "worker" ? RawBlobCacheOff : RawBlobCacheLive.pipe(Layer.provide(StoreConfig.layer));
+    mode === "worker"
+      ? RawBlobCache.layerOff
+      : RawBlobCache.layer.pipe(Layer.provide(StoreConfig.layer));
   const capturedReads = WorktreeReadsCapturedLive.pipe(
     Layer.provide(captureStore),
     Layer.provide(StoreLive),
@@ -1268,13 +1241,15 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     LandingGit,
     Layer.Error<typeof captureStore>,
     SessionEngineServices | StoreServices | CheckpointsRepo | Layer.Services<typeof captureStore>
-  > = captured ? LandingGitCapturedLive.pipe(Layer.provide(captureStore)) : LandingGitColocatedLive;
+  > = captured
+    ? LandingGitCapturedLayer.pipe(Layer.provide(captureStore))
+    : LandingGitColocatedLayer;
   // Landing, and the worker's description of a pull request once its tour completes. Both read
   // the pull request step and the git half, a tier of their own beneath (`LandingStepsLayer`).
   const landing = Layer.mergeAll(
-    LandingLive.pipe(Layer.provide(TourRequestsLive)),
-    LandingPullRequestsLive,
-    LandingDescriptionsLive,
+    Landing.layer.pipe(Layer.provide(TourRequestsLive)),
+    LandingPullRequests.layer,
+    LandingDescriptions.layer,
   );
   /** What landing reads, and the routes too: the pull request step and the git half. */
   const LandingStepsLayer = Layer.merge(PullRequestsLayer, landingGit);
@@ -1315,11 +1290,13 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   const SessionServicesLayer = Layer.mergeAll(
     SessionStartLive,
     SessionSteeringLive,
-    ProjectPullRequestsLive.pipe(Layer.provide(PullRequestWorkspacesLive)),
+    ProjectPullRequestsLive.pipe(Layer.provide(PullRequestWorkspacesLayer)),
     landing,
     HandoffStartLive.pipe(Layer.provide(captureStore)),
     ConversationImportLive,
-    ResourceLoadsLive.pipe(Layer.provide(ResourceScopesLive.pipe(Layer.provide(SealantEnv.layer)))),
+    ResourceLoadsLive.pipe(
+      Layer.provide(ResourceScopes.layer.pipe(Layer.provide(SealantEnv.layer))),
+    ),
     // The routes write a project's resource table as the runtime does, through one writer.
     Layer.mergeAll(
       ResourceTableWritesLive,
@@ -1344,7 +1321,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
   const AccessLayer = Layer.mergeAll(
     ProjectAccessLive,
     GithubIdentityLive,
-    MachineBoatReportLive.pipe(Layer.provide(BlobStoreConfigLive)),
+    MachineBoatReportLive.pipe(Layer.provide(BlobStoreConfig.layer)),
   );
 
   /**
@@ -1389,7 +1366,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       Layer.provide(SettingsLayer),
       // The job queue, shared by the API (enqueue on comment) and the workers (one instance),
       // and over it the proof artifacts that queue their Slack delivery.
-      Layer.provide(ProofArtifactsWithSlackDeliveryLive),
+      Layer.provide(ProofArtifactsWithSlackDeliveryLayer),
       Layer.provide(JobRunner.pgBossLayer),
       // Follow-up delivery owns persistence → process acceptance → correlation.
       Layer.provide(FollowUpDeliveryLayer),
@@ -1421,4 +1398,4 @@ export const MainLayer: Layer.Layer<never, AppError> = Layer.unwrap(
     if (!captured) yield* Effect.logWarning(COLOCATED_STORE_DEPRECATION);
     return appLayerFor(mode, captured);
   }),
-).pipe(Layer.provide(DeploymentConfigLive));
+).pipe(Layer.provide(DeploymentConfig.layer));

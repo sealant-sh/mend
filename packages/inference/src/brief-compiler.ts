@@ -4,6 +4,7 @@ import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { InferenceError, InferenceProvider } from "./provider.ts";
+import type { PublishBrief, ReadBrief, ReadChange, ReadIssue, ReadRecording } from "./tools.ts";
 import { briefCompilationTools } from "./toolset.ts";
 
 /** The `brief` job's payload — enqueued when a run settles completed. */
@@ -73,7 +74,18 @@ export class BriefCompiler extends Context.Service<
     readonly compile: (job: CompileBriefJob) => Effect.Effect<void, InferenceError>;
   }
 >()("@mend/inference/BriefCompiler") {
-  static readonly layer = Layer.effect(
+  static readonly layer: Layer.Layer<
+    BriefCompiler,
+    never,
+    | BriefsRepo
+    | InferenceProvider
+    | PublishBrief
+    | ReadBrief
+    | ReadChange
+    | ReadIssue
+    | ReadRecording
+    | RunsRepo
+  > = Layer.effect(
     BriefCompiler,
     Effect.gen(function* () {
       const provider = yield* InferenceProvider;

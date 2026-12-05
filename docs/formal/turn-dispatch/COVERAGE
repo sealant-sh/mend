@@ -295,7 +295,11 @@
 # whole client; every call is the same session attach, write and
 # status read. No action changes. Full tlx run at 9dae209e23: every row as expected, counts as
 # check.sh pins.
-sync 9dae209e231117d47eab349798609c2ad6ddb2c8
+# 2cbd25b954 (SLNT-1553): antigravity.ts's three private failure classes (AcpRejected,
+# AcpNotSent, AcpMaybeSent) are Schema.TaggedError instead of Data.TaggedError, with the same tags
+# and fields; every send, its certainty and the error each path raises are as before. No action
+# changes. Full tlx run at 2cbd25b954: every row as expected, counts as check.sh pins.
+sync 2cbd25b9545a88ebd93af59ea6cdc9c45c86d6ca
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

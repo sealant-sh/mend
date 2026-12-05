@@ -95,7 +95,60 @@ export class AgentBridge extends Context.Service<
      */
     readonly begin: (userId: string, description: string) => Effect.Effect<() => void>;
   }
->()("@mend/store/AgentBridge") {}
+>()("@mend/store/AgentBridge") {
+  static readonly layer: Layer.Layer<AgentBridge, never, MendKeysConfig> = Layer.effect(
+    AgentBridge,
+    Effect.gen(function* () {
+      const config = yield* MendKeysConfig;
+      const clock = yield* Clock.Clock;
+      const bridgesRoot = path.join(config.root, "_bridge");
+      // The one shared socket from before per-account bridges; nothing serves it any more.
+      yield* Effect.promise(() =>
+        fs.promises.rm(path.join(bridgesRoot, "agent.sock"), { force: true }),
+      );
+      const bridges = new Map<string, ReturnType<typeof makeUserBridge>>();
+
+      const socketPath = (userId: string): string =>
+        path.join(bridgesRoot, bridgeSocketName(userId));
+
+      const bridgeOf = (userId: string) => {
+        const existing = bridges.get(userId);
+        if (existing !== undefined) return existing;
+        const created = makeUserBridge(socketPath(userId), clock);
+        bridges.set(userId, created);
+        return created;
+      };
+
+      const attach = Effect.fn("AgentBridge.attach")(function* (
+        userId: string,
+        incoming: AgentBridgeClient,
+      ) {
+        const handle = yield* Effect.promise(() => bridgeOf(userId).attach(incoming));
+        yield* Effect.logInfo("agent bridge connected").pipe(
+          Effect.annotateLogs({ clientName: incoming.name, userId }),
+        );
+        return handle;
+      });
+
+      const status = Effect.fnUntraced(function* (userId: string) {
+        return yield* Effect.sync(
+          () =>
+            bridges.get(userId)?.status() ?? {
+              connected: false,
+              clientName: null,
+              since: null,
+            },
+        );
+      });
+
+      const begin = Effect.fnUntraced(function* (userId: string, description: string) {
+        return yield* Effect.sync(() => bridgeOf(userId).begin(description));
+      });
+
+      return { attach, status, socketPath, begin };
+    }),
+  );
+}
 
 interface PendingRequest {
   readonly id: number;
@@ -284,55 +337,3 @@ const makeUserBridge = (socketPath: string, clock: Clock.Clock) => {
 
   return { attach, status, begin };
 };
-
-export const AgentBridgeLive: Layer.Layer<AgentBridge, never, MendKeysConfig> = Layer.effect(
-  AgentBridge,
-  Effect.gen(function* () {
-    const config = yield* MendKeysConfig;
-    const clock = yield* Clock.Clock;
-    const bridgesRoot = path.join(config.root, "_bridge");
-    // The one shared socket from before per-account bridges; nothing serves it any more.
-    yield* Effect.promise(() =>
-      fs.promises.rm(path.join(bridgesRoot, "agent.sock"), { force: true }),
-    );
-    const bridges = new Map<string, ReturnType<typeof makeUserBridge>>();
-
-    const socketPath = (userId: string): string => path.join(bridgesRoot, bridgeSocketName(userId));
-
-    const bridgeOf = (userId: string) => {
-      const existing = bridges.get(userId);
-      if (existing !== undefined) return existing;
-      const created = makeUserBridge(socketPath(userId), clock);
-      bridges.set(userId, created);
-      return created;
-    };
-
-    const attach = Effect.fn("AgentBridge.attach")(function* (
-      userId: string,
-      incoming: AgentBridgeClient,
-    ) {
-      const handle = yield* Effect.promise(() => bridgeOf(userId).attach(incoming));
-      yield* Effect.logInfo("agent bridge connected").pipe(
-        Effect.annotateLogs({ clientName: incoming.name, userId }),
-      );
-      return handle;
-    });
-
-    const status = Effect.fnUntraced(function* (userId: string) {
-      return yield* Effect.sync(
-        () =>
-          bridges.get(userId)?.status() ?? {
-            connected: false,
-            clientName: null,
-            since: null,
-          },
-      );
-    });
-
-    const begin = Effect.fnUntraced(function* (userId: string, description: string) {
-      return yield* Effect.sync(() => bridgeOf(userId).begin(description));
-    });
-
-    return { attach, status, socketPath, begin };
-  }),
-);

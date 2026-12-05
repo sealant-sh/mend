@@ -5,9 +5,9 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { DevicesRepo, DevicesRepoLive } from "../src/repos/devices.ts";
+import { DevicesRepo } from "../src/repos/devices.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -26,8 +26,8 @@ const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 
-const scratchDatabaseLayer = MendDBLive.pipe(Layer.provideMerge(scratchLayer));
-const scratchDevicesLayer = DevicesRepoLive.pipe(Layer.provideMerge(scratchDatabaseLayer));
+const scratchDatabaseLayer = MendDB.layer.pipe(Layer.provideMerge(scratchLayer));
+const scratchDevicesLayer = DevicesRepo.layer.pipe(Layer.provideMerge(scratchDatabaseLayer));
 
 const withDevices = <A, E>(
   effect: Effect.Effect<A, E, DevicesRepo | SqlClient.SqlClient | PgClient.PgClient>,

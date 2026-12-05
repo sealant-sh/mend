@@ -22,37 +22,6 @@ export class McpAppStorageError extends Schema.TaggedError<McpAppStorageError>()
   { cause: Schema.Defect() },
 ) {}
 
-/** Durable documents and replaceable next-turn context; no live MCP connection is stored. */
-export class McpAppsRepo extends Context.Service<
-  McpAppsRepo,
-  {
-    readonly save: (
-      itemId: AgentItemId,
-      target: McpAppTarget,
-      document: McpAppDocument,
-    ) => Effect.Effect<void, McpAppStorageError>;
-    readonly byItem: (
-      itemId: AgentItemId,
-    ) => Effect.Effect<McpAppSnapshot | null, McpAppStorageError>;
-    readonly listForSession: (
-      sessionId: SessionId,
-    ) => Effect.Effect<ReadonlyArray<McpAppRef>, McpAppStorageError>;
-    /** Whether the displayed session is the origin or its fork descendant. */
-    readonly descendsFrom: (
-      sessionId: SessionId,
-      ancestorId: SessionId,
-    ) => Effect.Effect<boolean, McpAppStorageError>;
-    readonly setContext: (
-      sessionId: SessionId,
-      itemId: AgentItemId,
-      text: string,
-    ) => Effect.Effect<void, McpAppStorageError>;
-    readonly contextForSession: (
-      sessionId: SessionId,
-    ) => Effect.Effect<ReadonlyArray<McpAppModelContext>, McpAppStorageError>;
-  }
->()("@mend/db/McpAppsRepo") {}
-
 const storageFailed = (cause: unknown) => new McpAppStorageError({ cause });
 
 const parseSnapshot = (row: {
@@ -214,6 +183,39 @@ const make: Effect.Effect<McpAppsRepo["Service"], never, MendDB | PgClient.PgCli
   },
 );
 
-/** PostgreSQL implementation over the caller's pool. */
-export const McpAppsRepoLive: Layer.Layer<McpAppsRepo, never, MendDB | PgClient.PgClient> =
-  Layer.effect(McpAppsRepo, make);
+/** Durable documents and replaceable next-turn context; no live MCP connection is stored. */
+export class McpAppsRepo extends Context.Service<
+  McpAppsRepo,
+  {
+    readonly save: (
+      itemId: AgentItemId,
+      target: McpAppTarget,
+      document: McpAppDocument,
+    ) => Effect.Effect<void, McpAppStorageError>;
+    readonly byItem: (
+      itemId: AgentItemId,
+    ) => Effect.Effect<McpAppSnapshot | null, McpAppStorageError>;
+    readonly listForSession: (
+      sessionId: SessionId,
+    ) => Effect.Effect<ReadonlyArray<McpAppRef>, McpAppStorageError>;
+    /** Whether the displayed session is the origin or its fork descendant. */
+    readonly descendsFrom: (
+      sessionId: SessionId,
+      ancestorId: SessionId,
+    ) => Effect.Effect<boolean, McpAppStorageError>;
+    readonly setContext: (
+      sessionId: SessionId,
+      itemId: AgentItemId,
+      text: string,
+    ) => Effect.Effect<void, McpAppStorageError>;
+    readonly contextForSession: (
+      sessionId: SessionId,
+    ) => Effect.Effect<ReadonlyArray<McpAppModelContext>, McpAppStorageError>;
+  }
+>()("@mend/db/McpAppsRepo") {
+  /** PostgreSQL implementation over the caller's pool. */
+  static readonly layer: Layer.Layer<McpAppsRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
+    McpAppsRepo,
+    make,
+  );
+}

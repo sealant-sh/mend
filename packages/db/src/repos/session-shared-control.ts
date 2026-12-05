@@ -93,7 +93,212 @@ export class SessionSharedControlRepo extends Context.Service<
      */
     readonly takeBack: (sessionId: SessionId, userId: string) => Effect.Effect<boolean, StepError>;
   }
->()("@mend/db/SessionSharedControlRepo") {}
+>()("@mend/db/SessionSharedControlRepo") {
+  static readonly layer: Layer.Layer<SessionSharedControlRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      SessionSharedControlRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const pg = yield* PgClient.PgClient;
+
+        /** Runs one step against the locked session, then announces the session if it changed. */
+        const step = (
+          sessionId: SessionId,
+          userId: string,
+          body: (
+            tx: Pick<MendDatabase, "insert" | "update" | "delete">,
+            session: NonNullable<Effect.Success<ReturnType<typeof lockSession>>>,
+          ) => Effect.Effect<Outcome, unknown>,
+        ) =>
+          Effect.gen(function* () {
+            const outcome = yield* db
+              .transaction((tx) =>
+                Effect.gen(function* () {
+                  const session = yield* lockSession(tx, sessionId);
+                  if (session === null) return { kind: "missing" } satisfies Outcome;
+                  return yield* body(tx, session);
+                }),
+              )
+              .pipe(Effect.orDie);
+            switch (outcome.kind) {
+              case "missing":
+                return yield* new SharedControlSessionMissing({ sessionId });
+              case "refused":
+                return yield* new SharedControlStepRefused({
+                  sessionId,
+                  userId,
+                  reason: outcome.reason,
+                });
+              case "done":
+                if (outcome.changed) {
+                  yield* notifyEvent(pg, {
+                    type: "session",
+                    sessionId,
+                    projectId: outcome.projectId,
+                  });
+                }
+                if (outcome.revoked !== undefined) {
+                  yield* notifyEvent(pg, {
+                    type: "shared-control-off",
+                    sessionId,
+                    projectId: outcome.projectId,
+                    ownerUserId: outcome.revoked.ownerUserId,
+                    userId: outcome.revoked.userId,
+                  });
+                }
+                return outcome.changed;
+            }
+          });
+
+        const people = Effect.fnUntraced(function* (sessionId: SessionId) {
+          const rows = yield* db
+            .select()
+            .from(sessionSharedControl)
+            .where(eq(sessionSharedControl.sessionId, sessionId))
+            .orderBy(asc(sessionSharedControl.askedAt), asc(sessionSharedControl.userId))
+            .pipe(Effect.orDie);
+          return rows.map(toPerson);
+        });
+
+        const asksOnOwnSessions = Effect.fnUntraced(function* (
+          ownerUserId: string,
+          sessionIds: ReadonlyArray<SessionId>,
+        ) {
+          const asks = new Map<SessionId, Array<SharedControlPerson>>();
+          if (sessionIds.length === 0) return asks;
+          const rows = yield* db
+            .select({ ask: sessionSharedControl })
+            .from(sessionSharedControl)
+            .innerJoin(agentSessions, eq(agentSessions.id, sessionSharedControl.sessionId))
+            .where(
+              and(
+                inArray(sessionSharedControl.sessionId, [...sessionIds]),
+                eq(sessionSharedControl.state, "asked"),
+                eq(agentSessions.ownerUserId, ownerUserId),
+                isNull(agentSessions.settledAt),
+              ),
+            )
+            .orderBy(asc(sessionSharedControl.askedAt), asc(sessionSharedControl.userId))
+            .pipe(Effect.orDie);
+          for (const { ask } of rows) {
+            const list = asks.get(ask.sessionId) ?? [];
+            list.push(toPerson(ask));
+            asks.set(ask.sessionId, list);
+          }
+          return asks;
+        });
+
+        const ask = (sessionId: SessionId, userId: string) =>
+          step(sessionId, userId, (tx, session) =>
+            Effect.gen(function* () {
+              if (session.settledAt !== null) return { kind: "refused", reason: "ended" } as const;
+              if (session.ownerUserId === null || session.ownerUserId === userId)
+                return { kind: "refused", reason: "owner" } as const;
+              if (!canAskSharedControl(session, userId))
+                return { kind: "refused", reason: "steers" } as const;
+              const inserted = yield* tx
+                .insert(sessionSharedControl)
+                .values({ sessionId, userId, state: "asked", askedAt: yield* DateTime.nowAsDate })
+                .onConflictDoNothing()
+                .returning({ userId: sessionSharedControl.userId });
+              return {
+                kind: "done",
+                projectId: session.projectId,
+                changed: inserted.length > 0,
+              } as const;
+            }),
+          );
+
+        /** Delete `userId`'s row in `state`, or refuse with `missing`. */
+        const remove = (
+          sessionId: SessionId,
+          userId: string,
+          state: "asked" | "granted",
+          missing: SharedControlRefusalReason,
+        ) =>
+          step(sessionId, userId, (tx, session) =>
+            Effect.gen(function* () {
+              const removed = yield* tx
+                .delete(sessionSharedControl)
+                .where(
+                  and(
+                    eq(sessionSharedControl.sessionId, sessionId),
+                    eq(sessionSharedControl.userId, userId),
+                    eq(sessionSharedControl.state, state),
+                  ),
+                )
+                .returning({ userId: sessionSharedControl.userId });
+              if (removed.length === 0) return { kind: "refused", reason: missing } as const;
+              if (state === "granted") {
+                yield* tx
+                  .update(agentSessions)
+                  .set({
+                    sharedControlUserIds: sql`array_remove(${agentSessions.sharedControlUserIds}, ${userId}::text)`,
+                    updatedAt: yield* DateTime.nowAsDate,
+                  })
+                  .where(eq(agentSessions.id, sessionId));
+              }
+              return {
+                kind: "done",
+                projectId: session.projectId,
+                changed: true,
+                ...(state === "granted" && session.sharedControlEnabledAt === null
+                  ? { revoked: { userId, ownerUserId: session.ownerUserId } }
+                  : {}),
+              } as const;
+            }),
+          );
+
+        const withdraw = (sessionId: SessionId, userId: string) =>
+          remove(sessionId, userId, "asked", "not-asked");
+        const decline = (sessionId: SessionId, userId: string) =>
+          remove(sessionId, userId, "asked", "not-asked");
+        const takeBack = (sessionId: SessionId, userId: string) =>
+          remove(sessionId, userId, "granted", "not-granted");
+
+        const grant = (sessionId: SessionId, userId: string, grantedByUserId: string) =>
+          step(sessionId, userId, (tx, session) =>
+            Effect.gen(function* () {
+              const now = yield* DateTime.nowAsDate;
+              const granted = yield* tx
+                .update(sessionSharedControl)
+                .set({ state: "granted", grantedAt: now, grantedByUserId })
+                .where(
+                  and(
+                    eq(sessionSharedControl.sessionId, sessionId),
+                    eq(sessionSharedControl.userId, userId),
+                    eq(sessionSharedControl.state, "asked"),
+                  ),
+                )
+                .returning({ userId: sessionSharedControl.userId });
+              if (granted.length === 0) return { kind: "refused", reason: "not-asked" } as const;
+              yield* tx
+                .update(agentSessions)
+                .set({
+                  sharedControlUserIds: session.sharedControlUserIds.includes(userId)
+                    ? session.sharedControlUserIds
+                    : [...session.sharedControlUserIds, userId],
+                  // Once shared, always so for this session (docs/adr/0016, decision 9).
+                  sharedControlEverAt: sql`COALESCE(${agentSessions.sharedControlEverAt}, now())`,
+                  updatedAt: now,
+                })
+                .where(eq(agentSessions.id, sessionId));
+              return { kind: "done", projectId: session.projectId, changed: true } as const;
+            }),
+          );
+
+        return SessionSharedControlRepo.of({
+          people,
+          asksOnOwnSessions,
+          ask,
+          withdraw,
+          grant,
+          decline,
+          takeBack,
+        });
+      }),
+    );
+}
 
 const toPerson = (row: typeof sessionSharedControl.$inferSelect): SharedControlPerson => ({
   userId: row.userId,
@@ -204,207 +409,3 @@ type Outcome =
     }
   | { readonly kind: "refused"; readonly reason: SharedControlRefusalReason }
   | { readonly kind: "missing" };
-
-export const SessionSharedControlRepoLive: Layer.Layer<
-  SessionSharedControlRepo,
-  never,
-  MendDB | PgClient.PgClient
-> = Layer.effect(
-  SessionSharedControlRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-    const pg = yield* PgClient.PgClient;
-
-    /** Runs one step against the locked session, then announces the session if it changed. */
-    const step = (
-      sessionId: SessionId,
-      userId: string,
-      body: (
-        tx: Pick<MendDatabase, "insert" | "update" | "delete">,
-        session: NonNullable<Effect.Success<ReturnType<typeof lockSession>>>,
-      ) => Effect.Effect<Outcome, unknown>,
-    ) =>
-      Effect.gen(function* () {
-        const outcome = yield* db
-          .transaction((tx) =>
-            Effect.gen(function* () {
-              const session = yield* lockSession(tx, sessionId);
-              if (session === null) return { kind: "missing" } satisfies Outcome;
-              return yield* body(tx, session);
-            }),
-          )
-          .pipe(Effect.orDie);
-        switch (outcome.kind) {
-          case "missing":
-            return yield* new SharedControlSessionMissing({ sessionId });
-          case "refused":
-            return yield* new SharedControlStepRefused({
-              sessionId,
-              userId,
-              reason: outcome.reason,
-            });
-          case "done":
-            if (outcome.changed) {
-              yield* notifyEvent(pg, { type: "session", sessionId, projectId: outcome.projectId });
-            }
-            if (outcome.revoked !== undefined) {
-              yield* notifyEvent(pg, {
-                type: "shared-control-off",
-                sessionId,
-                projectId: outcome.projectId,
-                ownerUserId: outcome.revoked.ownerUserId,
-                userId: outcome.revoked.userId,
-              });
-            }
-            return outcome.changed;
-        }
-      });
-
-    const people = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const rows = yield* db
-        .select()
-        .from(sessionSharedControl)
-        .where(eq(sessionSharedControl.sessionId, sessionId))
-        .orderBy(asc(sessionSharedControl.askedAt), asc(sessionSharedControl.userId))
-        .pipe(Effect.orDie);
-      return rows.map(toPerson);
-    });
-
-    const asksOnOwnSessions = Effect.fnUntraced(function* (
-      ownerUserId: string,
-      sessionIds: ReadonlyArray<SessionId>,
-    ) {
-      const asks = new Map<SessionId, Array<SharedControlPerson>>();
-      if (sessionIds.length === 0) return asks;
-      const rows = yield* db
-        .select({ ask: sessionSharedControl })
-        .from(sessionSharedControl)
-        .innerJoin(agentSessions, eq(agentSessions.id, sessionSharedControl.sessionId))
-        .where(
-          and(
-            inArray(sessionSharedControl.sessionId, [...sessionIds]),
-            eq(sessionSharedControl.state, "asked"),
-            eq(agentSessions.ownerUserId, ownerUserId),
-            isNull(agentSessions.settledAt),
-          ),
-        )
-        .orderBy(asc(sessionSharedControl.askedAt), asc(sessionSharedControl.userId))
-        .pipe(Effect.orDie);
-      for (const { ask } of rows) {
-        const list = asks.get(ask.sessionId) ?? [];
-        list.push(toPerson(ask));
-        asks.set(ask.sessionId, list);
-      }
-      return asks;
-    });
-
-    const ask = (sessionId: SessionId, userId: string) =>
-      step(sessionId, userId, (tx, session) =>
-        Effect.gen(function* () {
-          if (session.settledAt !== null) return { kind: "refused", reason: "ended" } as const;
-          if (session.ownerUserId === null || session.ownerUserId === userId)
-            return { kind: "refused", reason: "owner" } as const;
-          if (!canAskSharedControl(session, userId))
-            return { kind: "refused", reason: "steers" } as const;
-          const inserted = yield* tx
-            .insert(sessionSharedControl)
-            .values({ sessionId, userId, state: "asked", askedAt: yield* DateTime.nowAsDate })
-            .onConflictDoNothing()
-            .returning({ userId: sessionSharedControl.userId });
-          return {
-            kind: "done",
-            projectId: session.projectId,
-            changed: inserted.length > 0,
-          } as const;
-        }),
-      );
-
-    /** Delete `userId`'s row in `state`, or refuse with `missing`. */
-    const remove = (
-      sessionId: SessionId,
-      userId: string,
-      state: "asked" | "granted",
-      missing: SharedControlRefusalReason,
-    ) =>
-      step(sessionId, userId, (tx, session) =>
-        Effect.gen(function* () {
-          const removed = yield* tx
-            .delete(sessionSharedControl)
-            .where(
-              and(
-                eq(sessionSharedControl.sessionId, sessionId),
-                eq(sessionSharedControl.userId, userId),
-                eq(sessionSharedControl.state, state),
-              ),
-            )
-            .returning({ userId: sessionSharedControl.userId });
-          if (removed.length === 0) return { kind: "refused", reason: missing } as const;
-          if (state === "granted") {
-            yield* tx
-              .update(agentSessions)
-              .set({
-                sharedControlUserIds: sql`array_remove(${agentSessions.sharedControlUserIds}, ${userId}::text)`,
-                updatedAt: yield* DateTime.nowAsDate,
-              })
-              .where(eq(agentSessions.id, sessionId));
-          }
-          return {
-            kind: "done",
-            projectId: session.projectId,
-            changed: true,
-            ...(state === "granted" && session.sharedControlEnabledAt === null
-              ? { revoked: { userId, ownerUserId: session.ownerUserId } }
-              : {}),
-          } as const;
-        }),
-      );
-
-    const withdraw = (sessionId: SessionId, userId: string) =>
-      remove(sessionId, userId, "asked", "not-asked");
-    const decline = (sessionId: SessionId, userId: string) =>
-      remove(sessionId, userId, "asked", "not-asked");
-    const takeBack = (sessionId: SessionId, userId: string) =>
-      remove(sessionId, userId, "granted", "not-granted");
-
-    const grant = (sessionId: SessionId, userId: string, grantedByUserId: string) =>
-      step(sessionId, userId, (tx, session) =>
-        Effect.gen(function* () {
-          const now = yield* DateTime.nowAsDate;
-          const granted = yield* tx
-            .update(sessionSharedControl)
-            .set({ state: "granted", grantedAt: now, grantedByUserId })
-            .where(
-              and(
-                eq(sessionSharedControl.sessionId, sessionId),
-                eq(sessionSharedControl.userId, userId),
-                eq(sessionSharedControl.state, "asked"),
-              ),
-            )
-            .returning({ userId: sessionSharedControl.userId });
-          if (granted.length === 0) return { kind: "refused", reason: "not-asked" } as const;
-          yield* tx
-            .update(agentSessions)
-            .set({
-              sharedControlUserIds: session.sharedControlUserIds.includes(userId)
-                ? session.sharedControlUserIds
-                : [...session.sharedControlUserIds, userId],
-              // Once shared, always so for this session (docs/adr/0016, decision 9).
-              sharedControlEverAt: sql`COALESCE(${agentSessions.sharedControlEverAt}, now())`,
-              updatedAt: now,
-            })
-            .where(eq(agentSessions.id, sessionId));
-          return { kind: "done", projectId: session.projectId, changed: true } as const;
-        }),
-      );
-
-    return SessionSharedControlRepo.of({
-      people,
-      asksOnOwnSessions,
-      ask,
-      withdraw,
-      grant,
-      decline,
-      takeBack,
-    });
-  }),
-);

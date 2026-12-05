@@ -177,7 +177,184 @@ export class PullRequests extends Context.Service<
       readonly number: number;
     }) => Effect.Effect<LandedPullRequest, PullRequestStepError>;
   }
->()("@mend/landing/PullRequests") {}
+>()("@mend/landing/PullRequests") {
+  static readonly layer: Layer.Layer<
+    PullRequests,
+    never,
+    PullRequestWorkspaces | ProofArtifactsRepo | PullRequestProofUploadsRepo | BlobStore
+  > = Layer.effect(
+    PullRequests,
+    Effect.gen(function* () {
+      const workspaces = yield* PullRequestWorkspaces;
+      const proof = yield* makeProofAttachments;
+
+      const publish = Effect.fn("PullRequests.publish")((input: PublishInput) =>
+        workspaces.within(input.target, (workspace) =>
+          Effect.gen(function* () {
+            const target = yield* openTarget(workspace, input);
+            const bodyDirectory = `/tmp/mend-pull-request-${crypto.randomUUID()}`;
+            const body =
+              input.body === null
+                ? mergeDescription(target?.body ?? null, input.section)
+                : ownerDescription(input.body, input.section);
+            const acquire = ghOk(
+              workspace,
+              createDirectoryArgv(bodyDirectory),
+              "creating the description directory",
+            ).pipe(Effect.as(bodyDirectory));
+            return yield* Effect.acquireUseRelease(
+              acquire,
+              (directory) =>
+                Effect.gen(function* () {
+                  const bodyFile = `${directory}/body.md`;
+                  const written = yield* workspace.exec(writeFileArgv(bodyFile, body));
+                  if (written.exitCode !== 0) {
+                    return yield* failure(`writing the description · ${ghWords(written)}`);
+                  }
+                  if (target !== null) {
+                    yield* ghOk(
+                      workspace,
+                      editArgv({
+                        repository: input.repository,
+                        number: target.number,
+                        title: input.titleGiven ? input.title : null,
+                        bodyFile,
+                      }),
+                      "gh pr edit",
+                    );
+                    const updated = yield* view(workspace, input.repository, target.number);
+                    return {
+                      action: "updated" as const,
+                      pullRequest: landed(updated, yield* observedAt),
+                      workspace: workspace.kind,
+                    };
+                  }
+                  const created = yield* ghOk(
+                    workspace,
+                    createArgv({
+                      repository: input.repository,
+                      head: input.head,
+                      base: input.base,
+                      title: input.title,
+                      bodyFile,
+                    }),
+                    "gh pr create",
+                  );
+                  const url = createdUrl(created.stdout);
+                  if (url === null) {
+                    return yield* failure("gh pr create · it printed no pull request URL");
+                  }
+                  const opened = yield* view(workspace, input.repository, url);
+                  return {
+                    action: "opened" as const,
+                    pullRequest: landed(opened, yield* observedAt),
+                    workspace: workspace.kind,
+                  };
+                }),
+              (directory) =>
+                // The writer never mkdirs: after removal a late open fails, or writes an unlinked fd.
+                workspace
+                  .exec(removeDirectoryArgv(directory))
+                  .pipe(
+                    Effect.ignore({ log: "Warn", message: "pull requests: exec failed; skipped" }),
+                  ),
+            ).pipe(
+              Effect.flatMap((published) =>
+                Effect.map(
+                  input.proof === undefined
+                    ? Effect.succeed({ delivered: 0, reused: 0, failed: [] })
+                    : proof.attachProof(workspace, {
+                        ...input.proof,
+                        target: input.target,
+                        repository: input.repository,
+                        number: published.pullRequest.number,
+                        section: input.section,
+                      }),
+                  (media) => ({ ...published, media }),
+                ),
+              ),
+            );
+          }),
+        ),
+      );
+
+      const find = Effect.fn("PullRequests.find")((input: FindInput) =>
+        workspaces.within(input.target, (workspace) =>
+          Effect.gen(function* () {
+            for (const number of input.opened?.numbers ?? []) {
+              const named = yield* view(workspace, input.repository, number).pipe(
+                Effect.orElseSucceed(() => null),
+              );
+              if (
+                named !== null &&
+                input.opened !== null &&
+                openedSince(named, input.opened.since)
+              ) {
+                return named;
+              }
+            }
+            for (const branch of input.branches) {
+              const onOrigin = (yield* listed(
+                workspace,
+                anyForBranchArgv(input.repository, branch),
+              )).filter((pullRequest) => !pullRequest.crossRepository);
+              const found = preferred(onOrigin);
+              if (found !== null) return found;
+            }
+            if (input.commit === null) return null;
+            const commit = input.commit;
+            const containing = yield* listed(
+              workspace,
+              anyWithCommitArgv(input.repository, commit),
+            );
+            // The commit at the head beats one further down another pull request's history.
+            return (
+              preferred(containing.filter((pullRequest) => pullRequest.headRefOid === commit)) ??
+              preferred(containing)
+            );
+          }),
+        ),
+      );
+
+      const observe = Effect.fn("PullRequests.observe")(
+        (input: {
+          readonly target: PullRequestWorkspaceTarget;
+          readonly repository: GitHubRepository;
+          readonly number: number;
+        }) =>
+          workspaces.within(input.target, (workspace) =>
+            Effect.gen(function* () {
+              const current = yield* view(workspace, input.repository, input.number);
+              return landed(current, yield* observedAt);
+            }),
+          ),
+      );
+
+      return {
+        publish,
+        find,
+        observe,
+        proofItems: (changeId, repository) =>
+          proof
+            .proofItems(changeId, repository)
+            .pipe(Effect.mapError(() => failure("proof capture metadata unavailable"))),
+        attachProof: (input) =>
+          workspaces
+            .within(input.target, (workspace) => proof.attachProof(workspace, input))
+            .pipe(
+              Effect.catch(() =>
+                Effect.succeed({
+                  delivered: 0,
+                  reused: 0,
+                  failed: [],
+                  unavailable: "media workspace unavailable",
+                }),
+              ),
+            ),
+      };
+    }),
+  );
+}
 
 // ─── Live ───────────────────────────────────────────────────────────────────
 
@@ -264,173 +441,3 @@ const listed = (workspace: PullRequestWorkspace, argv: ReadonlyArray<string>) =>
         : Effect.succeed(parsed);
     }),
   );
-
-export const PullRequestsLive: Layer.Layer<
-  PullRequests,
-  never,
-  PullRequestWorkspaces | ProofArtifactsRepo | PullRequestProofUploadsRepo | BlobStore
-> = Layer.effect(
-  PullRequests,
-  Effect.gen(function* () {
-    const workspaces = yield* PullRequestWorkspaces;
-    const proof = yield* makeProofAttachments;
-
-    const publish = Effect.fn("PullRequests.publish")((input: PublishInput) =>
-      workspaces.within(input.target, (workspace) =>
-        Effect.gen(function* () {
-          const target = yield* openTarget(workspace, input);
-          const bodyDirectory = `/tmp/mend-pull-request-${crypto.randomUUID()}`;
-          const body =
-            input.body === null
-              ? mergeDescription(target?.body ?? null, input.section)
-              : ownerDescription(input.body, input.section);
-          const acquire = ghOk(
-            workspace,
-            createDirectoryArgv(bodyDirectory),
-            "creating the description directory",
-          ).pipe(Effect.as(bodyDirectory));
-          return yield* Effect.acquireUseRelease(
-            acquire,
-            (directory) =>
-              Effect.gen(function* () {
-                const bodyFile = `${directory}/body.md`;
-                const written = yield* workspace.exec(writeFileArgv(bodyFile, body));
-                if (written.exitCode !== 0) {
-                  return yield* failure(`writing the description · ${ghWords(written)}`);
-                }
-                if (target !== null) {
-                  yield* ghOk(
-                    workspace,
-                    editArgv({
-                      repository: input.repository,
-                      number: target.number,
-                      title: input.titleGiven ? input.title : null,
-                      bodyFile,
-                    }),
-                    "gh pr edit",
-                  );
-                  const updated = yield* view(workspace, input.repository, target.number);
-                  return {
-                    action: "updated" as const,
-                    pullRequest: landed(updated, yield* observedAt),
-                    workspace: workspace.kind,
-                  };
-                }
-                const created = yield* ghOk(
-                  workspace,
-                  createArgv({
-                    repository: input.repository,
-                    head: input.head,
-                    base: input.base,
-                    title: input.title,
-                    bodyFile,
-                  }),
-                  "gh pr create",
-                );
-                const url = createdUrl(created.stdout);
-                if (url === null) {
-                  return yield* failure("gh pr create · it printed no pull request URL");
-                }
-                const opened = yield* view(workspace, input.repository, url);
-                return {
-                  action: "opened" as const,
-                  pullRequest: landed(opened, yield* observedAt),
-                  workspace: workspace.kind,
-                };
-              }),
-            (directory) =>
-              // The writer never mkdirs: after removal a late open fails, or writes an unlinked fd.
-              workspace
-                .exec(removeDirectoryArgv(directory))
-                .pipe(
-                  Effect.ignore({ log: "Warn", message: "pull requests: exec failed; skipped" }),
-                ),
-          ).pipe(
-            Effect.flatMap((published) =>
-              Effect.map(
-                input.proof === undefined
-                  ? Effect.succeed({ delivered: 0, reused: 0, failed: [] })
-                  : proof.attachProof(workspace, {
-                      ...input.proof,
-                      target: input.target,
-                      repository: input.repository,
-                      number: published.pullRequest.number,
-                      section: input.section,
-                    }),
-                (media) => ({ ...published, media }),
-              ),
-            ),
-          );
-        }),
-      ),
-    );
-
-    const find = Effect.fn("PullRequests.find")((input: FindInput) =>
-      workspaces.within(input.target, (workspace) =>
-        Effect.gen(function* () {
-          for (const number of input.opened?.numbers ?? []) {
-            const named = yield* view(workspace, input.repository, number).pipe(
-              Effect.orElseSucceed(() => null),
-            );
-            if (named !== null && input.opened !== null && openedSince(named, input.opened.since)) {
-              return named;
-            }
-          }
-          for (const branch of input.branches) {
-            const onOrigin = (yield* listed(
-              workspace,
-              anyForBranchArgv(input.repository, branch),
-            )).filter((pullRequest) => !pullRequest.crossRepository);
-            const found = preferred(onOrigin);
-            if (found !== null) return found;
-          }
-          if (input.commit === null) return null;
-          const commit = input.commit;
-          const containing = yield* listed(workspace, anyWithCommitArgv(input.repository, commit));
-          // The commit at the head beats one further down another pull request's history.
-          return (
-            preferred(containing.filter((pullRequest) => pullRequest.headRefOid === commit)) ??
-            preferred(containing)
-          );
-        }),
-      ),
-    );
-
-    const observe = Effect.fn("PullRequests.observe")(
-      (input: {
-        readonly target: PullRequestWorkspaceTarget;
-        readonly repository: GitHubRepository;
-        readonly number: number;
-      }) =>
-        workspaces.within(input.target, (workspace) =>
-          Effect.gen(function* () {
-            const current = yield* view(workspace, input.repository, input.number);
-            return landed(current, yield* observedAt);
-          }),
-        ),
-    );
-
-    return {
-      publish,
-      find,
-      observe,
-      proofItems: (changeId, repository) =>
-        proof
-          .proofItems(changeId, repository)
-          .pipe(Effect.mapError(() => failure("proof capture metadata unavailable"))),
-      attachProof: (input) =>
-        workspaces
-          .within(input.target, (workspace) => proof.attachProof(workspace, input))
-          .pipe(
-            Effect.catch(() =>
-              Effect.succeed({
-                delivered: 0,
-                reused: 0,
-                failed: [],
-                unavailable: "media workspace unavailable",
-              }),
-            ),
-          ),
-    };
-  }),
-);

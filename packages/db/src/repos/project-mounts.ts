@@ -34,52 +34,52 @@ export class ProjectMountsRepo extends Context.Service<
     readonly listForProject: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<ProjectMount>>;
     readonly remove: (id: ProjectMountId) => Effect.Effect<void>;
   }
->()("@mend/db/ProjectMountsRepo") {}
+>()("@mend/db/ProjectMountsRepo") {
+  static readonly layer: Layer.Layer<ProjectMountsRepo, never, MendDB> = Layer.effect(
+    ProjectMountsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const create = Effect.fnUntraced(function* (mount: NewProjectMount) {
+        const [row] = yield* db
+          .insert(projectMounts)
+          .values({ id: ProjectMountId.make(crypto.randomUUID()), ...mount })
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error("project mount insert returned no row"));
+        return toProjectMount(row);
+      });
+
+      const byId = Effect.fnUntraced(function* (id: ProjectMountId) {
+        const [row] = yield* db
+          .select()
+          .from(projectMounts)
+          .where(eq(projectMounts.id, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (row === undefined) return yield* new ProjectMountNotFoundError({ mountId: id });
+        return toProjectMount(row);
+      });
+
+      const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* db
+          .select()
+          .from(projectMounts)
+          .where(eq(projectMounts.projectId, projectId))
+          .orderBy(asc(projectMounts.name))
+          .pipe(Effect.orDie);
+        return rows.map(toProjectMount);
+      });
+
+      const remove = Effect.fnUntraced(function* (id: ProjectMountId) {
+        yield* db.delete(projectMounts).where(eq(projectMounts.id, id)).pipe(Effect.orDie);
+      });
+
+      return { create, byId, listForProject, remove };
+    }),
+  );
+}
 
 const toProjectMount = (row: typeof projectMounts.$inferSelect): ProjectMount =>
   new ProjectMount(row);
-
-export const ProjectMountsRepoLive: Layer.Layer<ProjectMountsRepo, never, MendDB> = Layer.effect(
-  ProjectMountsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const create = Effect.fnUntraced(function* (mount: NewProjectMount) {
-      const [row] = yield* db
-        .insert(projectMounts)
-        .values({ id: ProjectMountId.make(crypto.randomUUID()), ...mount })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("project mount insert returned no row"));
-      return toProjectMount(row);
-    });
-
-    const byId = Effect.fnUntraced(function* (id: ProjectMountId) {
-      const [row] = yield* db
-        .select()
-        .from(projectMounts)
-        .where(eq(projectMounts.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      if (row === undefined) return yield* new ProjectMountNotFoundError({ mountId: id });
-      return toProjectMount(row);
-    });
-
-    const listForProject = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* db
-        .select()
-        .from(projectMounts)
-        .where(eq(projectMounts.projectId, projectId))
-        .orderBy(asc(projectMounts.name))
-        .pipe(Effect.orDie);
-      return rows.map(toProjectMount);
-    });
-
-    const remove = Effect.fnUntraced(function* (id: ProjectMountId) {
-      yield* db.delete(projectMounts).where(eq(projectMounts.id, id)).pipe(Effect.orDie);
-    });
-
-    return { create, byId, listForProject, remove };
-  }),
-);

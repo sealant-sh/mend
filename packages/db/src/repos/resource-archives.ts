@@ -37,16 +37,9 @@ export class ResourceArchivesRepo extends Context.Service<
       organizationId: OrganizationId,
     ) => Effect.Effect<ReadonlyArray<ResourceArchive>>;
   }
->()("@mend/db/ResourceArchivesRepo") {}
-
-const decode = Schema.decodeUnknownEffect(ResourceArchive);
-const encodeVolumes = Schema.encodeEffect(Schema.Array(ArchivedResourceVolume));
-const encodeVolume = Schema.encodeEffect(ArchivedResourceVolume);
-const decodeVolume = Schema.decodeUnknownEffect(ArchivedResourceVolume);
-
-/** PostgreSQL archive inventory, with no transaction held across platform calls. */
-export const ResourceArchivesRepoLive: Layer.Layer<ResourceArchivesRepo, never, MendDB> =
-  Layer.effect(
+>()("@mend/db/ResourceArchivesRepo") {
+  /** PostgreSQL archive inventory, with no transaction held across platform calls. */
+  static readonly layer: Layer.Layer<ResourceArchivesRepo, never, MendDB> = Layer.effect(
     ResourceArchivesRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -126,3 +119,9 @@ export const ResourceArchivesRepoLive: Layer.Layer<ResourceArchivesRepo, never, 
       return { rememberVolumes, keptVolumes, byProject, begin, finish, list };
     }),
   );
+}
+
+const decode = Schema.decodeUnknownEffect(ResourceArchive);
+const encodeVolumes = Schema.encodeEffect(Schema.Array(ArchivedResourceVolume));
+const encodeVolume = Schema.encodeEffect(ArchivedResourceVolume);
+const decodeVolume = Schema.decodeUnknownEffect(ArchivedResourceVolume);

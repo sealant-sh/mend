@@ -8,7 +8,7 @@ import { RunStarter } from "./dispatcher.ts";
  * The only path by which inference can cause code to change, and it leads
  * into a workspace, recorded like every other run.
  */
-export const startRunToolLayer = Layer.effect(
+export const startRunToolLayer: Layer.Layer<StartRun, never, RunStarter> = Layer.effect(
   StartRun,
   Effect.gen(function* () {
     const starter = yield* RunStarter;

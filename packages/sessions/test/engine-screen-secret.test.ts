@@ -1,4 +1,4 @@
-import { SessionChannelTokensRepo, SessionChannelTokensRepoMemory } from "@mend/db";
+import { SessionChannelTokensRepo } from "@mend/db";
 import {
   SessionChannelNetworkHost,
   SessionChannelNetworkHostLive,
@@ -18,12 +18,12 @@ import { withScreens } from "./engine/screen-fixture.ts";
 
 const channelLayer = Layer.mergeAll(
   SessionChannelRegistryLive,
-  SessionChannelTokensRepoMemory,
+  SessionChannelTokensRepo.layerMemory,
   SessionChannelNetworkHostLive.pipe(
     Layer.provide(
       Layer.mergeAll(
         SessionChannelRegistryLive,
-        SessionChannelTokensRepoMemory,
+        SessionChannelTokensRepo.layerMemory,
         Layer.succeed(DeploymentConfig, {
           mode: "kubernetes",
           sessionEndpoint: { listen: "127.0.0.1:0", url: "http://127.0.0.1:0" },

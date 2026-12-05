@@ -5,7 +5,7 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
 import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
@@ -14,10 +14,7 @@ import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionCaptureDrainsRepo } from "../src/repos/agent-sessions/session-capture-drains.ts";
 import { SessionLifecycleRepo } from "../src/repos/agent-sessions/session-lifecycle.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
-import {
-  SessionControlEventsRepo,
-  SessionControlEventsRepoLive,
-} from "../src/repos/session-control-events.ts";
+import { SessionControlEventsRepo } from "../src/repos/session-control-events.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -33,9 +30,9 @@ const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
   SessionReposLayer,
-  SessionControlEventsRepoLive,
+  SessionControlEventsRepo.layer,
   AgentConversationReposLayer,
-).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))));
 
 type Repos =
   | SessionsRepo

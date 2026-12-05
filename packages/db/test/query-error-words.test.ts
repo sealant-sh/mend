@@ -7,7 +7,7 @@ import { Cause, Effect, Exit, Layer, Logger, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDB, MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { isRemovalFenced, isRemovalStopped } from "../src/repos/removal-fences.ts";
 import {
   isDriverError,
@@ -29,7 +29,7 @@ const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(admin), Effect.scoped));
 const run = <A, E>(effect: Effect.Effect<A, E, MendDB | SqlClient.SqlClient>) =>
   Effect.runPromise(
-    effect.pipe(Effect.provide(MendDBLive.pipe(Layer.provideMerge(pool))), Effect.scoped),
+    effect.pipe(Effect.provide(MendDB.layer.pipe(Layer.provideMerge(pool))), Effect.scoped),
   );
 
 const renderings = (error: Error): Record<string, string> => {

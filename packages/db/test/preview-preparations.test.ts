@@ -4,7 +4,7 @@ import { Effect, Layer, Option, Queue, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { MEND_EVENTS_CHANNEL, MendPointer } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
 import { ConversationTerminalTurnsRepo } from "../src/repos/agent-conversation/conversation-terminal-turns.ts";
@@ -12,7 +12,6 @@ import { AgentConversationReposLayer } from "../src/repos/agent-conversation/ind
 import {
   type PreviewPreparationClaim,
   PreviewPreparationsRepo,
-  PreviewPreparationsRepoLive,
 } from "../src/repos/preview-preparations.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
@@ -25,9 +24,9 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const workerLayer = () =>
-  Layer.mergeAll(PreviewPreparationsRepoLive, AgentConversationReposLayer).pipe(
+  Layer.mergeAll(PreviewPreparationsRepo.layer, AgentConversationReposLayer).pipe(
     Layer.provideMerge(
-      MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) }))),
+      MendDB.layer.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl) }))),
     ),
   );
 

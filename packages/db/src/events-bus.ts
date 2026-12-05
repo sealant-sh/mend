@@ -42,7 +42,15 @@ export class EventBus extends Context.Service<
   {
     readonly subscribe: Effect.Effect<PubSub.Subscription<BusSignal>, never, Scope.Scope>;
   }
->()("@mend/db/EventBus") {}
+>()("@mend/db/EventBus") {
+  static readonly layer: Layer.Layer<EventBus, never, PgClient.PgClient> = Layer.effect(
+    EventBus,
+    Effect.gen(function* () {
+      const sql = yield* PgClient.PgClient;
+      return yield* makeEventBus(openEvents(sql));
+    }),
+  );
+}
 
 /** A slow subscriber loses the oldest pointers, never slows the others; clients re-read anyway. */
 const BUFFER = 1024;
@@ -121,11 +129,3 @@ export const makeEventBus = <E, R>(
     yield* Effect.forkScoped(Effect.repeat(attempt, reconnect));
     return { subscribe: PubSub.subscribe(pubsub) };
   });
-
-export const EventBusLive: Layer.Layer<EventBus, never, PgClient.PgClient> = Layer.effect(
-  EventBus,
-  Effect.gen(function* () {
-    const sql = yield* PgClient.PgClient;
-    return yield* makeEventBus(openEvents(sql));
-  }),
-);

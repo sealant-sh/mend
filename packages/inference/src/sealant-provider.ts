@@ -21,7 +21,11 @@ const MAX_TOOL_ROUNDS = 12;
  * MEND_INFERENCE_CLAUDE_ACCOUNT / MEND_INFERENCE_CODEX_ACCOUNT name a specific
  * connected account per provider; unset means the caller's default account.
  */
-export const sealantProviderLayer = Layer.effect(
+export const sealantProviderLayer: Layer.Layer<
+  InferenceProvider,
+  Config.ConfigError,
+  InferenceCallsRepo | SealantControlPlane
+> = Layer.effect(
   InferenceProvider,
   Effect.gen(function* () {
     const sealantControlPlane = yield* SealantControlPlane;

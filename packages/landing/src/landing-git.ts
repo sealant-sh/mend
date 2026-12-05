@@ -24,7 +24,7 @@ import { LandingGit, LandingStepError, type LandingPlace } from "./landing.ts";
  * (docs/adr/0007-landing.md, "Where each step runs"). Mend's commit is written in the bare store
  * and kept under `refs/mend/landed/<worktree>`; `mend/<name>` never moves, so the worktree's
  * files, index and HEAD are never touched and the agent's next commit reverts nothing. A
- * capture-backed session (ADR 0002) uses the runner cache instead (`LandingGitCapturedLive`).
+ * capture-backed session (ADR 0002) uses the runner cache instead (`LandingGitCapturedLayer`).
  */
 
 const worktreeDir = (scope: LandingPlace) =>
@@ -49,7 +49,7 @@ const agentHeadAsOf = (
     return asOf === "" ? scope.worktree.baseSha : Sha.make(asOf);
   });
 
-export const LandingGitColocatedLive: Layer.Layer<
+export const LandingGitColocatedLayer: Layer.Layer<
   LandingGit,
   never,
   StoreServices | ChangeActions | CheckpointsRepo

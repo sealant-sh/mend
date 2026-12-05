@@ -9,17 +9,17 @@ import { PgClient } from "@effect/sql-pg";
 import { sealNativeHistory } from "@mend/agent-protocol";
 import {
   AgentConversationReposLayer,
-  McpAppsRepoLive,
-  MendDBLive,
   migrations,
   SessionHistoryRepo,
   SessionRollbacksRepo,
   SessionHistoryReposLayer,
   SessionProcessesRepo,
   SessionProcessReposLayer,
-  ServicesRepoLive,
   SessionReposLayer,
   makeHarnessLayoutsMemoryState,
+  McpAppsRepo,
+  MendDB,
+  ServicesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -103,7 +103,7 @@ const database = `mend_engine_rollback_${process.pid}_${Date.now()}`;
 const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const infrastructure = MendDBLive.pipe(
+const infrastructure = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) })),
   Layer.orDie,
 );
@@ -111,7 +111,7 @@ const repos = Layer.mergeAll(
   SessionProcessReposLayer,
   SessionReposLayer,
   AgentConversationReposLayer,
-  McpAppsRepoLive,
+  McpAppsRepo.layer,
 );
 const historyLayer = SessionHistoryReposLayer.pipe(Layer.provide(infrastructure), Layer.orDie);
 const hostLayer = Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer).pipe(
@@ -1472,7 +1472,7 @@ export const rollbackCases = (
                 ...(layout === "person" || captured ? { captured: memory } : {}),
                 history: { layer: historyLayer },
                 ...(ownService
-                  ? { servicesLayer: ServicesRepoLive.pipe(Layer.provide(infrastructure)) }
+                  ? { servicesLayer: ServicesRepo.layer.pipe(Layer.provide(infrastructure)) }
                   : {}),
                 conversationLayer: AgentConversationReposLayer.pipe(Layer.provide(infrastructure)),
                 protocolHostLayer: hostLayer,

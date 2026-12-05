@@ -6,7 +6,7 @@ import * as path from "node:path";
 import { Effect, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { keyComment, MendKeys, MendKeysConfig, MendKeysLive, USERS_DIR } from "./git-auth.ts";
+import { keyComment, MendKeys, MendKeysConfig, USERS_DIR } from "./git-auth.ts";
 
 describe("keyComment", () => {
   it("reads the trailing comment of a public key line, spaces included", () => {
@@ -40,7 +40,9 @@ describe.skipIf(!hasKeygen)("MendKeys labels", () => {
 
   const run = <A, E>(effect: Effect.Effect<A, E, MendKeys>) =>
     Effect.runPromise(
-      effect.pipe(Effect.provide(MendKeysLive.pipe(Layer.provide(MendKeysConfig.layerFor(root))))),
+      effect.pipe(
+        Effect.provide(MendKeys.layer.pipe(Layer.provide(MendKeysConfig.layerFor(root)))),
+      ),
     );
 
   it("generates the key with the label as its comment", async () => {

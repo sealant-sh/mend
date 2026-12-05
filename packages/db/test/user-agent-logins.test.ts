@@ -4,9 +4,9 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
-import { UserAgentLoginsRepo, UserAgentLoginsRepoLive } from "../src/repos/user-agent-logins.ts";
+import { UserAgentLoginsRepo } from "../src/repos/user-agent-logins.ts";
 
 /**
  * Which of a person's own logins their Claude and Codex sessions receive, against the test Postgres (`compose.dev.yaml`,
@@ -23,8 +23,8 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = UserAgentLoginsRepoLive.pipe(
-  Layer.provide(MendDBLive),
+const repoLayer = UserAgentLoginsRepo.layer.pipe(
+  Layer.provide(MendDB.layer),
   Layer.provideMerge(scratchLayer),
 );
 

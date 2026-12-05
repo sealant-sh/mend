@@ -3,20 +3,18 @@ import {
   ConversationTurnsRepo,
   ConversationDispatchRepo,
   AgentConversationReposLayer,
-  AuditEventsRepoLive,
   DevicesRepo,
-  DevicesRepoLive,
-  MendDBLive,
-  MemberRevocationsRepoLive,
   MemberRevocationsRepo,
   OrganizationReposLayer,
   ProjectReposLayer,
-  SessionControlEventsRepoLive,
   SessionReposLayer,
-  SlackLinksRepoLive,
   UserEvents,
-  UsersRepoLive,
   migrations,
+  AuditEventsRepo,
+  MendDB,
+  SessionControlEventsRepo,
+  SlackLinksRepo,
+  UsersRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
@@ -45,7 +43,7 @@ const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 // A single connection exposes a helper that escapes the shared transaction context.
-const databaseLayer = MendDBLive.pipe(
+const databaseLayer = MendDB.layer.pipe(
   Layer.provideMerge(
     PgClient.layer({
       url: Redacted.make(scratchUrl.toString()),
@@ -61,14 +59,14 @@ const observerLayer = PgClient.layer({
 });
 const reposLayer = Layer.mergeAll(
   AgentConversationReposLayer,
-  AuditEventsRepoLive,
-  DevicesRepoLive,
+  AuditEventsRepo.layer,
+  DevicesRepo.layer,
   OrganizationReposLayer,
   ProjectReposLayer,
-  SessionControlEventsRepoLive,
+  SessionControlEventsRepo.layer,
   SessionReposLayer,
-  SlackLinksRepoLive,
-  UsersRepoLive,
+  SlackLinksRepo.layer,
+  UsersRepo.layer,
 ).pipe(Layer.provideMerge(databaseLayer));
 
 let notificationFails = true;
@@ -166,7 +164,7 @@ const controlledDevices = Layer.effect(
           ),
     };
   }),
-).pipe(Layer.provide(DevicesRepoLive));
+).pipe(Layer.provide(DevicesRepo.layer));
 const controlledRemoval = Layer.effect(
   MemberRevocationsRepo,
   Effect.gen(function* () {
@@ -189,7 +187,7 @@ const controlledRemoval = Layer.effect(
           ),
     };
   }),
-).pipe(Layer.provide(MemberRevocationsRepoLive.pipe(Layer.provide(controlledDevices))));
+).pipe(Layer.provide(MemberRevocationsRepo.layer.pipe(Layer.provide(controlledDevices))));
 const layer = MemberRemovalLive.pipe(
   Layer.provide(controlledRemoval),
   Layer.provide(externalLayer),
@@ -240,7 +238,9 @@ const lockWaiters = async (count: number) => {
 const revokeOnItsOwnConnection = (userId: string, deviceId: string) =>
   Effect.runPromiseExit(
     Effect.flatMap(DevicesRepo, (devices) => devices.revoke(userId, deviceId)).pipe(
-      Effect.provide(DevicesRepoLive.pipe(Layer.provide(MendDBLive), Layer.provide(observerLayer))),
+      Effect.provide(
+        DevicesRepo.layer.pipe(Layer.provide(MendDB.layer), Layer.provide(observerLayer)),
+      ),
     ),
   );
 const remove = Effect.flatMap(MemberRemoval, (removal) => removal.remove(input));

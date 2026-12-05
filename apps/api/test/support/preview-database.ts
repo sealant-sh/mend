@@ -3,22 +3,22 @@ import { randomUUID } from "node:crypto";
 import { NodeCrypto } from "@effect/platform-node";
 import { PgClient } from "@effect/sql-pg";
 import {
-  InstanceRolesRepoLive,
-  MendDBLive,
   migrations,
   OrganizationReposLayer,
-  PreviewGrantsRepoLive,
   PreviewsRepo,
   PreviewReposLayer,
   ProjectReposLayer,
-  ServicesRepoLive,
   SessionProcessReposLayer,
   SessionsRepo,
   SessionReposLayer,
   type TicketCredential,
-  UpgradeTicketsRepoLive,
-  WorktreeChangesRepoLive,
-  WorktreesRepoLive,
+  InstanceRolesRepo,
+  MendDB,
+  PreviewGrantsRepo,
+  ServicesRepo,
+  UpgradeTicketsRepo,
+  WorktreeChangesRepo,
+  WorktreesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
@@ -58,26 +58,26 @@ const pgLayer = (url: string) =>
 export const previewReposLayer = (url: string) =>
   Layer.mergeAll(
     PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
-    PreviewGrantsRepoLive,
-    UpgradeTicketsRepoLive,
+    PreviewGrantsRepo.layer,
+    UpgradeTicketsRepo.layer,
     SessionReposLayer,
     SessionProcessReposLayer,
     OrganizationReposLayer,
     ProjectAccessLive.pipe(
       Layer.provide(
         Layer.mergeAll(
-          InstanceRolesRepoLive,
+          InstanceRolesRepo.layer,
           OrganizationReposLayer,
           ProjectReposLayer,
-          ServicesRepoLive,
+          ServicesRepo.layer,
           SessionProcessReposLayer,
           SessionReposLayer,
-          WorktreeChangesRepoLive,
-          WorktreesRepoLive,
+          WorktreeChangesRepo.layer,
+          WorktreesRepo.layer,
         ),
       ),
     ),
-  ).pipe(Layer.provideMerge(MendDBLive), Layer.provideMerge(pgLayer(url)));
+  ).pipe(Layer.provideMerge(MendDB.layer), Layer.provideMerge(pgLayer(url)));
 
 const seed = Effect.gen(function* () {
   const sql = yield* SqlClient.SqlClient;

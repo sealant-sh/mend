@@ -1,16 +1,13 @@
 import { PgClient } from "@effect/sql-pg";
 import {
   ChangePassesRepo,
-  ChangePassesRepoLive,
   ChangeToursRepo,
-  ChangeToursRepoLive,
   InferenceCallsRepo,
-  InferenceCallsRepoLive,
-  MendDBLive,
   migrations,
   ProjectReposLayer,
   SessionReposLayer,
-  WorktreeChangesRepoLive,
+  MendDB,
+  WorktreeChangesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ChangeId } from "@mend/domain";
@@ -30,16 +27,16 @@ const database = `mend_tour_pass_${process.pid}_${Date.now()}`;
 const scratchUrl = new URL(postgres.adminUrl);
 scratchUrl.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
-const dataLayer = MendDBLive.pipe(
+const dataLayer = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
 );
 const repos = Layer.mergeAll(
-  ChangePassesRepoLive,
-  ChangeToursRepoLive,
-  InferenceCallsRepoLive,
+  ChangePassesRepo.layer,
+  ChangeToursRepo.layer,
+  InferenceCallsRepo.layer,
   ProjectReposLayer,
   SessionReposLayer,
-  WorktreeChangesRepoLive,
+  WorktreeChangesRepo.layer,
 ).pipe(Layer.provideMerge(dataLayer));
 const CHANGE = ChangeId.make("tour-pass");
 const run = <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof repos>>) =>

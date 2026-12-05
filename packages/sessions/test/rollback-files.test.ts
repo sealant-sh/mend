@@ -6,7 +6,7 @@ import { promisify } from "node:util";
 
 import { WorktreeId } from "@mend/domain";
 import { HistoryOperationId } from "@mend/domain/workbench";
-import { BlobStore, BlobStoreFsLive } from "@mend/store";
+import { BlobStore } from "@mend/store";
 import { Effect, Logger, Schema } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -71,7 +71,7 @@ describe("rollback authoritative Git files", () => {
         const result = yield* saveRollbackRecovery(authority).pipe(Effect.result);
         expect(result._tag).toBe("Failure");
       }).pipe(
-        Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs"))),
+        Effect.provide(BlobStore.layerFs(path.join(f.root, "blobs"))),
         Effect.provide(
           Logger.layer([Logger.make((event) => logs.push(Logger.formatJson.log(event)))]),
         ),
@@ -141,7 +141,7 @@ describe("rollback authoritative Git files", () => {
               }),
           };
           yield* hydrateRollbackTarget(authority, [key]);
-        }).pipe(Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs")))),
+        }).pipe(Effect.provide(BlobStore.layerFs(path.join(f.root, "blobs")))),
       );
       expect(
         await fs.readFile(path.join(f.input.journalRoot, "operation", `target-${sha}.pack`)),
@@ -223,7 +223,7 @@ describe("rollback authoritative Git files", () => {
         expect((yield* blobs.get(recovery.objects.key)).byteLength).toBe(
           recovery.objects.byteLength,
         );
-      }).pipe(Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs")))),
+      }).pipe(Effect.provide(BlobStore.layerFs(path.join(f.root, "blobs")))),
     );
   });
 
@@ -565,7 +565,7 @@ describe("rollback authoritative Git files", () => {
         expect(yield* Effect.promise(() => fs.readFile(path.join(f.repo, ".git/index")))).toEqual(
           originalIndex,
         );
-      }).pipe(Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs")))),
+      }).pipe(Effect.provide(BlobStore.layerFs(path.join(f.root, "blobs")))),
     );
   });
 
@@ -624,7 +624,7 @@ describe("rollback authoritative Git files", () => {
           },
           [key],
         );
-      }).pipe(Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs")))),
+      }).pipe(Effect.provide(BlobStore.layerFs(path.join(f.root, "blobs")))),
     );
     expect((await f.git("show", `${target}:tracked`)).stdout).toBe("retained target words\n");
     expect(await fs.readFile(path.join(f.repo, "tracked"), "utf8")).toBe("baseline\n");
@@ -677,7 +677,7 @@ describe("rollback authoritative Git files", () => {
           expect((yield* blobs.get(object.key)).byteLength).toBe(object.byteLength);
         }
         return recovery;
-      }).pipe(Effect.provide(BlobStoreFsLive(path.join(f.root, "blobs")))),
+      }).pipe(Effect.provide(BlobStore.layerFs(path.join(f.root, "blobs")))),
     );
     expect(saved.id).toBe("recovery-operation");
     expect(calls).toHaveLength(7);

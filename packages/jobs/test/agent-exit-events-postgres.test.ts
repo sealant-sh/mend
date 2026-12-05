@@ -3,28 +3,25 @@ import { CaptureStoreReposLayer, ExecutorReposLayer } from "@mend/db";
 import {
   AgentConversationReposLayer,
   ChangePassesRepo,
-  ChangePassesRepoLive,
   makeEventBus,
   openEvents,
-  MendDBLive,
   migrations,
-  NotificationSettingsRepoLive,
   notifyEvent,
   OrganizationReposLayer,
   ProjectReposLayer,
   PushDevicesRepo,
-  PushDevicesRepoLive,
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
   SessionProcessReposLayer,
   SessionsRepo,
   SessionLifecycleRepo,
   SessionReposLayer,
-  SettingsRepoLive,
-  SlackInstallsRepoLive,
-  SlackThreadsRepoLive,
   WorktreeChangesRepo,
-  WorktreeChangesRepoLive,
+  MendDB,
+  NotificationSettingsRepo,
+  SettingsRepo,
+  SlackInstallsRepo,
+  SlackThreadsRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -75,14 +72,14 @@ const reposLayer = Layer.mergeAll(
   ExecutorReposLayer,
   CaptureStoreReposLayer,
   OrganizationReposLayer,
-  NotificationSettingsRepoLive,
-  PushDevicesRepoLive,
-  SlackThreadsRepoLive,
-  SlackInstallsRepoLive,
-  WorktreeChangesRepoLive,
-  ChangePassesRepoLive,
-  SettingsRepoLive,
-).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
+  NotificationSettingsRepo.layer,
+  PushDevicesRepo.layer,
+  SlackThreadsRepo.layer,
+  SlackInstallsRepo.layer,
+  WorktreeChangesRepo.layer,
+  ChangePassesRepo.layer,
+  SettingsRepo.layer,
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))));
 type Repos = Layer.Success<typeof reposLayer>;
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

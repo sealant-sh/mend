@@ -1,14 +1,12 @@
 import { PgClient } from "@effect/sql-pg";
 import {
-  MendDBLive,
   migrations,
   ProjectsRepo,
   ProjectReposLayer,
   RemovalFencesRepo,
-  RemovalFencesRepoLive,
   ResourcesRepo,
-  ResourcesRepoLive,
-  ResourceArchivesRepoLive,
+  MendDB,
+  ResourceArchivesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import {
@@ -144,11 +142,11 @@ const scratchDatabase = async () => {
     link: () => Effect.die("unused"),
   };
   const repos = Layer.mergeAll(
-    ResourcesRepoLive,
+    ResourcesRepo.layer,
     ProjectReposLayer,
-    RemovalFencesRepoLive,
-    ResourceArchivesRepoLive,
-  ).pipe(Layer.provideMerge(MendDBLive), Layer.provideMerge(pgLayer(url.toString())));
+    RemovalFencesRepo.layer,
+    ResourceArchivesRepo.layer,
+  ).pipe(Layer.provideMerge(MendDB.layer), Layer.provideMerge(pgLayer(url.toString())));
   const runtime = ManagedRuntime.make(
     ResourceRemovalLive.pipe(
       Layer.provideMerge(

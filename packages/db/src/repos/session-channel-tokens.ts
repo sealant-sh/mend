@@ -125,10 +125,8 @@ export class SessionChannelTokensRepo extends Context.Service<
      */
     readonly revokeToken: (token: string) => Effect.Effect<void>;
   }
->()("@mend/db/SessionChannelTokensRepo") {}
-
-export const SessionChannelTokensRepoLive: Layer.Layer<SessionChannelTokensRepo, never, MendDB> =
-  Layer.effect(
+>()("@mend/db/SessionChannelTokensRepo") {
+  static readonly layer: Layer.Layer<SessionChannelTokensRepo, never, MendDB> = Layer.effect(
     SessionChannelTokensRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -302,110 +300,111 @@ export const SessionChannelTokensRepoLive: Layer.Layer<SessionChannelTokensRepo,
     }),
   );
 
-/**
- * In-memory implementation with the same contract — for tests and for deployments that never
- * enable the network channel (no table traffic).
- */
-export const SessionChannelTokensRepoMemory: Layer.Layer<SessionChannelTokensRepo> = Layer.sync(
-  SessionChannelTokensRepo,
-  () => {
-    const rows = new Map<
-      string,
-      {
-        readonly sessionId: string;
-        readonly launchId: string;
-        readonly accountId: string | null;
-        readonly createdAt: number;
-        revoked: boolean;
-      }
-    >();
-    const liveRowOf = (token: string) => {
-      const row = rows.get(hashSessionChannelToken(token));
-      return row === undefined || row.revoked ? null : row;
-    };
-    const revokeWhere = (
-      matches: (row: {
-        readonly sessionId: string;
-        readonly launchId: string;
-        readonly accountId: string | null;
-        readonly createdAt: number;
-      }) => boolean,
-    ) =>
-      Effect.sync(() => {
-        for (const row of rows.values()) if (matches(row)) row.revoked = true;
-      });
-    return {
-      issue: (sessionId, launchId) =>
-        Effect.map(Clock.currentTimeMillis, (createdAt) => {
-          const token = mintSessionChannelToken();
-          rows.set(hashSessionChannelToken(token), {
-            sessionId,
-            launchId,
-            accountId: null,
-            createdAt,
-            revoked: false,
-          });
-          return token;
-        }),
-      issuePerson: (launchId, accountId) =>
-        Effect.map(Clock.currentTimeMillis, (createdAt) => {
-          const token = mintSessionChannelToken();
-          rows.set(hashSessionChannelToken(token), {
-            sessionId: personTokenSession(accountId),
-            launchId,
-            accountId,
-            createdAt,
-            revoked: false,
-          });
-          return token;
-        }),
-      issueWrite: (launchId, accountId) =>
-        Effect.map(Clock.currentTimeMillis, (createdAt) => {
-          const token = mintSessionChannelToken();
-          rows.set(hashSessionChannelToken(token), {
-            sessionId: writeTokenSession(accountId),
-            launchId,
-            accountId,
-            createdAt,
-            revoked: false,
-          });
-          return token;
-        }),
-      verify: (sessionId, token) =>
+  /**
+   * In-memory implementation with the same contract — for tests and for deployments that never
+   * enable the network channel (no table traffic).
+   */
+  static readonly layerMemory: Layer.Layer<SessionChannelTokensRepo> = Layer.sync(
+    SessionChannelTokensRepo,
+    () => {
+      const rows = new Map<
+        string,
+        {
+          readonly sessionId: string;
+          readonly launchId: string;
+          readonly accountId: string | null;
+          readonly createdAt: number;
+          revoked: boolean;
+        }
+      >();
+      const liveRowOf = (token: string) => {
+        const row = rows.get(hashSessionChannelToken(token));
+        return row === undefined || row.revoked ? null : row;
+      };
+      const revokeWhere = (
+        matches: (row: {
+          readonly sessionId: string;
+          readonly launchId: string;
+          readonly accountId: string | null;
+          readonly createdAt: number;
+        }) => boolean,
+      ) =>
         Effect.sync(() => {
-          const row = liveRowOf(token);
-          return row !== null && row.accountId === null && row.sessionId === sessionId
-            ? row.launchId
-            : null;
-        }),
-      resolve: (token) =>
-        Effect.map(Clock.currentTimeMillis, (now) => {
-          const row = liveRowOf(token);
-          if (row === null) return null;
-          const writeOnly = isWriteTokenSession(row.sessionId);
-          if (writeOnly && row.createdAt + WRITE_TOKEN_TTL_MS <= now) return null;
-          return {
-            sessionId: row.sessionId,
-            launchId: row.launchId,
-            accountId: row.accountId,
-            writeOnly,
-          };
-        }),
-      revoke: (sessionId) => revokeWhere((row) => row.sessionId === sessionId),
-      revokeLaunch: (launchId) => revokeWhere((row) => row.launchId === launchId),
-      revokePerson: (launchId, accountId, issuedBefore) =>
-        revokeWhere(
-          (row) =>
-            row.launchId === launchId &&
-            row.accountId === accountId &&
-            row.sessionId === personTokenSession(accountId) &&
-            row.createdAt < issuedBefore.getTime(),
-        ),
-      revokeToken: (token) =>
-        Effect.sync(() => {
-          const row = rows.get(hashSessionChannelToken(token));
-          if (row !== undefined) row.revoked = true;
-        }),
-    };
-  },
-);
+          for (const row of rows.values()) if (matches(row)) row.revoked = true;
+        });
+      return {
+        issue: (sessionId, launchId) =>
+          Effect.map(Clock.currentTimeMillis, (createdAt) => {
+            const token = mintSessionChannelToken();
+            rows.set(hashSessionChannelToken(token), {
+              sessionId,
+              launchId,
+              accountId: null,
+              createdAt,
+              revoked: false,
+            });
+            return token;
+          }),
+        issuePerson: (launchId, accountId) =>
+          Effect.map(Clock.currentTimeMillis, (createdAt) => {
+            const token = mintSessionChannelToken();
+            rows.set(hashSessionChannelToken(token), {
+              sessionId: personTokenSession(accountId),
+              launchId,
+              accountId,
+              createdAt,
+              revoked: false,
+            });
+            return token;
+          }),
+        issueWrite: (launchId, accountId) =>
+          Effect.map(Clock.currentTimeMillis, (createdAt) => {
+            const token = mintSessionChannelToken();
+            rows.set(hashSessionChannelToken(token), {
+              sessionId: writeTokenSession(accountId),
+              launchId,
+              accountId,
+              createdAt,
+              revoked: false,
+            });
+            return token;
+          }),
+        verify: (sessionId, token) =>
+          Effect.sync(() => {
+            const row = liveRowOf(token);
+            return row !== null && row.accountId === null && row.sessionId === sessionId
+              ? row.launchId
+              : null;
+          }),
+        resolve: (token) =>
+          Effect.map(Clock.currentTimeMillis, (now) => {
+            const row = liveRowOf(token);
+            if (row === null) return null;
+            const writeOnly = isWriteTokenSession(row.sessionId);
+            if (writeOnly && row.createdAt + WRITE_TOKEN_TTL_MS <= now) return null;
+            return {
+              sessionId: row.sessionId,
+              launchId: row.launchId,
+              accountId: row.accountId,
+              writeOnly,
+            };
+          }),
+        revoke: (sessionId) => revokeWhere((row) => row.sessionId === sessionId),
+        revokeLaunch: (launchId) => revokeWhere((row) => row.launchId === launchId),
+        revokePerson: (launchId, accountId, issuedBefore) =>
+          revokeWhere(
+            (row) =>
+              row.launchId === launchId &&
+              row.accountId === accountId &&
+              row.sessionId === personTokenSession(accountId) &&
+              row.createdAt < issuedBefore.getTime(),
+          ),
+        revokeToken: (token) =>
+          Effect.sync(() => {
+            const row = rows.get(hashSessionChannelToken(token));
+            if (row !== undefined) row.revoked = true;
+          }),
+      };
+    },
+  );
+}

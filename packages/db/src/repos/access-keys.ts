@@ -52,7 +52,83 @@ export class AccessKeysRepo extends Context.Service<
       id: string,
     ) => Effect.Effect<AccessKey, AccessKeyNotFoundError>;
   }
->()("@mend/db/AccessKeysRepo") {}
+>()("@mend/db/AccessKeysRepo") {
+  static readonly layer: Layer.Layer<AccessKeysRepo, never, MendDB | PgClient.PgClient> =
+    Layer.effect(
+      AccessKeysRepo,
+      Effect.gen(function* () {
+        const db = yield* MendDB;
+        const sql = yield* PgClient.PgClient;
+        const changed = (userId: string) =>
+          notifyEvent(sql, { type: "user", userId, facet: "devices" });
+
+        const create = Effect.fnUntraced(function* (input: {
+          readonly userId: string;
+          readonly organizationId: OrganizationId;
+          readonly name: string;
+          readonly secretHash: string;
+          readonly expiresAt: Date | null;
+        }) {
+          const [row] = yield* db
+            .insert(deviceTokens)
+            .values({
+              // A UUID has no `_`, so the id reads back out of `mak_<id>_<secret>`.
+              id: crypto.randomUUID(),
+              userId: input.userId,
+              name: input.name,
+              platform: ACCESS_KEY_PLATFORM,
+              tokenHash: input.secretHash,
+              kind: "access_key",
+              organizationId: input.organizationId,
+              expiresAt: input.expiresAt,
+            })
+            .returning(selectedKey)
+            .pipe(Effect.orDie);
+          if (row === undefined)
+            return yield* Effect.die(new Error("access key insert returned no row"));
+          yield* changed(input.userId);
+          return decodeKey(row);
+        });
+
+        const list = Effect.fnUntraced(function* (userId: string) {
+          const rows = yield* db
+            .select(selectedKey)
+            .from(deviceTokens)
+            .where(
+              and(
+                eq(deviceTokens.userId, userId),
+                eq(deviceTokens.kind, "access_key"),
+                isNull(deviceTokens.revokedAt),
+              ),
+            )
+            .orderBy(desc(deviceTokens.createdAt))
+            .pipe(Effect.orDie);
+          return rows.map((row) => decodeKey(row));
+        });
+
+        const revoke = Effect.fnUntraced(function* (userId: string, id: string) {
+          const [row] = yield* db
+            .update(deviceTokens)
+            .set({ revokedAt: yield* DateTime.nowAsDate })
+            .where(
+              and(
+                eq(deviceTokens.id, id),
+                eq(deviceTokens.userId, userId),
+                eq(deviceTokens.kind, "access_key"),
+                isNull(deviceTokens.revokedAt),
+              ),
+            )
+            .returning(selectedKey)
+            .pipe(Effect.orDie);
+          if (row === undefined) return yield* new AccessKeyNotFoundError({ id });
+          yield* changed(userId);
+          return decodeKey(row);
+        });
+
+        return { create, list, revoke };
+      }),
+    );
+}
 
 const selectedKey = {
   id: deviceTokens.id,
@@ -67,79 +143,3 @@ const decodeKey = Schema.decodeUnknownSync(AccessKey);
 
 /** What every access-key row is stored as, whatever the person named it. */
 export const ACCESS_KEY_PLATFORM = "access-key";
-
-export const AccessKeysRepoLive: Layer.Layer<AccessKeysRepo, never, MendDB | PgClient.PgClient> =
-  Layer.effect(
-    AccessKeysRepo,
-    Effect.gen(function* () {
-      const db = yield* MendDB;
-      const sql = yield* PgClient.PgClient;
-      const changed = (userId: string) =>
-        notifyEvent(sql, { type: "user", userId, facet: "devices" });
-
-      const create = Effect.fnUntraced(function* (input: {
-        readonly userId: string;
-        readonly organizationId: OrganizationId;
-        readonly name: string;
-        readonly secretHash: string;
-        readonly expiresAt: Date | null;
-      }) {
-        const [row] = yield* db
-          .insert(deviceTokens)
-          .values({
-            // A UUID has no `_`, so the id reads back out of `mak_<id>_<secret>`.
-            id: crypto.randomUUID(),
-            userId: input.userId,
-            name: input.name,
-            platform: ACCESS_KEY_PLATFORM,
-            tokenHash: input.secretHash,
-            kind: "access_key",
-            organizationId: input.organizationId,
-            expiresAt: input.expiresAt,
-          })
-          .returning(selectedKey)
-          .pipe(Effect.orDie);
-        if (row === undefined)
-          return yield* Effect.die(new Error("access key insert returned no row"));
-        yield* changed(input.userId);
-        return decodeKey(row);
-      });
-
-      const list = Effect.fnUntraced(function* (userId: string) {
-        const rows = yield* db
-          .select(selectedKey)
-          .from(deviceTokens)
-          .where(
-            and(
-              eq(deviceTokens.userId, userId),
-              eq(deviceTokens.kind, "access_key"),
-              isNull(deviceTokens.revokedAt),
-            ),
-          )
-          .orderBy(desc(deviceTokens.createdAt))
-          .pipe(Effect.orDie);
-        return rows.map((row) => decodeKey(row));
-      });
-
-      const revoke = Effect.fnUntraced(function* (userId: string, id: string) {
-        const [row] = yield* db
-          .update(deviceTokens)
-          .set({ revokedAt: yield* DateTime.nowAsDate })
-          .where(
-            and(
-              eq(deviceTokens.id, id),
-              eq(deviceTokens.userId, userId),
-              eq(deviceTokens.kind, "access_key"),
-              isNull(deviceTokens.revokedAt),
-            ),
-          )
-          .returning(selectedKey)
-          .pipe(Effect.orDie);
-        if (row === undefined) return yield* new AccessKeyNotFoundError({ id });
-        yield* changed(userId);
-        return decodeKey(row);
-      });
-
-      return { create, list, revoke };
-    }),
-  );

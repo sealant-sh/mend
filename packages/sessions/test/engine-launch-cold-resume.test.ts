@@ -10,7 +10,7 @@ import { SessionId } from "@mend/domain";
 import { Project, Session, SkillWithFiles } from "@mend/domain/workbench";
 import { SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
 import { secretFilesDeliveredExec } from "@mend/sessions";
-import { BlobStore, BlobStoreError, BlobStoreFsLive, captureKeys } from "@mend/store";
+import { BlobStore, BlobStoreError, captureKeys } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, WorkspaceCaptureReplanned } from "@sealant/sdk";
@@ -122,7 +122,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
         workspace: { root: snapshot.root, packs: snapshot.packs },
       });
       yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
-        Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+        Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
       );
       const registered = yield* api.register({
         worktree_id: session.worktreeId,
@@ -325,7 +325,7 @@ describe("custom-image setup commands run only on a worktree laid down fresh (re
                   });
                   yield* uploadObjects(
                     new Map([...snapshot.objects, [built.key, built.bytes]]),
-                  ).pipe(Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))));
+                  ).pipe(Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))));
                   memory.captures.set(built.id, {
                     id: built.id,
                     worktreeId: session.worktreeId,
@@ -462,7 +462,7 @@ for (const fault of [false, true]) {
               });
               yield* uploadObjects(
                 new Map([...snapshot.objects, ...bulk.objects, [built.key, built.bytes]]),
-              ).pipe(Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))));
+              ).pipe(Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))));
               const api = servedSocketApis.get(session.id)?.capture;
               if (api === undefined) throw new Error("capture api missing");
               const registered = yield* api.register({
@@ -660,7 +660,7 @@ it.effect(
               workspace: { root: snapshot.root, packs: snapshot.packs },
             });
             yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
-              Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+              Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
             );
             const api = servedSocketApis.get(session.id)?.capture;
             if (api === undefined) throw new Error("capture api missing");
@@ -835,7 +835,7 @@ it.effect(
               workspace: { root: snapshot.root, packs: snapshot.packs },
             });
             yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
-              Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+              Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
             );
             const api = servedSocketApis.get(session.id)?.capture;
             if (api === undefined) throw new Error("capture api missing");

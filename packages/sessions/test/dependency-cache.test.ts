@@ -5,14 +5,7 @@ import * as path from "node:path";
 
 import { CaptureChainsRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
-import {
-  BlobStore,
-  BlobStoreFsLive,
-  captureKeys,
-  decodeDirObject,
-  keysNeededBy,
-  materialize,
-} from "@mend/store";
+import { BlobStore, captureKeys, decodeDirObject, keysNeededBy, materialize } from "@mend/store";
 import { buildManifest, sectionOf, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
@@ -949,7 +942,7 @@ describe("the shared dependency cache", () => {
   const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "mend-dependency-cache-"));
   const blobRoot = path.join(scratch, "blobs");
   const memory = makeMemoryCaptureStore();
-  const blobs = BlobStoreFsLive(blobRoot);
+  const blobs = BlobStore.layerFs(blobRoot);
   const layer = Layer.mergeAll(
     CaptureChannelLive.pipe(
       Layer.provide(CaptureGitVerifierOff),
@@ -1228,7 +1221,7 @@ describe("the shared dependency cache", () => {
     });
     const target = path.join(scratch, "restored-v2");
     await Effect.runPromise(
-      materialize(standby, "bulk", target).pipe(Effect.provide(BlobStoreFsLive(sessionBlobs))),
+      materialize(standby, "bulk", target).pipe(Effect.provide(BlobStore.layerFs(sessionBlobs))),
     );
     expect(
       fs.readFileSync(path.join(target, "node_modules", "pkg", "lib", "index.js"), "utf8"),

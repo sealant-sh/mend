@@ -15,7 +15,7 @@ import {
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ListenGuardLive, MendDB, MendDBLive, PgLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import {
   listenBudget,
   listenEvents,
@@ -23,6 +23,7 @@ import {
   type MendPointer,
   notifyEvent,
 } from "../src/events.ts";
+import { ListenGuardLayer, PgLayer } from "../src/pg-layer.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -44,9 +45,9 @@ const run = <A, E>(effect: Effect.Effect<A, E, PgClient.PgClient | Scope.Scope>)
 // it: the event bus, automatic landing, review prep, the session notifier and the Slack reporter.
 const PRODUCTION_POOL_MAX = 6;
 const SERVER_LISTENERS = 5;
-const productionSizedLayer = MendDBLive.pipe(
+const productionSizedLayer = MendDB.layer.pipe(
   Layer.provideMerge(
-    ListenGuardLive.pipe(
+    ListenGuardLayer.pipe(
       Layer.provideMerge(
         PgClient.layer({ url: Redacted.make(scratchUrl), maxConnections: PRODUCTION_POOL_MAX }),
       ),
@@ -54,7 +55,7 @@ const productionSizedLayer = MendDBLive.pipe(
   ),
 );
 /** Mend's own pool, from its configuration: the default size, with the LISTEN guard installed. */
-const configuredLayer = PgLive.pipe(
+const configuredLayer = PgLayer.pipe(
   Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: scratchUrl }))),
 );
 

@@ -1,6 +1,6 @@
 import { once } from "node:events";
 
-import { ScreensRepo, ScreensRepoMemory } from "@mend/db";
+import { ScreensRepo } from "@mend/db";
 import { SealantWorkspaceId, SessionId, SessionProcessId } from "@mend/domain";
 import type { Screen } from "@mend/domain/workbench";
 import { withInteractiveSealant } from "@mend/sealant";
@@ -30,7 +30,7 @@ const layer = Layer.mergeAll(
   screenHostLayer(world),
   ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world))),
   ScreenWorkersLive,
-).pipe(Layer.provideMerge(ScreensRepoMemory));
+).pipe(Layer.provideMerge(ScreensRepo.layerMemory));
 
 /** A screen of its own session, Live on a process of its own unless `life` says otherwise. */
 const screenOf = (sessionId: SessionId, life: Screen["life"]["_tag"] = "Live") =>

@@ -8,7 +8,7 @@ import * as path from "node:path";
 
 import { Project, noResumeLine } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
-import { BlobStoreFsLive, captureKeys } from "@mend/store";
+import { captureKeys, BlobStore } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions, TimelineEntry } from "@sealant/sdk";
@@ -333,7 +333,7 @@ describe("review 17 #1: the workspace note never takes the user's text with it",
                   workspace: { root: snapshot.root, packs: snapshot.packs },
                 });
                 yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
-                  Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+                  Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
                 );
                 const api = servedSocketApis.get(session.id)?.capture;
                 if (api === undefined) throw new Error("capture api missing");

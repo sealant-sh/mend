@@ -27,10 +27,8 @@ export class SessionControlEventsRepo extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<ReadonlyArray<SessionControlEvent>>;
   }
->()("@mend/db/SessionControlEventsRepo") {}
-
-export const SessionControlEventsRepoLive: Layer.Layer<SessionControlEventsRepo, never, MendDB> =
-  Layer.effect(
+>()("@mend/db/SessionControlEventsRepo") {
+  static readonly layer: Layer.Layer<SessionControlEventsRepo, never, MendDB> = Layer.effect(
     SessionControlEventsRepo,
     Effect.gen(function* () {
       const db = yield* MendDB;
@@ -61,3 +59,4 @@ export const SessionControlEventsRepoLive: Layer.Layer<SessionControlEventsRepo,
       return { record, listForSession };
     }),
   );
+}

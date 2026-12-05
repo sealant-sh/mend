@@ -4,11 +4,10 @@ import { Effect, Exit, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import {
   McpServersRepo,
-  McpServersRepoLive,
   type McpServerSave,
   type McpSignInObserved,
 } from "../src/repos/mcp-servers.ts";
@@ -23,8 +22,8 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = McpServersRepoLive.pipe(
-  Layer.provide(MendDBLive),
+const repoLayer = McpServersRepo.layer.pipe(
+  Layer.provide(MendDB.layer),
   Layer.provideMerge(scratchLayer),
 );
 

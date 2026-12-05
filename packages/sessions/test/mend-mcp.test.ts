@@ -4,16 +4,15 @@ import * as path from "node:path";
 
 import { PgClient } from "@effect/sql-pg";
 import {
-  MendDBLive,
   SessionChannelTokensRepo,
-  SessionChannelTokensRepoMemory,
-  SessionPagesRepoLive,
   SessionProcessesRepo,
   SessionProcessReposLayer,
   SessionsRepo,
   SessionReposLayer,
   UsersRepo,
   migrations,
+  MendDB,
+  SessionPagesRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
@@ -62,7 +61,7 @@ const ALICE_SESSION = SessionId.make("s-mcp-alice");
 const BEN_SESSION = SessionId.make("s-mcp-ben");
 const ownerOf = (id: SessionId) => (id === ALICE_SESSION ? "alice" : "ben");
 
-const dbLayer = MendDBLive.pipe(
+const dbLayer = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
 );
 const registry = SessionChannelRegistryLive;
@@ -81,13 +80,13 @@ const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
     SessionChannelNetworkHostLive.pipe(
       Layer.provide(deployment),
       Layer.provide(registry),
-      Layer.provide(SessionChannelTokensRepoMemory),
+      Layer.provide(SessionChannelTokensRepo.layerMemory),
     ),
-    SessionChannelTokensRepoMemory,
+    SessionChannelTokensRepo.layerMemory,
     SessionProcessReposLayer,
     MendMcpLive.pipe(
       Layer.provide(SessionPagesLive),
-      Layer.provide(SessionPagesRepoLive),
+      Layer.provide(SessionPagesRepo.layer),
       Layer.provide(registry),
       // The screen tools' own tests drive a real `Screens` (`mend-mcp-screens.test.ts`).
       Layer.provide(Layer.mock(ProofCaptures)({})),

@@ -1,3 +1,4 @@
+import { capturedServices } from "@mend/domain/captured-services";
 import type { GitAuthMode } from "@mend/domain/workbench";
 import { Effect, type Scope } from "effect";
 
@@ -35,7 +36,7 @@ export const preparedRemoteEnvironment = (input: {
   readonly env?: Readonly<Record<string, string>>;
 }): Effect.Effect<GitRemoteEnvironment, never, MendKeys | AgentBridge> =>
   Effect.gen(function* () {
-    const signers = yield* Effect.context<MendKeys | AgentBridge>();
+    const signers = yield* capturedServices<MendKeys | AgentBridge>();
     return (operation: GitRemoteOperation) =>
       Effect.gen(function* () {
         const cleared = yield* input.policy.prepare(input.source, input.actor, {

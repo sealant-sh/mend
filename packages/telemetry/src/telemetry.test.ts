@@ -11,8 +11,8 @@ import {
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { frameFilename, reportCause } from "./errors.ts";
-import { enabledTelemetryLayer, telemetryLayer } from "./layer.ts";
 import { telemetrySettings } from "./settings.ts";
+import { enabledTelemetryLayer, telemetryLayer } from "./telemetry-layer.ts";
 
 /** A secret in the shapes Mend handles: a provider token, a named password, a bearer. */
 const CANARY = "sk-canary4f1d9c2e7b30aa";

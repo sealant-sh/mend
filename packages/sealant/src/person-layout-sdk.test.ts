@@ -6,11 +6,12 @@ import { claudeCode, codex, type CreateOptions, Sealant, SealantError } from "@s
 import { Context, Effect, Layer, Option } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { PrincipalSealantPlatformLive, SealantClientsLive } from "./client.ts";
+import { SealantClients } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
-import { IMAGE_QUESTION_SOURCE, PersonLayoutPlatformLive } from "./person-layout-live.ts";
+import { IMAGE_QUESTION_SOURCE, PersonLayoutPlatformLayer } from "./person-layout-live.ts";
 import { type CaptureOwnerMap, PersonLayoutPlatform } from "./person-layout.ts";
+import { PrincipalSealantPlatformLayer } from "./principal-platform-layer.ts";
 import { asSealantUser } from "./principal.ts";
 import { SealantSdkLayer } from "./sdk.ts";
 /**
@@ -185,12 +186,12 @@ beforeEach(() => {
 
 /** The live platform on the live clients, as the server composes them. */
 const live = () =>
-  PersonLayoutPlatformLive.pipe(
+  PersonLayoutPlatformLayer.pipe(
     Layer.provide(
       // The principal's own client, as the rule's layer would wrap it on the server.
       sealantPlatformFrom(principalSealantPlatform).pipe(
-        Layer.provide(PrincipalSealantPlatformLive),
-        Layer.provideMerge(SealantClientsLive),
+        Layer.provide(PrincipalSealantPlatformLayer),
+        Layer.provideMerge(SealantClients.layer),
         Layer.provide(SealantSdkLayer),
       ),
     ),

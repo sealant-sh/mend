@@ -43,117 +43,118 @@ export class LandingDescriptions extends Context.Service<
       readonly webOrigin: string | null;
     }) => Effect.Effect<TourDescription, PullRequestStepError>;
   }
->()("@mend/landing/LandingDescriptions") {}
+>()("@mend/landing/LandingDescriptions") {
+  static readonly layer: Layer.Layer<
+    LandingDescriptions,
+    never,
+    | ChangeLandingsRepo
+    | ChangeToursRepo
+    | CheckpointsRepo
+    | WorktreeChangesRepo
+    | WorktreesRepo
+    | LandingGit
+    | PullRequests
+    | SessionsRepo
+    | ProjectsRepo
+  > = Layer.effect(
+    LandingDescriptions,
+    Effect.gen(function* () {
+      const landings = yield* ChangeLandingsRepo;
+      const tours = yield* ChangeToursRepo;
+      const checkpoints = yield* CheckpointsRepo;
+      const projects = yield* ProjectsRepo;
+      const sessions = yield* SessionsRepo;
+      const changes = yield* WorktreeChangesRepo;
+      const worktrees = yield* WorktreesRepo;
+      const git = yield* LandingGit;
+      const pullRequests = yield* PullRequests;
+
+      const afterTour = Effect.fn("LandingDescriptions.afterTour")(function* (input: {
+        readonly changeId: ChangeId;
+        readonly webOrigin: string | null;
+      }) {
+        const tour = yield* tours.byChange(input.changeId);
+        if (tour === null) return UNCHANGED;
+        const history = yield* landings.listForChange(input.changeId);
+        const landing = history.find((candidate) => candidate.pullRequest !== null);
+        if (landing === undefined || landing.pullRequest === null || landing.pushedSha === null) {
+          return UNCHANGED;
+        }
+        // Described with this tour already (it existed when the landing ran), or GitHub last said
+        // the pull request is no longer open.
+        if (landing.createdAt.getTime() >= tour.createdAt.getTime()) return UNCHANGED;
+        if (landing.pullRequest.state !== "open") return UNCHANGED;
+        if (!(yield* landings.claimTourDescription(landing.id, tour.id))) return UNCHANGED;
+
+        const pushedSha = landing.pushedSha;
+        const { number } = landing.pullRequest;
+        const project = yield* projects
+          .byId(landing.projectId)
+          .pipe(Effect.mapError(() => unavailable(`no project ${landing.projectId}`)));
+        const availability = pullRequestAvailability(project.originUrl);
+        if (!availability.available) return yield* unavailable(availability.reason);
+        const session =
+          landing.sessionId === null
+            ? null
+            : yield* sessions
+                .byId(landing.sessionId)
+                .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
+        const worktree = yield* changes.byId(input.changeId).pipe(
+          Effect.flatMap((change) => worktrees.byId(change.worktreeId)),
+          Effect.mapError(() => unavailable(`no worktree for change ${input.changeId}`)),
+        );
+        const checkpoint =
+          landing.checkpointId === null ? null : yield* checkpoints.byId(landing.checkpointId);
+        const files = yield* git
+          .changedFiles({ project, worktree }, { base: worktree.baseSha, head: pushedSha })
+          .pipe(
+            Effect.map((facts) => facts.map(describedFileOf)),
+            Effect.catch((error) =>
+              Effect.logWarning("landing: the landed files could not be listed").pipe(
+                Effect.annotateLogs({ landingId: landing.id, error: error.message }),
+                Effect.as(null),
+              ),
+            ),
+          );
+        const sessionId = landing.sessionId ?? input.changeId;
+        const ordinal = checkpoint?.ordinal ?? 0;
+        const published = yield* pullRequests.publish({
+          // `gh` speaks as the change's owner, in the landing session's workspace only when it is
+          // theirs.
+          target: {
+            ownerUserId: landing.userId,
+            sessionId:
+              session !== null && session.ownerUserId === landing.userId ? session.id : null,
+          },
+          repository: availability.repository,
+          head: landing.remoteBranch,
+          base: pullRequestBase(worktree.baseRef, project.defaultBranch),
+          title: pullRequestTitle({ explicit: null, label: session?.label ?? null, sessionId }),
+          // A title the owner gave, or edited on GitHub, is kept.
+          titleGiven: false,
+          body: null,
+          section: describePullRequest({
+            tour: { summary: tour.summary, approach: tour.approach },
+            files,
+            media: yield* pullRequests.proofItems(input.changeId, availability.repository),
+            checks: [],
+            checkpoint: { ordinal, sha: landing.checkpointSha ?? pushedSha },
+            links:
+              landing.sessionId === null
+                ? { session: null, review: null, checkpoint: null }
+                : linksOf(input.webOrigin, landing.sessionId, input.changeId, ordinal),
+          }),
+          previous: number,
+        });
+        yield* landings.observePullRequest(landing.id, published.pullRequest);
+        return { _tag: "updated", number: published.pullRequest.number } satisfies TourDescription;
+      });
+
+      return { afterTour };
+    }),
+  );
+}
 
 const UNCHANGED: TourDescription = { _tag: "unchanged" };
 
 const unavailable = (message: string) => new PullRequestStepError({ message });
-
-export const LandingDescriptionsLive: Layer.Layer<
-  LandingDescriptions,
-  never,
-  | ChangeLandingsRepo
-  | ChangeToursRepo
-  | CheckpointsRepo
-  | WorktreeChangesRepo
-  | WorktreesRepo
-  | LandingGit
-  | PullRequests
-  | SessionsRepo
-  | ProjectsRepo
-> = Layer.effect(
-  LandingDescriptions,
-  Effect.gen(function* () {
-    const landings = yield* ChangeLandingsRepo;
-    const tours = yield* ChangeToursRepo;
-    const checkpoints = yield* CheckpointsRepo;
-    const projects = yield* ProjectsRepo;
-    const sessions = yield* SessionsRepo;
-    const changes = yield* WorktreeChangesRepo;
-    const worktrees = yield* WorktreesRepo;
-    const git = yield* LandingGit;
-    const pullRequests = yield* PullRequests;
-
-    const afterTour = Effect.fn("LandingDescriptions.afterTour")(function* (input: {
-      readonly changeId: ChangeId;
-      readonly webOrigin: string | null;
-    }) {
-      const tour = yield* tours.byChange(input.changeId);
-      if (tour === null) return UNCHANGED;
-      const history = yield* landings.listForChange(input.changeId);
-      const landing = history.find((candidate) => candidate.pullRequest !== null);
-      if (landing === undefined || landing.pullRequest === null || landing.pushedSha === null) {
-        return UNCHANGED;
-      }
-      // Described with this tour already (it existed when the landing ran), or GitHub last said
-      // the pull request is no longer open.
-      if (landing.createdAt.getTime() >= tour.createdAt.getTime()) return UNCHANGED;
-      if (landing.pullRequest.state !== "open") return UNCHANGED;
-      if (!(yield* landings.claimTourDescription(landing.id, tour.id))) return UNCHANGED;
-
-      const pushedSha = landing.pushedSha;
-      const { number } = landing.pullRequest;
-      const project = yield* projects
-        .byId(landing.projectId)
-        .pipe(Effect.mapError(() => unavailable(`no project ${landing.projectId}`)));
-      const availability = pullRequestAvailability(project.originUrl);
-      if (!availability.available) return yield* unavailable(availability.reason);
-      const session =
-        landing.sessionId === null
-          ? null
-          : yield* sessions
-              .byId(landing.sessionId)
-              .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
-      const worktree = yield* changes.byId(input.changeId).pipe(
-        Effect.flatMap((change) => worktrees.byId(change.worktreeId)),
-        Effect.mapError(() => unavailable(`no worktree for change ${input.changeId}`)),
-      );
-      const checkpoint =
-        landing.checkpointId === null ? null : yield* checkpoints.byId(landing.checkpointId);
-      const files = yield* git
-        .changedFiles({ project, worktree }, { base: worktree.baseSha, head: pushedSha })
-        .pipe(
-          Effect.map((facts) => facts.map(describedFileOf)),
-          Effect.catch((error) =>
-            Effect.logWarning("landing: the landed files could not be listed").pipe(
-              Effect.annotateLogs({ landingId: landing.id, error: error.message }),
-              Effect.as(null),
-            ),
-          ),
-        );
-      const sessionId = landing.sessionId ?? input.changeId;
-      const ordinal = checkpoint?.ordinal ?? 0;
-      const published = yield* pullRequests.publish({
-        // `gh` speaks as the change's owner, in the landing session's workspace only when it is
-        // theirs.
-        target: {
-          ownerUserId: landing.userId,
-          sessionId: session !== null && session.ownerUserId === landing.userId ? session.id : null,
-        },
-        repository: availability.repository,
-        head: landing.remoteBranch,
-        base: pullRequestBase(worktree.baseRef, project.defaultBranch),
-        title: pullRequestTitle({ explicit: null, label: session?.label ?? null, sessionId }),
-        // A title the owner gave, or edited on GitHub, is kept.
-        titleGiven: false,
-        body: null,
-        section: describePullRequest({
-          tour: { summary: tour.summary, approach: tour.approach },
-          files,
-          media: yield* pullRequests.proofItems(input.changeId, availability.repository),
-          checks: [],
-          checkpoint: { ordinal, sha: landing.checkpointSha ?? pushedSha },
-          links:
-            landing.sessionId === null
-              ? { session: null, review: null, checkpoint: null }
-              : linksOf(input.webOrigin, landing.sessionId, input.changeId, ordinal),
-        }),
-        previous: number,
-      });
-      yield* landings.observePullRequest(landing.id, published.pullRequest);
-      return { _tag: "updated", number: published.pullRequest.number } satisfies TourDescription;
-    });
-
-    return { afterTour };
-  }),
-);

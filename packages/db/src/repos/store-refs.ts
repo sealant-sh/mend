@@ -47,7 +47,75 @@ export class StoreRefsRepo extends Context.Service<
     /** The refs as a `{ name: sha }` map — what the runner writes into `packed-refs`. */
     readonly refsMap: (projectId: ProjectId) => Effect.Effect<Readonly<Record<string, string>>>;
   }
->()("@mend/db/StoreRefsRepo") {}
+>()("@mend/db/StoreRefsRepo") {
+  static readonly layer: Layer.Layer<StoreRefsRepo, never, PgClient.PgClient> = Layer.effect(
+    StoreRefsRepo,
+    Effect.gen(function* () {
+      const sql = yield* PgClient.PgClient;
+
+      const list = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const rows = yield* sql<StoreRefRecord>`
+          SELECT project_id, name, sha, version, updated_at
+            FROM store_refs WHERE project_id = ${projectId}
+           ORDER BY name`.pipe(Effect.orDie);
+        return rows.map(toStoreRef);
+      });
+
+      const get = Effect.fnUntraced(function* (projectId: ProjectId, name: string) {
+        const [row] = yield* sql<StoreRefRecord>`
+          SELECT project_id, name, sha, version, updated_at
+            FROM store_refs WHERE project_id = ${projectId} AND name = ${name}`.pipe(Effect.orDie);
+        return row === undefined ? null : toStoreRef(row);
+      });
+
+      const set = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        name: string,
+        sha: Sha,
+        seenVersion: number | null,
+      ) {
+        const rows =
+          seenVersion === null
+            ? yield* sql<StoreRefRecord>`
+                INSERT INTO store_refs (project_id, name, sha)
+                VALUES (${projectId}, ${name}, ${sha})
+                ON CONFLICT (project_id, name) DO NOTHING
+                RETURNING project_id, name, sha, version, updated_at`.pipe(Effect.orDie)
+            : yield* sql<StoreRefRecord>`
+                UPDATE store_refs
+                   SET sha = ${sha}, version = version + 1, updated_at = now()
+                 WHERE project_id = ${projectId} AND name = ${name} AND version = ${seenVersion}
+                 RETURNING project_id, name, sha, version, updated_at`.pipe(Effect.orDie);
+        const row = rows[0];
+        if (row === undefined) {
+          return yield* new StoreRefConflictError({ projectId, name, seenVersion });
+        }
+        return toStoreRef(row);
+      });
+
+      const remove = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        name: string,
+        seenVersion: number,
+      ) {
+        const rows = yield* sql<{ readonly name: string }>`
+          DELETE FROM store_refs
+           WHERE project_id = ${projectId} AND name = ${name} AND version = ${seenVersion}
+           RETURNING name`.pipe(Effect.orDie);
+        if (rows.length === 0) {
+          return yield* new StoreRefConflictError({ projectId, name, seenVersion });
+        }
+      });
+
+      const refsMap = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const refs = yield* list(projectId);
+        return Object.fromEntries(refs.map((ref) => [ref.name, ref.sha]));
+      });
+
+      return { list, get, set, remove, refsMap };
+    }),
+  );
+}
 
 interface StoreRefRecord {
   readonly projectId: ProjectId;
@@ -64,71 +132,3 @@ const toStoreRef = (row: StoreRefRecord): StoreRef => ({
   version: row.version,
   updatedAt: row.updatedAt,
 });
-
-export const StoreRefsRepoLive: Layer.Layer<StoreRefsRepo, never, PgClient.PgClient> = Layer.effect(
-  StoreRefsRepo,
-  Effect.gen(function* () {
-    const sql = yield* PgClient.PgClient;
-
-    const list = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const rows = yield* sql<StoreRefRecord>`
-          SELECT project_id, name, sha, version, updated_at
-            FROM store_refs WHERE project_id = ${projectId}
-           ORDER BY name`.pipe(Effect.orDie);
-      return rows.map(toStoreRef);
-    });
-
-    const get = Effect.fnUntraced(function* (projectId: ProjectId, name: string) {
-      const [row] = yield* sql<StoreRefRecord>`
-          SELECT project_id, name, sha, version, updated_at
-            FROM store_refs WHERE project_id = ${projectId} AND name = ${name}`.pipe(Effect.orDie);
-      return row === undefined ? null : toStoreRef(row);
-    });
-
-    const set = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      name: string,
-      sha: Sha,
-      seenVersion: number | null,
-    ) {
-      const rows =
-        seenVersion === null
-          ? yield* sql<StoreRefRecord>`
-                INSERT INTO store_refs (project_id, name, sha)
-                VALUES (${projectId}, ${name}, ${sha})
-                ON CONFLICT (project_id, name) DO NOTHING
-                RETURNING project_id, name, sha, version, updated_at`.pipe(Effect.orDie)
-          : yield* sql<StoreRefRecord>`
-                UPDATE store_refs
-                   SET sha = ${sha}, version = version + 1, updated_at = now()
-                 WHERE project_id = ${projectId} AND name = ${name} AND version = ${seenVersion}
-                 RETURNING project_id, name, sha, version, updated_at`.pipe(Effect.orDie);
-      const row = rows[0];
-      if (row === undefined) {
-        return yield* new StoreRefConflictError({ projectId, name, seenVersion });
-      }
-      return toStoreRef(row);
-    });
-
-    const remove = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      name: string,
-      seenVersion: number,
-    ) {
-      const rows = yield* sql<{ readonly name: string }>`
-          DELETE FROM store_refs
-           WHERE project_id = ${projectId} AND name = ${name} AND version = ${seenVersion}
-           RETURNING name`.pipe(Effect.orDie);
-      if (rows.length === 0) {
-        return yield* new StoreRefConflictError({ projectId, name, seenVersion });
-      }
-    });
-
-    const refsMap = Effect.fnUntraced(function* (projectId: ProjectId) {
-      const refs = yield* list(projectId);
-      return Object.fromEntries(refs.map((ref) => [ref.name, ref.sha]));
-    });
-
-    return { list, get, set, remove, refsMap };
-  }),
-);

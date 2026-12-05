@@ -84,4 +84,4 @@ export {
   type RawTreeName,
   type RawTreeSource,
 } from "./raw-file.ts";
-export { RawBlobCache, RawBlobCacheLive, RawBlobCacheOff } from "./raw-blob-cache.ts";
+export { RawBlobCache } from "./raw-blob-cache.ts";

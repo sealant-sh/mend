@@ -26,12 +26,9 @@ import { OrganizationId, ProjectId, Sha, WorktreeId } from "@mend/domain";
 import { Project, Worktree } from "@mend/domain/workbench";
 import {
   BlobStore,
-  BlobStoreFsLive,
   captureKeys,
-  type GitOpsRunner,
-  GitOpsRunnerLive,
-  type RawBlobCache,
-  RawBlobCacheLive,
+  GitOpsRunner,
+  RawBlobCache,
   packIdxKeyOf,
   sha256Hex,
   StoreConfig,
@@ -354,9 +351,9 @@ export const makeCaptureWorld = (
   const blobRoot = path.join(scratch, "blobs");
   const storeConfig = StoreConfig.layerFor(path.join(scratch, "store"));
   const store = StoreServicesLayer.pipe(Layer.provide(storeConfig));
-  const blobs = options.blobs?.(blobRoot) ?? BlobStoreFsLive(blobRoot);
+  const blobs = options.blobs?.(blobRoot) ?? BlobStore.layerFs(blobRoot);
   const refs = memoryStoreRefs();
-  const runner = GitOpsRunnerLive.pipe(
+  const runner = GitOpsRunner.layer.pipe(
     Layer.provide(store),
     Layer.provide(storeConfig),
     Layer.provide(blobs),
@@ -397,7 +394,7 @@ export const makeCaptureWorld = (
     refs,
     runner,
     channel,
-    RawBlobCacheLive.pipe(Layer.provide(storeConfig)),
+    RawBlobCache.layer.pipe(Layer.provide(storeConfig)),
   );
   return {
     history,

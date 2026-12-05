@@ -2,7 +2,7 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import type { WorktreeId } from "@mend/domain";
-import { BlobStoreFsLive, decodeManifest, materialize } from "@mend/store";
+import { decodeManifest, materialize, BlobStore } from "@mend/store";
 import type { CreateOptions } from "@sealant/sdk";
 import { Effect } from "effect";
 
@@ -28,7 +28,7 @@ export const restoreConfiguredHarnessHome = (
     const workspace = path.join(executorRoot, "materialized-workspace");
     fs.rmSync(workspace, { recursive: true, force: true });
     yield* materialize(manifest, "workspace", workspace).pipe(
-      Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+      Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
       Effect.orDie,
     );
     const virtualHarness = path.join(workspace, "harness");

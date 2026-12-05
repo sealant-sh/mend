@@ -35,7 +35,7 @@ import {
   HARNESS_HOME_MOUNT_PATH,
   type SessionEngineServices,
 } from "@mend/sessions";
-import { BlobStoreFsLive, captureKeys, DotfilesStore, decodeManifest } from "@mend/store";
+import { captureKeys, DotfilesStore, decodeManifest, BlobStore } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type {
@@ -2180,7 +2180,7 @@ describe("SessionEngine capture mode", () => {
                 workspace: { root: snapshot.root, packs: snapshot.packs },
               });
               yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
-                Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+                Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
               );
               const registered = yield* api.register({
                 worktree_id: session.worktreeId,
@@ -2314,7 +2314,7 @@ describe("SessionEngine capture mode", () => {
                   },
                 });
                 yield* uploadObjects(new Map([[built.key, built.bytes]])).pipe(
-                  Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+                  Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
                 );
                 yield* api.register({
                   worktree_id: worktreeId,

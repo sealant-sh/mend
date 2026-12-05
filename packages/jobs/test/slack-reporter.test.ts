@@ -100,7 +100,6 @@ import {
   REQUEST_RETRY_MS,
   reviewMoment,
   SlackReports,
-  SlackReportsLive,
   STATUS_EDIT_EVERY_MS,
   STATUS_PREVIEW_EVERY_MS,
   type SlackReportTarget,
@@ -718,7 +717,7 @@ const world = (options: WorldOptions = {}) => {
   /** The reporter as the worker runs it: built once, then asked to report. */
   const reports = () =>
     Effect.runSync(
-      Layer.buildWithScope(SlackReportsLive.pipe(Layer.provide(layer)), scope).pipe(
+      Layer.buildWithScope(SlackReports.layer.pipe(Layer.provide(layer)), scope).pipe(
         Effect.map((context) => Context.get(context, SlackReports)),
       ),
     );

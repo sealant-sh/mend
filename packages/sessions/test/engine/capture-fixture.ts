@@ -25,12 +25,12 @@ import {
 } from "@mend/domain/workbench";
 import { type CaptureCompletionSeal, CaptureSeals } from "@mend/sessions";
 import {
-  BlobStoreFsLive,
   type CaptureKind,
   captureKeys,
   DotfilesStore,
   type GitSection,
   decodeManifest,
+  BlobStore,
 } from "@mend/store";
 import { buildManifest, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { TestClock } from "@mend/test-ci/effect-vitest";
@@ -117,7 +117,7 @@ export const shipCaptureFiles = (
       ...(kind === "final" ? { bulk: { root: "", packs: [], platform: "linux-x86_64" } } : {}),
     });
     yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
-      Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+      Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
     );
     const repo = yield* CaptureChainsRepo;
     yield* repo.register({
@@ -189,7 +189,7 @@ export const shipCapturedHarnessHome = (
       workspace: { root: snapshot.root, packs: snapshot.packs },
     });
     yield* uploadObjects(new Map([...snapshot.objects, [built.key, built.bytes]])).pipe(
-      Effect.provide(BlobStoreFsLive(path.join(tmp, "blobs"))),
+      Effect.provide(BlobStore.layerFs(path.join(tmp, "blobs"))),
     );
     const repo = yield* CaptureChainsRepo;
     yield* repo.register({

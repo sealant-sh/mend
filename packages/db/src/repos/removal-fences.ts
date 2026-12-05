@@ -184,79 +184,8 @@ export class RemovalFencesRepo extends Context.Service<
     /** Of those, the ones with a start admitted and still under way. */
     readonly startingIn: (worktreeId: WorktreeId) => Effect.Effect<ReadonlyArray<SessionId>>;
   }
->()("@mend/db/RemovalFencesRepo") {}
-
-/**
- * A refused admission raised as the defect it has always been, which every caller and the API's
- * error boundary answer alike (409): a rollback's `HistoryAdmissionRefusedError`, or the driver
- * error `isRemovalFenced` recognizes.
- */
-export const dieOnAdmissionRefusal = <A, E, R>(
-  self: Effect.Effect<A, E | AdmissionRefusal, R>,
-): Effect.Effect<A, Exclude<E, AdmissionRefusal>, R> =>
-  Effect.catchIf(
-    self,
-    isAdmissionRefusal,
-    (refusal) => Effect.die(refusal._tag === "RemovalFencedError" ? refusal.cause : refusal),
-    (error) => Effect.fail(error),
-  );
-
-/**
- * Runs `start` admitted (`RemovalFencesRepo.admit`), renewing the admission while it runs and
- * ending it however `start` ends: by then what the start made is on its rows. A refused
- * admission stays typed, for a caller that goes on without the work.
- */
-export const whileAdmittedOrRefused = <A, E, R>(
-  fences: RemovalFencesRepo["Service"],
-  sessionId: SessionId,
-  start: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E | AdmissionRefusal, R> =>
-  Effect.acquireUseRelease(
-    fences.admit(sessionId),
-    (id) =>
-      Effect.gen(function* () {
-        const renewal = yield* Effect.forkChild(
-          Effect.interruptible(
-            Effect.forever(
-              Effect.sleep(REMOVAL_FENCE_RENEW_EVERY).pipe(
-                Effect.andThen(fences.renewAdmission(id)),
-              ),
-            ),
-          ),
-        );
-        return yield* start.pipe(Effect.ensuring(Fiber.interrupt(renewal)));
-      }),
-    (id) => fences.endAdmission(id),
-  );
-
-/** `whileAdmittedOrRefused`, with a refused admission raised as `dieOnAdmissionRefusal` does. */
-export const whileAdmitted = <A, E, R>(
-  fences: RemovalFencesRepo["Service"],
-  sessionId: SessionId,
-  start: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> =>
-  dieOnAdmissionRefusal(whileAdmittedOrRefused(fences, sessionId, start));
-
-const FenceRow = Schema.Struct({
-  marked: Schema.Boolean,
-  fresh: Schema.Boolean,
-});
-const decodeFenceRow = Schema.decodeUnknownSync(FenceRow);
-
-const Relative = Schema.Struct({
-  kind: Schema.Literals(["worktree", "project"]),
-  name: Schema.String,
-  fresh: Schema.Boolean,
-});
-const decodeRelatives = Schema.decodeUnknownSync(Schema.Array(Relative));
-
-const SessionIdRow = Schema.Struct({ id: SessionId });
-const decodeSessionIds = Schema.decodeUnknownSync(Schema.Array(SessionIdRow));
-
-const tableOf = (row: FencedRow) => (row.kind === "worktree" ? "worktrees" : "projects");
-
-export const RemovalFencesRepoLive: Layer.Layer<RemovalFencesRepo, never, PgClient.PgClient> =
-  Layer.effect(
+>()("@mend/db/RemovalFencesRepo") {
+  static readonly layer: Layer.Layer<RemovalFencesRepo, never, PgClient.PgClient> = Layer.effect(
     RemovalFencesRepo,
     Effect.gen(function* () {
       const sql = yield* PgClient.PgClient;
@@ -626,3 +555,73 @@ export const RemovalFencesRepoLive: Layer.Layer<RemovalFencesRepo, never, PgClie
       };
     }),
   );
+}
+
+/**
+ * A refused admission raised as the defect it has always been, which every caller and the API's
+ * error boundary answer alike (409): a rollback's `HistoryAdmissionRefusedError`, or the driver
+ * error `isRemovalFenced` recognizes.
+ */
+export const dieOnAdmissionRefusal = <A, E, R>(
+  self: Effect.Effect<A, E | AdmissionRefusal, R>,
+): Effect.Effect<A, Exclude<E, AdmissionRefusal>, R> =>
+  Effect.catchIf(
+    self,
+    isAdmissionRefusal,
+    (refusal) => Effect.die(refusal._tag === "RemovalFencedError" ? refusal.cause : refusal),
+    (error) => Effect.fail(error),
+  );
+
+/**
+ * Runs `start` admitted (`RemovalFencesRepo.admit`), renewing the admission while it runs and
+ * ending it however `start` ends: by then what the start made is on its rows. A refused
+ * admission stays typed, for a caller that goes on without the work.
+ */
+export const whileAdmittedOrRefused = <A, E, R>(
+  fences: RemovalFencesRepo["Service"],
+  sessionId: SessionId,
+  start: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E | AdmissionRefusal, R> =>
+  Effect.acquireUseRelease(
+    fences.admit(sessionId),
+    (id) =>
+      Effect.gen(function* () {
+        const renewal = yield* Effect.forkChild(
+          Effect.interruptible(
+            Effect.forever(
+              Effect.sleep(REMOVAL_FENCE_RENEW_EVERY).pipe(
+                Effect.andThen(fences.renewAdmission(id)),
+              ),
+            ),
+          ),
+        );
+        return yield* start.pipe(Effect.ensuring(Fiber.interrupt(renewal)));
+      }),
+    (id) => fences.endAdmission(id),
+  );
+
+/** `whileAdmittedOrRefused`, with a refused admission raised as `dieOnAdmissionRefusal` does. */
+export const whileAdmitted = <A, E, R>(
+  fences: RemovalFencesRepo["Service"],
+  sessionId: SessionId,
+  start: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> =>
+  dieOnAdmissionRefusal(whileAdmittedOrRefused(fences, sessionId, start));
+
+const FenceRow = Schema.Struct({
+  marked: Schema.Boolean,
+  fresh: Schema.Boolean,
+});
+const decodeFenceRow = Schema.decodeUnknownSync(FenceRow);
+
+const Relative = Schema.Struct({
+  kind: Schema.Literals(["worktree", "project"]),
+  name: Schema.String,
+  fresh: Schema.Boolean,
+});
+const decodeRelatives = Schema.decodeUnknownSync(Schema.Array(Relative));
+
+const SessionIdRow = Schema.Struct({ id: SessionId });
+const decodeSessionIds = Schema.decodeUnknownSync(Schema.Array(SessionIdRow));
+
+const tableOf = (row: FencedRow) => (row.kind === "worktree" ? "worktrees" : "projects");

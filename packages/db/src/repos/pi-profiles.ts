@@ -67,7 +67,69 @@ export class PiProfilesRepo extends Context.Service<
     /** Whether there was a profile to remove. */
     readonly remove: (userId: string) => Effect.Effect<boolean>;
   }
->()("@mend/db/PiProfilesRepo") {}
+>()("@mend/db/PiProfilesRepo") {
+  static readonly layer: Layer.Layer<PiProfilesRepo, never, MendDB> = Layer.effect(
+    PiProfilesRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const readRow = (userId: string) =>
+        db
+          .select()
+          .from(userPiProfiles)
+          .where(eq(userPiProfiles.userId, userId))
+          .limit(1)
+          .pipe(
+            Effect.orDie,
+            Effect.map((rows) => rows[0] ?? null),
+          );
+
+      const forUser = Effect.fnUntraced(function* (userId: string) {
+        const row = yield* readRow(userId);
+        return row === null ? null : { profile: toProfile(row), files: row.files };
+      });
+
+      const save = Effect.fnUntraced(function* (userId: string, input: ReadonlyArray<ProfileFile>) {
+        const issue = validatePiProfile(input);
+        if (issue !== null) return yield* new PiProfileInvalidError({ message: issue });
+        const files = sortFiles(input);
+        const digest = piProfileDigest(files);
+        const existing = yield* readRow(userId);
+        if (existing !== null && existing.digest === digest) {
+          return { profile: toProfile(existing), changed: false };
+        }
+        const values = { files, digest, bytes: totalBytes(files) };
+        const [row] = yield* db
+          .insert(userPiProfiles)
+          .values({ userId, ...values })
+          .onConflictDoUpdate({
+            target: userPiProfiles.userId,
+            set: {
+              ...values,
+              revision: sql`${userPiProfiles.revision} + 1`,
+              updatedAt: yield* DateTime.nowAsDate,
+            },
+          })
+          .returning()
+          .pipe(Effect.orDie);
+        if (row === undefined)
+          return yield* Effect.die(new Error("pi profile upsert returned no row"));
+        return { profile: toProfile(row), changed: true };
+      });
+
+      const remove = Effect.fnUntraced(function* (userId: string) {
+        const rows = yield* db
+          .delete(userPiProfiles)
+          .where(eq(userPiProfiles.userId, userId))
+          .returning({ userId: userPiProfiles.userId })
+          .pipe(Effect.orDie);
+        return rows.length > 0;
+      });
+
+      return { forUser, save, remove };
+    }),
+  );
+}
 
 const toProfile = (row: typeof userPiProfiles.$inferSelect): PiProfile =>
   new PiProfile({
@@ -84,65 +146,3 @@ const sortFiles = (files: ReadonlyArray<ProfileFile>): Array<ProfileFile> =>
   files
     .map((file) => ({ path: file.path, encoding: file.encoding, contents: file.contents }))
     .toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
-
-export const PiProfilesRepoLive: Layer.Layer<PiProfilesRepo, never, MendDB> = Layer.effect(
-  PiProfilesRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const readRow = (userId: string) =>
-      db
-        .select()
-        .from(userPiProfiles)
-        .where(eq(userPiProfiles.userId, userId))
-        .limit(1)
-        .pipe(
-          Effect.orDie,
-          Effect.map((rows) => rows[0] ?? null),
-        );
-
-    const forUser = Effect.fnUntraced(function* (userId: string) {
-      const row = yield* readRow(userId);
-      return row === null ? null : { profile: toProfile(row), files: row.files };
-    });
-
-    const save = Effect.fnUntraced(function* (userId: string, input: ReadonlyArray<ProfileFile>) {
-      const issue = validatePiProfile(input);
-      if (issue !== null) return yield* new PiProfileInvalidError({ message: issue });
-      const files = sortFiles(input);
-      const digest = piProfileDigest(files);
-      const existing = yield* readRow(userId);
-      if (existing !== null && existing.digest === digest) {
-        return { profile: toProfile(existing), changed: false };
-      }
-      const values = { files, digest, bytes: totalBytes(files) };
-      const [row] = yield* db
-        .insert(userPiProfiles)
-        .values({ userId, ...values })
-        .onConflictDoUpdate({
-          target: userPiProfiles.userId,
-          set: {
-            ...values,
-            revision: sql`${userPiProfiles.revision} + 1`,
-            updatedAt: yield* DateTime.nowAsDate,
-          },
-        })
-        .returning()
-        .pipe(Effect.orDie);
-      if (row === undefined)
-        return yield* Effect.die(new Error("pi profile upsert returned no row"));
-      return { profile: toProfile(row), changed: true };
-    });
-
-    const remove = Effect.fnUntraced(function* (userId: string) {
-      const rows = yield* db
-        .delete(userPiProfiles)
-        .where(eq(userPiProfiles.userId, userId))
-        .returning({ userId: userPiProfiles.userId })
-        .pipe(Effect.orDie);
-      return rows.length > 0;
-    });
-
-    return { forUser, save, remove };
-  }),
-);

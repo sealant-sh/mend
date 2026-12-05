@@ -14,22 +14,18 @@ import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { ConversationAdmissionsRepo } from "../src/repos/agent-conversation/conversation-admissions.ts";
 import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
 import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
-import {
-  ChangeLandingsRepo,
-  ChangeLandingsRepoLive,
-  type NewChangeLanding,
-} from "../src/repos/change-landings.ts";
+import { ChangeLandingsRepo, type NewChangeLanding } from "../src/repos/change-landings.ts";
 import { ProjectReposLayer } from "../src/repos/projects/index.ts";
 import { ProjectSettingsRepo } from "../src/repos/projects/project-settings.ts";
 import { ProjectsRepo } from "../src/repos/projects/projects.ts";
-import { WorktreeChangesRepo, WorktreeChangesRepoLive } from "../src/repos/worktree-changes.ts";
+import { WorktreeChangesRepo } from "../src/repos/worktree-changes.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -44,12 +40,12 @@ const scratchUrl = (() => {
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const reposLayer = Layer.mergeAll(
-  ChangeLandingsRepoLive,
+  ChangeLandingsRepo.layer,
   SessionReposLayer,
   ProjectReposLayer,
   AgentConversationReposLayer,
-  WorktreeChangesRepoLive,
-).pipe(Layer.provideMerge(MendDBLive.pipe(Layer.provideMerge(scratchLayer))));
+  WorktreeChangesRepo.layer,
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))));
 
 type Repos =
   | ChangeLandingsRepo

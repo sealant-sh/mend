@@ -21,9 +21,7 @@ import { ChangeActions, LaunchActions } from "@mend/sessions";
 import {
   BlobStore,
   BlobStoreError,
-  BlobStoreFsLive,
   GitOpsRunner,
-  GitOpsRunnerLive,
   StoreConfig,
   captureKeys,
   landedRefOf,
@@ -35,8 +33,8 @@ import {
 import { buildManifest } from "@mend/store/testing";
 import { Deferred, Effect, Layer } from "effect";
 
-import { LandingGitCapturedLive } from "../src/landing-git-captured.ts";
-import { Landing, LandingGit, LandingLive, TourRequests } from "../src/landing.ts";
+import { LandingGitCapturedLayer } from "../src/landing-git-captured.ts";
+import { Landing, LandingGit, TourRequests } from "../src/landing.ts";
 import { PullRequests } from "../src/pull-requests.ts";
 import { checkpointOf, makeWorld } from "./world.ts";
 
@@ -386,7 +384,7 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
           },
         });
       }),
-    ).pipe(Layer.provide(BlobStoreFsLive(path.join(root, "blobs"))));
+    ).pipe(Layer.provide(BlobStore.layerFs(path.join(root, "blobs"))));
     type Dependencies =
       | CaptureChainsRepo
       | CaptureRetentionRepo
@@ -397,11 +395,12 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
       | GitOpsRunner
       | StoreConfig
       | BlobStore;
-    const runnerLayer: Layer.Layer<GitOpsRunner | StoreConfig | BlobStore> = GitOpsRunnerLive.pipe(
-      Layer.provide(StoreServicesLayer),
-      Layer.provideMerge(StoreConfig.layerFor(path.join(root, "store"))),
-      Layer.provideMerge(blobsLayer),
-    );
+    const runnerLayer: Layer.Layer<GitOpsRunner | StoreConfig | BlobStore> =
+      GitOpsRunner.layer.pipe(
+        Layer.provide(StoreServicesLayer),
+        Layer.provideMerge(StoreConfig.layerFor(path.join(root, "store"))),
+        Layer.provideMerge(blobsLayer),
+      );
     const dependencies: Layer.Layer<Dependencies> = Layer.mergeAll(
       captureLayer,
       refsLayer,
@@ -409,10 +408,10 @@ function createFixture(options: { readonly leftovers?: boolean; readonly detache
       engineLayer,
       runnerLayer,
     );
-    const adapterLayer: Layer.Layer<LandingGit | Dependencies> = LandingGitCapturedLive.pipe(
+    const adapterLayer: Layer.Layer<LandingGit | Dependencies> = LandingGitCapturedLayer.pipe(
       Layer.provideMerge(dependencies),
     );
-    const serviceLayer: Layer.Layer<Landing | LandingGit | Dependencies> = LandingLive.pipe(
+    const serviceLayer: Layer.Layer<Landing | LandingGit | Dependencies> = Landing.layer.pipe(
       Layer.provideMerge(adapterLayer),
       Layer.provide(world.repos),
       Layer.provide(

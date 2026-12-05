@@ -137,7 +137,243 @@ export class CheckpointsRepo extends Context.Service<
       carrier: string,
     ) => Effect.Effect<ReadonlyArray<CheckpointRestore>>;
   }
->()("@mend/db/CheckpointsRepo") {}
+>()("@mend/db/CheckpointsRepo") {
+  static readonly layer: Layer.Layer<CheckpointsRepo, never, MendDB> = Layer.effect(
+    CheckpointsRepo,
+    Effect.gen(function* () {
+      const db = yield* MendDB;
+
+      const byId = Effect.fnUntraced(function* (id: CheckpointId) {
+        const [row] = yield* db
+          .select()
+          .from(checkpoints)
+          .where(eq(checkpoints.id, id))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toCheckpoint(row);
+      });
+
+      const captureIdOf = Effect.fnUntraced(function* (id: CheckpointId, worktreeId: WorktreeId) {
+        const [row] = yield* db
+          .select({ captureId: checkpoints.captureId })
+          .from(checkpoints)
+          .where(and(eq(checkpoints.id, id), eq(checkpoints.worktreeId, worktreeId)))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row?.captureId ?? null;
+      });
+
+      const byOrdinal = Effect.fnUntraced(function* (worktreeId: WorktreeId, ordinal: number) {
+        const [row] = yield* db
+          .select()
+          .from(checkpoints)
+          .where(and(eq(checkpoints.worktreeId, worktreeId), eq(checkpoints.ordinal, ordinal)))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toCheckpoint(row);
+      });
+
+      const create = Effect.fnUntraced(function* (checkpoint: NewCheckpoint) {
+        const [created] = yield* db
+          .insert(checkpoints)
+          .values({
+            id: CheckpointId.make(crypto.randomUUID()),
+            worktreeId: checkpoint.worktreeId,
+            sessionId: checkpoint.sessionId,
+            ordinal: checkpoint.ordinal,
+            ref: checkpoint.ref,
+            sha: checkpoint.sha,
+            sealantRunId: checkpoint.sealantRunId,
+            seq: checkpoint.seq,
+            trigger: checkpoint.trigger,
+            captureId: checkpoint.captureId ?? null,
+            sourceKind: checkpoint.source?.kind ?? null,
+            sourceCaptureN: checkpoint.source?.captureN ?? null,
+            sourceObservedAt: checkpoint.source?.observedAt ?? null,
+            turnId: checkpoint.turnId ?? null,
+            unconfirmed: checkpoint.unconfirmed ?? null,
+          })
+          .onConflictDoNothing({ target: [checkpoints.worktreeId, checkpoints.ordinal] })
+          .returning()
+          .pipe(Effect.orDie);
+        if (created !== undefined) return toCheckpoint(created);
+        const existing = yield* byOrdinal(checkpoint.worktreeId, checkpoint.ordinal);
+        if (existing === null)
+          return yield* Effect.die(new Error("checkpoint conflict returned no row"));
+        return yield* new CheckpointOrdinalTakenError({
+          worktreeId: checkpoint.worktreeId,
+          ordinal: checkpoint.ordinal,
+          existing,
+        });
+      });
+
+      const listForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+        const rows = yield* db
+          .select()
+          .from(checkpoints)
+          .where(eq(checkpoints.worktreeId, worktreeId))
+          .orderBy(asc(checkpoints.ordinal))
+          .pipe(Effect.orDie);
+        return rows.map(toCheckpoint);
+      });
+
+      const latestForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+        const [row] = yield* db
+          .select()
+          .from(checkpoints)
+          .where(eq(checkpoints.worktreeId, worktreeId))
+          .orderBy(desc(checkpoints.ordinal))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toCheckpoint(row);
+      });
+
+      const latestForWorktreeAt = Effect.fnUntraced(function* (worktreeId: WorktreeId, at: Date) {
+        const [row] = yield* db
+          .select()
+          .from(checkpoints)
+          .where(and(eq(checkpoints.worktreeId, worktreeId), lte(checkpoints.createdAt, at)))
+          .orderBy(desc(checkpoints.ordinal))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row === undefined ? null : toCheckpoint(row);
+      });
+
+      const countForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+        const [row] = yield* db
+          .select({ value: count() })
+          .from(checkpoints)
+          .where(eq(checkpoints.worktreeId, worktreeId))
+          .pipe(Effect.orDie);
+        return row?.value ?? 0;
+      });
+
+      const listForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
+        const rows = yield* db
+          .select()
+          .from(checkpoints)
+          .where(eq(checkpoints.sessionId, sessionId))
+          .orderBy(asc(checkpoints.ordinal))
+          .pipe(Effect.orDie);
+        return rows.map(toCheckpoint);
+      });
+
+      const withWorktreeLock = <A, E, R>(
+        worktreeId: WorktreeId,
+        effect: Effect.Effect<A, E, R>,
+      ): Effect.Effect<A, E, R> =>
+        db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx.execute(
+                sql`select pg_advisory_xact_lock(hashtext(${`mend:worktree:${worktreeId}`}))`,
+              );
+              return yield* effect.pipe(
+                Effect.mapError((error) => new CheckpointLockBodyError(error)),
+              );
+            }),
+          )
+          .pipe(
+            Effect.catch((error) =>
+              error instanceof CheckpointLockBodyError
+                ? Effect.fail(error.error)
+                : Effect.die(error),
+            ),
+          );
+
+      const recordRestore = Effect.fnUntraced(function* (restore: NewCheckpointRestore) {
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              const [row] = yield* tx
+                .insert(checkpointRestores)
+                .values({
+                  id: CheckpointRestoreId.make(crypto.randomUUID()),
+                  worktreeId: restore.worktreeId,
+                  sessionId: restore.sessionId,
+                  actorId: restore.actorId,
+                  targetCheckpointId: restore.target.id,
+                  targetOrdinal: restore.target.ordinal,
+                  savedCheckpointId: restore.saved.id,
+                  savedOrdinal: restore.saved.ordinal,
+                  resultCheckpointId: restore.result.id,
+                  resultOrdinal: restore.result.ordinal,
+                })
+                .returning();
+              if (row === undefined)
+                return yield* Effect.die(new Error("checkpoint restore insert returned no row"));
+              if (restore.notify.length > 0)
+                yield* tx
+                  .insert(checkpointRestoreNotes)
+                  .values(restore.notify.map((sessionId) => ({ restoreId: row.id, sessionId })))
+                  .onConflictDoNothing();
+              return toRestore(row);
+            }),
+          )
+          .pipe(Effect.orDie);
+      });
+
+      const restoresForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+        const rows = yield* db
+          .select()
+          .from(checkpointRestores)
+          .where(eq(checkpointRestores.worktreeId, worktreeId))
+          .orderBy(asc(checkpointRestores.createdAt), asc(checkpointRestores.id))
+          .pipe(Effect.orDie);
+        return rows.map(toRestore);
+      });
+
+      const takeRestoreNotes = Effect.fnUntraced(function* (sessionId: SessionId, carrier: string) {
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              yield* tx
+                .update(checkpointRestoreNotes)
+                .set({ carrier, deliveredAt: sql`now()` })
+                .where(
+                  and(
+                    eq(checkpointRestoreNotes.sessionId, sessionId),
+                    isNull(checkpointRestoreNotes.carrier),
+                  ),
+                );
+              const carried = tx
+                .select({ id: checkpointRestoreNotes.restoreId })
+                .from(checkpointRestoreNotes)
+                .where(
+                  and(
+                    eq(checkpointRestoreNotes.sessionId, sessionId),
+                    eq(checkpointRestoreNotes.carrier, carrier),
+                  ),
+                );
+              const rows = yield* tx
+                .select()
+                .from(checkpointRestores)
+                .where(inArray(checkpointRestores.id, carried))
+                .orderBy(asc(checkpointRestores.createdAt), asc(checkpointRestores.id));
+              return rows.map(toRestore);
+            }),
+          )
+          .pipe(Effect.orDie);
+      });
+
+      return {
+        create,
+        byId,
+        captureIdOf,
+        byOrdinal,
+        listForWorktree,
+        latestForWorktree,
+        latestForWorktreeAt,
+        countForWorktree,
+        listForSession,
+        withWorktreeLock,
+        recordRestore,
+        restoresForWorktree,
+        takeRestoreNotes,
+      };
+    }),
+  );
+}
 
 const toRestore = (row: typeof checkpointRestores.$inferSelect): CheckpointRestore =>
   new CheckpointRestore({
@@ -173,237 +409,3 @@ const toCheckpoint = ({
           }),
         }),
   });
-
-export const CheckpointsRepoLive: Layer.Layer<CheckpointsRepo, never, MendDB> = Layer.effect(
-  CheckpointsRepo,
-  Effect.gen(function* () {
-    const db = yield* MendDB;
-
-    const byId = Effect.fnUntraced(function* (id: CheckpointId) {
-      const [row] = yield* db
-        .select()
-        .from(checkpoints)
-        .where(eq(checkpoints.id, id))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toCheckpoint(row);
-    });
-
-    const captureIdOf = Effect.fnUntraced(function* (id: CheckpointId, worktreeId: WorktreeId) {
-      const [row] = yield* db
-        .select({ captureId: checkpoints.captureId })
-        .from(checkpoints)
-        .where(and(eq(checkpoints.id, id), eq(checkpoints.worktreeId, worktreeId)))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row?.captureId ?? null;
-    });
-
-    const byOrdinal = Effect.fnUntraced(function* (worktreeId: WorktreeId, ordinal: number) {
-      const [row] = yield* db
-        .select()
-        .from(checkpoints)
-        .where(and(eq(checkpoints.worktreeId, worktreeId), eq(checkpoints.ordinal, ordinal)))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toCheckpoint(row);
-    });
-
-    const create = Effect.fnUntraced(function* (checkpoint: NewCheckpoint) {
-      const [created] = yield* db
-        .insert(checkpoints)
-        .values({
-          id: CheckpointId.make(crypto.randomUUID()),
-          worktreeId: checkpoint.worktreeId,
-          sessionId: checkpoint.sessionId,
-          ordinal: checkpoint.ordinal,
-          ref: checkpoint.ref,
-          sha: checkpoint.sha,
-          sealantRunId: checkpoint.sealantRunId,
-          seq: checkpoint.seq,
-          trigger: checkpoint.trigger,
-          captureId: checkpoint.captureId ?? null,
-          sourceKind: checkpoint.source?.kind ?? null,
-          sourceCaptureN: checkpoint.source?.captureN ?? null,
-          sourceObservedAt: checkpoint.source?.observedAt ?? null,
-          turnId: checkpoint.turnId ?? null,
-          unconfirmed: checkpoint.unconfirmed ?? null,
-        })
-        .onConflictDoNothing({ target: [checkpoints.worktreeId, checkpoints.ordinal] })
-        .returning()
-        .pipe(Effect.orDie);
-      if (created !== undefined) return toCheckpoint(created);
-      const existing = yield* byOrdinal(checkpoint.worktreeId, checkpoint.ordinal);
-      if (existing === null)
-        return yield* Effect.die(new Error("checkpoint conflict returned no row"));
-      return yield* new CheckpointOrdinalTakenError({
-        worktreeId: checkpoint.worktreeId,
-        ordinal: checkpoint.ordinal,
-        existing,
-      });
-    });
-
-    const listForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const rows = yield* db
-        .select()
-        .from(checkpoints)
-        .where(eq(checkpoints.worktreeId, worktreeId))
-        .orderBy(asc(checkpoints.ordinal))
-        .pipe(Effect.orDie);
-      return rows.map(toCheckpoint);
-    });
-
-    const latestForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const [row] = yield* db
-        .select()
-        .from(checkpoints)
-        .where(eq(checkpoints.worktreeId, worktreeId))
-        .orderBy(desc(checkpoints.ordinal))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toCheckpoint(row);
-    });
-
-    const latestForWorktreeAt = Effect.fnUntraced(function* (worktreeId: WorktreeId, at: Date) {
-      const [row] = yield* db
-        .select()
-        .from(checkpoints)
-        .where(and(eq(checkpoints.worktreeId, worktreeId), lte(checkpoints.createdAt, at)))
-        .orderBy(desc(checkpoints.ordinal))
-        .limit(1)
-        .pipe(Effect.orDie);
-      return row === undefined ? null : toCheckpoint(row);
-    });
-
-    const countForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const [row] = yield* db
-        .select({ value: count() })
-        .from(checkpoints)
-        .where(eq(checkpoints.worktreeId, worktreeId))
-        .pipe(Effect.orDie);
-      return row?.value ?? 0;
-    });
-
-    const listForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
-      const rows = yield* db
-        .select()
-        .from(checkpoints)
-        .where(eq(checkpoints.sessionId, sessionId))
-        .orderBy(asc(checkpoints.ordinal))
-        .pipe(Effect.orDie);
-      return rows.map(toCheckpoint);
-    });
-
-    const withWorktreeLock = <A, E, R>(
-      worktreeId: WorktreeId,
-      effect: Effect.Effect<A, E, R>,
-    ): Effect.Effect<A, E, R> =>
-      db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx.execute(
-              sql`select pg_advisory_xact_lock(hashtext(${`mend:worktree:${worktreeId}`}))`,
-            );
-            return yield* effect.pipe(
-              Effect.mapError((error) => new CheckpointLockBodyError(error)),
-            );
-          }),
-        )
-        .pipe(
-          Effect.catch((error) =>
-            error instanceof CheckpointLockBodyError ? Effect.fail(error.error) : Effect.die(error),
-          ),
-        );
-
-    const recordRestore = Effect.fnUntraced(function* (restore: NewCheckpointRestore) {
-      return yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            const [row] = yield* tx
-              .insert(checkpointRestores)
-              .values({
-                id: CheckpointRestoreId.make(crypto.randomUUID()),
-                worktreeId: restore.worktreeId,
-                sessionId: restore.sessionId,
-                actorId: restore.actorId,
-                targetCheckpointId: restore.target.id,
-                targetOrdinal: restore.target.ordinal,
-                savedCheckpointId: restore.saved.id,
-                savedOrdinal: restore.saved.ordinal,
-                resultCheckpointId: restore.result.id,
-                resultOrdinal: restore.result.ordinal,
-              })
-              .returning();
-            if (row === undefined)
-              return yield* Effect.die(new Error("checkpoint restore insert returned no row"));
-            if (restore.notify.length > 0)
-              yield* tx
-                .insert(checkpointRestoreNotes)
-                .values(restore.notify.map((sessionId) => ({ restoreId: row.id, sessionId })))
-                .onConflictDoNothing();
-            return toRestore(row);
-          }),
-        )
-        .pipe(Effect.orDie);
-    });
-
-    const restoresForWorktree = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const rows = yield* db
-        .select()
-        .from(checkpointRestores)
-        .where(eq(checkpointRestores.worktreeId, worktreeId))
-        .orderBy(asc(checkpointRestores.createdAt), asc(checkpointRestores.id))
-        .pipe(Effect.orDie);
-      return rows.map(toRestore);
-    });
-
-    const takeRestoreNotes = Effect.fnUntraced(function* (sessionId: SessionId, carrier: string) {
-      return yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* tx
-              .update(checkpointRestoreNotes)
-              .set({ carrier, deliveredAt: sql`now()` })
-              .where(
-                and(
-                  eq(checkpointRestoreNotes.sessionId, sessionId),
-                  isNull(checkpointRestoreNotes.carrier),
-                ),
-              );
-            const carried = tx
-              .select({ id: checkpointRestoreNotes.restoreId })
-              .from(checkpointRestoreNotes)
-              .where(
-                and(
-                  eq(checkpointRestoreNotes.sessionId, sessionId),
-                  eq(checkpointRestoreNotes.carrier, carrier),
-                ),
-              );
-            const rows = yield* tx
-              .select()
-              .from(checkpointRestores)
-              .where(inArray(checkpointRestores.id, carried))
-              .orderBy(asc(checkpointRestores.createdAt), asc(checkpointRestores.id));
-            return rows.map(toRestore);
-          }),
-        )
-        .pipe(Effect.orDie);
-    });
-
-    return {
-      create,
-      byId,
-      captureIdOf,
-      byOrdinal,
-      listForWorktree,
-      latestForWorktree,
-      latestForWorktreeAt,
-      countForWorktree,
-      listForSession,
-      withWorktreeLock,
-      recordRestore,
-      restoresForWorktree,
-      takeRestoreNotes,
-    };
-  }),
-);

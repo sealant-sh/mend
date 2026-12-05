@@ -10,19 +10,15 @@ import { Effect, Layer, Option, Queue, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { MendDBLive } from "../src/client.ts";
+import { MendDB } from "../src/client.ts";
 import { MEND_EVENTS_CHANNEL, MendPointer } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
 import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
-import {
-  AuditEventsRepo,
-  AuditEventsRepoLive,
-  type AuditLookup,
-} from "../src/repos/audit-events.ts";
-import { FoldersRepo, FoldersRepoLive } from "../src/repos/folders.ts";
-import { HotWorkspacesRepo, HotWorkspacesRepoLive } from "../src/repos/hot-workspaces.ts";
-import { InstanceRolesRepo, InstanceRolesRepoLive } from "../src/repos/instance-roles.ts";
+import { AuditEventsRepo, type AuditLookup } from "../src/repos/audit-events.ts";
+import { FoldersRepo } from "../src/repos/folders.ts";
+import { HotWorkspacesRepo } from "../src/repos/hot-workspaces.ts";
+import { InstanceRolesRepo } from "../src/repos/instance-roles.ts";
 import { OrganizationReposLayer } from "../src/repos/organizations/index.ts";
 import { OrganizationInvitationsRepo } from "../src/repos/organizations/organization-invitations.ts";
 import { OrganizationMembersRepo } from "../src/repos/organizations/organization-members.ts";
@@ -30,11 +26,8 @@ import { OrganizationsRepo } from "../src/repos/organizations/organizations.ts";
 import { ProjectReposLayer } from "../src/repos/projects/index.ts";
 import { ProjectSettingsRepo } from "../src/repos/projects/project-settings.ts";
 import { ProjectsRepo } from "../src/repos/projects/projects.ts";
-import { PushDevicesRepo, PushDevicesRepoLive } from "../src/repos/push-devices.ts";
-import {
-  SshKeyRevocationsRepo,
-  SshKeyRevocationsRepoLive,
-} from "../src/repos/ssh-key-revocations.ts";
+import { PushDevicesRepo } from "../src/repos/push-devices.ts";
+import { SshKeyRevocationsRepo } from "../src/repos/ssh-key-revocations.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /** Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out. */
@@ -53,17 +46,17 @@ const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 
-const scratchDatabaseLayer = MendDBLive.pipe(Layer.provideMerge(scratchLayer));
+const scratchDatabaseLayer = MendDB.layer.pipe(Layer.provideMerge(scratchLayer));
 const reposLayer = Layer.mergeAll(
   OrganizationReposLayer,
-  InstanceRolesRepoLive,
+  InstanceRolesRepo.layer,
   ProjectReposLayer,
-  PushDevicesRepoLive,
-  FoldersRepoLive,
+  PushDevicesRepo.layer,
+  FoldersRepo.layer,
   SessionReposLayer,
-  HotWorkspacesRepoLive,
-  AuditEventsRepoLive,
-  SshKeyRevocationsRepoLive,
+  HotWorkspacesRepo.layer,
+  AuditEventsRepo.layer,
+  SshKeyRevocationsRepo.layer,
 ).pipe(Layer.provideMerge(scratchDatabaseLayer));
 
 type Services =

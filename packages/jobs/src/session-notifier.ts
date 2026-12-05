@@ -1,5 +1,6 @@
 import {
   ConversationTurnsRepo,
+  type SessionNotFoundError,
   type BusSignal,
   EventBus,
   ExecutorCallsRepo,
@@ -36,7 +37,7 @@ import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Effect, Layer, Redacted, Stream } from "effect";
 
 import { notificationRecipients } from "./notification-recipients.ts";
-import { PushSender } from "./push-sender.ts";
+import { type PushSendError, PushSender } from "./push-sender.ts";
 
 /**
  * Pushes a notification to registered phones when a session needs the user:
@@ -520,7 +521,23 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
   });
 
 /** On the process's events bus: it reconnects after the database drops, and says `resync`. */
-export const SessionNotifierLive = Layer.effectDiscard(
+export const SessionNotifierLayer: Layer.Layer<
+  never,
+  PushSendError | SessionNotFoundError,
+  | EventBus
+  | SessionsRepo
+  | SessionListsRepo
+  | SessionProcessesRepo
+  | ProjectsRepo
+  | PushDevicesRepo
+  | PushSender
+  | ConversationTurnsRepo
+  | ExecutorCallsRepo
+  | OrganizationMembersRepo
+  | NotificationSettingsRepo
+  | SlackThreadsRepo
+  | SlackInstallsRepo
+> = Layer.effectDiscard(
   Effect.gen(function* () {
     const subscription = yield* (yield* EventBus).subscribe;
     yield* sessionNotifier(Stream.fromSubscription(subscription));

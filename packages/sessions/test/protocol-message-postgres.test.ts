@@ -3,14 +3,13 @@ import {
   ConversationAdmissionsRepo,
   ConversationTurnsRepo,
   AgentConversationReposLayer,
-  McpAppsRepoLive,
   MendDB,
-  MendDBLive,
   SessionProcessesRepo,
   SessionProcessReposLayer,
   SessionReposLayer,
   migrations,
   type MendDatabase,
+  McpAppsRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ClientMessageId, SessionId, SessionProcessId } from "@mend/domain";
@@ -67,7 +66,7 @@ const lostAcknowledgement = Layer.effect(
   }),
 );
 const repos = Layer.mergeAll(
-  McpAppsRepoLive,
+  McpAppsRepo.layer,
   AgentConversationReposLayer.pipe(Layer.provide(lostAcknowledgement)),
   SessionReposLayer,
   SessionProcessReposLayer,
@@ -77,7 +76,7 @@ const testLayer = Layer.mergeAll(
   repos,
 ).pipe(
   Layer.provideMerge(
-    MendDBLive.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) }))),
+    MendDB.layer.pipe(Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) }))),
   ),
 );
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

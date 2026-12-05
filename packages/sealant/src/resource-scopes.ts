@@ -67,7 +67,72 @@ export class ResourceScopes extends Context.Service<
     /** The scope with this key, ensured on its first use in this process. */
     readonly of: (key: string) => Effect.Effect<ResourceScope, SealantPlatformError>;
   }
->()("@mend/sealant/ResourceScopes") {}
+>()("@mend/sealant/ResourceScopes") {
+  /**
+   * Scopes need a service key and never an owner, so one service-level client serves every project.
+   * A scope's id is kept for the process once ensured: `ensure` is idempotent by key, so the key is
+   * the durable identity and Mend stores no copy of sealant's id.
+   */
+  static readonly layer: Layer.Layer<ResourceScopes, never, SealantEnv> = Layer.effect(
+    ResourceScopes,
+    Effect.gen(function* () {
+      const env = yield* SealantEnv;
+      const config = {
+        baseUrl: env.baseUrl,
+        ...Option.match(env.serviceKey, {
+          onNone: () => ({}),
+          onSome: (key) => ({ apiKey: Redacted.value(key) }),
+        }),
+      };
+      const sealant = yield* Effect.acquireRelease(
+        Effect.sync(() => new Sealant(config)),
+        (client) => Effect.promise(() => client.close()),
+      );
+      const ids = new Map<string, string>();
+
+      const scopeOf = (id: string): ResourceScope => {
+        const client = sealant.scopes.actAs(id);
+        return {
+          id,
+          up: (key, spec, cause) => wrap(() => client.instances.up(key, spec, { cause })),
+          get: (key) =>
+            wrap(() => client.instances.get(key)).pipe(
+              Effect.catchIf(isNotFound, () => Effect.succeed(null)),
+            ),
+          list: (archived) => wrap(() => client.instances.list({ archived: archived === true })),
+          archiveScope: () =>
+            wrap(() => client.archive()).pipe(Effect.map((answer) => answer.volumes)),
+          stop: (key, by) => wrap(() => client.instances.stop(key, { kind: "person", by })),
+          exec: (key, options) =>
+            wrap(() =>
+              client.instances.exec(key, {
+                argv: options.argv,
+                user: options.user,
+                timeoutMs: options.timeoutMs,
+                ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
+              }),
+            ),
+          archive: (key) =>
+            wrap(() => client.instances.archive(key)).pipe(Effect.map((answer) => answer.volumes)),
+          link: (workspaceId, worktreeKey, aliases) =>
+            wrap(() => client.workspaces.link(workspaceId, { worktreeKey, aliases })).pipe(
+              Effect.asVoid,
+            ),
+        };
+      };
+
+      const of = Effect.fnUntraced(function* (key: string) {
+        const known = ids.get(key);
+        if (known !== undefined) return scopeOf(known);
+        const ensured = yield* wrap(() => sealant.scopes.ensure({ key }));
+        ids.set(key, ensured.id);
+        return scopeOf(ensured.id);
+      });
+
+      return { of };
+    }),
+  );
+}
 
 /** The runtime a Sealant that runs no resources names, or null for any other failure. */
 export const unsupportedRuntimeOf = (error: SealantPlatformError): string | null => {
@@ -80,68 +145,3 @@ const isNotFound = (error: SealantPlatformError) =>
 
 const wrap = <A>(run: () => Promise<A>): Effect.Effect<A, SealantPlatformError> =>
   Effect.tryPromise({ try: run, catch: toPlatformError });
-
-/**
- * Scopes need a service key and never an owner, so one service-level client serves every project.
- * A scope's id is kept for the process once ensured: `ensure` is idempotent by key, so the key is
- * the durable identity and Mend stores no copy of sealant's id.
- */
-export const ResourceScopesLive: Layer.Layer<ResourceScopes, never, SealantEnv> = Layer.effect(
-  ResourceScopes,
-  Effect.gen(function* () {
-    const env = yield* SealantEnv;
-    const config = {
-      baseUrl: env.baseUrl,
-      ...Option.match(env.serviceKey, {
-        onNone: () => ({}),
-        onSome: (key) => ({ apiKey: Redacted.value(key) }),
-      }),
-    };
-    const sealant = yield* Effect.acquireRelease(
-      Effect.sync(() => new Sealant(config)),
-      (client) => Effect.promise(() => client.close()),
-    );
-    const ids = new Map<string, string>();
-
-    const scopeOf = (id: string): ResourceScope => {
-      const client = sealant.scopes.actAs(id);
-      return {
-        id,
-        up: (key, spec, cause) => wrap(() => client.instances.up(key, spec, { cause })),
-        get: (key) =>
-          wrap(() => client.instances.get(key)).pipe(
-            Effect.catchIf(isNotFound, () => Effect.succeed(null)),
-          ),
-        list: (archived) => wrap(() => client.instances.list({ archived: archived === true })),
-        archiveScope: () =>
-          wrap(() => client.archive()).pipe(Effect.map((answer) => answer.volumes)),
-        stop: (key, by) => wrap(() => client.instances.stop(key, { kind: "person", by })),
-        exec: (key, options) =>
-          wrap(() =>
-            client.instances.exec(key, {
-              argv: options.argv,
-              user: options.user,
-              timeoutMs: options.timeoutMs,
-              ...(options.stdin === undefined ? {} : { stdin: options.stdin }),
-            }),
-          ),
-        archive: (key) =>
-          wrap(() => client.instances.archive(key)).pipe(Effect.map((answer) => answer.volumes)),
-        link: (workspaceId, worktreeKey, aliases) =>
-          wrap(() => client.workspaces.link(workspaceId, { worktreeKey, aliases })).pipe(
-            Effect.asVoid,
-          ),
-      };
-    };
-
-    const of = Effect.fnUntraced(function* (key: string) {
-      const known = ids.get(key);
-      if (known !== undefined) return scopeOf(known);
-      const ensured = yield* wrap(() => sealant.scopes.ensure({ key }));
-      ids.set(key, ensured.id);
-      return scopeOf(ensured.id);
-    });
-
-    return { of };
-  }),
-);

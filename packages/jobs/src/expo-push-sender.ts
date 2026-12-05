@@ -16,7 +16,7 @@ const ExpoResponse = Schema.Struct({
 });
 
 /** Expo wire adapter; keeps ordered receipt pairing private and never retries delivery. */
-export const ExpoPushSenderLive: Layer.Layer<PushSender, never, HttpClient.HttpClient> =
+export const ExpoPushSenderLayer: Layer.Layer<PushSender, never, HttpClient.HttpClient> =
   Layer.effect(
     PushSender,
     Effect.gen(function* () {

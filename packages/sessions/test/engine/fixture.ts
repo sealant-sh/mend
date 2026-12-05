@@ -33,7 +33,6 @@ import {
   PreviewControlsRepo,
   PreviewsRepo,
   ProjectLinkNotFoundError,
-  SessionRepositoriesRepoMemory,
   ProjectSecretsRepo,
   ProjectServiceRecipesRepo,
   ProjectsRepo,
@@ -91,7 +90,6 @@ import {
   type NewSessionProcess,
   type NewSessionRun,
   SessionChannelTokensRepo,
-  SessionChannelTokensRepoMemory,
   HarnessLayoutsRepo,
   LinuxIdentitiesRepo,
   SharedConversationsRepo,
@@ -110,6 +108,7 @@ import {
   makeEventPublisherMemory,
   EngineLease,
   CaptureRetentionRepo,
+  SessionRepositoriesRepo,
 } from "@mend/db";
 import {
   defaultWorkspaceImage,
@@ -194,7 +193,6 @@ import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import {
   type CaptureFlushKind,
   PersonLayoutPlatform,
-  PersonLayoutPlatformNone,
   type PersonExecOptions,
   type PersonSessionOptions,
   type SealantClientShape,
@@ -262,11 +260,9 @@ import {
 import {
   AgentBridge,
   BlobStore,
-  BlobStoreFsLive,
   DeploymentConfig,
   type ExecutorTransport,
   DotfilesStore,
-  GitOpsRunnerLive,
   MendKeys,
   SecretCipher,
   StoreConfig,
@@ -275,6 +271,7 @@ import {
   SourcePolicy,
   StoreServicesLayer,
   type StoreServices,
+  GitOpsRunner,
 } from "@mend/store";
 import { testStore } from "@mend/store/test-store";
 import type {
@@ -4213,7 +4210,7 @@ const recordingTokens = (events: Array<string>): Layer.Layer<SessionChannelToken
           Effect.andThen(inner.revokePerson(launchId, accountId, issuedBefore)),
         ),
     })),
-  ).pipe(Layer.provide(SessionChannelTokensRepoMemory));
+  ).pipe(Layer.provide(SessionChannelTokensRepo.layerMemory));
 
 /**
  * The in-memory layout repos over `state`, with the layouts repo seen through `wrap`; the
@@ -4598,7 +4595,7 @@ export const withPreparedEngineEffect = <B, A, E>(
       Effect.provide(Layer.mergeAll(storeLayer, worktreesLayer(world))),
       Effect.orDie,
     );
-    const baseBlobsLayer = BlobStoreFsLive(path.join(tmp, "blobs"));
+    const baseBlobsLayer = BlobStore.layerFs(path.join(tmp, "blobs"));
     const blobsLayer = options.transformBlobs?.(baseBlobsLayer) ?? baseBlobsLayer;
     const observeCaptureChannel = (
       base: Layer.Layer<CaptureChannel>,
@@ -4615,7 +4612,7 @@ export const withPreparedEngineEffect = <B, A, E>(
             options.captured.layer,
             memoryStoreRefs(),
             blobsLayer,
-            GitOpsRunnerLive.pipe(
+            GitOpsRunner.layer.pipe(
               Layer.provide(storeLayer),
               Layer.provide(storeConfigLayer),
               Layer.provide(blobsLayer),
@@ -4774,7 +4771,7 @@ export const withPreparedEngineEffect = <B, A, E>(
       Layer.provide(
         options.tokensLayer ??
           (options.tokenEvents === undefined
-            ? SessionChannelTokensRepoMemory
+            ? SessionChannelTokensRepo.layerMemory
             : recordingTokens(options.tokenEvents)),
       ),
       Layer.provide(deploymentLayer),
@@ -4805,7 +4802,7 @@ export const withPreparedEngineEffect = <B, A, E>(
           options.referencesLayer ?? referencesEmptyLayer,
           projectMountsEmptyLayer,
           options.projectLinksLayer ?? projectLinksEmptyLayer,
-          SessionRepositoriesRepoMemory,
+          SessionRepositoriesRepo.layerMemory,
           organizationsLayer(world),
           auditLayer(world),
           sourcePolicyLayer,
@@ -4863,7 +4860,7 @@ export const withPreparedEngineEffect = <B, A, E>(
                   options.harnessLayout?.anyRecordedQueries,
                   options.harnessLayout?.afterRequest,
                 ),
-          options.harnessLayout?.platform ?? PersonLayoutPlatformNone,
+          options.harnessLayout?.platform ?? PersonLayoutPlatform.layerNone,
           options.resourceRuntime ?? ResourceRuntimeNone,
           options.resourceStatus ?? ResourceStatusReadsNone,
           worktreeReadsLayer(world),
