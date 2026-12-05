@@ -30,7 +30,7 @@ import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { Checkpoints } from "../executors/checkpoints.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { LaunchSteps } from "../provisioning/launch-steps.ts";
 import { type LaunchRole } from "./launch-plan.ts";
 
 /** What a launch records once its PTY is open, by its role (`launchRecords` in the engine). */
@@ -68,7 +68,7 @@ export const makeSupervision = Effect.gen(function* () {
   const { noteFirstOutput, agentProcessForRun } = yield* SessionRunWrites;
   const { tryCheckpoint, refreshChangeHead } = yield* Checkpoints;
 
-  const { screenWanted } = yield* WorkspaceProvisioning;
+  const { screenWanted } = yield* LaunchSteps;
 
   const { settleSession, screenProcess } = yield* ProcessWatch;
   const { observeAgentEnd, finishIfRecorded } = yield* AgentEnds;

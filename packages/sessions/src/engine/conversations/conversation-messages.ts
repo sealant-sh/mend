@@ -133,9 +133,7 @@ import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
 
 /** A person's message to a session's agent, in its conversation or its terminal, and the follow-up launch a message to a stopped session starts. */
 export interface ConversationMessagesShape {
-  readonly sendMessage: (
-    input: SendMessageInput,
-  ) => Effect.Effect<
+  readonly sendMessage: (input: SendMessageInput) => Effect.Effect<
     | {
         readonly _tag: "Steer";
         readonly messageId: SessionMessageId;

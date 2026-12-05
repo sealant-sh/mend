@@ -106,8 +106,9 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionLaunches } from "../launches.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
-import { platformShape } from "../provisioning/workspace-create.ts";
+import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
+import { platformShape, WorkspaceCreates } from "../provisioning/workspace-create.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** What a standby workspace is made from (a project's inputs and the layout a fresh launch would get), and the standby itself provisioned. */
@@ -216,7 +217,9 @@ export class HotWorkspaceInputs extends Context.Service<
     | SessionPrincipals
     | LaunchRegistry
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | WorkspaceCreates
+    | WorkspaceFiles
+    | PersonDotfiles
     | SessionLaunches
   > = Effect.gen(function* () {
     const hotWorkspaces = yield* HotWorkspacesRepo;
@@ -239,13 +242,9 @@ export class HotWorkspaceInputs extends Context.Service<
     const { newWorktreeRuntime, capture } = yield* SessionPrincipals;
     const { standbyLogins } = yield* LaunchRegistry;
     const { layoutSteps } = yield* ExecutorLayouts;
-    const {
-      declaredMountsOf,
-      resolveLinkedProjects,
-      provisionWorkspace,
-      appendWorkspaceNote,
-      dotfilesNotPerPerson,
-    } = yield* WorkspaceProvisioning;
+    const { declaredMountsOf, resolveLinkedProjects, provisionWorkspace } = yield* WorkspaceCreates;
+    const { appendWorkspaceNote } = yield* WorkspaceFiles;
+    const { dotfilesNotPerPerson } = yield* PersonDotfiles;
     const { socketApiFor } = yield* SessionLaunches;
 
     // -----------------------------------------------------------------------------------------
@@ -563,7 +562,9 @@ export class HotWorkspaceInputs extends Context.Service<
     | SessionPrincipals
     | LaunchRegistry
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | WorkspaceCreates
+    | WorkspaceFiles
+    | PersonDotfiles
     | SessionLaunches
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -646,7 +647,9 @@ export class HotWorkspaceInputs extends Context.Service<
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
-          WorkspaceProvisioning.layer,
+          WorkspaceCreates.layer,
+          WorkspaceFiles.layer,
+          PersonDotfiles.layer,
           SessionPrincipals.layer,
           SessionLaunches.layer,
           LaunchRegistry.layer,

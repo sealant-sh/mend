@@ -124,7 +124,8 @@ import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { ConversationStarts } from "../provisioning/conversation-start.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { WORKSPACE_STOP } from "../service-starts.ts";
 import { ServiceStops } from "../service-starts/service-stops.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -367,7 +368,8 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | DrainRegistry
     | ExecutorLayouts
     | Checkpoints
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | ConversationStarts
     | ProcessExits
     | ProcessWatch
     | ServiceStops
@@ -400,12 +402,8 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
 
     const { withCheckpointWriter } = yield* Checkpoints;
 
-    const {
-      workspaceForSupportingProcess,
-      writeWorkspaceFiles,
-      unusedHistoryReplacement,
-      boundNativePaths,
-    } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceFiles;
+    const { unusedHistoryReplacement, boundNativePaths } = yield* ConversationStarts;
 
     const { closeProcessPty } = yield* ProcessExits;
     const { reapWorkspaceProcesses } = yield* ProcessWatch;
@@ -856,7 +854,8 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
     | DrainRegistry
     | ExecutorLayouts
     | Checkpoints
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | ConversationStarts
     | ProcessExits
     | ProcessWatch
     | ServiceStops
@@ -950,7 +949,8 @@ export class RollbackRuns extends Context.Service<RollbackRuns, RollbackRunsShap
           ExecutorEndWrites.layer,
           WorktreeLeases.layer,
           WorkspaceWakes.layer,
-          WorkspaceProvisioning.layer,
+          WorkspaceFiles.layer,
+          ConversationStarts.layer,
           DrainRegistry.layer,
           ExecutorIdentity.layer,
           SessionPrincipals.layer,

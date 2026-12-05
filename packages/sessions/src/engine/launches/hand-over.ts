@@ -47,7 +47,7 @@ import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import {
   SessionBusyError,
   LaunchRefusedError,
@@ -124,7 +124,7 @@ export const makeHandOvers = (deps: HandOversDeps) =>
     const { requireReplacementSender, layoutSteps } = yield* ExecutorLayouts;
     const { endOwnership, memoryLimitHitOf } = yield* ExecutorEnds;
 
-    const { claudePlanFileFor } = yield* WorkspaceProvisioning;
+    const { claudePlanFileFor } = yield* ConversationStarts;
 
     const {
       OWNERS_PROCESS_ONLY,

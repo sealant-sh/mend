@@ -93,8 +93,8 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
-import { platformShape } from "../provisioning/workspace-create.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { platformShape, WorkspaceCreates } from "../provisioning/workspace-create.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { Standbys } from "../standbys.ts";
 import { HotPoolReconciles } from "./hot-pool-reconciles.ts";
@@ -157,7 +157,8 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | ExecutorLayouts
     | ExecutorWiring
     | Checkpoints
-    | WorkspaceProvisioning
+    | PersonDeliveries
+    | WorkspaceCreates
     | Standbys
     | HotWorkspaceInputs
     | HotPoolReconciles
@@ -173,7 +174,8 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     const { layoutSteps } = yield* ExecutorLayouts;
     const { bindExecutorScope } = yield* ExecutorWiring;
     const { tryCheckpoint } = yield* Checkpoints;
-    const { headHoldsPeople, refuseWorkspaceRepositories } = yield* WorkspaceProvisioning;
+    const { headHoldsPeople } = yield* PersonDeliveries;
+    const { refuseWorkspaceRepositories } = yield* WorkspaceCreates;
     const { drainHotWorkspace } = yield* Standbys;
     const { freshLayoutInput, hotInputsFor } = yield* HotWorkspaceInputs;
     const { requestHotReconcile } = yield* HotPoolReconciles;
@@ -386,7 +388,8 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | ExecutorLayouts
     | ExecutorWiring
     | Checkpoints
-    | WorkspaceProvisioning
+    | PersonDeliveries
+    | WorkspaceCreates
     | Standbys
     | HotWorkspaceInputs
     | HotPoolReconciles
@@ -474,7 +477,8 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
           SessionPrincipals.layer,
           CaptureLaunchSetup.layer,
           ExecutorLayouts.layer,
-          WorkspaceProvisioning.layer,
+          PersonDeliveries.layer,
+          WorkspaceCreates.layer,
           Standbys.layer,
           Checkpoints.layer,
           ExecutorWiring.layer,

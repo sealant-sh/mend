@@ -81,7 +81,8 @@ import { type AcceptedStart } from "../executors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import {
@@ -133,7 +134,8 @@ export class ServicePlanRegistry extends Context.Service<
     | DrainRegistry
     | ExecutorWiring
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
     | ServiceRecipes
     | Scope.Scope
   > = Effect.gen(function* () {
@@ -146,7 +148,8 @@ export class ServicePlanRegistry extends Context.Service<
     const { enterJoin, leaveJoin } = yield* DrainRegistry;
     const { setupRunner } = yield* ExecutorWiring;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
-    const { workspaceForSupportingProcess, startAsPerson } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
+    const { startAsPerson } = yield* PersonDeliveries;
     const { worktreeCopyOf } = yield* ServiceRecipes;
 
     /**
@@ -243,7 +246,8 @@ export class ServicePlanRegistry extends Context.Service<
     | DrainRegistry
     | ExecutorWiring
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
     | ServiceRecipes
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -317,7 +321,8 @@ export class ServicePlanRegistry extends Context.Service<
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
-          WorkspaceProvisioning.layer,
+          WorkspaceFiles.layer,
+          PersonDeliveries.layer,
           ExecutorLayouts.layer,
           DrainRegistry.layer,
           SessionWords.layer,

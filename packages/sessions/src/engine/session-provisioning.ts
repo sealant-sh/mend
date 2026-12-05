@@ -111,7 +111,7 @@ import { HotSessionClaims } from "./hot-pool/hot-session-claims.ts";
 import { SessionLaunches } from "./launches.ts";
 import { memoizedLayer } from "./memoized-layer.ts";
 import { SessionPrincipals } from "./principals.ts";
-import { WorkspaceProvisioning } from "./provisioning.ts";
+import { PersonDeliveries } from "./provisioning/person-delivery.ts";
 import { refuseUnsupportedProject } from "./provisioning/session-repositories.ts";
 import { type ProvisionInput } from "./service.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
@@ -217,7 +217,7 @@ export class SessionProvisioning extends Context.Service<
     | WorktreeCreation
     | Checkpoints
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | PersonDeliveries
     | SessionLaunches
     | HotSessionClaims
     | HotPoolReconciles
@@ -239,7 +239,7 @@ export class SessionProvisioning extends Context.Service<
     const { completeWorktreeCreation, createWorktreeIn } = yield* WorktreeCreation;
     const { tryCheckpoint } = yield* Checkpoints;
     const { layoutSteps, conversationSteps } = yield* ExecutorLayouts;
-    const { peopleLiveIn } = yield* WorkspaceProvisioning;
+    const { peopleLiveIn } = yield* PersonDeliveries;
     const { forkSupervision } = yield* SessionLaunches;
     const { claimHotSession } = yield* HotSessionClaims;
     const { requestHotReconcile } = yield* HotPoolReconciles;
@@ -557,7 +557,7 @@ export class SessionProvisioning extends Context.Service<
     | WorktreeCreation
     | Checkpoints
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | PersonDeliveries
     | SessionLaunches
     | HotSessionClaims
     | HotPoolReconciles
@@ -650,7 +650,7 @@ export class SessionProvisioning extends Context.Service<
           ExecutorLayouts.layer,
           SessionLaunches.layer,
           SessionPrincipals.layer,
-          WorkspaceProvisioning.layer,
+          PersonDeliveries.layer,
         ),
       ),
     ),

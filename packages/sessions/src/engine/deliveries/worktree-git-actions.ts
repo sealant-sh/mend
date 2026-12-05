@@ -123,7 +123,8 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionLaunches } from "../launches.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type LaunchStepFailedError, type LaunchRefusedError } from "../refusals.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -198,7 +199,8 @@ export class WorktreeGitActions extends Context.Service<
     | ExecutorIdentity
     | ExecutorLayouts
     | Checkpoints
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
     | SessionLaunches
     | SessionProvisioning
     | WorkspaceWakes
@@ -220,8 +222,8 @@ export class WorktreeGitActions extends Context.Service<
     const { layoutSteps, turnsBeingQueued, retirementRefusalFor } = yield* ExecutorLayouts;
     const { takeWorktreeSnapshot, refreshChangeHead, takeWorktreeCheckpoint } = yield* Checkpoints;
 
-    const { workspaceForSupportingProcess, writeWorkspaceFiles, startAsPerson } =
-      yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceFiles;
+    const { startAsPerson } = yield* PersonDeliveries;
 
     const { oneLaunch } = yield* SessionLaunches;
     const { withWorktreeGit } = yield* SessionProvisioning;
@@ -609,7 +611,8 @@ export class WorktreeGitActions extends Context.Service<
     | ExecutorIdentity
     | ExecutorLayouts
     | Checkpoints
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
     | SessionLaunches
     | SessionProvisioning
     | WorkspaceWakes
@@ -697,7 +700,8 @@ export class WorktreeGitActions extends Context.Service<
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          WorkspaceProvisioning.layer,
+          WorkspaceFiles.layer,
+          PersonDeliveries.layer,
           SessionLaunches.layer,
           WorkspaceWakes.layer,
           ExecutorLayouts.layer,

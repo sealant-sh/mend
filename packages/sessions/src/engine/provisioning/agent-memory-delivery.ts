@@ -1,12 +1,34 @@
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 
-import { SessionsRepo, AgentMemoryRepo } from "@mend/db";
+import {
+  SessionsRepo,
+  AgentMemoryRepo,
+  type OrganizationSettingsRepo,
+  type UserGitAuthorRepo,
+  type RemovalFencesRepo,
+  type ProjectServiceRecipesRepo,
+  type SessionChannelTokensRepo,
+  type SessionProcessesRepo,
+  type ProjectsRepo,
+  type HotWorkspacesRepo,
+  type UserAgentLoginsRepo,
+  type OrganizationsRepo,
+  type SessionHistoryRepo,
+  type HarnessLayoutsRepo,
+} from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
 import { type Project, type Session } from "@mend/domain/workbench";
-import { forkSealantBackground, SealantClient, type WorkspaceRef } from "@mend/sealant";
-import { harnessHomePathOf } from "@mend/store";
-import { Effect, Cause, Clock } from "effect";
+import { type NetworkConfig } from "@mend/network";
+import {
+  forkSealantBackground,
+  SealantClient,
+  type WorkspaceRef,
+  type SealantPlatformError,
+  type PersonLayoutPlatform,
+} from "@mend/sealant";
+import { harnessHomePathOf, type DeploymentConfig } from "@mend/store";
+import { Effect, Cause, Clock, Context, Layer, type Scope } from "effect";
 
 import {
   planAgentMemory,
@@ -17,9 +39,15 @@ import {
   mapAgentMemoryPlan,
   agentMemoryHandoverKeptDir,
   handOverAgentMemoryExec,
+  type AgentMemoryDeliveryError,
 } from "../../agent-memory.ts";
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
+import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { personSavedPathOf, personMemoryInPlace } from "../../person-deliveries.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import { type SessionRepository } from "../../session-repository.ts";
 import { WorkspaceFileError } from "../../workspace-files.ts";
 import { CHECKPOINT_FLUSH_TIMEOUT } from "../capture.ts";
 import { AgentMemoryMarks } from "../capture/agent-memory-marks.ts";
@@ -28,10 +56,12 @@ import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { AgentMemoryReads } from "../executors/agent-memory-reads.ts";
 import { CapturedHomes } from "../executors/captured-homes.ts";
 import { ExecutorPickups } from "../executors/pickups.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LaunchStepFailedError } from "../refusals.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { type PersonDelivery } from "./person-in-executor.ts";
-import type { WorkspaceFiles } from "./workspace-files.ts";
+import { WorkspaceFiles } from "./workspace-files.ts";
 
 /** What one memory delivery did, counted; a file it could not place is said by name. */
 const logAgentMemoryDelivered = (
@@ -64,34 +94,87 @@ const notHandedOver = (message: string, cause: unknown) =>
     cause: cause,
   });
 
-export type AgentMemoryDeliveryDeps = Pick<WorkspaceFiles, "writeWorkspaceFiles">;
+/** Agent memory: delivered into a workspace for its agents, and handed over from an executor before it ends. */
+export interface AgentMemoryDeliveryShape {
+  /**
+   * Capture mode: the worktree's home is handed to the person launching this executor before
+   * any of their memory goes in (docs/adr/0009). The home holds whatever the worktree's last
+   * executor left: the memory of the person the server recorded for it (`agent_memory_homes`,
+   * which outlives the session rows). The launcher's own home costs a few database reads and
+   * one write, and nothing in the executor. When it was someone else's, or nobody's the server
+   * can name:
+   * - the home is first read back into the previous person's memory, so what they learned and
+   *   had not saved yet reaches them. Nobody the server cannot name is credited;
+   * - then every memory path moves to `.mend/agent-memory-kept/<stamp>-handover-…`, never
+   *   deleted, and the owner record names the new person, written even when the home held
+   *   nothing;
+   * - then the server records the home as the launcher's, pending, before any delivery step
+   *   that can fail, and forces a capture of the moved home off the launch path. The record
+   *   counts once this executor's first caught-up flush after the move has placed it and a
+   *   capture of its epoch at that position is on the chain (`recordedHomeOf`). An executor
+   *   lost before that leaves the previous home recorded, as the restored head holds it.
+   *
+   * Load-bearing, as pi's profile is: a hand-over that cannot finish fails the launch rather
+   * than start an agent on another person's memory. A join waits while it runs
+   * (`awaitWorktreeHolder`). A worktree the server recorded nothing for (executors launched
+   * before the record): its latest executor that ran a process, else its other sessions, all
+   * the launcher's or all one other person's.
+   */
+  readonly handOverAgentMemory: (
+    session: Session,
+    workspace: WorkspaceRef,
+  ) => Effect.Effect<void, SealantPlatformError | LaunchStepFailedError>;
+  /**
+   * The owner's agent memory for the project (`agent-memory.ts`, docs/adr/0009), into the
+   * session's harness home after the relocation: host-side in the co-located store, through
+   * exec in capture mode. Best-effort: an agent without it still starts.
+   *
+   * In capture mode another person's memory never reaches it: `handOverAgentMemory` has
+   * already moved it aside. An image without node cannot run the program; that is said once
+   * per image, and its later launches stage nothing.
+   */
+  readonly deliverAgentMemory: (
+    session: Session,
+    project: Project,
+    workspace: WorkspaceRef,
+    as?: PersonDelivery,
+  ) => Effect.Effect<void, SealantPlatformError | WorkspaceFileError | AgentMemoryDeliveryError>;
+}
 
-/**
- * Agent memory: delivered into a workspace for its agents, and handed over from an executor before
- * it ends.
- */
-export const makeAgentMemoryDelivery = (deps: AgentMemoryDeliveryDeps) =>
-  Effect.gen(function* () {
-    const { writeWorkspaceFiles } = deps;
+/** Agent memory: delivered into a workspace for its agents, and handed over from an executor before it ends. */
+export class AgentMemoryDelivery extends Context.Service<
+  AgentMemoryDelivery,
+  AgentMemoryDeliveryShape
+>()("@mend/sessions/engine/provisioning/AgentMemoryDelivery") {
+  static readonly make: Effect.Effect<
+    AgentMemoryDeliveryShape,
+    never,
+    | WorkspaceFiles
+    | Scope.Scope
+    | SealantClient
+    | SessionsRepo
+    | AgentMemoryRepo
+    | SessionPrincipals
+    | AgentMemoryMarks
+    | ExecutorIdentity
+    | CaptureObservations
+    | ExecutorPickups
+    | AgentMemoryReads
+    | CapturedHomes
+  > = Effect.gen(function* () {
+    const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-
     const scope = yield* Effect.scope;
-
     const sealant = yield* SealantClient;
-
     const sessions = yield* SessionsRepo;
-
     const agentMemory = yield* AgentMemoryRepo;
-
     const { capture } = yield* SessionPrincipals;
-
     const { nodelessImages, memoryHandovers } = yield* AgentMemoryMarks;
     const { workspaceFinalFlushed } = yield* ExecutorIdentity;
     const { observeCaptureFlush } = yield* CaptureObservations;
-
     const { execAsPerson } = yield* ExecutorPickups;
     const { recordedHomeOf, latestExecutorOf, agentMemoryFromCapture, creditAgentMemory } =
       yield* AgentMemoryReads;
@@ -392,7 +475,67 @@ export const makeAgentMemoryDelivery = (deps: AgentMemoryDeliveryDeps) =>
         }).pipe(Effect.ensuring(Effect.sync(() => memoryHandovers.delete(session.worktreeId)))),
     );
 
-    return { handOverAgentMemory, deliverAgentMemory };
+    return AgentMemoryDelivery.of({ handOverAgentMemory, deliverAgentMemory });
   });
-
-export type AgentMemoryDelivery = Effect.Success<ReturnType<typeof makeAgentMemoryDelivery>>;
+  static readonly layerNoDeps: Layer.Layer<
+    AgentMemoryDelivery,
+    never,
+    | WorkspaceFiles
+    | SealantClient
+    | SessionsRepo
+    | AgentMemoryRepo
+    | SessionPrincipals
+    | AgentMemoryMarks
+    | ExecutorIdentity
+    | CaptureObservations
+    | ExecutorPickups
+    | AgentMemoryReads
+    | CapturedHomes
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    AgentMemoryDelivery,
+    never,
+    | SealantClient
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | ResourceStatusReads
+    | RemovalFencesRepo
+    | ProjectServiceRecipesRepo
+    | (
+        | SessionsRepo
+        | SessionScopeRegistry
+        | DeploymentConfig
+        | OrganizationSettingsRepo
+        | CaptureRuntime
+        | NetworkConfig
+      )
+    | ProjectsRepo
+    | OrganizationsRepo
+    | SessionRepository
+    | HotWorkspacesRepo
+    | CaptureDrainPolicy
+    | AgentMemoryRepo
+    | SessionProcessesRepo
+    | ResourceRuntime
+    | UserAgentLoginsRepo
+    | SessionHistoryRepo
+    | PersonLayoutPlatform
+    | HarnessLayoutConfig
+    | HarnessLayoutsRepo
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          AgentMemoryMarks.layer,
+          WorkspaceFiles.layer,
+          ExecutorPickups.layer,
+          AgentMemoryReads.layer,
+          CapturedHomes.layer,
+          ExecutorIdentity.layer,
+          CaptureObservations.layer,
+        ),
+      ),
+    ),
+  );
+}

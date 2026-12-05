@@ -81,7 +81,7 @@ import { SteererLogin } from "../errors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { LaunchRefusedError } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 
@@ -141,7 +141,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | PersonDeliveries
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const conversations = yield* AgentConversationRepo;
@@ -152,7 +152,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     const { owned, capture } = yield* SessionPrincipals;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { layoutSteps } = yield* ExecutorLayouts;
-    const { peopleLiveIn } = yield* WorkspaceProvisioning;
+    const { peopleLiveIn } = yield* PersonDeliveries;
 
     /** One re-POST of the logins of the person an agent process runs as (`relogin`). */
     const reloginAfterFailure = (agentProcess: SessionProcess): Effect.Effect<void> =>
@@ -328,7 +328,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | PersonDeliveries
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SteeringRefusals,
@@ -403,7 +403,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
           ExecutorIdentity.layer,
           ExecutorLayouts.layer,
           SessionPrincipals.layer,
-          WorkspaceProvisioning.layer,
+          PersonDeliveries.layer,
         ),
       ),
     ),

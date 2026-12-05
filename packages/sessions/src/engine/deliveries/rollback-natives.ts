@@ -88,7 +88,10 @@ import { type RollbackNativeRun } from "../deliveries.ts";
 import { type PersonExec, rollbackRefused, neverShared } from "../executors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { ConversationStarts } from "../provisioning/conversation-start.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** The native half of a rollback: the agent's history placed back in the workspace and the process that replaces the agent. */
@@ -129,7 +132,10 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
+    | ConversationStarts
+    | PersonalMcpDelivery
   > = Effect.gen(function* () {
     const sealant = yield* SealantClient;
     const protocolHost = yield* ProtocolHost;
@@ -145,13 +151,10 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     const { layoutSteps, requireSharedLoginHolder, bindConversationProcess } =
       yield* ExecutorLayouts;
 
-    const {
-      writeWorkspaceFiles,
-      peopleLiveIn,
-      deliverNativeBootstrap,
-      startInConversation,
-      personalMcpFor,
-    } = yield* WorkspaceProvisioning;
+    const { writeWorkspaceFiles } = yield* WorkspaceFiles;
+    const { peopleLiveIn } = yield* PersonDeliveries;
+    const { deliverNativeBootstrap, startInConversation } = yield* ConversationStarts;
+    const { personalMcpFor } = yield* PersonalMcpDelivery;
 
     /**
      * The native half of a rollback's continuation: stops the session's writers, places the
@@ -427,7 +430,10 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
     | HarnessLayoutsRepo
     | PersonLayoutPlatform
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
+    | ConversationStarts
+    | PersonalMcpDelivery
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     RollbackNatives,
@@ -500,7 +506,17 @@ export class RollbackNatives extends Context.Service<RollbackNatives, RollbackNa
       )
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
-      Layer.provide(Layer.mergeAll(ExecutorLayouts.layer, WorkspaceProvisioning.layer)),
+      Layer.provide(
+        Layer.mergeAll(
+          ExecutorLayouts.layer,
+          Layer.mergeAll(
+            WorkspaceFiles.layer,
+            PersonDeliveries.layer,
+            ConversationStarts.layer,
+            PersonalMcpDelivery.layer,
+          ),
+        ),
+      ),
     ),
   );
 }

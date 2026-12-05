@@ -116,7 +116,7 @@ import { ExecutorLayouts } from "./executors/layouts.ts";
 import { agentLaunch, type LaunchPlan } from "./launches/launch-plan.ts";
 import { memoizedLayer } from "./memoized-layer.ts";
 import { SessionPrincipals } from "./principals.ts";
-import { WorkspaceProvisioning } from "./provisioning.ts";
+import { WorkspaceFiles } from "./provisioning/workspace-files.ts";
 import { LaunchRefusedError, type LaunchStepFailedError } from "./refusals.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 
@@ -240,7 +240,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | WorkspaceFiles
     | SteeringRefusals
     | TurnBoundaries
     | ConversationWaits
@@ -256,7 +256,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { layoutSteps, requireReplacementSender, retirementRefusalFor, turnsBeingQueued } =
       yield* ExecutorLayouts;
-    const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceFiles;
     const { steeringRefusalOf } = yield* SteeringRefusals;
     const { forkSelectionFor } = yield* TurnBoundaries;
     const { conversationWaits, namesFor } = yield* ConversationWaits;
@@ -556,7 +556,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | SessionPrincipals
     | ExecutorIdentity
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | WorkspaceFiles
     | SteeringRefusals
     | TurnBoundaries
     | ConversationWaits
@@ -634,7 +634,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          WorkspaceProvisioning.layer,
+          WorkspaceFiles.layer,
           ExecutorLayouts.layer,
           ExecutorIdentity.layer,
           SteeringRefusals.layer,

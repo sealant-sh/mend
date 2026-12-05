@@ -1,12 +1,25 @@
 import * as path from "node:path";
 
-import { SkillsRepo, PiProfilesRepo } from "@mend/db";
+import {
+  SkillsRepo,
+  PiProfilesRepo,
+  type SessionChannelTokensRepo,
+  type UserGitAuthorRepo,
+  type RemovalFencesRepo,
+  type ProjectServiceRecipesRepo,
+  type McpServersRepo,
+  type HarnessLayoutsRepo,
+  type SessionsRepo,
+  type OrganizationSettingsRepo,
+} from "@mend/db";
 import { type SessionId } from "@mend/domain";
 import { type Project, type Session } from "@mend/domain/workbench";
-import { SealantClient, type WorkspaceRef } from "@mend/sealant";
-import { harnessHomePathOf } from "@mend/store";
-import { Effect, Clock } from "effect";
+import { type NetworkConfig } from "@mend/network";
+import { SealantClient, type WorkspaceRef, type SealantPlatformError } from "@mend/sealant";
+import { harnessHomePathOf, type SecretCipher, type DeploymentConfig } from "@mend/store";
+import { Effect, Clock, Context, Layer } from "effect";
 
+import { type CaptureRuntime } from "../../capture-runtime.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import {
   PERSON_SKILLS_MANIFEST,
@@ -22,6 +35,7 @@ import {
   PI_PROFILE_HOME_DIR,
   PI_PROFILE_SECRET_FILE,
 } from "../../pi-profile.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import {
   mergeSkillLibraries,
   MANAGED_SKILLS_MANIFEST,
@@ -38,11 +52,13 @@ import {
 import { WorkspaceFileError } from "../../workspace-files.ts";
 import { type PersonExec } from "../executors.ts";
 import { ExecutorPickups } from "../executors/pickups.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LaunchStepFailedError } from "../refusals.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { type PersonDelivery } from "./person-in-executor.ts";
-import type { PersonalMcpDelivery } from "./personal-mcp.ts";
-import type { WorkspaceFiles } from "./workspace-files.ts";
+import { PersonalMcpDelivery } from "./personal-mcp.ts";
+import { WorkspaceFiles } from "./workspace-files.ts";
 
 /**
  * A pi session's harness home could not be made to hold its owner's profile, or none: the launch
@@ -99,28 +115,63 @@ export const logSkillsVacated = (
     { discard: true },
   );
 
-export type SkillsDeliveryDeps = Pick<WorkspaceFiles, "writeWorkspaceFiles"> &
-  Pick<PersonalMcpDelivery, "withPersonalPiMcp">;
+/** A person's skills and pi profile, delivered into a workspace. */
+export interface SkillsDeliveryShape {
+  /**
+   * Capture mode's skills delivery: the same plan the co-located store writes beside the
+   * mounted harness home (`skills.ts`), applied inside the live workspace's own. Best-effort
+   * like the host write: a launch never fails over its skills. A directory that is not
+   * exactly what Mend delivered there is moved aside, never deleted, and said so.
+   */
+  readonly deliverSkillsToWorkspace: (
+    session: Session,
+    project: Project,
+    workspace: WorkspaceRef,
+    as?: PersonDelivery,
+  ) => Effect.Effect<undefined, WorkspaceFileError | SealantPlatformError>;
+  /**
+   * A pi session's harness home, made to hold its owner's freshly delivered profile, or none
+   * (`preparePiProfileExec`, pi-profile.ts): in capture mode the harness home is the
+   * worktree's, so the profile and settings there are whoever's session delivered last. What
+   * is there is moved aside, never deleted, then the owner's profile is written. After the
+   * relocation, so it lands where pi reads: beside the mounted harness home in the co-located
+   * store, through exec in capture mode. Not best-effort: any failure stops the launch, since
+   * pi would otherwise run on another person's profile, or on the owner's half delivered.
+   */
+  readonly deliverPiProfile: (
+    session: Session,
+    project: Project,
+    workspace: WorkspaceRef,
+    mcpOf: string | null,
+    as?: PersonExec,
+  ) => Effect.Effect<undefined, LaunchStepFailedError>;
+}
 
-/**
- * A person's skills and pi profile, delivered into a workspace.
- */
-export const makeSkillsDelivery = (deps: SkillsDeliveryDeps) =>
-  Effect.gen(function* () {
-    const { withPersonalPiMcp, writeWorkspaceFiles } = deps;
+/** A person's skills and pi profile, delivered into a workspace. */
+export class SkillsDelivery extends Context.Service<SkillsDelivery, SkillsDeliveryShape>()(
+  "@mend/sessions/engine/provisioning/SkillsDelivery",
+) {
+  static readonly make: Effect.Effect<
+    SkillsDeliveryShape,
+    never,
+    | PersonalMcpDelivery
+    | WorkspaceFiles
+    | SealantClient
+    | SkillsRepo
+    | PiProfilesRepo
+    | SessionPrincipals
+    | ExecutorPickups
+  > = Effect.gen(function* () {
+    const { withPersonalPiMcp } = yield* PersonalMcpDelivery;
+    const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-
     const sealant = yield* SealantClient;
-
     const skillsRepo = yield* SkillsRepo;
-
     const piProfiles = yield* PiProfilesRepo;
-
     const { capture } = yield* SessionPrincipals;
-
     const { execAsPerson } = yield* ExecutorPickups;
 
     /**
@@ -279,7 +330,51 @@ export const makeSkillsDelivery = (deps: SkillsDeliveryDeps) =>
       ).pipe(Effect.mapError((error) => piProfileNotDelivered(error.message)));
     });
 
-    return { deliverSkillsToWorkspace, deliverPiProfile };
+    return SkillsDelivery.of({ deliverSkillsToWorkspace, deliverPiProfile });
   });
-
-export type SkillsDelivery = Effect.Success<ReturnType<typeof makeSkillsDelivery>>;
+  static readonly layerNoDeps: Layer.Layer<
+    SkillsDelivery,
+    never,
+    | PersonalMcpDelivery
+    | WorkspaceFiles
+    | SealantClient
+    | SkillsRepo
+    | PiProfilesRepo
+    | SessionPrincipals
+    | ExecutorPickups
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    SkillsDelivery,
+    never,
+    | SealantClient
+    | SkillsRepo
+    | PiProfilesRepo
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | ResourceStatusReads
+    | RemovalFencesRepo
+    | ProjectServiceRecipesRepo
+    | HarnessLayoutsRepo
+    | SecretCipher
+    | McpServersRepo
+    | (
+        | SessionsRepo
+        | SessionScopeRegistry
+        | DeploymentConfig
+        | OrganizationSettingsRepo
+        | CaptureRuntime
+        | NetworkConfig
+      )
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ExecutorPickups.layer,
+          WorkspaceFiles.layer,
+          PersonalMcpDelivery.layer,
+          SessionPrincipals.layer,
+        ),
+      ),
+    ),
+  );
+}

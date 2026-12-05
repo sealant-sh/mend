@@ -100,7 +100,7 @@ import { LegacyBenchReadOnlyError, SessionNotLiveError } from "../errors.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
 import { isLegacyBench } from "../workspace-services.ts";
@@ -217,7 +217,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | ForwardAdapter
     | ExecutorWiring
     | ServiceLifecycles
-    | WorkspaceProvisioning
+    | WorkspaceFiles
     | SessionLiveness
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -233,7 +233,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     const forwardAdapter = yield* ForwardAdapter;
     const { renewWorkspaceLease } = yield* ExecutorWiring;
     const { withServiceLifecycle, readServiceView } = yield* ServiceLifecycles;
-    const { workspaceForSupportingProcess } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const { serviceIsLive } = yield* SessionLiveness;
 
     const getOrCreateService = Effect.fnUntraced(function* (
@@ -563,7 +563,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
     | ForwardAdapter
     | ExecutorWiring
     | ServiceLifecycles
-    | WorkspaceProvisioning
+    | WorkspaceFiles
     | SessionLiveness
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -641,7 +641,7 @@ export class ServiceRecords extends Context.Service<ServiceRecords, ServiceRecor
       Layer.provide(
         Layer.mergeAll(
           ExecutorWiring.layer,
-          WorkspaceProvisioning.layer,
+          WorkspaceFiles.layer,
           ServiceLifecycles.layer,
           SessionLiveness.layer,
         ),

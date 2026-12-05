@@ -1,8 +1,29 @@
 import * as path from "node:path";
 
-import { SessionsRepo, AgentMemoryRepo, SessionProcessesRepo } from "@mend/db";
+import {
+  SessionsRepo,
+  AgentMemoryRepo,
+  SessionProcessesRepo,
+  type OrganizationSettingsRepo,
+  type UserGitAuthorRepo,
+  type RemovalFencesRepo,
+  type ProjectServiceRecipesRepo,
+  type SessionChannelTokensRepo,
+  type HotWorkspacesRepo,
+  type ProjectsRepo,
+  type UserAgentLoginsRepo,
+  type OrganizationsRepo,
+  type SessionHistoryRepo,
+  type HarnessLayoutsRepo,
+} from "@mend/db";
 import { type Project, type Session } from "@mend/domain/workbench";
-import { SealantClient, type WorkspaceRef } from "@mend/sealant";
+import { type NetworkConfig } from "@mend/network";
+import {
+  SealantClient,
+  type WorkspaceRef,
+  type SealantPlatformError,
+  type PersonLayoutPlatform,
+} from "@mend/sealant";
 import {
   harnessHomePathOf,
   processStatePathOf,
@@ -10,9 +31,11 @@ import {
   listCaptureFiles,
   BlobStore,
   readCaptureFileBytes,
+  type DeploymentConfig,
 } from "@mend/store";
-import { Effect, Cause, Clock, Option } from "effect";
+import { Effect, Cause, Clock, Option, Context, Layer } from "effect";
 
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
 import {
   withholdCodexThreadsExec,
   codexMemoryMayStayOn,
@@ -29,6 +52,7 @@ import {
   CARRIED_INCOMING,
   parseCarryOutcomes,
 } from "../../codex-memory.ts";
+import { type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { PEOPLE_DIR } from "../../harness-layout.ts";
 import { launchesCodex } from "../../harness-seeds.ts";
 import {
@@ -38,12 +62,18 @@ import {
 } from "../../harness-state.ts";
 import { personSavedPathOf } from "../../person-deliveries.ts";
 import { conversationFilesOf, personalPlaceOf } from "../../person-readers.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import { type SessionRepository } from "../../session-repository.ts";
+import { type WorkspaceFileError } from "../../workspace-file-error.ts";
 import { type PersonExec } from "../executors.ts";
 import { CapturedHomes } from "../executors/captured-homes.ts";
 import { ExecutorPickups } from "../executors/pickups.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
-import type { WorkspaceFiles } from "./workspace-files.ts";
+import { WorkspaceFiles } from "./workspace-files.ts";
 
 /** Said when another person's session holds the same conversation (review of mend#567). */
 const PRE_RELEASE_COPY_REFUSED_WORDS =
@@ -53,32 +83,83 @@ const PRE_RELEASE_COPY_REFUSED_WORDS =
 const preReleaseTooLargeWords = (bytes: number) =>
   `conversation from before per-person homes not copied · ${Math.ceil(bytes / (1024 * 1024))} MB is over the 64 MB a start copies`;
 
-export type ConversationCarriesDeps = Pick<WorkspaceFiles, "writeWorkspaceFiles">;
+/** Conversations carried between homes: other people's Codex threads withheld, a person's own Codex conversations carried in, and a conversation from before the per-person layout copied over. */
+export interface ConversationCarriesShape {
+  /**
+   * Codex's memory (docs/adr/0009, "Codex"): the person's own Codex conversations on the
+   * project, laid into this session's home before Codex starts. In full, the few Codex would
+   * summarise and has not; as stubs, the ones it has summarised, so it keeps their summaries.
+   * Never a conversation already in the home that Mend did not carry, and never one from this
+   * worktree in capture mode, whose sessions share the home.
+   */
+  readonly carryCodexConversations: (
+    session: Session,
+    project: Project,
+    workspace: WorkspaceRef,
+    as?: PersonExec,
+  ) => Effect.Effect<string[], WorkspaceFileError | SealantPlatformError>;
+  /**
+   * Capture mode, before a Codex starts in a worktree's home that is the launcher's (a launch,
+   * or a later run in their own executor): every conversation there that is not the
+   * launcher's comes out of Codex's memory (`CODEX_WITHHOLD_PROGRAM`), or Codex would
+   * summarise other people's conversations into the launcher's memory at its next turn. The
+   * launcher's own: their sessions' conversations in this worktree and what this launch
+   * carried. When that cannot be done (no node, no `node:sqlite`, a renamed state database, a
+   * database another Codex held past the wait), this launch's Codex starts with its memory
+   * off. Answers whether it may keep it on. A join never comes here.
+   */
+  readonly withholdCodexThreads: (
+    session: Session,
+    workspace: WorkspaceRef,
+    argv: readonly string[],
+    carried: readonly string[],
+  ) => Effect.Effect<boolean>;
+  /**
+   * A session's conversation from before its worktree ran per person (docs/adr/0016, decision
+   * 14): when it resumes in a person executor and its owner's saved directory does not hold
+   * it, its files are copied by exact provider session id from the worktree's last
+   * `shared`-layout capture (the final flush of the last shared executor) into their `P`, only
+   * where nothing is. Nothing is moved or deleted: the old captures keep it. Never fails the
+   * start; a copy that cannot be made is said in the log.
+   */
+  readonly copyPreReleaseConversation: (
+    session: Session,
+    workspace: WorkspaceRef,
+    as: PersonExec,
+    harness: string,
+    providerSessionId: string | null,
+  ) => Effect.Effect<void>;
+}
 
-/**
- * Conversations carried between homes: other people's Codex threads withheld, a person's own Codex
- * conversations carried in, and a conversation from before the per-person layout copied over.
- */
-export const makeConversationCarries = (deps: ConversationCarriesDeps) =>
-  Effect.gen(function* () {
-    const { writeWorkspaceFiles } = deps;
+/** Conversations carried between homes: other people's Codex threads withheld, a person's own Codex conversations carried in, and a conversation from before the per-person layout copied over. */
+export class ConversationCarries extends Context.Service<
+  ConversationCarries,
+  ConversationCarriesShape
+>()("@mend/sessions/engine/provisioning/ConversationCarries") {
+  static readonly make: Effect.Effect<
+    ConversationCarriesShape,
+    never,
+    | WorkspaceFiles
+    | SealantClient
+    | SessionsRepo
+    | AgentMemoryRepo
+    | SessionProcessesRepo
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorPickups
+    | CapturedHomes
+  > = Effect.gen(function* () {
+    const { writeWorkspaceFiles } = yield* WorkspaceFiles;
 
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
     const clock = yield* Clock.Clock;
-
     const sealant = yield* SealantClient;
-
     const sessions = yield* SessionsRepo;
-
     const agentMemory = yield* AgentMemoryRepo;
-
     const processes = yield* SessionProcessesRepo;
-
     const { capture } = yield* SessionPrincipals;
-
     const { noteLaunchWords } = yield* SessionWords;
-
     const { execAsPerson } = yield* ExecutorPickups;
     const { inOneReadPass } = yield* CapturedHomes;
 
@@ -444,7 +525,64 @@ export const makeConversationCarries = (deps: ConversationCarriesDeps) =>
         ),
     );
 
-    return { carryCodexConversations, withholdCodexThreads, copyPreReleaseConversation };
+    return ConversationCarries.of({
+      carryCodexConversations,
+      withholdCodexThreads,
+      copyPreReleaseConversation,
+    });
   });
-
-export type ConversationCarries = Effect.Success<ReturnType<typeof makeConversationCarries>>;
+  static readonly layerNoDeps: Layer.Layer<
+    ConversationCarries,
+    never,
+    | WorkspaceFiles
+    | SealantClient
+    | SessionsRepo
+    | AgentMemoryRepo
+    | SessionProcessesRepo
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorPickups
+    | CapturedHomes
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    ConversationCarries,
+    never,
+    | SealantClient
+    | SessionsRepo
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | ResourceStatusReads
+    | RemovalFencesRepo
+    | ProjectServiceRecipesRepo
+    | ProjectsRepo
+    | OrganizationsRepo
+    | SessionRepository
+    | HotWorkspacesRepo
+    | CaptureDrainPolicy
+    | AgentMemoryRepo
+    | SessionProcessesRepo
+    | ResourceRuntime
+    | UserAgentLoginsRepo
+    | SessionHistoryRepo
+    | PersonLayoutPlatform
+    | HarnessLayoutConfig
+    | HarnessLayoutsRepo
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          WorkspaceFiles.layer,
+          ExecutorPickups.layer,
+          SessionWords.layer,
+          CapturedHomes.layer,
+        ),
+      ),
+    ),
+  );
+}

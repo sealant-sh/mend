@@ -89,7 +89,7 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { SessionLaunches } from "../launches.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { planKey } from "../service-starts.ts";
 import { ServiceAttempts } from "../service-starts/service-attempts.ts";
 import { ServiceDependencies } from "../service-starts/service-dependencies.ts";
@@ -135,7 +135,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ForwardAdapter
     | ExecutorLayouts
     | ServiceLifecycles
-    | WorkspaceProvisioning
+    | WorkspaceFiles
     | ServiceRecipes
     | ProcessExits
     | ServiceRecords
@@ -163,7 +163,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     const forwardAdapter = yield* ForwardAdapter;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
     const { withServiceLifecycle } = yield* ServiceLifecycles;
-    const { workspaceForSupportingProcess } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const { recipePlanOf } = yield* ServiceRecipes;
     const { closeProcessPty, notStopped, markProcessExited } = yield* ProcessExits;
     const { bindServiceForward, recordReadiness } = yield* ServiceRecords;
@@ -551,7 +551,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | ForwardAdapter
     | ExecutorLayouts
     | ServiceLifecycles
-    | WorkspaceProvisioning
+    | WorkspaceFiles
     | ServiceRecipes
     | ProcessExits
     | ServiceRecords
@@ -644,7 +644,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
-          WorkspaceProvisioning.layer,
+          WorkspaceFiles.layer,
           ExecutorLayouts.layer,
           ServiceAttempts.layer,
           ServiceDependencies.layer,

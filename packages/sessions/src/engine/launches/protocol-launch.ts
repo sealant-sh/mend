@@ -41,7 +41,7 @@ import { CaptureHarvests } from "../executors/capture-harvests.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import { SessionBusyError, CapturesNotSavedError, HarnessUnsupportedError } from "../refusals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { isLegacyBench } from "../workspace-services.ts";
@@ -88,7 +88,7 @@ export const makeProtocolLaunches = (deps: ProtocolLaunchesDeps) =>
     const { settleRunsOfSettled } = yield* SessionRunWrites;
     const { harnessStateFor } = yield* CaptureHarvests;
 
-    const { undeliveredImportOf } = yield* WorkspaceProvisioning;
+    const { undeliveredImportOf } = yield* ConversationStarts;
 
     const { refuseSteeringAt } = yield* SteeringRefusals;
     const { retainedWorkspaceAvailable, agentIsLive } = yield* SessionLiveness;

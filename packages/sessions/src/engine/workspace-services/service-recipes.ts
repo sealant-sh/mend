@@ -93,7 +93,7 @@ import { SessionRepository } from "../../session-repository.ts";
 import { type WorktreeReads } from "../../worktree-reads.ts";
 import { ServiceStartError, SessionNotLiveError } from "../errors.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 
 /** A session's declared Services: its worktree's `mend.toml` and the project's recipes, and the plans and preview addresses they give. */
@@ -175,17 +175,13 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
   static readonly make: Effect.Effect<
     ServiceRecipesShape,
     never,
-    | PreviewUrls
-    | SessionsRepo
-    | ProjectServiceRecipesRepo
-    | SessionRepository
-    | WorkspaceProvisioning
+    PreviewUrls | SessionsRepo | ProjectServiceRecipesRepo | SessionRepository | WorkspaceFiles
   > = Effect.gen(function* () {
     const previewUrls = yield* PreviewUrls;
     const sessions = yield* SessionsRepo;
     const projectRecipes = yield* ProjectServiceRecipesRepo;
     const sessionRepo = yield* SessionRepository;
-    const { workspaceForSupportingProcess, readWorkspaceMendToml } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess, readWorkspaceMendToml } = yield* WorkspaceFiles;
 
     /**
      * The copy of a session's worktree Mend reads: beside this process when the deployment
@@ -301,11 +297,7 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
   static readonly layerNoDeps: Layer.Layer<
     ServiceRecipes,
     never,
-    | PreviewUrls
-    | SessionsRepo
-    | ProjectServiceRecipesRepo
-    | SessionRepository
-    | WorkspaceProvisioning
+    PreviewUrls | SessionsRepo | ProjectServiceRecipesRepo | SessionRepository | WorkspaceFiles
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     ServiceRecipes,
@@ -377,6 +369,6 @@ export class ServiceRecipes extends Context.Service<ServiceRecipes, ServiceRecip
       )
     | PreviewUrls
   > = memoizedLayer(() =>
-    this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(WorkspaceProvisioning.layer))),
+    this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(WorkspaceFiles.layer))),
   );
 }

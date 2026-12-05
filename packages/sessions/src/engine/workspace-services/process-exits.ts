@@ -81,7 +81,7 @@ import { SessionGates } from "../capture/session-gates.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { notStoppedWords, refusalWordsIn, PTY_CLOSE_RETRY } from "../workspace-services.ts";
 import { TerminalTurns } from "./terminal-turns.ts";
@@ -159,7 +159,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | ExecutorIdentity
     | SessionGates
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | PersonDeliveries
     | TerminalTurns
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
@@ -179,7 +179,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { stopTailsSettled } = yield* SessionGates;
     const { layoutSteps, conversationSteps } = yield* ExecutorLayouts;
-    const { peopleLiveIn, scrubOpencodeAs } = yield* WorkspaceProvisioning;
+    const { peopleLiveIn, scrubOpencodeAs } = yield* PersonDeliveries;
     const { terminalTypedAt } = yield* TerminalTurns;
 
     /** Processes whose close the platform refused, still recorded live (`notStopped`). */
@@ -434,7 +434,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
     | ExecutorIdentity
     | SessionGates
     | ExecutorLayouts
-    | WorkspaceProvisioning
+    | PersonDeliveries
     | TerminalTurns
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -510,7 +510,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
         Layer.mergeAll(
           SessionPrincipals.layer,
           ExecutorLayouts.layer,
-          WorkspaceProvisioning.layer,
+          PersonDeliveries.layer,
           ExecutorIdentity.layer,
           SessionGates.layer,
           TerminalTurns.layer,

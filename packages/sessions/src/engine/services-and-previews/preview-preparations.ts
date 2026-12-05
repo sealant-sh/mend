@@ -108,7 +108,7 @@ import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionLaunches } from "../launches.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { PLAN_REFUSAL_WORDS, WORKSPACE_STOP } from "../service-starts.ts";
 import { ServicePlanRuns } from "../service-starts/service-plan-runs.ts";
 import { ServiceStops } from "../service-starts/service-stops.ts";
@@ -216,7 +216,7 @@ export class PreviewPreparations extends Context.Service<
     | ExecutorLayouts
     | ExecutorWiring
     | ServiceLifecycles
-    | WorkspaceProvisioning
+    | WorkspaceFiles
     | ServiceRecipes
     | ServiceRecords
     | ServicePlanRuns
@@ -239,7 +239,7 @@ export class PreviewPreparations extends Context.Service<
     const { retirementRefusalFor } = yield* ExecutorLayouts;
     const { setupRunner } = yield* ExecutorWiring;
     const { withServiceLifecycle } = yield* ServiceLifecycles;
-    const { workspaceForSupportingProcess } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const { declarationsOf, mendTomlOf, recipePlanFrom, worktreeCopyOf } = yield* ServiceRecipes;
     const { liveServiceNamed } = yield* ServiceRecords;
     const { runServiceRecipe, beginRecipePlan } = yield* ServicePlanRuns;
@@ -628,7 +628,7 @@ export class PreviewPreparations extends Context.Service<
     | ExecutorLayouts
     | ExecutorWiring
     | ServiceLifecycles
-    | WorkspaceProvisioning
+    | WorkspaceFiles
     | ServiceRecipes
     | ServiceRecords
     | ServicePlanRuns
@@ -720,7 +720,7 @@ export class PreviewPreparations extends Context.Service<
           ServiceRecipes.layer,
           ServiceRecords.layer,
           ServicePlanRuns.layer,
-          WorkspaceProvisioning.layer,
+          WorkspaceFiles.layer,
           ServiceLifecycles.layer,
           ServiceStops.layer,
           ExecutorWiring.layer,

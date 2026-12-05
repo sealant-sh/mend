@@ -80,7 +80,7 @@ import { type WorktreeReads } from "../../worktree-reads.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { type SwitchStep } from "../conversation-state.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import { SessionBusyError } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 
@@ -128,7 +128,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     | ProjectsRepo
     | OrganizationsRepo
     | ExecutorIdentity
-    | WorkspaceProvisioning
+    | ConversationStarts
     | EventPublisher
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -140,7 +140,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     const projects = yield* ProjectsRepo;
     const organizations = yield* OrganizationsRepo;
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
-    const { takeConversation } = yield* WorkspaceProvisioning;
+    const { takeConversation } = yield* ConversationStarts;
     const publisher = yield* EventPublisher;
 
     /**
@@ -289,7 +289,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
     | ProjectsRepo
     | OrganizationsRepo
     | ExecutorIdentity
-    | WorkspaceProvisioning
+    | ConversationStarts
     | EventPublisher
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -364,7 +364,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
       )
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
-      Layer.provide(Layer.mergeAll(ExecutorIdentity.layer, WorkspaceProvisioning.layer)),
+      Layer.provide(Layer.mergeAll(ExecutorIdentity.layer, ConversationStarts.layer)),
     ),
   );
 }

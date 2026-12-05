@@ -16,6 +16,19 @@ import {
   ProjectsRepo,
   WorktreesRepo,
   HarnessLayoutsRepo,
+  type UserDotfilesRepo,
+  type InstanceRolesRepo,
+  type SessionChannelTokensRepo,
+  type UserGitAuthorRepo,
+  type SetupRunsRepo,
+  type McpServersRepo,
+  type DopplerRepo,
+  type HotWorkspacesRepo,
+  type UserAgentLoginsRepo,
+  type OrganizationSettingsRepo,
+  type SessionHistoryRepo,
+  type AgentMemoryRepo,
+  type SessionProcessesRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -41,6 +54,7 @@ import {
   isBoatLaunchRefusalCode,
   type LinuxIdentity,
 } from "@mend/domain/workbench";
+import { type NetworkConfig } from "@mend/network";
 import {
   type LoginProvider,
   SealantPlatformError,
@@ -55,6 +69,9 @@ import {
   worktreePathOf,
   refuseRemoteCredentials,
   SecretCipher,
+  type DotfilesStore,
+  type SourcePolicy,
+  type DeploymentConfig,
 } from "@mend/store";
 import {
   type WorkspaceCredentialsOptions,
@@ -65,7 +82,7 @@ import {
   antigravity,
   opencode,
 } from "@sealant/sdk";
-import { Effect, Cause, Result, Option } from "effect";
+import { Effect, Cause, Result, Option, Context, Layer } from "effect";
 
 import { brokeredForLaunch, configuredPolicyMirrors } from "../../access-policy-enforcement.ts";
 import {
@@ -79,7 +96,12 @@ import {
   revocationsToCarry,
   AccessPolicyStore,
 } from "../../access-policy.ts";
-import { DotfilesResolveError } from "../../dotfiles.ts";
+import { type CaptureDrainPolicy, type CaptureRuntime } from "../../capture-runtime.ts";
+import {
+  DotfilesResolveError,
+  type DotfilesCloner,
+  type ResolvedDotfilesArchive,
+} from "../../dotfiles.ts";
 import {
   executorScopeOf,
   WORKSPACE_SESSION_SOCKET,
@@ -95,19 +117,26 @@ import {
   nextCreateAttempts,
   personCreateAttempts,
   createLoginRefusal,
+  type HarnessLayoutConfig,
 } from "../../harness-layout-steps.ts";
 import { HARNESS_UPDATES_OFF_ENV, NO_PAGER_ENV } from "../../harness-seeds.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { DOTFILES_NOT_ON_BOAT_SHARED } from "../../person-deliveries.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type SessionRepository } from "../../session-repository.ts";
 import { SESSION_SOCKET_MOUNT_PATH } from "../../session-socket.ts";
 import { mergeSkillLibraries, materializeSkills } from "../../skills.ts";
 import { CaptureLaunchSetup } from "../capture/launch-setup.ts";
+import { type SessionLaunchSetupError } from "../errors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
+import { type LaunchRefusedError, type LaunchStepFailedError } from "../refusals.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
-import type { ExecutorPrep } from "./executor-prep.ts";
-import type { PersonDotfiles } from "./person-dotfiles.ts";
+import { ExecutorPrep } from "./executor-prep.ts";
+import { PersonDotfiles } from "./person-dotfiles.ts";
 import { logSkillsVacated } from "./skills-delivery.ts";
 
 /** Credentials ride connected accounts (references only); harness picks image behavior. */
@@ -279,65 +308,194 @@ export const withDotfilesNotApplied = (
 /** Where a linked project is bound inside the workspace (ADR-0001). */
 export const linkedProjectMountPath = (name: string) => `/workspace/repos/${name}`;
 
-export type WorkspaceCreatesDeps = Pick<
-  PersonDotfiles,
-  "dotfilesNotPerPerson" | "resolveDotfiles"
-> &
-  Pick<ExecutorPrep, "prepareExecutor">;
+/** Making a session's workspace: its mounts, linked projects, environment, secrets and capture wiring resolved, the workspace created, and its executor prepared. */
+export interface WorkspaceCreatesShape {
+  /**
+   * The one gate in front of what a co-located workspace mounts (docs/GIT-ACCESS.md,
+   * "Credentials in repository URLs"): the project's store, every selected reference and every
+   * linked project's store, git config included, must hold no login, token or include, or the
+   * caller is refused with the message a person may read, the commands in the server log.
+   * Every path that hands a workspace a worktree calls it before it does: a new workspace
+   * (`provisionWorkspace`: a launch, a resume, a join, a standby warming), the claim of a
+   * standby at provision, and the adoption of a claimed standby at launch (review 6 of
+   * mend#640). Capture mode mounts none of them: it passes.
+   */
+  readonly refuseWorkspaceRepositories: (
+    project: Project,
+    ownerUserId: string | null,
+  ) => Effect.Effect<void, DotfilesResolveError>;
+  /**
+   * Create a live workspace over `worktree` — the create-time half of a launch, shared by
+   * the cold launch path and the hot-session prewarm. Resolves every create-fixed input
+   * (image, dotfiles, env, secrets, mounts), runs the credential ladder, executes
+   * custom-image setup commands, and wires the in-workspace helper + git transport.
+   * `onFailure` reports a readable message to the caller's ledger (session settle or pool
+   * row) before the error propagates.
+   */
+  readonly provisionWorkspace: (input: {
+    readonly project: Project;
+    readonly runtime: SessionRuntime | null;
+    readonly accessPolicy?: WorktreeAccessPolicyPin | null;
+    readonly purpose?: SessionPurpose | null;
+    readonly sessionId: SessionId;
+    readonly socketDir: string;
+    readonly shape: ReturnType<typeof platformShape>;
+    readonly ownerUserId: string | null;
+    readonly onFailure: (message: string, failure?: unknown) => Effect.Effect<void>;
+    readonly onCreated?: (workspace: WorkspaceRef) => Effect.Effect<void>;
+    readonly abandon?: (workspace: WorkspaceRef, message: string) => Effect.Effect<void>;
+    readonly deferPreparation?: boolean;
+    readonly warmHarness?: string;
+    readonly restoredFrom?: number | null;
+    readonly createKey?: { readonly key: string; readonly onAsking: Effect.Effect<void> };
+    readonly launchId: string;
+    readonly watchCreate?: (workspaceId: string) => Effect.Effect<void>;
+    readonly layout?: { readonly launch: LaunchLayout; readonly worktreeId: WorktreeId };
+    readonly standbyPerson?: Extract<LaunchLayout, { readonly layout: "person" }>;
+    readonly resources?: "none";
+  }) => Effect.Effect<
+    {
+      workspace: WorkspaceRef;
+      workspaceImage:
+        | {
+            readonly mode: "family";
+            readonly os: "fedora" | "arch" | "nix" | "ubuntu";
+            readonly packages: readonly string[];
+            readonly shell: "bash" | "zsh" | "fish";
+            readonly services: { readonly docker: boolean };
+            readonly screen: boolean;
+          }
+        | {
+            readonly mode: "custom";
+            readonly baseImage: string;
+            readonly packages: readonly string[];
+            readonly setupCommands: readonly string[];
+            readonly services: { readonly docker: boolean };
+          };
+      boatKey: "person" | "server" | "organization" | null;
+      setupSkippedFrom: number | null;
+      executorLayout: "shared" | "person";
+      layoutFallback: string | null;
+      remoteSsh: "owner" | "not-taken" | "unbound";
+      createdWith: undefined;
+      opencodeRestored: readonly LinuxIdentity[];
+      environmentManifest: {
+        environmentRevision: number;
+        environmentVariableNames: string[];
+        secretRevision: number;
+        secretNames: string[];
+        clusterBindingRevision: number;
+        clusterBindingNames: string[];
+        clusterServiceAccount: string | null;
+      };
+      dotfiles: {
+        repository: { url: string; ref: string | null } | null;
+        snapshotSha: string | null;
+        notApplied: readonly {
+          readonly source: "repository" | "snapshot";
+          readonly reason: string;
+        }[];
+      };
+      personDotfiles: ResolvedDotfilesArchive[];
+      referenceMounts: SessionReferenceMount[];
+      extraMounts: SessionExtraMount[];
+    },
+    | DotfilesResolveError
+    | LaunchRefusedError
+    | SealantPlatformError
+    | SessionLaunchSetupError
+    | LaunchStepFailedError
+  >;
+  /**
+   * Bind every linked project's worktree at its mount path (ADR-0001). Best-effort per
+   * link: a worktree that no longer exists leaves that path unbound and a warning, never a
+   * failed launch — the session's own repository is unaffected.
+   */
+  readonly bindLinkedProjects: (
+    workspace: WorkspaceRef,
+    project: Project,
+    ownerUserId: string | null,
+  ) => Effect.Effect<void>;
+  /**
+   * What mounts at `/workspace/home/<name>`: the operator's host mounts, then the organization
+   * folders the project selected (docs/adr/0003-organizations-and-tenancy.md). Both share one
+   * shape; a folder's host path is its directory in the store.
+   */
+  readonly declaredMountsOf: (
+    project: Project,
+  ) => Effect.Effect<{ name: string; hostPath: string; readOnly: boolean }[]>;
+  /**
+   * The project's links with their projects, as the session owner may use them
+   * (docs/adr/0003): a link to a vanished project, a project in another organization, or one
+   * the owner cannot see (a teammate's private project, say) is skipped with a warning, and
+   * the session runs without that mount. Checked at every provision, claim and restore, so
+   * access that changed after the link was made is honored.
+   */
+  readonly resolveLinkedProjects: (
+    project: Project,
+    ownerUserId: string | null,
+  ) => Effect.Effect<{ readonly link: ProjectLink; readonly linked: Project }[]>;
+}
 
-/**
- * Making a session's workspace: its mounts, linked projects, environment, secrets and capture
- * wiring resolved, the workspace created, and its executor prepared.
- */
-export const makeWorkspaceCreates = (deps: WorkspaceCreatesDeps) =>
-  Effect.gen(function* () {
-    const { dotfilesNotPerPerson, prepareExecutor, resolveDotfiles } = deps;
-
+/** Making a session's workspace: its mounts, linked projects, environment, secrets and capture wiring resolved, the workspace created, and its executor prepared. */
+export class WorkspaceCreates extends Context.Service<WorkspaceCreates, WorkspaceCreatesShape>()(
+  "@mend/sessions/engine/provisioning/WorkspaceCreates",
+) {
+  static readonly make: Effect.Effect<
+    WorkspaceCreatesShape,
+    never,
+    | PersonDotfiles
+    | ExecutorPrep
+    | SealantClient
+    | SessionsRepo
+    | BoatKeysRepo
+    | SkillsRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | OrganizationsRepo
+    | FoldersRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | SecretCipher
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionPrincipals
+    | CaptureLaunchSetup
+    | ExecutorLayouts
+    | ExecutorWiring
+  > = Effect.gen(function* () {
+    const { dotfilesNotPerPerson, resolveDotfiles } = yield* PersonDotfiles;
+    const { prepareExecutor } = yield* ExecutorPrep;
     const sealant = yield* SealantClient;
-
     const sessions = yield* SessionsRepo;
-
     const boatKeys = yield* BoatKeysRepo;
-
     const skillsRepo = yield* SkillsRepo;
-
     const projects = yield* ProjectsRepo;
-
     const worktreesRepo = yield* WorktreesRepo;
-
     const references = yield* ReferencesRepo;
-
     const projectMounts = yield* ProjectMountsRepo;
-
     const projectLinks = yield* ProjectLinksRepo;
-
     const organizations = yield* OrganizationsRepo;
-
     const foldersRepo = yield* FoldersRepo;
-
     const policyStore = yield* AccessPolicyStore;
-
     const launchSockets = yield* LaunchExecutorSockets;
-
     const projectEnvironment = yield* ProjectEnvironmentRepo;
-
     const projectSecrets = yield* ProjectSecretsRepo;
-
     const projectClusterBindings = yield* ProjectClusterBindingsRepo;
-
     const secretCipher = yield* SecretCipher;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
-
     const personPlatform = yield* PersonLayoutPlatform;
-
     const { mendOrigin, capture, captureStoreOn } = yield* SessionPrincipals;
-
     const { sessionChannelLaunchEnv, captureSourceFor } = yield* CaptureLaunchSetup;
-
     const { layoutSteps } = yield* ExecutorLayouts;
     const { restrictedAutoHosts } = yield* ExecutorWiring;
 
@@ -1332,13 +1490,101 @@ export const makeWorkspaceCreates = (deps: WorkspaceCreatesDeps) =>
       } satisfies CaptureOwnerMap;
     });
 
-    return {
+    return WorkspaceCreates.of({
       refuseWorkspaceRepositories,
       provisionWorkspace,
       bindLinkedProjects,
       declaredMountsOf,
       resolveLinkedProjects,
-    };
+    });
   });
-
-export type WorkspaceCreates = Effect.Success<ReturnType<typeof makeWorkspaceCreates>>;
+  static readonly layerNoDeps: Layer.Layer<
+    WorkspaceCreates,
+    never,
+    | PersonDotfiles
+    | ExecutorPrep
+    | SealantClient
+    | SessionsRepo
+    | BoatKeysRepo
+    | SkillsRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | OrganizationsRepo
+    | FoldersRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | SecretCipher
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionPrincipals
+    | CaptureLaunchSetup
+    | ExecutorLayouts
+    | ExecutorWiring
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    WorkspaceCreates,
+    never,
+    | SealantClient
+    | BoatKeysRepo
+    | SkillsRepo
+    | ProjectsRepo
+    | WorktreesRepo
+    | ReferencesRepo
+    | ProjectMountsRepo
+    | ProjectLinksRepo
+    | OrganizationsRepo
+    | FoldersRepo
+    | AccessPolicyStore
+    | ProjectEnvironmentRepo
+    | ProjectSecretsRepo
+    | ProjectClusterBindingsRepo
+    | SecretCipher
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | SourcePolicy
+    | InstanceRolesRepo
+    | HarnessLayoutConfig
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | ResourceRuntime
+    | CaptureDrainPolicy
+    | SetupRunsRepo
+    | McpServersRepo
+    | DopplerRepo
+    | HotWorkspacesRepo
+    | SessionRepository
+    | UserAgentLoginsRepo
+    | (
+        | SessionsRepo
+        | SessionScopeRegistry
+        | DeploymentConfig
+        | OrganizationSettingsRepo
+        | CaptureRuntime
+        | NetworkConfig
+      )
+    | SessionHistoryRepo
+    | AgentMemoryRepo
+    | SessionProcessesRepo
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          PersonDotfiles.layer,
+          ExecutorWiring.layer,
+          CaptureLaunchSetup.layer,
+          SessionPrincipals.layer,
+          ExecutorLayouts.layer,
+          ExecutorPrep.layer,
+        ),
+      ),
+    ),
+  );
+}

@@ -112,7 +112,8 @@ import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionLaunches } from "../launches.ts";
 import { interactiveShellArgv } from "../launches/launch-plan.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { WorkspaceRetiringError, type EngineRefusal } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
@@ -179,7 +180,8 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SessionWords
     | ExecutorLayouts
     | ExecutorWiring
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
     | ProcessExits
     | TerminalTurns
     | SessionReconciles
@@ -198,7 +200,8 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     const { resourceEnvOf } = yield* SessionWords;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
     const { renewWorkspaceLease } = yield* ExecutorWiring;
-    const { workspaceForSupportingProcess, startAsPerson } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
+    const { startAsPerson } = yield* PersonDeliveries;
     const { closeProcessPty } = yield* ProcessExits;
     const { terminalClients, terminalClosedAt, returnsPending, terminalTypedAt } =
       yield* TerminalTurns;
@@ -378,7 +381,8 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SessionWords
     | ExecutorLayouts
     | ExecutorWiring
-    | WorkspaceProvisioning
+    | WorkspaceFiles
+    | PersonDeliveries
     | ProcessExits
     | TerminalTurns
     | SessionReconciles
@@ -467,7 +471,8 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     this.layerNoDeps.pipe(
       Layer.provide(
         Layer.mergeAll(
-          WorkspaceProvisioning.layer,
+          WorkspaceFiles.layer,
+          PersonDeliveries.layer,
           ExecutorLayouts.layer,
           SessionWords.layer,
           ProcessExits.layer,

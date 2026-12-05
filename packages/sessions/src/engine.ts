@@ -92,8 +92,10 @@ import { WorktreeCreation } from "./engine/executors/worktree-creation.ts";
 import { HotPoolReconciles } from "./engine/hot-pool/hot-pool-reconciles.ts";
 import { SessionLaunches } from "./engine/launches.ts";
 import { SessionPrincipals } from "./engine/principals.ts";
-import { WorkspaceProvisioning } from "./engine/provisioning.ts";
-import { refuseUnsupportedProject } from "./engine/provisioning/session-repositories.ts";
+import {
+  refuseUnsupportedProject,
+  SessionRepositoryLinks,
+} from "./engine/provisioning/session-repositories.ts";
 import { AccessWindDown } from "./engine/recovery/access-wind-down.ts";
 import { RecoveryBootLayer } from "./engine/recovery/boot.ts";
 import { CaptureReaper } from "./engine/recovery/capture-reaper.ts";
@@ -241,7 +243,7 @@ const make: Effect.Effect<
   | PreReleaseMigration
   | ExecutorLayouts
   | Transcripts
-  | WorkspaceProvisioning
+  | SessionRepositoryLinks
   | SteeringRefusals
   | SessionLiveness
   | ServiceRecords
@@ -294,7 +296,7 @@ const make: Effect.Effect<
   const { migratePreReleaseMemory } = yield* PreReleaseMigration;
   const { layoutSteps } = yield* ExecutorLayouts;
   const { transcript } = yield* Transcripts;
-  const { listRepositories, addableProjects, addRepository } = yield* WorkspaceProvisioning;
+  const { listRepositories, addableProjects, addRepository } = yield* SessionRepositoryLinks;
   const { steeringRefusal } = yield* SteeringRefusals;
   const { stopSessionReachOf } = yield* SessionLiveness;
   const { addService } = yield* ServiceRecords;
@@ -649,7 +651,7 @@ export const SessionEngineNoDeps: Layer.Layer<
   | PreReleaseMigration
   | ExecutorLayouts
   | Transcripts
-  | WorkspaceProvisioning
+  | SessionRepositoryLinks
   | SteeringRefusals
   | SessionLiveness
   | ServiceRecords
@@ -704,7 +706,7 @@ export const SessionEngineLive: Layer.Layer<
           PreReleaseMigration.layer,
           ExecutorLayouts.layer,
           Transcripts.layer,
-          WorkspaceProvisioning.layer,
+          SessionRepositoryLinks.layer,
           SteeringRefusals.layer,
           SessionLiveness.layer,
           ServiceRecords.layer,

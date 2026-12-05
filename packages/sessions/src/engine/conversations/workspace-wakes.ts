@@ -96,7 +96,7 @@ import { LegacyBenchReadOnlyError, type SessionLaunchSetupError } from "../error
 import { SessionLaunches } from "../launches.ts";
 import { launchEndWords } from "../launches/fresh-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type EngineRefusal } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 
@@ -156,11 +156,11 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   static readonly make: Effect.Effect<
     WorkspaceWakesShape,
     never,
-    SessionsRepo | SessionProcessesRepo | WorkspaceProvisioning | ProcessWatch | SessionLaunches
+    SessionsRepo | SessionProcessesRepo | WorkspaceFiles | ProcessWatch | SessionLaunches
   > = Effect.gen(function* () {
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
-    const { workspaceForSupportingProcess } = yield* WorkspaceProvisioning;
+    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const { settleSession } = yield* ProcessWatch;
     const { launchInternal } = yield* SessionLaunches;
 
@@ -243,7 +243,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   static readonly layerNoDeps: Layer.Layer<
     WorkspaceWakes,
     never,
-    SessionsRepo | SessionProcessesRepo | WorkspaceProvisioning | ProcessWatch | SessionLaunches
+    SessionsRepo | SessionProcessesRepo | WorkspaceFiles | ProcessWatch | SessionLaunches
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     WorkspaceWakes,
@@ -324,7 +324,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
-        Layer.mergeAll(SessionLaunches.layer, ProcessWatch.layer, WorkspaceProvisioning.layer),
+        Layer.mergeAll(SessionLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer),
       ),
     ),
   );

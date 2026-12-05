@@ -48,7 +48,8 @@ import { ExecutorPickups } from "../executors/pickups.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
+import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
 import { WORKSPACE_STOP } from "../service-starts.ts";
 import { ServiceAttempts } from "../service-starts/service-attempts.ts";
 import { ServicePlanRuns } from "../service-starts/service-plan-runs.ts";
@@ -113,13 +114,9 @@ export const makeSocketApis = (deps: SocketApisDeps) =>
     const { readServiceView } = yield* ServiceLifecycles;
     const { bindTransportToOrigin, bridgeContexts } = yield* ExecutorWiring;
 
-    const {
-      keepMcpSignIn,
-      listRepositories,
-      addableProjects,
-      addRepository,
-      sessionRepositoryOrigins,
-    } = yield* WorkspaceProvisioning;
+    const { keepMcpSignIn } = yield* PersonalMcpDelivery;
+    const { listRepositories, addableProjects, addRepository, sessionRepositoryOrigins } =
+      yield* SessionRepositoryLinks;
 
     const { sessionDoppler, mayRunCommand } = yield* SessionAgentAccess;
     const { listServiceRecipes } = yield* ServiceRecipes;

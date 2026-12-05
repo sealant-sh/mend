@@ -11,8 +11,24 @@ import {
   ImportedConversationsRepo,
   SessionHistoryRepo,
   AgentConversationRepo,
+  type ImportedConversation,
+  type OrganizationSettingsRepo,
+  type SessionChannelTokensRepo,
+  type UserAgentLoginsRepo,
+  type OrganizationsRepo,
+  type UserGitAuthorRepo,
+  type RemovalFencesRepo,
+  type ProjectServiceRecipesRepo,
 } from "@mend/db";
-import { type SessionId } from "@mend/domain";
+import {
+  type SessionId,
+  type CheckpointId,
+  type AgentTurnId,
+  type Sha,
+  type SealantRunId,
+  type SessionProcessId,
+  type ContextSnapshotId,
+} from "@mend/domain";
 import {
   linuxHomeOf,
   type Session,
@@ -21,7 +37,11 @@ import {
   isConversationTranscript,
   type SessionProcess,
   type NativeHistorySeed,
+  type TurnBoundaryId,
+  type NativeSeedId,
+  type NativeFileRef,
 } from "@mend/domain/workbench";
+import { type NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
   type PlacedLogin,
@@ -29,9 +49,11 @@ import {
   PersonLayoutPlatform,
   type WorkspaceRef,
 } from "@mend/sealant";
-import { Effect, Schema } from "effect";
+import { type DeploymentConfig } from "@mend/store";
+import { Effect, Schema, Layer } from "effect";
 import * as Context from "effect/Context";
 
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
 import { claudePlanFileArgv } from "../../claude-plan-file.ts";
 import { CLAUDE_AGENT_HOOKS } from "../../claude-settings.ts";
 import {
@@ -40,16 +62,20 @@ import {
   type ConversationHarness,
   conversationDirOf,
   conversationHomeOf,
+  type ConversationReport,
 } from "../../conversation-home.ts";
-import { layoutRefused } from "../../harness-layout-steps.ts";
+import { layoutRefused, type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { processUserOf, savedDirOf } from "../../harness-layout.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { historyBindingPaths } from "../../history-binding.ts";
 import { nativeSeedProbeArgv, nativeHistoryReadArgv } from "../../native-fork-seed.ts";
 import { personPlacesOf } from "../../person-deliveries.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
 import { type PersonExec } from "../executors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorPickups } from "../executors/pickups.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
   type EngineRefusal,
@@ -57,8 +83,9 @@ import {
   LaunchStepFailedError,
   SessionBusyError,
 } from "../refusals.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
-import type { WorkspaceFiles } from "./workspace-files.ts";
+import { WorkspaceFiles } from "./workspace-files.ts";
 
 const nativeBootstrapRefused = (message: string) =>
   new LaunchRefusedError({ reason: "native-fork", message: message });
@@ -84,37 +111,278 @@ export const TakenAheadRef = Context.Reference<TakenAhead | null>("@mend/session
   defaultValue: () => null,
 });
 
-export type ConversationStartsDeps = Pick<WorkspaceFiles, "writeWorkspaceFiles">;
+/** Where a launch's conversation starts from: the session's conversation home, a native fork, an imported conversation, and taking a conversation over for a new process. */
+export interface ConversationStartsShape {
+  /**
+   * The one live agent process of a conversation (decision 6), taken by every start path in a
+   * person-layout executor: refused while a process the platform has not reported exited
+   * holds it, an unreachable executor's included, so nobody starts a second.
+   */
+  readonly takeConversation: (
+    sessionId: SessionId,
+    launchId: string,
+    replacedProcess: string | null,
+  ) => Effect.Effect<number, SessionBusyError>;
+  /**
+   * Scheduled prompts in a person-layout executor (docs/adr/0016, decision 6): a durable cron
+   * lives in the worktree and fires in whichever Claude process next holds its lock there, so
+   * only the worktree's change owner's own Claude processes run with crons on (the
+   * `personal` settings, the session-state switch only); anyone else's personal Claude
+   * processes get the `no-cron` settings, which a repository's `env` cannot turn back on. The
+   * settings go inline on the command line, so no file has to exist in the executor. A
+   * launch that names its own `--settings` is left as it is. A terminal Claude, root's
+   * included, also gets `CLAUDE_AGENT_HOOKS`.
+   */
+  readonly withClaudeSettings: (
+    session: Session,
+    argv: ReadonlyArray<string>,
+    runsAs: string | null,
+    terminal: boolean,
+    login: PlacedLogin | undefined,
+  ) => Effect.Effect<ReadonlyArray<string>>;
+  /**
+   * Whether a protocol agent of `session` runs in its conversation home in the executor of
+   * `launchId` (docs/adr/0016, decision 6): a Claude or Codex conversation in a person-layout
+   * executor that shared control is on for now, or that moved into `C` before (once shared
+   * from the move on, until the session ends, also once control is turned off). Null
+   * otherwise; with the flag off and nothing recorded, nothing is read.
+   */
+  readonly conversationOf: (
+    session: Session,
+    launchId: string | null,
+    terminal?: boolean,
+  ) => Effect.Effect<
+    | { harness: ConversationHarness; owner: string; move: boolean; revisionKey: string }
+    | { harness: ConversationHarness; owner: string; move: boolean; revisionKey?: never }
+    | null
+  >;
+  /** The session's imported conversation (SLNT-895) while its first agent has not started over it. */
+  readonly undeliveredImportOf: (session: Session) => Effect.Effect<ImportedConversation | null>;
+  /**
+   * The restart path of a once-shared conversation (decision 6): its next agent process, as
+   * `sender`, in the conversation home, with the conversation moved into `C` the first time.
+   * The sender's own user, home and logins come first (`startAsPerson`); then the hand-over:
+   * the seed staged beside the old process's stop, its take, `H`'s login released, the
+   * exchange, the sender's login written. What starts binds to the take's fence.
+   */
+  readonly startInConversation: (input: {
+    readonly session: Session;
+    readonly workspace: WorkspaceRef;
+    readonly launchId: string;
+    readonly conversation: {
+      readonly harness: ConversationHarness;
+      readonly owner: string;
+      readonly move: boolean;
+      readonly revisionKey?: string;
+    };
+    readonly sender: string;
+    /** The sender's own person environment (`processAs`). */
+    readonly personEnv: Readonly<Record<string, string>>;
+    readonly providerSessionId: string | null;
+    readonly model: string | null;
+    readonly stop: Effect.Effect<void, SealantPlatformError | EngineRefusal> | null;
+    /** The process `stop` ends, which the take is made from; null when none runs. */
+    readonly replacing?: string | null;
+    /** A hand-over's check at the stop (`HandOverCheck.stillQuiescent`). */
+    readonly beforeStop?: Effect.Effect<boolean>;
+  }) => Effect.Effect<
+    {
+      runsAs: string;
+      env: Readonly<Record<string, string>>;
+      resumePath: string | null;
+      moved: boolean;
+      staged: ConversationReport;
+      fence: number | null;
+      login: PlacedLogin | undefined;
+    },
+    SealantPlatformError | EngineRefusal
+  >;
+  /** Consume a retained seed only in the child's ordinary, isolated launch home. */
+  readonly prepareNativeFork: (
+    session: Session,
+    workspace: WorkspaceRef,
+    protocol: boolean,
+    conversationOwner: string | null,
+    resumePath: string | null,
+  ) => Effect.Effect<
+    | {
+        kind: "seed";
+        purpose: "rollback" | "fork";
+        cutoff:
+          | {
+              readonly provider: "codex";
+              readonly threadId: string;
+              readonly throughTurnId: string;
+              readonly historyMode: "legacy" | "paginated";
+            }
+          | {
+              readonly provider: "claude";
+              readonly sessionId: string;
+              readonly throughMessageId: string;
+            };
+        sourcePath: string;
+        childSessionId: string;
+      }
+    | { kind: "emptyOrigin"; purpose: "rollback"; childSessionId: string }
+    | undefined,
+    LaunchRefusedError | SealantPlatformError | LaunchStepFailedError
+  >;
+  /**
+   * A person's imported conversation (SLNT-895), written into this launch's harness home before
+   * its first agent starts, rewritten with every path for `/workspace/repo` and this home: the
+   * session's conversation home (`C`, seen as `H`) in the person layout, else the shared
+   * home. The agent then resumes the conversation by its own id. Undefined when the session
+   * holds none, or its first agent already started over it; a later launch resumes through
+   * the ordinary saved state.
+   */
+  readonly prepareImportedConversation: (
+    session: Session,
+    workspace: WorkspaceRef,
+    protocol: boolean,
+    conversationOwner: string | null,
+  ) => Effect.Effect<
+    { providerSessionId: string; resumePath: string | null } | undefined,
+    LaunchRefusedError
+  >;
+  /** The same native plan scope on launch, resume and surviving-pipe reattachment. */
+  readonly claudePlanFileFor: (
+    process: SessionProcess,
+  ) => Effect.Effect<
+    ((filePath: string, blockedPath: string) => Effect.Effect<boolean>) | undefined
+  >;
+  /** Claude initialize can acknowledge a prefix before writing the replacement transcript. */
+  readonly unusedHistoryReplacement: (session: Session) => Effect.Effect<
+    {
+      binding: {
+        readonly provider: "claude" | "codex";
+        readonly providerSessionId: string;
+        readonly ownerId: string;
+        readonly key: string;
+        readonly location: "holderHome" | "revisionHome";
+        readonly verifiedDigest: string;
+      };
+      boundary: {
+        readonly observedAt: Date;
+        readonly sessionId: SessionId;
+        readonly id: TurnBoundaryId;
+        readonly checkpointId: CheckpointId;
+        readonly selection: {
+          readonly model: string | null;
+          readonly effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+          readonly harness: "claude" | "codex" | "antigravity";
+          readonly interactionMode: "default" | "plan";
+          readonly speed?: "standard" | "fast";
+          readonly permissionMode?: "bypass" | "ask";
+        };
+        readonly anchor:
+          | { readonly kind: "turn"; readonly turnId: AgentTurnId }
+          | { readonly kind: "threadStart" }
+          | { readonly kind: "forkBase"; readonly sourceBoundaryId: TurnBoundaryId };
+        readonly nativeSeedId: NativeSeedId | null;
+        readonly reviewBase: { readonly sha: Sha; readonly ref: string };
+        readonly repositorySeed: {
+          readonly packs: readonly string[];
+          readonly objectFormat: "sha256" | "sha1";
+          readonly worktreeTree: Sha;
+          readonly indexTree: Sha;
+        } | null;
+        readonly record: { readonly runId: SealantRunId; readonly seq: bigint };
+        readonly revision: number;
+        readonly checkpointSha: Sha;
+        readonly gitHead: Sha;
+        readonly nativeObservedAt: Date;
+        readonly originProof?: {
+          readonly processId: SessionProcessId;
+          readonly beforeFirstDispatch: true;
+          readonly contextSnapshotId: ContextSnapshotId | null;
+        };
+      };
+    } | null,
+    LaunchRefusedError
+  >;
+  readonly boundNativePaths: (
+    workspace: WorkspaceRef,
+    root: string,
+    provider: ConversationHarness,
+    providerSessionId: string,
+    allowUnwritten?: boolean,
+  ) => Effect.Effect<
+    {
+      readonly nativePaths: ReadonlyArray<string>;
+      readonly nativeRefs: ReadonlyArray<NativeFileRef>;
+    },
+    LaunchRefusedError
+  >;
+  readonly deliverNativeBootstrap: (
+    seed: {
+      readonly manifest: NativeHistorySeed;
+      readonly files: ReadonlyArray<{ readonly relativePath: string; readonly content: string }>;
+    },
+    session: Session,
+    workspace: WorkspaceRef,
+    root: string,
+    nativeHome: string,
+    childSessionId: string,
+    purpose: "rollback" | "fork",
+    as?: PersonExec,
+  ) => Effect.Effect<
+    {
+      kind: "seed";
+      purpose: "rollback" | "fork";
+      cutoff:
+        | {
+            readonly provider: "codex";
+            readonly threadId: string;
+            readonly throughTurnId: string;
+            readonly historyMode: "legacy" | "paginated";
+          }
+        | {
+            readonly provider: "claude";
+            readonly sessionId: string;
+            readonly throughMessageId: string;
+          };
+      sourcePath: string;
+      childSessionId: string;
+    },
+    LaunchRefusedError | SealantPlatformError
+  >;
+}
 
-/**
- * Where a launch's conversation starts from: the session's conversation home, a native fork, an
- * imported conversation, and taking a conversation over for a new process.
- */
-export const makeConversationStarts = (deps: ConversationStartsDeps) =>
-  Effect.gen(function* () {
-    const { writeWorkspaceFiles } = deps;
-
+/** Where a launch's conversation starts from: the session's conversation home, a native fork, an imported conversation, and taking a conversation over for a new process. */
+export class ConversationStarts extends Context.Service<
+  ConversationStarts,
+  ConversationStartsShape
+>()("@mend/sessions/engine/provisioning/ConversationStarts") {
+  static readonly make: Effect.Effect<
+    ConversationStartsShape,
+    never,
+    | WorkspaceFiles
+    | SealantClient
+    | AgentConversationRepo
+    | SessionsRepo
+    | SessionHistoryRepo
+    | ImportedConversationsRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorLayouts
+    | ExecutorPickups
+  > = Effect.gen(function* () {
+    const { writeWorkspaceFiles } = yield* WorkspaceFiles;
     const sealant = yield* SealantClient;
-
     const conversations = yield* AgentConversationRepo;
-
     const sessions = yield* SessionsRepo;
-
     const history = yield* SessionHistoryRepo;
-
     const importedConversations = yield* ImportedConversationsRepo;
 
     // Per-person harness homes (docs/adr/0016), `MEND_HARNESS_LAYOUT=person` unless the operator
     // opts out: with `MEND_HARNESS_LAYOUT=shared` and no worktree recorded `person`, a launch
     // reads one row here and runs as before.
     const harnessLayouts = yield* HarnessLayoutsRepo;
-
     const personPlatform = yield* PersonLayoutPlatform;
-
     const { capture } = yield* SessionPrincipals;
-
     const { noteLaunchWords } = yield* SessionWords;
-
     const { layoutSteps, executorLayoutOf, requireSharedLoginHolder, conversationSteps } =
       yield* ExecutorLayouts;
     const { execAsPerson } = yield* ExecutorPickups;
@@ -793,7 +1061,7 @@ export const makeConversationStarts = (deps: ConversationStartsDeps) =>
       return { ...handed, runsAs: sender.accountId };
     });
 
-    return {
+    return ConversationStarts.of({
       takeConversation,
       withClaudeSettings,
       conversationOf,
@@ -805,7 +1073,60 @@ export const makeConversationStarts = (deps: ConversationStartsDeps) =>
       unusedHistoryReplacement,
       boundNativePaths,
       deliverNativeBootstrap,
-    };
+    });
   });
-
-export type ConversationStarts = Effect.Success<ReturnType<typeof makeConversationStarts>>;
+  static readonly layerNoDeps: Layer.Layer<
+    ConversationStarts,
+    never,
+    | WorkspaceFiles
+    | SealantClient
+    | AgentConversationRepo
+    | SessionsRepo
+    | SessionHistoryRepo
+    | ImportedConversationsRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorLayouts
+    | ExecutorPickups
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    ConversationStarts,
+    never,
+    | SealantClient
+    | SessionsRepo
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | ResourceStatusReads
+    | RemovalFencesRepo
+    | ProjectServiceRecipesRepo
+    | OrganizationsRepo
+    | CaptureDrainPolicy
+    | ResourceRuntime
+    | UserAgentLoginsRepo
+    | SessionHistoryRepo
+    | PersonLayoutPlatform
+    | HarnessLayoutConfig
+    | HarnessLayoutsRepo
+    | AgentConversationRepo
+    | ImportedConversationsRepo
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          SessionPrincipals.layer,
+          ExecutorLayouts.layer,
+          ExecutorPickups.layer,
+          WorkspaceFiles.layer,
+          SessionWords.layer,
+        ),
+      ),
+    ),
+  );
+}

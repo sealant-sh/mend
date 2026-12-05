@@ -113,7 +113,7 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
 import { platformShape } from "../provisioning/workspace-create.ts";
 import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -123,7 +123,7 @@ import { RetirementChecks } from "./retirement-checks.ts";
 
 /** What Retirements offers the rest of the engine. */
 export interface RetirementsShape {
-  readonly sweepRetirements: (throttled?: any, atBoot?: any) => Effect.Effect<void>;
+  readonly sweepRetirements: (throttled?: boolean, atBoot?: boolean) => Effect.Effect<void>;
   readonly replaceWorkspaceNow: (
     sessionId: SessionId,
     actor: string,
@@ -151,7 +151,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionWords
     | ServicesRepo
     | ProjectsRepo
-    | WorkspaceProvisioning
+    | PersonDotfiles
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | PreReleaseMigration
@@ -176,7 +176,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture } = yield* SessionPrincipals;
     const { ACTIVE_STATUSES } = yield* SessionWords;
-    const { dotfilesNotPerPerson } = yield* WorkspaceProvisioning;
+    const { dotfilesNotPerPerson } = yield* PersonDotfiles;
     const { restartReplacedServices } = yield* PreviewPreparations;
     const { drainThenTerminate } = yield* SessionReconciles;
     const { stoppedReplacing, pickUpReplaced } = yield* PlannedRelaunches;
@@ -585,7 +585,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionWords
     | ServicesRepo
     | ProjectsRepo
-    | WorkspaceProvisioning
+    | PersonDotfiles
     | HarnessLayoutConfig
     | HarnessLayoutsRepo
     | PreReleaseMigration
@@ -681,7 +681,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
           DrainRegistry.layer,
           LaunchRegistry.layer,
           SessionWords.layer,
-          WorkspaceProvisioning.layer,
+          PersonDotfiles.layer,
           PreReleaseMigration.layer,
           ExecutorLayouts.layer,
           SessionReconciles.layer,

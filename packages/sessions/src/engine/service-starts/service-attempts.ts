@@ -120,7 +120,8 @@ import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { WorkspaceRetiringError, type EngineRefusal } from "../refusals.ts";
 import { ptyOutputTail, type ServiceStart, outcomeOf } from "../service-starts.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -259,7 +260,8 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ExecutorWiring
     | ExecutorLayouts
     | ServiceLifecycles
-    | WorkspaceProvisioning
+    | PersonDeliveries
+    | WorkspaceFiles
     | ProcessExits
     | ServiceRecipes
     | ServiceRecords
@@ -283,7 +285,8 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     const { renewWorkspaceLease } = yield* ExecutorWiring;
     const { retirementRefusalFor } = yield* ExecutorLayouts;
     const { clearStop, readServiceView, withServiceLifecycle } = yield* ServiceLifecycles;
-    const { startAsPerson, workspaceForSupportingProcess } = yield* WorkspaceProvisioning;
+    const { startAsPerson } = yield* PersonDeliveries;
+    const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
     const { markProcessExited, closeProcessPty } = yield* ProcessExits;
     const { previewUrlFor } = yield* ServiceRecipes;
     const { getOrCreateService, bindServiceForward, recordReadiness } = yield* ServiceRecords;
@@ -689,7 +692,8 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ExecutorWiring
     | ExecutorLayouts
     | ServiceLifecycles
-    | WorkspaceProvisioning
+    | PersonDeliveries
+    | WorkspaceFiles
     | ProcessExits
     | ServiceRecipes
     | ServiceRecords
@@ -777,7 +781,8 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
           SessionReconciles.layer,
           SessionWords.layer,
           ServiceRecipes.layer,
-          WorkspaceProvisioning.layer,
+          PersonDeliveries.layer,
+          WorkspaceFiles.layer,
           ExecutorWiring.layer,
           ProcessWatch.layer,
           SessionPrincipals.layer,

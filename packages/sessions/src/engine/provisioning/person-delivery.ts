@@ -1,6 +1,31 @@
-import { SessionsRepo, ProjectsRepo, SessionProcessesRepo, ServicesRepo } from "@mend/db";
+import {
+  SessionsRepo,
+  ProjectsRepo,
+  SessionProcessesRepo,
+  ServicesRepo,
+  type OrganizationSettingsRepo,
+  type SessionChannelTokensRepo,
+  type UserGitAuthorRepo,
+  type AgentMemoryRepo,
+  type WorktreesRepo,
+  type OrganizationsRepo,
+  type HotWorkspacesRepo,
+  type UserAgentLoginsRepo,
+  type SessionHistoryRepo,
+  type HarnessLayoutsRepo,
+  type UserDotfilesRepo,
+  type InstanceRolesRepo,
+  type RemovalFencesRepo,
+  type ProjectServiceRecipesRepo,
+  type SkillsRepo,
+  type PiProfilesRepo,
+  type McpServersRepo,
+  type SecretFilesRepo,
+  type DopplerRepo,
+} from "@mend/db";
 import { type SessionId, type WorktreeId, SealantWorkspaceId } from "@mend/domain";
 import { type Session, type SessionDotfiles, AGENT_PROCESS_KINDS } from "@mend/domain/workbench";
+import { type NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
   SealantPlatformError,
@@ -9,12 +34,24 @@ import {
   type DotfilesBootstrap,
   type PlacedLogins,
   type WorkspaceRef,
+  type SealantClient,
+  type PersonLayoutPlatform,
 } from "@mend/sealant";
-import { decodeManifest, listCaptureFiles, BlobStore } from "@mend/store";
-import { Effect, Cause, Duration, Deferred } from "effect";
+import {
+  decodeManifest,
+  listCaptureFiles,
+  BlobStore,
+  type DeploymentConfig,
+  type DotfilesStore,
+  type SourcePolicy,
+  type SecretCipher,
+} from "@mend/store";
+import { Effect, Cause, Duration, Deferred, Context, Layer, type Scope } from "effect";
 
 import { AGENT_MEMORY_DELIVERED } from "../../agent-memory.ts";
-import { type PersonHome } from "../../harness-layout-steps.ts";
+import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
+import { type DotfilesCloner } from "../../dotfiles.ts";
+import { type PersonHome, type HarnessLayoutConfig } from "../../harness-layout-steps.ts";
 import { HARNESS_HOME_MOUNT_PATH } from "../../harness-state.ts";
 import { makeHeadPeopleCheck } from "../../head-people.ts";
 import {
@@ -29,21 +66,26 @@ import {
   personRecordsExec,
 } from "../../person-deliveries.ts";
 import { OPENCODE_PRE_RELEASE_REFUSAL } from "../../pre-release.ts";
+import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { type ResourceStatusReads } from "../../resources/status-reads.ts";
+import { type SessionRepository } from "../../session-repository.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { type PersonExec, neverShared } from "../executors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorPickups } from "../executors/pickups.ts";
 import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
+import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type EngineRefusal, LaunchRefusedError, LaunchStepFailedError } from "../refusals.ts";
+import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
-import type { AgentMemoryDelivery } from "./agent-memory-delivery.ts";
-import type { ConversationCarries } from "./conversation-carry.ts";
-import type { PersonDotfiles } from "./person-dotfiles.ts";
+import { AgentMemoryDelivery } from "./agent-memory-delivery.ts";
+import { ConversationCarries } from "./conversation-carry.ts";
+import { PersonDotfiles } from "./person-dotfiles.ts";
 import { type PersonDelivery, personKeyOf } from "./person-in-executor.ts";
-import type { SecretFilesDelivery } from "./secret-files-delivery.ts";
-import type { SkillsDelivery } from "./skills-delivery.ts";
-import type { WorkspaceFiles } from "./workspace-files.ts";
+import { SecretFilesDelivery } from "./secret-files-delivery.ts";
+import { SkillsDelivery } from "./skills-delivery.ts";
+import { WorkspaceFiles } from "./workspace-files.ts";
 
 /** What a person's deliveries leave for the start that waits on them. */
 export interface PersonDelivered {
@@ -53,51 +95,156 @@ export interface PersonDelivered {
   readonly bootstrap: DotfilesBootstrap | null;
 }
 
-export type PersonDeliveriesDeps = Pick<
-  PersonDotfiles,
-  "applyPersonDotfiles" | "personBootstraps" | "personDeliveryLock"
-> &
-  Pick<WorkspaceFiles, "applyDefaultShellProfile"> &
-  Pick<SkillsDelivery, "deliverPiProfile" | "deliverSkillsToWorkspace"> &
-  Pick<AgentMemoryDelivery, "deliverAgentMemory"> &
-  Pick<SecretFilesDelivery, "deliverSecretFiles"> &
-  Pick<ConversationCarries, "carryCodexConversations" | "copyPreReleaseConversation">;
+/** Everything Mend delivers into one person's home in a person-layout executor, and a process started as that person. */
+export interface PersonDeliveriesShape {
+  /**
+   * The people with a live process in an executor (docs/adr/0016, decision 5): the person a
+   * process runs as, recorded on it (a shared conversation's process runs as its sender);
+   * for a row from before that was recorded, a Service's whoever started it, anything else
+   * its session's owner. Read only where Mend holds a home that an idle person's could be.
+   */
+  readonly peopleLiveIn: (workspaceId: SealantWorkspaceId) => Effect.Effect<ReadonlySet<string>>;
+  /**
+   * Decision 8a: the in-app logins a person made inside opencode, deleted from their own
+   * opencode database as them (`OPENCODE_SCRUB_PROGRAM`). Skipped while another opencode of
+   * theirs runs in the executor (it may be using one; its own exit scrubs). A scrub that does
+   * not finish (something reads the database, so its log cannot be emptied) is tried twice
+   * more, a second apart, then answers `failed`: the caller refuses the opencode it was about
+   * to start, or says so on that session's own line. Never anyone else's line.
+   */
+  readonly scrubOpencodeAs: (
+    sessionId: SessionId,
+    workspace: WorkspaceRef,
+    as: PersonExec,
+    when: "before" | "after" | "prepare",
+  ) => Effect.Effect<
+    | { outcome: "skipped"; reason: null }
+    | { outcome: "failed"; reason: string }
+    | { outcome: "scrubbed"; reason: null }
+  >;
+  /**
+   * The user a session's process starts as in its executor (docs/adr/0016): its owner's own
+   * user in a person-layout executor (made there at their first process), null elsewhere,
+   * where it runs as root as before. Shells and Services run as the session's owner until the
+   * caller is known here (Delivery 13); in a person executor only the owner opens them today.
+   */
+  /**
+   * The user a process of `session` starts as in a person-layout executor (docs/adr/0016,
+   * decision 1): `person`'s, read only once the worktree can run the person layout, so a
+   * shared executor asks nothing more than before. Null: it runs as root, as before.
+   */
+  readonly startAsPerson: (
+    session: Session,
+    workspace: WorkspaceRef,
+    person: Effect.Effect<string | null>,
+    harness: string,
+    options?: {
+      readonly agent: boolean;
+      readonly resumeId?: string | null;
+      readonly conversation?: boolean;
+    },
+  ) => Effect.Effect<
+    {
+      readonly user: ProcessUser;
+      readonly env: Readonly<Record<string, string>>;
+      /** The line's words for an optional login sealant left out of the person's put. */
+      readonly loginsLeftOut: ReadonlyArray<string>;
+      /** What each login in the person's home spends (`processAs`). */
+      readonly logins: PlacedLogins;
+      /** What the person's deliveries left for the start (Delivery 15); null: none ran. */
+      readonly delivered: PersonDelivered | null;
+    } | null,
+    SealantPlatformError | EngineRefusal
+  >;
+  /**
+   * Whether a worktree's head capture holds a person's saved directory (`harness/people/`):
+   * person, record or not (docs/adr/0016, decision 14). Capture 0 is Mend's own and never
+   * holds one, so only a worktree that has run is read. Unreadable reads as holding none: the
+   * record, written before any person process runs, is what decides.
+   */
+  readonly headHoldsPeople: (worktreeId: WorktreeId) => Effect.Effect<boolean>;
+  /**
+   * A person's own deliveries in a person-layout executor (docs/adr/0016, Delivery 15), into
+   * their own home, as them, never anyone else's:
+   * - at their first process there (`made`): their dotfiles through the platform's
+   *   `dotfiles.apply`, then Mend's links put back over them and Mend's default shell profile
+   *   where the dotfiles left none;
+   * - then, beside each other: their skills and secret files (first process, and every agent
+   *   start), their memory (agents of sessions never shared), their pi profile (a pi, unless
+   *   one of theirs runs here already), their Codex conversations (a Codex), and the opencode
+   *   scrub (an opencode, before it starts).
+   * One exec reads what Mend last delivered there (`personRecordsExec`). Best-effort but for
+   * the pi profile, which stops the start as it stops a shared launch. Serialised per person
+   * and executor.
+   */
+  readonly deliverToPerson: (input: {
+    readonly session: Session;
+    readonly workspace: WorkspaceRef;
+    readonly home: PersonHome;
+    /** An agent of the session starts (everything it needs); else a shell or a Service. */
+    readonly agent: boolean;
+    /** What the agent runs. */
+    readonly harness: string;
+    /**
+     * The launcher's dotfiles as the cold launch resolved them; absent: resolved here for this
+     * person, when this is their first process.
+     */
+    readonly dotfiles?: {
+      readonly archives: ReadonlyArray<DotfilesArchive>;
+      readonly record: SessionDotfiles;
+    };
+    /** The conversation the agent resumes, by provider session id (decision 14's copy). */
+    readonly resumeId?: string | null;
+    /**
+     * The agent runs in a conversation home (decision 6): no skills, memory, pi profile or
+     * carried conversations of the person's own are read there, so none is delivered.
+     */
+    readonly conversation?: boolean;
+  }) => Effect.Effect<
+    { carried: readonly string[]; bootstrap: DotfilesBootstrap | null },
+    LaunchRefusedError | LaunchStepFailedError
+  >;
+}
 
-/**
- * Everything Mend delivers into one person's home in a person-layout executor, and a process
- * started as that person.
- */
-export const makePersonDeliveries = (deps: PersonDeliveriesDeps) =>
-  Effect.gen(function* () {
-    const {
-      applyDefaultShellProfile,
-      applyPersonDotfiles,
-      carryCodexConversations,
-      copyPreReleaseConversation,
-      deliverAgentMemory,
-      deliverPiProfile,
-      deliverSecretFiles,
-      deliverSkillsToWorkspace,
-      personBootstraps,
-      personDeliveryLock,
-    } = deps;
-
+/** Everything Mend delivers into one person's home in a person-layout executor, and a process started as that person. */
+export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDeliveriesShape>()(
+  "@mend/sessions/engine/provisioning/PersonDeliveries",
+) {
+  static readonly make: Effect.Effect<
+    PersonDeliveriesShape,
+    never,
+    | WorkspaceFiles
+    | PersonDotfiles
+    | ConversationCarries
+    | AgentMemoryDelivery
+    | SkillsDelivery
+    | SecretFilesDelivery
+    | Scope.Scope
+    | SessionsRepo
+    | SessionProcessesRepo
+    | ServicesRepo
+    | ProjectsRepo
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorIdentity
+    | ExecutorLayouts
+    | ExecutorPickups
+    | PreReleaseMigration
+  > = Effect.gen(function* () {
+    const { applyDefaultShellProfile } = yield* WorkspaceFiles;
+    const { applyPersonDotfiles, personBootstraps, personDeliveryLock } = yield* PersonDotfiles;
+    const { carryCodexConversations, copyPreReleaseConversation } = yield* ConversationCarries;
+    const { deliverAgentMemory } = yield* AgentMemoryDelivery;
+    const { deliverPiProfile, deliverSkillsToWorkspace } = yield* SkillsDelivery;
+    const { deliverSecretFiles } = yield* SecretFilesDelivery;
     const scope = yield* Effect.scope;
-
     const sessions = yield* SessionsRepo;
-
     const processes = yield* SessionProcessesRepo;
-
     const services = yield* ServicesRepo;
-
     const projects = yield* ProjectsRepo;
-
     const { capture } = yield* SessionPrincipals;
-
     const { remoteSshResetLine, noteLaunchWords } = yield* SessionWords;
-
     const { executorLaunchIdOf } = yield* ExecutorIdentity;
-
     const { layoutSteps } = yield* ExecutorLayouts;
     const { execAsPerson } = yield* ExecutorPickups;
     const { opencodeFromSharedHome } = yield* PreReleaseMigration;
@@ -609,7 +756,93 @@ export const makePersonDeliveries = (deps: PersonDeliveriesDeps) =>
             .pipe(forkSealantBackground(scope), Effect.asVoid)
         : Effect.void;
 
-    return { peopleLiveIn, scrubOpencodeAs, startAsPerson, headHoldsPeople, deliverToPerson };
+    return PersonDeliveries.of({
+      peopleLiveIn,
+      scrubOpencodeAs,
+      startAsPerson,
+      headHoldsPeople,
+      deliverToPerson,
+    });
   });
-
-export type PersonDeliveries = Effect.Success<ReturnType<typeof makePersonDeliveries>>;
+  static readonly layerNoDeps: Layer.Layer<
+    PersonDeliveries,
+    never,
+    | WorkspaceFiles
+    | PersonDotfiles
+    | ConversationCarries
+    | AgentMemoryDelivery
+    | SkillsDelivery
+    | SecretFilesDelivery
+    | SessionsRepo
+    | SessionProcessesRepo
+    | ServicesRepo
+    | ProjectsRepo
+    | SessionPrincipals
+    | SessionWords
+    | ExecutorIdentity
+    | ExecutorLayouts
+    | ExecutorPickups
+    | PreReleaseMigration
+  > = Layer.effect(this, this.make);
+  static readonly layer: Layer.Layer<
+    PersonDeliveries,
+    never,
+    | SessionsRepo
+    | SessionProcessesRepo
+    | ServicesRepo
+    | ProjectsRepo
+    | SealantClient
+    | SessionScopeRegistry
+    | DeploymentConfig
+    | OrganizationSettingsRepo
+    | CaptureRuntime
+    | NetworkConfig
+    | SessionChannelTokensRepo
+    | UserGitAuthorRepo
+    | ResourceRuntime
+    | CaptureDrainPolicy
+    | AgentMemoryRepo
+    | WorktreesRepo
+    | OrganizationsRepo
+    | HotWorkspacesRepo
+    | SessionRepository
+    | UserAgentLoginsRepo
+    | SessionHistoryRepo
+    | PersonLayoutPlatform
+    | HarnessLayoutConfig
+    | HarnessLayoutsRepo
+    | SourcePolicy
+    | InstanceRolesRepo
+    | UserDotfilesRepo
+    | DotfilesStore
+    | DotfilesCloner
+    | ResourceStatusReads
+    | RemovalFencesRepo
+    | ProjectServiceRecipesRepo
+    | SkillsRepo
+    | PiProfilesRepo
+    | SecretCipher
+    | McpServersRepo
+    | SecretFilesRepo
+    | DopplerRepo
+  > = memoizedLayer(() =>
+    this.layerNoDeps.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ExecutorPickups.layer,
+          SessionWords.layer,
+          PreReleaseMigration.layer,
+          PersonDotfiles.layer,
+          WorkspaceFiles.layer,
+          SkillsDelivery.layer,
+          AgentMemoryDelivery.layer,
+          SecretFilesDelivery.layer,
+          ConversationCarries.layer,
+          SessionPrincipals.layer,
+          ExecutorLayouts.layer,
+          ExecutorIdentity.layer,
+        ),
+      ),
+    ),
+  );
+}

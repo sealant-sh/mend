@@ -61,7 +61,16 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
+import { ConversationCarries } from "../provisioning/conversation-carry.ts";
+import { ConversationStarts } from "../provisioning/conversation-start.ts";
+import { LaunchSteps } from "../provisioning/launch-steps.ts";
+import { PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
+import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
+import { SecretFilesDelivery } from "../provisioning/secret-files-delivery.ts";
+import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
+import { SkillsDelivery } from "../provisioning/skills-delivery.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { WorkspaceRetiringError, LaunchRefusedError, ProtocolProcessError } from "../refusals.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
 import { failureWords, onFailureOrDefect, untilRecorded } from "../unrecorded.ts";
@@ -159,27 +168,27 @@ export const makeRetainedLaunches = (deps: RetainedLaunchesDeps) =>
 
     const {
       placeConvertedFiles,
-      evictReservedSecretFiles,
       relocateHarnessHome,
-      withholdCodexThreads,
-      deliverPiProfile,
-      deliverSecretFiles,
-      relinkRepositories,
+      appendWorkspaceNote,
+      workspaceForSupportingProcess,
+    } = yield* WorkspaceFiles;
+    const { evictReservedSecretFiles, deliverSecretFiles } = yield* SecretFilesDelivery;
+    const { withholdCodexThreads } = yield* ConversationCarries;
+    const { deliverPiProfile } = yield* SkillsDelivery;
+    const { relinkRepositories } = yield* SessionRepositoryLinks;
+    const {
       withClaudeSettings,
-      personalMcpFor,
-      awaitBootstrap,
       conversationOf,
       undeliveredImportOf,
       startInConversation,
       prepareNativeFork,
       prepareImportedConversation,
-      appendWorkspaceNote,
-      displayOfLaunch,
       claudePlanFileFor,
-      watchBootstrap,
-      workspaceForSupportingProcess,
-      startAsPerson,
-    } = yield* WorkspaceProvisioning;
+    } = yield* ConversationStarts;
+    const { personalMcpFor } = yield* PersonalMcpDelivery;
+    const { awaitBootstrap, watchBootstrap } = yield* PersonDotfiles;
+    const { displayOfLaunch } = yield* LaunchSteps;
+    const { startAsPerson } = yield* PersonDeliveries;
 
     const { forkSelectionFor } = yield* TurnBoundaries;
 

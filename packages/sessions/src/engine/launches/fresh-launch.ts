@@ -113,14 +113,24 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { SessionPrincipals } from "../principals.ts";
-import { WorkspaceProvisioning } from "../provisioning.ts";
-import { setupSkippedWords } from "../provisioning/executor-prep.ts";
-import { type PersonDelivered } from "../provisioning/person-delivery.ts";
+import { AgentMemoryDelivery } from "../provisioning/agent-memory-delivery.ts";
+import { ConversationCarries } from "../provisioning/conversation-carry.ts";
+import { ConversationStarts } from "../provisioning/conversation-start.ts";
+import { setupSkippedWords, ExecutorPrep } from "../provisioning/executor-prep.ts";
+import { LaunchSteps } from "../provisioning/launch-steps.ts";
+import { type PersonDelivered, PersonDeliveries } from "../provisioning/person-delivery.ts";
+import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
+import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
+import { SecretFilesDelivery } from "../provisioning/secret-files-delivery.ts";
+import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
+import { SkillsDelivery } from "../provisioning/skills-delivery.ts";
 import {
   platformShape,
   standbyOwnerMapOf,
   withDotfilesNotApplied,
+  WorkspaceCreates,
 } from "../provisioning/workspace-create.ts";
+import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import {
   SessionBusyError,
   CapturesNotSavedError,
@@ -345,45 +355,41 @@ export const makeFreshLaunches = (deps: FreshLaunchesDeps) =>
     const { opencodeLaunchSnapshot } = yield* CapturedHomes;
     const { renewWorkspaceLease } = yield* ExecutorWiring;
 
+    const { headHoldsPeople, deliverToPerson, scrubOpencodeAs, peopleLiveIn } =
+      yield* PersonDeliveries;
     const {
-      headHoldsPeople,
       dotfilesNotPerPerson,
-      refuseWorkspaceRepositories,
-      timeLaunchStep,
-      provisionWorkspace,
       resolveDotfiles,
-      prepareExecutor,
-      bindLinkedProjects,
+      personDeliveryLock,
+      awaitBootstrap,
+      watchBootstrap,
+    } = yield* PersonDotfiles;
+    const { refuseWorkspaceRepositories, provisionWorkspace, bindLinkedProjects } =
+      yield* WorkspaceCreates;
+    const { timeLaunchStep, displayOfLaunch } = yield* LaunchSteps;
+    const { prepareExecutor } = yield* ExecutorPrep;
+    const {
       applyGitAuthor,
       applyDefaultShellProfile,
       placeConvertedFiles,
-      deliverToPerson,
-      personDeliveryLock,
-      scrubOpencodeAs,
-      evictReservedSecretFiles,
       relocateHarnessHome,
-      deliverSkillsToWorkspace,
-      handOverAgentMemory,
-      deliverAgentMemory,
-      carryCodexConversations,
-      withholdCodexThreads,
-      deliverPiProfile,
-      deliverSecretFiles,
-      relinkRepositories,
-      peopleLiveIn,
+      appendWorkspaceNote,
+    } = yield* WorkspaceFiles;
+    const { evictReservedSecretFiles, deliverSecretFiles } = yield* SecretFilesDelivery;
+    const { deliverSkillsToWorkspace, deliverPiProfile } = yield* SkillsDelivery;
+    const { handOverAgentMemory, deliverAgentMemory } = yield* AgentMemoryDelivery;
+    const { carryCodexConversations, withholdCodexThreads } = yield* ConversationCarries;
+    const { relinkRepositories } = yield* SessionRepositoryLinks;
+    const {
       withClaudeSettings,
-      personalMcpFor,
-      awaitBootstrap,
       conversationOf,
       undeliveredImportOf,
       startInConversation,
       prepareNativeFork,
       prepareImportedConversation,
-      appendWorkspaceNote,
-      displayOfLaunch,
       claudePlanFileFor,
-      watchBootstrap,
-    } = yield* WorkspaceProvisioning;
+    } = yield* ConversationStarts;
+    const { personalMcpFor } = yield* PersonalMcpDelivery;
 
     const { drainHotWorkspace, adoptClaimedWorkspace, replanClaimedStandby } = yield* Standbys;
 

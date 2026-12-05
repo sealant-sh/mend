@@ -153,7 +153,19 @@ import { makeSocketApis } from "./launches/socket-api.ts";
 import { makeStops } from "./launches/stop.ts";
 import { makeSupervision } from "./launches/supervision.ts";
 import { SessionPrincipals } from "./principals.ts";
-import { WorkspaceProvisioning } from "./provisioning.ts";
+import { AgentMemoryDelivery } from "./provisioning/agent-memory-delivery.ts";
+import { ConversationCarries } from "./provisioning/conversation-carry.ts";
+import { ConversationStarts } from "./provisioning/conversation-start.ts";
+import { ExecutorPrep } from "./provisioning/executor-prep.ts";
+import { LaunchSteps } from "./provisioning/launch-steps.ts";
+import { PersonDeliveries } from "./provisioning/person-delivery.ts";
+import { PersonDotfiles } from "./provisioning/person-dotfiles.ts";
+import { PersonalMcpDelivery } from "./provisioning/personal-mcp.ts";
+import { SecretFilesDelivery } from "./provisioning/secret-files-delivery.ts";
+import { SessionRepositoryLinks } from "./provisioning/session-repositories.ts";
+import { SkillsDelivery } from "./provisioning/skills-delivery.ts";
+import { WorkspaceCreates } from "./provisioning/workspace-create.ts";
+import { WorkspaceFiles } from "./provisioning/workspace-files.ts";
 import {
   type EngineRefusal,
   type SessionBusyError,
@@ -231,7 +243,19 @@ type SessionLaunchesRequirementsNoDeps =
   | AgentMemoryReads
   | CaptureHarvests
   | Harvests
-  | WorkspaceProvisioning
+  | PersonDeliveries
+  | ConversationStarts
+  | WorkspaceFiles
+  | LaunchSteps
+  | PersonDotfiles
+  | WorkspaceCreates
+  | ExecutorPrep
+  | SecretFilesDelivery
+  | SkillsDelivery
+  | AgentMemoryDelivery
+  | ConversationCarries
+  | SessionRepositoryLinks
+  | PersonalMcpDelivery
   | Standbys
   | SessionLiveness
   | SteeringRefusals
@@ -719,7 +743,19 @@ export class SessionLaunches extends Context.Service<SessionLaunches, SessionLau
           AgentMemoryReads.layer,
           CaptureHarvests.layer,
           Harvests.layer,
-          WorkspaceProvisioning.layer,
+          PersonDeliveries.layer,
+          ConversationStarts.layer,
+          WorkspaceFiles.layer,
+          LaunchSteps.layer,
+          PersonDotfiles.layer,
+          WorkspaceCreates.layer,
+          ExecutorPrep.layer,
+          SecretFilesDelivery.layer,
+          SkillsDelivery.layer,
+          AgentMemoryDelivery.layer,
+          ConversationCarries.layer,
+          SessionRepositoryLinks.layer,
+          PersonalMcpDelivery.layer,
           Standbys.layer,
           SessionLiveness.layer,
           SteeringRefusals.layer,
