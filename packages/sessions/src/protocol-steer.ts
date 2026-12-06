@@ -18,6 +18,7 @@ import {
   type SessionProcess,
   type TurnSteerQueueReason,
 } from "@mend/domain/workbench";
+import { failureByName } from "@mend/telemetry";
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Schema, type Scope } from "effect";
 import type * as Semaphore from "effect/Semaphore";
 
@@ -83,15 +84,13 @@ export const failureName = (cause: Cause.Cause<unknown>): string => {
 };
 
 /**
- * What a log says of a failed dispatch: its name always, and a defect's whole cause too, since a
- * defect is a bug whose stack is the only way to find it. A typed failure keeps to its name.
+ * What a log says of a failed dispatch: its name always, and for a defect, a bug, where in the code
+ * it happened too. Never its message: a query's error quotes its parameters, a person's words.
  */
 export const failureDetail = (
   cause: Cause.Cause<unknown>,
-): { readonly failure: string; readonly cause?: string } =>
-  Cause.hasDies(cause)
-    ? { failure: failureName(cause), cause: Cause.pretty(cause) }
-    : { failure: failureName(cause) };
+): { readonly failure: string; readonly at?: string } =>
+  Cause.hasDies(cause) ? failureByName(cause) : { failure: failureName(cause) };
 
 export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeringHost<P, E>) => {
   const { admissions, steers, turns } = host;

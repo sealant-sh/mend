@@ -14,7 +14,7 @@ import {
   SessionNamer,
   type SessionNamingInput,
 } from "@mend/inference";
-import { type JobSpec, JobRunner } from "@mend/jobs";
+import { JobEnqueueError, type JobSpec, JobRunner } from "@mend/jobs";
 import { LaunchActions, ConversationActions } from "@mend/sessions";
 import { type Config, ConfigProvider, Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
@@ -221,7 +221,12 @@ describe("a message to an unnamed session", () => {
     await expect(
       Effect.runPromise(
         nameOnMessage({ id: SESSION, label: null }).pipe(
-          Effect.provide(Layer.mock(JobRunner, { enqueue: () => Effect.die(new Error("down")) })),
+          Effect.provide(
+            Layer.mock(JobRunner, {
+              enqueue: () =>
+                Effect.fail(new JobEnqueueError({ job: "name-session", cause: new Error("down") })),
+            }),
+          ),
         ),
       ),
     ).resolves.toBeUndefined();

@@ -173,8 +173,8 @@ export const makeChannelRuntime: Effect.Effect<ChannelRuntime, never, Scope.Scop
     // request's spans and logs are its own, not children of the listener's construction.
     const services = yield* capturedServices<never>();
     const withServices = Effect.updateContext<never, never>(() => services);
-    const runPromise = yield* withServices(FiberSet.runtimePromise(fibers)<never>());
-    const runFork = yield* withServices(FiberSet.runtime(fibers)<never>());
+    const runPromise = yield* withServices(FiberSet.runtimePromise(fibers)());
+    const runFork = yield* withServices(FiberSet.runtime(fibers)());
     return {
       runPromise: (effect) => runPromise(effect),
       runDetached: (effect, message) => {
