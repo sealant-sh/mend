@@ -90,9 +90,11 @@ export const untilRecorded = <A, E, R, E2, R2>(
 export const warnOnFailure =
   <B>(message: string, sessionId: string, fallback: B) =>
   <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A | B, never, R> =>
-    Effect.catch(self, (error) =>
-      Effect.logWarning(message).pipe(
-        Effect.annotateLogs({ sessionId, cause: Cause.pretty(Cause.fail(error)) }),
-        Effect.as(fallback),
+    self.pipe(
+      Effect.catch((error) =>
+        Effect.logWarning(message).pipe(
+          Effect.annotateLogs({ sessionId, cause: Cause.pretty(Cause.fail(error)) }),
+          Effect.as(fallback),
+        ),
       ),
     );
