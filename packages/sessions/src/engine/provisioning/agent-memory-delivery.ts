@@ -30,7 +30,7 @@ import {
   type SessionsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
-import { type Project, type Session } from "@mend/domain/workbench";
+import { type Project, type Session, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
@@ -151,7 +151,7 @@ export interface AgentMemoryDeliveryShape {
     project: Project,
     workspace: WorkspaceRef,
     as?: PersonDelivery,
-  ) => Effect.Effect<void, SealantPlatformError | WorkspaceFileError | AgentMemoryDeliveryError>;
+  ) => Effect.Effect<void, SealantPlatformError | WorkspaceFileError | AgentMemoryDeliveryError | HistoryAdmissionRefusedError>;
 }
 
 /** Agent memory: delivered into a workspace for its agents, and handed over from an executor before it ends. */

@@ -614,6 +614,11 @@ export const handleSessionRequest = async (
       if (outcome === "unidentified") {
         return respond(400, { message: "the report names no harness session" });
       }
+      if (outcome === "history-blocked") {
+        return respond(409, {
+          message: "a rollback holds this session's worktree; the report was not admitted",
+        });
+      }
       response.writeHead(204);
       response.end();
       return;

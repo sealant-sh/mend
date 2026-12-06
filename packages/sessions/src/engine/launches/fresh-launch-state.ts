@@ -3,6 +3,7 @@ import type { SessionId } from "@mend/domain";
 import {
   BOAT_LAUNCH_REFUSAL_CODES,
   type HarnessLayout,
+  type HistoryAdmissionRefusedError,
   type LaunchStart,
   type LinuxIdentity,
   type Project,
@@ -44,7 +45,8 @@ export type FreshLaunchError =
   | HarnessStateInvalidError
   | HarnessStateCommandError
   | DotfilesResolveError
-  | SessionLaunchSetupError;
+  | SessionLaunchSetupError
+  | HistoryAdmissionRefusedError;
 
 /** The saved harness state a relaunch restores, as the session's last settle harvested it. */
 type LocatedHarnessState = NonNullable<

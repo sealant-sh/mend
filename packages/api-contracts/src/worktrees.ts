@@ -35,6 +35,7 @@ import {
   WorktreeCommitResult,
   WorktreePullResult,
   WorktreeGitStatus,
+  HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
@@ -415,7 +416,7 @@ export const worktreesGroup = HttpApiGroup.make("worktrees")
       params: { id: WorktreeId },
       payload: CheckpointRequest,
       success: Checkpoint,
-      error: [WorktreeNotFound, StoreFailure, RemovalInProgress],
+      error: [WorktreeNotFound, StoreFailure, RemovalInProgress, HistoryAdmissionRefusedError],
     }),
   )
   .add(

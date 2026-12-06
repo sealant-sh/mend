@@ -1,5 +1,11 @@
 import { ChangeId, ReviewCommentId, ReviewSliceId } from "@mend/domain";
-import { ChangePass, ChangeTour, ReviewComment, ReviewReply } from "@mend/domain/workbench";
+import {
+  ChangePass,
+  ChangeTour,
+  ReviewComment,
+  ReviewReply,
+  HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 
@@ -25,7 +31,13 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
       params: { id: ChangeId },
       payload: OpenReviewRequest,
       success: OpenReviewResult,
-      error: [NotFound, StoreFailure, RemovalInProgress, ReviewRangeRefused],
+      error: [
+        NotFound,
+        StoreFailure,
+        RemovalInProgress,
+        ReviewRangeRefused,
+        HistoryAdmissionRefusedError,
+      ],
     }),
   )
   .add(

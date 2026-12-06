@@ -69,7 +69,7 @@ import {
   type ConversationTerminalTurnsRepo,
   type ConversationTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
-import type { SessionProcess, Session } from "@mend/domain/workbench";
+import type { SessionProcess, Session, HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
@@ -160,7 +160,7 @@ export interface ConversationHandOversShape {
     | EngineRefusal
     | ProjectNotFoundError
     | HarnessStateIOError
-    | HarnessStateCommandError
+    | HarnessStateCommandError | HistoryAdmissionRefusedError
   >;
   /**
    * In the launch gate, start to end, its fallback included (SLNT-167): between its stop and

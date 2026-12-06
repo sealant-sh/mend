@@ -81,8 +81,7 @@ import {
   terminalHoldOf,
   TERMINAL_HOOK_HARNESSES,
   agentProcessesOf,
-  type ProtocolHarnessUnsupportedError,
-} from "@mend/domain/workbench";
+  type ProtocolHarnessUnsupportedError, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
@@ -222,7 +221,7 @@ export interface ModeSwitchesShape {
     | HarnessStateInvalidError
     | DotfilesResolveError
     | SessionLaunchSetupError
-    | SessionNotLiveError
+    | SessionNotLiveError | HistoryAdmissionRefusedError
   >;
   /**
    * Cross-mode pickup: one live agent process at a time, the provider
@@ -251,7 +250,7 @@ export interface ModeSwitchesShape {
     | HarnessStateInvalidError
     | DotfilesResolveError
     | SessionLaunchSetupError
-    | SessionNotLiveError
+    | SessionNotLiveError | HistoryAdmissionRefusedError
   >;
 }
 

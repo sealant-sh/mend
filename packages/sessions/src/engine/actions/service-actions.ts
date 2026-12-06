@@ -82,8 +82,7 @@ import type {
   ServiceStopCause,
   PreviewStartRequest,
   PreviewPreparationHold,
-  PreviewPrepared,
-} from "@mend/domain/workbench";
+  PreviewPrepared, HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
@@ -176,7 +175,7 @@ export interface ServiceActionsShape {
     | LegacyBenchReadOnlyError
     | SealantPlatformError
     | EngineRefusal
-    | ServiceBindError
+    | ServiceBindError | HistoryAdmissionRefusedError
   >;
   /**
    * Start and supervise a Service (docs/SESSION-SERVICES.md): a PTY-backed
@@ -206,7 +205,7 @@ export interface ServiceActionsShape {
     | SealantPlatformError
     | EngineRefusal
     | ServiceBindError
-    | ServiceStartError
+    | ServiceStartError | HistoryAdmissionRefusedError
   >;
   /**
    * The session's declared Services: its worktree's `mend.toml` plus the project's recipes.
@@ -264,7 +263,7 @@ export interface ServiceActionsShape {
     | EngineRefusal
     | ServiceBindError
     | ServiceStartError
-    | ServiceStartUnderWayError
+    | ServiceStartUnderWayError | HistoryAdmissionRefusedError
   >;
   /**
    * Where a recipe start stands, by the start id its client sent: each recipe of its plan, and

@@ -66,7 +66,7 @@ import {
   type ConversationTurnsRepo,
   type ConversationRequestsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { agentStartingWords, type Session } from "@mend/domain/workbench";
+import { agentStartingWords, type Session, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
@@ -174,7 +174,7 @@ export interface RetainedLaunchesShape {
     | EngineRefusal
     | ProjectNotFoundError
     | HarnessStateIOError
-    | HarnessStateCommandError
+    | HarnessStateCommandError | HistoryAdmissionRefusedError
   >;
 }
 

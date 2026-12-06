@@ -77,8 +77,7 @@ import {
   type Session,
   type LaunchStart,
   type ProtocolHarnessUnsupportedError,
-  type ServiceStopCause,
-} from "@mend/domain/workbench";
+  type ServiceStopCause, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
@@ -197,7 +196,7 @@ export interface LaunchActionsShape {
     | SessionLaunchSetupError
     | DotfilesResolveError
     | SessionMovedOnError
-    | SessionAgentLiveError
+    | SessionAgentLiveError | HistoryAdmissionRefusedError
   >;
   /** Launch a supported harness as a structured byte protocol over a Sealant pipe session. */
   readonly launchProtocol: (
@@ -220,7 +219,7 @@ export interface LaunchActionsShape {
     | DotfilesResolveError
     | ProtocolHarnessUnsupportedError
     | SessionMovedOnError
-    | SessionAgentLiveError
+    | SessionAgentLiveError | HistoryAdmissionRefusedError
   >;
   /**
    * Launch the exact approved Review instruction with a durable process correlation. `author`
@@ -242,7 +241,7 @@ export interface LaunchActionsShape {
     | EngineRefusal
     | HarnessStateError
     | SessionLaunchSetupError
-    | DotfilesResolveError
+    | DotfilesResolveError | HistoryAdmissionRefusedError
   >;
   /**
    * End every live agent process of the session (close its PTY, settle its run). Shells
@@ -295,7 +294,7 @@ export interface LaunchActionsShape {
     | EngineRefusal
     | HarnessStateError
     | SessionLaunchSetupError
-    | DotfilesResolveError
+    | DotfilesResolveError | HistoryAdmissionRefusedError
   >;
   /**
    * Rejoin a session as a continuous piece of work — harness- and
@@ -320,7 +319,7 @@ export interface LaunchActionsShape {
     | EngineRefusal
     | HarnessStateError
     | SessionLaunchSetupError
-    | DotfilesResolveError
+    | DotfilesResolveError | HistoryAdmissionRefusedError
   >;
   /** Hold a never-launched session with its owner's ordinary shell. */
   readonly holdWorkspace: (
@@ -337,7 +336,7 @@ export interface LaunchActionsShape {
     | EngineRefusal
     | HarnessStateError
     | SessionLaunchSetupError
-    | DotfilesResolveError
+    | DotfilesResolveError | HistoryAdmissionRefusedError
   >;
   /**
    * Mode switch: end the live agent in the OTHER mode, backfill PTY-era history from the native
@@ -362,7 +361,7 @@ export interface LaunchActionsShape {
     | SessionLaunchSetupError
     | DotfilesResolveError
     | ProtocolHarnessUnsupportedError
-    | ModeSwitchUnsupportedError
+    | ModeSwitchUnsupportedError | HistoryAdmissionRefusedError
   >;
   /**
    * Whether any worktree may run per person (the flag on, or a layout recorded), from memory:

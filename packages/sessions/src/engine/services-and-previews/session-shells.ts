@@ -78,7 +78,7 @@ import {
   SealantRunId,
   type SessionProcessId,
 } from "@mend/domain";
-import { keyAnswers, type SessionProcess } from "@mend/domain/workbench";
+import { keyAnswers, type SessionProcess, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
@@ -156,7 +156,7 @@ export interface SessionShellsShape {
     | SessionNotFoundError
     | SealantPlatformError
     | SessionNotLiveError
-    | EngineRefusal
+    | EngineRefusal | HistoryAdmissionRefusedError
   >;
   readonly wakeScreen: (
     sessionId: SessionId,
@@ -175,7 +175,7 @@ export interface SessionShellsShape {
     | LegacyBenchReadOnlyError
     | SessionNotLiveError
     | ScreenDisplaysFullError
-    | ScreenNeedsPersonError
+    | ScreenNeedsPersonError | HistoryAdmissionRefusedError
   >;
   readonly renameShell: (
     processId: SessionProcessId,

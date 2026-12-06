@@ -84,8 +84,7 @@ import {
   PROMPTABLE_HARNESSES,
   nextTerminalLaunch,
   type PermissionMode,
-  type Session,
-} from "@mend/domain/workbench";
+  type Session, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type {
   SealantPlatformError,
@@ -186,7 +185,7 @@ export interface ProtocolLaunchesShape {
     | HarnessStateInvalidError
     | LegacyBenchReadOnlyError
     | DotfilesResolveError
-    | SessionLaunchSetupError
+    | SessionLaunchSetupError | HistoryAdmissionRefusedError
   >;
   readonly resumeSession: (
     sessionId: SessionId,
@@ -206,7 +205,7 @@ export interface ProtocolLaunchesShape {
     | HarnessStateInvalidError
     | LegacyBenchReadOnlyError
     | DotfilesResolveError
-    | SessionLaunchSetupError
+    | SessionLaunchSetupError | HistoryAdmissionRefusedError
   >;
 }
 

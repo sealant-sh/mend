@@ -28,7 +28,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
 } from "@mend/db";
-import { type Project, type Session } from "@mend/domain/workbench";
+import { type Project, type Session, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type WorkspaceRef,
@@ -110,7 +110,7 @@ export interface ConversationCarriesShape {
     project: Project,
     workspace: WorkspaceRef,
     as?: PersonExec,
-  ) => Effect.Effect<string[], WorkspaceFileError | SealantPlatformError>;
+  ) => Effect.Effect<string[], WorkspaceFileError | SealantPlatformError | HistoryAdmissionRefusedError>;
   /**
    * Capture mode, before a Codex starts in a worktree's home that is the launcher's (a launch,
    * or a later run in their own executor): every conversation there that is not the

@@ -69,7 +69,7 @@ import {
   type SessionLaunchRecordsRepo,
   type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { type SessionId, Sha } from "@mend/domain";
-import { type CheckpointTrigger, type Checkpoint } from "@mend/domain/workbench";
+import { type CheckpointTrigger, type Checkpoint, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import {
@@ -115,7 +115,7 @@ export interface ChangeCheckpointsShape {
   readonly checkpointNow: (
     sessionId: SessionId,
     trigger: CheckpointTrigger,
-  ) => Effect.Effect<Checkpoint, SessionNotFoundError | GitError | ProjectNotFoundError>;
+  ) => Effect.Effect<Checkpoint, SessionNotFoundError | GitError | ProjectNotFoundError | HistoryAdmissionRefusedError>;
   /**
    * A landing's step 1 in capture mode: the checkpoint is taken only once the registered head
    * has caught up with the executor (`requireCaughtUp`), asked again after a pause while it has
@@ -131,7 +131,7 @@ export interface ChangeCheckpointsShape {
       readonly captureId: string | null;
       readonly gitHead: Sha | null;
     },
-    SessionNotFoundError | GitError | ProjectNotFoundError | CapturesBehindError
+    SessionNotFoundError | GitError | ProjectNotFoundError | CapturesBehindError | HistoryAdmissionRefusedError
   >;
   /**
    * Bring the worktree's registered captures up to its disk: the lease holder's flush, after

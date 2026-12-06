@@ -222,7 +222,8 @@ export interface SessionSocketApi {
  * `unidentified`: the report carries no harness session id. `too-many`: the report would change
  * the wait, and the session's agent already changed it more times this minute than a working
  * agent does; or it would change nothing, and the session already sent more such reports this
- * minute than a working agent does.
+ * minute than a working agent does. `history-blocked`: a rollback holds the session's worktree,
+ * so nothing was admitted.
  */
 export type AgentHookOutcome =
   | "applied"
@@ -231,6 +232,7 @@ export type AgentHookOutcome =
   | "no-live-agent"
   | "other-process"
   | "unidentified"
+  | "history-blocked"
   | { readonly _tag: "too-many"; readonly retryAfterSeconds: number };
 
 /** What a redeemed pickup answers: each file's path and its bytes in base64. */

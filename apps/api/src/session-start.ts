@@ -39,8 +39,7 @@ import {
   type HarnessLayout,
   type Session,
   type SessionOrigin,
-  type Worktree,
-} from "@mend/domain/workbench";
+  type Worktree, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { JobRunner } from "@mend/jobs";
 import {
   Expected,
@@ -141,7 +140,13 @@ type CreateError =
   | RemovalInProgress;
 
 /** Why a made session's launch did not go: it moved on, its agent is live, or it was refused. */
-type LaunchError = NotFound | StoreFailure | BudgetExceeded | SessionMovedOn | SessionAgentLive;
+type LaunchError =
+  | NotFound
+  | StoreFailure
+  | BudgetExceeded
+  | SessionMovedOn
+  | SessionAgentLive
+  | HistoryAdmissionRefusedError;
 
 /**
  * What a launch may launch over (SLNT-167): the attempt its caller saw wins; else `restart`

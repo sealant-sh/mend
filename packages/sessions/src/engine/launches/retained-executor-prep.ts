@@ -8,7 +8,7 @@ import {
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { canSteerSession, AGENT_PROCESS_KINDS, type Session } from "@mend/domain/workbench";
-import type { Project } from "@mend/domain/workbench";
+import type { HistoryAdmissionRefusedError, Project } from "@mend/domain/workbench";
 import {
   withSealantRequestPriority,
   type SealantPlatformError,
@@ -53,7 +53,8 @@ export type RetainedLaunchError =
   | EngineRefusal
   | ProjectNotFoundError
   | HarnessStateIOError
-  | HarnessStateCommandError;
+  | HarnessStateCommandError
+  | HistoryAdmissionRefusedError;
 
 /** The user a process starts as in a person-layout executor; null in a shared one (`startAsPerson`). */
 export type PersonStart = Effect.Success<ReturnType<PersonDeliveriesShape["startAsPerson"]>>;

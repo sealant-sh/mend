@@ -11,7 +11,7 @@ import {
   WorktreeNotFound,
 } from "@mend/api-contracts";
 import { SessionsRepo, SessionStartsRepo } from "@mend/db";
-import type { Session, Worktree } from "@mend/domain/workbench";
+import type { Session, Worktree, HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { LaunchActions } from "@mend/sessions";
 import { reportCause } from "@mend/telemetry";
 import { Cause, Context, DateTime, Deferred, Duration, Effect, Layer, Option } from "effect";
@@ -32,7 +32,11 @@ export type StartRefused =
   | RemovalInProgress;
 
 /** What making a session or launching it can be refused with. */
-export type StartRefusal = StartRefused | SessionMovedOn | SessionAgentLive;
+export type StartRefusal =
+  | StartRefused
+  | SessionMovedOn
+  | SessionAgentLive
+  | HistoryAdmissionRefusedError;
 
 /** The words a start that never made its session keeps for a page that reads its key. */
 export const refusalWords = (refusal: StartRefusal): string => {
@@ -234,7 +238,7 @@ export class SessionStarts extends Context.Service<
       actor: Actor,
       request: StartSessionRequest,
       worktree: Worktree | null,
-    ) => Effect.Effect<Session, StartRefused>;
+    ) => Effect.Effect<Session, StartRefused | HistoryAdmissionRefusedError>;
     readonly read: (actor: Actor, key: string) => Effect.Effect<SessionStartRead>;
   }
 >()("@mend/api/SessionStarts") {

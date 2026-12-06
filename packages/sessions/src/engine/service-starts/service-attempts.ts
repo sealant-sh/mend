@@ -82,8 +82,7 @@ import {
   type ServiceBrowserScheme,
   type ServiceDeclarationSource,
   ServiceView,
-  type SessionProcess,
-} from "@mend/domain/workbench";
+  type SessionProcess, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type WorkspaceRef,
@@ -174,7 +173,7 @@ export interface ServiceAttemptsShape {
     | SealantPlatformError
     | EngineRefusal
     | SessionNotLiveError
-    | ServiceBindError
+    | ServiceBindError | HistoryAdmissionRefusedError
   >;
   readonly openServiceAttemptAsOwner: (start: {
     readonly session: Session;
@@ -224,6 +223,7 @@ export interface ServiceAttemptsShape {
     | ServiceStartError
     | SealantPlatformError
     | EngineRefusal
+    | HistoryAdmissionRefusedError
     | SessionNotLiveError
     | ServiceBindError
   >;
@@ -649,8 +649,8 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
       };
     });
 
-    const beginServiceStart: typeof beginServiceStartBody = (sessionId, ...rest) =>
-      whileAdmitted(removalFences, sessionId, beginServiceStartBody(sessionId, ...rest));
+    const beginServiceStart = (...args: Parameters<typeof beginServiceStartBody>) =>
+      whileAdmitted(removalFences, args[0], beginServiceStartBody(...args));
 
     const runServiceStart = (
       sessionId: SessionId,

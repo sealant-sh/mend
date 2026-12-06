@@ -81,8 +81,7 @@ import {
   type WorktreeCommitRequest,
   type WorktreeCommitResult,
   type CheckpointRestore,
-  type WorktreePullResult,
-} from "@mend/domain/workbench";
+  type WorktreePullResult, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
@@ -197,7 +196,7 @@ export interface WorktreeGitActionsShape {
     | WorkspaceFileError
     | SealantPlatformError
     | LaunchRefusedError
-    | LaunchStepFailedError
+    | LaunchStepFailedError | HistoryAdmissionRefusedError
   >;
 }
 

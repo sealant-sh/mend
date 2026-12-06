@@ -82,8 +82,7 @@ import {
   isLiveProcess,
   nextTerminalLaunch,
   type AgentTurnSteer,
-  type MessageTargetAmbiguousError,
-} from "@mend/domain/workbench";
+  type MessageTargetAmbiguousError, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
@@ -193,7 +192,7 @@ export interface ConversationMessagesShape {
     | HarnessStateNotFoundError
     | HarnessStateInvalidError
     | EngineRefusal
-    | SessionLaunchSetupError
+    | SessionLaunchSetupError | HistoryAdmissionRefusedError
   >;
 }
 
