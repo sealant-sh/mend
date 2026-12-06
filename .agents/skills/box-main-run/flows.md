@@ -118,7 +118,7 @@ removes what SKILL.md's ledger says to remove.
 
 Flows are grouped below as the map's README groups features; within a lane they run in this order,
 because later flows reuse what earlier ones made. SKILL.md's Lanes says which lane runs each group:
-A runs 1, 2, 3, 4, 6, 7 and 8; B runs 5 and 11; C runs 9, 10 and 12, and when C has no Boat, the
+A runs 1, 2, 3, 4, 6, 7, 8 and 13; B runs 5 and 11; C runs 9, 10 and 12, and when C has no Boat, the
 Boat flows of 9 and 10 run on A after its own. Each copy has its own data, so a group on one lane
 never sees what another lane changed. On every lane, a verify CLI batch runs without its
 `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
@@ -153,10 +153,9 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
    of it.
 9. `organization.visibility-who-sees`, `repositories-in-session.add-second`,
    `references-folders.select-link`, `organization.roles-roundtrip`, `organization.join-refused`,
-   `operator.owner-grant-restore`, `shared-control.two-people`, `shared-control.ask-and-grant`,
-   `shared-control.new-web-ask-and-grant`, `per-person-homes.two-people`, in that order and one at a
-   time within a lane: several change `<land>`, `<second>` or a role, and each runs only after the
-   one before it in its lane has put that back.
+   `operator.owner-grant-restore`, in that order and one at a time within a lane: several change
+   `<land>`, `<second>` or a role, and each runs only after the one before it in its lane has put
+   that back.
 10. The new web's sessions, most with a real Codex turn, in any order:
     `start-session.new-web-instant-start` (Boat), `adopt-project.new-web-project-page`,
     `session-page.new-web-checks`, `session-page.new-web-record`, `session-page.new-web-screen`,
@@ -197,6 +196,14 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
     Default's sessions read Not found on 26 Nov). Nothing after the group on the lane counts members
     or organizations. Never on lane A, whose data is saved: with lane C left out they run on lane B,
     before its two `mend login` flows.
+13. The second account's sessions in `<second>`, on lane A after group 8 and one at a time:
+    `shared-control.two-people`, `shared-control.ask-and-grant`,
+    `shared-control.new-web-ask-and-grant`, `per-person-homes.two-people`. Each makes `<second>`
+    shared and puts it back, and removes the worktree it made, so lane A's saved data keeps none of
+    it; a worktree a failed restore leaves goes in the ledger's `worktrees` for wind-down. On lane A
+    the second account's workspace image is already in the saved data (step 6's warm-up keeps it),
+    so their sessions start without building. Until 6 Dec they ran at the end of group 9 on lane C,
+    behind a warm-up of that image (SLNT-1453).
 
 ## The core loop
 

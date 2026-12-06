@@ -11,6 +11,8 @@
 // public repository, with its own skill); nothing yet; loading; a list that fails to load and Try
 // again; the phone width. The stack reaches GitHub. A fixture (captures named `fixture-…`): no
 // skills, when the stack's account already has some.
+import { onceMoreIfGithubRefused } from "../scripts/github-refusal.mjs";
+
 const DESKTOP = { width: 1280, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const SMALL_REPOSITORY = "https://github.com/octocat/Spoon-Knife.git";
@@ -215,7 +217,9 @@ export default async ({ page, web, capture, note }) => {
 
   // A project with its own skill of the same name as one of yours.
   const projectName = `skills-twin-${suffix}`;
-  await call("projects.adopt", { name: projectName, source: SMALL_REPOSITORY }, "mutate");
+  await onceMoreIfGithubRefused(`adopting ${projectName}`, note, page, () =>
+    call("projects.adopt", { name: projectName, source: SMALL_REPOSITORY }, "mutate"),
+  );
   const project = await waitFor(
     "the project to be added",
     async () => (await call("projects.list")).find((entry) => entry.name === projectName),
@@ -436,19 +440,51 @@ export default async ({ page, web, capture, note }) => {
   await go(`/skills/${twin.skill.id}`);
   await heading(names.twin).waitFor();
   await visible(page.getByRole("button", { name: "Remove skill", exact: true })).click();
-  await call("skills.remove", { skillId: twin.skill.id }, "mutate");
+  // The removal elsewhere goes to the server just before the dialog's own, so the click never
+  // races it: removed first, then the dialog's request gets the server's own refusal. The open page
+  // also hears of the removal and may say so first: "This skill isn't here.", the dialog gone
+  // (SLNT-1561: on 3, 4 and 6 Dec it did, and a recipe that only waited for the dialog timed out).
+  // Both tell a person the truth; the recipe says which it saw.
+  await page.route(
+    "**/trpc/skills.remove**",
+    async (route) => {
+      await route.fetch();
+      await route.fulfill({ response: await route.fetch() });
+    },
+    { times: 1 },
+  );
   await dialog().getByRole("button", { name: "Remove skill", exact: true }).click();
-  await text("Already removed.").waitFor();
+  const removedElsewhere = await Promise.race([
+    text("Already removed.")
+      .waitFor({ timeout: 20_000 })
+      .then(
+        () => "dialog",
+        () => null,
+      ),
+    text("This skill isn't here.")
+      .waitFor({ timeout: 20_000 })
+      .then(
+        () => "page",
+        () => null,
+      ),
+  ]);
+  if (removedElsewhere === null)
+    throw new Error("removed elsewhere: neither Already removed. nor This skill isn't here.");
   await both("cant-remove-desktop");
-  await button("Close").click();
-  await page.waitForURL(/\/skills$/);
+  if (removedElsewhere === "dialog") {
+    await button("Close").click();
+    await page.waitForURL(/\/skills$/);
+  }
+  note(
+    removedElsewhere === "dialog"
+      ? "removed elsewhere: the dialog says Already removed. and offers only Close"
+      : "removed elsewhere: the open page heard of it first and says This skill isn't here., the dialog gone",
+  );
   // A removed skill's address says it isn't here, with a way back.
   await go(`/skills/${twin.skill.id}`);
   await text("This skill isn't here.").waitFor();
   await both("gone-desktop");
-  note(
-    "skills-web-remove: asked first, toast, gone from the list; removed elsewhere says Already removed",
-  );
+  note("skills-web-remove: asked first, toast, gone from the list; removed elsewhere says so");
 
   // Loading, then a list that fails to load and Try again.
   let release;

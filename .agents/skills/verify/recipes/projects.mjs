@@ -17,6 +17,8 @@
 // fails to load; no projects at all. The stack reaches GitHub. Fixtures (captures named
 // `fixture-…`): no projects (the list answered with none) and a refused removal (the server's
 // RemovalRefused answer, which needs a live session in the project to happen for real).
+import { GITHUB_PART_WAY, waitAfterGithubRefusal } from "../scripts/github-refusal.mjs";
+
 const DESKTOP = { width: 1280, height: 900 };
 const PHONE = { width: 390, height: 844 };
 // Small and public: clones in a few seconds.
@@ -97,6 +99,22 @@ export default async ({ page, web, capture, note }) => {
       await page.waitForTimeout(2_000);
     }
     throw new Error(`${what} did not happen within ${seconds} s`);
+  };
+  /**
+   * Waits for `ready` in Add project's dialog. When GitHub refuses the read part-way instead
+   * (github-refusal.mjs), waits a minute, presses Try again once, and waits for `ready` again.
+   */
+  const throughGithubRefusal = async (name, ready, timeout) => {
+    const refused = dialog().getByText(GITHUB_PART_WAY);
+    await ready.or(refused).first().waitFor({ timeout });
+    if (!(await refused.isVisible())) return;
+    await waitAfterGithubRefusal(`cloning ${name}`, note, page);
+    await dialog().getByRole("button", { name: "Try again" }).click();
+    await refused.waitFor({ state: "hidden", timeout: 10_000 }).catch(() => undefined);
+    await ready.or(refused).first().waitFor({ timeout });
+    if (await refused.isVisible())
+      throw new Error(`GitHub refused the read part-way again: ${await refused.innerText()}`);
+    note(`cloning ${name}: the second try went through`);
   };
   /** Fill Add project's From a Git URL tab and press Add project. */
   const addFromAddress = async (address, name, shared = false) => {
@@ -185,7 +203,7 @@ export default async ({ page, web, capture, note }) => {
     .waitFor();
   if (await page.getByRole("heading", { name: `Adding ${small}` }).isVisible())
     await capture("cloning-small-desktop-light");
-  await page.getByRole("heading", { name: `${small} added` }).waitFor({ timeout: 120_000 });
+  await throughGithubRefusal(small, page.getByRole("heading", { name: `${small} added` }), 120_000);
   await both("added-desktop");
   await button("Done").click();
   await row(small).waitFor();
@@ -231,8 +249,10 @@ export default async ({ page, web, capture, note }) => {
   const big = `godot-${suffix}`;
   made.push(big);
   await addFromAddress(BIG_REPOSITORY, big);
+  // A git step (objects, deltas) means GitHub answered the whole listing; its part-way refusal
+  // comes before any.
+  await throughGithubRefusal(big, text(/objects|deltas/), 120_000);
   await page.getByRole("heading", { name: `Adding ${big}` }).waitFor();
-  await text(/Cloning|Receiving objects|Waiting for the Git host|Starting/).waitFor();
   await both("cloning-desktop");
   await button("Close").click();
   await settled();

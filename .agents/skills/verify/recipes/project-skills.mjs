@@ -15,6 +15,8 @@
 // `fixture-…`): the read-only view of someone who may not change the project's skills (the stack runs
 // one account, who added the project), and a removal refused because the project is being removed.
 // The stack reaches GitHub.
+import { onceMoreIfGithubRefused } from "../scripts/github-refusal.mjs";
+
 const DESKTOP = { width: 1280, height: 900 };
 const PHONE = { width: 390, height: 844 };
 const SMALL_REPOSITORY = "https://github.com/octocat/Spoon-Knife.git";
@@ -164,7 +166,9 @@ export default async ({ page, web, capture, note }) => {
     await call("projects.remove", { id: project.id }, "mutate").catch(() => undefined);
 
   // A project this account adds, so it may change the project's skills, and two skills of its own.
-  await call("projects.adopt", { name: projectName, source: SMALL_REPOSITORY }, "mutate");
+  await onceMoreIfGithubRefused(`adopting ${projectName}`, note, page, () =>
+    call("projects.adopt", { name: projectName, source: SMALL_REPOSITORY }, "mutate"),
+  );
   const project = await waitFor(
     "the project to be added",
     async () => (await call("projects.list")).find((entry) => entry.name === projectName),
