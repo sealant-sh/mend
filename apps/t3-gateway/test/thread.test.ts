@@ -11,6 +11,7 @@ import {
 } from "@mend/t3-contracts";
 import { threadTranscriptHeader } from "@mend/t3-contracts/thread-transcript";
 import { compactDynamicToolOutput, htmlRenderFromToolItem } from "@mend/t3-contracts/tool-output";
+import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -21,7 +22,6 @@ import { NO_LIFECYCLE } from "../src/lifecycle.ts";
 import type { MendItem, MendProcess, MendProject, MendSession } from "../src/mend-workbench.ts";
 import { NO_NOTICES } from "../src/notices.ts";
 import { threadProjectionOf, TURN_ORDINAL_STRIDE } from "../src/thread-projection.ts";
-import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { pageItem } from "./support/fake-workbench.ts";
 import { feed } from "./support/feed.ts";

@@ -11,12 +11,12 @@ import {
 } from "@mend/t3-contracts";
 import { injectHtmlRenderBootstrap } from "@mend/t3-contracts/html-render";
 import { compactDynamicToolOutput, htmlRenderFromToolItem } from "@mend/t3-contracts/tool-output";
+import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Clock, Context, Duration, Effect, Exit, Fiber, Layer, Redacted } from "effect";
 
 import { GatewayConfig } from "../src/config.ts";
 import { MendChanges } from "../src/mend-changes.ts";
 import { MendClientFetchLayer } from "../src/server.ts";
-import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { pageItem } from "./support/fake-workbench.ts";
 import { feed } from "./support/feed.ts";

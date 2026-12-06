@@ -14,6 +14,7 @@ import {
   type ChatAttachment,
   type AttachmentCreateUploadUrlInput,
 } from "@mend/t3-contracts";
+import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -24,7 +25,6 @@ import * as Option from "effect/Option";
 import { IMAGE_UPLOAD_URL_TTL_MS } from "../src/attachment-uploads.ts";
 import { DEVICE_CONFIRMED_FOR_MS } from "../src/auth.ts";
 import { detectImageType, IMAGES_NOTE, parseDataUrl, turnInputOf, wordsOf } from "../src/images.ts";
-import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { gatewayTestLayer, PERSON } from "./support/gateway.ts";
 import { keyedMessageFields } from "./support/keyed-message.ts";

@@ -1,11 +1,11 @@
 import { Agent, get } from "node:http";
 
 import { MessageId, ThreadId, WS_METHODS } from "@mend/t3-contracts";
+import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Exit, Fiber } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 
 import { DEFAULT_ASSET_LIMITS, type AssetLimits } from "../src/assets.ts";
-import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import {
   withAssetHarness,
   pairAssetClient as pairAndConnect,

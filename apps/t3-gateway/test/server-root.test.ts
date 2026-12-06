@@ -2,6 +2,7 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -10,7 +11,6 @@ import * as Scope from "effect/Scope";
 
 import { GatewayConfig } from "../src/config.ts";
 import { GatewayServerLayer } from "../src/server.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 
 /**
  * The composition root `bin.ts` launches builds and closes: the very `GatewayServerLayer`, with a

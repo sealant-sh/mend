@@ -1,8 +1,8 @@
 import { ThreadId, WS_METHODS } from "@mend/t3-contracts";
+import { assert, it } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 
-import { assert, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";
 import { pairAndConnect } from "./support/rpc.ts";

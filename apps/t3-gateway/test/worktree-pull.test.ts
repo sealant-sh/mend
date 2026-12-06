@@ -1,7 +1,7 @@
 import { WS_METHODS } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import { Effect } from "effect";
 
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";
 import { pairAndConnect } from "./support/rpc.ts";

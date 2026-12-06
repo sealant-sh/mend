@@ -8,12 +8,12 @@ import {
   ThreadId,
   type OrchestrationV2ShellStreamItem,
 } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 import * as Stream from "effect/Stream";
 
 import type { MendChangeLandings } from "../src/mend-workbench.ts";
 import { discoverLandingPullRequests } from "../src/pull-request-observations.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { advanceClock } from "./support/fake-workbench.ts";
 import { feed } from "./support/feed.ts";

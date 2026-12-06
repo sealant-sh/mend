@@ -9,7 +9,7 @@ import {
   rmSync,
 } from "node:fs";
 import { connect } from "node:net";
-import { tmpdir } from "node:os";
+import { availableParallelism, tmpdir } from "node:os";
 import { dirname, join, relative } from "node:path";
 
 import { changedFiles, computePlan } from "./plan.mjs";
@@ -207,13 +207,36 @@ export const scopeLine = (packages, reason) => {
   return `ran ${ran}: ${reason}`;
 };
 
+/**
+ * The cap `check` uses when `--concurrency` is not given. Turbo runs that many packages at once and
+ * each Vitest run starts that many workers, so the processes multiply: the square root of the CPU
+ * count keeps their product within the machine. Uncapped, a change every package reads (the
+ * lockfile) ran about ten packages of 32 workers each on a 32-core machine, and the load timed out
+ * unrelated tests.
+ */
+export const defaultConcurrency = (cpus) => Math.max(1, Math.floor(Math.sqrt(cpus)));
+
 /** Runs the gate. `runner` is injectable so the skip rule can be tested on fixture reports. */
 export const runCheck = async (
   root,
-  { head, all = false, concurrency, env = process.env, stamp, runner = run },
+  {
+    head,
+    all = false,
+    concurrency: given,
+    cpus = availableParallelism(),
+    env = process.env,
+    stamp,
+    runner = run,
+  },
 ) => {
-  // A shared machine caps turbo's tasks and each Vitest run's workers with the same number.
-  const cap = concurrency === undefined ? [] : [`--concurrency=${concurrency}`];
+  // Turbo's tasks and each Vitest run's workers take the same number: `--concurrency` as given,
+  // or a default that keeps their product within this machine's CPUs.
+  const concurrency = given ?? defaultConcurrency(cpus);
+  if (given === undefined)
+    process.stderr.write(
+      `verify check: no --concurrency given; using ${concurrency} for ${cpus} CPUs\n`,
+    );
+  const cap = [`--concurrency=${concurrency}`];
   const logs = join(root, ".verify/logs");
   const reportDir = join(root, ".verify/reports", `check-${stamp}`);
   const files = head.mergeBase === null ? [] : changedFiles(root, head.mergeBase);
@@ -268,7 +291,7 @@ export const runCheck = async (
     ...env,
     ...Object.fromEntries(gates.map((gate) => [gate.gate, gate.value])),
     CI_TEST_REPORT_DIR: reportDir,
-    ...(concurrency === undefined ? {} : { VITEST_MAX_WORKERS: String(concurrency) }),
+    VITEST_MAX_WORKERS: String(concurrency),
     ...(all || head.mergeBase === null ? {} : { TURBO_SCM_BASE: head.mergeBase }),
   };
   const usesPostgres = env.MEND_SKIP_POSTGRES_TESTS !== "1";
@@ -305,7 +328,7 @@ export const runCheck = async (
             "node",
             [
               "--test",
-              ...(concurrency === undefined ? [] : [`--test-concurrency=${concurrency}`]),
+              `--test-concurrency=${concurrency}`,
               "--test-reporter=spec",
               "--test-reporter-destination=stdout",
               "--test-reporter=./scripts/ci-test-report.mjs",

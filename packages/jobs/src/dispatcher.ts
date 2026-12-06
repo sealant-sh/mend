@@ -35,8 +35,9 @@ export class Dispatcher extends Context.Service<
       const issues = yield* IssuesRepo;
       const settings = yield* SettingsRepo;
       const starter = yield* RunStarter;
+      // Missing means the default; a value that is not a duration fails the boot.
       const interval = yield* Config.Duration("MEND_DISPATCH_INTERVAL").pipe(
-        Config.orElse(() => Config.succeed(Duration.seconds(5))),
+        Config.withDefault(Duration.seconds(5)),
       );
 
       const tick = Effect.fn("Dispatcher.tick")(function* () {

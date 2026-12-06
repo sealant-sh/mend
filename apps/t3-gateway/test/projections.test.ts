@@ -1,4 +1,5 @@
 import { AuthSessionId } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Socket from "effect/socket/Socket";
@@ -9,7 +10,6 @@ import { Projections } from "../src/hub.ts";
 import { MendClientFetchLayer } from "../src/server.ts";
 import { GatewayStateLayer } from "../src/state-layer.ts";
 import { type BearerSession } from "../src/state.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { inlineFindParser } from "./support/find-parser.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";

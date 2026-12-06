@@ -109,3 +109,15 @@ void test("preserves the live Clock in a shared layer that excludes test service
   });
   assertPassed(result);
 });
+
+void test("times an effect on the live Clock in a shared layer that excludes test services", async () => {
+  const result = await runGuard({
+    source: `${preamble}effectIt.layer(Layer.empty, { excludeTestServices: true })("live shared", it => {
+      it.effect("Effect.timed", () => Effect.gen(function* () {
+        const [elapsed] = yield* Effect.timed(Effect.sleep("5 millis"));
+        expect(Duration.toMillis(elapsed)).toBeGreaterThanOrEqual(4);
+      }));
+    });`,
+  });
+  assertPassed(result);
+});

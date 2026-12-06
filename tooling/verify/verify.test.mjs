@@ -16,6 +16,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 
 import { CI_FILE_BUDGET_MS } from "../test-ci/src/file-budget.ts";
+import { defaultConcurrency } from "./check.mjs";
 import { flowsThrough, loadFlows, parseFlows } from "./flows.mjs";
 import { floorOf, loadLimits, validateAnswer } from "./judge.mjs";
 import { readReceipts } from "./receipt.mjs";
@@ -737,6 +738,36 @@ test("--concurrency caps every turbo run and each Vitest run's workers", async (
   assert.equal(turbo.length, 3);
   for (const call of turbo) assert.ok(call.args.includes("--concurrency=2"), call.args.join(" "));
   assert.equal(turbo.find((call) => call.args.includes("test")).workers, "2");
+});
+
+test("without --concurrency, turbo and Vitest share a cap whose product stays within the CPUs", async (t) => {
+  const { root, commit } = fixture(t);
+  commit("pnpm-lock.yaml");
+  const calls = [];
+  await runVerb(
+    root,
+    "check",
+    options({
+      machineCpus: 32,
+      env: noPostgres,
+      runner: async (_root, command, args, { env }) => {
+        calls.push({ command, args, workers: env.VITEST_MAX_WORKERS });
+        return 0;
+      },
+    }),
+  );
+  const turbo = calls.filter((call) => call.args.includes("turbo"));
+  assert.equal(turbo.length, 3);
+  for (const call of turbo) assert.ok(call.args.includes("--concurrency=5"), call.args.join(" "));
+  assert.equal(turbo.find((call) => call.args.includes("test")).workers, "5");
+});
+
+test("the default cap is the square root of the CPUs, at least one", () => {
+  assert.equal(defaultConcurrency(1), 1);
+  assert.equal(defaultConcurrency(3), 1);
+  assert.equal(defaultConcurrency(8), 2);
+  assert.equal(defaultConcurrency(32), 5);
+  assert.equal(defaultConcurrency(64), 8);
 });
 
 // SLNT-1004: the skips a change to a file every package reads (pnpm-lock.yaml) met on the dev

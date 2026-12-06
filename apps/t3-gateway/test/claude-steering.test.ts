@@ -2,9 +2,9 @@ import { readFileSync } from "node:fs";
 
 import { ClaudeAdapter, type AgentProtocolError } from "@mend/agent-protocol";
 import { ORCHESTRATION_V2_WS_METHODS as methods, RunId } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import { Cause, Effect, Queue, Schema, Stream } from "effect";
 
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import type { FakeTurn } from "./support/fake-workbench.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";

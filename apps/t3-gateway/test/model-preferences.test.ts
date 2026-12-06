@@ -10,6 +10,7 @@ import {
   type ServerConfigStreamEvent,
   type ServerSettings,
 } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -35,7 +36,6 @@ import {
 } from "../src/model-preferences.ts";
 import { requiredScopesFor } from "../src/rpc-scopes.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { inlineFindParser } from "./support/find-parser.ts";
 import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";

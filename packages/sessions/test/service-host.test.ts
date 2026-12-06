@@ -36,9 +36,10 @@ import {
   Exit,
   Fiber,
   Layer,
+  Logger,
   Scope,
 } from "effect";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { echo, fakeForward } from "./forward-fixture.ts";
 
@@ -319,6 +320,56 @@ describe("ServiceHost", () => {
       { state: "unreachable", error: "not-found" },
       { state: "reachable", error: null },
     ]);
+  });
+
+  it("logs an observation the repo could not record and never rejects from the socket callback", async () => {
+    // The repo's queries are `orDie`: a database outage reaches the host as a defect.
+    const dyingObservations = Layer.succeed(ServiceObservationsRepo, {
+      record: () => Effect.die(new Error("database is down")),
+      latestForService: () => Effect.succeed(null),
+      listForService: () => Effect.succeed([]),
+    });
+    const warnings: unknown[] = [];
+    const captureLogs = Logger.layer([
+      Logger.make(({ logLevel, message }) => {
+        if (logLevel === "Warn") warnings.push(message);
+      }),
+    ]);
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    try {
+      await Effect.runPromise(
+        Effect.gen(function* () {
+          const host = yield* ServiceHost;
+          const binding = yield* host.start(clockStartInput);
+          yield* Effect.promise(async () => {
+            // An accepted dial is what a TCP Service records as reachable, from the socket callback.
+            const socket = net.connect(binding.hostPort, "127.0.0.1");
+            await once(socket, "connect");
+            socket.write("hello");
+            await once(socket, "data");
+            await vi.waitFor(() =>
+              expect(warnings.flat()).toContain("service host: record failed; skipped"),
+            );
+            // An unhandled rejection is reported after the microtasks of the turn that made it.
+            await new Promise((resolve) => setImmediate(resolve));
+            socket.destroy();
+          });
+          yield* host.stop(SERVICE_ID);
+        }).pipe(
+          Effect.provide(
+            ServiceHostOverAdapter.pipe(
+              Layer.provide(sealantFakeLayer),
+              Layer.provide(Layer.mergeAll(forwardsStubLayer, dyingObservations, captureLogs)),
+            ),
+          ),
+        ),
+      );
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+    expect(rejections).toEqual([]);
   });
 
   it("resets open connections and held ones on sever, keeps the listener, and drops a hold whose scope closed", async () => {

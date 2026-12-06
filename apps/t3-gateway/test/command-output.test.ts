@@ -6,9 +6,9 @@ import {
   type OrchestrationV2ThreadStreamItem,
 } from "@mend/t3-contracts";
 import { appendTerminalOutput, EMPTY_TERMINAL_OUTPUT } from "@mend/t3-contracts/terminal-output";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import { Cause, Effect, Exit, Option, Stream } from "effect";
 
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";

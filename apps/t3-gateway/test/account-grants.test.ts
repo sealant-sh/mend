@@ -4,10 +4,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { AuthSessionId } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Option } from "effect";
 
 import { GRANTED_SCOPES } from "../src/auth.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { openGatewayState } from "./support/gateway-state.ts";
 import { testBearerSession } from "./support/stubs.ts";
 

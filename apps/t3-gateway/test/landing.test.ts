@@ -4,6 +4,7 @@ import {
   type GitRunStackedActionInput,
   type VcsStatusStreamEvent,
 } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -13,7 +14,6 @@ import * as Stream from "effect/Stream";
 import { FEATURE_BRANCH, ONLY_THE_OWNER, WHOLE_CHANGE } from "../src/landing.ts";
 import { PULL_REQUEST_THREAD } from "../src/rpc.ts";
 import { PROJECT_ROOT_HAS_NO_CHANGE } from "../src/vcs.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import type { FakeLanding } from "./support/fake-workbench.ts";
 import { feed } from "./support/feed.ts";

@@ -16,12 +16,12 @@ import {
   ThreadId,
   WS_METHODS,
 } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
 
 import { WEBSOCKET_TICKET_QUERY_PARAM } from "../src/ws.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { bearer, PERSON, tokenRequest } from "./support/gateway.ts";
 import { connectWsRpc } from "./support/rpc.ts";

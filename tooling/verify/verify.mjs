@@ -207,7 +207,8 @@ const help = () =>
     ),
     "",
     "Options: --base <ref> (default origin/main), --files <paths…> (plan), --all and",
-    "--concurrency <n> (check: turbo tasks and Vitest workers), --full (formal), --markdown (status),",
+    "--concurrency <n> (check: turbo tasks and Vitest workers; default the square root of the CPUs),",
+    "--full (formal), --markdown (status),",
     "--record <answer.json> and --self (judge), --pr <n> or --body <file> (receipt),",
     "--ssh <args> or MEND_VERIFY_BOX_SSH, --pr <n> or --tag <name>, --yes, --no-restore, --load <dump>",
     "(plan, prepare) and --save <dump> (release) (box),",
@@ -434,6 +435,8 @@ export const runVerb = async (root, verb, options, startedAt = new Date()) => {
       head,
       all: options.all,
       concurrency: options.concurrency,
+      // Tests stand in for this machine's CPU count; `--cpus` sizes a check VM, not this.
+      ...(options.machineCpus ? { cpus: options.machineCpus } : {}),
       stamp: stampOf(startedAt),
       ...(options.env ? { env: options.env } : {}),
       ...(options.runner ? { runner: options.runner } : {}),

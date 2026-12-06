@@ -10,6 +10,7 @@ import {
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadShell,
 } from "@mend/t3-contracts";
+import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
 import * as Clock from "effect/Clock";
 import * as DateTime from "effect/DateTime";
@@ -19,7 +20,6 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
 import { AUTO_SETTLE_AFTER_DAYS, MAX_ORDER_KEY_LENGTH } from "../src/lifecycle.ts";
-import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { advanceClock } from "./support/fake-workbench.ts";
 import { feed } from "./support/feed.ts";
