@@ -83,7 +83,7 @@ export class CurrentUser extends Context.Service<CurrentUser, AuthenticatedSessi
 export class AuthMiddleware extends HttpApiMiddleware.Service<
   AuthMiddleware,
   { provides: CurrentUser }
->()("@mend/api/AuthMiddleware", {
+>()("@mend/api-contracts/common/AuthMiddleware", {
   error: Unauthorized,
 }) {}
 
@@ -106,7 +106,7 @@ export class AccessKeyRefused extends Schema.TaggedError<AccessKeyRefused>()(
 export class PersonCredentialOnly extends HttpApiMiddleware.Service<
   PersonCredentialOnly,
   { requires: CurrentUser }
->()("@mend/api/PersonCredentialOnly", {
+>()("@mend/api-contracts/common/PersonCredentialOnly", {
   error: AccessKeyRefused,
 }) {}
 
@@ -117,7 +117,7 @@ export class PersonCredentialOnly extends HttpApiMiddleware.Service<
 export class OperatorPersonCredentialOnly extends HttpApiMiddleware.Service<
   OperatorPersonCredentialOnly,
   { requires: CurrentUser }
->()("@mend/api/OperatorPersonCredentialOnly", {
+>()("@mend/api-contracts/common/OperatorPersonCredentialOnly", {
   error: AccessKeyRefused,
 }) {}
 

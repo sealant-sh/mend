@@ -22,7 +22,13 @@ import {
 } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
 import { WorktreeReads, ChangeActions, ServiceActions } from "@mend/sessions";
-import { logFailure, logFailureByName, quietWhenIdle, survivePass } from "@mend/telemetry";
+import {
+  exitUnlessInterrupted,
+  logFailure,
+  logFailureByName,
+  quietWhenIdle,
+  survivePass,
+} from "@mend/telemetry";
 import {
   Clock,
   Deferred,
@@ -153,7 +159,11 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
         Effect.andThen(
           preparations
             .renew(claim, leaseMs)
-            .pipe(Effect.timeoutOption(Duration.millis((leaseMs * 2) / 3)), Effect.exit),
+            .pipe(
+              Effect.timeoutOption(Duration.millis((leaseMs * 2) / 3)),
+              logFailureByName("preview preparation: a claim renewal failed"),
+              exitUnlessInterrupted,
+            ),
         ),
         Effect.map(
           (renewed) => Exit.isSuccess(renewed) && Option.getOrElse(renewed.value, () => false),

@@ -5,11 +5,11 @@ import * as path from "node:path";
 import { PgClient } from "@effect/sql-pg";
 import { postgresTestConfig } from "@mend/db/testing";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
-import { Cause, ConfigProvider, Effect, Exit, Layer, Redacted, Scope } from "effect";
+import { Cause, Config, ConfigProvider, Effect, Exit, Layer, Redacted, Scope } from "effect";
 import { SqlClient } from "effect/sql";
 
 import { freePort } from "../test/support/free-port.ts";
-import { MainLayer, type MendMode } from "./app-layer.ts";
+import { MainLayer, type MendMode, MendModeConfig } from "./app-layer.ts";
 
 /**
  * The composition root builds. Its type already says every dependency is provided
@@ -101,5 +101,43 @@ describe.skipIf(postgres.skip)("the composition root", () => {
         }
       }),
     120_000,
+  );
+});
+
+/** MEND_MODE as the root reads it from `env`, and how that read ended. */
+const modeFrom = (env: Record<string, string>) =>
+  MendModeConfig.parse(ConfigProvider.fromEnv({ env })).pipe(Effect.exit);
+
+describe("MEND_MODE", () => {
+  it.effect("is `all` when unset, and `web` reads as `api`", () =>
+    Effect.gen(function* () {
+      expect(yield* MendModeConfig.parse(ConfigProvider.fromEnv({ env: {} }))).toBe("all");
+      expect(
+        yield* MendModeConfig.parse(ConfigProvider.fromEnv({ env: { MEND_MODE: "web" } })),
+      ).toBe("api");
+    }),
+  );
+
+  it.effect("that names no mode stops the server before it builds anything", () =>
+    Effect.gen(function* () {
+      const read = yield* modeFrom({ MEND_MODE: "workr" });
+      expect(Exit.isFailure(read)).toBe(true);
+      const scope = yield* Scope.make();
+      const built = yield* Layer.buildWithScope(
+        MainLayer.pipe(
+          Layer.provide(
+            ConfigProvider.layer(ConfigProvider.fromEnv({ env: { MEND_MODE: "workr" } })),
+          ),
+        ),
+        scope,
+      ).pipe(Effect.exit);
+      yield* Scope.close(scope, Exit.void);
+      expect(Exit.isFailure(built)).toBe(true);
+      if (Exit.isFailure(built)) {
+        const error = Cause.findErrorOption(built.cause);
+        expect(error._tag === "Some" && error.value instanceof Config.ConfigError).toBe(true);
+        expect(Cause.pretty(built.cause)).toContain("MEND_MODE");
+      }
+    }),
   );
 });

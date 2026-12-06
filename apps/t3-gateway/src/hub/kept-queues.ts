@@ -1,4 +1,5 @@
 import { proposedPlanContentOf } from "@mend/domain/workbench";
+import { exitUnlessInterrupted, logFailure } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
 import type * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -53,14 +54,24 @@ export const makeKeptQueues = (h: HubBase & KeptThreads) =>
     const contextRead =
       keeper === null
         ? Exit.succeed(new Map<string, ReadonlyArray<MessageContextReceipt>>())
-        : yield* queueState.listMessageContexts(keeper.id).pipe(Effect.exit);
+        : yield* queueState
+            .listMessageContexts(keeper.id)
+            .pipe(
+              logFailure("t3 gateway could not read its recorded message contexts"),
+              exitUnlessInterrupted,
+            );
     const messageContexts = new Map<string, ReadonlyArray<MessageContextReceipt>>(
       Exit.isSuccess(contextRead) ? contextRead.value : [],
     );
     const planningRead =
       keeper === null
         ? Exit.succeed(new Map<string, ThreadPlanningState>())
-        : yield* queueState.listThreadPlanning(keeper.id).pipe(Effect.exit);
+        : yield* queueState
+            .listThreadPlanning(keeper.id)
+            .pipe(
+              logFailure("t3 gateway could not read its recorded planning choices"),
+              exitUnlessInterrupted,
+            );
     const planning = new Map<string, ThreadPlanningState>(
       Exit.isSuccess(planningRead) ? planningRead.value : [],
     );
@@ -94,14 +105,10 @@ export const makeKeptQueues = (h: HubBase & KeptThreads) =>
     const queuesRead = yield* (
       keeper === null
         ? Effect.succeed([])
-        : queueState.loadQueues(keeper.id).pipe(
-            Effect.tapError((error) =>
-              Effect.logError("t3 gateway could not read its kept queues", {
-                cause: error.message,
-              }),
-            ),
-          )
-    ).pipe(Effect.exit);
+        : queueState
+            .loadQueues(keeper.id)
+            .pipe(logFailure("t3 gateway could not read its kept queues"))
+    ).pipe(exitUnlessInterrupted);
     if (Exit.isSuccess(queuesRead)) {
       for (const restored of queuesRead.value) {
         const queue = Queueing.restoredQueue(
@@ -133,14 +140,10 @@ export const makeKeptQueues = (h: HubBase & KeptThreads) =>
     const sentSteersRead = yield* (
       keeper === null
         ? Effect.succeed([])
-        : queueState.listSentSteers(keeper.id).pipe(
-            Effect.tapError((error) =>
-              Effect.logError("t3 gateway could not read its settled steers", {
-                cause: error.message,
-              }),
-            ),
-          )
-    ).pipe(Effect.exit);
+        : queueState
+            .listSentSteers(keeper.id)
+            .pipe(logFailure("t3 gateway could not read its settled steers"))
+    ).pipe(exitUnlessInterrupted);
     if (Exit.isSuccess(sentSteersRead)) {
       for (const { sessionId, steer } of sentSteersRead.value) {
         const kept = sentSteers.get(sessionId) ?? new Map<string, Steering.SentSteer>();

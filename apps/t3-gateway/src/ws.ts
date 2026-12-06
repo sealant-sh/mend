@@ -1,3 +1,4 @@
+import { capturedServices } from "@mend/domain/captured-services";
 import { requestOpened } from "@mend/network/http-observation";
 import {
   type EnvironmentAuthInvalidError,
@@ -8,6 +9,7 @@ import {
 } from "@mend/t3-contracts";
 import { detachTrace, logFailure } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
+import type * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -94,7 +96,23 @@ export const hasCompatibleOrchestrationProtocol = (url: URL): boolean =>
   String(ORCHESTRATION_PROTOCOL_VERSION);
 
 /** What a socket's handlers read that is the same for every socket: closed over once at the root. */
-type SocketRootServices = GatewayEnvironment | AssetUrls | AttachmentUploads | GatewayWorkers;
+export type SocketRootServices =
+  | GatewayEnvironment
+  | AssetUrls
+  | AttachmentUploads
+  | GatewayWorkers;
+
+/**
+ * The services every socket's handlers share, taken once when the route is built and given to
+ * each socket's layer as they are (`SocketRpcLayer`). Only those four: the route's build fiber
+ * also holds its scope, layer memo map, span and log annotations, and each socket's RPC server
+ * runs in the socket's own (`capturedServices`).
+ */
+export const captureSocketRootServices: Effect.Effect<
+  Context.Context<SocketRootServices>,
+  never,
+  SocketRootServices
+> = capturedServices<SocketRootServices>();
 
 /**
  * One socket's RPC services: its person's handlers, and the scope check every call passes first.
@@ -136,9 +154,7 @@ export const WebSocketRouteLayer: Layer.Layer<
 > = Layer.unwrap(
   Effect.gen(function* () {
     const serialization = yield* RpcSerialization.RpcSerialization;
-    // The services every socket's handlers share, taken once here and given to each socket's
-    // layer as they are (`SocketRpcLayer`).
-    const rootServices = yield* Effect.context<SocketRootServices>();
+    const rootServices = yield* captureSocketRootServices;
     const auth = yield* GatewayAuth;
     const tickets = yield* WebSocketTickets;
     const projections = yield* Projections;

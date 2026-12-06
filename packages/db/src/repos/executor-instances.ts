@@ -4,6 +4,7 @@ import { eq } from "drizzle-orm";
 import { Context, Effect, Layer } from "effect";
 
 import { MendDB } from "../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../errors.ts";
 import { executorInstances } from "../schema/workbench.ts";
 
 /** Private retained-service state; never sent to a browser or workspace. */
@@ -16,10 +17,15 @@ export class ExecutorInstancesRepo extends Context.Service<
     readonly get: (organizationId: OrganizationId) => Effect.Effect<ExecutorInstanceRow | null>;
     readonly save: (row: ExecutorInstanceRow) => Effect.Effect<void>;
     readonly remove: (organizationId: OrganizationId) => Effect.Effect<void>;
+    /**
+     * `body` while this process holds the organization's lock. `StorageUnavailable` when a
+     * connection for the lock could not be reserved or the lock not taken for a reason that
+     * passes (the pool exhausted, the database restarting): `body` did not run.
+     */
     readonly withLock: <A, E, R>(
       organizationId: OrganizationId,
       body: Effect.Effect<A, E, R>,
-    ) => Effect.Effect<A, E, R>;
+    ) => Effect.Effect<A, E | StorageUnavailable, R>;
   }
 >()("@mend/db/repos/ExecutorInstancesRepo") {
   /** Database-backed lifecycle state and a cross-process, automatically released advisory lock. */
@@ -53,12 +59,14 @@ export class ExecutorInstancesRepo extends Context.Service<
           withLock: (organizationId, body) =>
             Effect.scoped(
               Effect.gen(function* () {
-                const connection = yield* pg.reserve.pipe(Effect.orDie);
+                const connection = yield* pg.reserve.pipe(
+                  failTransientStorage("ExecutorInstancesRepo.withLock reserve"),
+                );
                 const key = `mend:Executor:organization:${organizationId}`;
                 yield* Effect.acquireRelease(
                   connection
                     .executeRaw("select pg_advisory_lock(hashtextextended($1, 0))", [key])
-                    .pipe(Effect.orDie),
+                    .pipe(failTransientStorage("ExecutorInstancesRepo.withLock lock")),
                   () =>
                     connection
                       .executeRaw("select pg_advisory_unlock(hashtextextended($1, 0))", [key])

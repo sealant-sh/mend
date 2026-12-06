@@ -33,7 +33,7 @@ import {
   uploadObjects,
   writeCdcPack,
 } from "@mend/store/testing";
-import { Cause, Effect, Exit, Fiber, Layer, Option, Schema, Scope } from "effect";
+import { Cause, Clock, Effect, Exit, Fiber, Layer, Option, Schema, Scope } from "effect";
 import * as Context from "effect/Context";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -58,7 +58,7 @@ import {
   type CaptureUploadPolicy,
   MULTIPART_THRESHOLD_BYTES,
 } from "../src/capture-channel.ts";
-import { CaptureSeals, makeCaptureSealsStore } from "../src/capture-seals.ts";
+import { CaptureSeals } from "../src/capture-seals.ts";
 import { SessionRepositoryCapturedLayer } from "../src/session-repository-captured.ts";
 import { SessionRepository } from "../src/session-repository.ts";
 import { WorktreeReads } from "../src/worktree-reads.ts";
@@ -69,6 +69,25 @@ import {
   sh,
   worktreeRowFor,
 } from "./capture-world.ts";
+
+/** The host's own clock, for the parts of a clock a test does not set. */
+const hostClock = Effect.runSync(Clock.clockWith(Effect.succeed));
+
+/** The store's seals on a clock that reads `now`: how a test moves past an upload URL's life. */
+const sealsAt = (now: () => number) =>
+  CaptureSeals.layer.pipe(
+    Layer.provide(
+      Layer.succeed(Clock.Clock, {
+        currentTimeMillisUnsafe: now,
+        currentTimeMillis: Effect.sync(now),
+        currentTimeNanosUnsafe: () => BigInt(now()) * 1_000_000n,
+        currentTimeNanos: Effect.sync(() => BigInt(now()) * 1_000_000n),
+        monotonicTimeNanosUnsafe: () => hostClock.monotonicTimeNanosUnsafe(),
+        monotonicTimeNanos: hostClock.monotonicTimeNanos,
+        sleep: (duration) => hostClock.sleep(duration),
+      }),
+    ),
+  );
 
 /**
  * Mend's verification of a capture's git section (ADR-0002 "Replacement and pickup", decision
@@ -2642,7 +2661,7 @@ describeSeals(
         run(
           Effect.flatMap(CaptureSeals, (service) =>
             service.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
-          ).pipe(Effect.provide(makeCaptureSealsStore({ now: () => clock }))),
+          ).pipe(Effect.provide(sealsAt(() => clock))),
         );
       const recorded = (at: { readonly worktreeId: WorktreeId; readonly epoch: number }) =>
         run(
@@ -2752,7 +2771,7 @@ describeSeals(
         run(
           Effect.flatMap(CaptureSeals, (service) =>
             service.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
-          ).pipe(Effect.provide(makeCaptureSealsStore({ now: () => clock }))),
+          ).pipe(Effect.provide(sealsAt(() => clock))),
         );
       const recorded = (at: { readonly worktreeId: WorktreeId; readonly epoch: number }) =>
         run(
@@ -2836,9 +2855,7 @@ describeSeals(
       run(
         Effect.flatMap(CaptureSeals, (service) =>
           service.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
-        ).pipe(
-          Effect.provide(now === undefined ? CaptureSeals.layer : makeCaptureSealsStore({ now })),
-        ),
+        ).pipe(Effect.provide(now === undefined ? CaptureSeals.layer : sealsAt(now))),
       );
     const planned = (at: {
       readonly worktreeId: WorktreeId;
@@ -4125,7 +4142,7 @@ describeSeals(
       const standing = await run(
         Effect.flatMap(CaptureSeals, (service) =>
           service.sealedCompletion(at.worktreeId, "launch-next", next.epoch),
-        ).pipe(Effect.provide(makeCaptureSealsStore({ now: () => after }))),
+        ).pipe(Effect.provide(sealsAt(() => after))),
       );
       expect(standing).toBeNull();
       expect(world.memory.seals.get(`${at.worktreeId}:${next.epoch}`)?.voidReason).toEqual(

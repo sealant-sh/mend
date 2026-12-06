@@ -9,8 +9,8 @@ import type { AgentItem } from "@mend/domain/workbench";
 import type { OrchestrationV2AppThread } from "@mend/t3-contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
-import type * as Exit from "effect/Exit";
 import type * as Fiber from "effect/Fiber";
+import type * as Result from "effect/Result";
 
 import type { MessageImage } from "../images.ts";
 import { autoSettledAt, activityAtOf } from "../lifecycle.ts";
@@ -245,7 +245,11 @@ export const modeOf = (agent: MendProcess): "bypass" | "ask" =>
 export const isLive = (agent: MendProcess): boolean =>
   agent.exitedAt === null && agent.status === "running";
 
-export type CatalogRead = Exit.Exit<ReadonlyArray<MendHarnessCatalog>, HubReadError> | null;
+/**
+ * Mend's model catalog as one command read it: its typed refusal is an answer (nothing changes),
+ * a defect fails the command; null when the command needed none.
+ */
+export type CatalogRead = Result.Result<ReadonlyArray<MendHarnessCatalog>, HubReadError> | null;
 
 export const keptValueOf = (choice: NextChoice): string | null | undefined =>
   choice._tag === "Unchanged" ? undefined : choice._tag === "Chosen" ? choice.value : null;

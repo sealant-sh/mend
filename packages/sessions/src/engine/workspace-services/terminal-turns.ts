@@ -28,7 +28,8 @@ import {
   type SealantPlatformServices,
   SealantProcesses,
 } from "@mend/sealant";
-import { Effect, Option, Cause, Exit, Clock, Context, Layer } from "effect";
+import { catchUnlessInterrupted } from "@mend/telemetry";
+import { Effect, Option, Cause, Clock, Context, Layer } from "effect";
 
 import { backfillFromNative } from "../../native-backfill.ts";
 import { type AgentHookOutcome } from "../../session-socket.ts";
@@ -210,7 +211,9 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
       if (turn === null) return;
       const ptyId = agent.sealantSessionId;
       const restores = yield* restoreNotesOf(turn);
-      const typed = yield* Effect.gen(function* () {
+      // A message not typed in whole, however that happened (stopped too), waits for the next
+      // terminal turn; only a failure or a defect is this dispatch's to log and get past.
+      yield* Effect.gen(function* () {
         const workspaceId = agent.sealantWorkspaceId;
         yield* sealantProcesses.writeSession(
           workspaceId,
@@ -219,13 +222,14 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
         );
         yield* Effect.sleep(TERMINAL_ENTER_AFTER);
         yield* sealantProcesses.writeSession(workspaceId, ptyId, "\r");
-      }).pipe(Effect.exit);
-      if (Exit.isFailure(typed)) {
-        yield* conversationTerminalTurns.requeueTerminalTurn(turn.id);
-        yield* Effect.logWarning("session engine: a message was not typed into the terminal").pipe(
-          Effect.annotateLogs({ processId, turnId: turn.id, cause: Cause.pretty(typed.cause) }),
-        );
-      }
+      }).pipe(
+        Effect.onError(() => conversationTerminalTurns.requeueTerminalTurn(turn.id)),
+        catchUnlessInterrupted((cause) =>
+          Effect.logWarning("session engine: a message was not typed into the terminal").pipe(
+            Effect.annotateLogs({ processId, turnId: turn.id, cause: Cause.pretty(cause) }),
+          ),
+        ),
+      );
     });
 
     const agentWaitChanges = makeWindowLimiter();

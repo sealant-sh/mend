@@ -8,6 +8,7 @@ import {
   SealantProcesses,
   SealantWorkspaces,
 } from "@mend/sealant";
+import { exitUnlessInterrupted, logFailureByName } from "@mend/telemetry";
 import { Deferred, Duration, Effect, Exit, Option, Ref, Schema } from "effect";
 
 import { digestWorktreeFile } from "./recipes.ts";
@@ -275,7 +276,8 @@ export const makeSetupRunner: Effect.Effect<
           .renew(claimId, SETUP_LEASE_MS)
           .pipe(
             Effect.timeoutOption(Duration.millis(SETUP_LEASE_MS - SETUP_RENEW_MS)),
-            Effect.exit,
+            logFailureByName("setup run: a claim renewal failed", { claimId }),
+            exitUnlessInterrupted,
           ),
       ),
       Effect.flatMap((renewed) =>

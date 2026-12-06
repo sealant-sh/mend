@@ -10,8 +10,19 @@ import { JobRunner, type JobWorkerError } from "@mend/jobs";
 import { SLACK_TOKEN_REFUSALS } from "@mend/slack/client";
 import { SlackSocket } from "@mend/slack/socket";
 import { SecretCipher } from "@mend/store";
-import { logFailure, quietWhenIdle, survivePass } from "@mend/telemetry";
-import { Clock, Effect, Exit, FiberMap, Layer, Schedule, Schema, type Scope, Stream } from "effect";
+import { exitUnlessInterrupted, logFailure, quietWhenIdle, survivePass } from "@mend/telemetry";
+import {
+  Cause,
+  Clock,
+  Effect,
+  Exit,
+  FiberMap,
+  Layer,
+  Schedule,
+  Schema,
+  type Scope,
+  Stream,
+} from "effect";
 
 import { SlackRunner } from "./slack-runner.ts";
 
@@ -84,7 +95,8 @@ export const makeSlackSockets: Effect.Effect<
           ),
           // The socket's own lines (connected, ack not sent) carry the install they belong to.
           Effect.annotateLogs(log),
-          Effect.exit,
+          // A connection that failed or died is reconnected; one stopped stays stopped.
+          exitUnlessInterrupted,
         );
         const closedAt = yield* Clock.currentTimeMillis;
         failures = closedAt - openedAt >= HEALTHY_MS ? 0 : failures + 1;
@@ -100,7 +112,7 @@ export const makeSlackSockets: Effect.Effect<
         yield* (
           Exit.isFailure(exit)
             ? Effect.logWarning("slack socket: connection failed").pipe(
-                Effect.annotateLogs({ cause: String(exit.cause), refused }),
+                Effect.annotateLogs({ cause: Cause.pretty(exit.cause), refused }),
               )
             : Effect.logInfo("slack socket: connection closed")
         ).pipe(Effect.annotateLogs({ ...log, reconnectInMs: delay }));

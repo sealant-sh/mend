@@ -1,7 +1,18 @@
 import { EventPublisher } from "@mend/db";
 import type { BoatKeyProof } from "@mend/domain/workbench";
 import { type BoatAccountRefusal, SealantClients, type SealantPlatformError } from "@mend/sealant";
-import { Context, DateTime, Duration, Effect, Exit, Fiber, FiberMap, Layer, Option } from "effect";
+import {
+  Cause,
+  Context,
+  DateTime,
+  Duration,
+  Effect,
+  Exit,
+  Fiber,
+  FiberMap,
+  Layer,
+  Option,
+} from "effect";
 
 /**
  * Full checks of Boat keys (SLNT-784). sealant's `prove` answers when the check is done, about a
@@ -58,6 +69,13 @@ export class BoatKeyFullChecks extends Context.Service<
                 Effect.logInfo(
                   `boat key: full check of Sealant account ${account} not run · ${error._tag} · ${error.message}`,
                 ),
+              ),
+              // A refusal is logged above, as an answer; a defect is a bug, logged with its cause.
+              Effect.tapDefect((defect) =>
+                Effect.logError("boat key: a full check died", {
+                  account,
+                  cause: Cause.pretty(Cause.die(defect)),
+                }),
               ),
               Effect.ensuring(
                 Effect.sync(() => started.delete(account)).pipe(Effect.andThen(announce)),

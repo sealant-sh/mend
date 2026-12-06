@@ -268,6 +268,7 @@ import { Clock, Context, DateTime, Duration, Effect, Option, Result, Schema, Lay
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess, signInOf } from "../access.ts";
+import { removeAdoptedCloneUnlessRecorded } from "../adopted-clone.ts";
 import { importAdoptedProjectSkills } from "../adoption-skills.ts";
 import { type AdoptionReporter, Adoptions } from "../adoptions.ts";
 import { Budgets } from "../budgets.ts";
@@ -793,37 +794,38 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
               caller.user.id,
               `adopt ${payload.name} → ${source}`,
               storeRepositories.adopt(id, source, remoteEnv, report.store).pipe(
-                Effect.mapError((error) => {
-                  gitSaid = error.cause.stderr === "" ? null : error.cause.stderr;
-                  return readableGitFailure(error.cause, mode, source);
-                }),
+                Effect.tapError((error) =>
+                  Effect.sync(() => {
+                    gitSaid = error.cause.stderr === "" ? null : error.cause.stderr;
+                  }),
+                ),
+                Effect.mapError((error) => readableGitFailure(error.cause, mode, source)),
               ),
             );
             report.recording();
-            const created = yield* projects
-              .create({
-                id,
-                organizationId,
-                // Private unless the request says otherwise (docs/adr/0003): only the adopter sees a
-                // new project until they or an owner share it. Every adopt surface offers the choice.
-                visibility: payload.visibility ?? "private",
-                createdByUserId: caller.user.id,
-                name: payload.name,
-                originUrl: source,
-                storePath: adopted.storePath,
-                defaultBranch: adopted.defaultBranch,
-                adoptedSha: adopted.headSha,
-                gitAuthMode: mode,
-                workspaceImage: yield* newProjectWorkspaceImageFor(organizationId),
-              })
-              .pipe(
-                // Another adoption of the same name won the race; drop the clone this one made.
-                Effect.catchTag("ProjectNameTakenError", () =>
-                  storeRepositories
-                    .removeProjectStore(adopted.storePath)
-                    .pipe(Effect.andThen(Effect.fail(nameTaken))),
-                ),
-              );
+            // Until the project row holds the clone, a failure of any kind (another adoption of
+            // the same name winning the race, the database, an interruption) removes it.
+            const created = yield* Effect.gen(function* () {
+              const workspaceImage = yield* newProjectWorkspaceImageFor(organizationId);
+              return yield* projects
+                .create({
+                  id,
+                  organizationId,
+                  // Private unless the request says otherwise (docs/adr/0003): only the adopter
+                  // sees a new project until they or an owner share it. Every adopt surface offers
+                  // the choice.
+                  visibility: payload.visibility ?? "private",
+                  createdByUserId: caller.user.id,
+                  name: payload.name,
+                  originUrl: source,
+                  storePath: adopted.storePath,
+                  defaultBranch: adopted.defaultBranch,
+                  adoptedSha: adopted.headSha,
+                  gitAuthMode: mode,
+                  workspaceImage,
+                })
+                .pipe(Effect.catchTag("ProjectNameTakenError", () => Effect.fail(nameTaken)));
+            }).pipe(removeAdoptedCloneUnlessRecorded(adopted.storePath));
             yield* importAdoptedProjectSkills({
               projectId: created.id,
               storePath: created.storePath,

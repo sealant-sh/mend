@@ -47,7 +47,7 @@ export class GatewayTimers extends Context.Service<
       what: string,
     ) => Effect.Effect<void>;
   }
->()("@mend/t3-gateway/test/GatewayTimers") {}
+>()("@mend/t3-gateway/test/support/GatewayTimers") {}
 
 /** How many real 2 ms looks a wait takes before it fails: about five seconds. */
 const LOOKS = 2_500;

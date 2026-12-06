@@ -20,8 +20,8 @@ import {
 } from "@mend/domain/workbench";
 import { type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
-import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Clock, Config, Duration, Effect, Layer } from "effect";
+import { catchUnlessInterrupted, exitUnlessInterrupted } from "@mend/telemetry";
+import { Cause, Clock, Config, Duration, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { IDLE_STOP_CLAIM_RETRY, protocolIdleStopMinutes } from "./protocol-idle-stop.ts";
@@ -124,11 +124,11 @@ export class TerminalIdleStop extends Context.Service<
         if (!(yield* sessionLifecycle.claimIdleStop(session.id, retryBefore))) return false;
         const stopped = yield* launchActions
           .stop(session.id, terminalIdleStopSummary(minutes, session.harness))
-          .pipe(Effect.exit);
+          .pipe(exitUnlessInterrupted);
         if (stopped._tag === "Failure") {
           yield* sessionLifecycle.releaseIdleStop(session.id);
           yield* Effect.logWarning("terminal idle stop: the stop failed").pipe(
-            Effect.annotateLogs({ sessionId: session.id, cause: String(stopped.cause) }),
+            Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(stopped.cause) }),
           );
           return false;
         }

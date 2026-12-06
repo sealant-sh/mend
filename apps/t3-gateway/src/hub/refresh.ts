@@ -301,7 +301,7 @@ export const makeRefresh = (
       // for one reads its chain again (`readTurnCheckpoints` reads only when one is due).
       yield* Effect.forEach(
         (entry?.sessions ?? []).filter((session) => watches.has(session.id)),
-        (session) => Effect.forkIn(readTurnCheckpoints(session.id), hubScope),
+        (session) => readTurnCheckpointsInBackground(session.id),
         { discard: true },
       );
     });
@@ -335,7 +335,7 @@ export const makeRefresh = (
         }),
       );
       yield* readMcpAppRefs(sessionId);
-      if (watch !== undefined) yield* Effect.forkIn(readTurnCheckpoints(sessionId), hubScope);
+      if (watch !== undefined) yield* readTurnCheckpointsInBackground(sessionId);
     });
   /**
    * A watched thread's checkpoint chain, read when it opens and again whenever another of its
@@ -387,6 +387,7 @@ export const makeRefresh = (
               ),
             ),
             Effect.andThen(Effect.suspend(() => readTurnCheckpoints(sessionId))),
+            logFailure("t3 gateway's later read of a thread's checkpoints failed", { sessionId }),
           ),
           hubScope,
         ).pipe(Effect.asVoid);
@@ -428,10 +429,18 @@ export const makeRefresh = (
           cause: error.message,
         }),
       ),
-      // Every caller forks it: a read that dies is logged here, not lost with its fiber.
-      logFailure("t3 gateway's read of a thread's checkpoints failed", { sessionId }),
     );
-  return { readTurnCheckpoints, refreshAll, refreshConversation, refreshProject };
+  /**
+   * `readTurnCheckpoints` on a fiber of the hub: a thread never waits for it. A read that dies is
+   * logged here, not lost with its fiber.
+   */
+  const readTurnCheckpointsInBackground = (sessionId: string): Effect.Effect<void> =>
+    readTurnCheckpoints(sessionId).pipe(
+      logFailure("t3 gateway's read of a thread's checkpoints failed", { sessionId }),
+      Effect.forkIn(hubScope),
+      Effect.asVoid,
+    );
+  return { readTurnCheckpointsInBackground, refreshAll, refreshConversation, refreshProject };
 };
 
 export type Refresh = ReturnType<typeof makeRefresh>;

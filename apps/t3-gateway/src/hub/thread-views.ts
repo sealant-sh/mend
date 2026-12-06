@@ -42,7 +42,7 @@ export const makeThreadViews = (
     readItemsAfter,
     readMcpAppRefs,
     readRetirements,
-    readTurnCheckpoints,
+    readTurnCheckpointsInBackground,
     sequencer,
     sourceOf,
     threadChanges,
@@ -146,7 +146,7 @@ export const makeThreadViews = (
         }),
       );
       if (opened.projection === null) return null;
-      yield* Effect.forkIn(readTurnCheckpoints(threadId), hubScope);
+      yield* readTurnCheckpointsInBackground(threadId);
       const changes = published.pipe(Stream.map((change) => change.change));
       const subscribed: ThreadSubscription = {
         start:

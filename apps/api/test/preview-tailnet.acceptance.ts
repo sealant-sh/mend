@@ -109,8 +109,9 @@ const startMend = async () => {
           disableListenLog: true,
         }).pipe(Layer.provide(Layer.succeedContext(listening))),
       );
-      await runtime.runPromise(Effect.void);
+      // Disposed with the rest even when its first run fails: the build is what can fail.
       disposers.push(() => runtime.dispose());
+      await runtime.runPromise(Effect.void);
     },
   };
 };
