@@ -140,7 +140,7 @@ export class MendMcp extends Context.Service<
     readonly handle: (request: Request, caller: ChannelCaller) => Effect.Effect<Response>;
     readonly endSession: (sessionId: SessionId) => Effect.Effect<void>;
   }
->()("@mend/sessions/MendMcp") {
+>()("@mend/sessions/mend-mcp/MendMcp") {
   // Both suspended: `mendMcpServing` names `MendMcp`, which is not initialized while this class's
   // statics are.
   static readonly layer: Layer.Layer<

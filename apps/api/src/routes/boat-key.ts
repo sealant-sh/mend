@@ -41,8 +41,8 @@ import {
   type SealantPlatformError,
 } from "@mend/sealant";
 import { type BoatAccountStandbys, type StandbyDrain, MaintenanceActions } from "@mend/sessions";
-import { Clock, Context, DateTime, Duration, Effect, Redacted, Result } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Clock, Context, DateTime, Duration, Effect, Redacted, Result, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { BoatKeyFullChecks } from "../boat-key-full-checks.ts";
 import { organizationSessionRuntime } from "./organization-settings.ts";
@@ -458,7 +458,7 @@ export interface RemovalWait {
   readonly every: Duration.Duration;
 }
 export const BoatKeyRemovalWait: Context.Reference<RemovalWait> = Context.Reference<RemovalWait>(
-  "@mend/api/BoatKeyRemovalWait",
+  "@mend/api/routes/BoatKeyRemovalWait",
   {
     defaultValue: () => ({ within: Duration.seconds(45), every: Duration.seconds(3) }),
   },
@@ -910,6 +910,9 @@ export const BoatKeyHandlers = HttpApiBuilder.group(MendApi, "boatKey", (handler
         ),
       );
   }),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "boatKey">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /**
@@ -959,4 +962,7 @@ export const PersonBoatKeyHandlers = HttpApiBuilder.group(MendApi, "personBoatKe
       )
       .handle("fullCheck", () => checks(personHolder.pipe(Effect.flatMap(fullCheckKey))));
   }),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "personBoatKey">>(),
+  Layer.satisfiesErrorType<never>(),
 );

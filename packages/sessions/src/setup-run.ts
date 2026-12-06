@@ -115,7 +115,19 @@ const siteKeyOf = (run: Pick<SetupRun, "copy" | "worktreeId" | "workspace">) =>
  * the lifecycle permit. One claimant at a time runs it in a site: a lapsed claim's processes are
  * stopped before another starts there, and a claimant whose claim lapses stops its own.
  */
-export const makeSetupRunner = Effect.gen(function* () {
+/** Runs a worktree's setup once per change of its inputs. */
+export interface SetupRunner {
+  readonly run: (run: SetupRun) => Effect.Effect<void, SetupNotRun>;
+  readonly inputsChanged: (
+    run: Pick<SetupRun, "person" | "worktreeId" | "workspace" | "setup" | "copy">,
+  ) => Effect.Effect<boolean>;
+}
+
+export const makeSetupRunner: Effect.Effect<
+  SetupRunner,
+  never,
+  SealantProcesses | SealantWorkspaces | SetupRunsRepo
+> = Effect.gen(function* () {
   const sealantWorkspaces = yield* SealantWorkspaces;
   const sealantProcesses = yield* SealantProcesses;
   const setupRuns = yield* SetupRunsRepo;

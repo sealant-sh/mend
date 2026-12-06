@@ -26,7 +26,26 @@ import { OwnerLanding } from "./owner-landing.ts";
 
 const refused = (line: string): WorkspaceLandOutcome => ({ landed: false, lines: [line] });
 
-export const makeWorkspaceLanding = Effect.gen(function* () {
+/** The answer to `mend land` for one session. */
+export interface WorkspaceLanding {
+  readonly land: (
+    sessionId: SessionId,
+    requestedBy: string | null,
+  ) => Effect.Effect<WorkspaceLandOutcome>;
+}
+
+export const makeWorkspaceLanding: Effect.Effect<
+  WorkspaceLanding,
+  never,
+  | ConversationTurnsRepo
+  | NetworkConfig
+  | OwnerLanding
+  | ProjectsRepo
+  | SessionsRepo
+  | SlackInstallsRepo
+  | SlackThreadsRepo
+  | WorktreesRepo
+> = Effect.gen(function* () {
   const sessions = yield* SessionsRepo;
   const worktrees = yield* WorktreesRepo;
   const projects = yield* ProjectsRepo;

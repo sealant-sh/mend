@@ -137,7 +137,7 @@ export class CheckpointsRepo extends Context.Service<
       carrier: string,
     ) => Effect.Effect<ReadonlyArray<CheckpointRestore>>;
   }
->()("@mend/db/CheckpointsRepo") {
+>()("@mend/db/repos/CheckpointsRepo") {
   static readonly layer: Layer.Layer<CheckpointsRepo, never, MendDB> = Layer.effect(
     CheckpointsRepo,
     Effect.gen(function* () {

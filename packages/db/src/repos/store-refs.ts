@@ -47,7 +47,7 @@ export class StoreRefsRepo extends Context.Service<
     /** The refs as a `{ name: sha }` map — what the runner writes into `packed-refs`. */
     readonly refsMap: (projectId: ProjectId) => Effect.Effect<Readonly<Record<string, string>>>;
   }
->()("@mend/db/StoreRefsRepo") {
+>()("@mend/db/repos/StoreRefsRepo") {
   static readonly layer: Layer.Layer<StoreRefsRepo, never, PgClient.PgClient> = Layer.effect(
     StoreRefsRepo,
     Effect.gen(function* () {

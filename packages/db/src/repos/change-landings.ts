@@ -85,7 +85,7 @@ export class ChangeLandingsRepo extends Context.Service<
      */
     readonly claimTourDescription: (id: ChangeLandingId, tourId: string) => Effect.Effect<boolean>;
   }
->()("@mend/db/ChangeLandingsRepo") {
+>()("@mend/db/repos/ChangeLandingsRepo") {
   static readonly layer: Layer.Layer<ChangeLandingsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ChangeLandingsRepo,

@@ -486,7 +486,7 @@ export class MendRunExecutor extends Context.Service<
       organizationId: OrganizationId,
     ) => Effect.Effect<ExecutorTarget, ExecutorFailure>;
   }
->()("@mend/sessions/MendRunExecutor") {
+>()("@mend/sessions/executor/MendRunExecutor") {
   /** Deployment configuration can offer Docker; unsupported runtimes remain an explicit refusal. */
   static readonly layer: Layer.Layer<MendRunExecutor, Config.ConfigError, Dependencies> =
     Layer.effect(MendRunExecutor, make);

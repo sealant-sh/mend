@@ -105,7 +105,7 @@ export const LAUNCH_CLAIM_TTL_SECONDS = 5 * 60;
 export const REGISTER_ANSWER_BUDGET_MS = 40_000;
 /** The register's answer budget in force (`REGISTER_ANSWER_BUDGET_MS`; a test sets its own). */
 export const CaptureRegisterBudget: Context.Reference<number> = Context.Reference<number>(
-  "@mend/sessions/CaptureRegisterBudget",
+  "@mend/sessions/capture-channel/CaptureRegisterBudget",
   { defaultValue: () => REGISTER_ANSWER_BUDGET_MS },
 );
 
@@ -159,7 +159,7 @@ export class CaptureUploadPolicy extends Context.Service<
      */
     readonly manifestFormat: SectionFormat;
   }
->()("@mend/sessions/CaptureUploadPolicy") {
+>()("@mend/sessions/capture-channel/CaptureUploadPolicy") {
   static readonly layerDefaults: Layer.Layer<CaptureUploadPolicy> = Layer.succeed(
     CaptureUploadPolicy,
     {

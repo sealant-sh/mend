@@ -460,7 +460,7 @@ export class ScreensRepo extends Context.Service<
     /** Mend booted: no open call can still finish, so each reads `outcome_unknown`. */
     readonly boot: () => Effect.Effect<number>;
   }
->()("@mend/db/ScreensRepo") {
+>()("@mend/db/repos/ScreensRepo") {
   static readonly layer: Layer.Layer<ScreensRepo, never, Database> = Layer.effect(
     ScreensRepo,
     Effect.gen(function* () {

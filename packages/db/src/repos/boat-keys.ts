@@ -61,7 +61,7 @@ export class BoatKeysRepo extends Context.Service<
     /** Forgets the owner's key; null when there was none. */
     readonly remove: (owner: BoatKeyOwner) => Effect.Effect<BoatKey | null>;
   }
->()("@mend/db/BoatKeysRepo") {
+>()("@mend/db/repos/BoatKeysRepo") {
   static readonly layer: Layer.Layer<BoatKeysRepo, never, MendDB> = Layer.effect(
     BoatKeysRepo,
     Effect.gen(function* () {

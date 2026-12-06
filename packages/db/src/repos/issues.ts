@@ -35,7 +35,7 @@ export class IssuesRepo extends Context.Service<
     readonly topOfQueued: () => Effect.Effect<Option.Option<Issue>>;
     readonly countByStage: (stage: IssueStage) => Effect.Effect<number>;
   }
->()("@mend/db/IssuesRepo") {
+>()("@mend/db/repos/IssuesRepo") {
   static readonly layer: Layer.Layer<IssuesRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     IssuesRepo,
     Effect.gen(function* () {

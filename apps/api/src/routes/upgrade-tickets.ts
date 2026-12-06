@@ -27,7 +27,7 @@ import { SessionId, SessionProcessId } from "@mend/domain";
 import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 import { HttpServerResponse } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess, signInOf } from "../access.ts";
 
@@ -123,6 +123,9 @@ export const UpgradeTicketsHandlers = HttpApiBuilder.group(MendApi, "upgradeTick
       return new UpgradeTicket({ ticket: minted.ticket, expiresInSeconds });
     }),
   ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "upgradeTickets">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** The address an embed page trades its ticket for: one terminal, by process or by session. */
@@ -135,7 +138,7 @@ interface TerminalAddress {
 export class TerminalProjects extends Context.Service<
   TerminalProjects,
   { readonly listed: (address: TerminalAddress) => Effect.Effect<boolean> }
->()("@mend/api/TerminalProjects") {
+>()("@mend/api/routes/TerminalProjects") {
   static readonly layer: Layer.Layer<
     TerminalProjects,
     never,
@@ -226,6 +229,9 @@ export const UpgradeTicketExchangeHandlers = HttpApiBuilder.group(
         );
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "upgradeTicketExchange">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /**
@@ -236,7 +242,7 @@ export const UpgradeTicketExchangeHandlers = HttpApiBuilder.group(
 export class UrlBearers extends Context.Service<
   UrlBearers,
   { readonly mode: "accept" | "refuse" }
->()("@mend/api/UrlBearers") {
+>()("@mend/api/routes/UrlBearers") {
   static readonly layer: Layer.Layer<UrlBearers, Config.ConfigError> = Layer.effect(
     UrlBearers,
     Effect.gen(function* () {

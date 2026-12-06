@@ -49,8 +49,8 @@ import {
   type WorkspaceEnforcement,
   MaintenanceActions,
 } from "@mend/sessions";
-import { Config, Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Config, Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { membership } from "./organization.ts";
@@ -312,6 +312,9 @@ export const AccessPoliciesHandlers = HttpApiBuilder.group(MendApi, "accessPolic
         return new AccessRevoked({ revocation, workspaces: workspaces.map(enforcementView) });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "accessPolicies">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** A project's own copy, and how it stands against the template it came from. */
@@ -403,6 +406,9 @@ export const ProjectAccessPolicyHandlers = HttpApiBuilder.group(
           return yield* projectPolicyView(project.organizationId, policy);
         }),
       ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "projectAccessPolicy">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 export const WorktreeAccessPolicyHandlers = HttpApiBuilder.group(
@@ -447,4 +453,7 @@ export const WorktreeAccessPolicyHandlers = HttpApiBuilder.group(
           });
         }),
       ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "worktreeAccessPolicy">>(),
+  Layer.satisfiesErrorType<never>(),
 );

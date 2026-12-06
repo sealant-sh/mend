@@ -20,7 +20,7 @@ export class UserEvents extends Context.Service<
     readonly changed: (userId: string, facet: UserEventFacet) => Effect.Effect<void>;
     readonly leftOrganization: (userId: string, organizationId: string) => Effect.Effect<void>;
   }
->()("@mend/db/UserEvents") {
+>()("@mend/db/repos/UserEvents") {
   static readonly layer: Layer.Layer<UserEvents, never, PgClient.PgClient> = Layer.effect(
     UserEvents,
     Effect.gen(function* () {

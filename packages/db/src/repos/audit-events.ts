@@ -17,9 +17,12 @@ import { auditEvents, deviceTokens } from "../schema/workbench.ts";
  * API's auth middleware provides it for a `key:` caller, and every audit row written under it
  * names the key. Null outside such a request.
  */
-export const CurrentAccessKey = Context.Reference<string | null>("@mend/db/CurrentAccessKey", {
-  defaultValue: () => null,
-});
+export const CurrentAccessKey = Context.Reference<string | null>(
+  "@mend/db/repos/CurrentAccessKey",
+  {
+    defaultValue: () => null,
+  },
+);
 
 export interface NewAuditEvent {
   readonly organizationId: OrganizationId;
@@ -58,7 +61,7 @@ export class AuditEventsRepo extends Context.Service<
       readonly subjectId: string;
     }) => Effect.Effect<AuditEvent | null>;
   }
->()("@mend/db/AuditEventsRepo") {
+>()("@mend/db/repos/AuditEventsRepo") {
   static readonly layer: Layer.Layer<AuditEventsRepo, never, MendDB> = Layer.effect(
     AuditEventsRepo,
     Effect.gen(function* () {

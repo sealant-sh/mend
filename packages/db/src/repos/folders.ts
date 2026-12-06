@@ -70,7 +70,7 @@ export class FoldersRepo extends Context.Service<
       }>,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/FoldersRepo") {
+>()("@mend/db/repos/FoldersRepo") {
   static readonly layer: Layer.Layer<FoldersRepo, never, MendDB> = Layer.effect(
     FoldersRepo,
     Effect.gen(function* () {

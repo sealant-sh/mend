@@ -5,6 +5,7 @@ import {
   HttpEffect,
   HttpMiddleware,
   HttpRouter,
+  type HttpServer,
   HttpServerError,
   HttpServerRequest,
   HttpServerResponse,
@@ -387,7 +388,19 @@ const observationDefaults = Layer.merge(effectTracerOff, mendCredentialsRedacted
 export const serveObserved = <A, E, R>(
   appLayer: Layer.Layer<A, E, R>,
   options: { readonly disableListenLog?: boolean } = {},
-) =>
+): Layer.Layer<
+  A,
+  HttpRouter.Request.Without<E>,
+  | HttpServer.HttpServer
+  | Exclude<
+      | HttpRouter.Request.Without<R>
+      | Exclude<
+          HttpRouter.Request.Only<"Requires", R> | HttpRouter.Request.Only<"GlobalRequires", R>,
+          HttpRouter.GlobalProvided
+        >,
+      HttpRouter.HttpRouter
+    >
+> =>
   HttpRouter.serve(Layer.provide(appLayer, reportsMatchedRoute), {
     disableLogger: true,
     disableListenLog: options.disableListenLog ?? false,

@@ -33,7 +33,7 @@ export class UsersRepo extends Context.Service<
     /** End the account's browser and bearer sessions (better-auth's `session` rows). */
     readonly revokeAuthSessions: (id: string) => Effect.Effect<void>;
   }
->()("@mend/db/UsersRepo") {
+>()("@mend/db/repos/UsersRepo") {
   static readonly layer: Layer.Layer<UsersRepo, never, PgClient.PgClient> = Layer.effect(
     UsersRepo,
     Effect.gen(function* () {

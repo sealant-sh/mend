@@ -36,7 +36,7 @@ import { SlackApi } from "@mend/slack/client";
 import type { SlackEnvelope } from "@mend/slack/socket";
 import { SecretCipher, StoreReads, type StoreServices } from "@mend/store";
 import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Clock, Config, Effect, FiberSet, Layer, Option, type Fiber } from "effect";
+import { Clock, Config, Effect, FiberSet, Layer, Option, type Fiber, type Scope } from "effect";
 import * as Context from "effect/Context";
 
 import { ProjectAccess } from "./access.ts";
@@ -67,6 +67,34 @@ import {
 
 // ─── The service ────────────────────────────────────────────────────────────
 
+/** What building SlackRunner needs: `makeSlackRunner` and `SlackRunner.layer` share it. */
+type SlackRunnerRequirements =
+  | AuditEventsRepo
+  | OwnerLanding
+  | ProjectAccess
+  | SealantClients
+  | SecretCipher
+  | SessionControlEventsRepo
+  | ConversationActions
+  | LaunchActions
+  | ResourceStatusReads
+  | SessionStart
+  | SessionSteering
+  | SlackApi
+  | SlackDefaultsRepo
+  | SlackEventClaimsRepo
+  | SlackInstallsRepo
+  | SlackLinksRepo
+  | SlackReports
+  | SlackThreadsRepo
+  | StoreServices
+  | ThreadProjectReader
+  | WorktreesRepo
+  | SessionsRepo
+  | ConversationRequestsRepo
+  | ConversationTurnsRepo
+  | SessionProcessesRepo;
+
 export class SlackRunner extends Context.Service<
   SlackRunner,
   {
@@ -84,43 +112,18 @@ export class SlackRunner extends Context.Service<
     readonly idle: Effect.Effect<void>;
   }
 >()("@mend/api/SlackRunner") {
-  static readonly layer: Layer.Layer<
-    SlackRunner,
-    Config.ConfigError,
-    | AuditEventsRepo
-    | OwnerLanding
-    | ProjectAccess
-    | SealantClients
-    | SecretCipher
-    | SessionControlEventsRepo
-    | ConversationActions
-    | LaunchActions
-    | ResourceStatusReads
-    | SessionStart
-    | SessionSteering
-    | SlackApi
-    | SlackDefaultsRepo
-    | SlackEventClaimsRepo
-    | SlackInstallsRepo
-    | SlackLinksRepo
-    | SlackReports
-    | SlackThreadsRepo
-    | StoreServices
-    | ThreadProjectReader
-    | WorktreesRepo
-    | SessionsRepo
-    | ConversationRequestsRepo
-    | ConversationTurnsRepo
-    | SessionProcessesRepo
-  > = Layer.effect(
-    SlackRunner,
-    Effect.gen(function* () {
-      return yield* makeSlackRunner(yield* runnerOptions);
-    }),
-  );
+  static readonly layer: Layer.Layer<SlackRunner, Config.ConfigError, SlackRunnerRequirements> =
+    Layer.effect(
+      SlackRunner,
+      Effect.gen(function* () {
+        return yield* makeSlackRunner(yield* runnerOptions);
+      }),
+    );
 }
 
-export const makeSlackRunner = (options: SlackRunnerOptions) =>
+export const makeSlackRunner = (
+  options: SlackRunnerOptions,
+): Effect.Effect<SlackRunner["Service"], never, SlackRunnerRequirements | Scope.Scope> =>
   Effect.gen(function* () {
     const resourceStatus = yield* ResourceStatusReads;
     const installs = yield* SlackInstallsRepo;

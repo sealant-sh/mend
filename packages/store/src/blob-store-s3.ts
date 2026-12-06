@@ -331,310 +331,311 @@ const makeS3Multipart = ({
 
 /** Build the S3-backed service value over any S3-compatible endpoint. */
 
-export const makeS3BlobStore = Effect.fnUntraced(function* (options: S3BlobStoreOptions) {
-  const clientOptions = {
-    region: options.region,
-    forcePathStyle: options.forcePathStyle,
-    // The SDK's default flexible checksums sign an empty-body CRC32 into presigned PUT URLs,
-    // which every real upload then fails (measured against Garage); required-only keeps
-    // presigning honest and matches what non-AWS backends implement.
-    requestChecksumCalculation: "WHEN_REQUIRED" as const,
-    responseChecksumValidation: "WHEN_REQUIRED" as const,
-    ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }),
-    ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
-  };
-  const client = new S3Client(clientOptions);
-  const publicClient =
-    options.publicEndpoint === undefined
-      ? client
-      : new S3Client({ ...clientOptions, endpoint: options.publicEndpoint });
-  const bucket = options.bucket;
+export const makeS3BlobStore: (options: S3BlobStoreOptions) => Effect.Effect<BlobStoreShape> =
+  Effect.fnUntraced(function* (options: S3BlobStoreOptions) {
+    const clientOptions = {
+      region: options.region,
+      forcePathStyle: options.forcePathStyle,
+      // The SDK's default flexible checksums sign an empty-body CRC32 into presigned PUT URLs,
+      // which every real upload then fails (measured against Garage); required-only keeps
+      // presigning honest and matches what non-AWS backends implement.
+      requestChecksumCalculation: "WHEN_REQUIRED" as const,
+      responseChecksumValidation: "WHEN_REQUIRED" as const,
+      ...(options.endpoint === undefined ? {} : { endpoint: options.endpoint }),
+      ...(options.credentials === undefined ? {} : { credentials: options.credentials }),
+    };
+    const client = new S3Client(clientOptions);
+    const publicClient =
+      options.publicEndpoint === undefined
+        ? client
+        : new S3Client({ ...clientOptions, endpoint: options.publicEndpoint });
+    const bucket = options.bucket;
 
-  // ── Write-once, as observed (cross-repo decision 19) ──
-  // Whether the bucket refuses to replace an object under a conditional PUT is measured, never
-  // assumed: S3, R2 and MinIO answer `If-None-Match: *` over an existing key with 412; Garage
-  // (v2.4.1, measured 2026-09-28) accepts the header and replaces the bytes. Asked once, on a
-  // probe key of its own, and remembered once answered; a probe that fails is asked again.
-  const startedAtMs = yield* Clock.currentTimeMillis;
-  const { probeRefusesOverwrite, probeBindsBytes } = makeWriteOnceProbes(client, bucket);
+    // ── Write-once, as observed (cross-repo decision 19) ──
+    // Whether the bucket refuses to replace an object under a conditional PUT is measured, never
+    // assumed: S3, R2 and MinIO answer `If-None-Match: *` over an existing key with 412; Garage
+    // (v2.4.1, measured 2026-09-28) accepts the header and replaces the bytes. Asked once, on a
+    // probe key of its own, and remembered once answered; a probe that fails is asked again.
+    const startedAtMs = yield* Clock.currentTimeMillis;
+    const { probeRefusesOverwrite, probeBindsBytes } = makeWriteOnceProbes(client, bucket);
 
-  // Key → until when a PUT URL minted for it lives.
-  const minted = new Map<string, number>();
-  const noteMinted = (key: string, untilMs: number, now: number) => {
-    if (minted.size >= MINTED_KEYS_REMEMBERED) {
-      for (const [known, until] of minted) if (until <= now) minted.delete(known);
-      if (minted.size >= MINTED_KEYS_REMEMBERED) minted.clear();
-    }
-    minted.set(key, Math.max(untilMs, minted.get(key) ?? 0));
-  };
-  // A URL a process before this one minted lives by the bucket's clock: the longest life, plus
-  // the clock margin.
-  const startupWindowEnds =
-    startedAtMs + (PUT_URL_TTL_MAX_SECONDS + STARTUP_CLOCK_MARGIN_SECONDS) * 1000;
-  const startupUntil = probeRefusesOverwrite.pipe(
-    Effect.map((refused) => (refused ? 0 : startupWindowEnds)),
-  );
-  const replaceableUntil = (key: string) =>
-    probeRefusesOverwrite.pipe(
-      Effect.map((refused) => (refused ? 0 : Math.max(minted.get(key) ?? 0, startupWindowEnds))),
+    // Key → until when a PUT URL minted for it lives.
+    const minted = new Map<string, number>();
+    const noteMinted = (key: string, untilMs: number, now: number) => {
+      if (minted.size >= MINTED_KEYS_REMEMBERED) {
+        for (const [known, until] of minted) if (until <= now) minted.delete(known);
+        if (minted.size >= MINTED_KEYS_REMEMBERED) minted.clear();
+      }
+      minted.set(key, Math.max(untilMs, minted.get(key) ?? 0));
+    };
+    // A URL a process before this one minted lives by the bucket's clock: the longest life, plus
+    // the clock margin.
+    const startupWindowEnds =
+      startedAtMs + (PUT_URL_TTL_MAX_SECONDS + STARTUP_CLOCK_MARGIN_SECONDS) * 1000;
+    const startupUntil = probeRefusesOverwrite.pipe(
+      Effect.map((refused) => (refused ? 0 : startupWindowEnds)),
     );
-
-  const put = Effect.fnUntraced(function* (
-    key: string,
-    body: Uint8Array | BlobBody,
-    putOptions?: { readonly ifAbsent?: boolean },
-  ) {
-    yield* checkKey("put", key);
-    if (putOptions?.ifAbsent !== true) {
-      yield* s3Call("put", key, () =>
-        client.send(new PutObjectCommand({ Bucket: bucket, Key: key, ...bodyOf(body) })),
+    const replaceableUntil = (key: string) =>
+      probeRefusesOverwrite.pipe(
+        Effect.map((refused) => (refused ? 0 : Math.max(minted.get(key) ?? 0, startupWindowEnds))),
       );
-      return { written: true };
-    }
-    // Streams cannot be replayed after a refused conditional write, so buffer them once here:
-    // `ifAbsent` callers pass small objects (manifests, dir objects) by contract.
-    const bytes =
-      body instanceof Uint8Array
-        ? body
-        : yield* Effect.tryPromise({
-            try: () => collect(body.stream),
-            catch: (cause) => new BlobStoreError({ operation: "put", key, cause }),
-          });
-    // HEAD first, then a conditional PUT. Backends with conditional writes (S3, R2) turn the
-    // remaining race into a 412; Garage accepts `If-None-Match: *` silently (measured, v2.4.1),
-    // so there the HEAD is the whole check — harmless, because a content-addressed key carries
-    // the same bytes whoever wins.
-    const existing = yield* head(key);
-    if (existing !== null) return { written: false };
-    return yield* Effect.tryPromise({
-      try: () =>
-        client.send(
+
+    const put = Effect.fnUntraced(function* (
+      key: string,
+      body: Uint8Array | BlobBody,
+      putOptions?: { readonly ifAbsent?: boolean },
+    ) {
+      yield* checkKey("put", key);
+      if (putOptions?.ifAbsent !== true) {
+        yield* s3Call("put", key, () =>
+          client.send(new PutObjectCommand({ Bucket: bucket, Key: key, ...bodyOf(body) })),
+        );
+        return { written: true };
+      }
+      // Streams cannot be replayed after a refused conditional write, so buffer them once here:
+      // `ifAbsent` callers pass small objects (manifests, dir objects) by contract.
+      const bytes =
+        body instanceof Uint8Array
+          ? body
+          : yield* Effect.tryPromise({
+              try: () => collect(body.stream),
+              catch: (cause) => new BlobStoreError({ operation: "put", key, cause }),
+            });
+      // HEAD first, then a conditional PUT. Backends with conditional writes (S3, R2) turn the
+      // remaining race into a 412; Garage accepts `If-None-Match: *` silently (measured, v2.4.1),
+      // so there the HEAD is the whole check — harmless, because a content-addressed key carries
+      // the same bytes whoever wins.
+      const existing = yield* head(key);
+      if (existing !== null) return { written: false };
+      return yield* Effect.tryPromise({
+        try: () =>
+          client.send(
+            new PutObjectCommand({
+              Bucket: bucket,
+              Key: key,
+              Body: bytes,
+              ContentLength: bytes.byteLength,
+              IfNoneMatch: "*",
+            }),
+          ),
+        catch: (cause) => cause,
+      }).pipe(
+        Effect.map(() => ({ written: true })),
+        Effect.catch((cause) =>
+          s3Status(cause) === 412
+            ? Effect.succeed({ written: false })
+            : Effect.fail(new BlobStoreError({ operation: "put", key, cause })),
+        ),
+      );
+    });
+
+    const fetchBody = (operation: string, key: string) =>
+      Effect.tryPromise({
+        try: () => client.send(new GetObjectCommand({ Bucket: bucket, Key: key })),
+        catch: (cause) =>
+          isS3NotFound(cause)
+            ? new BlobNotFoundError({ key })
+            : new BlobStoreError({ operation, key, cause }),
+      });
+
+    const get = Effect.fnUntraced(function* (key: string) {
+      yield* checkKey("get", key);
+      const response = yield* fetchBody("get", key);
+      const body = response.Body;
+      if (body === undefined) return new Uint8Array();
+      return yield* s3Call("get", key, () => body.transformToByteArray());
+    });
+
+    const getRange = Effect.fnUntraced(function* (key: string, start: number, length: number) {
+      yield* checkKey("getRange", key);
+      if (length <= 0) return new Uint8Array();
+      const from = Math.max(0, start);
+      const refused = (cause: unknown): Effect.Effect<null, BlobNotFoundError | BlobStoreError> =>
+        isS3NotFound(cause)
+          ? Effect.fail(new BlobNotFoundError({ key }))
+          : // 416: the range starts past the end — nothing there, as the directory store answers.
+            s3Status(cause) === 416
+            ? Effect.succeed(null)
+            : Effect.fail(new BlobStoreError({ operation: "getRange", key, cause }));
+      const body = yield* Effect.tryPromise({
+        try: () =>
+          client.send(
+            new GetObjectCommand({
+              Bucket: bucket,
+              Key: key,
+              Range: `bytes=${from}-${from + length - 1}`,
+            }),
+          ),
+        catch: (cause) => cause,
+      }).pipe(
+        Effect.map((response) => response.Body ?? null),
+        Effect.catch(refused),
+      );
+      if (body === null) return new Uint8Array();
+      return yield* s3Call("getRange", key, () => body.transformToByteArray());
+    });
+
+    const getStream = Effect.fnUntraced(function* (key: string) {
+      yield* checkKey("getStream", key);
+      const response = yield* fetchBody("getStream", key);
+      const body = response.Body;
+      if (body instanceof Readable) return body;
+      if (body === undefined) return Readable.from([]);
+      const bytes = yield* s3Call("getStream", key, () => body.transformToByteArray());
+      return Readable.from([Buffer.from(bytes)]);
+    });
+
+    const head = Effect.fnUntraced(function* (key: string) {
+      yield* checkKey("head", key);
+      return yield* Effect.tryPromise({
+        try: () => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key })),
+        catch: (cause) => cause,
+      }).pipe(
+        Effect.map((response): BlobHead | null => ({
+          size: response.ContentLength ?? 0,
+          etag: response.ETag ?? null,
+        })),
+        Effect.catch((cause) =>
+          isS3NotFound(cause)
+            ? Effect.succeed(null)
+            : Effect.fail(new BlobStoreError({ operation: "head", key, cause })),
+        ),
+      );
+    });
+
+    const list = Effect.fnUntraced(function* (prefix: string) {
+      const out: Array<BlobEntry> = [];
+      let token: string | undefined;
+      do {
+        const page = yield* s3Call("list", prefix, () =>
+          client.send(
+            new ListObjectsV2Command({
+              Bucket: bucket,
+              Prefix: prefix,
+              ContinuationToken: token,
+            }),
+          ),
+        );
+        for (const object of page.Contents ?? []) {
+          if (object.Key !== undefined) out.push({ key: object.Key, size: object.Size ?? 0 });
+        }
+        token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
+      } while (token !== undefined);
+      return out.toSorted((a, b) => a.key.localeCompare(b.key));
+    });
+
+    const presign = Effect.fnUntraced(function* (
+      key: string,
+      method: PresignMethod,
+      ttlSeconds: number,
+      contentLength?: number,
+      sha256?: string,
+    ) {
+      yield* checkKey("presign", key);
+      const signer = (yield* BlobStorePresignEndpoint) === "internal" ? client : publicClient;
+      if (method === "GET") {
+        return yield* s3Call("presign", key, () =>
+          getSignedUrl(signer, new GetObjectCommand({ Bucket: bucket, Key: key }), {
+            expiresIn: ttlSeconds,
+          }),
+        );
+      }
+      // Write-once (cross-repo decision 19): `If-None-Match: *` is signed into every PUT URL, so
+      // the upload must send it (sealantd always has) and a bucket that honours it answers an
+      // existing key with 412 instead of replacing the bytes. A declared size is signed too.
+      const bound = contentLength !== undefined;
+      // Bound to its bytes only where the store checks them (`bindsBytes`): anywhere else the
+      // checksum would be a header the store ignores, and the URL as free as any other.
+      const checksum =
+        sha256 === undefined || !(yield* probeBindsBytes) ? null : checksumOfHex(sha256);
+      if (sha256 !== undefined && checksum === null && (yield* probeBindsBytes)) {
+        return yield* new BlobStoreError({
+          operation: "presign",
+          key,
+          cause: new Error("sha256 must be 64 lowercase hex characters"),
+        });
+      }
+      const expiresIn = Math.min(Math.max(1, ttlSeconds), PUT_URL_TTL_MAX_SECONDS);
+      const signed = signedPutHeaders(bound, checksum !== null);
+      const url = yield* s3Call("presign", key, () =>
+        getSignedUrl(
+          signer,
           new PutObjectCommand({
             Bucket: bucket,
             Key: key,
-            Body: bytes,
-            ContentLength: bytes.byteLength,
             IfNoneMatch: "*",
+            ...(bound ? { ContentLength: contentLength } : {}),
+            ...(checksum === null ? {} : { ChecksumSHA256: checksum }),
           }),
-        ),
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.map(() => ({ written: true })),
-      Effect.catch((cause) =>
-        s3Status(cause) === 412
-          ? Effect.succeed({ written: false })
-          : Effect.fail(new BlobStoreError({ operation: "put", key, cause })),
-      ),
-    );
-  });
-
-  const fetchBody = (operation: string, key: string) =>
-    Effect.tryPromise({
-      try: () => client.send(new GetObjectCommand({ Bucket: bucket, Key: key })),
-      catch: (cause) =>
-        isS3NotFound(cause)
-          ? new BlobNotFoundError({ key })
-          : new BlobStoreError({ operation, key, cause }),
-    });
-
-  const get = Effect.fnUntraced(function* (key: string) {
-    yield* checkKey("get", key);
-    const response = yield* fetchBody("get", key);
-    const body = response.Body;
-    if (body === undefined) return new Uint8Array();
-    return yield* s3Call("get", key, () => body.transformToByteArray());
-  });
-
-  const getRange = Effect.fnUntraced(function* (key: string, start: number, length: number) {
-    yield* checkKey("getRange", key);
-    if (length <= 0) return new Uint8Array();
-    const from = Math.max(0, start);
-    const refused = (cause: unknown): Effect.Effect<null, BlobNotFoundError | BlobStoreError> =>
-      isS3NotFound(cause)
-        ? Effect.fail(new BlobNotFoundError({ key }))
-        : // 416: the range starts past the end — nothing there, as the directory store answers.
-          s3Status(cause) === 416
-          ? Effect.succeed(null)
-          : Effect.fail(new BlobStoreError({ operation: "getRange", key, cause }));
-    const body = yield* Effect.tryPromise({
-      try: () =>
-        client.send(
-          new GetObjectCommand({
-            Bucket: bucket,
-            Key: key,
-            Range: `bytes=${from}-${from + length - 1}`,
-          }),
-        ),
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.map((response) => response.Body ?? null),
-      Effect.catch(refused),
-    );
-    if (body === null) return new Uint8Array();
-    return yield* s3Call("getRange", key, () => body.transformToByteArray());
-  });
-
-  const getStream = Effect.fnUntraced(function* (key: string) {
-    yield* checkKey("getStream", key);
-    const response = yield* fetchBody("getStream", key);
-    const body = response.Body;
-    if (body instanceof Readable) return body;
-    if (body === undefined) return Readable.from([]);
-    const bytes = yield* s3Call("getStream", key, () => body.transformToByteArray());
-    return Readable.from([Buffer.from(bytes)]);
-  });
-
-  const head = Effect.fnUntraced(function* (key: string) {
-    yield* checkKey("head", key);
-    return yield* Effect.tryPromise({
-      try: () => client.send(new HeadObjectCommand({ Bucket: bucket, Key: key })),
-      catch: (cause) => cause,
-    }).pipe(
-      Effect.map((response): BlobHead | null => ({
-        size: response.ContentLength ?? 0,
-        etag: response.ETag ?? null,
-      })),
-      Effect.catch((cause) =>
-        isS3NotFound(cause)
-          ? Effect.succeed(null)
-          : Effect.fail(new BlobStoreError({ operation: "head", key, cause })),
-      ),
-    );
-  });
-
-  const list = Effect.fnUntraced(function* (prefix: string) {
-    const out: Array<BlobEntry> = [];
-    let token: string | undefined;
-    do {
-      const page = yield* s3Call("list", prefix, () =>
-        client.send(
-          new ListObjectsV2Command({
-            Bucket: bucket,
-            Prefix: prefix,
-            ContinuationToken: token,
-          }),
+          // A signed header stays a header (the upload sends it), never a query parameter.
+          { expiresIn, signableHeaders: signed, unhoistableHeaders: signed },
         ),
       );
-      for (const object of page.Contents ?? []) {
-        if (object.Key !== undefined) out.push({ key: object.Key, size: object.Size ?? 0 });
+      // A URL bound to its bytes can only write those bytes again: no authority to replace.
+      if (checksum === null) {
+        const now = yield* Clock.currentTimeMillis;
+        noteMinted(key, now + expiresIn * 1000, now);
       }
-      token = page.IsTruncated === true ? page.NextContinuationToken : undefined;
-    } while (token !== undefined);
-    return out.toSorted((a, b) => a.key.localeCompare(b.key));
-  });
+      return url;
+    });
 
-  const presign = Effect.fnUntraced(function* (
-    key: string,
-    method: PresignMethod,
-    ttlSeconds: number,
-    contentLength?: number,
-    sha256?: string,
-  ) {
-    yield* checkKey("presign", key);
-    const signer = (yield* BlobStorePresignEndpoint) === "internal" ? client : publicClient;
-    if (method === "GET") {
-      return yield* s3Call("presign", key, () =>
-        getSignedUrl(signer, new GetObjectCommand({ Bucket: bucket, Key: key }), {
-          expiresIn: ttlSeconds,
-        }),
-      );
-    }
-    // Write-once (cross-repo decision 19): `If-None-Match: *` is signed into every PUT URL, so
-    // the upload must send it (sealantd always has) and a bucket that honours it answers an
-    // existing key with 412 instead of replacing the bytes. A declared size is signed too.
-    const bound = contentLength !== undefined;
-    // Bound to its bytes only where the store checks them (`bindsBytes`): anywhere else the
-    // checksum would be a header the store ignores, and the URL as free as any other.
-    const checksum =
-      sha256 === undefined || !(yield* probeBindsBytes) ? null : checksumOfHex(sha256);
-    if (sha256 !== undefined && checksum === null && (yield* probeBindsBytes)) {
-      return yield* new BlobStoreError({
-        operation: "presign",
-        key,
-        cause: new Error("sha256 must be 64 lowercase hex characters"),
+    const copy = Effect.fnUntraced(function* (from: string, to: string) {
+      yield* checkKey("copy", from);
+      yield* checkKey("copy", to);
+      yield* Effect.tryPromise({
+        try: () =>
+          client.send(
+            new CopyObjectCommand({
+              Bucket: bucket,
+              Key: to,
+              CopySource: `${bucket}/${from.split("/").map(encodeURIComponent).join("/")}`,
+            }),
+          ),
+        catch: (cause) =>
+          isS3NotFound(cause)
+            ? new BlobNotFoundError({ key: from })
+            : new BlobStoreError({ operation: "copy", key: from, cause }),
       });
-    }
-    const expiresIn = Math.min(Math.max(1, ttlSeconds), PUT_URL_TTL_MAX_SECONDS);
-    const signed = signedPutHeaders(bound, checksum !== null);
-    const url = yield* s3Call("presign", key, () =>
-      getSignedUrl(
-        signer,
-        new PutObjectCommand({
-          Bucket: bucket,
-          Key: key,
-          IfNoneMatch: "*",
-          ...(bound ? { ContentLength: contentLength } : {}),
-          ...(checksum === null ? {} : { ChecksumSHA256: checksum }),
-        }),
-        // A signed header stays a header (the upload sends it), never a query parameter.
-        { expiresIn, signableHeaders: signed, unhoistableHeaders: signed },
-      ),
-    );
-    // A URL bound to its bytes can only write those bytes again: no authority to replace.
-    if (checksum === null) {
-      const now = yield* Clock.currentTimeMillis;
-      noteMinted(key, now + expiresIn * 1000, now);
-    }
-    return url;
-  });
-
-  const copy = Effect.fnUntraced(function* (from: string, to: string) {
-    yield* checkKey("copy", from);
-    yield* checkKey("copy", to);
-    yield* Effect.tryPromise({
-      try: () =>
-        client.send(
-          new CopyObjectCommand({
-            Bucket: bucket,
-            Key: to,
-            CopySource: `${bucket}/${from.split("/").map(encodeURIComponent).join("/")}`,
-          }),
-        ),
-      catch: (cause) =>
-        isS3NotFound(cause)
-          ? new BlobNotFoundError({ key: from })
-          : new BlobStoreError({ operation: "copy", key: from, cause }),
     });
-  });
 
-  const remove = Effect.fn("BlobStore.remove")(function* (key: string) {
-    yield* checkKey("remove", key);
-    yield* s3Call("remove", key, () =>
-      client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })),
-    );
-  });
+    const remove = Effect.fn("BlobStore.remove")(function* (key: string) {
+      yield* checkKey("remove", key);
+      yield* s3Call("remove", key, () =>
+        client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key })),
+      );
+    });
 
-  const { createMultipart, presignPart, abortMultipart, completeMultipart, listMultipart } =
-    makeS3Multipart({
-      client,
-      publicClient,
-      bucket,
-      call: s3Call,
+    const { createMultipart, presignPart, abortMultipart, completeMultipart, listMultipart } =
+      makeS3Multipart({
+        client,
+        publicClient,
+        bucket,
+        call: s3Call,
+        head,
+        probeRefusesOverwrite,
+      });
+
+    return {
+      identity: `s3:${options.endpoint ?? "aws"}/${bucket}`,
+      replaceableUntil,
+      startupUntil,
+      bindsBytes: probeBindsBytes,
+      put,
+      get,
+      getRange,
+      getStream,
       head,
-      probeRefusesOverwrite,
-    });
-
-  return {
-    identity: `s3:${options.endpoint ?? "aws"}/${bucket}`,
-    replaceableUntil,
-    startupUntil,
-    bindsBytes: probeBindsBytes,
-    put,
-    get,
-    getRange,
-    getStream,
-    head,
-    list,
-    presign,
-    copy,
-    remove,
-    createMultipart,
-    presignPart,
-    completeMultipart,
-    abortMultipart,
-    listMultipart,
-  } satisfies BlobStoreShape;
-});
+      list,
+      presign,
+      copy,
+      remove,
+      createMultipart,
+      presignPart,
+      completeMultipart,
+      abortMultipart,
+      listMultipart,
+    } satisfies BlobStoreShape;
+  });
 
 /**
  * The host, port and scheme of the URLs this store presigns for executors, read off a URL the

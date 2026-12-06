@@ -49,7 +49,6 @@ const hubFollowsEvents = (mend: FakeMend) =>
 /** The gateway's telemetry as `bin.ts` builds it, in a process given no `SENTRY_DSN`. */
 const withoutDsn = telemetryLayer({ name: "mend-t3-gateway" }).pipe(
   Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
-  Layer.orDie,
 );
 
 const traceIdOf = (traceparent: string | undefined) => traceparent?.split("-")[1];

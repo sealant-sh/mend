@@ -24,7 +24,7 @@ import { budgetExceeded } from "../session-budgets.ts";
  * it.
  */
 export const RawReadStallLimit: Context.Reference<Duration.Duration> =
-  Context.Reference<Duration.Duration>("@mend/api/RawReadStallLimit", {
+  Context.Reference<Duration.Duration>("@mend/api/routes/RawReadStallLimit", {
     defaultValue: () => Duration.seconds(30),
   });
 

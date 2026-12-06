@@ -91,9 +91,12 @@ export interface TakenAhead {
   fence: number | null;
 }
 
-export const TakenAheadRef = Context.Reference<TakenAhead | null>("@mend/sessions/TakenAhead", {
-  defaultValue: () => null,
-});
+export const TakenAheadRef = Context.Reference<TakenAhead | null>(
+  "@mend/sessions/engine/provisioning/TakenAheadRef",
+  {
+    defaultValue: () => null,
+  },
+);
 
 /** Where a launch's conversation starts from: the session's conversation home, an imported conversation, and taking a conversation over for a new process. */
 export interface ConversationStartsShape {

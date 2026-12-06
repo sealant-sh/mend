@@ -31,7 +31,7 @@ export class PushDevicesRepo extends Context.Service<
     readonly remove: (token: string) => Effect.Effect<void>;
     readonly forget: (deviceTokenId: string) => Effect.Effect<void>;
   }
->()("@mend/db/PushDevicesRepo") {
+>()("@mend/db/repos/PushDevicesRepo") {
   static readonly layer: Layer.Layer<PushDevicesRepo, never, PgClient.PgClient> = Layer.effect(
     PushDevicesRepo,
     Effect.gen(function* () {

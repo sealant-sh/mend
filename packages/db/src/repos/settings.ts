@@ -52,7 +52,7 @@ export class SettingsRepo extends Context.Service<
       update: (current: MendSettings) => MendSettings,
     ) => Effect.Effect<MendSettings>;
   }
->()("@mend/db/SettingsRepo") {
+>()("@mend/db/repos/SettingsRepo") {
   static readonly layer: Layer.Layer<SettingsRepo, never, MendDB> = Layer.effect(
     SettingsRepo,
     Effect.gen(function* () {

@@ -125,7 +125,7 @@ export class AccessPoliciesRepo extends Context.Service<
       policyId: AccessPolicyId | null,
     ) => Effect.Effect<ReadonlyArray<ReachedWorktree>>;
   }
->()("@mend/db/AccessPoliciesRepo") {
+>()("@mend/db/repos/AccessPoliciesRepo") {
   static readonly layer: Layer.Layer<AccessPoliciesRepo, never, MendDB> = Layer.effect(
     AccessPoliciesRepo,
     Effect.gen(function* () {

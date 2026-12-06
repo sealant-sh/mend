@@ -292,6 +292,7 @@ import {
   Stream,
   type Scope,
 } from "effect";
+import type { SqlError } from "effect/sql";
 
 import {
   AccessPolicies,
@@ -2761,14 +2762,15 @@ export const setupRunsLayer = (world: World): Layer.Layer<SetupRunsRepo> => {
 /** Shared serviceStateLayer fixture for engine scenarios. */
 export const serviceStateLayer = (
   world: World,
-  serviceRows = servicesLayer(world),
+  serviceRows: Layer.Layer<ServicesRepo, SqlError.SqlError> = servicesLayer(world),
 ): Layer.Layer<
   | SetupRunsRepo
   | ServicesRepo
   | ServiceForwardsRepo
   | ServiceObservationsRepo
   | PreviewControlsRepo
-  | PreviewsRepo
+  | PreviewsRepo,
+  SqlError.SqlError
 > =>
   Layer.mergeAll(
     setupRunsLayer(world),
@@ -4446,14 +4448,18 @@ interface EngineOptions {
   readonly exposeSealant?: (client: SealantClientShape) => void;
   readonly history?: {
     readonly layer: Layer.Layer<
-      SessionHistoryRepo | SessionRollbacksRepo | SessionRollbackWorkersRepo | SessionMergeBacksRepo
+      | SessionHistoryRepo
+      | SessionRollbacksRepo
+      | SessionRollbackWorkersRepo
+      | SessionMergeBacksRepo,
+      SqlError.SqlError
     >;
   };
   /** Conversations people imported (SLNT-895); none unless a test seeds one. */
   readonly importedConversations?: { readonly layer: Layer.Layer<ImportedConversationsRepo> };
   /** The host, and its turns when the test fakes them; any it leaves out are the turns stub's. */
-  readonly protocolHostLayer?: Layer.Layer<ProtocolHost>;
-  readonly servicesLayer?: Layer.Layer<ServicesRepo>;
+  readonly protocolHostLayer?: Layer.Layer<ProtocolHost, SqlError.SqlError>;
+  readonly servicesLayer?: Layer.Layer<ServicesRepo, SqlError.SqlError>;
   readonly conversationLayer?: Layer.Layer<
     | ConversationAdmissionsRepo
     | ConversationDispatchRepo
@@ -4462,7 +4468,8 @@ interface EngineOptions {
     | ConversationItemsRepo
     | ConversationRequestsRepo
     | ConversationTerminalTurnsRepo
-    | ConversationProtocolStateRepo
+    | ConversationProtocolStateRepo,
+    SqlError.SqlError
   >;
   readonly messageSettings?: Map<string, MessageSettings>;
   readonly hotWorkspacesLayer?: Layer.Layer<HotWorkspacesRepo>;

@@ -89,7 +89,7 @@ export class SlackInstallsRepo extends Context.Service<
      */
     readonly remove: (organizationId: OrganizationId) => Effect.Effect<SealedSlackInstall | null>;
   }
->()("@mend/db/SlackInstallsRepo") {
+>()("@mend/db/repos/SlackInstallsRepo") {
   static readonly layer: Layer.Layer<SlackInstallsRepo, never, MendDB> = Layer.effect(
     SlackInstallsRepo,
     Effect.gen(function* () {

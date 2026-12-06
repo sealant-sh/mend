@@ -65,7 +65,7 @@ export class McpCallerUnavailableError extends Schema.TaggedError<McpCallerUnava
 // Effect's McpServer runs a toolkit's handlers in the context their layer was built in, so a
 // caller provided by a layer would answer every request after it.
 export class MendMcpCaller extends Context.Service<MendMcpCaller, Caller>()(
-  "@mend/sessions/MendMcpCaller",
+  "@mend/sessions/mend-mcp/MendMcpCaller",
 ) {}
 
 export const asCaller =

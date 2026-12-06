@@ -97,7 +97,7 @@ export class DopplerRepo extends Context.Service<
     ) => Effect.Effect<void>;
     readonly removeMapping: (userId: string, projectId: ProjectId) => Effect.Effect<boolean>;
   }
->()("@mend/db/DopplerRepo") {
+>()("@mend/db/repos/DopplerRepo") {
   /** Ciphertext only, with every query constrained to the caller or launch person. */
   static readonly layer: Layer.Layer<DopplerRepo, never, MendDB> = Layer.effect(
     DopplerRepo,

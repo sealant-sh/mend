@@ -12,8 +12,8 @@ import {
   type SavedLayoutNotFoundError,
 } from "@mend/db";
 import { SavedLayoutRemoved, SavedLayoutsView } from "@mend/domain/workbench";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 const nameTaken = (error: SavedLayoutNameTakenError) =>
   new SavedLayoutNameTaken({
@@ -79,4 +79,7 @@ export const SavedLayoutsHandlers = HttpApiBuilder.group(MendApi, "savedLayouts"
         return new SavedLayoutRemoved({ removed });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "savedLayouts">>(),
+  Layer.satisfiesErrorType<never>(),
 );

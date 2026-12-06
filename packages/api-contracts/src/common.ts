@@ -76,7 +76,7 @@ export const accessKeyIdOf = (credential: AuthenticatedSession["credential"]): s
 
 /** Who is signed in, provided to protected endpoints by the auth middleware. */
 export class CurrentUser extends Context.Service<CurrentUser, AuthenticatedSession>()(
-  "@mend/api/CurrentUser",
+  "@mend/api-contracts/CurrentUser",
 ) {}
 
 /** Cookie session (web) or bearer token (mobile) — both resolve through better-auth. */

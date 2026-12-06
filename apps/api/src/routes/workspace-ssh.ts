@@ -12,8 +12,8 @@ import {
 } from "@mend/api-contracts";
 import { AuditEventsRepo, OrganizationMembersRepo, SessionListsRepo } from "@mend/db";
 import { type PlatformSshKey, SealantClients } from "@mend/sealant";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 const keyView = (key: PlatformSshKey) =>
   new WorkspaceSshKey({
@@ -137,4 +137,7 @@ export const WorkspaceSshHandlers = HttpApiBuilder.group(MendApi, "workspaceSsh"
         ),
       ),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "workspaceSsh">>(),
+  Layer.satisfiesErrorType<never>(),
 );

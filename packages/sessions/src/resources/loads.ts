@@ -95,7 +95,7 @@ export class ResourceLoads extends Context.Service<
     >;
     readonly recover: Effect.Effect<void>;
   }
->()("@mend/sessions/ResourceLoads") {
+>()("@mend/sessions/resources/ResourceLoads") {
   static readonly layer: Layer.Layer<ResourceLoads, never, Needs> = Layer.effect(
     ResourceLoads,
     Effect.gen(function* () {

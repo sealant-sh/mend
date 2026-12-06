@@ -3,6 +3,7 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { it as itEffect, layer } from "@mend/test-ci/effect-vitest";
 import {
   Cause,
+  type Config,
   ConfigProvider,
   Context,
   Deferred,
@@ -19,7 +20,12 @@ import { SqlClient } from "effect/sql";
 import { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
-import { type Enqueued, JobRunner, type JobSpec } from "../src/job-runner.ts";
+import {
+  type Enqueued,
+  JobRunner,
+  type JobRunnerStartError,
+  type JobSpec,
+} from "../src/job-runner.ts";
 
 class ProbeFailure extends Schema.TaggedError<ProbeFailure>()("ProbeFailure", {}) {}
 
@@ -47,7 +53,9 @@ interface Jobs {
   readonly stop: Effect.Effect<void>;
 }
 /** Starts a producer with a scope and memo map of its own, as a separate process has them. */
-const makeJobs = (databaseUrl = scratchUrl): Effect.Effect<Jobs> =>
+const makeJobs = (
+  databaseUrl = scratchUrl,
+): Effect.Effect<Jobs, Config.ConfigError | JobRunnerStartError> =>
   Effect.gen(function* () {
     const scope = yield* Scope.make();
     const context = yield* Layer.buildWithMemoMap(
@@ -55,7 +63,6 @@ const makeJobs = (databaseUrl = scratchUrl): Effect.Effect<Jobs> =>
         Layer.provide(
           ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: databaseUrl })),
         ),
-        Layer.orDie,
       ),
       yield* Layer.makeMemoMap,
       scope,
@@ -88,7 +95,7 @@ class Producers extends Context.Service<
   Producers,
   { readonly first: Jobs; readonly second: Jobs }
 >()("@mend/jobs/test/job-runner/Producers") {}
-const producers: Layer.Layer<Producers> = Layer.effect(
+const producers: Layer.Layer<Producers, Config.ConfigError | JobRunnerStartError> = Layer.effect(
   Producers,
   Effect.gen(function* () {
     const started = yield* Effect.all({ first: makeJobs(), second: makeJobs() });

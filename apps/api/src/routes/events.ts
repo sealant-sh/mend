@@ -3,7 +3,7 @@ import { Auth } from "@mend/auth";
 import { ProjectsRepo, type MendPointer, type SignIn, EventBus, type BusSignal } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
-import { Deferred, Effect, Option, Ref, Schedule, Stream } from "effect";
+import { Deferred, Effect, Option, Ref, Schedule, Stream, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ProjectAccess, signInOf } from "../access.ts";
@@ -306,4 +306,4 @@ export const EventsRoutes = HttpRouter.use((router) =>
       }),
     );
   }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

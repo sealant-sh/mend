@@ -42,7 +42,7 @@ export class BriefCommentsRepo extends Context.Service<
       runId: RunId | null,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/BriefCommentsRepo") {
+>()("@mend/db/repos/BriefCommentsRepo") {
   static readonly layer: Layer.Layer<BriefCommentsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       BriefCommentsRepo,

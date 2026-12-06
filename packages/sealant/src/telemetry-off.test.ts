@@ -66,7 +66,6 @@ const serve = async (
 /** Telemetry as a Mend server with no `SENTRY_DSN` has it (SLNT-1404). */
 const withoutDsn = telemetryLayer({ name: "mend-test" }).pipe(
   Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
-  Layer.orDie,
 );
 
 const traceHeadersOf = (headers: IncomingHttpHeaders) =>

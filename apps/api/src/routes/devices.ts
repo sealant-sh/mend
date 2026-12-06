@@ -37,7 +37,7 @@ import {
 } from "@mend/network";
 import { Clock, Effect, Layer, Option } from "effect";
 import { HttpServerRequest } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ExposureConfig } from "../exposure.ts";
 
@@ -463,4 +463,11 @@ const devicePairingGroups = Effect.gen(function* () {
   return Layer.mergeAll(userDevices, pair, cliAuth);
 });
 
-export const DevicePairingHandlers = Layer.unwrap(devicePairingGroups);
+export const DevicePairingHandlers = Layer.unwrap(devicePairingGroups).pipe(
+  Layer.satisfiesSuccessType<
+    | HttpApiGroup.Service<"mend", "userDevices">
+    | HttpApiGroup.Service<"mend", "pair">
+    | HttpApiGroup.Service<"mend", "cliAuth">
+  >(),
+  Layer.satisfiesErrorType<never>(),
+);

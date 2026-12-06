@@ -28,7 +28,7 @@ export class UserGitAuthorRepo extends Context.Service<
     /** Drop the setting: the account's registration name and email apply again. */
     readonly clear: (userId: string) => Effect.Effect<void>;
   }
->()("@mend/db/UserGitAuthorRepo") {
+>()("@mend/db/repos/UserGitAuthorRepo") {
   static readonly layer: Layer.Layer<UserGitAuthorRepo, never, PgClient.PgClient> = Layer.effect(
     UserGitAuthorRepo,
     Effect.gen(function* () {

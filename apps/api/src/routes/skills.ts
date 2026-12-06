@@ -16,8 +16,8 @@ import {
 } from "@mend/db";
 import type { ProjectId, SkillId } from "@mend/domain";
 import { MaintenanceActions } from "@mend/sessions";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 
@@ -216,4 +216,7 @@ export const SkillsHandlers = HttpApiBuilder.group(MendApi, "skills", (handlers)
         return new SkillsSyncReport(report);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "skills">>(),
+  Layer.satisfiesErrorType<never>(),
 );

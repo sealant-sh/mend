@@ -603,7 +603,7 @@ const makeResources: Effect.Effect<ResourcesShape, never, ResourcesNeeds> = Effe
 
 /** Resource operations authenticated at their common application boundary. */
 export class Resources extends Context.Service<Resources, ResourcesShape>()(
-  "@mend/sessions/Resources",
+  "@mend/sessions/resources/Resources",
 ) {
   /** A person's acts on resource instances; the runtime and the databases are the root's to give. */
   static readonly layer: Layer.Layer<Resources, never, ResourcesNeeds> = Layer.effect(

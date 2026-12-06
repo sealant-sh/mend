@@ -115,7 +115,7 @@ export class SkillsRepo extends Context.Service<
       readonly project: ReadonlyArray<SkillWithFiles>;
     }>;
   }
->()("@mend/db/SkillsRepo") {
+>()("@mend/db/repos/SkillsRepo") {
   static readonly layer: Layer.Layer<SkillsRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     SkillsRepo,
     Effect.gen(function* () {

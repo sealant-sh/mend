@@ -36,9 +36,9 @@ import {
   pullRequestAvailability,
 } from "@mend/landing";
 import { NetworkConfig } from "@mend/network";
-import { Clock, Effect } from "effect";
+import { Clock, Effect, Layer } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { budgetMessage, Budgets } from "../budgets.ts";
@@ -452,4 +452,7 @@ export const LandingsHandlers = HttpApiBuilder.group(MendApi, "landings", (handl
         );
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "landings">>(),
+  Layer.satisfiesErrorType<never>(),
 );

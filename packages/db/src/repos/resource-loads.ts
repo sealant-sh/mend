@@ -49,7 +49,7 @@ export class ResourceLoadsRepo extends Context.Service<
     ) => Effect.Effect<void>;
     readonly progress: (id: ResourceLoadId, bytes: number) => Effect.Effect<void>;
   }
->()("@mend/db/ResourceLoadsRepo") {
+>()("@mend/db/repos/ResourceLoadsRepo") {
   static readonly layer: Layer.Layer<ResourceLoadsRepo, never, MendDB> = Layer.effect(
     ResourceLoadsRepo,
     Effect.gen(function* () {

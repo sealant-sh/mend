@@ -14,7 +14,7 @@ export class ProjectLocalWorktreesRepo extends Context.Service<
     /** Concurrent reservations return the same identity. */
     readonly reserve: (projectId: ProjectId) => Effect.Effect<WorktreeId>;
   }
->()("@mend/db/ProjectLocalWorktreesRepo") {
+>()("@mend/db/repos/ProjectLocalWorktreesRepo") {
   /** PostgreSQL's project primary key makes the allocation common to all API processes. */
   static readonly layer: Layer.Layer<ProjectLocalWorktreesRepo, never, PgClient.PgClient> =
     Layer.effect(

@@ -27,7 +27,7 @@ export class InstanceRolesRepo extends Context.Service<
     readonly grantOperator: (userId: string, grantedByUserId: string | null) => Effect.Effect<void>;
     readonly revokeOperator: (userId: string) => Effect.Effect<void, LastOperatorError>;
   }
->()("@mend/db/InstanceRolesRepo") {
+>()("@mend/db/repos/InstanceRolesRepo") {
   static readonly layer: Layer.Layer<InstanceRolesRepo, never, MendDB> = Layer.effect(
     InstanceRolesRepo,
     Effect.gen(function* () {

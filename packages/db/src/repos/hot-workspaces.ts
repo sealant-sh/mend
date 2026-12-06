@@ -87,7 +87,7 @@ export class HotWorkspacesRepo extends Context.Service<
     ) => Effect.Effect<HotWorkspace | null>;
     readonly remove: (id: SessionId) => Effect.Effect<void>;
   }
->()("@mend/db/HotWorkspacesRepo") {
+>()("@mend/db/repos/HotWorkspacesRepo") {
   static readonly layer: Layer.Layer<HotWorkspacesRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       HotWorkspacesRepo,

@@ -55,7 +55,7 @@ export class SshKeyRevocationsRepo extends Context.Service<
       },
     ) => Effect.Effect<void>;
   }
->()("@mend/db/SshKeyRevocationsRepo") {
+>()("@mend/db/repos/SshKeyRevocationsRepo") {
   static readonly layer: Layer.Layer<SshKeyRevocationsRepo, never, MendDB> = Layer.effect(
     SshKeyRevocationsRepo,
     Effect.gen(function* () {

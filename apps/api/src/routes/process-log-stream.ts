@@ -4,7 +4,7 @@ import { SessionProcessesRepo } from "@mend/db";
 import { SessionProcessId } from "@mend/domain";
 import { SealantPrincipal, type SealantPlatformError, SealantProcesses } from "@mend/sealant";
 import { currentOrigin, inOwnTrace, untraced } from "@mend/telemetry";
-import { Deferred, Effect, Option, Schedule, Schema, Stream } from "effect";
+import { Deferred, Effect, Option, Schedule, Schema, Stream, Layer } from "effect";
 import { Sse } from "effect/encoding";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
@@ -187,4 +187,4 @@ export const ProcessLogStreamRoutes = HttpRouter.use((router) =>
       }),
     );
   }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

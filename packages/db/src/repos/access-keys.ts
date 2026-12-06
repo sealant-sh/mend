@@ -52,7 +52,7 @@ export class AccessKeysRepo extends Context.Service<
       id: string,
     ) => Effect.Effect<AccessKey, AccessKeyNotFoundError>;
   }
->()("@mend/db/AccessKeysRepo") {
+>()("@mend/db/repos/AccessKeysRepo") {
   static readonly layer: Layer.Layer<AccessKeysRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       AccessKeysRepo,

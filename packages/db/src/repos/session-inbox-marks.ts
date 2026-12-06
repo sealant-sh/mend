@@ -38,7 +38,7 @@ export class SessionInboxMarksRepo extends Context.Service<
       change: SessionInboxMarkChange,
     ) => Effect.Effect<SessionInboxMarkRow>;
   }
->()("@mend/db/SessionInboxMarksRepo") {
+>()("@mend/db/repos/SessionInboxMarksRepo") {
   static readonly layer: Layer.Layer<SessionInboxMarksRepo, never, MendDB> = Layer.effect(
     SessionInboxMarksRepo,
     Effect.gen(function* () {

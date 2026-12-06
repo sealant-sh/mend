@@ -28,7 +28,7 @@ export class PullRequestProofUploadsRepo extends Context.Service<
       readonly uploadedBy: string;
     }) => Effect.Effect<void, PullRequestProofStorageError>;
   }
->()("@mend/db/PullRequestProofUploadsRepo") {
+>()("@mend/db/repos/PullRequestProofUploadsRepo") {
   static readonly layer: Layer.Layer<PullRequestProofUploadsRepo, never, MendDB> = Layer.effect(
     PullRequestProofUploadsRepo,
     Effect.gen(function* () {

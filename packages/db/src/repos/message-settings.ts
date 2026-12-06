@@ -41,7 +41,7 @@ export class MessageSettingsRepo extends Context.Service<
     readonly forUser: (userId: string) => Effect.Effect<MessageSettings>;
     readonly set: (userId: string, settings: MessageSettings) => Effect.Effect<MessageSettings>;
   }
->()("@mend/db/MessageSettingsRepo") {
+>()("@mend/db/repos/MessageSettingsRepo") {
   static readonly layer: Layer.Layer<MessageSettingsRepo, never, MendDB> = Layer.effect(
     MessageSettingsRepo,
     make,

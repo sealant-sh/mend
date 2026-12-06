@@ -212,7 +212,7 @@ export class McpAppsRepo extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<ReadonlyArray<McpAppModelContext>, McpAppStorageError>;
   }
->()("@mend/db/McpAppsRepo") {
+>()("@mend/db/repos/McpAppsRepo") {
   /** PostgreSQL implementation over the caller's pool. */
   static readonly layer: Layer.Layer<McpAppsRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     McpAppsRepo,

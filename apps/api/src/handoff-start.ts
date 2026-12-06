@@ -60,7 +60,28 @@ type ProvisionOutcome =
   | { readonly kind: "name-taken"; readonly name: string }
   | { readonly kind: "replayed" };
 
-export const makeHandoffStart = Effect.gen(function* () {
+/** What building HandoffStart needs: `makeHandoffStart` and `HandoffStart.layer` share it. */
+type HandoffStartRequirements =
+  | AgentBridge
+  | AuditEventsRepo
+  | Budgets
+  | DeploymentConfig
+  | MendKeys
+  | ProjectAccess
+  | LaunchActions
+  | SessionCreateActions
+  | SourcePolicy
+  | StoreServices
+  | StoreRefsRepo
+  | WorktreesRepo
+  | SessionListsRepo
+  | SessionsRepo;
+
+export const makeHandoffStart: Effect.Effect<
+  HandoffStart["Service"],
+  never,
+  HandoffStartRequirements
+> = Effect.gen(function* () {
   const access = yield* ProjectAccess;
   const { detach } = yield* LaunchActions;
   const launchActions = yield* LaunchActions;
@@ -445,24 +466,10 @@ export class HandoffStart extends Context.Service<
     ) => Effect.Effect<HandoffReceived, HandoffError>;
   }
 >()("@mend/api/HandoffStart") {
-  static readonly layer: Layer.Layer<
+  static readonly layer: Layer.Layer<HandoffStart, never, HandoffStartRequirements> = Layer.effect(
     HandoffStart,
-    never,
-    | AgentBridge
-    | AuditEventsRepo
-    | Budgets
-    | DeploymentConfig
-    | MendKeys
-    | ProjectAccess
-    | LaunchActions
-    | SessionCreateActions
-    | SourcePolicy
-    | StoreServices
-    | StoreRefsRepo
-    | WorktreesRepo
-    | SessionListsRepo
-    | SessionsRepo
-  > = Layer.effect(HandoffStart, makeHandoffStart);
+    makeHandoffStart,
+  );
 }
 
 const termOf = (limit: number): number => (limit > 0 ? limit : Number.MAX_SAFE_INTEGER);

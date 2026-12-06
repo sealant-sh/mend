@@ -46,7 +46,7 @@ export class Projections extends Context.Service<
     /** Whether Mend refused this device token since the gateway started. */
     readonly isDeviceRefused: (deviceToken: string) => boolean;
   }
->()("@mend/t3-gateway/Projections") {
+>()("@mend/t3-gateway/hub/Projections") {
   static readonly layer: Layer.Layer<
     Projections,
     never,

@@ -6,8 +6,8 @@ import {
   OrganizationExecutorServices,
   type ExecutorFailure,
 } from "@mend/sessions";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { membership, ownership } from "./organization.ts";
@@ -189,4 +189,7 @@ export const ExecutorHandlers = HttpApiBuilder.group(MendApi, "executor", (handl
           .pipe(Effect.mapError(rejected));
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "executor">>(),
+  Layer.satisfiesErrorType<never>(),
 );

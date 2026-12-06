@@ -7,8 +7,8 @@ import {
 } from "@mend/api-contracts";
 import { PersonSettingsRepo, SessionDefaultsRepo, UserEvents } from "@mend/db";
 import { PERSON_SETTING_KEYS, PersonSettings } from "@mend/domain";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 /** One person's automation switches as Settings shows them: their own, and nothing resolved. */
 export const personAutomationView = (own: PersonSettings) =>
@@ -87,4 +87,7 @@ export const PersonSettingsHandlers = HttpApiBuilder.group(MendApi, "personSetti
         return saved;
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "personSettings">>(),
+  Layer.satisfiesErrorType<never>(),
 );

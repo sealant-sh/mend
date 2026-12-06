@@ -17,7 +17,7 @@ import { SealantClients } from "@mend/sealant";
 import { SecretCipher } from "@mend/store";
 import { Effect, Layer, Redacted, Schema } from "effect";
 import * as Context from "effect/Context";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { GithubIdentity, loginOf, NO_GITHUB_IDENTITY } from "../github-identity.ts";
 import { lookupProjectRepository } from "../project-operations.ts";
@@ -608,7 +608,7 @@ export class Gh extends Context.Service<
     /** Open, closed, and merged pull requests of one `owner/name`, most recently updated first. */
     readonly pullRequests: (repo: string) => Effect.Effect<ReadonlyArray<PullRequestView>, GhError>;
   }
->()("@mend/api/Gh") {
+>()("@mend/api/routes/Gh") {
   /**
    * The live Gh: the real CLI on this machine. A separate constant — embedding
    * it in the class definition loses the provided-service type (`Layer<never>`).
@@ -736,4 +736,7 @@ export const GithubHandlers = HttpApiBuilder.group(MendApi, "github", (handlers)
         return yield* listRepos(hostRun, query.owner, query.query ?? "");
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "github">>(),
+  Layer.satisfiesErrorType<never>(),
 );

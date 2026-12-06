@@ -9,8 +9,8 @@ import {
   validateSecretFilePath,
 } from "@mend/domain/workbench";
 import { SecretCipher } from "@mend/store";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 /**
  * The signed-in account's secret files (docs/adr/0010-secret-files.md) over `SecretFilesRepo`.
@@ -54,4 +54,7 @@ export const SecretFilesHandlers = HttpApiBuilder.group(MendApi, "secretFiles", 
         return new SecretFileRemoved({ removed });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "secretFiles">>(),
+  Layer.satisfiesErrorType<never>(),
 );

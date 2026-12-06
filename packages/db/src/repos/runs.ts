@@ -55,7 +55,7 @@ export class RunsRepo extends Context.Service<
     /** The failure mini-brief, summed from the recording after a failed settle. */
     readonly saveFailureBrief: (id: RunId, brief: FailureBrief) => Effect.Effect<void>;
   }
->()("@mend/db/RunsRepo") {
+>()("@mend/db/repos/RunsRepo") {
   static readonly layer: Layer.Layer<RunsRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     RunsRepo,
     Effect.gen(function* () {

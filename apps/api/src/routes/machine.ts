@@ -12,7 +12,7 @@ import { WorkspaceHostUserNamespaces } from "@mend/sessions";
 import { DeploymentConfig, sessionRuntimeOfferOf } from "@mend/store";
 import { Config, Effect, Layer, Option } from "effect";
 import { HttpServerRequest } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { ExposureConfig } from "../exposure.ts";
@@ -212,6 +212,9 @@ export const ServerBoatKeyHandlers = HttpApiBuilder.group(MendApi, "serverBoatKe
       return yield* (yield* MachineBoatReport).checkServerKey();
     }),
   ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "serverBoatKey">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 export const MachineHandlers = HttpApiBuilder.group(MendApi, "machine", (handlers) =>
@@ -264,4 +267,7 @@ export const MachineHandlers = HttpApiBuilder.group(MendApi, "machine", (handler
       );
     }),
   ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "machine">>(),
+  Layer.satisfiesErrorType<never>(),
 );

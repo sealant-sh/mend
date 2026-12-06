@@ -14,8 +14,8 @@ import { FOLDER_MAX_LISTED_FILES, type Folder } from "@mend/domain/workbench";
 import { MaintenanceActions } from "@mend/sessions";
 import { FolderStore, folderDirectory, StoreConfig } from "@mend/store";
 import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Cause, Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Cause, Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 
@@ -274,4 +274,7 @@ export const FoldersHandlers = HttpApiBuilder.group(MendApi, "folders", (handler
         return yield* projectFolderViews(params.id);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "folders">>(),
+  Layer.satisfiesErrorType<never>(),
 );

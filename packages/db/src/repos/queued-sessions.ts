@@ -102,7 +102,7 @@ export class QueuedSessionsRepo extends Context.Service<
     /** Forget started rows last changed before `before`: their session carries on alone. */
     readonly forgetStarted: (before: Date) => Effect.Effect<number>;
   }
->()("@mend/db/QueuedSessionsRepo") {
+>()("@mend/db/repos/QueuedSessionsRepo") {
   static readonly layer: Layer.Layer<QueuedSessionsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       QueuedSessionsRepo,

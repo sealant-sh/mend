@@ -29,7 +29,7 @@ export class SlackEventClaimsRepo extends Context.Service<
     /** Delete claims made before `before`; returns how many went. */
     readonly sweep: (before: Date) => Effect.Effect<number>;
   }
->()("@mend/db/SlackEventClaimsRepo") {
+>()("@mend/db/repos/SlackEventClaimsRepo") {
   static readonly layer: Layer.Layer<SlackEventClaimsRepo, never, MendDB> = Layer.effect(
     SlackEventClaimsRepo,
     Effect.gen(function* () {

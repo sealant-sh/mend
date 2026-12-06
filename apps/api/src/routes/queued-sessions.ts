@@ -1,6 +1,6 @@
 import { CurrentUser, MendApi } from "@mend/api-contracts";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { signInOf } from "../access.ts";
 import { QueuedSessions } from "../queued-sessions.ts";
@@ -38,4 +38,7 @@ export const QueuedSessionsHandlers = HttpApiBuilder.group(MendApi, "queuedSessi
         return yield* (yield* QueuedSessions).cancel(signInOf(caller), params.id);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "queuedSessions">>(),
+  Layer.satisfiesErrorType<never>(),
 );

@@ -46,7 +46,7 @@ export class ProjectLinksRepo extends Context.Service<
     >;
     readonly remove: (id: ProjectLinkId) => Effect.Effect<void>;
   }
->()("@mend/db/ProjectLinksRepo") {
+>()("@mend/db/repos/ProjectLinksRepo") {
   static readonly layer: Layer.Layer<ProjectLinksRepo, never, MendDB> = Layer.effect(
     ProjectLinksRepo,
     Effect.gen(function* () {

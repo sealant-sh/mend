@@ -1,6 +1,6 @@
 import { CurrentUser, MendApi } from "@mend/api-contracts";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { signInOf } from "../access.ts";
 import { HandoffStart } from "../handoff-start.ts";
@@ -27,4 +27,7 @@ export const HandoffsHandlers = HttpApiBuilder.group(MendApi, "handoffs", (handl
         return yield* start.receiveAs(signInOf(caller), params.id, query, payload);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "handoffs">>(),
+  Layer.satisfiesErrorType<never>(),
 );

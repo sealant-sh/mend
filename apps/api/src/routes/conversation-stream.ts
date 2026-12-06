@@ -9,7 +9,7 @@ import { isTransientStorageFailure } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { type ConversationFrame, SessionScopeRegistry } from "@mend/sessions";
 import { currentOrigin, inOwnTrace, untraced } from "@mend/telemetry";
-import { Cause, Deferred, Effect, Option, Schedule, Schema, Stream } from "effect";
+import { Cause, Deferred, Effect, Option, Schedule, Schema, Stream, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ProjectAccess, signInOf } from "../access.ts";
@@ -144,4 +144,4 @@ export const ConversationStreamRoutes = HttpRouter.use((router) =>
       }),
     );
   }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

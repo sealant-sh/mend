@@ -97,7 +97,7 @@ export class SlackLinksRepo extends Context.Service<
       SlackLinkNotMemberError
     >;
   }
->()("@mend/db/SlackLinksRepo") {
+>()("@mend/db/repos/SlackLinksRepo") {
   static readonly layer: Layer.Layer<SlackLinksRepo, never, MendDB> = Layer.effect(
     SlackLinksRepo,
     Effect.gen(function* () {

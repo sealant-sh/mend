@@ -44,8 +44,8 @@ import {
   ChangeActions,
 } from "@mend/sessions";
 import { type DiffFileFact, isWorktreeRelativePath } from "@mend/store";
-import { Clock, Duration, Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Clock, Duration, Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess, signInOf } from "../access.ts";
 import { LIVE_STATES } from "../live-states.ts";
@@ -735,4 +735,7 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
         );
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "worktrees">>(),
+  Layer.satisfiesErrorType<never>(),
 );

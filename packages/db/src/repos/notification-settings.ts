@@ -25,7 +25,7 @@ export class NotificationSettingsRepo extends Context.Service<
       settings: NotificationSettings,
     ) => Effect.Effect<NotificationSettings>;
   }
->()("@mend/db/NotificationSettingsRepo") {
+>()("@mend/db/repos/NotificationSettingsRepo") {
   static readonly layer: Layer.Layer<NotificationSettingsRepo, never, MendDB> = Layer.effect(
     NotificationSettingsRepo,
     Effect.gen(function* () {

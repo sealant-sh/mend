@@ -56,7 +56,7 @@ export class ChangePassesRepo extends Context.Service<
       diffDigest: string,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/ChangePassesRepo") {
+>()("@mend/db/repos/ChangePassesRepo") {
   static readonly layer: Layer.Layer<ChangePassesRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ChangePassesRepo,

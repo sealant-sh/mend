@@ -83,7 +83,7 @@ export class PreviewPreparationsRepo extends Context.Service<
       worktreeId: WorktreeId,
     ) => Effect.Effect<PreviewPreparation | null>;
   }
->()("@mend/db/PreviewPreparationsRepo") {
+>()("@mend/db/repos/PreviewPreparationsRepo") {
   static readonly layer: Layer.Layer<PreviewPreparationsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       PreviewPreparationsRepo,

@@ -10,8 +10,8 @@ import {
   AgentMemoryView,
 } from "@mend/domain/workbench";
 import { codexDatabaseHolds, mergeCodexDatabases, mergeTextUnion } from "@mend/sessions";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 
@@ -89,4 +89,7 @@ export const AgentMemoryHandlers = HttpApiBuilder.group(MendApi, "agentMemory", 
     )
     .handle("import", ({ params, payload }) => importFiles(params.id, payload, false))
     .handle("importPlan", ({ params, payload }) => importFiles(params.id, payload, true)),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "agentMemory">>(),
+  Layer.satisfiesErrorType<never>(),
 );

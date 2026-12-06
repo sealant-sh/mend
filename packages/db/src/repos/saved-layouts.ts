@@ -48,7 +48,7 @@ export class SavedLayoutsRepo extends Context.Service<
     /** Whether the person had a layout with this id to remove. */
     readonly remove: (userId: string, id: string) => Effect.Effect<boolean>;
   }
->()("@mend/db/SavedLayoutsRepo") {
+>()("@mend/db/repos/SavedLayoutsRepo") {
   static readonly layer: Layer.Layer<SavedLayoutsRepo, never, MendDB> = Layer.effect(
     SavedLayoutsRepo,
     Effect.gen(function* () {

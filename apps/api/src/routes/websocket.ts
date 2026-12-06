@@ -26,4 +26,8 @@ export const WebSocketRoutes = Layer.mergeAll(
   ScreenSocketRoutes,
   ServiceTunnelRoutes,
   TtyRoutes,
-).pipe(Layer.provide(upgradeRequired));
+).pipe(
+  Layer.provide(upgradeRequired),
+  Layer.satisfiesSuccessType<never>(),
+  Layer.satisfiesErrorType<never>(),
+);

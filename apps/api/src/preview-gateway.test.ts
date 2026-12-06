@@ -82,7 +82,7 @@ describe("the preview gateway's listener", () => {
         const host = world.hostOf("web");
         // Signing in and an anonymous visit are gateway pages, not application traffic.
         yield* Effect.promise(() => send(world.port, { host }));
-        yield* ForwardAdapter.use((adapter) =>
+        yield* Effect.flatMap(ForwardAdapter, (adapter) =>
           adapter.probe(portTarget(WORKSPACE, APP_PORT), { purpose: "readiness" }),
         ).pipe(Effect.provide(forwards.layer));
         yield* TestClock.adjust("10 seconds");

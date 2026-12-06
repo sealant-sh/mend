@@ -62,7 +62,7 @@ export class ReferencesRepo extends Context.Service<
       referenceIds: ReadonlyArray<ReferenceId>,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/ReferencesRepo") {
+>()("@mend/db/repos/ReferencesRepo") {
   static readonly layer: Layer.Layer<ReferencesRepo, never, MendDB> = Layer.effect(
     ReferencesRepo,
     Effect.gen(function* () {

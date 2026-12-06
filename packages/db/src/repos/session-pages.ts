@@ -75,7 +75,7 @@ export class SessionPagesRepo extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<ReadonlyArray<PageRef>, SessionPageStorageError>;
   }
->()("@mend/db/SessionPagesRepo") {
+>()("@mend/db/repos/SessionPagesRepo") {
   static readonly layer: Layer.Layer<SessionPagesRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       SessionPagesRepo,

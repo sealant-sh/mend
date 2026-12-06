@@ -109,7 +109,7 @@ export class GithubLoginsRepo extends Context.Service<
       sealedToken: string,
     ) => Effect.Effect<boolean>;
   }
->()("@mend/db/GithubLoginsRepo") {
+>()("@mend/db/repos/GithubLoginsRepo") {
   static readonly layer: Layer.Layer<GithubLoginsRepo, never, MendDB> = Layer.effect(
     GithubLoginsRepo,
     makeGithubLoginsRepo,

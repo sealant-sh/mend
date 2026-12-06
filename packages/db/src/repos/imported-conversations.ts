@@ -82,7 +82,7 @@ export class ImportedConversationsRepo extends Context.Service<
     /** The session's first agent started over the delivered files; true when this call said so. */
     readonly markDelivered: (sessionId: SessionId) => Effect.Effect<boolean>;
   }
->()("@mend/db/ImportedConversationsRepo") {
+>()("@mend/db/repos/ImportedConversationsRepo") {
   static readonly layer: Layer.Layer<ImportedConversationsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ImportedConversationsRepo,

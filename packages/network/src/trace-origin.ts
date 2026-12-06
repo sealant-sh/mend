@@ -6,6 +6,6 @@ import { Context, type Tracer } from "effect";
  * records it, and every trace that work starts is linked to it.
  */
 export const TraceOrigin = Context.Reference<Tracer.AnySpan | undefined>(
-  "@mend/telemetry/TraceOrigin",
+  "@mend/network/TraceOrigin",
   { defaultValue: () => undefined },
 );

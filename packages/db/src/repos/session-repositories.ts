@@ -90,7 +90,7 @@ export class SessionRepositoriesRepo extends Context.Service<
     ) => Effect.Effect<void>;
     readonly remove: (id: SessionRepositoryId) => Effect.Effect<void>;
   }
->()("@mend/db/SessionRepositoriesRepo") {
+>()("@mend/db/repos/SessionRepositoriesRepo") {
   static readonly layer: Layer.Layer<SessionRepositoriesRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       SessionRepositoriesRepo,

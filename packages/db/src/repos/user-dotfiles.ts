@@ -28,7 +28,7 @@ export class UserDotfilesRepo extends Context.Service<
     readonly startAgentsAfterInstall: (userId: string) => Effect.Effect<boolean>;
     readonly setStartAgentsAfterInstall: (userId: string, value: boolean) => Effect.Effect<boolean>;
   }
->()("@mend/db/UserDotfilesRepo") {
+>()("@mend/db/repos/UserDotfilesRepo") {
   static readonly layer: Layer.Layer<UserDotfilesRepo, never, MendDB> = Layer.effect(
     UserDotfilesRepo,
     Effect.gen(function* () {

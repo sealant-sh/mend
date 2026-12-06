@@ -8,8 +8,8 @@ import {
 } from "@mend/api-contracts";
 import { PreviewPreparationsRepo, PreviewsRepo } from "@mend/db";
 import { canManageProject } from "@mend/domain/workbench";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { PreviewSetupConfig } from "../preview-config.ts";
@@ -103,4 +103,7 @@ export const PreviewsHandlers = HttpApiBuilder.group(MendApi, "previews", (handl
         return new PreviewOpening({ url: previewExchangeUrl(issued, PREVIEW_ROOT) });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "previews">>(),
+  Layer.satisfiesErrorType<never>(),
 );
