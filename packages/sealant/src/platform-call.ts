@@ -7,6 +7,7 @@ import {
   Runs,
   SealantApiClient,
   type SealantConfig as SdkConfig,
+  type SealantEvents,
   Sessions,
   Workspaces,
 } from "@sealant/sdk/effect";
@@ -48,11 +49,18 @@ const strayCallContext = (): undefined => {
  * The SDK's Effect services the adapter calls, and the config its composed operations read: one
  * instance for the process, shared by every user.
  */
-export type SdkServices = SealantApiClient | SdkConfig | Workspaces | Runs | Sessions;
+export type SdkServices =
+  | SealantApiClient
+  | SdkConfig
+  | SealantEvents
+  | Workspaces
+  | Runs
+  | Sessions;
 
 /**
  * A facade acting as `ownerUserId`, at the fiber's priority (`facadeRequestPriority`), for one call:
- * closed with the scope it is made in. Only for what the SDK composes on its facade alone.
+ * closed with the scope it is made in. Only for what the SDK composes on its facade alone: a run
+ * record's decoded stream and timeline, whose polls ask a priority provider at each request.
  */
 export const facadeFor = (
   env: SealantEnvShape,
@@ -68,7 +76,7 @@ export const facadeFor = (
 /**
  * The platform as the Sealant user `ownerOf` names when each call runs: what every verb of the
  * platform services is built on. Every call runs on the process's one SDK context (`sdk`) as that
- * owner (`ActingOwner`); `onFacade` serves the verbs only the facade composes.
+ * owner (`ActingOwner`).
  */
 export interface PlatformCall {
   readonly env: SealantEnvShape;
@@ -82,10 +90,6 @@ export interface PlatformCall {
   readonly details: (
     workspaceId: string,
   ) => Effect.Effect<PlatformWorkspaceDetails, SealantPlatformError>;
-  /** A facade call as the owner: the facade is closed once `use` ends. */
-  readonly onFacade: <A>(
-    use: (sealant: Sealant) => Effect.Effect<A, SealantPlatformError, Scope.Scope>,
-  ) => Effect.Effect<A, SealantPlatformError>;
   /**
    * A process asked for as a Linux user is asked only of a control plane that reports the as-user
    * routes, as the SDK's facade asks (one answer kept five minutes), and nothing is sent otherwise.
@@ -119,14 +123,6 @@ export const makePlatformCall = (
   const details = (workspaceId: string) =>
     asOwner(() => Effect.flatMap(Workspaces, (workspaces) => workspaces.get(workspaceId)));
 
-  /** A facade call as the owner: the facade is closed once `use` ends. */
-  const onFacade = <A>(
-    use: (sealant: Sealant) => Effect.Effect<A, SealantPlatformError, Scope.Scope>,
-  ): Effect.Effect<A, SealantPlatformError> =>
-    Effect.flatMap(ownerOf, (ownerUserId) =>
-      Effect.scoped(Effect.flatMap(facadeFor(env, ownerUserId), use)),
-    );
-
   /**
    * A process asked for as a Linux user is asked only of a control plane that reports the as-user
    * routes, as the SDK's facade asks (one answer kept five minutes), and nothing is sent otherwise.
@@ -153,7 +149,7 @@ export const makePlatformCall = (
     (workspaceId: string) =>
       details(workspaceId).pipe(Effect.map(read));
 
-  return { env, sdk, ownerOf, asOwner, details, onFacade, requireProcessUserRoutes, reading };
+  return { env, sdk, ownerOf, asOwner, details, requireProcessUserRoutes, reading };
 };
 
 export const platformFailure = (code: string, message: string) =>

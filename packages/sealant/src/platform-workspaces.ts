@@ -6,22 +6,29 @@ import type {
   WorkspaceProcessUserCapability,
   WorkspaceStatus,
 } from "@sealant/sdk";
+import { SealantBoatError, SealantError } from "@sealant/sdk";
 import {
   cancelWorkspaceCreateOp,
   clearWorkspaceSshUserOp,
+  createWorkspace as createSdkWorkspace,
+  type CreateWorkspaceOptions,
   expireWorkspaceOp,
   getWorkspaceCreateOp,
+  type SealantWaitTimeoutError,
+  stopWorkspace as stopSdkWorkspace,
+  stopWorkspaceOp,
+  type WaitReadyOptions,
   Workspaces,
+  type WorkspaceSettledError,
 } from "@sealant/sdk/effect";
-import { Effect, Fiber } from "effect";
+import { Duration, Effect, Fiber } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
-import { type PlatformCall, toPlatformError, wrap, imageBuildFailure } from "./platform-call.ts";
+import { type PlatformCall, toPlatformError, imageBuildFailure } from "./platform-call.ts";
 import {
   type WorkspaceStopOptions,
   type WorkspaceStopAnswer,
-  stopWith,
   runtimeDeadlineOf,
   bootedImageOf,
   workspacePhaseOf,
@@ -162,9 +169,81 @@ export class PrincipalSealantWorkspaces extends Context.Service<
   SealantWorkspacesShape
 >()("@mend/sealant/PrincipalSealantWorkspaces") {}
 
+/** The create a launch asks for, without the wait the SDK's create no longer makes. */
+const createOptionsOf = (options: CreateOptions): CreateWorkspaceOptions => {
+  const {
+    wait: _wait,
+    onEvent: _onEvent,
+    readyTimeoutMs: _readyTimeoutMs,
+    imageBuildTimeoutMs: _imageBuildTimeoutMs,
+    ...create
+  } = options;
+  return create;
+};
+
+/** The create's own bounds on its readiness, as `Workspaces.waitReady` takes them. */
+const readyBoundsOf = (options: CreateOptions): WaitReadyOptions => ({
+  ...(options.readyTimeoutMs === undefined
+    ? {}
+    : { readyTimeout: Duration.millis(options.readyTimeoutMs) }),
+  ...(options.imageBuildTimeoutMs === undefined
+    ? {}
+    : { imageBuildTimeout: Duration.millis(options.imageBuildTimeoutMs) }),
+});
+
+/**
+ * The code a launch that settled where it will never be ready fails with, as the SDK's facade
+ * (`workspace.ready()`) gave it: the image build's stall or time limit, the owner-map and resource
+ * gateway refusals as sealant said them, else `workspace_not_ready`.
+ */
+const settledCode = (code: string | undefined): string => {
+  if (code === "image-build-stalled") return "workspace_image_build_stalled";
+  if (code === "image-build-timeout") return "workspace_image_build_timeout";
+  if (
+    code === "owner-map-unsupported" ||
+    code === "owner-map-unverified" ||
+    code === "gateway-unavailable"
+  ) {
+    return code;
+  }
+  return "workspace_not_ready";
+};
+
+/** A launch that settled where it will never be ready, with Boat's account when Boat refused it. */
+const settledFailure = (settled: WorkspaceSettledError): SealantError => {
+  const code = settledCode(settled.error?.code);
+  const boat = settled.error?.boat;
+  return boat === undefined
+    ? new SealantError(settled.message, { code })
+    : new SealantBoatError(settled.message, boat, { code });
+};
+
+/**
+ * A readiness bound that ran out. A launch this create started (not a replay of an earlier one) is
+ * asked to stop, so its runtime does not run to the platform's cap; the bound is what the caller
+ * sees, whatever the stop request answers.
+ */
+const readinessGaveUp = (
+  timedOut: SealantWaitTimeoutError,
+  workspaceId: string,
+  ownerUserId: string,
+  started: boolean,
+) =>
+  (started
+    ? stopWorkspaceOp(workspaceId, { ownerUserId }).pipe(
+        Effect.as(" A stop was requested; the workspace has not been observed stopped."),
+        Effect.orElseSucceed(() => " Requesting a stop failed; stop it yourself."),
+      )
+    : Effect.succeed("")
+  ).pipe(
+    Effect.flatMap((stop) =>
+      Effect.fail(new SealantError(`${timedOut.message}${stop}`, { code: timedOut.code })),
+    ),
+  );
+
 /** `SealantWorkspaces` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeWorkspaces = (call: PlatformCall): SealantWorkspacesShape => {
-  const { asOwner, details, onFacade, reading } = call;
+  const { asOwner, details, reading } = call;
 
   const createWorkspace = Effect.fn("SealantWorkspaces.createWorkspace")((
     options: CreateOptions,
@@ -185,32 +264,35 @@ export const makeWorkspaces = (call: PlatformCall): SealantWorkspacesShape => {
               : { credentialsHome: launch.credentialsHome }),
             ...(launch.sshAsOwner === true ? { sshAsOwner: true } : {}),
           };
-    // Only the facade turns `CreateOptions` into a create request, so the create and its wait run
-    // on a facade made for them. `create({ wait: false })` then `ready()` on its handle, whose
-    // readiness bound still stops an abandoned launch: split so `POST /v1/workspaces` carries the
-    // launch trace into sealant's build and boot while both `ready()` and the `watch` progress
-    // poller stay untraced (SLNT-1438).
-    return onFacade((sealant) =>
-      wrap(() => sealant.workspaces.create({ ...keyed, wait: false })).pipe(
-        Effect.flatMap((workspace) => {
-          const waitReady = wrap(() => workspace.ready()).pipe(untraced);
-          const created: CreatedWorkspace = { id: workspace.id, name: workspace.name };
-          if (watch === undefined) return Effect.as(waitReady, created);
-          return Effect.gen(function* () {
-            const watcher = yield* Effect.forkChild(
-              watch(workspace.id).pipe(
-                withSealantRequestPriority("normal"),
-                untraced,
-                logFailure("sealant: a workspace's provisioning watch failed", {
-                  workspaceId: workspace.id,
-                }),
-              ),
-            );
-            yield* waitReady.pipe(Effect.ensuring(Fiber.interrupt(watcher)));
-            return created;
-          });
-        }),
-      ),
+    // `POST /v1/workspaces` carries the launch trace into sealant's build and boot, while the wait
+    // for readiness and the `watch` progress poller stay untraced (SLNT-1438).
+    return asOwner((ownerUserId) =>
+      Effect.gen(function* () {
+        const accepted = yield* createSdkWorkspace(createOptionsOf(keyed));
+        const created: CreatedWorkspace = { id: accepted.workspaceId, name: accepted.name };
+        const waitReady = Effect.flatMap(Workspaces, (workspaces) =>
+          workspaces.waitReady(created.id, readyBoundsOf(keyed)),
+        ).pipe(
+          untraced,
+          Effect.catchTags({
+            SealantWaitTimeoutError: (timedOut) =>
+              readinessGaveUp(timedOut, created.id, ownerUserId, accepted.replayed !== true),
+            WorkspaceSettledError: (settled) => Effect.fail(settledFailure(settled)),
+          }),
+        );
+        if (watch === undefined) return yield* Effect.as(waitReady, created);
+        const watcher = yield* Effect.forkChild(
+          watch(created.id).pipe(
+            withSealantRequestPriority("normal"),
+            untraced,
+            logFailure("sealant: a workspace's provisioning watch failed", {
+              workspaceId: created.id,
+            }),
+          ),
+        );
+        yield* waitReady.pipe(Effect.ensuring(Fiber.interrupt(watcher)));
+        return created;
+      }),
     ).pipe(Effect.mapError(imageBuildFailure));
   });
   const findWorkspaceByKey = Effect.fn("SealantWorkspaces.findWorkspaceByKey")((key: string) =>
@@ -251,12 +333,11 @@ export const makeWorkspaces = (call: PlatformCall): SealantWorkspacesShape => {
         }),
       ),
     );
-  // The facade's stop waits for the runtime to go and reads what became of the drain.
+  // The SDK's stop waits for the runtime to go and reads what became of the drain. The options go
+  // as given: the completion attestation whole, `sealedAt` included.
   const stopWorkspace = Effect.fn("SealantWorkspaces.stopWorkspace")(
     (workspaceId: string, options?: WorkspaceStopOptions) =>
-      onFacade((sealant) =>
-        wrap(async () => stopWith(await sealant.workspaces.get(workspaceId), options)),
-      ).pipe(Effect.map(workspaceStopAnswerOf)),
+      asOwner(() => stopSdkWorkspace(workspaceId, options)).pipe(Effect.map(workspaceStopAnswerOf)),
   );
   const runtimeResourceId = (workspaceId: string, launchId?: string) =>
     details(workspaceId).pipe(Effect.map((read) => runtimeResourceIdOf(read, launchId)));
