@@ -42,6 +42,7 @@ import {
   ResourceName,
   SessionStatus,
   type Viewer,
+  type Project,
   type ServiceDependency,
 } from "@mend/domain/workbench";
 import {
@@ -52,9 +53,10 @@ import {
   type ScopeInstanceSpec,
 } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
-import { ConfigProvider, Duration, Effect, Layer, ManagedRuntime, Redacted } from "effect";
+import { layer } from "@mend/test-ci/effect-vitest";
+import { ConfigProvider, Duration, Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
-import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 
 import { ConversationActions } from "../src/engine/actions/conversation-actions.ts";
 import { ServiceActions } from "../src/engine/actions/service-actions.ts";
@@ -318,7 +320,6 @@ const channel = ResourcesChannelLayer.pipe(
   Layer.provideMerge(Layer.mergeAll(resources, removalLayer, SessionChannelRegistry.layer)),
 );
 
-const runtime = ManagedRuntime.make(channel);
 const clock = { now: new Date("2026-10-30T10:00:00Z"), timeZone: "Europe/Athens" };
 const maria: Viewer = { userId: "u-tom", organizationId: ORG, role: "member" };
 
@@ -326,17 +327,15 @@ const prepare = (
   dependencies: ReadonlyArray<ServiceDependency> = [],
   recipeEnv: Readonly<Record<string, string>> = {},
 ) =>
-  runtime.runPromise(
-    Effect.flatMap(ResourceRuntime, (live) =>
-      live.prepare({
-        projectId: PROJECT,
-        worktreeId: WORKTREE,
-        workspaceId: "ws-1",
-        launcher: "u-tom",
-        dependencies,
-        recipeEnv,
-      }),
-    ),
+  Effect.flatMap(ResourceRuntime, (live) =>
+    live.prepare({
+      projectId: PROJECT,
+      worktreeId: WORKTREE,
+      workspaceId: "ws-1",
+      launcher: "u-tom",
+      dependencies,
+      recipeEnv,
+    }),
   );
 const serve = Effect.gen(function* () {
   const read = (yield* SessionChannelRegistry).resources();
@@ -344,15 +343,16 @@ const serve = Effect.gen(function* () {
   return read;
 });
 /** `mend resource <argv>` from inside the session: its lines, or why it was refused. */
-const fromSession = async (...argv: ReadonlyArray<string>) => {
-  const read = await runtime.runPromise(serve);
-  return Effect.runPromise(
+const fromSession = (...argv: ReadonlyArray<string>) =>
+  Effect.flatMap(serve, (read) =>
     read(SESSION, argv, clock).pipe(
       Effect.map((answer) => answer.lines),
       Effect.catch((error) => Effect.succeed([`refused: ${error.message}`])),
     ),
   );
-};
+
+const ownRows = (worktreeId: WorktreeId) =>
+  Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(worktreeId));
 
 describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
   let db: StoredResourceInstance;
@@ -365,44 +365,44 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
         yield* sql.unsafe(`CREATE DATABASE ${SCRATCH_DB}`);
       }).pipe(Effect.provide(adminLayer), Effect.scoped),
     );
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const ordered = Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b));
-        yield* Effect.forEach(ordered, ([, migration]) => migration, { discard: true });
-        yield* sql`INSERT INTO organizations (id, name) VALUES (${ORG}, 'res')`;
-        for (const [id, name] of [
-          ["u-maria", "Maria"],
-          ["u-tom", "Tom"],
-        ]) {
-          yield* sql`INSERT INTO "user" (id, name, email, "createdAt")
+  });
+  const seedWorld = Effect.fn(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      const ordered = Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b));
+      yield* Effect.forEach(ordered, ([, migration]) => migration, { discard: true });
+      yield* sql`INSERT INTO organizations (id, name) VALUES (${ORG}, 'res')`;
+      for (const [id, name] of [
+        ["u-maria", "Maria"],
+        ["u-tom", "Tom"],
+      ]) {
+        yield* sql`INSERT INTO "user" (id, name, email, "createdAt")
             VALUES (${id}, ${name}, ${`${id}@example.invalid`}, '2026-01-01T00:00:00Z')`;
-          yield* sql`INSERT INTO organization_members (organization_id, user_id, role)
+        yield* sql`INSERT INTO organization_members (organization_id, user_id, role)
             VALUES (${ORG}, ${id}, 'member')`;
-        }
-        yield* sql`
+      }
+      yield* sql`
           INSERT INTO projects (id, name, store_path, default_branch, organization_id, created_by_user_id, visibility)
           VALUES (${PROJECT}, 'res', '/store/p-res/repo.git', 'main', ${ORG}, 'u-maria', 'shared')`;
-        yield* sql`
+      yield* sql`
           INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha, change_owner_user_id, change_owner_proven, change_owner_recorded)
           VALUES (${WORKTREE}, ${PROJECT}, 'wt-res', 'wt-res', 'mend/wt-res', 'abc', 'u-tom', true, true)`;
-        yield* (yield* SessionsRepo).create({
-          id: SESSION,
-          projectId: PROJECT,
-          worktreeId: WORKTREE,
-          harness: "claude",
-          label: null,
-          worktree: "wt-res",
-          branch: "mend/wt-res",
-          baseSha: Sha.make("abc"),
-          baseRef: "main",
-          contextSnapshotId: null,
-          ownerUserId: "u-tom",
-          origin: "mend",
-        });
-      }),
-    );
-  }, 60_000);
+      yield* (yield* SessionsRepo).create({
+        id: SESSION,
+        projectId: PROJECT,
+        worktreeId: WORKTREE,
+        harness: "claude",
+        label: null,
+        worktree: "wt-res",
+        branch: "mend/wt-res",
+        baseSha: Sha.make("abc"),
+        baseRef: "main",
+        contextSnapshotId: null,
+        ownerUserId: "u-tom",
+        origin: "mend",
+      });
+    });
+  });
 
   beforeEach(async () => {
     defaultFile = undefined;
@@ -423,32 +423,34 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
       text: '[resource.db]\npreset = "postgres"\nimage = "postgres:17"\nports = { postgres = 5432 }\nvolumes = { data = "/var/lib/postgresql/data" }\n[resource.cache]\npreset = "redis"\nimage = "redis:8"\nports = { redis = 6379 }\nvolumes = { data = "/data" }',
       stamp: WORKTREE_STAMP,
     };
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`TRUNCATE resource_definitions CASCADE`;
-        yield* sql`UPDATE agent_sessions SET sealant_workspace_id = NULL WHERE id = ${SESSION}`;
-        const repo = yield* ResourcesRepo;
-        for (const [name, preset, version] of [
-          ["db", "postgres", "17"],
-          ["cache", "redis", "8"],
-        ] as const) {
-          const identity = yield* repo.ensureIdentity(PROJECT, name);
-          const spec = presetDefinition({
-            name: ResourceName.make(name),
-            preset,
-            version: PresetVersion.make(version),
-          });
-          const row = yield* repo.remember(PROJECT, identity.id, null, spec, DIGEST, "u-tom");
-          if (name === "db") db = row;
-          else cache = row;
-        }
-      }),
-    );
+  });
+  /** Each test starts from the two remembered resources, and the project as it reads now. */
+  const reset = Effect.fn(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* sql`TRUNCATE resource_definitions CASCADE`;
+      yield* sql`UPDATE agent_sessions SET sealant_workspace_id = NULL WHERE id = ${SESSION}`;
+      const repo = yield* ResourcesRepo;
+      for (const [name, preset, version] of [
+        ["db", "postgres", "17"],
+        ["cache", "redis", "8"],
+      ] as const) {
+        const identity = yield* repo.ensureIdentity(PROJECT, name);
+        const spec = presetDefinition({
+          name: ResourceName.make(name),
+          preset,
+          version: PresetVersion.make(version),
+        });
+        const row = yield* repo.remember(PROJECT, identity.id, null, spec, DIGEST, "u-tom");
+        if (name === "db") db = row;
+        else cache = row;
+      }
+    });
+    sealant.observations = 0;
+    awaitedProject = yield* Effect.flatMap(ProjectsRepo, (repo) => repo.byId(PROJECT));
   });
 
   afterAll(async () => {
-    await runtime.dispose();
     await Effect.runPromise(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
@@ -457,866 +459,947 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
     );
   });
 
-  const project = () =>
-    runtime.runPromise(Effect.flatMap(ProjectsRepo, (repo) => repo.byId(PROJECT)));
-  const start = async (name = "db", level: "project" | "worktree" = "project", restart = false) =>
-    runtime.runPromise(
-      Effect.flatMap(Resources, (actions) =>
-        actions.start(awaitedProject, maria, name, { level, worktreeId: WORKTREE, restart }, clock),
-      ),
+  const project = () => Effect.flatMap(ProjectsRepo, (repo) => repo.byId(PROJECT));
+  const start = (name = "db", level: "project" | "worktree" = "project", restart = false) =>
+    Effect.flatMap(Resources, (actions) =>
+      actions.start(awaitedProject, maria, name, { level, worktreeId: WORKTREE, restart }, clock),
     );
-  let awaitedProject: Awaited<ReturnType<typeof project>>;
-  beforeEach(async () => {
-    sealant.observations = 0;
-    awaitedProject = await project();
-  });
+  let awaitedProject: Project;
 
-  it("shares one observation across worktrees while preserving choices, instances and note metadata", async () => {
-    const other = WorktreeId.make("wt-status-other");
-    onTestFinished(() =>
-      runtime.runPromise(
+  const world = Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(channel));
+  // Real PostgreSQL on the live clock; each test starts from the two remembered resources.
+  layer(world, { excludeTestServices: true, timeout: 60_000 })("with migrated storage", (it) => {
+    it.effect(
+      "shares one observation across worktrees while preserving choices, instances and note metadata",
+      () =>
         Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`DELETE FROM worktrees WHERE id = ${other}`;
-        }),
-      ),
-    );
-    await start();
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha)
+          yield* reset();
+          const other = WorktreeId.make("wt-status-other");
+          yield* Effect.addFinalizer(() =>
+            Effect.orDie(
+              Effect.gen(function* () {
+                const sql = yield* SqlClient.SqlClient;
+                yield* sql`DELETE FROM worktrees WHERE id = ${other}`;
+              }),
+            ),
+          );
+          yield* start();
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha)
         VALUES (${other}, ${PROJECT}, 'status-other', 'status-other', 'mend/status-other', 'abc')`;
-        const repo = yield* ResourcesRepo;
-        yield* repo.setSelection(PROJECT, WORKTREE, db.id, "worktree", "u-tom");
-        yield* repo.recordOwnDatabase(WORKTREE, db.id, "copied");
-        yield* repo.setSelection(PROJECT, other, db.id, "off", "u-tom");
-        yield* repo.remember(PROJECT, cache.id, WORKTREE, cache.spec, DIGEST, "u-tom");
-        yield* repo.setSelection(PROJECT, WORKTREE, cache.id, "worktree", "u-tom");
-        yield* repo.setSelection(PROJECT, other, cache.id, "project", "u-tom");
-      }),
+            const repo = yield* ResourcesRepo;
+            yield* repo.setSelection(PROJECT, WORKTREE, db.id, "worktree", "u-tom");
+            yield* repo.recordOwnDatabase(WORKTREE, db.id, "copied");
+            yield* repo.setSelection(PROJECT, other, db.id, "off", "u-tom");
+            yield* repo.remember(PROJECT, cache.id, WORKTREE, cache.spec, DIGEST, "u-tom");
+            yield* repo.setSelection(PROJECT, WORKTREE, cache.id, "worktree", "u-tom");
+            yield* repo.setSelection(PROJECT, other, cache.id, "project", "u-tom");
+          });
+          sealant.observations = 0;
+          const statuses = yield* Effect.flatMap(ResourceStatusReads, (statusReads) =>
+            statusReads.forWorktrees(PROJECT, [WORKTREE, other, WORKTREE], { files: true }),
+          );
+          expect(sealant.observations).toBe(1);
+          expect(statuses.size).toBe(2);
+          expect(
+            statuses.get(WORKTREE)?.find((row) => row.statusLine.startsWith("@db ·")),
+          ).toMatchObject({
+            statusLine: expect.stringContaining("own database"),
+            envNames: expect.arrayContaining(["MEND_DB_URL", "MEND_DB_DATABASE"]),
+            available: {
+              name: "db",
+              kind: "Postgres",
+              level: "worktree",
+              urlName: "MEND_DB_URL",
+            },
+            postgresName: "db",
+          });
+          expect(
+            statuses.get(other)?.find((row) => row.statusLine.startsWith("@db ·"))?.statusLine,
+          ).toContain("off");
+          expect(
+            statuses.get(WORKTREE)?.find((row) => row.statusLine.startsWith("@cache ·"))?.available
+              ?.level,
+          ).toBe("worktree");
+          expect(
+            statuses.get(other)?.find((row) => row.statusLine.startsWith("@cache ·"))?.available
+              ?.level,
+          ).toBe("project");
+          expect(JSON.stringify([...statuses])).not.toContain("postgres://");
+          for (const id of [WORKTREE, other]) {
+            const direct = yield* Effect.flatMap(ResourceStatusReads, (statusReads) =>
+              statusReads.forWorktree(PROJECT, id),
+            );
+            expect(statuses.get(id)?.map(({ statusLine: _, ...metadata }) => metadata)).toEqual(
+              direct.map(({ statusLine: _, ...metadata }) => metadata),
+            );
+          }
+          sealant.observations = 0;
+          expect(
+            yield* Effect.flatMap(ResourceStatusReads, (statusReads) =>
+              statusReads.forWorktrees(PROJECT, [], { files: true }),
+            ),
+          ).toEqual(new Map());
+          expect(sealant.observations).toBe(0);
+        }),
     );
-    sealant.observations = 0;
-    const statuses = await runtime.runPromise(
-      Effect.flatMap(ResourceStatusReads, (statusReads) =>
-        statusReads.forWorktrees(PROJECT, [WORKTREE, other, WORKTREE], { files: true }),
-      ),
+
+    it.effect(
+      "starts the first workspace definition immediately, before capture, through the session CLI",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`TRUNCATE resource_definitions CASCADE`;
+            yield* sql`UPDATE agent_sessions SET sealant_workspace_id = 'ws-1' WHERE id = ${SESSION}`;
+          });
+          file.text = "";
+          workspaceFile = '[resource.db]\npreset = "postgres"\nimage = "postgres:17"\n';
+          expect(yield* fromSession("start", "db", "--project")).toEqual([
+            expect.stringContaining("@db · running · project · shared database"),
+          ]);
+          workspaceFile = workspaceFile.replace("postgres:17", "postgres:16");
+          expect(yield* start()).toMatchObject({
+            kind: "needs-restart",
+            statusLine: expect.stringContaining("definition differs"),
+          });
+          const listed = yield* Effect.flatMap(ResourceDefinitions, (actions) =>
+            actions.list(awaitedProject, maria, WORKTREE, clock),
+          );
+          expect(listed.settings.find((entry) => entry.spec.name === "db")?.statusLine).toContain(
+            "definition differs",
+          );
+          expect(file.text).toBe("");
+        }),
     );
-    expect(sealant.observations).toBe(1);
-    expect(statuses.size).toBe(2);
-    expect(statuses.get(WORKTREE)?.find((row) => row.statusLine.startsWith("@db ·"))).toMatchObject(
-      {
-        statusLine: expect.stringContaining("own database"),
-        envNames: expect.arrayContaining(["MEND_DB_URL", "MEND_DB_DATABASE"]),
-        available: {
-          name: "db",
-          kind: "Postgres",
-          level: "worktree",
-          urlName: "MEND_DB_URL",
-        },
-        postgresName: "db",
-      },
-    );
-    expect(
-      statuses.get(other)?.find((row) => row.statusLine.startsWith("@db ·"))?.statusLine,
-    ).toContain("off");
-    expect(
-      statuses.get(WORKTREE)?.find((row) => row.statusLine.startsWith("@cache ·"))?.available
-        ?.level,
-    ).toBe("worktree");
-    expect(
-      statuses.get(other)?.find((row) => row.statusLine.startsWith("@cache ·"))?.available?.level,
-    ).toBe("project");
-    expect(JSON.stringify([...statuses])).not.toContain("postgres://");
-    for (const id of [WORKTREE, other]) {
-      const direct = await runtime.runPromise(
-        Effect.flatMap(ResourceStatusReads, (statusReads) => statusReads.forWorktree(PROJECT, id)),
-      );
-      expect(statuses.get(id)?.map(({ statusLine: _, ...metadata }) => metadata)).toEqual(
-        direct.map(({ statusLine: _, ...metadata }) => metadata),
+
+    for (const [serverVersion, fileVersion] of [
+      ["17", "17"],
+      ["16", "17"],
+      ["17", "16"],
+    ] as const) {
+      it.effect(
+        `starts a fresh live worktree's own database with server ${serverVersion} and file ${fileVersion}`,
+        () =>
+          Effect.gen(function* () {
+            yield* reset();
+            yield* Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              yield* sql`UPDATE agent_sessions SET sealant_workspace_id = 'ws-1' WHERE id = ${SESSION}`;
+              const repo = yield* ResourcesRepo;
+              db = yield* repo.remember(
+                PROJECT,
+                db.id,
+                null,
+                presetDefinition({
+                  name: ResourceName.make("db"),
+                  preset: "postgres",
+                  version: PresetVersion.make(serverVersion),
+                }),
+                DIGEST,
+                "u-tom",
+              );
+            });
+            file.text = file.text.replace("postgres:17", `postgres:${serverVersion}`);
+            yield* start();
+            file.text = "";
+            workspaceFile = `[resource.db]\npreset = "postgres"\nimage = "postgres:${fileVersion}"\n`;
+            const lines = yield* fromSession("start", "db", "--worktree");
+            expect(lines[0]).toContain("@db · running");
+            if (serverVersion !== fileVersion)
+              expect(lines.join("\n")).toContain(
+                `own database on the project server (postgres:${serverVersion}) · this worktree's file asks postgres:${fileVersion}`,
+              );
+            expect((yield* prepare()).env.MEND_DB_DATABASE).toBe(OWN);
+            expect(sealant.specs.get(db.id)?.image).toBe(db.image);
+          }),
       );
     }
-    sealant.observations = 0;
-    expect(
-      await runtime.runPromise(
-        Effect.flatMap(ResourceStatusReads, (statusReads) =>
-          statusReads.forWorktrees(PROJECT, [], { files: true }),
-        ),
-      ),
-    ).toEqual(new Map());
-    expect(sealant.observations).toBe(0);
-  });
 
-  it("starts the first workspace definition immediately, before capture, through the session CLI", async () => {
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`TRUNCATE resource_definitions CASCADE`;
-        yield* sql`UPDATE agent_sessions SET sealant_workspace_id = 'ws-1' WHERE id = ${SESSION}`;
-      }),
-    );
-    file.text = "";
-    workspaceFile = '[resource.db]\npreset = "postgres"\nimage = "postgres:17"\n';
-    expect(await fromSession("start", "db", "--project")).toEqual([
-      expect.stringContaining("@db · running · project · shared database"),
-    ]);
-    workspaceFile = workspaceFile.replace("postgres:17", "postgres:16");
-    expect(await start()).toMatchObject({
-      kind: "needs-restart",
-      statusLine: expect.stringContaining("definition differs"),
-    });
-    const listed = await runtime.runPromise(
-      Effect.flatMap(ResourceDefinitions, (actions) =>
-        actions.list(awaitedProject, maria, WORKTREE, clock),
-      ),
-    );
-    expect(listed.settings.find((entry) => entry.spec.name === "db")?.statusLine).toContain(
-      "definition differs",
-    );
-    expect(file.text).toBe("");
-  });
-
-  for (const [serverVersion, fileVersion] of [
-    ["17", "17"],
-    ["16", "17"],
-    ["17", "16"],
-  ] as const) {
-    it(`starts a fresh live worktree's own database with server ${serverVersion} and file ${fileVersion}`, async () => {
-      await runtime.runPromise(
+    it.effect(
+      "starts a newly appended worktree Postgres definition by creating its project server",
+      () =>
         Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`UPDATE agent_sessions SET sealant_workspace_id = 'ws-1' WHERE id = ${SESSION}`;
-          const repo = yield* ResourcesRepo;
-          db = yield* repo.remember(
-            PROJECT,
+          yield* reset();
+          yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`TRUNCATE resource_definitions CASCADE`;
+            yield* sql`UPDATE agent_sessions SET sealant_workspace_id = 'ws-1' WHERE id = ${SESSION}`;
+          });
+          file.text = "";
+          workspaceFile = '[resource.db]\npreset = "postgres"\nimage = "postgres:17"\n';
+          const lines = yield* fromSession("start", "db", "--worktree");
+          expect(lines[0]).toContain("@db · running");
+          expect(lines.join("\n")).toContain("started the project server for it");
+          expect((yield* prepare()).env.MEND_DB_DATABASE).toBe(OWN);
+        }),
+    );
+
+    it.effect(
+      "launch never starts a missing instance, adopts a file definition, or creates an own database",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          file.text +=
+            '\n[resource.mail]\nimage = "axllent/mailpit:v1.21"\nports = { smtp = 1025 }';
+          const answer = yield* prepare();
+          expect(answer.env.MEND_DB_URL).toBe("postgres://postgres@db:5432/app");
+          expect(sealant.calls).toEqual(["link ws-1 wt-res"]);
+          expect(
+            yield* Effect.flatMap(ResourcesRepo, (repo) => repo.byName(PROJECT, "mail")),
+          ).toBeNull();
+        }),
+    );
+
+    it.effect("wakes only idle-stopped instances, with their remembered spec", () =>
+      Effect.gen(function* () {
+        yield* reset();
+        yield* start();
+        yield* start("cache");
+        const dbSpec = sealant.specs.get(db.id)!;
+        sealant.instances.set(
+          db.id,
+          instanceOf(
             db.id,
-            null,
-            presetDefinition({
-              name: ResourceName.make("db"),
-              preset: "postgres",
-              version: PresetVersion.make(serverVersion),
-            }),
-            DIGEST,
-            "u-tom",
-          );
-        }),
-      );
-      file.text = file.text.replace("postgres:17", `postgres:${serverVersion}`);
-      await start();
-      file.text = "";
-      workspaceFile = `[resource.db]\npreset = "postgres"\nimage = "postgres:${fileVersion}"\n`;
-      const lines = await fromSession("start", "db", "--worktree");
-      expect(lines[0]).toContain("@db · running");
-      if (serverVersion !== fileVersion)
-        expect(lines.join("\n")).toContain(
-          `own database on the project server (postgres:${serverVersion}) · this worktree's file asks postgres:${fileVersion}`,
+            dbSpec,
+            { kind: "stopped", at: new Date(), reason: { kind: "idle" } },
+            { kind: "idle" },
+          ),
         );
-      expect((await prepare()).env.MEND_DB_DATABASE).toBe(OWN);
-      expect(sealant.specs.get(db.id)?.image).toBe(db.image);
-    });
-  }
-
-  it("starts a newly appended worktree Postgres definition by creating its project server", async () => {
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`TRUNCATE resource_definitions CASCADE`;
-        yield* sql`UPDATE agent_sessions SET sealant_workspace_id = 'ws-1' WHERE id = ${SESSION}`;
+        const cacheSpec = sealant.specs.get(cache.id)!;
+        const reason = { kind: "person" as const, by: "Maria" };
+        sealant.instances.set(
+          cache.id,
+          instanceOf(cache.id, cacheSpec, { kind: "stopped", at: new Date(), reason }, reason),
+        );
+        file.text = file.text.replace('image = "postgres:17"', 'image = "postgres:18"');
+        sealant.calls.length = 0;
+        yield* prepare();
+        expect(sealant.calls).toEqual(["link ws-1 wt-res", `up ${db.id} use`]);
+        expect(sealant.specs.get(db.id)?.image).toBe(db.image);
       }),
     );
-    file.text = "";
-    workspaceFile = '[resource.db]\npreset = "postgres"\nimage = "postgres:17"\n';
-    const lines = await fromSession("start", "db", "--worktree");
-    expect(lines[0]).toContain("@db · running");
-    expect(lines.join("\n")).toContain("started the project server for it");
-    expect((await prepare()).env.MEND_DB_DATABASE).toBe(OWN);
-  });
 
-  it("launch never starts a missing instance, adopts a file definition, or creates an own database", async () => {
-    file.text += '\n[resource.mail]\nimage = "axllent/mailpit:v1.21"\nports = { smtp = 1025 }';
-    const answer = await prepare();
-    expect(answer.env.MEND_DB_URL).toBe("postgres://postgres@db:5432/app");
-    expect(sealant.calls).toEqual(["link ws-1 wt-res"]);
-    expect(
-      await runtime.runPromise(
-        Effect.flatMap(ResourcesRepo, (repo) => repo.byName(PROJECT, "mail")),
-      ),
-    ).toBeNull();
-  });
-
-  it("wakes only idle-stopped instances, with their remembered spec", async () => {
-    await start();
-    await start("cache");
-    const dbSpec = sealant.specs.get(db.id)!;
-    sealant.instances.set(
-      db.id,
-      instanceOf(
-        db.id,
-        dbSpec,
-        { kind: "stopped", at: new Date(), reason: { kind: "idle" } },
-        { kind: "idle" },
-      ),
-    );
-    const cacheSpec = sealant.specs.get(cache.id)!;
-    const reason = { kind: "person" as const, by: "Maria" };
-    sealant.instances.set(
-      cache.id,
-      instanceOf(cache.id, cacheSpec, { kind: "stopped", at: new Date(), reason }, reason),
-    );
-    file.text = file.text.replace('image = "postgres:17"', 'image = "postgres:18"');
-    sealant.calls.length = 0;
-    await prepare();
-    expect(sealant.calls).toEqual(["link ws-1 wt-res", `up ${db.id} use`]);
-    expect(sealant.specs.get(db.id)?.image).toBe(db.image);
-  });
-
-  it("starts both non-Postgres levels explicitly and selects the worktree instance", async () => {
-    await start("cache");
-    const own = await start("cache", "worktree");
-    expect(own.kind).toBe("started");
-    expect(sealant.specs.get(`${cache.id}@${WORKTREE}`)?.worktreeKey).toBe(WORKTREE);
-    const rows = await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.listForProject(PROJECT)),
-    );
-    expect(rows.filter((row) => row.spec.name === "cache")).toHaveLength(2);
-    expect(restarted).toEqual([`${WORKTREE} u-tom`]);
-  });
-
-  it("requires restart for a differing definition and replaces it only when requested", async () => {
-    file.text = file.text.replace('image = "postgres:17"', 'image = "postgres:18"');
-    const refused = await start();
-    expect(refused).toMatchObject({
-      kind: "needs-restart",
-      statusLine: "@db · project · definition differs from this worktree",
-      hint: "mend resource start db --project --restart",
-      worktrees: [{ id: WORKTREE, name: "wt-res" }],
-    });
-    expect(sealant.calls).toEqual([]);
-    await start("db", "project", true);
-    expect(sealant.specs.get(db.id)?.image).toContain("postgres:18@");
-  });
-
-  it("requires restart independently for a changed worktree image", async () => {
-    await start("cache", "worktree");
-    file.text = file.text.replace('image = "redis:8"', 'image = "redis:9"');
-    sealant.calls.length = 0;
-    const answer = await start("cache", "worktree");
-    expect(answer).toMatchObject({
-      kind: "needs-restart",
-      hint: "mend resource start cache --worktree --restart",
-      worktrees: [{ id: WORKTREE, name: "wt-res" }],
-    });
-    expect(sealant.calls).toEqual([]);
-    await start("cache", "worktree", true);
-    expect(sealant.specs.get(`${cache.id}@${WORKTREE}`)?.image).toContain("redis:9@");
-  });
-
-  it("refuses an invalid file even when an older instance is remembered", async () => {
-    file.text = '[resource.db]\nimage = "postgres:17"\nports = { postgres = 70000 }';
-    const answer = await fromSession("start", "db", "--project");
-    expect(answer[0]).toContain("refused:");
-    expect(sealant.calls).toEqual([]);
-  });
-
-  it("allows off after the last remembered instance is removed", async () => {
-    await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.removeInstance(cache.id, null)),
-    );
-    const answer = await runtime.runPromise(
-      Effect.flatMap(Resources, (actions) =>
-        actions.use(awaitedProject, maria, WORKTREE, "cache", "off", clock),
-      ),
-    );
-    expect(answer.mode).toBe("off");
-  });
-
-  it("relinks every live workspace when a project resource is started", async () => {
-    const other = SessionId.make("s-relink");
-    const otherWorktree = WorktreeId.make("wt-relink");
-    await runtime.runPromise(
+    it.effect("starts both non-Postgres levels explicitly and selects the worktree instance", () =>
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO worktrees(id, project_id, name, directory, branch, base_sha) VALUES (${otherWorktree}, ${PROJECT}, 'relink', 'relink', 'mend/relink', 'abc')`;
-        const original = yield* (yield* SessionsRepo).byId(SESSION);
-        yield* (yield* SessionsRepo).create({
-          ...original,
-          id: other,
-          worktreeId: otherWorktree,
-          worktree: "relink",
-          branch: "mend/relink",
-          baseRef: "main",
-        });
-        yield* sql`UPDATE agent_sessions SET status = 'running', sealant_workspace_id = CASE WHEN id = ${SESSION} THEN 'ws-first' ELSE 'ws-other' END WHERE id IN (${SESSION}, ${other})`;
+        yield* reset();
+        yield* start("cache");
+        const own = yield* start("cache", "worktree");
+        expect(own.kind).toBe("started");
+        expect(sealant.specs.get(`${cache.id}@${WORKTREE}`)?.worktreeKey).toBe(WORKTREE);
+        const rows = yield* Effect.flatMap(ResourcesRepo, (repo) => repo.listForProject(PROJECT));
+        expect(rows.filter((row) => row.spec.name === "cache")).toHaveLength(2);
+        expect(restarted).toEqual([`${WORKTREE} u-tom`]);
       }),
     );
-    await start();
-    expect(sealant.calls).toContain("link ws-first wt-res");
-    expect(sealant.calls).toContain("link ws-other wt-relink");
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`UPDATE agent_sessions SET sealant_workspace_id = null, status = 'starting' WHERE id = ${SESSION}`;
-        yield* sql`DELETE FROM agent_sessions WHERE id = ${other}`;
-        yield* sql`DELETE FROM worktrees WHERE id = ${otherWorktree}`;
-      }),
-    );
-  });
 
-  it("makes no Sealant call at launch for a worktree that binds no resource", async () => {
-    const bare = WorktreeId.make("wt-binds-nothing");
-    onTestFinished(() =>
-      runtime.runPromise(
+    it.effect(
+      "requires restart for a differing definition and replaces it only when requested",
+      () =>
         Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`DELETE FROM worktrees WHERE id = ${bare}`;
+          yield* reset();
+          file.text = file.text.replace('image = "postgres:17"', 'image = "postgres:18"');
+          const refused = yield* start();
+          expect(refused).toMatchObject({
+            kind: "needs-restart",
+            statusLine: "@db · project · definition differs from this worktree",
+            hint: "mend resource start db --project --restart",
+            worktrees: [{ id: WORKTREE, name: "wt-res" }],
+          });
+          expect(sealant.calls).toEqual([]);
+          yield* start("db", "project", true);
+          expect(sealant.specs.get(db.id)?.image).toContain("postgres:18@");
         }),
-      ),
     );
-    const binds = await runtime.runPromise(
+
+    it.effect("requires restart independently for a changed worktree image", () =>
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`INSERT INTO worktrees(id, project_id, name, directory, branch, base_sha, uses_project_resources) VALUES (${bare}, ${PROJECT}, 'binds-nothing', 'binds-nothing', 'mend/binds-nothing', 'abc', false)`;
-        const live = yield* ResourceRuntime;
-        yield* live.prepare({
-          projectId: PROJECT,
-          worktreeId: bare,
-          workspaceId: "ws-bare",
-          launcher: "u-tom",
+        yield* reset();
+        yield* start("cache", "worktree");
+        file.text = file.text.replace('image = "redis:8"', 'image = "redis:9"');
+        sealant.calls.length = 0;
+        const answer = yield* start("cache", "worktree");
+        expect(answer).toMatchObject({
+          kind: "needs-restart",
+          hint: "mend resource start cache --worktree --restart",
+          worktrees: [{ id: WORKTREE, name: "wt-res" }],
         });
-        return {
-          bare: yield* live.bindsAny(PROJECT, bare),
-          bound: yield* live.bindsAny(PROJECT, WORKTREE),
-        };
+        expect(sealant.calls).toEqual([]);
+        yield* start("cache", "worktree", true);
+        expect(sealant.specs.get(`${cache.id}@${WORKTREE}`)?.image).toContain("redis:9@");
       }),
     );
-    expect(binds).toEqual({ bare: false, bound: true });
-    expect(sealant.calls).toEqual([]);
-  });
 
-  it("tells only sessions that now bind a resource they reach it at their next start, apart from failed links", async () => {
-    const extra = [
-      { session: "s-gains", worktree: "wt-gains", binds: true, workspace: "ws-gains" },
-      { session: "s-bare", worktree: "wt-bare", binds: false, workspace: "ws-bare" },
-      { session: "s-broken", worktree: "wt-broken", binds: true, workspace: "ws-broken" },
-    ] as const;
-    onTestFinished(() =>
-      runtime.runPromise(
-        Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`UPDATE agent_sessions SET sealant_workspace_id = null, status = 'starting' WHERE id = ${SESSION}`;
-          for (const row of extra) {
-            yield* sql`DELETE FROM agent_sessions WHERE id = ${SessionId.make(row.session)}`;
-            yield* sql`DELETE FROM worktrees WHERE id = ${WorktreeId.make(row.worktree)}`;
-          }
-        }),
-      ),
-    );
-    const labels = await runtime.runPromise(
+    it.effect("refuses an invalid file even when an older instance is remembered", () =>
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        const repo = yield* SessionsRepo;
-        const original = yield* repo.byId(SESSION);
-        for (const row of extra) {
-          const worktreeId = WorktreeId.make(row.worktree);
-          yield* sql`INSERT INTO worktrees(id, project_id, name, directory, branch, base_sha, uses_project_resources) VALUES (${worktreeId}, ${PROJECT}, ${row.worktree}, ${row.worktree}, ${`mend/${row.worktree}`}, 'abc', ${row.binds})`;
-          yield* repo.create({
+        yield* reset();
+        file.text = '[resource.db]\nimage = "postgres:17"\nports = { postgres = 70000 }';
+        const answer = yield* fromSession("start", "db", "--project");
+        expect(answer[0]).toContain("refused:");
+        expect(sealant.calls).toEqual([]);
+      }),
+    );
+
+    it.effect("allows off after the last remembered instance is removed", () =>
+      Effect.gen(function* () {
+        yield* reset();
+        yield* Effect.flatMap(ResourcesRepo, (repo) => repo.removeInstance(cache.id, null));
+        const answer = yield* Effect.flatMap(Resources, (actions) =>
+          actions.use(awaitedProject, maria, WORKTREE, "cache", "off", clock),
+        );
+        expect(answer.mode).toBe("off");
+      }),
+    );
+
+    it.effect("relinks every live workspace when a project resource is started", () =>
+      Effect.gen(function* () {
+        yield* reset();
+        const other = SessionId.make("s-relink");
+        const otherWorktree = WorktreeId.make("wt-relink");
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO worktrees(id, project_id, name, directory, branch, base_sha) VALUES (${otherWorktree}, ${PROJECT}, 'relink', 'relink', 'mend/relink', 'abc')`;
+          const original = yield* (yield* SessionsRepo).byId(SESSION);
+          yield* (yield* SessionsRepo).create({
             ...original,
-            id: SessionId.make(row.session),
-            worktreeId,
-            worktree: row.worktree,
-            branch: `mend/${row.worktree}`,
+            id: other,
+            worktreeId: otherWorktree,
+            worktree: "relink",
+            branch: "mend/relink",
             baseRef: "main",
           });
-          yield* sql`UPDATE agent_sessions SET status = 'running', sealant_workspace_id = ${row.workspace} WHERE id = ${SessionId.make(row.session)}`;
-        }
-        yield* sql`UPDATE agent_sessions SET status = 'running', sealant_workspace_id = 'ws-linked' WHERE id = ${SESSION}`;
-        const label = (id: string) =>
-          repo.byId(SessionId.make(id)).pipe(Effect.map((session) => session.label ?? session.id));
-        return { gains: yield* label("s-gains"), broken: yield* label("s-broken") };
+          yield* sql`UPDATE agent_sessions SET status = 'running', sealant_workspace_id = CASE WHEN id = ${SESSION} THEN 'ws-first' ELSE 'ws-other' END WHERE id IN (${SESSION}, ${other})`;
+        });
+        yield* start();
+        expect(sealant.calls).toContain("link ws-first wt-res");
+        expect(sealant.calls).toContain("link ws-other wt-relink");
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`UPDATE agent_sessions SET sealant_workspace_id = null, status = 'starting' WHERE id = ${SESSION}`;
+          yield* sql`DELETE FROM agent_sessions WHERE id = ${other}`;
+          yield* sql`DELETE FROM worktrees WHERE id = ${otherWorktree}`;
+        });
       }),
     );
-    sealant.linkRefusals.set("ws-gains", "workspace-without-resources");
-    sealant.linkRefusals.set("ws-bare", "workspace-without-resources");
-    sealant.linkRefusals.set("ws-broken", "scope-unavailable");
-    const outcome = await runtime.runPromise(
-      Effect.flatMap(ResourceRuntime, (live) => live.relink(PROJECT)),
-    );
-    expect(outcome).toEqual({
-      failed: [`could not link ${labels.broken}: refused: scope-unavailable`],
-      atNextStart: [
-        `${labels.gains} started without resources · it reaches them once it is stopped and started again`,
-      ],
-    });
-    expect(sealant.calls.filter((call) => call.startsWith("link ")).toSorted()).toEqual([
-      "link ws-bare wt-bare",
-      "link ws-broken wt-broken",
-      "link ws-gains wt-gains",
-      "link ws-linked wt-res",
-    ]);
-  });
 
-  it("uses a differing project Postgres server for its own database without replacing it", async () => {
-    file.text = file.text.replace('image = "postgres:17"', 'image = "postgres:18"');
-    const answer = await start("db", "worktree");
-    expect(answer.kind === "started" && answer.message).toContain(
-      "@db · own database on the project server (postgres:17) · this worktree's file asks postgres:18",
+    it.effect("makes no Sealant call at launch for a worktree that binds no resource", () =>
+      Effect.gen(function* () {
+        yield* reset();
+        const bare = WorktreeId.make("wt-binds-nothing");
+        yield* Effect.addFinalizer(() =>
+          Effect.orDie(
+            Effect.gen(function* () {
+              const sql = yield* SqlClient.SqlClient;
+              yield* sql`DELETE FROM worktrees WHERE id = ${bare}`;
+            }),
+          ),
+        );
+        const binds = yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`INSERT INTO worktrees(id, project_id, name, directory, branch, base_sha, uses_project_resources) VALUES (${bare}, ${PROJECT}, 'binds-nothing', 'binds-nothing', 'mend/binds-nothing', 'abc', false)`;
+          const live = yield* ResourceRuntime;
+          yield* live.prepare({
+            projectId: PROJECT,
+            worktreeId: bare,
+            workspaceId: "ws-bare",
+            launcher: "u-tom",
+          });
+          return {
+            bare: yield* live.bindsAny(PROJECT, bare),
+            bound: yield* live.bindsAny(PROJECT, WORKTREE),
+          };
+        });
+        expect(binds).toEqual({ bare: false, bound: true });
+        expect(sealant.calls).toEqual([]);
+      }),
     );
-    expect(sealant.specs.get(db.id)?.image).toBe(db.image);
-    expect((await prepare()).env.MEND_DB_DATABASE).toBe(OWN);
-    expect(
-      (
-        await runtime.runPromise(
-          Effect.flatMap(ResourcesRepo, (repo) => repo.listForProject(PROJECT)),
-        )
-      ).filter((row) => row.spec.name === "db"),
-    ).toHaveLength(1);
-  });
 
-  it("creates the project server first when starting an own Postgres database", async () => {
-    await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.removeInstance(db.id, null)),
-    );
-    const answer = await start("db", "worktree");
-    expect(answer.kind === "started" && answer.message).toContain(
-      "started the project server for it",
-    );
-    expect(sealant.calls.findIndex((line) => line.startsWith("up "))).toBeLessThan(
-      sealant.calls.findIndex((line) => line.startsWith("exec ")),
-    );
-  });
-
-  it("starts remembered state when the table is missing, and refuses an unknown name", async () => {
-    file.text = "";
-    expect(await start()).toMatchObject({
-      kind: "started",
-      message: "not in this worktree's .mend/mend.toml · started as it last ran",
-    });
-    expect(await fromSession("start", "missing", "--project")).toEqual([
-      "refused: no [resource.missing] in this worktree's .mend/mend.toml",
-    ]);
-    expect(await fromSession("start", "db")).toEqual([
-      "refused: choose a level: mend resource start db --project or --worktree",
-    ]);
-  });
-
-  it("refuses use of a missing target, then switches, restarts Services and excludes the calling session", async () => {
-    expect(await fromSession("use", "db", "worktree")).toEqual([
-      "refused: @db · no own database yet · mend resource start db --worktree",
-    ]);
-    await start("db", "worktree");
-    told.length = 0;
-    restarted.length = 0;
-    const answer = await fromSession("use", "db", "shared");
-    expect(answer.join(" ")).toContain("Changed: MEND_DB_URL, MEND_DB_DATABASE.");
-    expect(answer.join(" ")).toContain("Printing values does not update your shell.");
-    expect(told).toEqual([{ message: answer[0], except: SESSION }]);
-    expect(restarted).toEqual([`${WORKTREE} u-tom`]);
-  });
-
-  it("returns separate helper lines for starts and choices with switch notifications", async () => {
-    const terminal =
-      "the agent in other agent runs in a terminal, so Mend did not type this into it · pass it on or restart that session";
-    tellFailures.push(terminal);
-    const started = await fromSession("start", "db", "--worktree");
-    expect(started).toHaveLength(3);
-    expect(started[0]).toContain("running");
-    expect(started[1]).toBe(told.at(-1)?.message);
-    expect(started[2]).toBe(terminal);
-    const selected = await fromSession("use", "db", "project");
-    expect(selected).toEqual([told.at(-1)?.message, terminal]);
-    expect([...started, ...selected].every((line) => !line.includes("\n"))).toBe(true);
-  });
-
-  it("resolves Service references and refuses missing or person-stopped dependencies", async () => {
-    const resolved = await prepare([{ kind: "resource", name: "db", env: {} }], {
-      DATABASE_URL: "${MEND_DB_URL}",
-    });
-    expect(resolved.env.DATABASE_URL).toBe("postgres://postgres@db:5432/app");
-    await fromSession("use", "db", "off");
-    expect((await prepare([{ kind: "resource", name: "db", env: {} }])).refusal).toBe(
-      "process needs @db · @db is not running for this worktree · mend resource start db --project or --worktree",
-    );
-    await fromSession("use", "db", "project");
-    await start();
-    await runtime.runPromise(
-      Effect.flatMap(Resources, (actions) =>
-        actions.stop(awaitedProject, maria, "db", { worktreeId: WORKTREE }, clock),
-      ),
-    );
-    expect((await prepare([{ kind: "resource", name: "db", env: {} }])).refusal).toBe(
-      "@db stopped by Tom",
-    );
-  });
-
-  it("archives one instance, keeping identity, other instances and own database inventory", async () => {
-    await start("cache", "worktree");
-    const answer = await runtime.runPromise(
-      Effect.flatMap(Resources, (actions) =>
-        actions.remove(awaitedProject, maria, "cache", {
-          level: "worktree",
-          worktreeId: WORKTREE,
+    it.effect(
+      "tells only sessions that now bind a resource they reach it at their next start, apart from failed links",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          const extra = [
+            { session: "s-gains", worktree: "wt-gains", binds: true, workspace: "ws-gains" },
+            { session: "s-bare", worktree: "wt-bare", binds: false, workspace: "ws-bare" },
+            { session: "s-broken", worktree: "wt-broken", binds: true, workspace: "ws-broken" },
+          ] as const;
+          yield* Effect.addFinalizer(() =>
+            Effect.orDie(
+              Effect.gen(function* () {
+                const sql = yield* SqlClient.SqlClient;
+                yield* sql`UPDATE agent_sessions SET sealant_workspace_id = null, status = 'starting' WHERE id = ${SESSION}`;
+                for (const row of extra) {
+                  yield* sql`DELETE FROM agent_sessions WHERE id = ${SessionId.make(row.session)}`;
+                  yield* sql`DELETE FROM worktrees WHERE id = ${WorktreeId.make(row.worktree)}`;
+                }
+              }),
+            ),
+          );
+          const labels = yield* Effect.gen(function* () {
+            const sql = yield* SqlClient.SqlClient;
+            const repo = yield* SessionsRepo;
+            const original = yield* repo.byId(SESSION);
+            for (const row of extra) {
+              const worktreeId = WorktreeId.make(row.worktree);
+              yield* sql`INSERT INTO worktrees(id, project_id, name, directory, branch, base_sha, uses_project_resources) VALUES (${worktreeId}, ${PROJECT}, ${row.worktree}, ${row.worktree}, ${`mend/${row.worktree}`}, 'abc', ${row.binds})`;
+              yield* repo.create({
+                ...original,
+                id: SessionId.make(row.session),
+                worktreeId,
+                worktree: row.worktree,
+                branch: `mend/${row.worktree}`,
+                baseRef: "main",
+              });
+              yield* sql`UPDATE agent_sessions SET status = 'running', sealant_workspace_id = ${row.workspace} WHERE id = ${SessionId.make(row.session)}`;
+            }
+            yield* sql`UPDATE agent_sessions SET status = 'running', sealant_workspace_id = 'ws-linked' WHERE id = ${SESSION}`;
+            const label = (id: string) =>
+              repo
+                .byId(SessionId.make(id))
+                .pipe(Effect.map((session) => session.label ?? session.id));
+            return { gains: yield* label("s-gains"), broken: yield* label("s-broken") };
+          });
+          sealant.linkRefusals.set("ws-gains", "workspace-without-resources");
+          sealant.linkRefusals.set("ws-bare", "workspace-without-resources");
+          sealant.linkRefusals.set("ws-broken", "scope-unavailable");
+          const outcome = yield* Effect.flatMap(ResourceRuntime, (live) => live.relink(PROJECT));
+          expect(outcome).toEqual({
+            failed: [`could not link ${labels.broken}: refused: scope-unavailable`],
+            atNextStart: [
+              `${labels.gains} started without resources · it reaches them once it is stopped and started again`,
+            ],
+          });
+          expect(sealant.calls.filter((call) => call.startsWith("link ")).toSorted()).toEqual([
+            "link ws-bare wt-bare",
+            "link ws-broken wt-broken",
+            "link ws-gains wt-gains",
+            "link ws-linked wt-res",
+          ]);
         }),
-      ),
     );
-    expect(answer.statusLine).toBe("@cache · worktree · archived · volumes kept");
-    expect(sealant.calls).toContain(`archive ${cache.id}@${WORKTREE}`);
-    expect(
-      await runtime.runPromise(
-        Effect.flatMap(ResourcesRepo, (repo) => repo.byName(PROJECT, "cache")),
-      ),
-    ).not.toBeNull();
-  });
 
-  const OTHER_WORKTREE = WorktreeId.make("wt-archive-b");
-  const archiveDb = () =>
-    runtime.runPromise(
+    it.effect(
+      "uses a differing project Postgres server for its own database without replacing it",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          file.text = file.text.replace('image = "postgres:17"', 'image = "postgres:18"');
+          const answer = yield* start("db", "worktree");
+          expect(answer.kind === "started" && answer.message).toContain(
+            "@db · own database on the project server (postgres:17) · this worktree's file asks postgres:18",
+          );
+          expect(sealant.specs.get(db.id)?.image).toBe(db.image);
+          expect((yield* prepare()).env.MEND_DB_DATABASE).toBe(OWN);
+          expect(
+            (yield* Effect.flatMap(ResourcesRepo, (repo) => repo.listForProject(PROJECT))).filter(
+              (row) => row.spec.name === "db",
+            ),
+          ).toHaveLength(1);
+        }),
+    );
+
+    it.effect("creates the project server first when starting an own Postgres database", () =>
+      Effect.gen(function* () {
+        yield* reset();
+        yield* Effect.flatMap(ResourcesRepo, (repo) => repo.removeInstance(db.id, null));
+        const answer = yield* start("db", "worktree");
+        expect(answer.kind === "started" && answer.message).toContain(
+          "started the project server for it",
+        );
+        expect(sealant.calls.findIndex((line) => line.startsWith("up "))).toBeLessThan(
+          sealant.calls.findIndex((line) => line.startsWith("exec ")),
+        );
+      }),
+    );
+
+    it.effect(
+      "starts remembered state when the table is missing, and refuses an unknown name",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          file.text = "";
+          expect(yield* start()).toMatchObject({
+            kind: "started",
+            message: "not in this worktree's .mend/mend.toml · started as it last ran",
+          });
+          expect(yield* fromSession("start", "missing", "--project")).toEqual([
+            "refused: no [resource.missing] in this worktree's .mend/mend.toml",
+          ]);
+          expect(yield* fromSession("start", "db")).toEqual([
+            "refused: choose a level: mend resource start db --project or --worktree",
+          ]);
+        }),
+    );
+
+    it.effect(
+      "refuses use of a missing target, then switches, restarts Services and excludes the calling session",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          expect(yield* fromSession("use", "db", "worktree")).toEqual([
+            "refused: @db · no own database yet · mend resource start db --worktree",
+          ]);
+          yield* start("db", "worktree");
+          told.length = 0;
+          restarted.length = 0;
+          const answer = yield* fromSession("use", "db", "shared");
+          expect(answer.join(" ")).toContain("Changed: MEND_DB_URL, MEND_DB_DATABASE.");
+          expect(answer.join(" ")).toContain("Printing values does not update your shell.");
+          expect(told).toEqual([{ message: answer[0], except: SESSION }]);
+          expect(restarted).toEqual([`${WORKTREE} u-tom`]);
+        }),
+    );
+
+    it.effect(
+      "returns separate helper lines for starts and choices with switch notifications",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          const terminal =
+            "the agent in other agent runs in a terminal, so Mend did not type this into it · pass it on or restart that session";
+          tellFailures.push(terminal);
+          const started = yield* fromSession("start", "db", "--worktree");
+          expect(started).toHaveLength(3);
+          expect(started[0]).toContain("running");
+          expect(started[1]).toBe(told.at(-1)?.message);
+          expect(started[2]).toBe(terminal);
+          const selected = yield* fromSession("use", "db", "project");
+          expect(selected).toEqual([told.at(-1)?.message, terminal]);
+          expect([...started, ...selected].every((line) => !line.includes("\n"))).toBe(true);
+        }),
+    );
+
+    it.effect(
+      "resolves Service references and refuses missing or person-stopped dependencies",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          const resolved = yield* prepare([{ kind: "resource", name: "db", env: {} }], {
+            DATABASE_URL: "${MEND_DB_URL}",
+          });
+          expect(resolved.env.DATABASE_URL).toBe("postgres://postgres@db:5432/app");
+          yield* fromSession("use", "db", "off");
+          expect((yield* prepare([{ kind: "resource", name: "db", env: {} }])).refusal).toBe(
+            "process needs @db · @db is not running for this worktree · mend resource start db --project or --worktree",
+          );
+          yield* fromSession("use", "db", "project");
+          yield* start();
+          yield* Effect.flatMap(Resources, (actions) =>
+            actions.stop(awaitedProject, maria, "db", { worktreeId: WORKTREE }, clock),
+          );
+          expect((yield* prepare([{ kind: "resource", name: "db", env: {} }])).refusal).toBe(
+            "@db stopped by Tom",
+          );
+        }),
+    );
+
+    it.effect(
+      "archives one instance, keeping identity, other instances and own database inventory",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          yield* start("cache", "worktree");
+          const answer = yield* Effect.flatMap(Resources, (actions) =>
+            actions.remove(awaitedProject, maria, "cache", {
+              level: "worktree",
+              worktreeId: WORKTREE,
+            }),
+          );
+          expect(answer.statusLine).toBe("@cache · worktree · archived · volumes kept");
+          expect(sealant.calls).toContain(`archive ${cache.id}@${WORKTREE}`);
+          expect(
+            yield* Effect.flatMap(ResourcesRepo, (repo) => repo.byName(PROJECT, "cache")),
+          ).not.toBeNull();
+        }),
+    );
+
+    const OTHER_WORKTREE = WorktreeId.make("wt-archive-b");
+    const archiveDb = () =>
       Effect.flatMap(Resources, (actions) =>
         actions.remove(awaitedProject, maria, "db", {
           level: "project",
           worktreeId: WORKTREE,
         }),
-      ),
-    );
-  const seedOwnDatabases = async () => {
-    await start("db", "worktree");
-    await runtime.runPromise(
-      Effect.gen(function* () {
+      );
+    const seedOwnDatabases = Effect.fn(function* () {
+      yield* start("db", "worktree");
+      yield* Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha)
         VALUES (${OTHER_WORKTREE}, ${PROJECT}, 'archive-b', 'archive-b', 'mend/archive-b', 'abc')
         ON CONFLICT (id) DO NOTHING`;
         yield* (yield* ResourcesRepo).recordOwnDatabase(OTHER_WORKTREE, db.id, "empty");
-      }),
-    );
-    sealant.calls.length = 0;
-    sealant.commands.length = 0;
-    sealant.linkRefusals.clear();
-  };
-  const ownRows = (worktreeId: WorktreeId) =>
-    runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(worktreeId)),
-    );
-
-  it("checks both own databases before archiving, removes their worktrees without a server, then archives the project", async () => {
-    await seedOwnDatabases();
-    expect((await archiveDb()).statusLine).toBe("@db · project · archived · volumes kept");
-    for (const worktreeId of [WORKTREE, OTHER_WORKTREE]) {
-      expect(await ownRows(worktreeId)).toEqual([
-        expect.objectContaining({
-          dumpName: expect.stringContaining(`${ownDatabaseName(worktreeId)}-removed-`),
-          dumpAt: expect.any(Date),
-          checkedAt: expect.any(Date),
-          removedAt: null,
-        }),
-      ]);
-    }
-    const archiveIndex = sealant.calls.indexOf(`archive ${db.id}`);
-    expect(
-      sealant.calls.filter((call, i) => i < archiveIndex && call.includes("-removed-")),
-    ).toHaveLength(2);
-    expect(sealant.commands.some((argv) => argv[2]?.includes("drop database"))).toBe(false);
-    sealant.calls.length = 0;
-    const projectRow = await project();
-    for (const worktreeId of [WORKTREE, OTHER_WORKTREE]) {
-      const lines = await runtime.runPromise(
-        Effect.flatMap(ResourceRemoval, (removal) => removal.worktree(projectRow, worktreeId)),
-      );
-      expect(lines).toEqual([expect.stringContaining("saved when @db was archived")]);
-      expect((await ownRows(worktreeId))[0]?.removedAt).toBeInstanceOf(Date);
-    }
-    expect(sealant.calls).toEqual([]);
-    await runtime.runPromise(
-      Effect.flatMap(ResourceRemoval, (removal) => removal.project(projectRow)),
-    );
-    const archived = await runtime.runPromise(
-      Effect.flatMap(ResourceArchivesRepo, (repo) => repo.byProject(PROJECT)),
-    );
-    expect(archived?.complete).toBe(true);
-  });
-
-  it("refuses the archive if one own dump fails, names its worktree, and keeps the instance", async () => {
-    await seedOwnDatabases();
-    sealant.failDumpOf = ownDatabaseName(OTHER_WORKTREE);
-    const result = await archiveDb().then(
-      () => "archived",
-      (error: unknown) => error,
-    );
-    expect(result).toMatchObject({
-      message: expect.stringContaining(
-        "@db · not archived · could not save the own databases of archive-b ·",
-      ),
-    });
-    expect(sealant.calls).not.toContain(`archive ${db.id}`);
-    expect(sealant.instances.get(db.id)?.state.kind).toBe("running");
-    expect((await ownRows(OTHER_WORKTREE))[0]?.checkedAt).toBeNull();
-    expect(
-      await runtime.runPromise(Effect.flatMap(ResourcesRepo, (repo) => repo.byName(PROJECT, "db"))),
-    ).not.toBeNull();
-    sealant.failDumpOf = "";
-    await archiveDb();
-    expect((await ownRows(OTHER_WORKTREE))[0]?.checkedAt).toBeInstanceOf(Date);
-  });
-
-  it.each(["idle", "person"] as const)(
-    "starts a server stopped by %s to save the own databases for archive and says so",
-    async (kind) => {
-      await seedOwnDatabases();
-      const instance = sealant.instances.get(db.id);
-      if (instance === undefined) throw new Error("missing server");
-      const reason = kind === "idle" ? { kind } : { kind, by: "Maria" };
-      sealant.instances.set(db.id, {
-        ...instance,
-        state: { kind: "stopped", at: new Date(), reason },
-        stopReason: reason,
       });
-      expect((await archiveDb()).statusLine).toBe(
-        "@db · project · archived · volumes kept · archive started its server",
-      );
-      expect(sealant.calls[0]).toBe(`up ${db.id} person`);
-    },
-  );
-
-  it("refuses to replace an archived server without saved dumps, naming every affected worktree", async () => {
-    await seedOwnDatabases();
-    const instance = sealant.instances.get(db.id);
-    if (instance === undefined) throw new Error("missing server");
-    sealant.instances.set(db.id, { ...instance, state: { kind: "archived", at: new Date() } });
-    const result = await archiveDb().then(
-      () => "archived",
-      (error: unknown) => error,
-    );
-    expect(result).toMatchObject({
-      message:
-        "@db · not archived · could not save the own databases of archive-b, wt-res · server is archived · nothing archived or dropped · volumes kept",
+      sealant.calls.length = 0;
+      sealant.commands.length = 0;
+      sealant.linkRefusals.clear();
     });
-    expect(sealant.calls).toEqual([]);
-    expect(sealant.commands).toEqual([]);
-  });
 
-  it("archives without starting a server when there are no remaining own databases", async () => {
-    await start();
-    expect((await archiveDb()).statusLine).toBe("@db · project · archived · volumes kept");
-    expect(sealant.calls.filter((call) => call.startsWith("exec "))).toEqual([]);
-    await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.recordOwnDatabase(WORKTREE, db.id, "empty")),
-    );
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const repo = yield* ResourcesRepo;
-        const at = new Date();
-        yield* repo.reserveRemovalDump(WORKTREE, db.id, `${OWN}-removed-20261101T120000Z.dump`, at);
-        yield* repo.checkRemovalDump(WORKTREE, db.id, at);
-        yield* repo.removeOwnDatabase(WORKTREE, db.id, at);
-      }),
-    );
-    // Re-remember the server to exercise the already-removed inventory on a new archive.
-    await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) =>
-        repo.remember(PROJECT, db.id, null, db.spec, DIGEST, "u-tom"),
-      ),
-    );
-    sealant.calls.length = 0;
-    await archiveDb();
-    expect(sealant.calls).toEqual([`archive ${db.id}`]);
-  });
-
-  it.each([
-    [
-      { kind: "written", path: "mend.toml" },
-      "@mail · added to mend.toml in wt-res · start it: mend resource start mail --project or --worktree",
-    ],
-    [{ kind: "declared", path: ".mend/mend.toml" }, "@mail · already declared in .mend/mend.toml"],
-    [
-      { kind: "unparsed", path: "mend.toml", message: "mend.toml: invalid TOML" },
-      "mend.toml: invalid TOML",
-    ],
-    [
-      { kind: "unreachable", reason: "offline", table: "ignored" },
-      "@mail · offline · add this table to .mend/mend.toml yourself:",
-    ],
-  ] satisfies ReadonlyArray<readonly [AppendResourceTableResult, string]>)(
-    "helper add answers %# and never starts or remembers the definition",
-    async (result, line) => {
-      writeResult = result;
-      const lines = await fromSession(
-        "add",
-        "mail",
-        "--image",
-        "axllent/mailpit:v1.21",
-        "--port",
-        "smtp=1025",
-      );
-      expect(lines[0]).toBe(line);
-      expect(appended).toMatchObject({
-        name: "mail",
-        table: '[resource.mail]\nimage = "axllent/mailpit:v1.21"\nports = { smtp = 1025 }\n',
-      });
-      if (result.kind === "unreachable")
-        expect(lines.slice(1).join("\n")).toBe(appended?.table.trimEnd());
-      expect(sealant.calls).toEqual([]);
-      expect(
-        await runtime.runPromise(
-          Effect.flatMap(ResourcesRepo, (repo) => repo.byName(PROJECT, "mail")),
-        ),
-      ).toBeNull();
-    },
-  );
-  it("lists default-branch definitions even when the selected worktree lacks the table, and Start names that absence", async () => {
-    defaultFile = '[resource.mail]\nimage = "axllent/mailpit:v1.21"\nports = { smtp = 1025 }\n';
-    file.text = "";
-    const page = await runtime.runPromise(
-      Effect.flatMap(ResourceDefinitions, (actions) =>
-        actions.list(awaitedProject, maria, WORKTREE, clock, true),
-      ),
-    );
-    expect(page.file.kind === "read" && page.file.tables.map((table) => table.spec.name)).toEqual([
-      "mail",
-    ]);
-    expect(page.file.kind === "read" && page.file.worktreeId).toBeNull();
-    expect(await fromSession("start", "mail", "--project")).toEqual([
-      "refused: no [resource.mail] in this worktree's .mend/mend.toml",
-    ]);
-  });
-  it("lists a running instance after its table is removed, independently of the default-branch definitions", async () => {
-    await start("db");
-    file.text = "";
-    const page = await runtime.runPromise(
-      Effect.flatMap(ResourceDefinitions, (actions) =>
-        actions.list(awaitedProject, maria, WORKTREE, clock, true),
-      ),
-    );
-    expect(page.file.kind === "read" && page.file.tables).toEqual([]);
-    expect(page.settings.find((entry) => entry.spec.name === "db")).toMatchObject({
-      instance: "running",
-      canRemove: true,
-    });
-  });
-  it("keeps malformed file source out of the status response", async () => {
-    file.text = VERIFIER_FILE;
-    const page = await runtime.runPromise(
-      Effect.flatMap(ResourceDefinitions, (actions) =>
-        actions.list(awaitedProject, maria, WORKTREE, clock),
-      ),
-    );
-    expect(page.file.kind).toBe("unparsed");
-    expect(JSON.stringify(page)).not.toContain("fake-value-gate1201");
-  });
-  it("groups helper list definitions with their observations without a second not-started entry", async () => {
-    await start("db");
-    const lines = await fromSession("list");
-    expect(lines.filter((line) => line.startsWith("@db"))).toHaveLength(1);
-    expect(lines.find((line) => line.startsWith("@db"))).not.toContain("not started");
-    expect(lines.find((line) => line.startsWith("  @db"))).toContain("running");
-    file.text += '\n[resource.mail]\nimage = "axllent/mailpit:v1.21"\nports = { smtp = 1025 }\n';
-    expect((await fromSession("list")).find((line) => line.startsWith("@mail"))).toContain(
-      "not started",
-    );
-  });
-  it.each([null, "shared control is off", ""])(
-    "tells live conversation agents, reports terminal agents and preserves refusal reasons (%s)",
-    async (refusal) => {
-      const other = SessionId.make("s-other-agent");
-      const shell = SessionId.make("s-shell-only");
-      const sent: Array<{ sessionId: SessionId; sender: string; message: string }> = [];
-      await runtime.runPromise(
+    it.effect(
+      "checks both own databases before archiving, removes their worktrees without a server, then archives the project",
+      () =>
         Effect.gen(function* () {
-          const sessions = yield* SessionsRepo;
-          const sessionLifecycle = yield* SessionLifecycleRepo;
-          const sql = yield* SqlClient.SqlClient;
-          yield* sql`DELETE FROM agent_sessions WHERE project_id = ${PROJECT} AND id <> ${SESSION}`;
-          const original = yield* sessions.byId(SESSION);
-          yield* (yield* SessionProcessesRepo).create({
-            sessionId: SESSION,
-            sealantWorkspaceId: SealantWorkspaceId.make("ws-original"),
-            sealantSessionId: null,
-            kind: "agent-protocol",
-            label: "current agent",
-            argv: ["codex"],
-          });
-          for (const [id, label, kind] of [
-            [other, "other agent", "agent-protocol"],
-            [SessionId.make("s-terminal"), "terminal agent", "agent-pty"],
-            [SessionId.make("s-stopped"), "stopped agent", "agent-protocol"],
-            [SessionId.make("s-exited"), "exited agent", "agent-pty"],
-            [shell, "shell only", "shell"],
-          ] as const) {
-            yield* sessions.create({ ...original, id, label, baseRef: original.baseRef ?? "main" });
-            yield* sessionLifecycle.setStatus(
-              id,
-              id === "s-stopped" ? "stopped" : "running",
-              SessionStatus.literals,
+          yield* reset();
+          yield* seedOwnDatabases();
+          expect((yield* archiveDb()).statusLine).toBe("@db · project · archived · volumes kept");
+          for (const worktreeId of [WORKTREE, OTHER_WORKTREE]) {
+            expect(yield* ownRows(worktreeId)).toEqual([
+              expect.objectContaining({
+                dumpName: expect.stringContaining(`${ownDatabaseName(worktreeId)}-removed-`),
+                dumpAt: expect.any(Date),
+                checkedAt: expect.any(Date),
+                removedAt: null,
+              }),
+            ]);
+          }
+          const archiveIndex = sealant.calls.indexOf(`archive ${db.id}`);
+          expect(
+            sealant.calls.filter((call, i) => i < archiveIndex && call.includes("-removed-")),
+          ).toHaveLength(2);
+          expect(sealant.commands.some((argv) => argv[2]?.includes("drop database"))).toBe(false);
+          sealant.calls.length = 0;
+          const projectRow = yield* project();
+          for (const worktreeId of [WORKTREE, OTHER_WORKTREE]) {
+            const lines = yield* Effect.flatMap(ResourceRemoval, (removal) =>
+              removal.worktree(projectRow, worktreeId),
             );
-            const process = yield* (yield* SessionProcessesRepo).create({
-              sessionId: id,
-              sealantWorkspaceId: SealantWorkspaceId.make(`ws-${id}`),
+            expect(lines).toEqual([expect.stringContaining("saved when @db was archived")]);
+            expect((yield* ownRows(worktreeId))[0]?.removedAt).toBeInstanceOf(Date);
+          }
+          expect(sealant.calls).toEqual([]);
+          yield* Effect.flatMap(ResourceRemoval, (removal) => removal.project(projectRow));
+          const archived = yield* Effect.flatMap(ResourceArchivesRepo, (repo) =>
+            repo.byProject(PROJECT),
+          );
+          expect(archived?.complete).toBe(true);
+        }),
+    );
+
+    it.effect(
+      "refuses the archive if one own dump fails, names its worktree, and keeps the instance",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          yield* seedOwnDatabases();
+          sealant.failDumpOf = ownDatabaseName(OTHER_WORKTREE);
+          const result = yield* archiveDb().pipe(
+            Effect.match({ onSuccess: () => "archived", onFailure: (error): unknown => error }),
+          );
+          expect(result).toMatchObject({
+            message: expect.stringContaining(
+              "@db · not archived · could not save the own databases of archive-b ·",
+            ),
+          });
+          expect(sealant.calls).not.toContain(`archive ${db.id}`);
+          expect(sealant.instances.get(db.id)?.state.kind).toBe("running");
+          expect((yield* ownRows(OTHER_WORKTREE))[0]?.checkedAt).toBeNull();
+          expect(
+            yield* Effect.flatMap(ResourcesRepo, (repo) => repo.byName(PROJECT, "db")),
+          ).not.toBeNull();
+          sealant.failDumpOf = "";
+          yield* archiveDb();
+          expect((yield* ownRows(OTHER_WORKTREE))[0]?.checkedAt).toBeInstanceOf(Date);
+        }),
+    );
+
+    it.effect.each(["idle", "person"] as const)(
+      "starts a server stopped by %s to save the own databases for archive and says so",
+      (kind) =>
+        Effect.gen(function* () {
+          yield* seedOwnDatabases();
+          const instance = sealant.instances.get(db.id);
+          if (instance === undefined) throw new Error("missing server");
+          const reason = kind === "idle" ? { kind } : { kind, by: "Maria" };
+          sealant.instances.set(db.id, {
+            ...instance,
+            state: { kind: "stopped", at: new Date(), reason },
+            stopReason: reason,
+          });
+          expect((yield* archiveDb()).statusLine).toBe(
+            "@db · project · archived · volumes kept · archive started its server",
+          );
+          expect(sealant.calls[0]).toBe(`up ${db.id} person`);
+        }),
+    );
+
+    it.effect(
+      "refuses to replace an archived server without saved dumps, naming every affected worktree",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          yield* seedOwnDatabases();
+          const instance = sealant.instances.get(db.id);
+          if (instance === undefined) throw new Error("missing server");
+          sealant.instances.set(db.id, {
+            ...instance,
+            state: { kind: "archived", at: new Date() },
+          });
+          const result = yield* archiveDb().pipe(
+            Effect.match({ onSuccess: () => "archived", onFailure: (error): unknown => error }),
+          );
+          expect(result).toMatchObject({
+            message:
+              "@db · not archived · could not save the own databases of archive-b, wt-res · server is archived · nothing archived or dropped · volumes kept",
+          });
+          expect(sealant.calls).toEqual([]);
+          expect(sealant.commands).toEqual([]);
+        }),
+    );
+
+    it.effect("archives without starting a server when there are no remaining own databases", () =>
+      Effect.gen(function* () {
+        yield* reset();
+        yield* start();
+        expect((yield* archiveDb()).statusLine).toBe("@db · project · archived · volumes kept");
+        expect(sealant.calls.filter((call) => call.startsWith("exec "))).toEqual([]);
+        yield* Effect.flatMap(ResourcesRepo, (repo) =>
+          repo.recordOwnDatabase(WORKTREE, db.id, "empty"),
+        );
+        yield* Effect.gen(function* () {
+          const repo = yield* ResourcesRepo;
+          const at = new Date();
+          yield* repo.reserveRemovalDump(
+            WORKTREE,
+            db.id,
+            `${OWN}-removed-20261101T120000Z.dump`,
+            at,
+          );
+          yield* repo.checkRemovalDump(WORKTREE, db.id, at);
+          yield* repo.removeOwnDatabase(WORKTREE, db.id, at);
+        });
+        // Re-remember the server to exercise the already-removed inventory on a new archive.
+        yield* Effect.flatMap(ResourcesRepo, (repo) =>
+          repo.remember(PROJECT, db.id, null, db.spec, DIGEST, "u-tom"),
+        );
+        sealant.calls.length = 0;
+        yield* archiveDb();
+        expect(sealant.calls).toEqual([`archive ${db.id}`]);
+      }),
+    );
+
+    it.effect.each([
+      [
+        { kind: "written", path: "mend.toml" },
+        "@mail · added to mend.toml in wt-res · start it: mend resource start mail --project or --worktree",
+      ],
+      [
+        { kind: "declared", path: ".mend/mend.toml" },
+        "@mail · already declared in .mend/mend.toml",
+      ],
+      [
+        { kind: "unparsed", path: "mend.toml", message: "mend.toml: invalid TOML" },
+        "mend.toml: invalid TOML",
+      ],
+      [
+        { kind: "unreachable", reason: "offline", table: "ignored" },
+        "@mail · offline · add this table to .mend/mend.toml yourself:",
+      ],
+    ] satisfies ReadonlyArray<readonly [AppendResourceTableResult, string]>)(
+      "helper add answers %# and never starts or remembers the definition",
+      ([result, line]) =>
+        Effect.gen(function* () {
+          writeResult = result;
+          const lines = yield* fromSession(
+            "add",
+            "mail",
+            "--image",
+            "axllent/mailpit:v1.21",
+            "--port",
+            "smtp=1025",
+          );
+          expect(lines[0]).toBe(line);
+          expect(appended).toMatchObject({
+            name: "mail",
+            table: '[resource.mail]\nimage = "axllent/mailpit:v1.21"\nports = { smtp = 1025 }\n',
+          });
+          if (result.kind === "unreachable")
+            expect(lines.slice(1).join("\n")).toBe(appended?.table.trimEnd());
+          expect(sealant.calls).toEqual([]);
+          expect(
+            yield* Effect.flatMap(ResourcesRepo, (repo) => repo.byName(PROJECT, "mail")),
+          ).toBeNull();
+        }),
+    );
+    it.effect(
+      "lists default-branch definitions even when the selected worktree lacks the table, and Start names that absence",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          defaultFile =
+            '[resource.mail]\nimage = "axllent/mailpit:v1.21"\nports = { smtp = 1025 }\n';
+          file.text = "";
+          const page = yield* Effect.flatMap(ResourceDefinitions, (actions) =>
+            actions.list(awaitedProject, maria, WORKTREE, clock, true),
+          );
+          expect(
+            page.file.kind === "read" && page.file.tables.map((table) => table.spec.name),
+          ).toEqual(["mail"]);
+          expect(page.file.kind === "read" && page.file.worktreeId).toBeNull();
+          expect(yield* fromSession("start", "mail", "--project")).toEqual([
+            "refused: no [resource.mail] in this worktree's .mend/mend.toml",
+          ]);
+        }),
+    );
+    it.effect(
+      "lists a running instance after its table is removed, independently of the default-branch definitions",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          yield* start("db");
+          file.text = "";
+          const page = yield* Effect.flatMap(ResourceDefinitions, (actions) =>
+            actions.list(awaitedProject, maria, WORKTREE, clock, true),
+          );
+          expect(page.file.kind === "read" && page.file.tables).toEqual([]);
+          expect(page.settings.find((entry) => entry.spec.name === "db")).toMatchObject({
+            instance: "running",
+            canRemove: true,
+          });
+        }),
+    );
+    it.effect("keeps malformed file source out of the status response", () =>
+      Effect.gen(function* () {
+        yield* reset();
+        file.text = VERIFIER_FILE;
+        const page = yield* Effect.flatMap(ResourceDefinitions, (actions) =>
+          actions.list(awaitedProject, maria, WORKTREE, clock),
+        );
+        expect(page.file.kind).toBe("unparsed");
+        expect(JSON.stringify(page)).not.toContain("fake-value-gate1201");
+      }),
+    );
+    it.effect(
+      "groups helper list definitions with their observations without a second not-started entry",
+      () =>
+        Effect.gen(function* () {
+          yield* reset();
+          yield* start("db");
+          const lines = yield* fromSession("list");
+          expect(lines.filter((line) => line.startsWith("@db"))).toHaveLength(1);
+          expect(lines.find((line) => line.startsWith("@db"))).not.toContain("not started");
+          expect(lines.find((line) => line.startsWith("  @db"))).toContain("running");
+          file.text +=
+            '\n[resource.mail]\nimage = "axllent/mailpit:v1.21"\nports = { smtp = 1025 }\n';
+          expect((yield* fromSession("list")).find((line) => line.startsWith("@mail"))).toContain(
+            "not started",
+          );
+        }),
+    );
+    it.effect.each([null, "shared control is off", ""])(
+      "tells live conversation agents, reports terminal agents and preserves refusal reasons (%s)",
+      (refusal) =>
+        Effect.gen(function* () {
+          const other = SessionId.make("s-other-agent");
+          const shell = SessionId.make("s-shell-only");
+          const sent: Array<{ sessionId: SessionId; sender: string; message: string }> = [];
+          yield* Effect.gen(function* () {
+            const sessions = yield* SessionsRepo;
+            const sessionLifecycle = yield* SessionLifecycleRepo;
+            const sql = yield* SqlClient.SqlClient;
+            yield* sql`DELETE FROM agent_sessions WHERE project_id = ${PROJECT} AND id <> ${SESSION}`;
+            const original = yield* sessions.byId(SESSION);
+            yield* (yield* SessionProcessesRepo).create({
+              sessionId: SESSION,
+              sealantWorkspaceId: SealantWorkspaceId.make("ws-original"),
               sealantSessionId: null,
-              kind,
-              label,
+              kind: "agent-protocol",
+              label: "current agent",
               argv: ["codex"],
             });
-            if (id === "s-exited")
-              yield* (yield* SessionProcessesRepo).markExited(process.id, "exited", 0);
-          }
-          yield* sessionLifecycle.setStatus(SESSION, "running", SessionStatus.literals);
-          const live = WorktreeServiceRestarts.layer.pipe(
-            Layer.provide(
-              Layer.mergeAll(
-                Layer.mock(ServiceActions, {}),
-                Layer.mock(ConversationActions, {
-                  sendMessage: (input) =>
-                    Effect.gen(function* () {
-                      sent.push({
-                        sessionId: input.sessionId,
-                        sender: input.sender,
-                        message: input.input,
-                      });
-                      if (refusal === null)
-                        return {
-                          _tag: "Turn" as const,
-                          messageId: SessionMessageId.make("6dd5c2a6-0a8c-4980-8b24-bfb298ecf18f"),
-                          explanation: "queued",
-                          turn: new AgentTurn({
-                            id: AgentTurnId.make("resource-switch-turn"),
-                            sessionId: input.sessionId,
-                            processId: SessionProcessId.make("resource-agent"),
-                            ordinal: 0,
-                            author: input.sender,
-                            input: input.input,
-                            status: "queued",
-                            providerTurnId: null,
-                            error: null,
-                            usage: null,
-                            createdAt: new Date(),
-                            startedAt: null,
-                            endedAt: null,
-                          }),
-                        };
-                      return yield* new SessionTurnRefusedError({
-                        sessionId: input.sessionId,
-                        message: refusal,
-                      });
-                    }),
-                }),
+            for (const [id, label, kind] of [
+              [other, "other agent", "agent-protocol"],
+              [SessionId.make("s-terminal"), "terminal agent", "agent-pty"],
+              [SessionId.make("s-stopped"), "stopped agent", "agent-protocol"],
+              [SessionId.make("s-exited"), "exited agent", "agent-pty"],
+              [shell, "shell only", "shell"],
+            ] as const) {
+              yield* sessions.create({
+                ...original,
+                id,
+                label,
+                baseRef: original.baseRef ?? "main",
+              });
+              yield* sessionLifecycle.setStatus(
+                id,
+                id === "s-stopped" ? "stopped" : "running",
+                SessionStatus.literals,
+              );
+              const process = yield* (yield* SessionProcessesRepo).create({
+                sessionId: id,
+                sealantWorkspaceId: SealantWorkspaceId.make(`ws-${id}`),
+                sealantSessionId: null,
+                kind,
+                label,
+                argv: ["codex"],
+              });
+              if (id === "s-exited")
+                yield* (yield* SessionProcessesRepo).markExited(process.id, "exited", 0);
+            }
+            yield* sessionLifecycle.setStatus(SESSION, "running", SessionStatus.literals);
+            const live = WorktreeServiceRestarts.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.mock(ServiceActions, {}),
+                  Layer.mock(ConversationActions, {
+                    sendMessage: (input) =>
+                      Effect.gen(function* () {
+                        sent.push({
+                          sessionId: input.sessionId,
+                          sender: input.sender,
+                          message: input.input,
+                        });
+                        if (refusal === null)
+                          return {
+                            _tag: "Turn" as const,
+                            messageId: SessionMessageId.make(
+                              "6dd5c2a6-0a8c-4980-8b24-bfb298ecf18f",
+                            ),
+                            explanation: "queued",
+                            turn: new AgentTurn({
+                              id: AgentTurnId.make("resource-switch-turn"),
+                              sessionId: input.sessionId,
+                              processId: SessionProcessId.make("resource-agent"),
+                              ordinal: 0,
+                              author: input.sender,
+                              input: input.input,
+                              status: "queued",
+                              providerTurnId: null,
+                              error: null,
+                              usage: null,
+                              createdAt: new Date(),
+                              startedAt: null,
+                              endedAt: null,
+                            }),
+                          };
+                        return yield* new SessionTurnRefusedError({
+                          sessionId: input.sessionId,
+                          message: refusal,
+                        });
+                      }),
+                  }),
+                ),
               ),
-            ),
-          );
-          const failed = yield* Effect.flatMap(WorktreeServiceRestarts, (service) =>
-            service.tell(WORKTREE, "u-tom", "switch message", SESSION),
-          ).pipe(Effect.provide(live));
-          expect(failed).toEqual(
-            expect.arrayContaining([
-              "the agent in terminal agent runs in a terminal, so Mend did not type this into it · pass it on or restart that session",
-              ...(refusal === null
-                ? []
-                : [
-                    `could not tell the agent in other agent: ${refusal || "SessionTurnRefusedError"}`,
-                  ]),
-            ]),
-          );
-          expect(failed).toHaveLength(refusal === null ? 1 : 2);
+            );
+            const failed = yield* Effect.flatMap(WorktreeServiceRestarts, (service) =>
+              service.tell(WORKTREE, "u-tom", "switch message", SESSION),
+            ).pipe(Effect.provide(live));
+            expect(failed).toEqual(
+              expect.arrayContaining([
+                "the agent in terminal agent runs in a terminal, so Mend did not type this into it · pass it on or restart that session",
+                ...(refusal === null
+                  ? []
+                  : [
+                      `could not tell the agent in other agent: ${refusal || "SessionTurnRefusedError"}`,
+                    ]),
+              ]),
+            );
+            expect(failed).toHaveLength(refusal === null ? 1 : 2);
+          });
+          expect(sent).toEqual([{ sessionId: other, sender: "u-tom", message: "switch message" }]);
         }),
-      );
-      expect(sent).toEqual([{ sessionId: other, sender: "u-tom", message: "switch message" }]);
-    },
-  );
+    );
+  });
 });

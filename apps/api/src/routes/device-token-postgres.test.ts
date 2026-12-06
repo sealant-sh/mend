@@ -17,20 +17,12 @@ import { Auth, RegistrationPolicy } from "@mend/auth";
 import { DevicesRepo, migrations, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import {
-  ConfigProvider,
-  Effect,
-  Layer,
-  ManagedRuntime,
-  Option,
-  Redacted,
-  Schema,
-  String as Str,
-} from "effect";
+import { layer } from "@mend/test-ci/effect-vitest";
+import { ConfigProvider, Effect, Layer, Option, Redacted, Schema, String as Str } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
@@ -58,18 +50,16 @@ const databaseLayer = MendDB.layer.pipe(
     }),
   ),
 );
-const runtime = ManagedRuntime.make(
-  Layer.mergeAll(Auth.layer, DevicesRepo.layer).pipe(
-    Layer.provideMerge(databaseLayer),
-    Layer.provideMerge(Layer.succeed(NetworkConfig, network)),
-    Layer.provide(
-      Layer.succeed(RegistrationPolicy, {
-        decide: () => Effect.succeed({ kind: "bootstrap" }),
-        registered: () => Effect.void,
-      }),
-    ),
-    Layer.provide(config),
+const services = Layer.mergeAll(Auth.layer, DevicesRepo.layer).pipe(
+  Layer.provideMerge(databaseLayer),
+  Layer.provideMerge(Layer.succeed(NetworkConfig, network)),
+  Layer.provide(
+    Layer.succeed(RegistrationPolicy, {
+      decide: () => Effect.succeed({ kind: "bootstrap" }),
+      registered: () => Effect.void,
+    }),
   ),
+  Layer.provide(config),
 );
 const admin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(
@@ -89,87 +79,89 @@ const api = HttpApiBuilder.layer(
 );
 let databaseCreated = false;
 
-const makePairingApi = async () => {
-  const context = await runtime.runPromise(Effect.context<Auth | DevicesRepo | NetworkConfig>());
+const makePairingApi = Effect.fn(function* () {
+  const context = yield* Effect.context<Auth | DevicesRepo | NetworkConfig>();
   const { handler, dispose } = HttpRouter.toWebHandler(
     api.pipe(Layer.provide(Layer.succeedContext(context))),
     { disableLogger: true },
   );
+  yield* Effect.addFinalizer(() => Effect.promise(dispose));
   const request = (token: string | null, method: string, path: string, body?: unknown) => {
     const headers = new Headers({ "content-type": "application/json" });
     if (token !== null) headers.set("authorization", `Bearer ${token}`);
-    return handler(
-      new Request(`${origin}/api${path}`, {
-        method,
-        headers,
-        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-      }),
-      context,
+    return Effect.promise(() =>
+      handler(
+        new Request(`${origin}/api${path}`, {
+          method,
+          headers,
+          ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+        }),
+        context,
+      ),
     );
   };
-  const signup = async (email: string) => {
-    const response = await runtime.runPromise(
-      Effect.gen(function* () {
-        const auth = yield* Auth;
-        return yield* auth.handler(
-          new Request(`${origin}/api/auth/sign-up/email`, {
-            method: "POST",
-            headers: { origin, "content-type": "application/json" },
-            body: JSON.stringify({
-              email,
-              name: "Lifecycle owner",
-              password: "disposable-device-lifecycle-password",
-            }),
+  const signup = Effect.fn(function* (email: string) {
+    const response = yield* Effect.gen(function* () {
+      const auth = yield* Auth;
+      return yield* auth.handler(
+        new Request(`${origin}/api/auth/sign-up/email`, {
+          method: "POST",
+          headers: { origin, "content-type": "application/json" },
+          body: JSON.stringify({
+            email,
+            name: "Lifecycle owner",
+            password: "disposable-device-lifecycle-password",
           }),
-        );
-      }),
-    );
+        }),
+      );
+    });
     expect(response.status).toBe(200);
     const account = Schema.decodeUnknownSync(
       Schema.Struct({ user: Schema.Struct({ id: Schema.String }) }),
-    )(await response.json());
+    )(yield* Effect.promise(() => response.json()));
     const token = response.headers.get("set-auth-token");
-    if (token === null) throw new Error("signup did not issue a browser bearer");
+    if (token === null) return yield* Effect.die("signup did not issue a browser bearer");
     return { userId: account.user.id, token };
-  };
-  return { request, signup, dispose };
-};
+  });
+  return { request, signup };
+});
 
-const withPairingApi = async <A>(
-  body: (fixture: Awaited<ReturnType<typeof makePairingApi>>) => Promise<A>,
-) => {
-  const fixture = await makePairingApi();
-  try {
-    return await body(fixture);
-  } finally {
-    await fixture.dispose();
-  }
-};
+/** The device routes over one handler, and a sign-up through real Auth. */
+interface PairingApi {
+  readonly request: (
+    token: string | null,
+    method: string,
+    path: string,
+    body?: unknown,
+  ) => Effect.Effect<Response>;
+  readonly signup: (
+    email: string,
+  ) => Effect.Effect<{ readonly userId: string; readonly token: string }, never, Auth>;
+}
 
-const refusal = async (response: Response, status: number, tag: string) => {
+const withPairingApi = <A, E, R>(body: (fixture: PairingApi) => Effect.Effect<A, E, R>) =>
+  Effect.flatMap(makePairingApi(), body).pipe(Effect.scoped);
+
+const refusal = Effect.fn(function* (response: Response, status: number, tag: string) {
   expect(response.status).toBe(status);
-  expect(await response.json()).toEqual({ _tag: tag });
-};
+  expect(yield* Effect.promise(() => response.json())).toEqual({ _tag: tag });
+});
 
 const cliRows = (userCode: string) =>
-  runtime.runPromise(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      return yield* sql`
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql`
         SELECT device_code_hash, approved_by, denied_at, collected_at
         FROM cli_auth_requests WHERE user_code = ${userCode}`;
-    }),
-  );
+  });
 
 const devicesOf = (userId: string) =>
-  runtime.runPromise(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      return yield* sql`
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql`
         SELECT id, name, platform, token_hash, revoked_at
         FROM device_tokens WHERE user_id = ${userId} ORDER BY name`;
-    }),
-  );
+  });
 
 describe.skipIf(postgres.skip)("API-minted device tokens through real Auth and PostgreSQL", () => {
   beforeAll(async () => {
@@ -180,18 +172,16 @@ describe.skipIf(postgres.skip)("API-minted device tokens through real Auth and P
       }),
     );
     databaseCreated = true;
-    await runtime.runPromise(
-      Effect.forEach(
-        Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b)),
-        ([, migration]) => migration,
-      ),
+  });
+  const seedWorld = Effect.fn(function* () {
+    yield* Effect.forEach(
+      Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b)),
+      ([, migration]) => migration,
     );
   });
 
   afterAll(async () => {
-    try {
-      await runtime.dispose();
-    } finally {
+    {
       if (databaseCreated)
         await admin(
           Effect.gen(function* () {
@@ -211,19 +201,20 @@ describe.skipIf(postgres.skip)("API-minted device tokens through real Auth and P
     }
   });
 
-  it.each(["manual", "pairing"] as const)(
-    "authenticates two %s tokens independently and revokes only the selected device",
-    async (mode) => {
-      const context = await runtime.runPromise(
-        Effect.context<Auth | DevicesRepo | NetworkConfig>(),
-      );
-      const { handler, dispose } = HttpRouter.toWebHandler(
-        api.pipe(Layer.provide(Layer.succeedContext(context))),
-        { disableLogger: true },
-      );
-      try {
-        const signup = await runtime.runPromise(
-          Effect.gen(function* () {
+  const world = Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(services));
+  // Real PostgreSQL and Auth on the live clock: sessions, tokens and codes expire in real time.
+  layer(world, { excludeTestServices: true })("with migrated storage", (it) => {
+    it.effect.each(["manual", "pairing"] as const)(
+      "authenticates two %s tokens independently and revokes only the selected device",
+      (mode) =>
+        Effect.gen(function* () {
+          const context = yield* Effect.context<Auth | DevicesRepo | NetworkConfig>();
+          const { handler, dispose } = HttpRouter.toWebHandler(
+            api.pipe(Layer.provide(Layer.succeedContext(context))),
+            { disableLogger: true },
+          );
+          yield* Effect.addFinalizer(() => Effect.promise(dispose));
+          const signup = yield* Effect.gen(function* () {
             const auth = yield* Auth;
             return yield* auth.handler(
               new Request(`${origin}/api/auth/sign-up/email`, {
@@ -236,388 +227,476 @@ describe.skipIf(postgres.skip)("API-minted device tokens through real Auth and P
                 }),
               }),
             );
-          }),
-        );
-        expect(signup.status).toBe(200);
-        const account = Schema.decodeUnknownSync(
-          Schema.Struct({ user: Schema.Struct({ id: Schema.String }) }),
-        )(await signup.json());
-        const browserToken = signup.headers.get("set-auth-token");
-        if (browserToken === null) throw new Error("signup did not issue a browser bearer");
-        const send = (token: string, method = "GET", path = "/me/devices", body?: unknown) =>
-          handler(
-            new Request(`${origin}/api${path}`, {
-              method,
-              headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
-              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-            }),
-            context,
-          );
-        const minted: Array<{ readonly token: string; readonly deviceId: string }> = [];
-        for (const name of ["Phone", "Laptop"]) {
-          if (mode === "manual") {
-            const response = await send(browserToken, "POST", "/me/devices", {
-              name,
-              platform: "other",
-            });
-            expect(response.status).toBe(200);
-            const device = Schema.decodeUnknownSync(MintedDevice)(await response.json());
-            minted.push({ token: device.token, deviceId: device.device.id });
-          } else {
-            const opened = await send(browserToken, "POST", "/me/devices/pairings");
-            expect(opened.status).toBe(200);
-            const pairing = Schema.decodeUnknownSync(PairingView)(await opened.json());
-            // The pairing code alone authorizes this public request; no browser credential follows it.
-            const claimed = await handler(
-              new Request(`${origin}/api/pair`, {
-                method: "POST",
-                headers: { "content-type": "application/json" },
-                body: JSON.stringify({ code: pairing.code, name, platform: "android" }),
+          });
+          expect(signup.status).toBe(200);
+          const account = Schema.decodeUnknownSync(
+            Schema.Struct({ user: Schema.Struct({ id: Schema.String }) }),
+          )(yield* Effect.promise(() => signup.json()));
+          const browserToken = signup.headers.get("set-auth-token");
+          if (browserToken === null) throw new Error("signup did not issue a browser bearer");
+          const send = (token: string, method = "GET", path = "/me/devices", body?: unknown) =>
+            handler(
+              new Request(`${origin}/api${path}`, {
+                method,
+                headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+                ...(body === undefined ? {} : { body: JSON.stringify(body) }),
               }),
+              context,
             );
-            expect(claimed.status).toBe(200);
-            const device = Schema.decodeUnknownSync(PairClaimResult)(await claimed.json());
-            expect(device.user.id).toBe(account.user.id);
-            minted.push({ token: device.token, deviceId: device.device.id });
+          const minted: Array<{ readonly token: string; readonly deviceId: string }> = [];
+          for (const name of ["Phone", "Laptop"]) {
+            if (mode === "manual") {
+              const response = yield* Effect.promise(() =>
+                send(browserToken, "POST", "/me/devices", {
+                  name,
+                  platform: "other",
+                }),
+              );
+              expect(response.status).toBe(200);
+              const device = Schema.decodeUnknownSync(MintedDevice)(
+                yield* Effect.promise(() => response.json()),
+              );
+              minted.push({ token: device.token, deviceId: device.device.id });
+            } else {
+              const opened = yield* Effect.promise(() =>
+                send(browserToken, "POST", "/me/devices/pairings"),
+              );
+              expect(opened.status).toBe(200);
+              const pairing = Schema.decodeUnknownSync(PairingView)(
+                yield* Effect.promise(() => opened.json()),
+              );
+              // The pairing code alone authorizes this public request; no browser credential follows it.
+              const claimed = yield* Effect.promise(() =>
+                handler(
+                  new Request(`${origin}/api/pair`, {
+                    method: "POST",
+                    headers: { "content-type": "application/json" },
+                    body: JSON.stringify({ code: pairing.code, name, platform: "android" }),
+                  }),
+                ),
+              );
+              expect(claimed.status).toBe(200);
+              const device = Schema.decodeUnknownSync(PairClaimResult)(
+                yield* Effect.promise(() => claimed.json()),
+              );
+              expect(device.user.id).toBe(account.user.id);
+              minted.push({ token: device.token, deviceId: device.device.id });
+            }
           }
-        }
-        const [phone, laptop] = minted;
-        if (phone === undefined || laptop === undefined)
-          throw new Error("two devices were not minted");
-        expect(phone.token).not.toBe(laptop.token);
-        for (const device of minted) {
-          const session = await runtime.runPromise(
-            Effect.gen(function* () {
+          const [phone, laptop] = minted;
+          if (phone === undefined || laptop === undefined)
+            throw new Error("two devices were not minted");
+          expect(phone.token).not.toBe(laptop.token);
+          for (const device of minted) {
+            const session = yield* Effect.gen(function* () {
               const auth = yield* Auth;
               return yield* auth.getSession(
                 new Headers({ authorization: `Bearer ${device.token}` }),
               );
-            }),
-          );
-          expect(Option.isSome(session)).toBe(true);
-          if (Option.isNone(session)) throw new Error("API token did not authenticate");
-          expect(session.value.user.id).toBe(account.user.id);
-          expect(session.value.credential).toBe(`device:${device.deviceId}`);
-          const rows = await runtime.runPromise(
-            Effect.gen(function* () {
+            });
+            expect(Option.isSome(session)).toBe(true);
+            if (Option.isNone(session)) throw new Error("API token did not authenticate");
+            expect(session.value.user.id).toBe(account.user.id);
+            expect(session.value.credential).toBe(`device:${device.deviceId}`);
+            const rows = yield* Effect.gen(function* () {
               const sql = yield* SqlClient.SqlClient;
               return yield* sql`SELECT user_id, token_hash FROM device_tokens WHERE id = ${device.deviceId}`;
+            });
+            expect(rows).toEqual([
+              {
+                userId: account.user.id,
+                tokenHash: createHash("sha256").update(device.token).digest("hex"),
+              },
+            ]);
+            const listed = yield* Effect.promise(() => send(device.token));
+            expect(listed.status).toBe(200);
+            const devices = Schema.decodeUnknownSync(Schema.Array(DeviceView))(
+              yield* Effect.promise(() => listed.json()),
+            );
+            expect(devices.map((entry) => entry.id).toSorted()).toEqual(
+              minted.map((entry) => entry.deviceId).toSorted(),
+            );
+          }
+          expect((yield* Effect.promise(() => send(`${phone.token}changed`))).status).toBe(401);
+          expect(
+            (yield* Effect.promise(() =>
+              send(browserToken, "DELETE", `/me/devices/${phone.deviceId}`),
+            )).status,
+          ).toBe(200);
+          expect((yield* Effect.promise(() => send(phone.token))).status).toBe(401);
+          const remaining = yield* Effect.promise(() => send(laptop.token));
+          expect(remaining.status).toBe(200);
+          expect(
+            Schema.decodeUnknownSync(Schema.Array(DeviceView))(
+              yield* Effect.promise(() => remaining.json()),
+            ).map((entry) => entry.id),
+          ).toEqual([laptop.deviceId]);
+        }),
+    );
+
+    it.effect(
+      "opens, approves and collects a CLI credential once, authenticates it, and revokes only it",
+      () =>
+        Effect.gen(function* () {
+          yield* withPairingApi(({ request, signup }) =>
+            Effect.gen(function* () {
+              const owner = yield* signup("cli-lifecycle@example.invalid");
+              const other = yield* signup("cli-other@example.invalid");
+              const opened = yield* request(null, "POST", "/cli/auth", {
+                name: "  Work laptop  ",
+                client: "vscode",
+              });
+              expect(opened.status).toBe(200);
+              const start = Schema.decodeUnknownSync(CliAuthStartView)(
+                yield* Effect.promise(() => opened.json()),
+              );
+              expect(start.deviceCode).toMatch(/^mdc_[A-Za-z0-9_-]{43}$/);
+              expect(start.code).toMatch(/^[23456789ABCDEFGHJKMNPQRSTVWXYZ]{8}$/);
+              expect(start.verifyPath).toBe(
+                `/authorize?code=${start.code.slice(0, 4)}-${start.code.slice(4)}`,
+              );
+              expect(start.intervalSeconds).toBe(2);
+              expect(start.expiresIn).toBeGreaterThan(0);
+              expect(start.expiresIn).toBeLessThanOrEqual(600);
+              expect(yield* cliRows(start.code)).toEqual([
+                {
+                  deviceCodeHash: createHash("sha256").update(start.deviceCode).digest("hex"),
+                  approvedBy: null,
+                  deniedAt: null,
+                  collectedAt: null,
+                },
+              ]);
+              const pollBody = { deviceCode: start.deviceCode };
+              const pending = yield* request(null, "POST", "/cli/auth/token", pollBody);
+              expect(pending.status).toBe(200);
+              expect(yield* Effect.promise(() => pending.json())).toEqual({ status: "pending" });
+              expect(yield* devicesOf(owner.userId)).toEqual([]);
+              yield* refusal(
+                yield* request(null, "POST", `/me/cli-auth/${start.code}/approve`),
+                401,
+                "Unauthorized",
+              );
+              yield* refusal(
+                yield* request(null, "POST", `/me/cli-auth/${start.code}/deny`),
+                401,
+                "Unauthorized",
+              );
+              yield* refusal(
+                yield* request(null, "POST", "/cli/auth/token", {
+                  deviceCode: `${start.deviceCode}changed`,
+                }),
+                404,
+                "CliAuthNotFound",
+              );
+              yield* refusal(
+                yield* request(null, "POST", "/cli/auth/token", { deviceCode: start.code }),
+                404,
+                "CliAuthNotFound",
+              );
+              const grouped = `${start.code.slice(0, 4)}-${start.code.slice(4)}`.toLowerCase();
+              const preview = yield* request(owner.token, "GET", `/me/cli-auth/${grouped}`);
+              expect(preview.status).toBe(200);
+              const view = Schema.decodeUnknownSync(CliAuthRequestView)(
+                yield* Effect.promise(() => preview.json()),
+              );
+              expect(view).toMatchObject({
+                code: start.code,
+                name: "Work laptop",
+                client: "vscode",
+              });
+              const approved = yield* request(
+                owner.token,
+                "POST",
+                `/me/cli-auth/${grouped}/approve`,
+              );
+              expect(approved.status).toBe(200);
+              expect(
+                Schema.decodeUnknownSync(CliAuthRequestView)(
+                  yield* Effect.promise(() => approved.json()),
+                ),
+              ).toMatchObject({
+                code: start.code,
+                name: "Work laptop",
+                client: "vscode",
+              });
+              expect(yield* devicesOf(owner.userId)).toEqual([]);
+              expect(yield* cliRows(start.code)).toEqual([
+                {
+                  deviceCodeHash: createHash("sha256").update(start.deviceCode).digest("hex"),
+                  approvedBy: owner.userId,
+                  deniedAt: null,
+                  collectedAt: null,
+                },
+              ]);
+              yield* refusal(
+                yield* request(owner.token, "POST", `/me/cli-auth/${start.code}/approve`),
+                410,
+                "CliAuthSpent",
+              );
+              const collected = yield* request(null, "POST", "/cli/auth/token", pollBody);
+              expect(collected.status).toBe(200);
+              const credential = Schema.decodeUnknownSync(CliAuthApproved)(
+                yield* Effect.promise(() => collected.json()),
+              );
+              expect(credential.user).toEqual({
+                id: owner.userId,
+                name: "Lifecycle owner",
+                email: "cli-lifecycle@example.invalid",
+              });
+              expect(credential.device.name).toBe("Work laptop");
+              expect(credential.token).toMatch(/^mdt_[A-Za-z0-9_-]{43}$/);
+              const [collectedRow] = yield* cliRows(start.code);
+              expect(collectedRow).toMatchObject({ approvedBy: owner.userId, deniedAt: null });
+              expect(collectedRow?.collectedAt).toBeInstanceOf(Date);
+              const stored = yield* devicesOf(owner.userId);
+              expect(stored).toEqual([
+                {
+                  id: credential.device.id,
+                  name: "Work laptop",
+                  platform: "cli",
+                  tokenHash: createHash("sha256").update(credential.token).digest("hex"),
+                  revokedAt: null,
+                },
+              ]);
+              const session = yield* Effect.gen(function* () {
+                const auth = yield* Auth;
+                return yield* auth.getSession(
+                  new Headers({ authorization: `Bearer ${credential.token}` }),
+                );
+              });
+              if (Option.isNone(session)) throw new Error("collected token did not authenticate");
+              expect(session.value.user.id).toBe(owner.userId);
+              expect(session.value.credential).toBe(`device:${credential.device.id}`);
+              const listed = yield* request(credential.token, "GET", "/me/devices");
+              expect(listed.status).toBe(200);
+              expect(
+                Schema.decodeUnknownSync(Schema.Array(DeviceView))(
+                  yield* Effect.promise(() => listed.json()),
+                ).map((row) => row.id),
+              ).toEqual([credential.device.id]);
+              yield* refusal(
+                yield* request(null, "POST", "/cli/auth/token", pollBody),
+                410,
+                "CliAuthSpent",
+              );
+              expect(yield* devicesOf(owner.userId)).toEqual(stored);
+              const foreign = yield* request(
+                other.token,
+                "DELETE",
+                `/me/devices/${credential.device.id}`,
+              );
+              expect(foreign.status).toBe(404);
+              expect(yield* Effect.promise(() => foreign.json())).toEqual({
+                _tag: "NotFound",
+                id: credential.device.id,
+              });
+              expect((yield* request(credential.token, "GET", "/me/devices")).status).toBe(200);
+              const controlResponse = yield* request(owner.token, "POST", "/me/devices", {
+                name: "Control phone",
+                platform: "android",
+              });
+              expect(controlResponse.status).toBe(200);
+              const control = Schema.decodeUnknownSync(MintedDevice)(
+                yield* Effect.promise(() => controlResponse.json()),
+              );
+              expect(
+                (yield* request(owner.token, "DELETE", `/me/devices/${credential.device.id}`))
+                  .status,
+              ).toBe(200);
+              yield* refusal(
+                yield* request(credential.token, "GET", "/me/devices"),
+                401,
+                "Unauthorized",
+              );
+              const remaining = yield* request(control.token, "GET", "/me/devices");
+              expect(remaining.status).toBe(200);
+              expect(
+                Schema.decodeUnknownSync(Schema.Array(DeviceView))(
+                  yield* Effect.promise(() => remaining.json()),
+                ).map((row) => row.id),
+              ).toEqual([control.device.id]);
             }),
           );
-          expect(rows).toEqual([
-            {
-              userId: account.user.id,
-              tokenHash: createHash("sha256").update(device.token).digest("hex"),
-            },
-          ]);
-          const listed = await send(device.token);
-          expect(listed.status).toBe(200);
-          const devices = Schema.decodeUnknownSync(Schema.Array(DeviceView))(await listed.json());
-          expect(devices.map((entry) => entry.id).toSorted()).toEqual(
-            minted.map((entry) => entry.deviceId).toSorted(),
-          );
-        }
-        expect((await send(`${phone.token}changed`)).status).toBe(401);
-        expect((await send(browserToken, "DELETE", `/me/devices/${phone.deviceId}`)).status).toBe(
-          200,
-        );
-        expect((await send(phone.token)).status).toBe(401);
-        const remaining = await send(laptop.token);
-        expect(remaining.status).toBe(200);
-        expect(
-          Schema.decodeUnknownSync(Schema.Array(DeviceView))(await remaining.json()).map(
-            (entry) => entry.id,
-          ),
-        ).toEqual([laptop.deviceId]);
-      } finally {
-        await dispose();
-      }
-    },
-  );
-
-  it("opens, approves and collects a CLI credential once, authenticates it, and revokes only it", async () => {
-    await withPairingApi(async ({ request, signup }) => {
-      const owner = await signup("cli-lifecycle@example.invalid");
-      const other = await signup("cli-other@example.invalid");
-      const opened = await request(null, "POST", "/cli/auth", {
-        name: "  Work laptop  ",
-        client: "vscode",
-      });
-      expect(opened.status).toBe(200);
-      const start = Schema.decodeUnknownSync(CliAuthStartView)(await opened.json());
-      expect(start.deviceCode).toMatch(/^mdc_[A-Za-z0-9_-]{43}$/);
-      expect(start.code).toMatch(/^[23456789ABCDEFGHJKMNPQRSTVWXYZ]{8}$/);
-      expect(start.verifyPath).toBe(
-        `/authorize?code=${start.code.slice(0, 4)}-${start.code.slice(4)}`,
-      );
-      expect(start.intervalSeconds).toBe(2);
-      expect(start.expiresIn).toBeGreaterThan(0);
-      expect(start.expiresIn).toBeLessThanOrEqual(600);
-      expect(await cliRows(start.code)).toEqual([
-        {
-          deviceCodeHash: createHash("sha256").update(start.deviceCode).digest("hex"),
-          approvedBy: null,
-          deniedAt: null,
-          collectedAt: null,
-        },
-      ]);
-      const pollBody = { deviceCode: start.deviceCode };
-      const pending = await request(null, "POST", "/cli/auth/token", pollBody);
-      expect(pending.status).toBe(200);
-      expect(await pending.json()).toEqual({ status: "pending" });
-      expect(await devicesOf(owner.userId)).toEqual([]);
-      await refusal(
-        await request(null, "POST", `/me/cli-auth/${start.code}/approve`),
-        401,
-        "Unauthorized",
-      );
-      await refusal(
-        await request(null, "POST", `/me/cli-auth/${start.code}/deny`),
-        401,
-        "Unauthorized",
-      );
-      await refusal(
-        await request(null, "POST", "/cli/auth/token", {
-          deviceCode: `${start.deviceCode}changed`,
         }),
-        404,
-        "CliAuthNotFound",
-      );
-      await refusal(
-        await request(null, "POST", "/cli/auth/token", { deviceCode: start.code }),
-        404,
-        "CliAuthNotFound",
-      );
-      const grouped = `${start.code.slice(0, 4)}-${start.code.slice(4)}`.toLowerCase();
-      const preview = await request(owner.token, "GET", `/me/cli-auth/${grouped}`);
-      expect(preview.status).toBe(200);
-      const view = Schema.decodeUnknownSync(CliAuthRequestView)(await preview.json());
-      expect(view).toMatchObject({ code: start.code, name: "Work laptop", client: "vscode" });
-      const approved = await request(owner.token, "POST", `/me/cli-auth/${grouped}/approve`);
-      expect(approved.status).toBe(200);
-      expect(Schema.decodeUnknownSync(CliAuthRequestView)(await approved.json())).toMatchObject({
-        code: start.code,
-        name: "Work laptop",
-        client: "vscode",
-      });
-      expect(await devicesOf(owner.userId)).toEqual([]);
-      expect(await cliRows(start.code)).toEqual([
-        {
-          deviceCodeHash: createHash("sha256").update(start.deviceCode).digest("hex"),
-          approvedBy: owner.userId,
-          deniedAt: null,
-          collectedAt: null,
-        },
-      ]);
-      await refusal(
-        await request(owner.token, "POST", `/me/cli-auth/${start.code}/approve`),
-        410,
-        "CliAuthSpent",
-      );
-      const collected = await request(null, "POST", "/cli/auth/token", pollBody);
-      expect(collected.status).toBe(200);
-      const credential = Schema.decodeUnknownSync(CliAuthApproved)(await collected.json());
-      expect(credential.user).toEqual({
-        id: owner.userId,
-        name: "Lifecycle owner",
-        email: "cli-lifecycle@example.invalid",
-      });
-      expect(credential.device.name).toBe("Work laptop");
-      expect(credential.token).toMatch(/^mdt_[A-Za-z0-9_-]{43}$/);
-      const [collectedRow] = await cliRows(start.code);
-      expect(collectedRow).toMatchObject({ approvedBy: owner.userId, deniedAt: null });
-      expect(collectedRow?.collectedAt).toBeInstanceOf(Date);
-      const stored = await devicesOf(owner.userId);
-      expect(stored).toEqual([
-        {
-          id: credential.device.id,
-          name: "Work laptop",
-          platform: "cli",
-          tokenHash: createHash("sha256").update(credential.token).digest("hex"),
-          revokedAt: null,
-        },
-      ]);
-      const session = await runtime.runPromise(
+    );
+
+    it.effect(
+      "denies an actual CLI request without issuing a credential and refuses later decisions",
+      () =>
         Effect.gen(function* () {
-          const auth = yield* Auth;
-          return yield* auth.getSession(
-            new Headers({ authorization: `Bearer ${credential.token}` }),
+          yield* withPairingApi(({ request, signup }) =>
+            Effect.gen(function* () {
+              const owner = yield* signup("cli-denied@example.invalid");
+              const opened = yield* request(null, "POST", "/cli/auth", {
+                name: "Denied machine",
+                client: "cli",
+              });
+              expect(opened.status).toBe(200);
+              const start = Schema.decodeUnknownSync(CliAuthStartView)(
+                yield* Effect.promise(() => opened.json()),
+              );
+              const denied = yield* request(owner.token, "POST", `/me/cli-auth/${start.code}/deny`);
+              expect(denied.status).toBe(200);
+              expect(
+                Schema.decodeUnknownSync(CliAuthRequestView)(
+                  yield* Effect.promise(() => denied.json()),
+                ),
+              ).toMatchObject({
+                code: start.code,
+                name: "Denied machine",
+                client: "cli",
+              });
+              yield* refusal(
+                yield* request(null, "POST", "/cli/auth/token", { deviceCode: start.deviceCode }),
+                403,
+                "CliAuthDenied",
+              );
+              for (const suffix of ["", "/approve", "/deny"]) {
+                yield* refusal(
+                  yield* request(
+                    owner.token,
+                    suffix === "" ? "GET" : "POST",
+                    `/me/cli-auth/${start.code}${suffix}`,
+                  ),
+                  410,
+                  "CliAuthSpent",
+                );
+              }
+              const [row] = yield* cliRows(start.code);
+              expect(row).toMatchObject({ approvedBy: null, collectedAt: null });
+              expect(row?.deniedAt).toBeInstanceOf(Date);
+              expect(yield* devicesOf(owner.userId)).toEqual([]);
+            }),
           );
         }),
-      );
-      if (Option.isNone(session)) throw new Error("collected token did not authenticate");
-      expect(session.value.user.id).toBe(owner.userId);
-      expect(session.value.credential).toBe(`device:${credential.device.id}`);
-      const listed = await request(credential.token, "GET", "/me/devices");
-      expect(listed.status).toBe(200);
-      expect(
-        Schema.decodeUnknownSync(Schema.Array(DeviceView))(await listed.json()).map(
-          (row) => row.id,
-        ),
-      ).toEqual([credential.device.id]);
-      await refusal(await request(null, "POST", "/cli/auth/token", pollBody), 410, "CliAuthSpent");
-      expect(await devicesOf(owner.userId)).toEqual(stored);
-      const foreign = await request(other.token, "DELETE", `/me/devices/${credential.device.id}`);
-      expect(foreign.status).toBe(404);
-      expect(await foreign.json()).toEqual({ _tag: "NotFound", id: credential.device.id });
-      expect((await request(credential.token, "GET", "/me/devices")).status).toBe(200);
-      const controlResponse = await request(owner.token, "POST", "/me/devices", {
-        name: "Control phone",
-        platform: "android",
-      });
-      expect(controlResponse.status).toBe(200);
-      const control = Schema.decodeUnknownSync(MintedDevice)(await controlResponse.json());
-      expect(
-        (await request(owner.token, "DELETE", `/me/devices/${credential.device.id}`)).status,
-      ).toBe(200);
-      await refusal(await request(credential.token, "GET", "/me/devices"), 401, "Unauthorized");
-      const remaining = await request(control.token, "GET", "/me/devices");
-      expect(remaining.status).toBe(200);
-      expect(
-        Schema.decodeUnknownSync(Schema.Array(DeviceView))(await remaining.json()).map(
-          (row) => row.id,
-        ),
-      ).toEqual([control.device.id]);
-    });
-  });
+    );
 
-  it("denies an actual CLI request without issuing a credential and refuses later decisions", async () => {
-    await withPairingApi(async ({ request, signup }) => {
-      const owner = await signup("cli-denied@example.invalid");
-      const opened = await request(null, "POST", "/cli/auth", {
-        name: "Denied machine",
-        client: "cli",
-      });
-      expect(opened.status).toBe(200);
-      const start = Schema.decodeUnknownSync(CliAuthStartView)(await opened.json());
-      const denied = await request(owner.token, "POST", `/me/cli-auth/${start.code}/deny`);
-      expect(denied.status).toBe(200);
-      expect(Schema.decodeUnknownSync(CliAuthRequestView)(await denied.json())).toMatchObject({
-        code: start.code,
-        name: "Denied machine",
-        client: "cli",
-      });
-      await refusal(
-        await request(null, "POST", "/cli/auth/token", { deviceCode: start.deviceCode }),
-        403,
-        "CliAuthDenied",
-      );
-      for (const suffix of ["", "/approve", "/deny"]) {
-        await refusal(
-          await request(
-            owner.token,
-            suffix === "" ? "GET" : "POST",
-            `/me/cli-auth/${start.code}${suffix}`,
-          ),
-          410,
-          "CliAuthSpent",
-        );
-      }
-      const [row] = await cliRows(start.code);
-      expect(row).toMatchObject({ approvedBy: null, collectedAt: null });
-      expect(row?.deniedAt).toBeInstanceOf(Date);
-      expect(await devicesOf(owner.userId)).toEqual([]);
-    });
-  });
-
-  it.each(["pending", "approved"] as const)(
-    "expires a genuinely opened %s CLI request before collection without issuing a credential",
-    async (state) => {
-      await withPairingApi(async ({ request, signup }) => {
-        const owner = await signup(`cli-expired-${state}@example.invalid`);
-        const opened = await request(null, "POST", "/cli/auth", {
-          name: "Expired machine",
-          client: "cli",
-        });
-        expect(opened.status).toBe(200);
-        const start = Schema.decodeUnknownSync(CliAuthStartView)(await opened.json());
-        if (state === "approved") {
-          const approval = await request(owner.token, "POST", `/me/cli-auth/${start.code}/approve`);
-          expect(approval.status).toBe(200);
-        }
-        // Native Date owns expiry in the real repository. Arrange only this issued row's deadline,
-        // not the route transition or a global clock; every decision below uses the actual route.
-        const changed = await runtime.runPromise(
-          Effect.gen(function* () {
-            const sql = yield* SqlClient.SqlClient;
-            return yield* sql`UPDATE cli_auth_requests SET expires_at = now() - interval '1 minute' WHERE user_code = ${start.code} RETURNING user_code`;
-          }),
-        );
-        expect(changed).toEqual([{ userCode: start.code }]);
-        for (const suffix of ["", "/approve", "/deny"]) {
-          await refusal(
-            await request(
-              owner.token,
-              suffix === "" ? "GET" : "POST",
-              `/me/cli-auth/${start.code}${suffix}`,
-            ),
-            410,
-            "CliAuthSpent",
-          );
-        }
-        await refusal(
-          await request(null, "POST", "/cli/auth/token", { deviceCode: start.deviceCode }),
-          410,
-          "CliAuthSpent",
-        );
-        expect(await cliRows(start.code)).toEqual([
-          {
-            deviceCodeHash: createHash("sha256").update(start.deviceCode).digest("hex"),
-            approvedBy: state === "approved" ? owner.userId : null,
-            deniedAt: null,
-            collectedAt: null,
-          },
-        ]);
-        expect(await devicesOf(owner.userId)).toEqual([]);
-        await refusal(
-          await request(owner.token, "GET", "/me/cli-auth/NOSUCHXX"),
-          404,
-          "CliAuthNotFound",
-        );
-      });
-    },
-  );
-
-  it("claims an actual pairing only once and distinguishes expired and unknown codes", async () => {
-    await withPairingApi(async ({ request, signup }) => {
-      const owner = await signup("pair-lifecycle@example.invalid");
-      await refusal(await request(null, "POST", "/me/devices/pairings"), 401, "Unauthorized");
-      const opened = await request(owner.token, "POST", "/me/devices/pairings");
-      expect(opened.status).toBe(200);
-      const pairing = Schema.decodeUnknownSync(PairingView)(await opened.json());
-      const claimBody = {
-        code: pairing.code.toLowerCase(),
-        name: "  Paired phone  ",
-        platform: "ios",
-      };
-      const claimed = await request(null, "POST", "/pair", claimBody);
-      expect(claimed.status).toBe(200);
-      const credential = Schema.decodeUnknownSync(PairClaimResult)(await claimed.json());
-      expect(credential.user.id).toBe(owner.userId);
-      expect(credential.device.name).toBe("Paired phone");
-      expect(credential.url).toBe(origin);
-      await refusal(await request(null, "POST", "/pair", claimBody), 410, "PairingCodeSpent");
-      const next = await request(owner.token, "POST", "/me/devices/pairings");
-      expect(next.status).toBe(200);
-      const expired = Schema.decodeUnknownSync(PairingView)(await next.json());
-      const changed = await runtime.runPromise(
+    it.effect.each(["pending", "approved"] as const)(
+      "expires a genuinely opened %s CLI request before collection without issuing a credential",
+      (state) =>
         Effect.gen(function* () {
-          const sql = yield* SqlClient.SqlClient;
-          return yield* sql`UPDATE pairing_codes SET expires_at = now() - interval '1 minute' WHERE code = ${expired.code} RETURNING code`;
+          yield* withPairingApi(({ request, signup }) =>
+            Effect.gen(function* () {
+              const owner = yield* signup(`cli-expired-${state}@example.invalid`);
+              const opened = yield* request(null, "POST", "/cli/auth", {
+                name: "Expired machine",
+                client: "cli",
+              });
+              expect(opened.status).toBe(200);
+              const start = Schema.decodeUnknownSync(CliAuthStartView)(
+                yield* Effect.promise(() => opened.json()),
+              );
+              if (state === "approved") {
+                const approval = yield* request(
+                  owner.token,
+                  "POST",
+                  `/me/cli-auth/${start.code}/approve`,
+                );
+                expect(approval.status).toBe(200);
+              }
+              // Native Date owns expiry in the real repository. Arrange only this issued row's deadline,
+              // not the route transition or a global clock; every decision below uses the actual route.
+              const changed = yield* Effect.gen(function* () {
+                const sql = yield* SqlClient.SqlClient;
+                return yield* sql`UPDATE cli_auth_requests SET expires_at = now() - interval '1 minute' WHERE user_code = ${start.code} RETURNING user_code`;
+              });
+              expect(changed).toEqual([{ userCode: start.code }]);
+              for (const suffix of ["", "/approve", "/deny"]) {
+                yield* refusal(
+                  yield* request(
+                    owner.token,
+                    suffix === "" ? "GET" : "POST",
+                    `/me/cli-auth/${start.code}${suffix}`,
+                  ),
+                  410,
+                  "CliAuthSpent",
+                );
+              }
+              yield* refusal(
+                yield* request(null, "POST", "/cli/auth/token", { deviceCode: start.deviceCode }),
+                410,
+                "CliAuthSpent",
+              );
+              expect(yield* cliRows(start.code)).toEqual([
+                {
+                  deviceCodeHash: createHash("sha256").update(start.deviceCode).digest("hex"),
+                  approvedBy: state === "approved" ? owner.userId : null,
+                  deniedAt: null,
+                  collectedAt: null,
+                },
+              ]);
+              expect(yield* devicesOf(owner.userId)).toEqual([]);
+              yield* refusal(
+                yield* request(owner.token, "GET", "/me/cli-auth/NOSUCHXX"),
+                404,
+                "CliAuthNotFound",
+              );
+            }),
+          );
         }),
-      );
-      expect(changed).toEqual([{ code: expired.code }]);
-      await refusal(
-        await request(null, "POST", "/pair", { ...claimBody, code: expired.code }),
-        410,
-        "PairingCodeSpent",
-      );
-      await refusal(
-        await request(null, "POST", "/pair", { ...claimBody, code: "NOSUCHXX" }),
-        404,
-        "PairingCodeNotFound",
-      );
-      expect((await devicesOf(owner.userId)).map((row) => row.id)).toEqual([credential.device.id]);
-    });
+    );
+
+    it.effect(
+      "claims an actual pairing only once and distinguishes expired and unknown codes",
+      () =>
+        Effect.gen(function* () {
+          yield* withPairingApi(({ request, signup }) =>
+            Effect.gen(function* () {
+              const owner = yield* signup("pair-lifecycle@example.invalid");
+              yield* refusal(
+                yield* request(null, "POST", "/me/devices/pairings"),
+                401,
+                "Unauthorized",
+              );
+              const opened = yield* request(owner.token, "POST", "/me/devices/pairings");
+              expect(opened.status).toBe(200);
+              const pairing = Schema.decodeUnknownSync(PairingView)(
+                yield* Effect.promise(() => opened.json()),
+              );
+              const claimBody = {
+                code: pairing.code.toLowerCase(),
+                name: "  Paired phone  ",
+                platform: "ios",
+              };
+              const claimed = yield* request(null, "POST", "/pair", claimBody);
+              expect(claimed.status).toBe(200);
+              const credential = Schema.decodeUnknownSync(PairClaimResult)(
+                yield* Effect.promise(() => claimed.json()),
+              );
+              expect(credential.user.id).toBe(owner.userId);
+              expect(credential.device.name).toBe("Paired phone");
+              expect(credential.url).toBe(origin);
+              yield* refusal(
+                yield* request(null, "POST", "/pair", claimBody),
+                410,
+                "PairingCodeSpent",
+              );
+              const next = yield* request(owner.token, "POST", "/me/devices/pairings");
+              expect(next.status).toBe(200);
+              const expired = Schema.decodeUnknownSync(PairingView)(
+                yield* Effect.promise(() => next.json()),
+              );
+              const changed = yield* Effect.gen(function* () {
+                const sql = yield* SqlClient.SqlClient;
+                return yield* sql`UPDATE pairing_codes SET expires_at = now() - interval '1 minute' WHERE code = ${expired.code} RETURNING code`;
+              });
+              expect(changed).toEqual([{ code: expired.code }]);
+              yield* refusal(
+                yield* request(null, "POST", "/pair", { ...claimBody, code: expired.code }),
+                410,
+                "PairingCodeSpent",
+              );
+              yield* refusal(
+                yield* request(null, "POST", "/pair", { ...claimBody, code: "NOSUCHXX" }),
+                404,
+                "PairingCodeNotFound",
+              );
+              expect((yield* devicesOf(owner.userId)).map((row) => row.id)).toEqual([
+                credential.device.id,
+              ]);
+            }),
+          );
+        }),
+    );
   });
 });

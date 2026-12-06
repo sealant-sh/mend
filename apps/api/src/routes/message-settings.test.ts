@@ -11,10 +11,11 @@ import {
 } from "@mend/domain/workbench";
 import { SealantClients } from "@mend/sealant";
 import { SecretCipher } from "@mend/store";
-import { Effect, Layer, ManagedRuntime, Option } from "effect";
+import { it } from "@mend/test-ci/effect-vitest";
+import { Effect, Layer, Option } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { describe, expect, it } from "vitest";
+import { describe, expect } from "vitest";
 
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AccountsHandlers, AuthMiddlewareLayer } from "./api-live.ts";
@@ -86,112 +87,117 @@ const world = () => {
         }),
     }),
   );
-  const call = async (
+  const call = Effect.fn(function* (
     as: string,
     method: "GET" | "PUT",
     body?: unknown,
     path = "/api/me/message-settings",
-  ): Promise<{ readonly status: number; readonly body: unknown }> => {
+  ) {
     const apiLayer = HttpApiBuilder.layer(AccountsApi).pipe(
       Layer.provide(AccountsHandlers),
       Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),
     );
-    const runtime = ManagedRuntime.make(dependencies);
+    const context = yield* Layer.build(dependencies);
     const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
-    try {
-      const context = await runtime.runPromise(
-        Effect.context<
-          | SealantClients
-          | UserEvents
-          | MessageSettingsRepo
-          | SettleSettingsRepo
-          | UserAgentLoginsRepo
-          | GithubLoginsRepo
-          | SecretCipher
-        >(),
-      );
-      const response = await handler(
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const response = yield* Effect.promise(() =>
+      handler(
         new Request(`http://api.internal${path}`, {
           method,
           headers: { authorization: `Bearer ${as}`, "content-type": "application/json" },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         }),
         context,
-      );
-      const text = await response.text();
-      return { status: response.status, body: text === "" ? null : JSON.parse(text) };
-    } finally {
-      await dispose();
-      await runtime.dispose();
-    }
-  };
+      ),
+    );
+    const text = yield* Effect.promise(() => response.text());
+    return { status: response.status, body: text === "" ? null : JSON.parse(text) };
+  });
   return { saved, settled, changed, call };
 };
 
 describe("/api/me/message-settings", () => {
-  it("answers steering on before anything is saved", async () => {
-    const { call } = world();
-    const read = await call("anna", "GET");
-    expect(read.status).toBe(200);
-    expect(read.body).toEqual({ sendSteersRunningTurn: true });
-  });
+  it.effect("answers steering on before anything is saved", () =>
+    Effect.gen(function* () {
+      const { call } = world();
+      const read = yield* call("anna", "GET");
+      expect(read.status).toBe(200);
+      expect(read.body).toEqual({ sendSteersRunningTurn: true });
+    }),
+  );
 
-  it("saves the setting for the signed-in account only, and tells its screens", async () => {
-    const { saved, changed, call } = world();
-    const written = await call("anna", "PUT", { sendSteersRunningTurn: false });
-    expect(written.status).toBe(200);
-    expect(written.body).toEqual({ sendSteersRunningTurn: false });
-    expect([...saved.keys()]).toEqual(["anna"]);
-    expect(changed).toEqual(["anna:accounts"]);
-    expect((await call("anna", "GET")).body).toEqual({ sendSteersRunningTurn: false });
-    expect((await call("ben", "GET")).body).toEqual({ sendSteersRunningTurn: true });
-  });
+  it.effect("saves the setting for the signed-in account only, and tells its screens", () =>
+    Effect.gen(function* () {
+      const { saved, changed, call } = world();
+      const written = yield* call("anna", "PUT", { sendSteersRunningTurn: false });
+      expect(written.status).toBe(200);
+      expect(written.body).toEqual({ sendSteersRunningTurn: false });
+      expect([...saved.keys()]).toEqual(["anna"]);
+      expect(changed).toEqual(["anna:accounts"]);
+      expect((yield* call("anna", "GET")).body).toEqual({ sendSteersRunningTurn: false });
+      expect((yield* call("ben", "GET")).body).toEqual({ sendSteersRunningTurn: true });
+    }),
+  );
 
-  it("refuses a setting without its value and a caller who is not signed in, and saves nothing", async () => {
-    const { saved, call } = world();
-    expect((await call("anna", "PUT", {})).status).toBe(400);
-    expect(
-      (await call("anna", "PUT", { sendSteersRunningTurn: false, userId: "ben" })).status,
-    ).toBe(400);
-    expect((await call("nobody", "PUT", { sendSteersRunningTurn: false })).status).toBe(401);
-    expect(saved.size).toBe(0);
-  });
+  it.effect(
+    "refuses a setting without its value and a caller who is not signed in, and saves nothing",
+    () =>
+      Effect.gen(function* () {
+        const { saved, call } = world();
+        expect((yield* call("anna", "PUT", {})).status).toBe(400);
+        expect(
+          (yield* call("anna", "PUT", { sendSteersRunningTurn: false, userId: "ben" })).status,
+        ).toBe(400);
+        expect((yield* call("nobody", "PUT", { sendSteersRunningTurn: false })).status).toBe(401);
+        expect(saved.size).toBe(0);
+      }),
+  );
 });
 
 describe("/api/me/settle-settings", () => {
   const PATH = "/api/me/settle-settings";
 
-  it("answers off before anything is saved", async () => {
-    const { call } = world();
-    const read = await call("anna", "GET", undefined, PATH);
-    expect(read.status).toBe(200);
-    expect(read.body).toEqual({ stopSessionOnSettle: false });
-  });
+  it.effect("answers off before anything is saved", () =>
+    Effect.gen(function* () {
+      const { call } = world();
+      const read = yield* call("anna", "GET", undefined, PATH);
+      expect(read.status).toBe(200);
+      expect(read.body).toEqual({ stopSessionOnSettle: false });
+    }),
+  );
 
-  it("saves the setting for the signed-in account only, and tells its screens", async () => {
-    const { settled, changed, call } = world();
-    const written = await call("anna", "PUT", { stopSessionOnSettle: true }, PATH);
-    expect(written.status).toBe(200);
-    expect(written.body).toEqual({ stopSessionOnSettle: true });
-    expect([...settled.keys()]).toEqual(["anna"]);
-    expect(changed).toEqual(["anna:accounts"]);
-    expect((await call("anna", "GET", undefined, PATH)).body).toEqual({
-      stopSessionOnSettle: true,
-    });
-    expect((await call("ben", "GET", undefined, PATH)).body).toEqual({
-      stopSessionOnSettle: false,
-    });
-  });
+  it.effect("saves the setting for the signed-in account only, and tells its screens", () =>
+    Effect.gen(function* () {
+      const { settled, changed, call } = world();
+      const written = yield* call("anna", "PUT", { stopSessionOnSettle: true }, PATH);
+      expect(written.status).toBe(200);
+      expect(written.body).toEqual({ stopSessionOnSettle: true });
+      expect([...settled.keys()]).toEqual(["anna"]);
+      expect(changed).toEqual(["anna:accounts"]);
+      expect((yield* call("anna", "GET", undefined, PATH)).body).toEqual({
+        stopSessionOnSettle: true,
+      });
+      expect((yield* call("ben", "GET", undefined, PATH)).body).toEqual({
+        stopSessionOnSettle: false,
+      });
+    }),
+  );
 
-  it("refuses anything but the one boolean", async () => {
-    const { settled, call } = world();
-    for (const body of [{}, { stopSessionOnSettle: "yes" }, { stopSessionOnSettle: true, x: 1 }]) {
-      const refused = await call("anna", "PUT", body, PATH);
-      expect(refused.status).toBe(400);
-      expect(refused.body).toMatchObject({ _tag: "InvalidSettleSettings" });
-    }
-    expect(settled.size).toBe(0);
-  });
+  it.effect("refuses anything but the one boolean", () =>
+    Effect.gen(function* () {
+      const { settled, call } = world();
+      for (const body of [
+        {},
+        { stopSessionOnSettle: "yes" },
+        { stopSessionOnSettle: true, x: 1 },
+      ]) {
+        const refused = yield* call("anna", "PUT", body, PATH);
+        expect(refused.status).toBe(400);
+        expect(refused.body).toMatchObject({ _tag: "InvalidSettleSettings" });
+      }
+      expect(settled.size).toBe(0);
+    }),
+  );
 });

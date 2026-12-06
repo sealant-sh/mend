@@ -565,6 +565,7 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
       Effect.flatMap(
         PgClient.PgClient,
         (sql) => sql<{ defaultTransactionIsolation: string }>`SHOW default_transaction_isolation`,
+        // Fresh: its own pool, so the setting read is this client's, not a shared one's.
       ).pipe(Effect.provide(Layer.fresh(repeatableReadPg))),
     );
     expect(isolation).toEqual([{ defaultTransactionIsolation: "repeatable read" }]);

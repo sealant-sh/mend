@@ -16,7 +16,6 @@ import {
 import type { DotfilesRepository } from "@mend/domain";
 import {
   DotfilesCloner,
-  type SessionEngineServices,
   LaunchActions,
   SessionCreateActions,
   ConversationActions,
@@ -33,19 +32,11 @@ import {
   SourcePolicy,
   makeSourcePolicy,
 } from "@mend/store";
-import {
-  type Config,
-  ConfigProvider,
-  Deferred,
-  Effect,
-  Fiber,
-  Layer,
-  ManagedRuntime,
-  Option,
-} from "effect";
+import { it } from "@mend/test-ci/effect-vitest";
+import { type Config, ConfigProvider, Deferred, Effect, Fiber, Layer, Option } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect } from "vitest";
 
 import { ProjectAccess } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
@@ -154,16 +145,6 @@ const authLayer: Layer.Layer<Auth> = Layer.succeed(Auth, {
     ),
 });
 
-type DotfilesRouteServices =
-  | Budgets
-  | DotfilesCloner
-  | UserDotfilesRepo
-  | DotfilesStore
-  | SourcePolicy
-  | ProjectAccess
-  | ProjectsRepo
-  | SessionEngineServices;
-
 /** Whose git access the probe's clone uses: an operator of a single-tenant install by default. */
 interface ClonerWorld {
   readonly tenancy: "single" | "multi";
@@ -207,15 +188,11 @@ const clonerLayer = (world: ClonerWorld): Layer.Layer<DotfilesCloner, Config.Con
   );
 
 /** PUT /api/dotfiles/repository; `saved` is every repository the handler wrote. */
-const putRepository = async (
+const putRepository = Effect.fn(function* (
   repository: Partial<DotfilesRepository> & { readonly url: string },
   budgets: Budgets["Service"] = makeBudgets(DEFAULT_BUDGET_LIMITS),
   cloner: ClonerWorld = HOST_OPERATOR,
-): Promise<{
-  readonly status: number;
-  readonly body: unknown;
-  readonly saved: ReadonlyArray<DotfilesRepository | null>;
-}> => {
+) {
   const saved: Array<DotfilesRepository | null> = [];
   const dependencies = Layer.mergeAll(
     Layer.succeed(Budgets, budgets),
@@ -260,199 +237,223 @@ const putRepository = async (
     Layer.provide(HttpServer.layerServices),
     Layer.provide(RemovalFenceLayer),
   );
-  const runtime = ManagedRuntime.make(dependencies);
+  const context = yield* Layer.build(dependencies);
   const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
-  try {
-    const context = await runtime.runPromise(Effect.context<DotfilesRouteServices>());
-    const response = await handler(
+  yield* Effect.addFinalizer(() => Effect.promise(dispose));
+  const response = yield* Effect.promise(() =>
+    handler(
       new Request("http://api.internal/api/dotfiles/repository", {
         method: "PUT",
         headers: { authorization: AUTHORIZATION, "content-type": "application/json" },
         body: JSON.stringify({ repository }),
       }),
       context,
-    );
-    const body: unknown = await response.json();
-    return { status: response.status, body, saved };
-  } finally {
-    await dispose();
-    await runtime.dispose();
-  }
-};
+    ),
+  );
+  const body: unknown = yield* Effect.promise(() => response.json());
+  return { status: response.status, body, saved };
+});
 
 describe("PUT /api/dotfiles/repository", () => {
-  it("saves a repository the launch's clone and pack can read", async () => {
-    const url = await originWith({ "dots/.vimrc": "set nocompatible\n" });
-    const result = await putRepository({ url, subdirectory: "dots" });
-    expect(result.status).toBe(200);
-    expect(result.saved).toEqual([
-      { url, ref: null, subdirectory: "dots", manager: "auto", bootstrap: true },
-    ]);
-  });
+  it.effect("saves a repository the launch's clone and pack can read", () =>
+    Effect.gen(function* () {
+      const url = yield* Effect.promise(() => originWith({ "dots/.vimrc": "set nocompatible\n" }));
+      const result = yield* putRepository({ url, subdirectory: "dots" });
+      expect(result.status).toBe(200);
+      expect(result.saved).toEqual([
+        { url, ref: null, subdirectory: "dots", manager: "auto", bootstrap: true },
+      ]);
+    }),
+  );
 
-  it("refuses a repository that cannot be cloned, with git's reason, and saves nothing", async () => {
-    const url = `${await originWith({ ".vimrc": "fixture\n" })}-missing`;
-    const result = await putRepository({ url });
-    expect(result.status).toBe(422);
-    expect(result.body).toMatchObject({
-      _tag: "SettingsFailure",
-      message: expect.stringMatching(/^dotfiles clone of git:\/\/\S+-missing failed: /),
-    });
-    expect(result.saved).toEqual([]);
-  });
+  it.effect(
+    "refuses a repository that cannot be cloned, with git's reason, and saves nothing",
+    () =>
+      Effect.gen(function* () {
+        const url = `${yield* Effect.promise(() => originWith({ ".vimrc": "fixture\n" }))}-missing`;
+        const result = yield* putRepository({ url });
+        expect(result.status).toBe(422);
+        expect(result.body).toMatchObject({
+          _tag: "SettingsFailure",
+          message: expect.stringMatching(/^dotfiles clone of git:\/\/\S+-missing failed: /),
+        });
+        expect(result.saved).toEqual([]);
+      }),
+  );
 
-  it("refuses a URL carrying a token before it clones anything, and saves nothing", async () => {
-    const result = await putRepository({ url: "https://ghp_token@github.com/acme/dots.git" });
-    expect(result.status).toBe(422);
-    expect(result.body).toMatchObject({
-      _tag: "SettingsFailure",
-      message: expect.stringMatching(/cannot carry a login or token/),
-    });
-    expect(result.saved).toEqual([]);
-  });
+  it.effect("refuses a URL carrying a token before it clones anything, and saves nothing", () =>
+    Effect.gen(function* () {
+      const result = yield* putRepository({ url: "https://ghp_token@github.com/acme/dots.git" });
+      expect(result.status).toBe(422);
+      expect(result.body).toMatchObject({
+        _tag: "SettingsFailure",
+        message: expect.stringMatching(/cannot carry a login or token/),
+      });
+      expect(result.saved).toEqual([]);
+    }),
+  );
 
-  it("refuses a subdirectory the repository does not have, and saves nothing", async () => {
-    const url = await originWith({ ".vimrc": "set nocompatible\n" });
-    const result = await putRepository({ url, subdirectory: "dots" });
-    expect(result.status).toBe(422);
-    expect(result.body).toMatchObject({
-      message: `the dotfiles repo ${url} has no directory dots at its default branch.`,
-    });
-    expect(result.saved).toEqual([]);
-  });
+  it.effect("refuses a subdirectory the repository does not have, and saves nothing", () =>
+    Effect.gen(function* () {
+      const url = yield* Effect.promise(() => originWith({ ".vimrc": "set nocompatible\n" }));
+      const result = yield* putRepository({ url, subdirectory: "dots" });
+      expect(result.status).toBe(422);
+      expect(result.body).toMatchObject({
+        message: `the dotfiles repo ${url} has no directory dots at its default branch.`,
+      });
+      expect(result.saved).toEqual([]);
+    }),
+  );
 
-  it("refuses a branch the repository does not have, and saves nothing", async () => {
-    const url = await originWith({ ".vimrc": "set nocompatible\n" });
-    const result = await putRepository({ url, ref: "no-such-branch" });
-    expect(result.status).toBe(422);
-    expect(result.body).toMatchObject({
-      message: expect.stringMatching(/no-such-branch/),
-    });
-    expect(result.saved).toEqual([]);
-  });
+  it.effect("refuses a branch the repository does not have, and saves nothing", () =>
+    Effect.gen(function* () {
+      const url = yield* Effect.promise(() => originWith({ ".vimrc": "set nocompatible\n" }));
+      const result = yield* putRepository({ url, ref: "no-such-branch" });
+      expect(result.status).toBe(422);
+      expect(result.body).toMatchObject({
+        message: expect.stringMatching(/no-such-branch/),
+      });
+      expect(result.saved).toEqual([]);
+    }),
+  );
 
-  it("holds one of the account's launch slots while it clones, and refuses past the budget", async () => {
-    const url = await originWith({ ".vimrc": "set nocompatible\n" });
-    const budgets = makeBudgets({ ...DEFAULT_BUDGET_LIMITS, accountLaunchesInFlight: 1 });
-    // The account's one slot is taken by a launch still starting.
-    const release = await Effect.runPromise(Deferred.make<void>());
-    const holding = Effect.runFork(
-      budgets.withLaunchSlot("user-dotfiles", Deferred.await(release)),
-    );
-    await Effect.runPromise(Effect.yieldNow);
-    const refused = await putRepository({ url }, budgets);
-    expect(refused.status).toBe(429);
-    expect(refused.body).toMatchObject({
-      _tag: "BudgetExceeded",
-      budget: "accountLaunchesInFlight",
-      limit: 1,
-    });
-    expect(refused.saved).toEqual([]);
+  it.effect(
+    "holds one of the account's launch slots while it clones, and refuses past the budget",
+    () =>
+      Effect.gen(function* () {
+        const url = yield* Effect.promise(() => originWith({ ".vimrc": "set nocompatible\n" }));
+        const budgets = makeBudgets({ ...DEFAULT_BUDGET_LIMITS, accountLaunchesInFlight: 1 });
+        // The account's one slot is taken by a launch still starting.
+        const release = yield* Effect.promise(() => Effect.runPromise(Deferred.make<void>()));
+        const holding = Effect.runFork(
+          budgets.withLaunchSlot("user-dotfiles", Deferred.await(release)),
+        );
+        yield* Effect.promise(() => Effect.runPromise(Effect.yieldNow));
+        const refused = yield* putRepository({ url }, budgets);
+        expect(refused.status).toBe(429);
+        expect(refused.body).toMatchObject({
+          _tag: "BudgetExceeded",
+          budget: "accountLaunchesInFlight",
+          limit: 1,
+        });
+        expect(refused.saved).toEqual([]);
 
-    // Once that launch settles, the slot is free again and the save clones and saves.
-    await Effect.runPromise(Deferred.succeed(release, undefined));
-    await Effect.runPromise(Fiber.join(holding));
-    const saved = await putRepository({ url }, budgets);
-    expect(saved.status).toBe(200);
-    expect(saved.saved).toHaveLength(1);
-  });
+        // Once that launch settles, the slot is free again and the save clones and saves.
+        yield* Effect.promise(() => Effect.runPromise(Deferred.succeed(release, undefined)));
+        yield* Effect.promise(() => Effect.runPromise(Fiber.join(holding)));
+        const saved = yield* putRepository({ url }, budgets);
+        expect(saved.status).toBe(200);
+        expect(saved.saved).toHaveLength(1);
+      }),
+  );
 
-  it("tries the repository with the caller's own git access, and refuses without falling back", async () => {
-    const asked: Array<string> = [];
-    // A multi-tenant caller whose git access is the bridge, with nobody sharing a signer.
-    const result = await putRepository(
-      { url: "git@github.com:dots/dots.git" },
-      makeBudgets(DEFAULT_BUDGET_LIMITS),
-      { tenancy: "multi", ownerIsOperator: false, gitAccess: "bridge", asked },
-    );
-    expect(asked).toEqual(["user-dotfiles"]);
-    expect(result.status).toBe(422);
-    expect(result.body).toMatchObject({
-      _tag: "SettingsFailure",
-      message: `the dotfiles repository signs with your connected signer: ${NO_SIGNER_MESSAGE}`,
-    });
-    expect(result.saved).toEqual([]);
-  });
+  it.effect(
+    "tries the repository with the caller's own git access, and refuses without falling back",
+    () =>
+      Effect.gen(function* () {
+        const asked: Array<string> = [];
+        // A multi-tenant caller whose git access is the bridge, with nobody sharing a signer.
+        const result = yield* putRepository(
+          { url: "git@github.com:dots/dots.git" },
+          makeBudgets(DEFAULT_BUDGET_LIMITS),
+          { tenancy: "multi", ownerIsOperator: false, gitAccess: "bridge", asked },
+        );
+        expect(asked).toEqual(["user-dotfiles"]);
+        expect(result.status).toBe(422);
+        expect(result.body).toMatchObject({
+          _tag: "SettingsFailure",
+          message: `the dotfiles repository signs with your connected signer: ${NO_SIGNER_MESSAGE}`,
+        });
+        expect(result.saved).toEqual([]);
+      }),
+  );
 });
 
 describe("PUT /api/dotfiles/start-after-install (docs/adr/0016, decision 11)", () => {
-  it('turns "Start my agents after install.sh" on and off for the caller, and the view says so', async () => {
-    const cell = { on: false, setBy: [] as Array<string> };
-    const dependencies = Layer.mergeAll(
-      Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
-      clonerLayer(HOST_OPERATOR),
-      Layer.succeed(UserDotfilesRepo, {
-        repository: () => Effect.succeed(null),
-        setRepository: (_userId, value) => Effect.succeed(value),
-        startAgentsAfterInstall: () => Effect.sync(() => cell.on),
-        setStartAgentsAfterInstall: (userId, value) =>
-          Effect.sync(() => {
-            cell.setBy.push(userId);
-            cell.on = value;
-            return value;
+  it.effect(
+    'turns "Start my agents after install.sh" on and off for the caller, and the view says so',
+    () =>
+      Effect.gen(function* () {
+        const cell = { on: false, setBy: [] as Array<string> };
+        const dependencies = Layer.mergeAll(
+          Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
+          clonerLayer(HOST_OPERATOR),
+          Layer.succeed(UserDotfilesRepo, {
+            repository: () => Effect.succeed(null),
+            setRepository: (_userId, value) => Effect.succeed(value),
+            startAgentsAfterInstall: () => Effect.sync(() => cell.on),
+            setStartAgentsAfterInstall: (userId, value) =>
+              Effect.sync(() => {
+                cell.setBy.push(userId);
+                cell.on = value;
+                return value;
+              }),
           }),
-      }),
-      Layer.mock(DotfilesStore, { current: () => Effect.succeed(null) }),
-      Layer.succeed(
-        SourcePolicy,
-        makeSourcePolicy({
-          profile: "operator",
-          allowedHosts: [],
-          resolve: async () => ["140.82.112.3"],
-        }),
-      ),
-      Layer.mock(ProjectAccess, { isOperator: () => Effect.succeed(true) }),
-      Layer.mock(ProjectsRepo, {
-        listAll: () => Effect.succeed([]),
-      }),
-      Layer.mock(LaunchActions, {
-        launchUnderWay: () => false,
-      }),
-      Layer.mock(SessionCreateActions, {}),
-      Layer.mock(ConversationActions, {}),
-      Layer.mock(ChangeActions, {}),
-      Layer.mock(TerminalActions, {}),
-      Layer.mock(ServiceActions, {}),
-      Layer.mock(MaintenanceActions, {}),
-    );
-    const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
-      Layer.provide(DotfilesHandlers),
-      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
-      Layer.provide(HttpServer.layerServices),
-      Layer.provide(RemovalFenceLayer),
-    );
-    const runtime = ManagedRuntime.make(dependencies);
-    const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
-    try {
-      const context = await runtime.runPromise(Effect.context<DotfilesRouteServices>());
-      const ask = async (method: string, route: string, body?: unknown) => {
-        const response = await handler(
-          new Request(`http://api.internal/api/dotfiles${route}`, {
-            method,
-            headers: { authorization: AUTHORIZATION, "content-type": "application/json" },
-            ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+          Layer.mock(DotfilesStore, { current: () => Effect.succeed(null) }),
+          Layer.succeed(
+            SourcePolicy,
+            makeSourcePolicy({
+              profile: "operator",
+              allowedHosts: [],
+              resolve: async () => ["140.82.112.3"],
+            }),
+          ),
+          Layer.mock(ProjectAccess, { isOperator: () => Effect.succeed(true) }),
+          Layer.mock(ProjectsRepo, {
+            listAll: () => Effect.succeed([]),
           }),
-          context,
+          Layer.mock(LaunchActions, {
+            launchUnderWay: () => false,
+          }),
+          Layer.mock(SessionCreateActions, {}),
+          Layer.mock(ConversationActions, {}),
+          Layer.mock(ChangeActions, {}),
+          Layer.mock(TerminalActions, {}),
+          Layer.mock(ServiceActions, {}),
+          Layer.mock(MaintenanceActions, {}),
         );
-        return { status: response.status, body: await response.json() };
-      };
-      expect(await ask("GET", "")).toMatchObject({
-        status: 200,
-        body: { startAgentsAfterInstall: false },
-      });
-      expect(
-        await ask("PUT", "/start-after-install", { startAgentsAfterInstall: true }),
-      ).toMatchObject({ status: 200, body: { startAgentsAfterInstall: true } });
-      expect(await ask("GET", "")).toMatchObject({ body: { startAgentsAfterInstall: true } });
-      expect(
-        await ask("PUT", "/start-after-install", { startAgentsAfterInstall: false }),
-      ).toMatchObject({ status: 200, body: { startAgentsAfterInstall: false } });
-      expect(await ask("GET", "")).toMatchObject({ body: { startAgentsAfterInstall: false } });
-      expect(cell.on).toBe(false);
-      expect(cell.setBy).toEqual(["user-dotfiles", "user-dotfiles"]);
-    } finally {
-      await dispose();
-      await runtime.dispose();
-    }
-  });
+        const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
+          Layer.provide(DotfilesHandlers),
+          Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
+          Layer.provide(HttpServer.layerServices),
+          Layer.provide(RemovalFenceLayer),
+        );
+        const context = yield* Layer.build(dependencies);
+        const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
+        yield* Effect.addFinalizer(() => Effect.promise(dispose));
+        const ask = async (method: string, route: string, body?: unknown) => {
+          const response = await handler(
+            new Request(`http://api.internal/api/dotfiles${route}`, {
+              method,
+              headers: { authorization: AUTHORIZATION, "content-type": "application/json" },
+              ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+            }),
+            context,
+          );
+          return { status: response.status, body: await response.json() };
+        };
+        expect(yield* Effect.promise(() => ask("GET", ""))).toMatchObject({
+          status: 200,
+          body: { startAgentsAfterInstall: false },
+        });
+        expect(
+          yield* Effect.promise(() =>
+            ask("PUT", "/start-after-install", { startAgentsAfterInstall: true }),
+          ),
+        ).toMatchObject({ status: 200, body: { startAgentsAfterInstall: true } });
+        expect(yield* Effect.promise(() => ask("GET", ""))).toMatchObject({
+          body: { startAgentsAfterInstall: true },
+        });
+        expect(
+          yield* Effect.promise(() =>
+            ask("PUT", "/start-after-install", { startAgentsAfterInstall: false }),
+          ),
+        ).toMatchObject({ status: 200, body: { startAgentsAfterInstall: false } });
+        expect(yield* Effect.promise(() => ask("GET", ""))).toMatchObject({
+          body: { startAgentsAfterInstall: false },
+        });
+        expect(cell.on).toBe(false);
+        expect(cell.setBy).toEqual(["user-dotfiles", "user-dotfiles"]);
+      }),
+  );
 });

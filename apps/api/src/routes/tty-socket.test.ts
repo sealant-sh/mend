@@ -17,20 +17,11 @@ import {
 } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { WorkspaceCaller, LaunchActions, TerminalActions } from "@mend/sessions";
+import { it } from "@mend/test-ci/effect-vitest";
 import { type SessionOutputChunk, SessionAttachError } from "@sealant/sdk/effect";
-import {
-  type Cause,
-  Deferred,
-  Effect,
-  Layer,
-  ManagedRuntime,
-  Option,
-  Queue,
-  type Scope,
-  Stream,
-} from "effect";
+import { type Cause, Deferred, Effect, Layer, Option, Queue, type Scope, Stream } from "effect";
 import { HttpRouter } from "effect/http";
-import { describe, expect, it } from "vitest";
+import { describe, expect } from "vitest";
 
 import {
   CAROL_SESSION_IN_SHARED_A,
@@ -168,7 +159,7 @@ const carolEndedAgent = new SessionProcess({
 /** What one client saw on its socket, in order: cursor and end frames as text, output as bytes. */
 type Seen = { readonly text: string } | { readonly bytes: Uint8Array };
 
-const startServer = async (
+const startServer = Effect.fn(function* (
   address: "process" | "session",
   privateProject: boolean,
   process: SessionProcessId = CAROL_SHELL_IN_SHARED_A,
@@ -179,14 +170,16 @@ const startServer = async (
     /** The platform refuses the attach, and the session read says why. */
     readonly refusedAs?: SealantPlatformError;
   } = {},
-) => {
-  const world = await createTenancyWorld(
-    [],
-    process === CAROL_AGENT_IN_SHARED_A
-      ? [carolAgent]
-      : process === CAROL_ENDED_AGENT_IN_SHARED_A
-        ? [carolEndedAgent]
-        : [],
+) {
+  const world = yield* Effect.promise(() =>
+    createTenancyWorld(
+      [],
+      process === CAROL_AGENT_IN_SHARED_A
+        ? [carolAgent]
+        : process === CAROL_ENDED_AGENT_IN_SHARED_A
+          ? [carolEndedAgent]
+          : [],
+    ),
   );
   const typed: Array<SessionProcessId> = [];
   const pty = makeJournal(platformOptions.first ?? 17n);
@@ -271,21 +264,17 @@ const startServer = async (
     Layer.provideMerge(ProjectAccess.layer),
     Layer.provideMerge(dependencies),
   );
-  const runtime = ManagedRuntime.make(
-    HttpRouter.serve(TtyRoutes.pipe(Layer.provide(authorization)), {
-      disableLogger: true,
-      disableListenLog: true,
-    }).pipe(Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" }))),
-  );
+  const serving = HttpRouter.serve(TtyRoutes.pipe(Layer.provide(authorization)), {
+    disableLogger: true,
+    disableListenLog: true,
+  }).pipe(Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })));
   const clients = new Set<WebSocket>();
   try {
-    await Effect.runPromise(
-      Effect.flatMap(SessionsRepo, (repo) =>
-        repo.setSharedControl(CAROL_SESSION_IN_SHARED_A, "carol"),
-      ).pipe(Effect.provide(world.accessLayers)),
-    );
+    yield* Effect.flatMap(SessionsRepo, (repo) =>
+      repo.setSharedControl(CAROL_SESSION_IN_SHARED_A, "carol"),
+    ).pipe(Effect.provide(world.accessLayers));
     if (privateProject) world.setVisibility("shared-a", "private");
-    await runtime.runPromise(Effect.void);
+    yield* Layer.build(serving);
     const listening = server.address();
     if (listening === null || typeof listening === "string")
       throw new Error("no owned HTTP server address");
@@ -365,16 +354,14 @@ const startServer = async (
       },
       close: async () => {
         for (const client of clients) client.close();
-        await runtime.dispose();
         await world.dispose();
       },
     };
   } catch (error) {
-    await runtime.dispose();
-    await world.dispose();
+    yield* Effect.promise(() => world.dispose());
     throw error;
   }
-};
+});
 
 const cursor = (sequence: bigint) => ({
   text: JSON.stringify({ t: "seq", sequence: `${sequence}` }),
@@ -382,7 +369,7 @@ const cursor = (sequence: bigint) => ({
 
 describe("admitted terminal sockets", () => {
   for (const address of ["process", "session"] as const) {
-    it.each([
+    it.live.each([
       { name: "visible owner", user: "carol", privateProject: false, typing: true },
       { name: "shared viewer", user: "alice", privateProject: false, typing: false },
       {
@@ -393,239 +380,259 @@ describe("admitted terminal sockets", () => {
       },
     ] as const)(
       `${address}: $name receives output; only the admitted visible owner types/resizes`,
-      async (scenario) => {
-        const server = await startServer(address, scenario.privateProject);
-        try {
-          const socket = await server.connect(scenario.user);
-          // Each record after its cursor frame: the journal sequence it carries.
-          expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }]);
-          socket.client.send(INPUT);
-          socket.client.send(JSON.stringify({ t: "input", data: "pwd\r" }));
-          socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
-          if (scenario.typing) await wait(server.pty.written);
-          server.pty.output(LIVE_OUTPUT);
-          await wait(socket.live);
-          expect(socket.seen).toEqual([
-            cursor(17n),
-            { bytes: BANNER },
-            cursor(18n),
-            { bytes: LIVE_OUTPUT },
-          ]);
-          // Close is ordered after preceding client frames. The actual runRaw consumer then exits,
-          // finalizes the platform attachment and unregisters the connection before negative assertions.
-          await socket.close();
-          expect(server.pty.inputs).toEqual(scenario.typing ? [INPUT, "pwd\r"] : []);
-          expect(server.typed).toEqual([]);
-          expect(server.pty.resizes).toEqual(scenario.typing ? [[132, 47]] : []);
-          expect(server.pty.closeCount()).toBe(1);
-          expect(
-            await Effect.runPromise(server.connection.countFor(scenario.user, "terminal")),
-          ).toBe(0);
-          expect(server.attaches).toEqual([17n]);
-          const target =
-            address === "process"
-              ? server.world.processes.get(CAROL_SHELL_IN_SHARED_A)
-              : server.world.sessions.get(CAROL_SESSION_IN_SHARED_A);
-          if (
-            target === undefined ||
-            target.sealantWorkspaceId === null ||
-            target.sealantSessionId === null
-          )
-            throw new Error("missing addressed fixture PTY");
-          // One attach, as the session's owner, with the typing owner's allowance.
-          expect(server.lookups).toEqual([
-            {
-              operation: "attach",
-              workspace: target.sealantWorkspaceId,
-              session: target.sealantSessionId,
-              priority: scenario.typing ? "interactive" : "normal",
-              principal: { kind: "user", userId: "carol" },
-            },
-          ]);
-          expect(server.permissions).toEqual(scenario.typing ? [target.sealantWorkspaceId] : []);
-          expect(server.audits).toEqual([
-            {
-              sessionId: CAROL_SESSION_IN_SHARED_A,
-              actorUserId: scenario.user,
-              kind: scenario.typing ? "terminal-attach" : "terminal-watch",
-              refId: address === "process" ? CAROL_SHELL_IN_SHARED_A : null,
-            },
-          ]);
-        } finally {
-          await server.close();
-        }
-      },
+      (scenario) =>
+        Effect.gen(function* () {
+          const server = yield* startServer(address, scenario.privateProject);
+          try {
+            const socket = yield* Effect.promise(() => server.connect(scenario.user));
+            // Each record after its cursor frame: the journal sequence it carries.
+            expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }]);
+            socket.client.send(INPUT);
+            socket.client.send(JSON.stringify({ t: "input", data: "pwd\r" }));
+            socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
+            if (scenario.typing) yield* Effect.promise(() => wait(server.pty.written));
+            server.pty.output(LIVE_OUTPUT);
+            yield* Effect.promise(() => wait(socket.live));
+            expect(socket.seen).toEqual([
+              cursor(17n),
+              { bytes: BANNER },
+              cursor(18n),
+              { bytes: LIVE_OUTPUT },
+            ]);
+            // Close is ordered after preceding client frames. The actual runRaw consumer then exits,
+            // finalizes the platform attachment and unregisters the connection before negative assertions.
+            yield* Effect.promise(() => socket.close());
+            expect(server.pty.inputs).toEqual(scenario.typing ? [INPUT, "pwd\r"] : []);
+            expect(server.typed).toEqual([]);
+            expect(server.pty.resizes).toEqual(scenario.typing ? [[132, 47]] : []);
+            expect(server.pty.closeCount()).toBe(1);
+            expect(yield* server.connection.countFor(scenario.user, "terminal")).toBe(0);
+            expect(server.attaches).toEqual([17n]);
+            const target =
+              address === "process"
+                ? server.world.processes.get(CAROL_SHELL_IN_SHARED_A)
+                : server.world.sessions.get(CAROL_SESSION_IN_SHARED_A);
+            if (
+              target === undefined ||
+              target.sealantWorkspaceId === null ||
+              target.sealantSessionId === null
+            )
+              throw new Error("missing addressed fixture PTY");
+            // One attach, as the session's owner, with the typing owner's allowance.
+            expect(server.lookups).toEqual([
+              {
+                operation: "attach",
+                workspace: target.sealantWorkspaceId,
+                session: target.sealantSessionId,
+                priority: scenario.typing ? "interactive" : "normal",
+                principal: { kind: "user", userId: "carol" },
+              },
+            ]);
+            expect(server.permissions).toEqual(scenario.typing ? [target.sealantWorkspaceId] : []);
+            expect(server.audits).toEqual([
+              {
+                sessionId: CAROL_SESSION_IN_SHARED_A,
+                actorUserId: scenario.user,
+                kind: scenario.typing ? "terminal-attach" : "terminal-watch",
+                refId: address === "process" ? CAROL_SHELL_IN_SHARED_A : null,
+              },
+            ]);
+          } finally {
+            yield* Effect.promise(() => server.close());
+          }
+        }),
     );
   }
 });
 
 describe("the terminal idle stop's clock", () => {
-  it("is stamped when a client attaches, types and leaves, and a watcher counts too", async () => {
-    for (const scenario of [
-      { user: "carol", stamps: 3 },
-      { user: "alice", stamps: 2 },
-    ] as const) {
-      const server = await startServer("process", false);
-      try {
-        const socket = await server.connect(scenario.user);
-        socket.client.send(JSON.stringify({ t: "input", data: "pwd\r" }));
-        // The fake answers a resize, which follows the key: the key has been taken by then.
-        socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
-        if (scenario.user === "carol") await wait(server.pty.written);
-        server.pty.output(LIVE_OUTPUT);
-        await wait(socket.live);
-        await socket.close();
-        expect(server.world.calls.filter((call) => call === "sessions.touchTerminal")).toHaveLength(
-          scenario.stamps,
-        );
-      } finally {
-        await server.close();
+  it.live("is stamped when a client attaches, types and leaves, and a watcher counts too", () =>
+    Effect.gen(function* () {
+      for (const scenario of [
+        { user: "carol", stamps: 3 },
+        { user: "alice", stamps: 2 },
+      ] as const) {
+        const server = yield* startServer("process", false);
+        try {
+          const socket = yield* Effect.promise(() => server.connect(scenario.user));
+          socket.client.send(JSON.stringify({ t: "input", data: "pwd\r" }));
+          // The fake answers a resize, which follows the key: the key has been taken by then.
+          socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
+          if (scenario.user === "carol") yield* Effect.promise(() => wait(server.pty.written));
+          server.pty.output(LIVE_OUTPUT);
+          yield* Effect.promise(() => wait(socket.live));
+          yield* Effect.promise(() => socket.close());
+          expect(
+            server.world.calls.filter((call) => call === "sessions.touchTerminal"),
+          ).toHaveLength(scenario.stamps);
+        } finally {
+          yield* Effect.promise(() => server.close());
+        }
       }
-    }
-  });
+    }),
+  );
 });
 
 describe("keys in a terminal agent's terminal (G4)", () => {
-  it("tell the engine the person typed there, once per interval, and only for the owner who types", async () => {
-    for (const scenario of [
-      { user: "carol", typed: [CAROL_AGENT_IN_SHARED_A] },
-      { user: "alice", typed: [] },
-    ] as const) {
-      const server = await startServer("process", false, CAROL_AGENT_IN_SHARED_A);
-      try {
-        const socket = await server.connect(scenario.user);
-        socket.client.send(INPUT);
-        socket.client.send(JSON.stringify({ t: "input", data: "y" }));
-        socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
-        if (scenario.user === "carol") await wait(server.pty.written);
-        server.pty.output(LIVE_OUTPUT);
-        await wait(socket.live);
-        await socket.close();
-        expect(server.typed).toEqual(scenario.typed);
-      } finally {
-        await server.close();
-      }
-    }
-  });
+  it.live(
+    "tell the engine the person typed there, once per interval, and only for the owner who types",
+    () =>
+      Effect.gen(function* () {
+        for (const scenario of [
+          { user: "carol", typed: [CAROL_AGENT_IN_SHARED_A] },
+          { user: "alice", typed: [] },
+        ] as const) {
+          const server = yield* startServer("process", false, CAROL_AGENT_IN_SHARED_A);
+          try {
+            const socket = yield* Effect.promise(() => server.connect(scenario.user));
+            socket.client.send(INPUT);
+            socket.client.send(JSON.stringify({ t: "input", data: "y" }));
+            socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
+            if (scenario.user === "carol") yield* Effect.promise(() => wait(server.pty.written));
+            server.pty.output(LIVE_OUTPUT);
+            yield* Effect.promise(() => wait(socket.live));
+            yield* Effect.promise(() => socket.close());
+            expect(server.typed).toEqual(scenario.typed);
+          } finally {
+            yield* Effect.promise(() => server.close());
+          }
+        }
+      }),
+  );
 
-  it("writes the emulator's own replies to the agent but reads only a key as the person typing", async () => {
-    const server = await startServer("process", false, CAROL_AGENT_IN_SHARED_A, false);
-    try {
-      const socket = await server.connect("carol");
-      const replies = "\x1b[?1;2c\x1b[>0;276;0c\x1b[24;1R\x1b[?0u\x1b[I";
-      socket.client.send(new TextEncoder().encode(replies));
-      socket.client.send(JSON.stringify({ t: "input", data: "\x1b[O" }));
-      socket.client.send(JSON.stringify({ t: "input", data: "\r" }));
-      socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
-      await wait(server.pty.written);
-      server.pty.output(LIVE_OUTPUT);
-      await wait(socket.live);
-      await socket.close();
-      expect(
-        server.pty.inputs.map((input) =>
-          typeof input === "string" ? input : new TextDecoder().decode(input),
-        ),
-      ).toEqual([replies, "\x1b[O", "\r"]);
-      expect(server.typed).toEqual([CAROL_AGENT_IN_SHARED_A]);
-    } finally {
-      await server.close();
-    }
-  });
+  it.live(
+    "writes the emulator's own replies to the agent but reads only a key as the person typing",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* startServer("process", false, CAROL_AGENT_IN_SHARED_A, false);
+        try {
+          const socket = yield* Effect.promise(() => server.connect("carol"));
+          const replies = "\x1b[?1;2c\x1b[>0;276;0c\x1b[24;1R\x1b[?0u\x1b[I";
+          socket.client.send(new TextEncoder().encode(replies));
+          socket.client.send(JSON.stringify({ t: "input", data: "\x1b[O" }));
+          socket.client.send(JSON.stringify({ t: "input", data: "\r" }));
+          socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
+          yield* Effect.promise(() => wait(server.pty.written));
+          server.pty.output(LIVE_OUTPUT);
+          yield* Effect.promise(() => wait(socket.live));
+          yield* Effect.promise(() => socket.close());
+          expect(
+            server.pty.inputs.map((input) =>
+              typeof input === "string" ? input : new TextDecoder().decode(input),
+            ),
+          ).toEqual([replies, "\x1b[O", "\r"]);
+          expect(server.typed).toEqual([CAROL_AGENT_IN_SHARED_A]);
+        } finally {
+          yield* Effect.promise(() => server.close());
+        }
+      }),
+  );
 
-  it("does not read VS Code's replies to claude's replayed screen, its colour-scheme report included, as the person typing", async () => {
-    const vscode1142ThemeRefreshReplies = [
-      "\x1b[O",
-      "\x1bP>|xterm.js(6.1.0-beta.304)\x1b\\",
-      "\x1b[?1;2c",
-      "\x1b[?997;1n",
-    ];
-    const server = await startServer("process", false, CAROL_AGENT_IN_SHARED_A, false);
-    try {
-      const socket = await server.connect("carol");
-      for (const reply of vscode1142ThemeRefreshReplies)
-        socket.client.send(new TextEncoder().encode(reply));
-      socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
-      await wait(server.pty.written);
-      server.pty.output(LIVE_OUTPUT);
-      await wait(socket.live);
-      await socket.close();
-      expect(
-        server.pty.inputs.map((input) =>
-          typeof input === "string" ? input : new TextDecoder().decode(input),
-        ),
-      ).toEqual(vscode1142ThemeRefreshReplies);
-      expect(server.typed).toEqual([]);
-    } finally {
-      await server.close();
-    }
-  });
+  it.live(
+    "does not read VS Code's replies to claude's replayed screen, its colour-scheme report included, as the person typing",
+    () =>
+      Effect.gen(function* () {
+        const vscode1142ThemeRefreshReplies = [
+          "\x1b[O",
+          "\x1bP>|xterm.js(6.1.0-beta.304)\x1b\\",
+          "\x1b[?1;2c",
+          "\x1b[?997;1n",
+        ];
+        const server = yield* startServer("process", false, CAROL_AGENT_IN_SHARED_A, false);
+        try {
+          const socket = yield* Effect.promise(() => server.connect("carol"));
+          for (const reply of vscode1142ThemeRefreshReplies)
+            socket.client.send(new TextEncoder().encode(reply));
+          socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
+          yield* Effect.promise(() => wait(server.pty.written));
+          server.pty.output(LIVE_OUTPUT);
+          yield* Effect.promise(() => wait(socket.live));
+          yield* Effect.promise(() => socket.close());
+          expect(
+            server.pty.inputs.map((input) =>
+              typeof input === "string" ? input : new TextDecoder().decode(input),
+            ),
+          ).toEqual(vscode1142ThemeRefreshReplies);
+          expect(server.typed).toEqual([]);
+        } finally {
+          yield* Effect.promise(() => server.close());
+        }
+      }),
+  );
 });
 
 describe("the terminal's place in the session's output", () => {
-  it("resumes from the sequence after the last one drawn, with nothing drawn twice", async () => {
-    const server = await startServer("process", false, CAROL_SHELL_IN_SHARED_A, true, {
-      first: 0n,
-    });
-    try {
-      const first = await server.connect("alice", "0");
-      server.pty.output(LIVE_OUTPUT);
-      await wait(first.live);
-      await first.close();
-      // Printed while nobody watched.
-      const missed = new Uint8Array([0x6d, 0x69, 0x73, 0x73, 0x65, 0x64]);
-      server.pty.output(missed);
-      const again = await server.connect("alice", "2");
-      expect(again.seen).toEqual([cursor(2n), { bytes: missed }]);
-      expect(server.attaches).toEqual([0n, 2n]);
-      await again.close();
-    } finally {
-      await server.close();
-    }
-  });
+  it.live("resumes from the sequence after the last one drawn, with nothing drawn twice", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer("process", false, CAROL_SHELL_IN_SHARED_A, true, {
+        first: 0n,
+      });
+      try {
+        const first = yield* Effect.promise(() => server.connect("alice", "0"));
+        server.pty.output(LIVE_OUTPUT);
+        yield* Effect.promise(() => wait(first.live));
+        yield* Effect.promise(() => first.close());
+        // Printed while nobody watched.
+        const missed = new Uint8Array([0x6d, 0x69, 0x73, 0x73, 0x65, 0x64]);
+        server.pty.output(missed);
+        const again = yield* Effect.promise(() => server.connect("alice", "2"));
+        expect(again.seen).toEqual([cursor(2n), { bytes: missed }]);
+        expect(server.attaches).toEqual([0n, 2n]);
+        yield* Effect.promise(() => again.close());
+      } finally {
+        yield* Effect.promise(() => server.close());
+      }
+    }),
+  );
 
-  it("ends with the session: `end`, then a clean close", async () => {
-    const server = await startServer("process", false);
-    try {
-      const socket = await server.connect("carol");
-      server.pty.end();
-      expect(await socket.closedWith()).toBe(1000);
-      expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }, { text: '{"t":"end"}' }]);
-    } finally {
-      await server.close();
-    }
-  });
+  it.live("ends with the session: `end`, then a clean close", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer("process", false);
+      try {
+        const socket = yield* Effect.promise(() => server.connect("carol"));
+        server.pty.end();
+        expect(yield* Effect.promise(() => socket.closedWith())).toBe(1000);
+        expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }, { text: '{"t":"end"}' }]);
+      } finally {
+        yield* Effect.promise(() => server.close());
+      }
+    }),
+  );
 
-  it("closes without `end` when the platform's socket could not be kept open", async () => {
-    const server = await startServer("process", false);
-    try {
-      const socket = await server.connect("carol");
-      server.pty.cut();
-      expect(await socket.closedWith()).toBe(1011);
-      expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }]);
-    } finally {
-      await server.close();
-    }
-  });
+  it.live("closes without `end` when the platform's socket could not be kept open", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer("process", false);
+      try {
+        const socket = yield* Effect.promise(() => server.connect("carol"));
+        server.pty.cut();
+        expect(yield* Effect.promise(() => socket.closedWith())).toBe(1011);
+        expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }]);
+      } finally {
+        yield* Effect.promise(() => server.close());
+      }
+    }),
+  );
 
-  it("refuses a `from` that is no sequence before it attaches", async () => {
-    const server = await startServer("process", false);
-    try {
-      const answer = await server.refusal("carol", { from: "-1" });
-      expect(answer.status).toBe(400);
-      expect(server.attaches).toEqual([]);
-    } finally {
-      await server.close();
-    }
-  });
+  it.live("refuses a `from` that is no sequence before it attaches", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer("process", false);
+      try {
+        const answer = yield* Effect.promise(() => server.refusal("carol", { from: "-1" }));
+        expect(answer.status).toBe(400);
+        expect(server.attaches).toEqual([]);
+      } finally {
+        yield* Effect.promise(() => server.close());
+      }
+    }),
+  );
 
-  it.each([
+  it.live.each([
     { code: "SessionNotFoundError", status: 404 },
     { code: "SessionConflictError", status: 409 },
     { code: "SessionBadGatewayError", status: 502 },
-  ])(
-    "answers a refused attach with the platform's own status ($code → $status)",
-    async (refusal) => {
-      const server = await startServer("process", false, CAROL_SHELL_IN_SHARED_A, true, {
+  ])("answers a refused attach with the platform's own status ($code → $status)", (refusal) =>
+    Effect.gen(function* () {
+      const server = yield* startServer("process", false, CAROL_SHELL_IN_SHARED_A, true, {
         refusedAs: new SealantPlatformError({
           code: refusal.code,
           status: null,
@@ -634,43 +641,49 @@ describe("the terminal's place in the session's output", () => {
         }),
       });
       try {
-        const answer = await server.refusal("carol");
+        const answer = yield* Effect.promise(() => server.refusal("carol"));
         expect(answer.status).toBe(refusal.status);
         expect(server.pty.closeCount()).toBe(0);
       } finally {
-        await server.close();
+        yield* Effect.promise(() => server.close());
       }
-    },
+    }),
   );
 });
 
 describe("a session whose agent ended (SLNT-1445)", () => {
-  it("refuses the session's terminal before it attaches, so the client rejoins the open shell", async () => {
-    // The 30 Nov run: `a` on an `idle · agent ended · 1 shell` session replayed the ended agent
-    // and ended at once, instead of being refused and rejoining the shell.
-    const server = await startServer("session", false, CAROL_ENDED_AGENT_IN_SHARED_A);
-    try {
-      const answer = await server.refusal("carol");
-      expect(answer.status).toBe(409);
-      expect(server.attaches).toEqual([]);
-    } finally {
-      await server.close();
-    }
-  });
+  it.live(
+    "refuses the session's terminal before it attaches, so the client rejoins the open shell",
+    () =>
+      Effect.gen(function* () {
+        // The 30 Nov run: `a` on an `idle · agent ended · 1 shell` session replayed the ended agent
+        // and ended at once, instead of being refused and rejoining the shell.
+        const server = yield* startServer("session", false, CAROL_ENDED_AGENT_IN_SHARED_A);
+        try {
+          const answer = yield* Effect.promise(() => server.refusal("carol"));
+          expect(answer.status).toBe(409);
+          expect(server.attaches).toEqual([]);
+        } finally {
+          yield* Effect.promise(() => server.close());
+        }
+      }),
+  );
 
-  it("still replays the ended agent by its process, but sends it no keys or resizes", async () => {
-    const server = await startServer("process", false, CAROL_ENDED_AGENT_IN_SHARED_A);
-    try {
-      const socket = await server.connect("carol");
-      expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }]);
-      socket.client.send(INPUT);
-      socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
-      // The close is read after the frames before it: both have been dropped by then.
-      await socket.close();
-      expect(server.pty.inputs).toEqual([]);
-      expect(server.pty.resizes).toEqual([]);
-    } finally {
-      await server.close();
-    }
-  });
+  it.live("still replays the ended agent by its process, but sends it no keys or resizes", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer("process", false, CAROL_ENDED_AGENT_IN_SHARED_A);
+      try {
+        const socket = yield* Effect.promise(() => server.connect("carol"));
+        expect(socket.seen).toEqual([cursor(17n), { bytes: BANNER }]);
+        socket.client.send(INPUT);
+        socket.client.send(JSON.stringify({ t: "resize", cols: 132, rows: 47 }));
+        // The close is read after the frames before it: both have been dropped by then.
+        yield* Effect.promise(() => socket.close());
+        expect(server.pty.inputs).toEqual([]);
+        expect(server.pty.resizes).toEqual([]);
+      } finally {
+        yield* Effect.promise(() => server.close());
+      }
+    }),
+  );
 });

@@ -40,8 +40,8 @@ import { workspaceRuntimesReportOf } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
-import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import { Clock, Context, Effect, Layer, ManagedRuntime, Option, Predicate } from "effect";
+import { TestClock, layer } from "@mend/test-ci/effect-vitest";
+import { Clock, Context, Effect, Layer, Option, Predicate } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { afterAll, beforeEach, describe, expect } from "vitest";
@@ -409,23 +409,29 @@ const apiLayer = HttpApiBuilder.layer(api).pipe(
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),
 );
-const runtime = ManagedRuntime.make(dependencies);
-const context = await runtime.runPromise(Effect.context<Layer.Success<typeof dependencies>>());
 const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
 
-const call = (user: string | null, path: string, init: RequestInit = {}, clock?: Clock.Clock) => {
+const call = Effect.fn(function* (
+  user: string | null,
+  path: string,
+  init: RequestInit = {},
+  clock?: Clock.Clock,
+) {
+  const context = yield* Effect.context<Layer.Success<typeof dependencies>>();
+
   const headers = new Headers(init.headers);
   if (user !== null) headers.set("authorization", `Bearer ${user}`);
   if (init.body !== undefined) headers.set("content-type", "application/json");
-  return handler(
-    new Request(`http://api.internal${path}`, { ...init, headers }),
-    clock === undefined ? context : Context.add(context, Clock.Clock, clock),
+  return yield* Effect.promise(() =>
+    handler(
+      new Request(`http://api.internal${path}`, { ...init, headers }),
+      clock === undefined ? context : Context.add(context, Clock.Clock, clock),
+    ),
   );
-};
+});
 
 afterAll(async () => {
   await dispose();
-  await runtime.dispose();
 });
 
 beforeEach(() => {
@@ -441,46 +447,64 @@ beforeEach(() => {
   deployment.sessionRuntimes = bothRuntimes;
 });
 
-describe("organization routes (docs/adr/0003)", () => {
-  it("shows a member their organization and role", async () => {
-    const response = await call("carol", "/api/organization");
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      organization: { name: "Acme" },
-      role: "member",
-      memberCount: 2,
-      operator: false,
-      userId: "carol",
-      tenancy: "single",
-      mountDelivery: "sources",
-    });
-  });
+const fedora = (packages: ReadonlyArray<string>) => ({
+  mode: "family",
+  os: "fedora",
+  packages,
+  shell: "zsh",
+  services: { docker: true },
+});
 
-  it("answers 404 to an account in no organization", async () => {
-    const response = await call("dave", "/api/organization/members");
-    expect(response.status).toBe(404);
-  });
+layer(dependencies)("organization routes", (it) => {
+  describe("organization routes (docs/adr/0003)", () => {
+    it.effect("shows a member their organization and role", () =>
+      Effect.gen(function* () {
+        const response = yield* call("carol", "/api/organization");
+        expect(response.status).toBe(200);
+        yield* Effect.promise(() =>
+          expect(response.json()).resolves.toMatchObject({
+            organization: { name: "Acme" },
+            role: "member",
+            memberCount: 2,
+            operator: false,
+            userId: "carol",
+            tenancy: "single",
+            mountDelivery: "sources",
+          }),
+        );
+      }),
+    );
 
-  it("refuses owner actions to a member as 404, before any write", async () => {
-    const create = await call("carol", "/api/organization/invitations", {
-      method: "POST",
-      body: JSON.stringify({ role: "owner" }),
-    });
-    const list = await call("carol", "/api/organization/invitations");
-    const revoke = await call("carol", "/api/organization/invitations/inv-1", {
-      method: "DELETE",
-    });
-    expect([create.status, list.status, revoke.status]).toEqual([404, 404, 404]);
-    await expect(revoke.json()).resolves.toMatchObject({ _tag: "NotFound", id: "inv-1" });
-    expect(writes).toEqual([]);
-  });
+    it.effect("answers 404 to an account in no organization", () =>
+      Effect.gen(function* () {
+        const response = yield* call("dave", "/api/organization/members");
+        expect(response.status).toBe(404);
+      }),
+    );
 
-  it.effect("lets an owner mint a link, returning the token once with its join path", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(NOW.getTime());
-      const clock = yield* Clock.clockWith(Effect.succeed);
-      const response = yield* Effect.promise(() =>
-        call(
+    it.effect("refuses owner actions to a member as 404, before any write", () =>
+      Effect.gen(function* () {
+        const create = yield* call("carol", "/api/organization/invitations", {
+          method: "POST",
+          body: JSON.stringify({ role: "owner" }),
+        });
+        const list = yield* call("carol", "/api/organization/invitations");
+        const revoke = yield* call("carol", "/api/organization/invitations/inv-1", {
+          method: "DELETE",
+        });
+        expect([create.status, list.status, revoke.status]).toEqual([404, 404, 404]);
+        yield* Effect.promise(() =>
+          expect(revoke.json()).resolves.toMatchObject({ _tag: "NotFound", id: "inv-1" }),
+        );
+        expect(writes).toEqual([]);
+      }),
+    );
+
+    it.effect("lets an owner mint a link, returning the token once with its join path", () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW.getTime());
+        const clock = yield* Clock.clockWith(Effect.succeed);
+        const response = yield* call(
           "alice",
           "/api/organization/invitations",
           {
@@ -492,43 +516,41 @@ describe("organization routes (docs/adr/0003)", () => {
             }),
           },
           clock,
-        ),
-      );
-      expect(response.status).toBe(200);
-      yield* Effect.promise(() =>
-        expect(response.json()).resolves.toMatchObject({
-          token: "tok-secret",
-          path: "/join#tok-secret",
-        }),
-      );
-      expect(minted).toEqual([
-        {
-          organizationId: acme.id,
-          role: "member",
-          email: "carol@example.invalid",
-          createdByUserId: "alice",
-          expiresAt: new Date("2026-10-17T10:00:00.000Z"),
-        },
-      ]);
-      expect(audited).toEqual([
-        {
-          organizationId: acme.id,
-          actorUserId: "alice",
-          action: "invitation.created",
-          subjectType: "invitation",
-          subjectId: "inv-1",
-          data: { role: "member", emailBound: true },
-        },
-      ]);
-    }),
-  );
+        );
+        expect(response.status).toBe(200);
+        yield* Effect.promise(() =>
+          expect(response.json()).resolves.toMatchObject({
+            token: "tok-secret",
+            path: "/join#tok-secret",
+          }),
+        );
+        expect(minted).toEqual([
+          {
+            organizationId: acme.id,
+            role: "member",
+            email: "carol@example.invalid",
+            createdByUserId: "alice",
+            expiresAt: new Date("2026-10-17T10:00:00.000Z"),
+          },
+        ]);
+        expect(audited).toEqual([
+          {
+            organizationId: acme.id,
+            actorUserId: "alice",
+            action: "invitation.created",
+            subjectType: "invitation",
+            subjectId: "inv-1",
+            data: { role: "member", emailBound: true },
+          },
+        ]);
+      }),
+    );
 
-  it.effect("mints in the other owner's organization and records that actor", () =>
-    Effect.gen(function* () {
-      yield* TestClock.setTime(NOW.getTime());
-      const clock = yield* Clock.clockWith(Effect.succeed);
-      const response = yield* Effect.promise(() =>
-        call(
+    it.effect("mints in the other owner's organization and records that actor", () =>
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW.getTime());
+        const clock = yield* Clock.clockWith(Effect.succeed);
+        const response = yield* call(
           "gina",
           "/api/organization/invitations",
           {
@@ -536,625 +558,761 @@ describe("organization routes (docs/adr/0003)", () => {
             body: JSON.stringify({ role: "owner", expiresInDays: 2 }),
           },
           clock,
-        ),
-      );
-      expect(response.status).toBe(200);
-      expect(yield* Effect.promise(() => response.json())).toMatchObject({
-        invitation: { organizationId: globex.id, role: "owner", createdByUserId: "gina" },
-        token: "tok-secret",
-        path: "/join#tok-secret",
-      });
-      expect(minted).toEqual([
-        {
-          organizationId: globex.id,
-          role: "owner",
-          email: null,
-          createdByUserId: "gina",
-          expiresAt: new Date("2026-09-19T10:00:00.000Z"),
-        },
-      ]);
-      expect(audited).toEqual([
-        {
-          organizationId: globex.id,
-          actorUserId: "gina",
-          action: "invitation.created",
-          subjectType: "invitation",
-          subjectId: "inv-1",
-          data: { role: "owner", emailBound: false },
-        },
-      ]);
-    }),
-  );
-
-  it("rejects a malformed email without minting", async () => {
-    const response = await call("alice", "/api/organization/invitations", {
-      method: "POST",
-      body: JSON.stringify({ role: "member", email: "not an address" }),
-    });
-    expect(response.status).toBe(422);
-    expect(writes).toEqual([]);
-  });
-
-  it("previews a link without signing in, and without the bound email", async () => {
-    const preview = (token: string) =>
-      call(null, "/api/invitations/preview", { method: "POST", body: JSON.stringify({ token }) });
-    const response = await preview("tok-open");
-    expect(response.status).toBe(200);
-    const body: unknown = await response.json();
-    expect(body).toMatchObject({ organizationName: "Acme", role: "member", state: "open" });
-    expect(JSON.stringify(body)).not.toContain("bound@example.invalid");
-    const unknown = await preview("nope");
-    expect(unknown.status).toBe(404);
-  });
-});
-
-describe("an owner renames their organization (route PR 45, S15)", () => {
-  const rename = (user: string, name: string) =>
-    call(user, "/api/organization/name", { method: "PUT", body: JSON.stringify({ name }) });
-
-  it("renames the owner's own organization, trimmed, and records it as the operator's rename does", async () => {
-    const renamed = await rename("alice", "  Acme Labs  ");
-    expect(renamed.status).toBe(200);
-    await expect(renamed.json()).resolves.toMatchObject({ id: acme.id, name: "Acme Labs" });
-    expect({ writes, audited }).toEqual({
-      writes: [`rename:${acme.id}:Acme Labs`],
-      audited: [
-        {
-          organizationId: acme.id,
-          actorUserId: "alice",
-          action: "organization.renamed",
-          subjectType: "organization",
-          subjectId: acme.id,
-          data: { name: "Acme Labs" },
-        },
-      ],
-    });
-  });
-
-  it("renames only the caller's active organization", async () => {
-    expect((await rename("gina", "Globex Labs")).status).toBe(200);
-    expect(writes).toEqual([`rename:${globex.id}:Globex Labs`]);
-  });
-
-  it("refuses a member as 404, before anything is written or recorded", async () => {
-    const refused = await rename("carol", "Carol's Acme");
-    expect(refused.status).toBe(404);
-    expect({ writes, audited }).toEqual({ writes: [], audited: [] });
-  });
-
-  it("refuses each name the create rules refuse, with its own tag for the field", async () => {
-    const answers = [
-      await rename("alice", "   "),
-      await rename("alice", "a".repeat(65)),
-      await rename("alice", "Acme\u0007"),
-      await rename("alice", "GLOBEX"),
-    ];
-    const bodies = await Promise.all(answers.map((answer) => answer.json()));
-    expect({
-      statuses: answers.map((answer) => answer.status),
-      tags: bodies.map((body: { _tag: string }) => body._tag),
-    }).toEqual({
-      statuses: [422, 422, 422, 409],
-      tags: [
-        "OrganizationNameEmpty",
-        "OrganizationNameNotAllowed",
-        "OrganizationNameNotAllowed",
-        "OrganizationNameTaken",
-      ],
-    });
-    expect(bodies[3]).toMatchObject({
-      name: "GLOBEX",
-      message: "There's already an organization called GLOBEX. Pick another name.",
-    });
-    expect({ writes, audited }).toEqual({ writes: [], audited: [] });
-  });
-});
-
-describe("removing members, roles and departed members' projects (docs/adr/0003)", () => {
-  it("refuses every owner action to a member as 404, before anything moves", async () => {
-    const statuses = [
-      (await call("carol", "/api/organization/members/alice", { method: "DELETE" })).status,
-      (
-        await call("carol", "/api/organization/members/carol/role", {
-          method: "PUT",
-          body: JSON.stringify({ role: "owner" }),
-        })
-      ).status,
-      (await call("carol", "/api/organization/orphaned-projects")).status,
-      (await call("carol", "/api/organization/projects/p-bob/takeover", { method: "POST" })).status,
-      (await call("carol", "/api/organization/audit")).status,
-    ];
-    expect({ statuses, writes, removals, audited }).toEqual({
-      statuses: [404, 404, 404, 404, 404],
-      writes: [],
-      removals: [],
-      audited: [],
-    });
-  });
-
-  it("an owner removes a member as themselves; the last owner cannot go", async () => {
-    const removed = await call("alice", "/api/organization/members/carol", { method: "DELETE" });
-    expect(removed.status).toBe(200);
-    // The owner learns what the removal could not finish: a key the platform kept, still owed.
-    expect(await removed.json()).toEqual({ sshKeysRemoved: 2, sshKeysOutstanding: 1 });
-    expect(removals).toEqual([{ organizationId: acme.id, userId: "carol", actorUserId: "alice" }]);
-    const stranger = await call("alice", "/api/organization/members/zed", { method: "DELETE" });
-    expect(stranger.status).toBe(404);
-    expect(removals).toHaveLength(1);
-    const last = await call("alice", "/api/organization/members/alice", { method: "DELETE" });
-    expect(last.status).toBe(422);
-    await expect(last.json()).resolves.toMatchObject({ _tag: "OrganizationRejected" });
-  });
-
-  it("a role change is recorded, and demoting the last owner is refused without a record", async () => {
-    const promoted = await call("alice", "/api/organization/members/carol/role", {
-      method: "PUT",
-      body: JSON.stringify({ role: "owner" }),
-    });
-    expect(promoted.status).toBe(200);
-    const demoted = await call("alice", "/api/organization/members/alice/role", {
-      method: "PUT",
-      body: JSON.stringify({ role: "member" }),
-    });
-    expect(demoted.status).toBe(422);
-    expect(roleChanges).toEqual([[acme.id, "carol", "owner"]]);
-    expect(audited).toEqual([
-      {
-        organizationId: acme.id,
-        actorUserId: "alice",
-        action: "member.role_changed",
-        subjectType: "member",
-        subjectId: "carol",
-        data: { role: "owner" },
-      },
-    ]);
-  });
-
-  it("changes a role only in the caller's organization", async () => {
-    const refused = await call("gina", "/api/organization/members/carol/role", {
-      method: "PUT",
-      body: JSON.stringify({ role: "owner" }),
-    });
-    expect(refused.status).toBe(404);
-    expect({ roleChanges, audited }).toEqual({ roleChanges: [], audited: [] });
-    const promoted = await call("gina", "/api/organization/members/george/role", {
-      method: "PUT",
-      body: JSON.stringify({ role: "owner" }),
-    });
-    expect(promoted.status).toBe(200);
-    expect(await promoted.json()).toMatchObject({
-      organizationId: globex.id,
-      userId: "george",
-      role: "owner",
-    });
-    expect(roleChanges).toEqual([[globex.id, "george", "owner"]]);
-    expect(audited).toEqual([
-      {
-        organizationId: globex.id,
-        actorUserId: "gina",
-        action: "member.role_changed",
-        subjectType: "member",
-        subjectId: "george",
-        data: { role: "owner" },
-      },
-    ]);
-  });
-
-  it("lists and takes over only a departed member's project in the owner's organization", async () => {
-    const orphaned = await call("alice", "/api/organization/orphaned-projects");
-    const listed: unknown = await orphaned.json();
-    expect(JSON.stringify(listed)).toContain("p-bob");
-    expect(JSON.stringify(listed)).not.toContain("p-carol");
-    expect(JSON.stringify(listed)).not.toContain("p-elsewhere");
-
-    const stillHere = await call("alice", "/api/organization/projects/p-carol/takeover", {
-      method: "POST",
-    });
-    const elsewhere = await call("alice", "/api/organization/projects/p-elsewhere/takeover", {
-      method: "POST",
-    });
-    expect([stillHere.status, elsewhere.status]).toEqual([422, 404]);
-    expect(writes).toEqual([]);
-
-    const taken = await call("alice", "/api/organization/projects/p-bob/takeover", {
-      method: "POST",
-    });
-    expect(taken.status).toBe(200);
-    expect(writes).toEqual(["setCreatedBy:p-bob:alice"]);
-    expect(audited.map((event) => [event.action, event.subjectId, event.data])).toEqual([
-      ["project.taken_over", "p-bob", { fromUserId: "bob" }],
-    ]);
-  });
-
-  it("lists and takes over a departed member's removed project, so an owner can Restore or purge it", async () => {
-    const orphaned: unknown = await (
-      await call("alice", "/api/organization/orphaned-projects")
-    ).json();
-    expect(JSON.stringify(orphaned)).toContain("p-bob-removed");
-    const taken = await call("alice", "/api/organization/projects/p-bob-removed/takeover", {
-      method: "POST",
-    });
-    expect(taken.status).toBe(200);
-    expect(writes).toEqual(["setCreatedBy:p-bob-removed:alice"]);
-  });
-
-  it("an owner hands a member a reset link; owners and other callers get none", async () => {
-    const byMember = await call("carol", "/api/organization/members/carol/password-reset", {
-      method: "POST",
-    });
-    const forOwner = await call("alice", "/api/organization/members/alice/password-reset", {
-      method: "POST",
-    });
-    const forOperator = await call("alice", "/api/organization/members/olivia/password-reset", {
-      method: "POST",
-    });
-    expect([byMember.status, forOwner.status, forOperator.status]).toEqual([404, 422, 422]);
-    expect(resets).toEqual([]);
-
-    const issued = await call("alice", "/api/organization/members/carol/password-reset", {
-      method: "POST",
-    });
-    expect(issued.status).toBe(200);
-    await expect(issued.json()).resolves.toMatchObject({ path: "/reset#reset-carol" });
-    expect(resets).toEqual(["carol"]);
-    expect(audited.map((event) => [event.action, event.subjectId])).toEqual([
-      ["member.password_reset_issued", "carol"],
-    ]);
-  });
-
-  it("never hands a reset link or an invitation to an access key, which still reads the organization", async () => {
-    const reset = await call("alice:key", "/api/organization/members/carol/password-reset", {
-      method: "POST",
-    });
-    const invitationsBefore = minted.length;
-    const invited = await call("alice:key", "/api/organization/invitations", {
-      method: "POST",
-      body: JSON.stringify({ role: "member" }),
-    });
-    const read = await call("alice:key", "/api/organization");
-    expect([reset.status, invited.status]).toEqual([403, 403]);
-    expect(minted.length).toBe(invitationsBefore);
-    await expect(reset.json()).resolves.toMatchObject({ _tag: "AccessKeyRefused" });
-    expect({ read: read.status, resets, audited }).toEqual({ read: 200, resets: [], audited: [] });
-  });
-
-  it("an owner's access key never changes who owns the organization (docs/adr/0023, decision 11)", async () => {
-    const put = (user: string, member: string, role: string) =>
-      call(user, `/api/organization/members/${member}/role`, {
-        method: "PUT",
-        body: JSON.stringify({ role }),
-      });
-    const refused = [
-      await put("alice:key", "carol", "owner"),
-      await put("alice:key", "owen", "member"),
-      await put("alice:key", "owen", "owner"),
-      await call("alice:key", "/api/organization/members/owen", { method: "DELETE" }),
-    ];
-    const bodies = await Promise.all(refused.map((response) => response.json()));
-    expect({ statuses: refused.map((response) => response.status), bodies }).toEqual({
-      statuses: [403, 403, 403, 403],
-      bodies: refused.map(() => ({
-        _tag: "AccessKeyRefused",
-        message:
-          "An access key cannot change who owns this organization. Sign in to Mend, or use a CLI signed in with mend login.",
-      })),
-    });
-    expect({ roleChanges, removals, audited }).toEqual({
-      roleChanges: [],
-      removals: [],
-      audited: [],
-    });
-
-    const promoted = await put("alice", "carol", "owner");
-    expect(promoted.status).toBe(200);
-    expect(roleChanges).toEqual([[acme.id, "carol", "owner"]]);
-  });
-
-  it("an owner's access key still makes the changes that leave ownership alone", async () => {
-    const kept = await call("alice:key", "/api/organization/members/carol/role", {
-      method: "PUT",
-      body: JSON.stringify({ role: "member" }),
-    });
-    const removed = await call("alice:key", "/api/organization/members/carol", {
-      method: "DELETE",
-    });
-    expect([kept.status, removed.status]).toEqual([200, 200]);
-    expect({ roleChanges, removals }).toEqual({
-      roleChanges: [[acme.id, "carol", "member"]],
-      removals: [{ organizationId: acme.id, userId: "carol", actorUserId: "alice" }],
-    });
-  });
-
-  it("reads audit pages with a bounded limit after the previous page's last event", () => {
-    expect(auditPage(undefined, undefined)).toEqual({ beforeId: null, limit: 50 });
-    expect(auditPage("  ", "5000")).toEqual({ beforeId: null, limit: 200 });
-    expect(auditPage("event-9", "0")).toEqual({ beforeId: "event-9", limit: 1 });
-  });
-});
-
-describe("invitation limits", () => {
-  it("clamps expiry between one day and the maximum", () => {
-    expect(invitationDays(undefined)).toBe(7);
-    expect(invitationDays(0)).toBe(1);
-    expect(invitationDays(90)).toBe(30);
-  });
-
-  it("normalizes an email or names the problem", () => {
-    expect(invitationEmail(undefined)).toEqual({ email: null });
-    expect(invitationEmail("  ")).toEqual({ email: null });
-    expect(invitationEmail(" A@B.io ")).toEqual({ email: "a@b.io" });
-    expect(invitationEmail("nope")).toEqual({ issue: "That does not look like an email address." });
-  });
-});
-
-const fedora = (packages: ReadonlyArray<string>) => ({
-  mode: "family",
-  os: "fedora",
-  packages,
-  shell: "zsh",
-  services: { docker: true },
-});
-const inheritAll = {
-  workspaceImage: null,
-  autoTour: null,
-  autoSuggest: null,
-  autoName: null,
-  autoLand: null,
-  backgroundSessions: null,
-};
-const put = (user: string, path: string, body: unknown) =>
-  call(user, path, { method: "PUT", body: JSON.stringify(body) });
-
-describe("organization defaults (docs/adr/0003, instance-global resources)", () => {
-  it("shows a member what their projects inherit, read-only", async () => {
-    organizationDefaultsStore.set(
-      acme.id,
-      new OrganizationSettings({
-        ...newOrganizationSettings(defaultWorkspaceImage),
-        autoLand: true,
+        );
+        expect(response.status).toBe(200);
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({
+          invitation: { organizationId: globex.id, role: "owner", createdByUserId: "gina" },
+          token: "tok-secret",
+          path: "/join#tok-secret",
+        });
+        expect(minted).toEqual([
+          {
+            organizationId: globex.id,
+            role: "owner",
+            email: null,
+            createdByUserId: "gina",
+            expiresAt: new Date("2026-09-19T10:00:00.000Z"),
+          },
+        ]);
+        expect(audited).toEqual([
+          {
+            organizationId: globex.id,
+            actorUserId: "gina",
+            action: "invitation.created",
+            subjectType: "invitation",
+            subjectId: "inv-1",
+            data: { role: "owner", emailBound: false },
+          },
+        ]);
       }),
     );
-    const response = await call("carol", "/api/organization/settings");
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      // Its starting image is its own copy of the server's, Arch.
-      organization: { ...inheritAll, workspaceImage: { os: "arch" }, autoLand: true },
-      instance: { autoLand: false, autoTour: true },
-      effective: { autoLand: true, autoTour: true },
-      editable: false,
-    });
-    const owner = await call("alice", "/api/organization/settings");
-    await expect(owner.json()).resolves.toMatchObject({ editable: true });
-    expect((await call("dave", "/api/organization/settings")).status).toBe(404);
+
+    it.effect("rejects a malformed email without minting", () =>
+      Effect.gen(function* () {
+        const response = yield* call("alice", "/api/organization/invitations", {
+          method: "POST",
+          body: JSON.stringify({ role: "member", email: "not an address" }),
+        });
+        expect(response.status).toBe(422);
+        expect(writes).toEqual([]);
+      }),
+    );
+
+    it.effect("previews a link without signing in, and without the bound email", () =>
+      Effect.gen(function* () {
+        const preview = (token: string) =>
+          call(null, "/api/invitations/preview", {
+            method: "POST",
+            body: JSON.stringify({ token }),
+          });
+        const response = yield* preview("tok-open");
+        expect(response.status).toBe(200);
+        const body: unknown = yield* Effect.promise(() => response.json());
+        expect(body).toMatchObject({ organizationName: "Acme", role: "member", state: "open" });
+        expect(JSON.stringify(body)).not.toContain("bound@example.invalid");
+        const unknown = yield* preview("nope");
+        expect(unknown.status).toBe(404);
+      }),
+    );
   });
 
-  it("refuses a member's changes as 404, before anything is written or recorded", async () => {
-    const statuses = [
-      (await put("carol", "/api/organization/settings", { ...inheritAll, autoLand: true })).status,
-      (
-        await put("carol", "/api/organization/settings/workspace-environment", {
-          workspaceImage: fedora(["jq"]),
-        })
-      ).status,
-    ];
-    expect({ statuses, writes, audited, reconciled }).toEqual({
-      statuses: [404, 404],
-      writes: [],
-      audited: [],
-      reconciled: [],
-    });
+  describe("an owner renames their organization (route PR 45, S15)", () => {
+    const rename = (user: string, name: string) =>
+      call(user, "/api/organization/name", { method: "PUT", body: JSON.stringify({ name }) });
+
+    it.effect(
+      "renames the owner's own organization, trimmed, and records it as the operator's rename does",
+      () =>
+        Effect.gen(function* () {
+          const renamed = yield* rename("alice", "  Acme Labs  ");
+          expect(renamed.status).toBe(200);
+          yield* Effect.promise(() =>
+            expect(renamed.json()).resolves.toMatchObject({ id: acme.id, name: "Acme Labs" }),
+          );
+          expect({ writes, audited }).toEqual({
+            writes: [`rename:${acme.id}:Acme Labs`],
+            audited: [
+              {
+                organizationId: acme.id,
+                actorUserId: "alice",
+                action: "organization.renamed",
+                subjectType: "organization",
+                subjectId: acme.id,
+                data: { name: "Acme Labs" },
+              },
+            ],
+          });
+        }),
+    );
+
+    it.effect("renames only the caller's active organization", () =>
+      Effect.gen(function* () {
+        expect((yield* rename("gina", "Globex Labs")).status).toBe(200);
+        expect(writes).toEqual([`rename:${globex.id}:Globex Labs`]);
+      }),
+    );
+
+    it.effect("refuses a member as 404, before anything is written or recorded", () =>
+      Effect.gen(function* () {
+        const refused = yield* rename("carol", "Carol's Acme");
+        expect(refused.status).toBe(404);
+        expect({ writes, audited }).toEqual({ writes: [], audited: [] });
+      }),
+    );
+
+    it.effect("refuses each name the create rules refuse, with its own tag for the field", () =>
+      Effect.gen(function* () {
+        const answers = [
+          yield* rename("alice", "   "),
+          yield* rename("alice", "a".repeat(65)),
+          yield* rename("alice", "Acme\u0007"),
+          yield* rename("alice", "GLOBEX"),
+        ];
+        const bodies = yield* Effect.promise(() =>
+          Promise.all(answers.map((answer) => answer.json())),
+        );
+        expect({
+          statuses: answers.map((answer) => answer.status),
+          tags: bodies.map((body: { _tag: string }) => body._tag),
+        }).toEqual({
+          statuses: [422, 422, 422, 409],
+          tags: [
+            "OrganizationNameEmpty",
+            "OrganizationNameNotAllowed",
+            "OrganizationNameNotAllowed",
+            "OrganizationNameTaken",
+          ],
+        });
+        expect(bodies[3]).toMatchObject({
+          name: "GLOBEX",
+          message: "There's already an organization called GLOBEX. Pick another name.",
+        });
+        expect({ writes, audited }).toEqual({ writes: [], audited: [] });
+      }),
+    );
   });
 
-  it("an owner sets values over the instance; each change is recorded once", async () => {
-    const response = await put("alice", "/api/organization/settings", {
-      ...inheritAll,
-      autoLand: true,
-      autoTour: false,
-      workspaceImage: fedora(["jq", "ripgrep"]),
-    });
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      organization: {
-        autoLand: true,
-        autoTour: false,
-        autoName: null,
-        workspaceImage: { os: "fedora", packages: ["jq-canonical", "ripgrep-canonical"] },
-      },
-      effective: { autoLand: true, autoTour: false, autoName: true },
-      editable: true,
-    });
-    expect(audited.map((event) => [event.action, event.subjectType, event.data])).toEqual([
-      [
-        "organization.settings_changed",
-        "organization",
-        { workspaceImage: "fedora · 2 packages", autoTour: false, autoLand: true },
-      ],
-    ]);
-    // A new starting image is for new projects: Carol's keeps its own copy, and its standbys.
-    expect(reconciled).toEqual([]);
+  describe("removing members, roles and departed members' projects (docs/adr/0003)", () => {
+    it.effect("refuses every owner action to a member as 404, before anything moves", () =>
+      Effect.gen(function* () {
+        const statuses = [
+          (yield* call("carol", "/api/organization/members/alice", { method: "DELETE" })).status,
+          (yield* call("carol", "/api/organization/members/carol/role", {
+            method: "PUT",
+            body: JSON.stringify({ role: "owner" }),
+          })).status,
+          (yield* call("carol", "/api/organization/orphaned-projects")).status,
+          (yield* call("carol", "/api/organization/projects/p-bob/takeover", { method: "POST" }))
+            .status,
+          (yield* call("carol", "/api/organization/audit")).status,
+        ];
+        expect({ statuses, writes, removals, audited }).toEqual({
+          statuses: [404, 404, 404, 404, 404],
+          writes: [],
+          removals: [],
+          audited: [],
+        });
+      }),
+    );
 
-    // Saving the same values again changes nothing, so nothing is recorded.
-    const again = await put("alice", "/api/organization/settings", {
-      ...inheritAll,
-      autoLand: true,
-      autoTour: false,
-      workspaceImage: fedora(["jq-canonical", "ripgrep-canonical"]),
-    });
-    expect(again.status).toBe(200);
-    expect(audited).toHaveLength(1);
-    expect(reconciled).toEqual([]);
+    it.effect("an owner removes a member as themselves; the last owner cannot go", () =>
+      Effect.gen(function* () {
+        const removed = yield* call("alice", "/api/organization/members/carol", {
+          method: "DELETE",
+        });
+        expect(removed.status).toBe(200);
+        // The owner learns what the removal could not finish: a key the platform kept, still owed.
+        expect(yield* Effect.promise(() => removed.json())).toEqual({
+          sshKeysRemoved: 2,
+          sshKeysOutstanding: 1,
+        });
+        expect(removals).toEqual([
+          { organizationId: acme.id, userId: "carol", actorUserId: "alice" },
+        ]);
+        const stranger = yield* call("alice", "/api/organization/members/zed", {
+          method: "DELETE",
+        });
+        expect(stranger.status).toBe(404);
+        expect(removals).toHaveLength(1);
+        const last = yield* call("alice", "/api/organization/members/alice", { method: "DELETE" });
+        expect(last.status).toBe(422);
+        yield* Effect.promise(() =>
+          expect(last.json()).resolves.toMatchObject({ _tag: "OrganizationRejected" }),
+        );
+      }),
+    );
+
+    it.effect(
+      "a role change is recorded, and demoting the last owner is refused without a record",
+      () =>
+        Effect.gen(function* () {
+          const promoted = yield* call("alice", "/api/organization/members/carol/role", {
+            method: "PUT",
+            body: JSON.stringify({ role: "owner" }),
+          });
+          expect(promoted.status).toBe(200);
+          const demoted = yield* call("alice", "/api/organization/members/alice/role", {
+            method: "PUT",
+            body: JSON.stringify({ role: "member" }),
+          });
+          expect(demoted.status).toBe(422);
+          expect(roleChanges).toEqual([[acme.id, "carol", "owner"]]);
+          expect(audited).toEqual([
+            {
+              organizationId: acme.id,
+              actorUserId: "alice",
+              action: "member.role_changed",
+              subjectType: "member",
+              subjectId: "carol",
+              data: { role: "owner" },
+            },
+          ]);
+        }),
+    );
+
+    it.effect("changes a role only in the caller's organization", () =>
+      Effect.gen(function* () {
+        const refused = yield* call("gina", "/api/organization/members/carol/role", {
+          method: "PUT",
+          body: JSON.stringify({ role: "owner" }),
+        });
+        expect(refused.status).toBe(404);
+        expect({ roleChanges, audited }).toEqual({ roleChanges: [], audited: [] });
+        const promoted = yield* call("gina", "/api/organization/members/george/role", {
+          method: "PUT",
+          body: JSON.stringify({ role: "owner" }),
+        });
+        expect(promoted.status).toBe(200);
+        expect(yield* Effect.promise(() => promoted.json())).toMatchObject({
+          organizationId: globex.id,
+          userId: "george",
+          role: "owner",
+        });
+        expect(roleChanges).toEqual([[globex.id, "george", "owner"]]);
+        expect(audited).toEqual([
+          {
+            organizationId: globex.id,
+            actorUserId: "gina",
+            action: "member.role_changed",
+            subjectType: "member",
+            subjectId: "george",
+            data: { role: "owner" },
+          },
+        ]);
+      }),
+    );
+
+    it.effect(
+      "lists and takes over only a departed member's project in the owner's organization",
+      () =>
+        Effect.gen(function* () {
+          const orphaned = yield* call("alice", "/api/organization/orphaned-projects");
+          const listed: unknown = yield* Effect.promise(() => orphaned.json());
+          expect(JSON.stringify(listed)).toContain("p-bob");
+          expect(JSON.stringify(listed)).not.toContain("p-carol");
+          expect(JSON.stringify(listed)).not.toContain("p-elsewhere");
+
+          const stillHere = yield* call("alice", "/api/organization/projects/p-carol/takeover", {
+            method: "POST",
+          });
+          const elsewhere = yield* call(
+            "alice",
+            "/api/organization/projects/p-elsewhere/takeover",
+            {
+              method: "POST",
+            },
+          );
+          expect([stillHere.status, elsewhere.status]).toEqual([422, 404]);
+          expect(writes).toEqual([]);
+
+          const taken = yield* call("alice", "/api/organization/projects/p-bob/takeover", {
+            method: "POST",
+          });
+          expect(taken.status).toBe(200);
+          expect(writes).toEqual(["setCreatedBy:p-bob:alice"]);
+          expect(audited.map((event) => [event.action, event.subjectId, event.data])).toEqual([
+            ["project.taken_over", "p-bob", { fromUserId: "bob" }],
+          ]);
+        }),
+    );
+
+    it.effect(
+      "lists and takes over a departed member's removed project, so an owner can Restore or purge it",
+      () =>
+        Effect.gen(function* () {
+          const orphaned: unknown = yield* call(
+            "alice",
+            "/api/organization/orphaned-projects",
+          ).pipe(Effect.flatMap((response) => Effect.promise(() => response.json())));
+          expect(JSON.stringify(orphaned)).toContain("p-bob-removed");
+          const taken = yield* call("alice", "/api/organization/projects/p-bob-removed/takeover", {
+            method: "POST",
+          });
+          expect(taken.status).toBe(200);
+          expect(writes).toEqual(["setCreatedBy:p-bob-removed:alice"]);
+        }),
+    );
+
+    it.effect("an owner hands a member a reset link; owners and other callers get none", () =>
+      Effect.gen(function* () {
+        const byMember = yield* call("carol", "/api/organization/members/carol/password-reset", {
+          method: "POST",
+        });
+        const forOwner = yield* call("alice", "/api/organization/members/alice/password-reset", {
+          method: "POST",
+        });
+        const forOperator = yield* call(
+          "alice",
+          "/api/organization/members/olivia/password-reset",
+          {
+            method: "POST",
+          },
+        );
+        expect([byMember.status, forOwner.status, forOperator.status]).toEqual([404, 422, 422]);
+        expect(resets).toEqual([]);
+
+        const issued = yield* call("alice", "/api/organization/members/carol/password-reset", {
+          method: "POST",
+        });
+        expect(issued.status).toBe(200);
+        yield* Effect.promise(() =>
+          expect(issued.json()).resolves.toMatchObject({ path: "/reset#reset-carol" }),
+        );
+        expect(resets).toEqual(["carol"]);
+        expect(audited.map((event) => [event.action, event.subjectId])).toEqual([
+          ["member.password_reset_issued", "carol"],
+        ]);
+      }),
+    );
+
+    it.effect(
+      "never hands a reset link or an invitation to an access key, which still reads the organization",
+      () =>
+        Effect.gen(function* () {
+          const reset = yield* call("alice:key", "/api/organization/members/carol/password-reset", {
+            method: "POST",
+          });
+          const invitationsBefore = minted.length;
+          const invited = yield* call("alice:key", "/api/organization/invitations", {
+            method: "POST",
+            body: JSON.stringify({ role: "member" }),
+          });
+          const read = yield* call("alice:key", "/api/organization");
+          expect([reset.status, invited.status]).toEqual([403, 403]);
+          expect(minted.length).toBe(invitationsBefore);
+          yield* Effect.promise(() =>
+            expect(reset.json()).resolves.toMatchObject({ _tag: "AccessKeyRefused" }),
+          );
+          expect({ read: read.status, resets, audited }).toEqual({
+            read: 200,
+            resets: [],
+            audited: [],
+          });
+        }),
+    );
+
+    it.effect(
+      "an owner's access key never changes who owns the organization (docs/adr/0023, decision 11)",
+      () =>
+        Effect.gen(function* () {
+          const put = (user: string, member: string, role: string) =>
+            call(user, `/api/organization/members/${member}/role`, {
+              method: "PUT",
+              body: JSON.stringify({ role }),
+            });
+          const refused = [
+            yield* put("alice:key", "carol", "owner"),
+            yield* put("alice:key", "owen", "member"),
+            yield* put("alice:key", "owen", "owner"),
+            yield* call("alice:key", "/api/organization/members/owen", { method: "DELETE" }),
+          ];
+          const bodies = yield* Effect.promise(() =>
+            Promise.all(refused.map((response) => response.json())),
+          );
+          expect({ statuses: refused.map((response) => response.status), bodies }).toEqual({
+            statuses: [403, 403, 403, 403],
+            bodies: refused.map(() => ({
+              _tag: "AccessKeyRefused",
+              message:
+                "An access key cannot change who owns this organization. Sign in to Mend, or use a CLI signed in with mend login.",
+            })),
+          });
+          expect({ roleChanges, removals, audited }).toEqual({
+            roleChanges: [],
+            removals: [],
+            audited: [],
+          });
+
+          const promoted = yield* put("alice", "carol", "owner");
+          expect(promoted.status).toBe(200);
+          expect(roleChanges).toEqual([[acme.id, "carol", "owner"]]);
+        }),
+    );
+
+    it.effect("an owner's access key still makes the changes that leave ownership alone", () =>
+      Effect.gen(function* () {
+        const kept = yield* call("alice:key", "/api/organization/members/carol/role", {
+          method: "PUT",
+          body: JSON.stringify({ role: "member" }),
+        });
+        const removed = yield* call("alice:key", "/api/organization/members/carol", {
+          method: "DELETE",
+        });
+        expect([kept.status, removed.status]).toEqual([200, 200]);
+        expect({ roleChanges, removals }).toEqual({
+          roleChanges: [[acme.id, "carol", "member"]],
+          removals: [{ organizationId: acme.id, userId: "carol", actorUserId: "alice" }],
+        });
+      }),
+    );
+
+    it.effect("reads audit pages with a bounded limit after the previous page's last event", () =>
+      Effect.sync(() => {
+        expect(auditPage(undefined, undefined)).toEqual({ beforeId: null, limit: 50 });
+        expect(auditPage("  ", "5000")).toEqual({ beforeId: null, limit: 200 });
+        expect(auditPage("event-9", "0")).toEqual({ beforeId: "event-9", limit: 1 });
+      }),
+    );
   });
 
-  it("refuses a whole save whose workspace packages do not resolve, writing nothing", async () => {
-    const response = await put("alice", "/api/organization/settings", {
-      ...inheritAll,
-      autoLand: true,
-      workspaceImage: fedora(["jq", "nope"]),
-    });
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toMatchObject({
-      _tag: "SettingsFailure",
-      message: "Workspace packages did not resolve for fedora: nope (not-found).",
-    });
-    expect({ writes, audited }).toEqual({ writes: [], audited: [] });
+  describe("invitation limits", () => {
+    it.effect("clamps expiry between one day and the maximum", () =>
+      Effect.sync(() => {
+        expect(invitationDays(undefined)).toBe(7);
+        expect(invitationDays(0)).toBe(1);
+        expect(invitationDays(90)).toBe(30);
+      }),
+    );
+
+    it.effect("normalizes an email or names the problem", () =>
+      Effect.sync(() => {
+        expect(invitationEmail(undefined)).toEqual({ email: null });
+        expect(invitationEmail("  ")).toEqual({ email: null });
+        expect(invitationEmail(" A@B.io ")).toEqual({ email: "a@b.io" });
+        expect(invitationEmail("nope")).toEqual({
+          issue: "That does not look like an email address.",
+        });
+      }),
+    );
   });
 
-  it("saves the starting image alone, reports rejections, and copies the server's for an old client's null", async () => {
-    const rejected = await put("alice", "/api/organization/settings/workspace-environment", {
-      workspaceImage: fedora(["nope"]),
-    });
-    expect(rejected.status).toBe(200);
-    await expect(rejected.json()).resolves.toMatchObject({
-      saved: false,
-      settings: { organization: { workspaceImage: { os: "arch" } } },
-      // Validation includes the packages Mend adds to every image even when a configured one is
-      // rejected: the Doppler CLI and the Postgres and Redis clients.
-      resolutions: [
-        { requested: "nope", status: "not-found" },
-        { requested: "doppler", status: "resolved", canonicalId: "doppler-canonical" },
-        { requested: "postgresql-client", status: "resolved" },
-        { requested: "redis-cli", status: "resolved" },
-      ],
-    });
-    expect(writes).toEqual([]);
-
-    const saved = await put("alice", "/api/organization/settings/workspace-environment", {
-      workspaceImage: fedora(["jq"]),
-    });
-    await expect(saved.json()).resolves.toMatchObject({
-      saved: true,
-      settings: {
-        organization: { workspaceImage: { packages: ["jq-canonical"] } },
-        effective: { workspaceImage: { os: "fedora" } },
-      },
-    });
-
-    // A client from before SLNT-1155 sends null to follow the instance: Acme gets its own copy of
-    // the server's image, Mend's default Arch, not a link to it.
-    const inherited = await put("alice", "/api/organization/settings/workspace-environment", {
-      workspaceImage: null,
-    });
-    await expect(inherited.json()).resolves.toMatchObject({
-      saved: true,
-      settings: {
-        organization: { workspaceImage: { os: "arch" } },
-        effective: { workspaceImage: { os: "arch" } },
-      },
-    });
-    expect(audited.map((event) => event.data)).toEqual([
-      { workspaceImage: "fedora · 1 package" },
-      { workspaceImage: expect.stringMatching(/^arch · \d+ packages$/) },
-    ]);
-    expect(reconciled).toEqual([]);
-  });
-});
-
-describe("where an organization's sessions run (SLNT-794)", () => {
-  const runtimeOf = async (user: string): Promise<unknown> => {
-    const body: unknown = await (await call(user, "/api/organization/settings")).json();
-    return Predicate.isObject(body) ? body["sessionRuntime"] : undefined;
+  const inheritAll = {
+    workspaceImage: null,
+    autoTour: null,
+    autoSuggest: null,
+    autoName: null,
+    autoLand: null,
+    backgroundSessions: null,
   };
+  const put = (user: string, path: string, body: unknown) =>
+    call(user, path, { method: "PUT", body: JSON.stringify(body) });
 
-  it("an owner chooses among what the server offers; the other organization is unaffected", async () => {
-    expect(await runtimeOf("alice")).toEqual({
-      chosen: null,
-      effective: "docker",
-      offered: ["docker", "boat"],
-      serverDefault: "docker",
-    });
-    const response = await put("alice", "/api/organization/settings/session-runtime", {
-      sessionRuntime: "boat",
-    });
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      sessionRuntime: { chosen: "boat", effective: "boat" },
-      editable: true,
-    });
-    expect(audited.map((event) => [event.action, event.organizationId, event.data])).toEqual([
-      ["organization.settings_changed", acme.id, { sessionRuntime: "boat" }],
-    ]);
-    // Standbys were built for Docker; Carol's project keeps some, so they rewarm.
-    expect(reconciled).toEqual(["p-carol"]);
-    // A member reads the choice; Globex, another organization, still gets the server's default.
-    expect(await runtimeOf("carol")).toMatchObject({ chosen: "boat", effective: "boat" });
-    expect(await runtimeOf("gina")).toMatchObject({ chosen: null, effective: "docker" });
+  describe("organization defaults (docs/adr/0003, instance-global resources)", () => {
+    it.effect("shows a member what their projects inherit, read-only", () =>
+      Effect.gen(function* () {
+        organizationDefaultsStore.set(
+          acme.id,
+          new OrganizationSettings({
+            ...newOrganizationSettings(defaultWorkspaceImage),
+            autoLand: true,
+          }),
+        );
+        const response = yield* call("carol", "/api/organization/settings");
+        expect(response.status).toBe(200);
+        yield* Effect.promise(() =>
+          expect(response.json()).resolves.toMatchObject({
+            // Its starting image is its own copy of the server's, Arch.
+            organization: { ...inheritAll, workspaceImage: { os: "arch" }, autoLand: true },
+            instance: { autoLand: false, autoTour: true },
+            effective: { autoLand: true, autoTour: true },
+            editable: false,
+          }),
+        );
+        const owner = yield* call("alice", "/api/organization/settings");
+        yield* Effect.promise(() =>
+          expect(owner.json()).resolves.toMatchObject({ editable: true }),
+        );
+        expect((yield* call("dave", "/api/organization/settings")).status).toBe(404);
+      }),
+    );
 
-    // Choosing it again changes nothing, so nothing is recorded; null follows the server again.
-    await put("alice", "/api/organization/settings/session-runtime", { sessionRuntime: "boat" });
-    expect(audited).toHaveLength(1);
-    const back = await put("alice", "/api/organization/settings/session-runtime", {
-      sessionRuntime: null,
-    });
-    await expect(back.json()).resolves.toMatchObject({
-      sessionRuntime: { chosen: null, effective: "docker" },
-    });
-    expect(audited.at(-1)?.data).toEqual({ sessionRuntime: null });
+    it.effect("refuses a member's changes as 404, before anything is written or recorded", () =>
+      Effect.gen(function* () {
+        const statuses = [
+          (yield* put("carol", "/api/organization/settings", { ...inheritAll, autoLand: true }))
+            .status,
+          (yield* put("carol", "/api/organization/settings/workspace-environment", {
+            workspaceImage: fedora(["jq"]),
+          })).status,
+        ];
+        expect({ statuses, writes, audited, reconciled }).toEqual({
+          statuses: [404, 404],
+          writes: [],
+          audited: [],
+          reconciled: [],
+        });
+      }),
+    );
+
+    it.effect("an owner sets values over the instance; each change is recorded once", () =>
+      Effect.gen(function* () {
+        const response = yield* put("alice", "/api/organization/settings", {
+          ...inheritAll,
+          autoLand: true,
+          autoTour: false,
+          workspaceImage: fedora(["jq", "ripgrep"]),
+        });
+        expect(response.status).toBe(200);
+        yield* Effect.promise(() =>
+          expect(response.json()).resolves.toMatchObject({
+            organization: {
+              autoLand: true,
+              autoTour: false,
+              autoName: null,
+              workspaceImage: { os: "fedora", packages: ["jq-canonical", "ripgrep-canonical"] },
+            },
+            effective: { autoLand: true, autoTour: false, autoName: true },
+            editable: true,
+          }),
+        );
+        expect(audited.map((event) => [event.action, event.subjectType, event.data])).toEqual([
+          [
+            "organization.settings_changed",
+            "organization",
+            { workspaceImage: "fedora · 2 packages", autoTour: false, autoLand: true },
+          ],
+        ]);
+        // A new starting image is for new projects: Carol's keeps its own copy, and its standbys.
+        expect(reconciled).toEqual([]);
+
+        // Saving the same values again changes nothing, so nothing is recorded.
+        const again = yield* put("alice", "/api/organization/settings", {
+          ...inheritAll,
+          autoLand: true,
+          autoTour: false,
+          workspaceImage: fedora(["jq-canonical", "ripgrep-canonical"]),
+        });
+        expect(again.status).toBe(200);
+        expect(audited).toHaveLength(1);
+        expect(reconciled).toEqual([]);
+      }),
+    );
+
+    it.effect("refuses a whole save whose workspace packages do not resolve, writing nothing", () =>
+      Effect.gen(function* () {
+        const response = yield* put("alice", "/api/organization/settings", {
+          ...inheritAll,
+          autoLand: true,
+          workspaceImage: fedora(["jq", "nope"]),
+        });
+        expect(response.status).toBe(422);
+        yield* Effect.promise(() =>
+          expect(response.json()).resolves.toMatchObject({
+            _tag: "SettingsFailure",
+            message: "Workspace packages did not resolve for fedora: nope (not-found).",
+          }),
+        );
+        expect({ writes, audited }).toEqual({ writes: [], audited: [] });
+      }),
+    );
+
+    it.effect(
+      "saves the starting image alone, reports rejections, and copies the server's for an old client's null",
+      () =>
+        Effect.gen(function* () {
+          const rejected = yield* put("alice", "/api/organization/settings/workspace-environment", {
+            workspaceImage: fedora(["nope"]),
+          });
+          expect(rejected.status).toBe(200);
+          yield* Effect.promise(() =>
+            expect(rejected.json()).resolves.toMatchObject({
+              saved: false,
+              settings: { organization: { workspaceImage: { os: "arch" } } },
+              // Validation includes the packages Mend adds to every image even when a configured one is
+              // rejected: the Doppler CLI and the Postgres and Redis clients.
+              resolutions: [
+                { requested: "nope", status: "not-found" },
+                { requested: "doppler", status: "resolved", canonicalId: "doppler-canonical" },
+                { requested: "postgresql-client", status: "resolved" },
+                { requested: "redis-cli", status: "resolved" },
+              ],
+            }),
+          );
+          expect(writes).toEqual([]);
+
+          const saved = yield* put("alice", "/api/organization/settings/workspace-environment", {
+            workspaceImage: fedora(["jq"]),
+          });
+          yield* Effect.promise(() =>
+            expect(saved.json()).resolves.toMatchObject({
+              saved: true,
+              settings: {
+                organization: { workspaceImage: { packages: ["jq-canonical"] } },
+                effective: { workspaceImage: { os: "fedora" } },
+              },
+            }),
+          );
+
+          // A client from before SLNT-1155 sends null to follow the instance: Acme gets its own copy of
+          // the server's image, Mend's default Arch, not a link to it.
+          const inherited = yield* put(
+            "alice",
+            "/api/organization/settings/workspace-environment",
+            {
+              workspaceImage: null,
+            },
+          );
+          yield* Effect.promise(() =>
+            expect(inherited.json()).resolves.toMatchObject({
+              saved: true,
+              settings: {
+                organization: { workspaceImage: { os: "arch" } },
+                effective: { workspaceImage: { os: "arch" } },
+              },
+            }),
+          );
+          expect(audited.map((event) => event.data)).toEqual([
+            { workspaceImage: "fedora · 1 package" },
+            { workspaceImage: expect.stringMatching(/^arch · \d+ packages$/) },
+          ]);
+          expect(reconciled).toEqual([]);
+        }),
+    );
   });
 
-  it("refuses a member's choice as 404, before anything is written or recorded", async () => {
-    const response = await put("carol", "/api/organization/settings/session-runtime", {
-      sessionRuntime: "boat",
+  describe("where an organization's sessions run (SLNT-794)", () => {
+    const runtimeOf = Effect.fn(function* (user: string) {
+      const body: unknown = yield* call(user, "/api/organization/settings").pipe(
+        Effect.flatMap((response) => Effect.promise(() => response.json())),
+      );
+      return Predicate.isObject(body) ? body["sessionRuntime"] : undefined;
     });
-    expect({ status: response.status, writes, audited, reconciled }).toEqual({
-      status: 404,
-      writes: [],
-      audited: [],
-      reconciled: [],
-    });
+
+    it.effect(
+      "an owner chooses among what the server offers; the other organization is unaffected",
+      () =>
+        Effect.gen(function* () {
+          expect(yield* runtimeOf("alice")).toEqual({
+            chosen: null,
+            effective: "docker",
+            offered: ["docker", "boat"],
+            serverDefault: "docker",
+          });
+          const response = yield* put("alice", "/api/organization/settings/session-runtime", {
+            sessionRuntime: "boat",
+          });
+          expect(response.status).toBe(200);
+          yield* Effect.promise(() =>
+            expect(response.json()).resolves.toMatchObject({
+              sessionRuntime: { chosen: "boat", effective: "boat" },
+              editable: true,
+            }),
+          );
+          expect(audited.map((event) => [event.action, event.organizationId, event.data])).toEqual([
+            ["organization.settings_changed", acme.id, { sessionRuntime: "boat" }],
+          ]);
+          // Standbys were built for Docker; Carol's project keeps some, so they rewarm.
+          expect(reconciled).toEqual(["p-carol"]);
+          // A member reads the choice; Globex, another organization, still gets the server's default.
+          expect(yield* runtimeOf("carol")).toMatchObject({ chosen: "boat", effective: "boat" });
+          expect(yield* runtimeOf("gina")).toMatchObject({ chosen: null, effective: "docker" });
+
+          // Choosing it again changes nothing, so nothing is recorded; null follows the server again.
+          yield* put("alice", "/api/organization/settings/session-runtime", {
+            sessionRuntime: "boat",
+          });
+          expect(audited).toHaveLength(1);
+          const back = yield* put("alice", "/api/organization/settings/session-runtime", {
+            sessionRuntime: null,
+          });
+          yield* Effect.promise(() =>
+            expect(back.json()).resolves.toMatchObject({
+              sessionRuntime: { chosen: null, effective: "docker" },
+            }),
+          );
+          expect(audited.at(-1)?.data).toEqual({ sessionRuntime: null });
+        }),
+    );
+
+    it.effect("refuses a member's choice as 404, before anything is written or recorded", () =>
+      Effect.gen(function* () {
+        const response = yield* put("carol", "/api/organization/settings/session-runtime", {
+          sessionRuntime: "boat",
+        });
+        expect({ status: response.status, writes, audited, reconciled }).toEqual({
+          status: 404,
+          writes: [],
+          audited: [],
+          reconciled: [],
+        });
+      }),
+    );
+
+    it.effect("offers a server set up the old way its one runtime, and refuses any other", () =>
+      Effect.gen(function* () {
+        deployment.sessionRuntimes = new SessionRuntimeOffer({
+          offered: ["docker"],
+          default: "docker",
+        });
+        expect(yield* runtimeOf("alice")).toEqual({
+          chosen: null,
+          effective: "docker",
+          offered: ["docker"],
+          serverDefault: "docker",
+        });
+        const response = yield* put("alice", "/api/organization/settings/session-runtime", {
+          sessionRuntime: "boat",
+        });
+        expect(response.status).toBe(422);
+        yield* Effect.promise(() =>
+          expect(response.json()).resolves.toMatchObject({
+            _tag: "SettingsFailure",
+            message: expect.stringContaining("does not offer Boat"),
+          }),
+        );
+        expect({ writes, audited }).toEqual({ writes: [], audited: [] });
+      }),
+    );
+
+    it.effect(
+      "follows the server's default when it stops offering what the organization chose",
+      () =>
+        Effect.gen(function* () {
+          runtimeChoices.set(acme.id, "boat");
+          deployment.sessionRuntimes = new SessionRuntimeOffer({
+            offered: ["docker"],
+            default: "docker",
+          });
+          expect(yield* runtimeOf("alice")).toMatchObject({ chosen: "boat", effective: "docker" });
+        }),
+    );
+
+    it.effect("leaves the choice to Sealant on Kubernetes with no offer", () =>
+      Effect.gen(function* () {
+        deployment.sessionRuntimes = null;
+        expect(yield* runtimeOf("alice")).toEqual({
+          chosen: null,
+          effective: null,
+          offered: [],
+          serverDefault: null,
+        });
+        const response = yield* put("alice", "/api/organization/settings/session-runtime", {
+          sessionRuntime: "docker",
+        });
+        expect(response.status).toBe(422);
+      }),
+    );
   });
 
-  it("offers a server set up the old way its one runtime, and refuses any other", async () => {
-    deployment.sessionRuntimes = new SessionRuntimeOffer({
-      offered: ["docker"],
-      default: "docker",
-    });
-    expect(await runtimeOf("alice")).toEqual({
-      chosen: null,
-      effective: "docker",
-      offered: ["docker"],
-      serverDefault: "docker",
-    });
-    const response = await put("alice", "/api/organization/settings/session-runtime", {
-      sessionRuntime: "boat",
-    });
-    expect(response.status).toBe(422);
-    await expect(response.json()).resolves.toMatchObject({
-      _tag: "SettingsFailure",
-      message: expect.stringContaining("does not offer Boat"),
-    });
-    expect({ writes, audited }).toEqual({ writes: [], audited: [] });
-  });
-
-  it("follows the server's default when it stops offering what the organization chose", async () => {
-    runtimeChoices.set(acme.id, "boat");
-    deployment.sessionRuntimes = new SessionRuntimeOffer({
-      offered: ["docker"],
-      default: "docker",
-    });
-    expect(await runtimeOf("alice")).toMatchObject({ chosen: "boat", effective: "docker" });
-  });
-
-  it("leaves the choice to Sealant on Kubernetes with no offer", async () => {
-    deployment.sessionRuntimes = null;
-    expect(await runtimeOf("alice")).toEqual({
-      chosen: null,
-      effective: null,
-      offered: [],
-      serverDefault: null,
-    });
-    const response = await put("alice", "/api/organization/settings/session-runtime", {
-      sessionRuntime: "docker",
-    });
-    expect(response.status).toBe(422);
-  });
-});
-
-it("only organization owners read resource archives", async () => {
-  const member = await call("carol", "/api/organization/resource-archives");
-  expect(member.status).toBe(404);
-  expect(writes).not.toContain("archives");
-  const owner = await call("alice", "/api/organization/resource-archives");
-  expect(owner.status).toBe(200);
-  expect(await owner.json()).toEqual([]);
-  expect(writes).toContain("archives");
+  it.effect("only organization owners read resource archives", () =>
+    Effect.gen(function* () {
+      const member = yield* call("carol", "/api/organization/resource-archives");
+      expect(member.status).toBe(404);
+      expect(writes).not.toContain("archives");
+      const owner = yield* call("alice", "/api/organization/resource-archives");
+      expect(owner.status).toBe(200);
+      expect(yield* Effect.promise(() => owner.json())).toEqual([]);
+      expect(writes).toContain("archives");
+    }),
+  );
 });

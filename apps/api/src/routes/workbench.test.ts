@@ -88,10 +88,11 @@ import {
   type StoreServices,
 } from "@mend/store";
 import { storeMock } from "@mend/store/test-store";
-import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
+import { it } from "@mend/test-ci/effect-vitest";
+import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { describe, expect, it } from "vitest";
+import { describe, expect } from "vitest";
 
 import { ProjectAccess } from "../access.ts";
 import { Adoptions } from "../adoptions.ts";
@@ -507,7 +508,7 @@ const makeWorld = (
 });
 
 /** Any route of the group, answered with the raw body of a 200; `overrides` win over the mocks. */
-const requestRoute = async (
+const requestRoute = Effect.fn(function* (
   world: TestWorld,
   path: string,
   authorization: string | null = AUTHORIZATION,
@@ -518,7 +519,7 @@ const requestRoute = async (
     Layer.mock(JobRunner, {}),
     storeMock({}),
   ),
-): Promise<{ readonly response: Response; readonly body: unknown }> => {
+) {
   const projectRouteDependencies = ProjectAccess.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
@@ -543,177 +544,191 @@ const requestRoute = async (
     ),
     errorBoundary({ mode: "redacted" }),
   ).pipe(Layer.provide(HttpServer.layerServices));
-  const dependenciesRuntime = ManagedRuntime.make(projectRouteDependencies);
+  const context = yield* Layer.build(projectRouteDependencies);
   const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
 
-  try {
-    const requestContext = await dependenciesRuntime.runPromise(
-      Effect.context<ProjectRouteServices>(),
-    );
-    const headers = new Headers(init.headers);
-    if (authorization !== null) headers.set("authorization", authorization);
-    if (init.body !== undefined && !headers.has("content-type")) {
-      headers.set("content-type", "application/json");
-    }
-    const response = await handler(
-      new Request(`http://api.internal${path}`, { ...init, headers }),
-      requestContext,
-    );
-    if (response.status !== 200) return { response, body: null };
-    const body: unknown = await response.json();
-    return { response, body };
-  } finally {
-    await dispose();
-    await dependenciesRuntime.dispose();
+  yield* Effect.addFinalizer(() => Effect.promise(() => dispose()));
+  const headers = new Headers(init.headers);
+  if (authorization !== null) headers.set("authorization", authorization);
+  if (init.body !== undefined && !headers.has("content-type")) {
+    headers.set("content-type", "application/json");
   }
-};
+  const response = yield* Effect.promise(() =>
+    handler(new Request(`http://api.internal${path}`, { ...init, headers }), context),
+  );
+  if (response.status !== 200) return { response, body: null };
+  const body: unknown = yield* Effect.promise(() => response.json());
+  return { response, body };
+});
 
-const requestProject = async (
+const requestProject = Effect.fn(function* (
   world: TestWorld,
   path = `/api/projects/${PROJECT_ID}`,
   authorization: string | null = AUTHORIZATION,
   init: RequestInit = {},
-): Promise<{ readonly response: Response; readonly detail: ProjectDetail | null }> => {
-  const { response, body } = await requestRoute(world, path, authorization, init);
+) {
+  const { response, body } = yield* requestRoute(world, path, authorization, init);
   return { response, detail: body === null ? null : decodeProjectDetail(body) };
-};
+});
 
 const visibleIds = (detail: ProjectDetail): ReadonlyArray<string> =>
   detail.sessions.map((row) => row.id);
 
 describe("GET /projects/:id response", () => {
-  it("returns an empty project response without inventing hidden sessions", async () => {
-    const { response, detail } = await requestProject(makeWorld([], []));
+  it.effect("returns an empty project response without inventing hidden sessions", () =>
+    Effect.gen(function* () {
+      const { response, detail } = yield* requestProject(makeWorld([], []));
 
-    expect(response.status).toBe(200);
-    expect(detail?.project.id).toBe(PROJECT_ID);
-    expect(detail?.sessions).toEqual([]);
-    expect(detail?.hiddenEndedSessions).toBe(0);
-    expect(detail?.worktrees).toEqual([]);
-  });
+      expect(response.status).toBe(200);
+      expect(detail?.project.id).toBe(PROJECT_ID);
+      expect(detail?.sessions).toEqual([]);
+      expect(detail?.hiddenEndedSessions).toBe(0);
+      expect(detail?.worktrees).toEqual([]);
+    }),
+  );
 
-  it("reports zero while preserving live, captured, and unclassified sessions", async () => {
-    const rows = [
-      session({ id: "running", status: "running", hasTranscript: false }),
-      session({ id: "captured", status: "failed", hasTranscript: true }),
-      session({ id: "unclassified", status: "completed", hasTranscript: null }),
-    ];
-    const { detail } = await requestProject(makeWorld(rows));
+  it.effect("reports zero while preserving live, captured, and unclassified sessions", () =>
+    Effect.gen(function* () {
+      const rows = [
+        session({ id: "running", status: "running", hasTranscript: false }),
+        session({ id: "captured", status: "failed", hasTranscript: true }),
+        session({ id: "unclassified", status: "completed", hasTranscript: null }),
+      ];
+      const { detail } = yield* requestProject(makeWorld(rows));
 
-    expect(detail?.hiddenEndedSessions).toBe(0);
-    expect(detail === null ? [] : visibleIds(detail)).toEqual([
-      "running",
-      "captured",
-      "unclassified",
-    ]);
-  });
+      expect(detail?.hiddenEndedSessions).toBe(0);
+      expect(detail === null ? [] : visibleIds(detail)).toEqual([
+        "running",
+        "captured",
+        "unclassified",
+      ]);
+    }),
+  );
 
-  it("hides and counts one ended session without a captured transcript", async () => {
-    const rows = [
-      session({ id: "hidden", status: "completed", hasTranscript: false }),
-      session({ id: "captured", status: "completed", hasTranscript: true }),
-    ];
-    const { detail } = await requestProject(makeWorld(rows));
+  it.effect("hides and counts one ended session without a captured transcript", () =>
+    Effect.gen(function* () {
+      const rows = [
+        session({ id: "hidden", status: "completed", hasTranscript: false }),
+        session({ id: "captured", status: "completed", hasTranscript: true }),
+      ];
+      const { detail } = yield* requestProject(makeWorld(rows));
 
-    expect(detail?.hiddenEndedSessions).toBe(1);
-    expect(detail === null ? [] : visibleIds(detail)).toEqual(["captured"]);
-    expect(detail?.worktreeAnnotations[0]?.sessions).toBe(1);
-  });
+      expect(detail?.hiddenEndedSessions).toBe(1);
+      expect(detail === null ? [] : visibleIds(detail)).toEqual(["captured"]);
+      expect(detail?.worktreeAnnotations[0]?.sessions).toBe(1);
+    }),
+  );
 
-  it("hides and counts multiple ended sessions while retaining every live state", async () => {
-    const rows = [
-      session({ id: "hidden-completed", status: "completed", hasTranscript: false }),
-      session({ id: "starting", status: "starting", hasTranscript: false }),
-      session({ id: "hidden-failed", status: "failed", hasTranscript: false }),
-      session({ id: "idle", status: "idle", hasTranscript: false }),
-      session({ id: "hidden-stopped", status: "stopped", hasTranscript: false }),
-      session({ id: "waiting", status: "waiting", hasTranscript: false }),
-    ];
-    const { detail } = await requestProject(makeWorld(rows));
+  it.effect("hides and counts multiple ended sessions while retaining every live state", () =>
+    Effect.gen(function* () {
+      const rows = [
+        session({ id: "hidden-completed", status: "completed", hasTranscript: false }),
+        session({ id: "starting", status: "starting", hasTranscript: false }),
+        session({ id: "hidden-failed", status: "failed", hasTranscript: false }),
+        session({ id: "idle", status: "idle", hasTranscript: false }),
+        session({ id: "hidden-stopped", status: "stopped", hasTranscript: false }),
+        session({ id: "waiting", status: "waiting", hasTranscript: false }),
+      ];
+      const { detail } = yield* requestProject(makeWorld(rows));
 
-    expect(detail?.hiddenEndedSessions).toBe(3);
-    expect(detail === null ? [] : visibleIds(detail)).toEqual(["starting", "idle", "waiting"]);
-    expect(detail?.worktreeAnnotations[0]?.liveSessions).toBe(3);
-  });
+      expect(detail?.hiddenEndedSessions).toBe(3);
+      expect(detail === null ? [] : visibleIds(detail)).toEqual(["starting", "idle", "waiting"]);
+      expect(detail?.worktreeAnnotations[0]?.liveSessions).toBe(3);
+    }),
+  );
 
-  it("returns the worktree and hidden count when every ended session is hidden", async () => {
-    const rows = [
-      session({ id: "completed", status: "completed", hasTranscript: false }),
-      session({ id: "failed", status: "failed", hasTranscript: false }),
-    ];
-    const { detail } = await requestProject(makeWorld(rows));
+  it.effect("returns the worktree and hidden count when every ended session is hidden", () =>
+    Effect.gen(function* () {
+      const rows = [
+        session({ id: "completed", status: "completed", hasTranscript: false }),
+        session({ id: "failed", status: "failed", hasTranscript: false }),
+      ];
+      const { detail } = yield* requestProject(makeWorld(rows));
 
-    expect(detail?.sessions).toEqual([]);
-    expect(detail?.hiddenEndedSessions).toBe(2);
-    expect(detail?.worktrees.map((row) => row.id)).toEqual([WORKTREE_ID]);
-    expect(detail?.worktreeAnnotations[0]?.sessions).toBe(0);
-  });
+      expect(detail?.sessions).toEqual([]);
+      expect(detail?.hiddenEndedSessions).toBe(2);
+      expect(detail?.worktrees.map((row) => row.id)).toEqual([WORKTREE_ID]);
+      expect(detail?.worktreeAnnotations[0]?.sessions).toBe(0);
+    }),
+  );
 
-  it("includes dead ends on request and reports that the response hid none", async () => {
-    const rows = [
-      session({ id: "hidden", status: "completed", hasTranscript: false }),
-      session({ id: "captured", status: "completed", hasTranscript: true }),
-    ];
-    const { detail } = await requestProject(
-      makeWorld(rows),
-      `/api/projects/${PROJECT_ID}?deadEnds=include`,
-    );
+  it.effect("includes dead ends on request and reports that the response hid none", () =>
+    Effect.gen(function* () {
+      const rows = [
+        session({ id: "hidden", status: "completed", hasTranscript: false }),
+        session({ id: "captured", status: "completed", hasTranscript: true }),
+      ];
+      const { detail } = yield* requestProject(
+        makeWorld(rows),
+        `/api/projects/${PROJECT_ID}?deadEnds=include`,
+      );
 
-    expect(detail?.hiddenEndedSessions).toBe(0);
-    expect(detail === null ? [] : visibleIds(detail)).toEqual(["hidden", "captured"]);
-    expect(detail?.worktreeAnnotations[0]?.sessions).toBe(2);
-  });
+      expect(detail?.hiddenEndedSessions).toBe(0);
+      expect(detail === null ? [] : visibleIds(detail)).toEqual(["hidden", "captured"]);
+      expect(detail?.worktreeAnnotations[0]?.sessions).toBe(2);
+    }),
+  );
 
-  it("keeps sessions and worktrees scoped to the requested project", async () => {
-    const { detail } = await requestProject(
-      makeWorld([
-        session({ id: "requested-project-session", status: "completed", hasTranscript: true }),
-      ]),
-    );
+  it.effect("keeps sessions and worktrees scoped to the requested project", () =>
+    Effect.gen(function* () {
+      const { detail } = yield* requestProject(
+        makeWorld([
+          session({ id: "requested-project-session", status: "completed", hasTranscript: true }),
+        ]),
+      );
 
-    expect(detail?.project.id).toBe(PROJECT_ID);
-    expect(detail === null ? [] : visibleIds(detail)).toEqual(["requested-project-session"]);
-    expect(detail?.worktrees.map((row) => row.id)).toEqual([WORKTREE_ID]);
-  });
+      expect(detail?.project.id).toBe(PROJECT_ID);
+      expect(detail === null ? [] : visibleIds(detail)).toEqual(["requested-project-session"]);
+      expect(detail?.worktrees.map((row) => row.id)).toEqual([WORKTREE_ID]);
+    }),
+  );
 
-  it("runs the route's authorization middleware", async () => {
-    const { response, detail } = await requestProject(makeWorld([]), undefined, null);
+  it.effect("runs the route's authorization middleware", () =>
+    Effect.gen(function* () {
+      const { response, detail } = yield* requestProject(makeWorld([]), undefined, null);
 
-    expect(response.status).toBe(401);
-    expect(detail).toBeNull();
-  });
+      expect(response.status).toBe(401);
+      expect(detail).toBeNull();
+    }),
+  );
 
-  it("returns not found through the endpoint error schema", async () => {
-    const { response, detail } = await requestProject(makeWorld([]), "/api/projects/missing");
+  it.effect("returns not found through the endpoint error schema", () =>
+    Effect.gen(function* () {
+      const { response, detail } = yield* requestProject(makeWorld([]), "/api/projects/missing");
 
-    expect(response.status).toBe(404);
-    expect(detail).toBeNull();
-  });
+      expect(response.status).toBe(404);
+      expect(detail).toBeNull();
+    }),
+  );
 
-  it("does not disclose an existing project's id, scope, or store path on adoption conflict", async () => {
-    const world = makeWorld([]);
-    const existing = world.projects[0];
-    if (existing === undefined) throw new Error("The test world needs one existing project");
+  it.effect(
+    "does not disclose an existing project's id, scope, or store path on adoption conflict",
+    () =>
+      Effect.gen(function* () {
+        const world = makeWorld([]);
+        const existing = world.projects[0];
+        if (existing === undefined) throw new Error("The test world needs one existing project");
 
-    const { response } = await requestProject(world, "/api/projects", AUTHORIZATION, {
-      method: "POST",
-      body: JSON.stringify({
-        name: existing.name,
-        source: "https://example.invalid/replacement.git",
+        const { response } = yield* requestProject(world, "/api/projects", AUTHORIZATION, {
+          method: "POST",
+          body: JSON.stringify({
+            name: existing.name,
+            source: "https://example.invalid/replacement.git",
+          }),
+        });
+        const body: unknown = yield* Effect.promise(() => response.json());
+
+        expect(response.status).toBe(422);
+        expect(body).toEqual({
+          _tag: "StoreFailure",
+          message: `A project named "${existing.name}" already exists.`,
+        });
+        expect(JSON.stringify(body)).not.toContain(existing.id);
+        expect(JSON.stringify(body)).not.toContain(existing.storePath);
       }),
-    });
-    const body: unknown = await response.json();
+  );
 
-    expect(response.status).toBe(422);
-    expect(body).toEqual({
-      _tag: "StoreFailure",
-      message: `A project named "${existing.name}" already exists.`,
-    });
-    expect(JSON.stringify(body)).not.toContain(existing.id);
-    expect(JSON.stringify(body)).not.toContain(existing.storePath);
-  });
-
-  it.each([
+  it.effect.each([
     "https://oauth2:TOKEN-SECRET@github.com/org/leaky.git",
     "https://ghp_TOKEN-SECRET@github.com/org/leaky.git",
     "http://user:se'TOKEN-SECRET@github.com/org/leaky.git",
@@ -721,296 +736,325 @@ describe("GET /projects/:id response", () => {
     "https://user:<TOKEN-SECRET>@github.com/org/leaky.git",
   ])(
     "refuses to adopt %s with the guidance an older client can show, clones nothing, and never echoes it",
-    async (source) => {
-      // The mocked store has no `adopt`: reaching it would answer 500.
-      const { response } = await requestProject(makeWorld([]), "/api/projects", AUTHORIZATION, {
-        method: "POST",
-        body: JSON.stringify({ name: "leaky", source }),
-      });
-      const body = await response.text();
-      expect(response.status).toBe(422);
-      expect(JSON.parse(body)).toEqual({
-        _tag: "StoreFailure",
-        message: REPOSITORY_URL_CREDENTIAL_GUIDANCE,
-      });
-      expect(body).not.toContain("TOKEN-SECRET");
-      expect(body).not.toContain("leaky.git");
-    },
+    (source) =>
+      Effect.gen(function* () {
+        // The mocked store has no `adopt`: reaching it would answer 500.
+        const { response } = yield* requestProject(makeWorld([]), "/api/projects", AUTHORIZATION, {
+          method: "POST",
+          body: JSON.stringify({ name: "leaky", source }),
+        });
+        const body = yield* Effect.promise(() => response.text());
+        expect(response.status).toBe(422);
+        expect(JSON.parse(body)).toEqual({
+          _tag: "StoreFailure",
+          message: REPOSITORY_URL_CREDENTIAL_GUIDANCE,
+        });
+        expect(body).not.toContain("TOKEN-SECRET");
+        expect(body).not.toContain("leaky.git");
+      }),
   );
 
-  it("the public refresh route refuses Git's rewritten metadata destination before real transport", async () => {
-    const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), "mend-refresh-rewrite-"));
-    const gitDir = nodePath.join(root, "repo.git");
-    const requests: string[] = [];
-    const recorder = http.createServer((request, response) => {
-      requests.push(request.url ?? "");
-      response.writeHead(404).end();
-    });
-    await new Promise<void>((resolve) => recorder.listen(0, "127.0.0.1", resolve));
-    const address = recorder.address();
-    if (address === null || typeof address === "string") throw new Error("No recorder address.");
-    try {
-      execFileSync("git", ["init", "--bare", "-q", "--template=", gitDir]);
-      const config = (key: string, value: string) =>
-        execFileSync("git", ["-C", gitDir, "config", key, value]);
-      const original = "http://140.82.112.3/public.git";
-      config("remote.origin.url", original);
-      config("url.http://169.254.169.254/private.git.insteadOf", original);
-      config("http.proxy", `http://127.0.0.1:${address.port}`);
-      const before = fs.readFileSync(nodePath.join(gitDir, "config"), "utf8");
-      const initial = makeWorld([]);
-      const world = {
-        ...initial,
-        projects: initial.projects.map((value) =>
-          value.id === PROJECT_ID
-            ? new Project({
-                ...value,
-                storePath: gitDir,
-                originUrl: original,
-                gitAuthMode: "mend-key",
-              })
-            : value,
-        ),
-      };
-      const { response } = await requestRoute(
-        world,
-        `/api/projects/${PROJECT_ID}/refresh`,
-        AUTHORIZATION,
-        { method: "POST" },
-        Layer.mergeAll(
-          Layer.mock(JobRunner, {}),
-          StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root))),
-        ),
-      );
-      expect(response.status).toBe(422);
-      expect(requests).toEqual([]);
-      expect(await response.text()).toContain("169.254.169.254 is not a repository host");
-      expect(fs.readFileSync(nodePath.join(gitDir, "config"), "utf8")).toBe(before);
-    } finally {
-      await new Promise<void>((resolve, reject) => {
-        recorder.close((error) => {
-          if (error) {
-            reject(error);
-            return;
-          }
-          resolve();
+  it.effect(
+    "the public refresh route refuses Git's rewritten metadata destination before real transport",
+    () =>
+      Effect.gen(function* () {
+        const root = fs.mkdtempSync(nodePath.join(os.tmpdir(), "mend-refresh-rewrite-"));
+        const gitDir = nodePath.join(root, "repo.git");
+        const requests: string[] = [];
+        const recorder = http.createServer((request, response) => {
+          requests.push(request.url ?? "");
+          response.writeHead(404).end();
         });
-      });
-      fs.rmSync(root, { recursive: true, force: true });
-    }
-  });
-
-  it("refuses a refresh of a store with a credential in its git config: what and who, no key text, path or command", async () => {
-    // Review 5 of mend#640: an includeIf condition can hold a URL with a password (R5-2), and the
-    // response scrubber mangled a copyable command (R5-3). The response says what and who; the
-    // server log has the command.
-    const gitDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "mend-refresh-refused-"));
-    try {
-      execFileSync("git", ["init", "--bare", "-q", gitDir]);
-      const config = (...args: ReadonlyArray<string>) =>
-        execFileSync("git", ["config", ...args], { cwd: gitDir });
-      config(
-        'includeIf.hasconfig:remote.*.url:https://u:p"SECRET-TAIL@github.com/review/*.path',
-        "missing.gitconfig",
-      );
-      config("remote.origin.url", "ssh://git:SSH-TOKEN@github.com/review/fixture.git");
-      config(
-        "--add",
-        "remote.origin.pushurl",
-        "https://oauth2:TOKEN-SECRET@github.com/review/x.git",
-      );
-      const { response } = await requestRoute(
-        makeWorld([]),
-        `/api/projects/${PROJECT_ID}/refresh`,
-        AUTHORIZATION,
-        { method: "POST" },
-        Layer.mergeAll(
-          Layer.mock(JobRunner, {}),
-          storeMock({ refreshFromOrigin: () => refuseRemoteCredentials(gitDir) }),
-        ),
-      );
-      const body = await response.text();
-      expect(response.status).toBe(422);
-      const { message } = Schema.decodeUnknownSync(
-        Schema.fromJsonString(Schema.Struct({ _tag: Schema.String, message: Schema.String })),
-      )(body);
-      expect(message).toContain("an includeIf condition (an include, which Mend never writes)");
-      expect(message).toContain("remote.origin.url (a login or token");
-      expect(message).toContain("remote.origin.pushurl (a login or token");
-      expect(message).toContain("the server log names the exact command");
-      for (const absent of [
-        "SECRET-TAIL",
-        "SSH-TOKEN",
-        "TOKEN-SECRET",
-        "git --git-dir",
-        gitDir,
-        "<path>",
-      ]) {
-        expect(body).not.toContain(absent);
-      }
-    } finally {
-      fs.rmSync(gitDir, { recursive: true, force: true });
-    }
-  });
-
-  it("refuses a local path at adoption with its reason, not a bare 400", async () => {
-    const { response } = await requestProject(makeWorld([]), "/api/projects", AUTHORIZATION, {
-      method: "POST",
-      body: JSON.stringify({ name: "local", source: "/srv/repos/local" }),
-    });
-    expect(response.status).toBe(422);
-    expect(await response.json()).toEqual({
-      _tag: "StoreFailure",
-      message: REPOSITORY_CLONE_URL_GUIDANCE,
-    });
-  });
-
-  it("refuses ambient from an older client with the modes that replace it, before any clone", async () => {
-    // The mocked store has no `adopt`: reaching it would answer 500.
-    const adopt = await requestProject(makeWorld([]), "/api/projects", AUTHORIZATION, {
-      method: "POST",
-      body: JSON.stringify({
-        name: "hello",
-        source: "git@github.com:octocat/Hello-World.git",
-        gitAuthMode: "ambient",
+        yield* Effect.promise(
+          () => new Promise<void>((resolve) => recorder.listen(0, "127.0.0.1", resolve)),
+        );
+        const address = recorder.address();
+        if (address === null || typeof address === "string")
+          throw new Error("No recorder address.");
+        try {
+          execFileSync("git", ["init", "--bare", "-q", "--template=", gitDir]);
+          const config = (key: string, value: string) =>
+            execFileSync("git", ["-C", gitDir, "config", key, value]);
+          const original = "http://140.82.112.3/public.git";
+          config("remote.origin.url", original);
+          config("url.http://169.254.169.254/private.git.insteadOf", original);
+          config("http.proxy", `http://127.0.0.1:${address.port}`);
+          const before = fs.readFileSync(nodePath.join(gitDir, "config"), "utf8");
+          const initial = makeWorld([]);
+          const world = {
+            ...initial,
+            projects: initial.projects.map((value) =>
+              value.id === PROJECT_ID
+                ? new Project({
+                    ...value,
+                    storePath: gitDir,
+                    originUrl: original,
+                    gitAuthMode: "mend-key",
+                  })
+                : value,
+            ),
+          };
+          const { response } = yield* requestRoute(
+            world,
+            `/api/projects/${PROJECT_ID}/refresh`,
+            AUTHORIZATION,
+            { method: "POST" },
+            Layer.mergeAll(
+              Layer.mock(JobRunner, {}),
+              StoreServicesLayer.pipe(Layer.provide(StoreConfig.layerFor(root))),
+            ),
+          );
+          expect(response.status).toBe(422);
+          expect(requests).toEqual([]);
+          expect(yield* Effect.promise(() => response.text())).toContain(
+            "169.254.169.254 is not a repository host",
+          );
+          expect(fs.readFileSync(nodePath.join(gitDir, "config"), "utf8")).toBe(before);
+        } finally {
+          yield* Effect.promise(
+            () =>
+              new Promise<void>((resolve, reject) => {
+                recorder.close((error) => {
+                  if (error) {
+                    reject(error);
+                    return;
+                  }
+                  resolve();
+                });
+              }),
+          );
+          fs.rmSync(root, { recursive: true, force: true });
+        }
       }),
-    });
-    expect(adopt.response.status).toBe(422);
-    expect(await adopt.response.json()).toEqual({
-      _tag: "StoreFailure",
-      message: AMBIENT_REMOVED_GUIDANCE,
-    });
-    const switched = await requestProject(
-      makeWorld([]),
-      `/api/projects/${PROJECT_ID}/git-auth`,
-      AUTHORIZATION,
-      { method: "PUT", body: JSON.stringify({ gitAuthMode: "ambient" }) },
-    );
-    expect(switched.response.status).toBe(422);
-    expect(await switched.response.json()).toEqual({
-      _tag: "StoreFailure",
-      message: AMBIENT_REMOVED_GUIDANCE,
-    });
-    expect(AMBIENT_REMOVED_GUIDANCE).toContain("--auth mend-key");
-    expect(AMBIENT_REMOVED_GUIDANCE).toContain("--auth bridge");
-  });
+  );
 
-  it("imports .agents/skills into the adopted project's library only, and keeps adoption when sync fails", async () => {
-    const adoptedSha = Sha.make("1111111111111111111111111111111111111111");
-    const skillMd = "---\nname: linear\ndescription: Linear ticket workflow\n---\nUse SLNT.\n";
-    const encoder = new TextEncoder();
-    const storeOverride = storeMock({
-      adopt: () =>
-        Effect.succeed({
-          storePath: "/store/agent-home/repo.git",
-          defaultBranch: "main",
-          headSha: adoptedSha,
-        }),
-      listSubtreeBlobs: (_dir, _rev, prefix) =>
-        Effect.succeed(
-          prefix === ".agents/skills"
-            ? [{ path: ".agents/skills/linear/SKILL.md", size: skillMd.length }]
-            : [],
-        ),
-      readBlob: (_dir, _rev, relative) =>
-        Effect.succeed(
-          relative === ".agents/skills/linear/SKILL.md"
-            ? {
-                bytes: encoder.encode(skillMd),
-                size: skillMd.length,
-                truncated: false,
-                binary: false,
-              }
-            : null,
-        ),
-    });
+  it.effect(
+    "refuses a refresh of a store with a credential in its git config: what and who, no key text, path or command",
+    () =>
+      Effect.gen(function* () {
+        // Review 5 of mend#640: an includeIf condition can hold a URL with a password (R5-2), and the
+        // response scrubber mangled a copyable command (R5-3). The response says what and who; the
+        // server log has the command.
+        const gitDir = fs.mkdtempSync(nodePath.join(os.tmpdir(), "mend-refresh-refused-"));
+        try {
+          execFileSync("git", ["init", "--bare", "-q", gitDir]);
+          const config = (...args: ReadonlyArray<string>) =>
+            execFileSync("git", ["config", ...args], { cwd: gitDir });
+          config(
+            'includeIf.hasconfig:remote.*.url:https://u:p"SECRET-TAIL@github.com/review/*.path',
+            "missing.gitconfig",
+          );
+          config("remote.origin.url", "ssh://git:SSH-TOKEN@github.com/review/fixture.git");
+          config(
+            "--add",
+            "remote.origin.pushurl",
+            "https://oauth2:TOKEN-SECRET@github.com/review/x.git",
+          );
+          const { response } = yield* requestRoute(
+            makeWorld([]),
+            `/api/projects/${PROJECT_ID}/refresh`,
+            AUTHORIZATION,
+            { method: "POST" },
+            Layer.mergeAll(
+              Layer.mock(JobRunner, {}),
+              storeMock({ refreshFromOrigin: () => refuseRemoteCredentials(gitDir) }),
+            ),
+          );
+          const body = yield* Effect.promise(() => response.text());
+          expect(response.status).toBe(422);
+          const { message } = Schema.decodeUnknownSync(
+            Schema.fromJsonString(Schema.Struct({ _tag: Schema.String, message: Schema.String })),
+          )(body);
+          expect(message).toContain("an includeIf condition (an include, which Mend never writes)");
+          expect(message).toContain("remote.origin.url (a login or token");
+          expect(message).toContain("remote.origin.pushurl (a login or token");
+          expect(message).toContain("the server log names the exact command");
+          for (const absent of [
+            "SECRET-TAIL",
+            "SSH-TOKEN",
+            "TOKEN-SECRET",
+            "git --git-dir",
+            gitDir,
+            "<path>",
+          ]) {
+            expect(body).not.toContain(absent);
+          }
+        } finally {
+          fs.rmSync(gitDir, { recursive: true, force: true });
+        }
+      }),
+  );
 
-    const synced: Array<{
-      readonly owner: SkillOwner;
-      readonly bundles: ReadonlyArray<SkillBundleInput>;
-      readonly prune: boolean;
-    }> = [];
-    const ok = await requestRoute(
-      makeWorld([]),
-      "/api/projects",
-      AUTHORIZATION,
-      {
+  it.effect("refuses a local path at adoption with its reason, not a bare 400", () =>
+    Effect.gen(function* () {
+      const { response } = yield* requestProject(makeWorld([]), "/api/projects", AUTHORIZATION, {
         method: "POST",
-        body: JSON.stringify({
-          name: "agent-home",
-          source: "https://github.com/sealant-sh/agent-home.git",
-        }),
-      },
-      Layer.mergeAll(
-        Layer.mock(JobRunner, {}),
-        storeOverride,
-        Layer.mock(SkillsRepo, {
-          sync: (owner, bundles, options) =>
-            Effect.sync(() => {
-              synced.push({ owner, bundles, prune: options.prune });
-              return { created: ["linear"], updated: [], unchanged: [], removed: [] };
+        body: JSON.stringify({ name: "local", source: "/srv/repos/local" }),
+      });
+      expect(response.status).toBe(422);
+      expect(yield* Effect.promise(() => response.json())).toEqual({
+        _tag: "StoreFailure",
+        message: REPOSITORY_CLONE_URL_GUIDANCE,
+      });
+    }),
+  );
+
+  it.effect(
+    "refuses ambient from an older client with the modes that replace it, before any clone",
+    () =>
+      Effect.gen(function* () {
+        // The mocked store has no `adopt`: reaching it would answer 500.
+        const adopt = yield* requestProject(makeWorld([]), "/api/projects", AUTHORIZATION, {
+          method: "POST",
+          body: JSON.stringify({
+            name: "hello",
+            source: "git@github.com:octocat/Hello-World.git",
+            gitAuthMode: "ambient",
+          }),
+        });
+        expect(adopt.response.status).toBe(422);
+        expect(yield* Effect.promise(() => adopt.response.json())).toEqual({
+          _tag: "StoreFailure",
+          message: AMBIENT_REMOVED_GUIDANCE,
+        });
+        const switched = yield* requestProject(
+          makeWorld([]),
+          `/api/projects/${PROJECT_ID}/git-auth`,
+          AUTHORIZATION,
+          { method: "PUT", body: JSON.stringify({ gitAuthMode: "ambient" }) },
+        );
+        expect(switched.response.status).toBe(422);
+        expect(yield* Effect.promise(() => switched.response.json())).toEqual({
+          _tag: "StoreFailure",
+          message: AMBIENT_REMOVED_GUIDANCE,
+        });
+        expect(AMBIENT_REMOVED_GUIDANCE).toContain("--auth mend-key");
+        expect(AMBIENT_REMOVED_GUIDANCE).toContain("--auth bridge");
+      }),
+  );
+
+  it.effect(
+    "imports .agents/skills into the adopted project's library only, and keeps adoption when sync fails",
+    () =>
+      Effect.gen(function* () {
+        const adoptedSha = Sha.make("1111111111111111111111111111111111111111");
+        const skillMd = "---\nname: linear\ndescription: Linear ticket workflow\n---\nUse SLNT.\n";
+        const encoder = new TextEncoder();
+        const storeOverride = storeMock({
+          adopt: () =>
+            Effect.succeed({
+              storePath: "/store/agent-home/repo.git",
+              defaultBranch: "main",
+              headSha: adoptedSha,
             }),
-        }),
-      ),
-    );
-    expect(ok.response.status).toBe(200);
-    const createdId = Schema.decodeUnknownSync(Schema.Struct({ id: ProjectId }))(ok.body).id;
-    expect(synced).toEqual([
-      {
-        owner: { scope: "project", projectId: createdId },
-        prune: false,
-        bundles: [
+          listSubtreeBlobs: (_dir, _rev, prefix) =>
+            Effect.succeed(
+              prefix === ".agents/skills"
+                ? [{ path: ".agents/skills/linear/SKILL.md", size: skillMd.length }]
+                : [],
+            ),
+          readBlob: (_dir, _rev, relative) =>
+            Effect.succeed(
+              relative === ".agents/skills/linear/SKILL.md"
+                ? {
+                    bytes: encoder.encode(skillMd),
+                    size: skillMd.length,
+                    truncated: false,
+                    binary: false,
+                  }
+                : null,
+            ),
+        });
+
+        const synced: Array<{
+          readonly owner: SkillOwner;
+          readonly bundles: ReadonlyArray<SkillBundleInput>;
+          readonly prune: boolean;
+        }> = [];
+        const ok = yield* requestRoute(
+          makeWorld([]),
+          "/api/projects",
+          AUTHORIZATION,
           {
-            name: "linear",
-            description: "Linear ticket workflow",
-            files: [{ path: "SKILL.md", contents: skillMd }],
+            method: "POST",
+            body: JSON.stringify({
+              name: "agent-home",
+              source: "https://github.com/sealant-sh/agent-home.git",
+            }),
           },
-        ],
-      },
-    ]);
+          Layer.mergeAll(
+            Layer.mock(JobRunner, {}),
+            storeOverride,
+            Layer.mock(SkillsRepo, {
+              sync: (owner, bundles, options) =>
+                Effect.sync(() => {
+                  synced.push({ owner, bundles, prune: options.prune });
+                  return { created: ["linear"], updated: [], unchanged: [], removed: [] };
+                }),
+            }),
+          ),
+        );
+        expect(ok.response.status).toBe(200);
+        const createdId = Schema.decodeUnknownSync(Schema.Struct({ id: ProjectId }))(ok.body).id;
+        expect(synced).toEqual([
+          {
+            owner: { scope: "project", projectId: createdId },
+            prune: false,
+            bundles: [
+              {
+                name: "linear",
+                description: "Linear ticket workflow",
+                files: [{ path: "SKILL.md", contents: skillMd }],
+              },
+            ],
+          },
+        ]);
 
-    const degraded = await requestRoute(
-      makeWorld([]),
-      "/api/projects",
-      AUTHORIZATION,
-      {
-        method: "POST",
-        body: JSON.stringify({
-          name: "agent-home-2",
-          source: "https://github.com/sealant-sh/agent-home.git",
-        }),
-      },
-      Layer.mergeAll(
-        Layer.mock(JobRunner, {}),
-        storeOverride,
-        Layer.mock(SkillsRepo, {
-          sync: () => Effect.fail(new SkillInvalidError({ message: "db hiccup" })),
-        }),
-      ),
-    );
-    expect(degraded.response.status).toBe(200);
-  });
+        const degraded = yield* requestRoute(
+          makeWorld([]),
+          "/api/projects",
+          AUTHORIZATION,
+          {
+            method: "POST",
+            body: JSON.stringify({
+              name: "agent-home-2",
+              source: "https://github.com/sealant-sh/agent-home.git",
+            }),
+          },
+          Layer.mergeAll(
+            Layer.mock(JobRunner, {}),
+            storeOverride,
+            Layer.mock(SkillsRepo, {
+              sync: () => Effect.fail(new SkillInvalidError({ message: "db hiccup" })),
+            }),
+          ),
+        );
+        expect(degraded.response.status).toBe(200);
+      }),
+  );
 
-  it("counts the Services that keep a session's workspace up", async () => {
-    const rows = [
-      session({ id: "held", status: "idle", hasTranscript: true }),
-      session({ id: "quiet", status: "completed", hasTranscript: true }),
-    ];
-    const world = {
-      ...makeWorld(rows),
-      liveServices: new Map([
-        [SessionId.make("held"), 3],
-        [SessionId.make("quiet"), 0],
-      ]),
-    };
-    const { detail } = await requestProject(world);
+  it.effect("counts the Services that keep a session's workspace up", () =>
+    Effect.gen(function* () {
+      const rows = [
+        session({ id: "held", status: "idle", hasTranscript: true }),
+        session({ id: "quiet", status: "completed", hasTranscript: true }),
+      ];
+      const world = {
+        ...makeWorld(rows),
+        liveServices: new Map([
+          [SessionId.make("held"), 3],
+          [SessionId.make("quiet"), 0],
+        ]),
+      };
+      const { detail } = yield* requestProject(world);
 
-    const facts = new Map(
-      (detail?.annotations ?? []).map((annotation) => [annotation.sessionId, annotation]),
-    );
-    expect(facts.get("held")?.liveServices).toBe(3);
-    expect(facts.get("quiet")?.liveServices).toBe(0);
-  });
+      const facts = new Map(
+        (detail?.annotations ?? []).map((annotation) => [annotation.sessionId, annotation]),
+      );
+      expect(facts.get("held")?.liveServices).toBe(3);
+      expect(facts.get("quiet")?.liveServices).toBe(0);
+    }),
+  );
 });
 
 /** Every job a route queued, in order. */
@@ -1058,52 +1102,60 @@ describe("automatic install routes", () => {
     [true, false, []],
     [false, false, []],
   ] as const) {
-    it(`PUT install-enabled ${before ? "on" : "off"} → ${after ? "on" : "off"} queues ${queued.length === 0 ? "nothing" : "the install job"}`, async () => {
-      for (const caller of callers) {
-        const enqueued: Array<EnqueuedJob> = [];
-        const { response, body } = await requestRoute(
-          withProjects(before),
-          `/api/projects/${caller.projectId}/install-enabled`,
-          caller.authorization,
-          put({ installEnabled: after }),
-          Layer.mergeAll(recordingJobs(enqueued), storeMock({})),
-        );
-        expect(response.status).toBe(200);
-        expect(Schema.decodeUnknownSync(Project)(body)).toMatchObject({
-          id: caller.projectId,
-          installEnabled: after,
-        });
-        expect(enqueued.map((job) => job.name)).toEqual(queued);
-        expect(enqueued).toEqual(
-          queued.length === 0 ? [] : [expectedInstallJob(caller.projectId, caller.requester)],
-        );
-      }
-    });
+    it.effect(
+      `PUT install-enabled ${before ? "on" : "off"} → ${after ? "on" : "off"} queues ${queued.length === 0 ? "nothing" : "the install job"}`,
+      () =>
+        Effect.gen(function* () {
+          for (const caller of callers) {
+            const enqueued: Array<EnqueuedJob> = [];
+            const { response, body } = yield* requestRoute(
+              withProjects(before),
+              `/api/projects/${caller.projectId}/install-enabled`,
+              caller.authorization,
+              put({ installEnabled: after }),
+              Layer.mergeAll(recordingJobs(enqueued), storeMock({})),
+            );
+            expect(response.status).toBe(200);
+            expect(Schema.decodeUnknownSync(Project)(body)).toMatchObject({
+              id: caller.projectId,
+              installEnabled: after,
+            });
+            expect(enqueued.map((job) => job.name)).toEqual(queued);
+            expect(enqueued).toEqual(
+              queued.length === 0 ? [] : [expectedInstallJob(caller.projectId, caller.requester)],
+            );
+          }
+        }),
+    );
   }
 
-  it("PUT install-command keeps the old payload, and queues nothing while automatic install is off", async () => {
-    for (const installEnabled of [true, false])
-      for (const caller of callers) {
-        const enqueued: Array<EnqueuedJob> = [];
-        const { response, body } = await requestRoute(
-          withProjects(installEnabled),
-          `/api/projects/${caller.projectId}/install-command`,
-          caller.authorization,
-          put({ installCommand: "  pnpm install  " }),
-          Layer.mergeAll(recordingJobs(enqueued), storeMock({})),
-        );
-        expect(response.status).toBe(200);
-        expect(Schema.decodeUnknownSync(Project)(body)).toMatchObject({
-          id: caller.projectId,
-          installCommand: "pnpm install",
-        });
-        expect(enqueued).toEqual(
-          installEnabled ? [expectedInstallJob(caller.projectId, caller.requester)] : [],
-        );
-      }
-  });
+  it.effect(
+    "PUT install-command keeps the old payload, and queues nothing while automatic install is off",
+    () =>
+      Effect.gen(function* () {
+        for (const installEnabled of [true, false])
+          for (const caller of callers) {
+            const enqueued: Array<EnqueuedJob> = [];
+            const { response, body } = yield* requestRoute(
+              withProjects(installEnabled),
+              `/api/projects/${caller.projectId}/install-command`,
+              caller.authorization,
+              put({ installCommand: "  pnpm install  " }),
+              Layer.mergeAll(recordingJobs(enqueued), storeMock({})),
+            );
+            expect(response.status).toBe(200);
+            expect(Schema.decodeUnknownSync(Project)(body)).toMatchObject({
+              id: caller.projectId,
+              installCommand: "pnpm install",
+            });
+            expect(enqueued).toEqual(
+              installEnabled ? [expectedInstallJob(caller.projectId, caller.requester)] : [],
+            );
+          }
+      }),
+  );
 
-  it.each([
+  it.effect.each([
     {
       route: "install-enabled",
       before: false,
@@ -1118,43 +1170,44 @@ describe("automatic install routes", () => {
     },
   ])(
     "saving $route stays successful when its best-effort job enqueue fails",
-    async ({ route, before, payload, expected }) => {
-      const caller = callers[1];
-      if (caller === undefined) throw new Error("Missing second install caller");
-      const attempted: Array<EnqueuedJob> = [];
-      const { response, body } = await requestRoute(
-        withProjects(before),
-        `/api/projects/${caller.projectId}/${route}`,
-        caller.authorization,
-        put(payload),
-        Layer.mergeAll(
-          Layer.mock(JobRunner, {
-            enqueue: (job) => {
-              attempted.push(job);
-              return Effect.fail(
-                new JobEnqueueError({
-                  job: job.name,
-                  cause: new Error("owned fixture queue unavailable"),
-                }),
-              );
-            },
-          }),
-          storeMock({}),
-        ),
-      );
-      expect(response.status).toBe(200);
-      expect(Schema.decodeUnknownSync(Project)(body)).toMatchObject({
-        id: caller.projectId,
-        ...expected,
-      });
-      expect(attempted).toEqual([expectedInstallJob(caller.projectId, caller.requester)]);
-    },
+    ({ route, before, payload, expected }) =>
+      Effect.gen(function* () {
+        const caller = callers[1];
+        if (caller === undefined) throw new Error("Missing second install caller");
+        const attempted: Array<EnqueuedJob> = [];
+        const { response, body } = yield* requestRoute(
+          withProjects(before),
+          `/api/projects/${caller.projectId}/${route}`,
+          caller.authorization,
+          put(payload),
+          Layer.mergeAll(
+            Layer.mock(JobRunner, {
+              enqueue: (job) => {
+                attempted.push(job);
+                return Effect.fail(
+                  new JobEnqueueError({
+                    job: job.name,
+                    cause: new Error("owned fixture queue unavailable"),
+                  }),
+                );
+              },
+            }),
+            storeMock({}),
+          ),
+        );
+        expect(response.status).toBe(200);
+        expect(Schema.decodeUnknownSync(Project)(body)).toMatchObject({
+          id: caller.projectId,
+          ...expected,
+        });
+        expect(attempted).toEqual([expectedInstallJob(caller.projectId, caller.requester)]);
+      }),
   );
 
-  const detect = async (
+  const detect = Effect.fn(function* (
     listTopLevel: (ref: string) => Effect.Effect<FileListing, GitError>,
-  ): Promise<unknown> => {
-    const { response, body } = await requestRoute(
+  ) {
+    const { response, body } = yield* requestRoute(
       makeWorld([]),
       `/api/projects/${PROJECT_ID}/install-detection`,
       AUTHORIZATION,
@@ -1166,42 +1219,50 @@ describe("automatic install routes", () => {
     );
     expect(response.status).toBe(200);
     return body;
-  };
-  it("GET install-detection reads origin's default branch first, as a launch bases on it", async () => {
-    const asked: Array<string> = [];
-    const body = await detect((ref) =>
-      Effect.sync(() => {
-        asked.push(ref);
-        return { files: ["package.json", "pnpm-lock.yaml", "src/"], truncated: false };
+  });
+  it.effect(
+    "GET install-detection reads origin's default branch first, as a launch bases on it",
+    () =>
+      Effect.gen(function* () {
+        const asked: Array<string> = [];
+        const body = yield* detect((ref) =>
+          Effect.sync(() => {
+            asked.push(ref);
+            return { files: ["package.json", "pnpm-lock.yaml", "src/"], truncated: false };
+          }),
+        );
+        expect(body).toEqual({
+          ref: "origin/main",
+          read: true,
+          command: "pnpm install --frozen-lockfile",
+          from: "pnpm-lock.yaml",
+        });
+        expect(asked).toEqual(["refs/remotes/origin/main"]);
       }),
-    );
-    expect(body).toEqual({
-      ref: "origin/main",
-      read: true,
-      command: "pnpm install --frozen-lockfile",
-      from: "pnpm-lock.yaml",
-    });
-    expect(asked).toEqual(["refs/remotes/origin/main"]);
-  });
+  );
 
-  it("GET install-detection falls back to the local branch when origin's is unknown", async () => {
-    const asked: Array<string> = [];
-    const body = await detect((ref) => {
-      asked.push(ref);
-      return ref === "main"
-        ? Effect.succeed({ files: ["README.md"], truncated: false })
-        : unknownRef(ref);
-    });
-    expect(body).toEqual({ ref: "main", read: true, command: null, from: null });
-    expect(asked).toEqual(["refs/remotes/origin/main", "main"]);
-  });
+  it.effect("GET install-detection falls back to the local branch when origin's is unknown", () =>
+    Effect.gen(function* () {
+      const asked: Array<string> = [];
+      const body = yield* detect((ref) => {
+        asked.push(ref);
+        return ref === "main"
+          ? Effect.succeed({ files: ["README.md"], truncated: false })
+          : unknownRef(ref);
+      });
+      expect(body).toEqual({ ref: "main", read: true, command: null, from: null });
+      expect(asked).toEqual(["refs/remotes/origin/main", "main"]);
+    }),
+  );
 
-  it("GET install-detection says not read when no tree can be read", async () => {
-    expect(await detect(unknownRef)).toEqual({
-      ref: "main",
-      read: false,
-      command: null,
-      from: null,
-    });
-  });
+  it.effect("GET install-detection says not read when no tree can be read", () =>
+    Effect.gen(function* () {
+      expect(yield* detect(unknownRef)).toEqual({
+        ref: "main",
+        read: false,
+        command: null,
+        from: null,
+      });
+    }),
+  );
 });

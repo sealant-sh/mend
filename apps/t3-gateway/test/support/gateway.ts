@@ -160,6 +160,8 @@ export const gatewayTestLayer = (
     Layer.provideMerge(
       HttpServer.layerTestClient.pipe(
         Layer.provide(
+          // Fresh: the test's client gets its own fetch client, keepalive off, apart from the one
+          // the gateway calls Mend with.
           Layer.fresh(FetchHttpClient.layer).pipe(
             Layer.provide(Layer.succeed(FetchHttpClient.RequestInit)({ keepalive: false })),
           ),

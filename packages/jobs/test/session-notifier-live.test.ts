@@ -43,7 +43,7 @@ import { describe, expect } from "vitest";
 
 import { PushSender, PushSendError, type PushMessage } from "../src/push-sender.ts";
 import { ATTENTION_RERING_MS, sessionNotifier } from "../src/session-notifier.ts";
-import { makeBusSignals } from "./bus-signals.ts";
+import { type BusSignals, makeBusSignals } from "./bus-signals.ts";
 const PROJECT = ProjectId.make("review-project");
 const WORKTREE = WorktreeId.make("review-worktree");
 const SESSION = SessionId.make("later-member-session");
@@ -112,7 +112,6 @@ const sessionRow = (status: Session["status"]) =>
     createdAt: NOW,
     updatedAt: NOW,
   });
-type Events = Effect.Success<typeof makeBusSignals>;
 const unused = (): never => {
   throw new Error("unused notifier fixture capability");
 };
@@ -160,7 +159,7 @@ const executorApproval = (): ExecutorCall => ({
 });
 
 const makeWorld = (
-  events: Events,
+  events: BusSignals,
   options: {
     readonly unknown?: boolean;
     readonly baseline?: Session["status"];
@@ -336,7 +335,7 @@ const expected = (tokens: ReadonlyArray<string>, body: string) =>
     data: { sessionId: SESSION, projectId: PROJECT },
   }));
 const runWorld = (
-  scenario: (world: World, events: Events) => Effect.Effect<void, unknown, Scope.Scope>,
+  scenario: (world: World, events: BusSignals) => Effect.Effect<void, unknown, Scope.Scope>,
   options: Parameters<typeof makeWorld>[1] = {},
 ) =>
   Effect.scoped(

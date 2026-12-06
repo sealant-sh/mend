@@ -2,8 +2,9 @@ import * as fs from "node:fs";
 import * as path from "node:path";
 
 import { ProjectId } from "@mend/domain";
-import { Effect, Layer, ManagedRuntime } from "effect";
-import { describe, expect, it } from "vitest";
+import { it } from "@mend/test-ci/effect-vitest";
+import { Effect, Layer } from "effect";
+import { describe, expect } from "vitest";
 
 import { readDefaultBranchTables } from "../src/resources/worktree-tables.ts";
 import {
@@ -41,10 +42,10 @@ const declareOnOrigin = (
 };
 
 describe("default branch resource tables", () => {
-  it("uses the preferred file and never combines it with the root fallback", async () => {
-    const paths: string[] = [];
-    const read = await Effect.runPromise(
-      readDefaultBranchTables(
+  it.effect("uses the preferred file and never combines it with the root fallback", () =>
+    Effect.gen(function* () {
+      const paths: string[] = [];
+      const read = yield* readDefaultBranchTables(
         {
           readDefaultBranchFile: (_, name) => {
             paths.push(name);
@@ -52,76 +53,75 @@ describe("default branch resource tables", () => {
           },
         },
         ProjectId.make("p"),
-      ),
-    );
-    expect(paths).toEqual([".mend/mend.toml"]);
-    expect(read.kind === "read" && read.tables.map((def) => def.name)).toEqual(["db"]);
-  });
-  it("uses the root fallback, distinguishes an absent file from an unavailable ref", async () => {
-    const read = (text: string | null) =>
-      Effect.runPromise(
+      );
+      expect(paths).toEqual([".mend/mend.toml"]);
+      expect(read.kind === "read" && read.tables.map((def) => def.name)).toEqual(["db"]);
+    }),
+  );
+  it.effect("uses the root fallback, distinguishes an absent file from an unavailable ref", () =>
+    Effect.gen(function* () {
+      const read = (text: string | null) =>
         readDefaultBranchTables(
           {
             readDefaultBranchFile: (_, name) =>
               Effect.succeed(stamp(name === "mend.toml" ? text : null)),
           },
           ProjectId.make("p"),
-        ),
-      );
-    expect((await read(table)).kind).toBe("read");
-    expect((await read(null)).kind).toBe("absent");
-    const unavailable = await Effect.runPromise(
-      readDefaultBranchTables(
+        );
+      expect((yield* read(table)).kind).toBe("read");
+      expect((yield* read(null)).kind).toBe("absent");
+      const unavailable = yield* readDefaultBranchTables(
         {
           readDefaultBranchFile: () =>
             Effect.fail(new DefaultBranchUnavailableError({ message: "missing" })),
         },
         ProjectId.make("p"),
-      ),
-    );
-    expect(unavailable).toEqual({
-      kind: "unavailable",
-      message: "the default branch is not available on this server",
-    });
-  });
+      );
+      expect(unavailable).toEqual({
+        kind: "unavailable",
+        message: "the default branch is not available on this server",
+      });
+    }),
+  );
   for (const mode of ["co-located", "captured"] as const) {
-    it(`reads the default branch from the project's store with no worktree (${mode})`, async () => {
-      const world = makeCaptureWorld();
-      const reads =
-        mode === "co-located"
-          ? WorktreeReads.layerColocated.pipe(Layer.provide(world.layer))
-          : Layer.mergeAll(
-              world.layer,
-              WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
-            );
-      const runtime = ManagedRuntime.make(reads);
-      const read = () =>
-        runtime.runPromise(
-          Effect.flatMap(WorktreeReads, (each) => readDefaultBranchTables(each, world.project.id)),
-        );
-      try {
-        expect((await read()).kind).toBe("absent");
-        declareOnOrigin(world, "mend.toml", table);
-        expect((await read()).kind).toBe("read");
-        declareOnOrigin(
-          world,
-          ".mend/mend.toml",
-          '[resource.cache]\npreset = "redis"\nimage = "redis:8"\n',
-        );
-        const preferred = await read();
-        expect(preferred.kind === "read" && preferred.tables.map((def) => def.name)).toEqual([
-          "cache",
-        ]);
-        sh(world.project.storePath, ["update-ref", "-d", "refs/remotes/origin/main"]);
-        sh(world.project.storePath, ["update-ref", "-d", "refs/heads/main"]);
-        expect(await read()).toEqual({
-          kind: "unavailable",
-          message: "the default branch is not available on this server",
-        });
-      } finally {
-        await runtime.dispose();
-        fs.rmSync(world.scratch, { recursive: true, force: true });
-      }
-    });
+    it.effect(`reads the default branch from the project's store with no worktree (${mode})`, () =>
+      Effect.gen(function* () {
+        const world = makeCaptureWorld();
+        const reads =
+          mode === "co-located"
+            ? WorktreeReads.layerColocated.pipe(Layer.provide(world.layer))
+            : Layer.mergeAll(
+                world.layer,
+                WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
+              );
+        const served = yield* Layer.build(reads);
+        const read = () =>
+          Effect.flatMap(WorktreeReads, (each) =>
+            readDefaultBranchTables(each, world.project.id),
+          ).pipe(Effect.provideContext(served));
+        try {
+          expect((yield* read()).kind).toBe("absent");
+          declareOnOrigin(world, "mend.toml", table);
+          expect((yield* read()).kind).toBe("read");
+          declareOnOrigin(
+            world,
+            ".mend/mend.toml",
+            '[resource.cache]\npreset = "redis"\nimage = "redis:8"\n',
+          );
+          const preferred = yield* read();
+          expect(preferred.kind === "read" && preferred.tables.map((def) => def.name)).toEqual([
+            "cache",
+          ]);
+          sh(world.project.storePath, ["update-ref", "-d", "refs/remotes/origin/main"]);
+          sh(world.project.storePath, ["update-ref", "-d", "refs/heads/main"]);
+          expect(yield* read()).toEqual({
+            kind: "unavailable",
+            message: "the default branch is not available on this server",
+          });
+        } finally {
+          fs.rmSync(world.scratch, { recursive: true, force: true });
+        }
+      }),
+    );
   }
 });

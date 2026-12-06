@@ -47,10 +47,11 @@ import {
   MaintenanceActions,
 } from "@mend/sessions";
 import { AgentBridge, MendKeys, MendKeysConfig } from "@mend/store";
-import { Effect, Layer, ManagedRuntime, Option, Schema } from "effect";
+import { eventually, it } from "@mend/test-ci/effect-vitest";
+import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { describe, expect } from "vitest";
 
 import { ProjectAccess } from "./access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "./budgets.ts";
@@ -75,22 +76,24 @@ const SessionResponse = Schema.NullOr(
 );
 const decodeSession = Schema.decodeUnknownSync(SessionResponse);
 
-const startServer = async () => {
-  const root = await mkdtemp(join(tmpdir(), "mend-origin-"));
+const startServer = Effect.fn(function* () {
+  const root = yield* Effect.promise(() => mkdtemp(join(tmpdir(), "mend-origin-")));
   const authHandler = createAuthHandler({
     network,
     secret: "test-secret-with-at-least-thirty-two-bytes",
   });
-  const signedUp = await authHandler(
-    new Request(`${network.appUrl}/api/auth/sign-up/email`, {
-      method: "POST",
-      headers: { "content-type": "application/json", origin: network.appUrl },
-      body: JSON.stringify({
-        name: "Origin test",
-        email: "origin@example.invalid",
-        password: "disposable-network-password",
+  const signedUp = yield* Effect.promise(() =>
+    authHandler(
+      new Request(`${network.appUrl}/api/auth/sign-up/email`, {
+        method: "POST",
+        headers: { "content-type": "application/json", origin: network.appUrl },
+        body: JSON.stringify({
+          name: "Origin test",
+          email: "origin@example.invalid",
+          password: "disposable-network-password",
+        }),
       }),
-    }),
+    ),
   );
   expect(signedUp.status).toBe(200);
   const cookie = signedUp.headers
@@ -100,11 +103,11 @@ const startServer = async () => {
   const token = signedUp.headers.get("set-auth-token");
   if (!cookie || token === null) throw new Error("Better Auth did not issue test credentials");
   const session = decodeSession(
-    await (
-      await authHandler(
+    yield* Effect.promise(() =>
+      authHandler(
         new Request(`${network.appUrl}/api/auth/get-session`, { headers: { cookie } }),
-      )
-    ).json(),
+      ).then((response) => response.json()),
+    ),
   );
   if (session === null) throw new Error("Better Auth did not authenticate its cookie");
   const authLayer = Layer.succeed(Auth, {
@@ -204,18 +207,19 @@ const startServer = async () => {
     Layer.provide(Layer.mock(ProjectAccess, {})),
   );
   const server = createServer();
-  const runtime = ManagedRuntime.make(
-    HttpRouter.serve(Layer.mergeAll(api, websocketRoutes, publicNetworkPolicy(network)), {
+  const serving = HttpRouter.serve(
+    Layer.mergeAll(api, websocketRoutes, publicNetworkPolicy(network)),
+    {
       disableLogger: true,
       disableListenLog: true,
-    }).pipe(
-      Layer.provide(unused),
-      Layer.provide(authLayer),
-      Layer.provideMerge(keysLayer),
-      Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })),
-    ),
+    },
+  ).pipe(
+    Layer.provide(unused),
+    Layer.provide(authLayer),
+    Layer.provideMerge(keysLayer),
+    Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })),
   );
-  await runtime.runPromise(Effect.void);
+  const served = yield* Layer.build(serving);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No HTTP address");
   const baseUrl = `http://127.0.0.1:${address.port}`;
@@ -257,106 +261,134 @@ const startServer = async () => {
       request.on("error", reject);
       request.end();
     });
-  return {
+  const harness = {
     cookie,
     token,
     baseUrl,
     get,
     upgrade,
-    key: () => runtime.runPromise(Effect.flatMap(MendKeys, (keys) => keys.read(session.user.id))),
+    key: () =>
+      Effect.flatMap(MendKeys, (keys) => keys.read(session.user.id)).pipe(
+        Effect.provideContext(served),
+      ),
     bridge: () =>
-      runtime.runPromise(Effect.flatMap(AgentBridge, (bridge) => bridge.status(session.user.id))),
+      Effect.flatMap(AgentBridge, (bridge) => bridge.status(session.user.id)).pipe(
+        Effect.provideContext(served),
+      ),
     close: async () => {
       for (const socket of sockets) socket.destroy();
-      await runtime.dispose();
       await rm(root, { recursive: true, force: true });
     },
   };
-};
+  yield* Effect.addFinalizer(() => Effect.promise(() => harness.close()));
+  return harness;
+});
 
 describe("the API request-origin boundary over real HTTP and WebSocket handshakes", () => {
-  let server: Awaited<ReturnType<typeof startServer>>;
-  beforeEach(async () => {
-    server = await startServer();
-  });
-  afterEach(async () => {
-    await server?.close();
-  });
-
-  it.each([
+  it.live.each([
     "http://evil.invalid",
     "http://mac-mini.local:3106",
     "https://mac-mini.local:3105",
     "null",
     "",
     "http://localhost:3105, http://evil.invalid",
-  ])("rejects a no-body cookie mutation from %s without creating a key", async (origin) => {
-    const response = await fetch(`${server.baseUrl}/api/keys/git`, {
-      method: "POST",
-      headers: {
-        cookie: server.cookie,
-        origin,
-        host: "localhost:3105",
-        "x-forwarded-host": "localhost:3105",
-        "x-forwarded-proto": "http",
-      },
-    });
-    expect(response.status).toBe(403);
-    expect(await response.text()).toBe("Origin not allowed");
-    expect(await server.key()).toBeNull();
-  });
-  it.each(network.allowedOrigins)(
-    "creates the real key with a no-body POST from %s",
-    async (origin) => {
-      const response = await fetch(`${server.baseUrl}/api/keys/git`, {
-        method: "POST",
-        headers: { cookie: server.cookie, origin },
-      });
-      expect(response.status).toBe(200);
-      expect(response.headers.get("access-control-allow-origin")).toBe(origin);
-      expect(response.headers.get("access-control-allow-credentials")).toBe("true");
-      expect(await response.json()).toMatchObject({ exists: true });
-      expect(await server.key()).not.toBeNull();
-    },
+  ])("rejects a no-body cookie mutation from %s without creating a key", (origin) =>
+    Effect.gen(function* () {
+      const server = yield* startServer();
+      const response = yield* Effect.promise(() =>
+        fetch(`${server.baseUrl}/api/keys/git`, {
+          method: "POST",
+          headers: {
+            cookie: server.cookie,
+            origin,
+            host: "localhost:3105",
+            "x-forwarded-host": "localhost:3105",
+            "x-forwarded-proto": "http",
+          },
+        }),
+      );
+      expect(response.status).toBe(403);
+      expect(yield* Effect.promise(() => response.text())).toBe("Origin not allowed");
+      expect(yield* server.key()).toBeNull();
+    }),
   );
-  it("rejects cookies without Origin, even alongside a bearer token", async () => {
-    const response = await fetch(`${server.baseUrl}/api/keys/git`, {
-      method: "POST",
-      headers: { cookie: server.cookie, authorization: `Bearer ${server.token}` },
-    });
-    expect(response.status).toBe(403);
-    expect(await server.key()).toBeNull();
-  });
-  it("preserves a no-Origin bearer mutation but denies an explicit unlisted Origin", async () => {
-    const headers = { authorization: `Bearer ${server.token}` };
-    const denied = await fetch(`${server.baseUrl}/api/keys/git`, {
-      method: "POST",
-      headers: { ...headers, origin: "http://evil.invalid" },
-    });
-    expect(denied.status).toBe(403);
-    expect(await server.key()).toBeNull();
-    const allowed = await fetch(`${server.baseUrl}/api/keys/git`, { method: "POST", headers });
-    expect(allowed.status).toBe(200);
-    expect(await server.key()).not.toBeNull();
-  });
-  it("answers preflight before routing and still allows cookie-authenticated reads without Origin", async () => {
-    const preflight = await fetch(`${server.baseUrl}/api/keys/git`, {
-      method: "OPTIONS",
-      headers: {
-        origin: network.appUrl,
-        "access-control-request-method": "POST",
-        "access-control-request-headers": "content-type",
-      },
-    });
-    expect(preflight.status).toBe(204);
-    expect(preflight.headers.get("access-control-allow-origin")).toBe(network.appUrl);
-    const read = await fetch(`${server.baseUrl}/api/keys/git`, {
-      headers: { cookie: server.cookie },
-    });
-    expect(read.status).toBe(200);
-    expect(await read.json()).toMatchObject({ exists: false });
-  });
-  it.each<[string, Record<string, string>]>([
+  it.live.each(network.allowedOrigins)(
+    "creates the real key with a no-body POST from %s",
+    (origin) =>
+      Effect.gen(function* () {
+        const server = yield* startServer();
+        const response = yield* Effect.promise(() =>
+          fetch(`${server.baseUrl}/api/keys/git`, {
+            method: "POST",
+            headers: { cookie: server.cookie, origin },
+          }),
+        );
+        expect(response.status).toBe(200);
+        expect(response.headers.get("access-control-allow-origin")).toBe(origin);
+        expect(response.headers.get("access-control-allow-credentials")).toBe("true");
+        expect(yield* Effect.promise(() => response.json())).toMatchObject({ exists: true });
+        expect(yield* server.key()).not.toBeNull();
+      }),
+  );
+  it.live("rejects cookies without Origin, even alongside a bearer token", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer();
+      const response = yield* Effect.promise(() =>
+        fetch(`${server.baseUrl}/api/keys/git`, {
+          method: "POST",
+          headers: { cookie: server.cookie, authorization: `Bearer ${server.token}` },
+        }),
+      );
+      expect(response.status).toBe(403);
+      expect(yield* server.key()).toBeNull();
+    }),
+  );
+  it.live("preserves a no-Origin bearer mutation but denies an explicit unlisted Origin", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer();
+      const headers = { authorization: `Bearer ${server.token}` };
+      const denied = yield* Effect.promise(() =>
+        fetch(`${server.baseUrl}/api/keys/git`, {
+          method: "POST",
+          headers: { ...headers, origin: "http://evil.invalid" },
+        }),
+      );
+      expect(denied.status).toBe(403);
+      expect(yield* server.key()).toBeNull();
+      const allowed = yield* Effect.promise(() =>
+        fetch(`${server.baseUrl}/api/keys/git`, { method: "POST", headers }),
+      );
+      expect(allowed.status).toBe(200);
+      expect(yield* server.key()).not.toBeNull();
+    }),
+  );
+  it.live(
+    "answers preflight before routing and still allows cookie-authenticated reads without Origin",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* startServer();
+        const preflight = yield* Effect.promise(() =>
+          fetch(`${server.baseUrl}/api/keys/git`, {
+            method: "OPTIONS",
+            headers: {
+              origin: network.appUrl,
+              "access-control-request-method": "POST",
+              "access-control-request-headers": "content-type",
+            },
+          }),
+        );
+        expect(preflight.status).toBe(204);
+        expect(preflight.headers.get("access-control-allow-origin")).toBe(network.appUrl);
+        const read = yield* Effect.promise(() =>
+          fetch(`${server.baseUrl}/api/keys/git`, {
+            headers: { cookie: server.cookie },
+          }),
+        );
+        expect(read.status).toBe(200);
+        expect(yield* Effect.promise(() => read.json())).toMatchObject({ exists: false });
+      }),
+  );
+  it.live.each<[string, Record<string, string>]>([
     ["a fetch", { "sec-fetch-site": "same-site", "sec-fetch-mode": "cors" }],
     [
       "a no-cors image",
@@ -370,101 +402,158 @@ describe("the API request-origin boundary over real HTTP and WebSocket handshake
       "a cross-site script",
       { "sec-fetch-site": "cross-site", "sec-fetch-mode": "no-cors", "sec-fetch-dest": "script" },
     ],
-  ])("refuses %s from a sibling site that carries Mend's cookie", async (_, fetchMetadata) => {
-    const response = await server.get("/api/keys/git", {
-      cookie: server.cookie,
-      ...fetchMetadata,
-    });
-    expect(response.status).toBe(403);
-    expect(response.body).toBe("Cross-site request refused");
-  });
-  it("keeps a sibling site's request that carries only cookies other than Mend's session cookie", async () => {
-    const planted = await server.get("/api/keys/git", {
-      cookie: "xbetter-auth.session_token=planted; other=1",
-      "sec-fetch-site": "same-site",
-      "sec-fetch-mode": "cors",
-    });
-    expect(planted.body).not.toBe("Cross-site request refused");
-  });
-  it("keeps a sibling site's top-level navigation, a request naming an allowed Origin, and one from Mend's own origin", async () => {
-    const navigation = await server.get("/api/keys/git", {
-      cookie: server.cookie,
-      "sec-fetch-site": "same-site",
-      "sec-fetch-mode": "navigate",
-      "sec-fetch-dest": "document",
-    });
-    expect(navigation.status).toBe(200);
-    const named = await server.get("/api/keys/git", {
-      cookie: server.cookie,
-      origin: network.appUrl,
-      "sec-fetch-site": "same-site",
-      "sec-fetch-mode": "cors",
-    });
-    expect(named.status).toBe(200);
-    const own = await server.get("/api/keys/git", {
-      cookie: server.cookie,
-      "sec-fetch-site": "same-origin",
-      "sec-fetch-mode": "cors",
-    });
-    expect(own.status).toBe(200);
-  });
-  it("refuses a sibling site's WebSocket upgrade that carries Mend's cookie", async () => {
-    expect(
-      await server.upgrade("/api/keys/bridge/ws?host=browser", {
-        cookie: server.cookie,
-        origin: network.appUrl,
-        "sec-fetch-site": "same-site",
-      }),
-    ).toBe(101);
-    expect(
-      await server.upgrade("/api/keys/bridge/ws?host=browser", {
-        cookie: server.cookie,
-        "sec-fetch-site": "same-site",
-      }),
-    ).toBe(403);
-  });
-  it.each(["/api/keys/bridge/ws", "/api/tty", "/api/service-tunnel"])(
-    "denies actual upgrade attempts to %s before any data-plane work",
-    async (path) => {
-      expect(
-        await server.upgrade(path, { cookie: server.cookie, origin: "http://evil.invalid" }),
-      ).toBe(403);
-      expect(await server.upgrade(path, { cookie: server.cookie })).toBe(403);
-      expect(
-        await server.upgrade(`${path}?token=${encodeURIComponent(server.token)}`, {
-          origin: "null",
+  ] as const)("refuses %s from a sibling site that carries Mend's cookie", ([_, fetchMetadata]) =>
+    Effect.gen(function* () {
+      const server = yield* startServer();
+      const response = yield* Effect.promise(() =>
+        server.get("/api/keys/git", {
+          cookie: server.cookie,
+          ...fetchMetadata,
         }),
-      ).toBe(403);
-      expect((await server.bridge()).connected).toBe(false);
-    },
+      );
+      expect(response.status).toBe(403);
+      expect(response.body).toBe("Cross-site request refused");
+    }),
   );
-  it.each(["/api/keys/bridge/ws", "/api/tty", "/api/service-tunnel"])(
-    "refuses ordinary GETs to %s before data-plane work",
-    async (path) => {
-      const response = await fetch(`${server.baseUrl}${path}`, {
-        headers: { cookie: server.cookie },
-      });
-      expect(response.status).toBe(426);
-      expect((await server.bridge()).connected).toBe(false);
-    },
+  it.live(
+    "keeps a sibling site's request that carries only cookies other than Mend's session cookie",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* startServer();
+        const planted = yield* Effect.promise(() =>
+          server.get("/api/keys/git", {
+            cookie: "xbetter-auth.session_token=planted; other=1",
+            "sec-fetch-site": "same-site",
+            "sec-fetch-mode": "cors",
+          }),
+        );
+        expect(planted.body).not.toBe("Cross-site request refused");
+      }),
   );
-  it.each(network.allowedOrigins)(
-    "upgrades the real cookie-authenticated keys bridge from %s",
-    async (origin) => {
+  it.live(
+    "keeps a sibling site's top-level navigation, a request naming an allowed Origin, and one from Mend's own origin",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* startServer();
+        const navigation = yield* Effect.promise(() =>
+          server.get("/api/keys/git", {
+            cookie: server.cookie,
+            "sec-fetch-site": "same-site",
+            "sec-fetch-mode": "navigate",
+            "sec-fetch-dest": "document",
+          }),
+        );
+        expect(navigation.status).toBe(200);
+        const named = yield* Effect.promise(() =>
+          server.get("/api/keys/git", {
+            cookie: server.cookie,
+            origin: network.appUrl,
+            "sec-fetch-site": "same-site",
+            "sec-fetch-mode": "cors",
+          }),
+        );
+        expect(named.status).toBe(200);
+        const own = yield* Effect.promise(() =>
+          server.get("/api/keys/git", {
+            cookie: server.cookie,
+            "sec-fetch-site": "same-origin",
+            "sec-fetch-mode": "cors",
+          }),
+        );
+        expect(own.status).toBe(200);
+      }),
+  );
+  it.live("refuses a sibling site's WebSocket upgrade that carries Mend's cookie", () =>
+    Effect.gen(function* () {
+      const server = yield* startServer();
       expect(
-        await server.upgrade("/api/keys/bridge/ws?host=browser", { cookie: server.cookie, origin }),
+        yield* Effect.promise(() =>
+          server.upgrade("/api/keys/bridge/ws?host=browser", {
+            cookie: server.cookie,
+            origin: network.appUrl,
+            "sec-fetch-site": "same-site",
+          }),
+        ),
       ).toBe(101);
-      await expect.poll(async () => (await server.bridge()).clientName).toBe("browser");
-    },
+      expect(
+        yield* Effect.promise(() =>
+          server.upgrade("/api/keys/bridge/ws?host=browser", {
+            cookie: server.cookie,
+            "sec-fetch-site": "same-site",
+          }),
+        ),
+      ).toBe(403);
+    }),
   );
-  it("upgrades the real no-Origin query-token keys bridge and still rejects missing credentials", async () => {
-    expect(await server.upgrade("/api/keys/bridge/ws", {})).toBe(401);
-    expect(
-      await server.upgrade(
-        `/api/keys/bridge/ws?host=native&token=${encodeURIComponent(server.token)}`,
-        {},
-      ),
-    ).toBe(101);
-    await expect.poll(async () => (await server.bridge()).clientName).toBe("native");
-  });
+  it.live.each(["/api/keys/bridge/ws", "/api/tty", "/api/service-tunnel"])(
+    "denies actual upgrade attempts to %s before any data-plane work",
+    (path) =>
+      Effect.gen(function* () {
+        const server = yield* startServer();
+        expect(
+          yield* Effect.promise(() =>
+            server.upgrade(path, { cookie: server.cookie, origin: "http://evil.invalid" }),
+          ),
+        ).toBe(403);
+        expect(yield* Effect.promise(() => server.upgrade(path, { cookie: server.cookie }))).toBe(
+          403,
+        );
+        expect(
+          yield* Effect.promise(() =>
+            server.upgrade(`${path}?token=${encodeURIComponent(server.token)}`, {
+              origin: "null",
+            }),
+          ),
+        ).toBe(403);
+        expect((yield* server.bridge()).connected).toBe(false);
+      }),
+  );
+  it.live.each(["/api/keys/bridge/ws", "/api/tty", "/api/service-tunnel"])(
+    "refuses ordinary GETs to %s before data-plane work",
+    (path) =>
+      Effect.gen(function* () {
+        const server = yield* startServer();
+        const response = yield* Effect.promise(() =>
+          fetch(`${server.baseUrl}${path}`, {
+            headers: { cookie: server.cookie },
+          }),
+        );
+        expect(response.status).toBe(426);
+        expect((yield* server.bridge()).connected).toBe(false);
+      }),
+  );
+  it.live.each(network.allowedOrigins)(
+    "upgrades the real cookie-authenticated keys bridge from %s",
+    (origin) =>
+      Effect.gen(function* () {
+        const server = yield* startServer();
+        expect(
+          yield* Effect.promise(() =>
+            server.upgrade("/api/keys/bridge/ws?host=browser", { cookie: server.cookie, origin }),
+          ),
+        ).toBe(101);
+        yield* eventually(
+          Effect.map(server.bridge(), (status) => expect(status.clientName).toBe("browser")),
+        );
+      }),
+  );
+  it.live(
+    "upgrades the real no-Origin query-token keys bridge and still rejects missing credentials",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* startServer();
+        expect(yield* Effect.promise(() => server.upgrade("/api/keys/bridge/ws", {}))).toBe(401);
+        expect(
+          yield* Effect.promise(() =>
+            server.upgrade(
+              `/api/keys/bridge/ws?host=native&token=${encodeURIComponent(server.token)}`,
+              {},
+            ),
+          ),
+        ).toBe(101);
+        yield* eventually(
+          Effect.map(server.bridge(), (status) => expect(status.clientName).toBe("native")),
+        );
+      }),
+  );
 });

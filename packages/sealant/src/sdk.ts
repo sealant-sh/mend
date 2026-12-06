@@ -1,5 +1,6 @@
 import {
-  SealantConfig,
+  type SealantConfig,
+  SealantConfigLayer,
   SealantLayerNoInfra,
   type SealantServices,
   WebSocketConstructorLayer,
@@ -15,7 +16,7 @@ import { SealantEnv } from "./config.ts";
  */
 const configLayer: Layer.Layer<SealantConfig, never, SealantEnv> = Layer.unwrap(
   Effect.map(SealantEnv, (env) =>
-    SealantConfig.layer({
+    SealantConfigLayer.layer({
       baseUrl: env.baseUrl,
       apiKey: Option.getOrUndefined(env.serviceKey),
     }),
