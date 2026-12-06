@@ -18,9 +18,10 @@ import {
   resourceInstanceSpec,
 } from "@mend/domain/workbench";
 import { ResourceScopes, type ResourceScope, type ScopeInstance } from "@mend/sealant";
-import { Effect, Layer, ManagedRuntime, Redacted, Result } from "effect";
+import { it, layer } from "@mend/test-ci/effect-vitest";
+import { Effect, Layer, Redacted, Result } from "effect";
 import { SqlClient } from "effect/sql";
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 
 import { ResourceRemoval } from "../src/resources/removal.ts";
 
@@ -129,9 +130,7 @@ const repos = Layer.mergeAll(
   ProjectReposLayer,
   ResourceArchivesRepo.layer,
 ).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pg))));
-const runtime = ManagedRuntime.make(
-  ResourceRemoval.layer.pipe(Layer.provideMerge(Layer.merge(repos, scopes))),
-);
+const services = ResourceRemoval.layer.pipe(Layer.provideMerge(Layer.merge(repos, scopes)));
 const adminSql = (statement: string) =>
   Effect.runPromise(
     Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(statement)).pipe(
@@ -141,61 +140,57 @@ const adminSql = (statement: string) =>
   );
 
 const remove = () =>
-  runtime.runPromise(
-    Effect.gen(function* () {
-      const project = yield* (yield* ProjectsRepo).byId(PROJECT);
-      return yield* (yield* ResourceRemoval).worktree(project, WORKTREE);
-    }).pipe(Effect.result),
-  );
+  Effect.gen(function* () {
+    const project = yield* (yield* ProjectsRepo).byId(PROJECT);
+    return yield* (yield* ResourceRemoval).worktree(project, WORKTREE);
+  }).pipe(Effect.result);
 
 const seed = () =>
-  runtime.runPromise(
-    Effect.gen(function* () {
-      const sql = yield* SqlClient.SqlClient;
-      yield* sql`TRUNCATE resource_archives, resource_kept_volumes, resource_definitions CASCADE`;
-      const repo = yield* ResourcesRepo;
-      const definitions = [];
-      for (const name of ["db", "other"]) {
-        const spec = presetDefinition({
-          name: ResourceName.make(name),
-          preset: "postgres",
-          version: PresetVersion.make("17"),
-        });
-        const identity = yield* repo.ensureIdentity(PROJECT, name);
-        const definition = yield* repo.remember(
-          PROJECT,
-          identity.id,
-          null,
-          spec,
-          ImageDigest.make(`sha256:${"a".repeat(64)}`),
-          "alice",
-        );
-        yield* repo.recordOwnDatabase(WORKTREE, definition.id, "empty");
-        definitions.push(definition);
-      }
-      return definitions;
-    }),
-  );
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`TRUNCATE resource_archives, resource_kept_volumes, resource_definitions CASCADE`;
+    const repo = yield* ResourcesRepo;
+    const definitions = [];
+    for (const name of ["db", "other"]) {
+      const spec = presetDefinition({
+        name: ResourceName.make(name),
+        preset: "postgres",
+        version: PresetVersion.make("17"),
+      });
+      const identity = yield* repo.ensureIdentity(PROJECT, name);
+      const definition = yield* repo.remember(
+        PROJECT,
+        identity.id,
+        null,
+        spec,
+        ImageDigest.make(`sha256:${"a".repeat(64)}`),
+        "alice",
+      );
+      yield* repo.recordOwnDatabase(WORKTREE, definition.id, "empty");
+      definitions.push(definition);
+    }
+    return definitions;
+  });
 
 describe.skipIf(postgres.skip)("resource preservation before removal", () => {
   beforeAll(async () => {
     await adminSql(`CREATE DATABASE ${database}`);
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* Effect.forEach(
-          Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b)),
-          ([, migration]) => migration,
-          { discard: true },
-        );
-        yield* sql`INSERT INTO organizations (id, name) VALUES (${ORG}, 'Resources')`;
-        yield* sql`INSERT INTO "user" (id, name, email, "createdAt") VALUES ('alice', 'Alice', 'alice@removal.invalid', now())`;
-        yield* sql`INSERT INTO organization_members (organization_id, user_id, role) VALUES (${ORG}, 'alice', 'owner')`;
-        yield* sql`INSERT INTO projects (id, name, organization_id, created_by_user_id, store_path, default_branch, visibility) VALUES (${PROJECT}, 'app', ${ORG}, 'alice', '/store/app', 'main', 'shared')`;
-        yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha) VALUES (${WORKTREE}, ${PROJECT}, 'work', 'work', 'work', 'abc')`;
-      }),
-    );
-  }, 60_000);
+  });
+  const seedWorld = Effect.fn(function* () {
+    yield* Effect.gen(function* () {
+      const sql = yield* SqlClient.SqlClient;
+      yield* Effect.forEach(
+        Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b)),
+        ([, migration]) => migration,
+        { discard: true },
+      );
+      yield* sql`INSERT INTO organizations (id, name) VALUES (${ORG}, 'Resources')`;
+      yield* sql`INSERT INTO "user" (id, name, email, "createdAt") VALUES ('alice', 'Alice', 'alice@removal.invalid', now())`;
+      yield* sql`INSERT INTO organization_members (organization_id, user_id, role) VALUES (${ORG}, 'alice', 'owner')`;
+      yield* sql`INSERT INTO projects (id, name, organization_id, created_by_user_id, store_path, default_branch, visibility) VALUES (${PROJECT}, 'app', ${ORG}, 'alice', '/store/app', 'main', 'shared')`;
+      yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha) VALUES (${WORKTREE}, ${PROJECT}, 'work', 'work', 'work', 'abc')`;
+    });
+  });
   beforeEach(() => {
     calls.length = 0;
     saved.clear();
@@ -207,265 +202,272 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
     archivedKeys.length = 0;
   });
   afterAll(async () => {
-    await runtime.dispose();
     await adminSql(`DROP DATABASE IF EXISTS ${database} WITH (FORCE)`);
   });
 
-  it("starts stopped servers for removal, checks every dump, drops, records, and retries without dropping again", async () => {
-    await seed();
-    const first = await remove();
-    expect(Result.isSuccess(first) ? first.success : first.failure).toEqual([
-      expect.stringContaining("its own database saved as a dump"),
-      expect.stringContaining("its own database saved as a dump"),
-    ]);
-    expect(
-      Result.isSuccess(first) &&
-        first.success.every((line) => line.includes("removal started its server")),
-    ).toBe(true);
-    expect(dropped.size).toBe(2);
-    const phases = calls
-      .filter((call) => call.argv[2]?.includes("pg_restore"))
-      .map((call) => (call.argv[2]?.includes("pg_dump") ? "save" : "drop"));
-    expect(phases).toEqual(["save", "save", "drop", "drop"]);
-    const rows = await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(WORKTREE)),
+  const world = Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(services));
+  // Real PostgreSQL on the live clock.
+  layer(world, { excludeTestServices: true, timeout: 60_000 })("with migrated storage", (it) => {
+    it.effect(
+      "starts stopped servers for removal, checks every dump, drops, records, and retries without dropping again",
+      () =>
+        Effect.gen(function* () {
+          yield* seed();
+          const first = yield* remove();
+          expect(Result.isSuccess(first) ? first.success : first.failure).toEqual([
+            expect.stringContaining("its own database saved as a dump"),
+            expect.stringContaining("its own database saved as a dump"),
+          ]);
+          expect(
+            Result.isSuccess(first) &&
+              first.success.every((line) => line.includes("removal started its server")),
+          ).toBe(true);
+          expect(dropped.size).toBe(2);
+          const phases = calls
+            .filter((call) => call.argv[2]?.includes("pg_restore"))
+            .map((call) => (call.argv[2]?.includes("pg_dump") ? "save" : "drop"));
+          expect(phases).toEqual(["save", "save", "drop", "drop"]);
+          const rows = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+            repo.ownDatabaseRemovals(WORKTREE),
+          );
+          expect(
+            rows.every(
+              (row) =>
+                row.removedAt !== null &&
+                row.checkedAt !== null &&
+                row.dumpName?.includes(`${OWN}-removed-`),
+            ),
+          ).toBe(true);
+          calls.length = 0;
+          expect(Result.isSuccess(yield* remove())).toBe(true);
+          expect(calls).toEqual([]);
+        }),
     );
-    expect(
-      rows.every(
-        (row) =>
-          row.removedAt !== null &&
-          row.checkedAt !== null &&
-          row.dumpName?.includes(`${OWN}-removed-`),
-      ),
-    ).toBe(true);
-    calls.length = 0;
-    expect(Result.isSuccess(await remove())).toBe(true);
-    expect(calls).toEqual([]);
-  });
 
-  it("a failed check for the second database refuses removal and drops nothing; retry uses the reserved dumps", async () => {
-    const definitions = await seed();
-    failCheck = definitions.at(-1)?.id ?? "";
-    const first = await remove();
-    expect(Result.isFailure(first) ? first.failure.message : "removed").toContain(
-      "dump or dump check failed",
+    it.effect(
+      "a failed check for the second database refuses removal and drops nothing; retry uses the reserved dumps",
+      () =>
+        Effect.gen(function* () {
+          const definitions = yield* seed();
+          failCheck = definitions.at(-1)?.id ?? "";
+          const first = yield* remove();
+          expect(Result.isFailure(first) ? first.failure.message : "removed").toContain(
+            "dump or dump check failed",
+          );
+          expect(dropped.size).toBe(0);
+          const before = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+            repo.ownDatabaseRemovals(WORKTREE),
+          );
+          failCheck = "";
+          expect(Result.isSuccess(yield* remove())).toBe(true);
+          const after = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+            repo.ownDatabaseRemovals(WORKTREE),
+          );
+          expect(after.map((row) => row.dumpName)).toEqual(before.map((row) => row.dumpName));
+          expect(dropped.size).toBe(2);
+        }),
     );
-    expect(dropped.size).toBe(0);
-    const before = await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(WORKTREE)),
-    );
-    failCheck = "";
-    expect(Result.isSuccess(await remove())).toBe(true);
-    const after = await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(WORKTREE)),
-    );
-    expect(after.map((row) => row.dumpName)).toEqual(before.map((row) => row.dumpName));
-    expect(dropped.size).toBe(2);
-  });
 
-  it("a retry after a drop with a lost reply reuses its checked dump", async () => {
-    await seed();
-    failAfterDrop = true;
-    expect(Result.isFailure(await remove())).toBe(true);
-    expect(dropped.size).toBe(1);
-    expect(Result.isSuccess(await remove())).toBe(true);
-    expect(dropped.size).toBe(2);
-    expect(saved.size).toBe(2);
-  });
-
-  it("uses a checked dump with an archived server even while the remembered instance row remains", async () => {
-    const definitions = await seed();
-    const at = new Date();
-    await runtime.runPromise(
+    it.effect("a retry after a drop with a lost reply reuses its checked dump", () =>
       Effect.gen(function* () {
-        const repo = yield* ResourcesRepo;
-        for (const definition of definitions) {
-          yield* repo.reserveRemovalDump(
-            WORKTREE,
-            definition.id,
-            `${OWN}-removed-20261101T120000Z.dump`,
-            at,
-          );
-          yield* repo.checkRemovalDump(WORKTREE, definition.id, at);
-          yield* scope.up(
-            definition.id,
-            resourceInstanceSpec({
-              definition: definition.spec,
-              image: definition.image,
-              worktreeId: null,
-            }),
-            "person",
-          );
-          yield* scope.archive(definition.id);
-        }
+        yield* seed();
+        failAfterDrop = true;
+        expect(Result.isFailure(yield* remove())).toBe(true);
+        expect(dropped.size).toBe(1);
+        expect(Result.isSuccess(yield* remove())).toBe(true);
+        expect(dropped.size).toBe(2);
+        expect(saved.size).toBe(2);
       }),
     );
-    const result = await remove();
-    expect(
-      Result.isSuccess(result) && result.success.every((line) => line.includes("saved when @")),
-    ).toBe(true);
-    expect(calls).toEqual([]);
-    expect(dropped.size).toBe(0);
-    const rows = await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(WORKTREE)),
-    );
-    expect(rows.every((row) => row.removedAt !== null)).toBe(true);
-  });
 
-  it("refuses removal after the server row is gone when its reserved dump was not checked", async () => {
-    const definitions = await seed();
-    await runtime.runPromise(
-      Effect.gen(function* () {
-        const repo = yield* ResourcesRepo;
-        for (const definition of definitions) {
-          yield* repo.reserveRemovalDump(
-            WORKTREE,
-            definition.id,
-            `${OWN}-removed-20261101T120000Z.dump`,
-            new Date(),
+    it.effect(
+      "uses a checked dump with an archived server even while the remembered instance row remains",
+      () =>
+        Effect.gen(function* () {
+          const definitions = yield* seed();
+          const at = new Date();
+          yield* Effect.gen(function* () {
+            const repo = yield* ResourcesRepo;
+            for (const definition of definitions) {
+              yield* repo.reserveRemovalDump(
+                WORKTREE,
+                definition.id,
+                `${OWN}-removed-20261101T120000Z.dump`,
+                at,
+              );
+              yield* repo.checkRemovalDump(WORKTREE, definition.id, at);
+              yield* scope.up(
+                definition.id,
+                resourceInstanceSpec({
+                  definition: definition.spec,
+                  image: definition.image,
+                  worktreeId: null,
+                }),
+                "person",
+              );
+              yield* scope.archive(definition.id);
+            }
+          });
+          const result = yield* remove();
+          expect(
+            Result.isSuccess(result) &&
+              result.success.every((line) => line.includes("saved when @")),
+          ).toBe(true);
+          expect(calls).toEqual([]);
+          expect(dropped.size).toBe(0);
+          const rows = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+            repo.ownDatabaseRemovals(WORKTREE),
           );
-          yield* repo.removeInstance(definition.id, null);
-        }
-      }),
-    );
-    expect(Result.isFailure(await remove())).toBe(true);
-    expect(calls).toEqual([]);
-    const rows = await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(WORKTREE)),
-    );
-    expect(rows.every((row) => row.removedAt === null)).toBe(true);
-  });
-
-  it("archives only this worktree's instances and keeps the others", async () => {
-    const [definition] = await seed();
-    if (definition === undefined) throw new Error("missing fixture");
-    const ownKey = `${definition.id}@${WORKTREE}`;
-    const otherKey = `${definition.id}@other`;
-    await runtime.runPromise(
-      scope.up(
-        ownKey,
-        resourceInstanceSpec({
-          definition: definition.spec,
-          image: definition.image,
-          worktreeId: WORKTREE,
+          expect(rows.every((row) => row.removedAt !== null)).toBe(true);
         }),
-        "person",
-      ),
     );
-    await runtime.runPromise(
-      scope.up(
-        otherKey,
-        resourceInstanceSpec({
-          definition: definition.spec,
-          image: definition.image,
-          worktreeId: WorktreeId.make("other"),
-        }),
-        "person",
-      ),
-    );
-    expect(Result.isSuccess(await remove())).toBe(true);
-    expect(archivedKeys).toEqual([ownKey]);
-    expect(instances.get(ownKey)?.volumes).toHaveLength(1);
-    expect(instances.get(otherKey)?.state.kind).toBe("running");
-    const kept = await runtime.runPromise(
-      Effect.flatMap(ResourceArchivesRepo, (repo) => repo.keptVolumes(PROJECT)),
-    );
-    expect(kept).toEqual([expect.objectContaining({ instanceKey: ownKey, bytes: 4096 })]);
-    await runtime.runPromise(
-      Effect.flatMap(ResourceArchivesRepo, (repo) =>
-        repo.rememberVolumes(
-          PROJECT,
-          kept.map((volume) => ({ ...volume, bytes: null })),
-        ),
-      ),
-    );
-    const project = await runtime.runPromise(
-      Effect.flatMap(ProjectsRepo, (repo) => repo.byId(PROJECT)),
-    );
-    await runtime.runPromise(
-      Effect.flatMap(ResourceRemoval, (removal) => removal.project(project)),
-    );
-    const archived = await runtime.runPromise(
-      Effect.flatMap(ResourceArchivesRepo, (repo) => repo.byProject(PROJECT)),
-    );
-    expect(archived?.archive.volumes).toContainEqual(
-      expect.objectContaining({ instanceKey: ownKey, bytes: 4096 }),
-    );
-  });
 
-  it("archives a worktree-only resource and removes its remembered row", async () => {
-    await runtime.runPromise(
+    it.effect(
+      "refuses removal after the server row is gone when its reserved dump was not checked",
+      () =>
+        Effect.gen(function* () {
+          const definitions = yield* seed();
+          yield* Effect.gen(function* () {
+            const repo = yield* ResourcesRepo;
+            for (const definition of definitions) {
+              yield* repo.reserveRemovalDump(
+                WORKTREE,
+                definition.id,
+                `${OWN}-removed-20261101T120000Z.dump`,
+                new Date(),
+              );
+              yield* repo.removeInstance(definition.id, null);
+            }
+          });
+          expect(Result.isFailure(yield* remove())).toBe(true);
+          expect(calls).toEqual([]);
+          const rows = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+            repo.ownDatabaseRemovals(WORKTREE),
+          );
+          expect(rows.every((row) => row.removedAt === null)).toBe(true);
+        }),
+    );
+
+    it.effect("archives only this worktree's instances and keeps the others", () =>
       Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        yield* sql`TRUNCATE resource_archives, resource_kept_volumes, resource_definitions CASCADE`;
-        const repo = yield* ResourcesRepo;
-        const spec = presetDefinition({
-          name: ResourceName.make("cache"),
-          preset: "redis",
-          version: PresetVersion.make("8"),
-        });
-        const identity = yield* repo.ensureIdentity(PROJECT, "cache");
-        const row = yield* repo.remember(
-          PROJECT,
-          identity.id,
-          WORKTREE,
-          spec,
-          ImageDigest.make(`sha256:${"a".repeat(64)}`),
-          "alice",
-        );
+        const [definition] = yield* seed();
+        if (definition === undefined) throw new Error("missing fixture");
+        const ownKey = `${definition.id}@${WORKTREE}`;
+        const otherKey = `${definition.id}@other`;
         yield* scope.up(
-          `${identity.id}@${WORKTREE}`,
-          resourceInstanceSpec({ definition: spec, image: row.image, worktreeId: WORKTREE }),
-          "person",
-        );
-      }),
-    );
-    const result = await remove();
-    expect(Result.isSuccess(result)).toBe(true);
-    expect(archivedKeys).toHaveLength(1);
-    const rows = await runtime.runPromise(
-      Effect.flatMap(ResourcesRepo, (repo) => repo.listForProject(PROJECT)),
-    );
-    expect(rows).toEqual([]);
-    const kept = await runtime.runPromise(
-      Effect.flatMap(ResourceArchivesRepo, (repo) => repo.keptVolumes(PROJECT)),
-    );
-    expect(kept).toHaveLength(1);
-  });
-
-  it("records the project inventory before archiving, retains measured sizes and never archives twice", async () => {
-    const definitions = await seed();
-    for (const definition of definitions)
-      await runtime.runPromise(
-        scope.up(
-          definition.id,
+          ownKey,
           resourceInstanceSpec({
             definition: definition.spec,
             image: definition.image,
-            worktreeId: null,
+            worktreeId: WORKTREE,
           }),
           "person",
-        ),
-      );
-    const project = await runtime.runPromise(
-      Effect.flatMap(ProjectsRepo, (repo) => repo.byId(PROJECT)),
+        );
+        yield* scope.up(
+          otherKey,
+          resourceInstanceSpec({
+            definition: definition.spec,
+            image: definition.image,
+            worktreeId: WorktreeId.make("other"),
+          }),
+          "person",
+        );
+        expect(Result.isSuccess(yield* remove())).toBe(true);
+        expect(archivedKeys).toEqual([ownKey]);
+        expect(instances.get(ownKey)?.volumes).toHaveLength(1);
+        expect(instances.get(otherKey)?.state.kind).toBe("running");
+        const kept = yield* Effect.flatMap(ResourceArchivesRepo, (repo) =>
+          repo.keptVolumes(PROJECT),
+        );
+        expect(kept).toEqual([expect.objectContaining({ instanceKey: ownKey, bytes: 4096 })]);
+        yield* Effect.flatMap(ResourceArchivesRepo, (repo) =>
+          repo.rememberVolumes(
+            PROJECT,
+            kept.map((volume) => ({ ...volume, bytes: null })),
+          ),
+        );
+        const project = yield* Effect.flatMap(ProjectsRepo, (repo) => repo.byId(PROJECT));
+        yield* Effect.flatMap(ResourceRemoval, (removal) => removal.project(project));
+        const archived = yield* Effect.flatMap(ResourceArchivesRepo, (repo) =>
+          repo.byProject(PROJECT),
+        );
+        expect(archived?.archive.volumes).toContainEqual(
+          expect.objectContaining({ instanceKey: ownKey, bytes: 4096 }),
+        );
+      }),
     );
-    await runtime.runPromise(
-      Effect.flatMap(ResourceRemoval, (removal) => removal.project(project)),
+
+    it.effect("archives a worktree-only resource and removes its remembered row", () =>
+      Effect.gen(function* () {
+        yield* Effect.gen(function* () {
+          const sql = yield* SqlClient.SqlClient;
+          yield* sql`TRUNCATE resource_archives, resource_kept_volumes, resource_definitions CASCADE`;
+          const repo = yield* ResourcesRepo;
+          const spec = presetDefinition({
+            name: ResourceName.make("cache"),
+            preset: "redis",
+            version: PresetVersion.make("8"),
+          });
+          const identity = yield* repo.ensureIdentity(PROJECT, "cache");
+          const row = yield* repo.remember(
+            PROJECT,
+            identity.id,
+            WORKTREE,
+            spec,
+            ImageDigest.make(`sha256:${"a".repeat(64)}`),
+            "alice",
+          );
+          yield* scope.up(
+            `${identity.id}@${WORKTREE}`,
+            resourceInstanceSpec({ definition: spec, image: row.image, worktreeId: WORKTREE }),
+            "person",
+          );
+        });
+        const result = yield* remove();
+        expect(Result.isSuccess(result)).toBe(true);
+        expect(archivedKeys).toHaveLength(1);
+        const rows = yield* Effect.flatMap(ResourcesRepo, (repo) => repo.listForProject(PROJECT));
+        expect(rows).toEqual([]);
+        const kept = yield* Effect.flatMap(ResourceArchivesRepo, (repo) =>
+          repo.keptVolumes(PROJECT),
+        );
+        expect(kept).toHaveLength(1);
+      }),
     );
-    const archive = await runtime.runPromise(
-      Effect.flatMap(ResourceArchivesRepo, (repo) => repo.byProject(PROJECT)),
+
+    it.effect(
+      "records the project inventory before archiving, retains measured sizes and never archives twice",
+      () =>
+        Effect.gen(function* () {
+          const definitions = yield* seed();
+          for (const definition of definitions)
+            yield* scope.up(
+              definition.id,
+              resourceInstanceSpec({
+                definition: definition.spec,
+                image: definition.image,
+                worktreeId: null,
+              }),
+              "person",
+            );
+          const project = yield* Effect.flatMap(ProjectsRepo, (repo) => repo.byId(PROJECT));
+          yield* Effect.flatMap(ResourceRemoval, (removal) => removal.project(project));
+          const archive = yield* Effect.flatMap(ResourceArchivesRepo, (repo) =>
+            repo.byProject(PROJECT),
+          );
+          expect(archive?.complete).toBe(true);
+          expect(archive?.archive).toMatchObject({
+            projectName: "app",
+            createdByUserId: "alice",
+            organizationId: ORG,
+            volumes: [
+              expect.objectContaining({ bytes: 8192 }),
+              expect.objectContaining({ bytes: 8192 }),
+            ],
+          });
+          yield* Effect.flatMap(ResourceRemoval, (removal) => removal.project(project));
+          expect(scopeArchives).toBe(1);
+        }),
     );
-    expect(archive?.complete).toBe(true);
-    expect(archive?.archive).toMatchObject({
-      projectName: "app",
-      createdByUserId: "alice",
-      organizationId: ORG,
-      volumes: [expect.objectContaining({ bytes: 8192 }), expect.objectContaining({ bytes: 8192 })],
-    });
-    await runtime.runPromise(
-      Effect.flatMap(ResourceRemoval, (removal) => removal.project(project)),
-    );
-    expect(scopeArchives).toBe(1);
   });
 });
