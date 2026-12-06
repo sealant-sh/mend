@@ -290,7 +290,6 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
           const definitions = yield* seed();
           const at = new Date();
           yield* Effect.gen(function* () {
-            const repo = yield* ResourcesRepo;
             const ownDatabases = yield* ResourceOwnDatabasesRepo;
             for (const definition of definitions) {
               yield* ownDatabases.reserveRemovalDump(
@@ -408,7 +407,6 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
           const sql = yield* SqlClient.SqlClient;
           yield* sql`TRUNCATE resource_archives, resource_kept_volumes, resource_definitions CASCADE`;
           const repo = yield* ResourcesRepo;
-          const ownDatabases = yield* ResourceOwnDatabasesRepo;
           const spec = presetDefinition({
             name: ResourceName.make("cache"),
             preset: "redis",

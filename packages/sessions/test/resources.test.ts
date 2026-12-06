@@ -433,7 +433,6 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
       yield* sql`TRUNCATE resource_definitions CASCADE`;
       yield* sql`UPDATE agent_sessions SET sealant_workspace_id = NULL WHERE id = ${SESSION}`;
       const repo = yield* ResourcesRepo;
-      const ownDatabases = yield* ResourceOwnDatabasesRepo;
       for (const [name, preset, version] of [
         ["db", "postgres", "17"],
         ["cache", "redis", "8"],
@@ -593,7 +592,6 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
               const sql = yield* SqlClient.SqlClient;
               yield* sql`UPDATE agent_sessions SET sealant_workspace_id = 'ws-1' WHERE id = ${SESSION}`;
               const repo = yield* ResourcesRepo;
-              const ownDatabases = yield* ResourceOwnDatabasesRepo;
               db = yield* repo.remember(
                 PROJECT,
                 db.id,
@@ -1164,7 +1162,6 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
           repo.recordOwnDatabase(WORKTREE, db.id, "empty"),
         );
         yield* Effect.gen(function* () {
-          const repo = yield* ResourcesRepo;
           const ownDatabases = yield* ResourceOwnDatabasesRepo;
           const at = new Date();
           yield* ownDatabases.reserveRemovalDump(

@@ -26,7 +26,7 @@ import {
 import type { NetworkConfig } from "@mend/network";
 import { forkSealantBackground, type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
-import { Effect, Cause, Clock, Context, Layer, Scope } from "effect";
+import { Effect, Clock, Context, Layer, Scope } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
 import { CaptureDrainPolicy } from "../../capture-runtime.ts";

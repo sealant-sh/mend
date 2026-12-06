@@ -1,6 +1,5 @@
 import {
   ResourceArchivesRepo,
-  ResourcesRepo,
   ResourceOwnDatabasesRepo,
   type StoredResourceInstance,
 } from "@mend/db";
@@ -79,7 +78,6 @@ const makeResourceDatabases: Effect.Effect<
   DatabasesNeeds | Scope.Scope
 > = Effect.gen(function* () {
   const idleStopAfterSeconds = yield* idleStopAfterSecondsConfig;
-  const repo = yield* ResourcesRepo;
   const ownDatabases = yield* ResourceOwnDatabasesRepo;
   const archives = yield* ResourceArchivesRepo;
   const scopes = yield* ResourceScopes;
@@ -295,7 +293,6 @@ export class ResourceDatabases extends Context.Service<ResourceDatabases, Resour
 }
 
 type DatabasesNeeds =
-  | ResourcesRepo
   | ResourceOwnDatabasesRepo
   | ResourceArchivesRepo
   | ResourceScopes;
