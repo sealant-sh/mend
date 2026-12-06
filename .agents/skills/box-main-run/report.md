@@ -44,7 +44,7 @@ Check VMs:
 - Length: <h> h <m> min from the lock to the next master built (or to the save, with why it was not
   built). Wait for room: <m> min from the lock to lane A's copy. Flows: <m> min from the first
   flow's start to the last flow's end (150 min on 23 Nov), and each lane's own beside 23 Nov's and
-  the split's estimate: A <m> (115; about 121), B <m> (142; about 124), C <m> (146; about 121), each
+  the split's estimate: A <m> (115; about 121), B <m> (142; about 124), C <m> (146; about 116), each
   with its minutes between flows and its number of subagent runs. Warm-up: <SKILL.md step 6's line>.
 - Build: preview run <link>, version <version>, <n> min. Copies booted from the master
   <master version>; lanes A (copy <n>, Boat), B (copy <n>), C (copy <n>, Boat or no Boat), or the

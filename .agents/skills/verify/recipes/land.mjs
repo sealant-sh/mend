@@ -120,9 +120,17 @@ export default async ({ page, web, capture, note }) => {
     );
   const button = (name, exact = true) => visible(page.getByRole("button", { name, exact }));
   const dialog = () => page.getByRole("dialog").filter({ visible: true }).last();
+  // A dialog that closed: Base UI marks it data-closed and keeps it while its exit transition
+  // runs; on a copy one stayed so for 30 s, not drawn (SLNT-1561). Gone, for a person, once marked.
+  const dialogGone = () =>
+    page
+      .locator('[role="dialog"]:not([data-closed])')
+      .filter({ visible: true })
+      .last()
+      .waitFor({ state: "hidden" });
   const closeDialog = async () => {
     await page.keyboard.press("Escape");
-    await dialog().waitFor({ state: "hidden" });
+    await dialogGone();
     await settled();
   };
   const hash = () => new URL(page.url()).hash;
@@ -426,6 +434,10 @@ export default async ({ page, web, capture, note }) => {
   };
   let state = null;
   let landAnswer = null;
+  // The state the reads move to once the land is answered, as a server's would: set before the
+  // click, it let a read the click raced draw the change as landed already, and the click then
+  // sent nothing (SLNT-1561: 5 and 6 Dec, the toast never came).
+  let afterLand = null;
   let failLandings = false;
   await page.route("**/trpc/**", async (route) => {
     const url = new URL(route.request().url());
@@ -448,6 +460,10 @@ export default async ({ page, web, capture, note }) => {
     // A fixture's landing never reaches the server.
     if (mine.every((each) => each === "land")) {
       const answer = { result: { data: report(landAnswer) } };
+      if (afterLand !== null) {
+        state = afterLand;
+        afterLand = null;
+      }
       return route.fulfill({
         status: 200,
         contentType: "application/json",
@@ -522,10 +538,10 @@ export default async ({ page, web, capture, note }) => {
       .innerText()} · Push to origin`,
   );
   landAnswer = "pushed";
-  state = "pushed";
+  afterLand = "pushed";
   await dialog().getByRole("button", { name: "Push to origin" }).click();
   await toast(`Pushed ${branch} to origin.`).waitFor({ timeout: 30_000 });
-  await dialog().waitFor({ state: "hidden" });
+  await dialogGone();
   const onOrigin = visible(page.getByText(`is on origin as ${branch}.`));
   await onOrigin.waitFor({ timeout: 30_000 });
   note(
@@ -587,12 +603,12 @@ export default async ({ page, web, capture, note }) => {
 
   // Land: the recorded answer opens pull request #412, and the dialog closes with a toast.
   landAnswer = "opened";
-  state = "landed";
+  afterLand = "landed";
   await dialog().getByRole("button", { name: "Push and open pull request" }).click();
   await toast(`Pushed ${branch} and opened pull request #412.`).waitFor({
     timeout: 30_000,
   });
-  await dialog().waitFor({ state: "hidden" });
+  await dialogGone();
   note(`Push and open pull request: the toast "Pushed ${branch} and opened pull request #412."`);
   landAnswer = null;
 

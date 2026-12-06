@@ -23,6 +23,7 @@
 // (Skip for now). On a server whose organization has other members (a check VM copy), the real
 // step offers Skip for now; the recipe says so, then answers the members with the account alone
 // to show the only member isn't offered it.
+import { GITHUB_PART_WAY, waitAfterGithubRefusal } from "../scripts/github-refusal.mjs";
 const DESKTOP = { width: 1280, height: 900 };
 const PHONE = { width: 390, height: 844 };
 // Small and public: clones in a few seconds.
@@ -107,6 +108,43 @@ export default async ({ page, web, capture, note }) => {
   };
   const go = (to) => page.evaluate((path) => window["__TSR_ROUTER__"].navigate({ to: path }), to);
   const text = (words) => visible(page.getByText(words));
+  /**
+   * Waits for `ready` on the step. When GitHub refuses the read part-way instead
+   * (github-refusal.mjs), waits a minute, presses Clone again once, and waits for `ready` again.
+   * `optional`: `ready` may not show in time (a picture's wait), and the recipe goes on.
+   */
+  const throughGithubRefusal = async (name, ready, timeout, optional = false) => {
+    const refused = visible(page.getByText(GITHUB_PART_WAY));
+    const shown = await ready
+      .or(refused)
+      .first()
+      .waitFor({ timeout })
+      .then(
+        () => true,
+        (error) => {
+          if (optional) return false;
+          throw error;
+        },
+      );
+    if (!shown || !(await refused.isVisible())) return;
+    await waitAfterGithubRefusal(`cloning ${name}`, note, page);
+    await button("Clone again").click();
+    await refused.waitFor({ state: "hidden", timeout: 10_000 }).catch(() => undefined);
+    const again = await ready
+      .or(refused)
+      .first()
+      .waitFor({ timeout })
+      .then(
+        () => true,
+        (error) => {
+          if (optional) return false;
+          throw error;
+        },
+      );
+    if (again && (await refused.isVisible()))
+      throw new Error(`GitHub refused the read part-way again: ${await refused.innerText()}`);
+    note(`cloning ${name}: the second try ${again ? "went through" : "was not refused at once"}`);
+  };
   const button = (name, exact = true) => visible(page.getByRole("button", { name, exact }));
   const heading = () => page.getByRole("heading", { name: "Add a project", level: 1 });
   /** A tRPC call from the page, as the signed-in person. */
@@ -379,7 +417,7 @@ export default async ({ page, web, capture, note }) => {
   await name.fill(small);
   await visible(page.getByRole("tab", { name: `Everyone in ${organization}` })).click();
   await button("Add project").click();
-  await text(`Cloned ${small}`).waitFor({ timeout: 120_000 });
+  await throughGithubRefusal(small, text(`Cloned ${small}`), 120_000);
   await text("Completed").waitFor();
   await all("cloned");
   // Fixture: the same, with the agent login skipped.
@@ -422,9 +460,7 @@ export default async ({ page, web, capture, note }) => {
   await button("Add project").click();
   await text(`Cloning ${big}`).waitFor();
   // Git's own progress, for the picture; the clone may still be starting after 30 seconds.
-  await text(/Receiving objects/)
-    .waitFor({ timeout: 30_000 })
-    .catch(() => undefined);
+  await throughGithubRefusal(big, text(/Receiving objects/), 30_000, true);
   await all("cloning");
   await open("/welcome/first-project");
   await text(`Cloning ${big}`).waitFor();

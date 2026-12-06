@@ -18,6 +18,8 @@
 //
 // The recipe puts the repository, home files and secret files back as it found them.
 
+import { GITHUB_PART_WAY, waitAfterGithubRefusal } from "../scripts/github-refusal.mjs";
+
 const DESKTOP = { width: 1280, height: 900 };
 const PHONE = { width: 390, height: 844 };
 /** A public repository small enough to clone in a moment. */
@@ -183,7 +185,19 @@ export default async ({ page, web, capture, note, registerSecret }) => {
   await button("Copy").click();
   await text("Copies the tree into the home directory as it is.").waitFor();
   await button("Save").click();
-  await text("Saved. Sessions you start from now on apply it.").waitFor({ timeout: 180_000 });
+  // GitHub may refuse the check's clone part-way (github-refusal.mjs): a minute, then Save once more.
+  const savedLine = text("Saved. Sessions you start from now on apply it.");
+  const refused = text(GITHUB_PART_WAY);
+  await savedLine.or(refused).first().waitFor({ timeout: 180_000 });
+  if (await refused.isVisible()) {
+    await waitAfterGithubRefusal(`saving ${CLONABLE}`, note, page);
+    await button("Save").click();
+    await refused.waitFor({ state: "hidden", timeout: 10_000 }).catch(() => undefined);
+    await savedLine.or(refused).first().waitFor({ timeout: 180_000 });
+    if (await refused.isVisible())
+      throw new Error(`GitHub refused the read part-way again: ${await refused.innerText()}`);
+    note(`saving ${CLONABLE}: the second try went through`);
+  }
   const saved = (await api("GET", "/api/dotfiles")).body;
   if (saved?.repository?.url !== CLONABLE || saved?.repository?.manager !== "copy")
     throw new Error(`the server holds ${JSON.stringify(saved?.repository)}`);

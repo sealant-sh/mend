@@ -272,6 +272,14 @@ export default async ({ page, web, capture, note }) => {
         ?.getAttribute("aria-checked") === String(wanted),
     !tourWas,
   );
+  // The switch moves at the click, before the save is answered: read the server once the row's
+  // "Saving…" has gone (on 27 Nov, 5 and 6 Dec a read 70 ms after the click found it not yet saved).
+  await visible(page.getByText("Saving…", { exact: true }))
+    .waitFor({ state: "hidden", timeout: 15_000 })
+    .catch(() => undefined);
+  const savedBy = Date.now() + 15_000;
+  while ((await automation()).own.autoTour === tourWas && Date.now() < savedBy)
+    await page.waitForTimeout(250);
   if ((await automation()).own.autoTour === tourWas) throw new Error("Try again didn't save");
   note("Try again saves it, and the server keeps it");
 

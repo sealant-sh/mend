@@ -21,6 +21,8 @@
 // data), run the batch with every `--name` suffixed and pass the suffix:
 // PROJECT_PAGE_SUFFIX=-<sha8>. Mend refuses a worktree name it has seen, even after that worktree
 // is removed, and the saved ones' captures are not in the copy's blob store (SLNT-1267).
+import { githubRefused, waitAfterGithubRefusal } from "../scripts/github-refusal.mjs";
+
 const SUFFIX = process.env.PROJECT_PAGE_SUFFIX ?? "";
 const RUNNING = `project-running${SUFFIX}`;
 const STOPPED = `project-stopped${SUFFIX}`;
@@ -263,7 +265,9 @@ export default async ({ page, web, capture, note }) => {
     throw new Error("Start setup session is on with no agent connected");
   await both("fixture-setup-no-agent-desktop");
   await dialog().getByRole("button", { name: "Cancel" }).click();
-  await page.unroute("**/trpc/**");
+  // Waits for a rewrite still in flight: unrouting under it threw "Route is already handled!"
+  // and stopped the recipe (SLNT-1561, a copy on 6 Dec).
+  await page.unrouteAll({ behavior: "wait" });
   await page.evaluate(() =>
     window["__TSR_ROUTER__"].options.context.queryClient.resetQueries({
       queryKey: [["platform", "sealantIdentity"]],
@@ -349,15 +353,48 @@ export default async ({ page, web, capture, note }) => {
 
   // A clone's page while it runs, then its project once it finishes.
   const cloneName = `page-clone-${suffix}`;
-  const adoptionId = crypto.randomUUID();
-  await page.evaluate(
-    ({ name, source, id }) => {
-      void window["__TSR_ROUTER__"].options.context.trpcClient.projects.adopt
-        .mutate({ name, source, visibility: "private", adoptionId: id })
-        .catch(() => undefined);
-    },
-    { name: cloneName, source: BIG_REPOSITORY, id: adoptionId },
-  );
+  // The adopt answers once the clone ends, so it is not awaited. GitHub's part-way refusal comes
+  // either as the adopt's own answer or as the clone failing at its listing (6 Dec: the recipe
+  // waited 240 s on a clone that had failed, its page reading Page not found): until git reports
+  // progress, the recipe watches for both.
+  const startClone = async () => {
+    const id = crypto.randomUUID();
+    await page.evaluate(
+      ({ name, source, id: key }) => {
+        window["mendVerifyClone"] = { id: key, refusal: null };
+        void window["__TSR_ROUTER__"].options.context.trpcClient.projects.adopt
+          .mutate({ name, source, visibility: "private", adoptionId: key })
+          .catch((error) => {
+            if (window["mendVerifyClone"]?.id === key)
+              window["mendVerifyClone"].refusal = String(error?.message ?? error);
+          });
+      },
+      { name: cloneName, source: BIG_REPOSITORY, id },
+    );
+    return waitFor(
+      "the server to start the clone, or refuse it",
+      async () => {
+        const refusal = await page.evaluate(() => window["mendVerifyClone"]?.refusal ?? null);
+        if (refusal !== null) return { refusal };
+        // Past GitHub's listing once git reports progress; a refusal there fails the clone.
+        const progress = await call("projects.adoption", { id }).catch(() => null);
+        if (progress?.state === "failed") return { refusal: progress.failure ?? "no words" };
+        const past =
+          progress?.state === "adopted" || (progress?.state === "running" && progress.git);
+        return past ? { id } : null;
+      },
+      60,
+    );
+  };
+  let cloneStart = await startClone();
+  if (cloneStart.refusal !== undefined && githubRefused(cloneStart.refusal)) {
+    await waitAfterGithubRefusal(`cloning ${cloneName}`, note, page);
+    cloneStart = await startClone();
+    if (cloneStart.id !== undefined) note(`cloning ${cloneName}: the second try went through`);
+  }
+  if (cloneStart.refusal !== undefined)
+    throw new Error(`the clone was refused: ${cloneStart.refusal}`);
+  let adoptionId = cloneStart.id;
   await go(`/projects/${adoptionId}`);
   await page.getByRole("heading", { name: /^Cloning / }).waitFor({ timeout: 30_000 });
   await both("cloning-desktop");
@@ -384,12 +421,42 @@ export default async ({ page, web, capture, note }) => {
   await visible(page.getByRole("button", { name: `Project: ${cloneName}` })).waitFor();
   await capture("cloning-new-session-desktop-light");
   note(`New session on the cloning page opened the composer on ${cloneName}, still cloning`);
-  await go(`/projects/${adoptionId}`);
-  const cloned = await waitFor(
-    "the clone's page moving to its project",
-    () => (path() !== `/projects/${adoptionId}` ? path() : null),
-    240,
-  );
+  // The clone's page moves to its project once the clone finishes. A clone that fails leaves no
+  // project, and its page then reads Page not found: the recipe reads the clone's own answer, and
+  // stops with it instead of waiting out the 240 s (6 Dec: GitHub refused the read part-way).
+  const moveOrFailure = async () => {
+    if (path() !== `/projects/${adoptionId}`) return { moved: path() };
+    const progress = await call("projects.adoption", { id: adoptionId }).catch(() => null);
+    return progress?.state === "failed" ? { failed: progress.failure ?? "no words" } : null;
+  };
+  const clonePage = async () => {
+    await go(`/projects/${adoptionId}`);
+    return waitFor(
+      "the clone's page moving to its project, or the clone failing",
+      moveOrFailure,
+      240,
+    );
+  };
+  let outcome = await clonePage();
+  if (outcome.failed !== undefined && githubRefused(outcome.failed)) {
+    await waitAfterGithubRefusal(`cloning ${cloneName}`, note, page);
+    const again = await startClone();
+    if (again.refusal !== undefined) throw new Error(`the clone was refused: ${again.refusal}`);
+    adoptionId = again.id;
+    outcome = await clonePage();
+    if (outcome.moved !== undefined) note(`cloning ${cloneName}: the second try went through`);
+  }
+  if (outcome.failed !== undefined) {
+    const shows = await page
+      .getByRole("heading", { level: 1 })
+      .first()
+      .innerText()
+      .catch(() => "nothing");
+    throw new Error(
+      `the clone failed: ${outcome.failed} (its page at /projects/${adoptionId} reads ${shows})`,
+    );
+  }
+  const cloned = outcome.moved;
   await page
     .getByRole("navigation", { name: `${cloneName} project` })
     .first()
@@ -426,7 +493,7 @@ export default async ({ page, web, capture, note }) => {
   await page.setViewportSize(PHONE);
   await both("error-phone");
   await page.setViewportSize(DESKTOP);
-  await page.unroute("**/trpc/**");
+  await page.unrouteAll({ behavior: "wait" });
   await button("Try again").click();
   await page.getByRole("navigation", { name: "verify-fixture project" }).first().waitFor();
   note("a project that fails to load shows the error screen; Try again reads it again");

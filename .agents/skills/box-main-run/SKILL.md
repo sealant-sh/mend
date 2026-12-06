@@ -95,16 +95,13 @@ with the same data, and nothing one copy does reaches another, so lanes run side
 lane, groups run in the order below.
 
 - **Lane A**, Boat when `BOAT_COPIES` is 1 or more; the refresher, and its data is saved: groups 1
-  (with the three `land-change` flows Opus drives over ssh), 2, 3, 4, 6, 7 and 8, then step 6's
-  warm-up of what the next master needs.
+  (with the three `land-change` flows Opus drives over ssh), 2, 3, 4, 6, 7, 8 and 13 (the second
+  account's sessions, whose workspace image the saved data holds), then step 6's warm-up of what the
+  next master needs. Group 13's Boat flows are `shared-control.two-people` and
+  `per-person-homes.two-people`; with no Boat on lane A they are `not run · no Boat copy`.
 - **Lane B**, never Boat: groups 5 and 11.
-- **Lane C**, Boat when `BOAT_COPIES` is 2 or more: first, before any flow, step 6's warm-up of the
-  second account's image, run with lane C's names (`lanes/c/bin/…`, evidence under `$E/warm-up-c/`),
-  so `shared-control.two-people` does not spend its ten minutes on a build (7 min on 23 Nov; under
-  one once the saved data holds the image, which lane A's warm-up saves each night, unless tonight's
-  preview changed it); then group 9 in its order, its Boat flows
-  (`repositories-in-session.add-second`, `references-folders.select-link`,
-  `shared-control.two-people`, `per-person-homes.two-people`) among the others
+- **Lane C**, Boat when `BOAT_COPIES` is 2 or more: group 9 in its order, its Boat flows
+  (`repositories-in-session.add-second`, `references-folders.select-link`) among the others
   (`organization.visibility-who-sees`, `organization.roles-roundtrip`, `organization.join-refused`,
   `operator.owner-grant-restore`); then group 10, whose Boat flows are
   `start-session.new-web-instant-start` and `start-session.stop-queued` (Opus's, with
@@ -124,6 +121,15 @@ and each subagent run and second look adds to its lane, so no split brings every
 120 while those two recipes sleep. When a report shows one lane more than 15 minutes longer than
 another, move whole groups between lanes here and in flows.md's "Run order", keeping each Boat flow
 on a Boat lane, each flow that needs a copy without Boat on lane B, and group 12 off lane A.
+
+On 6 Dec (SLNT-1453) lane C ran 27 minutes longer than lane A (A 103, B 122, C 130). No whole group
+fitted: on 4, 5 and 6 Dec group 9 took 28, 34 and 32 flow-minutes, group 10 about 80, group 12 four
+(and never on lane A), and lane B's groups need a copy without Boat or are its bulk. So group 9's
+four second-account flows became group 13, on lane A: 9, 10 and 9 flow-minutes on those nights. They
+were also why lane C warmed up the second account's image first (1.4, 5.6 and 4 minutes), which lane
+A's saved data already holds, so that warm-up went too. On those nights' minutes (lane A's of 5 Dec
+less the 39 minutes every lane waited on the deploys) the lanes read A 127, B 121, C 113; A 124, B
+130, C 117; and A 112, B 122, C 117: each night within 15.
 
 **Subagent runs on a lane.** A lane's time between flows is mostly waiting for Opus. Keep it short:
 
@@ -659,10 +665,11 @@ data lane A saves, so what lane A builds tonight is there for every copy tomorro
 and C build goes with them. On a copy, Boat builds a workspace image once for each person who starts
 a session on it: the checker's sessions in `main-run-second` start at once, but the second account's
 first session on a copy builds for about five minutes (measured 22 Nov: 332 s, then 0 s for its next
-one). Lane A runs no second-account session, so on 22 Nov `shared-control.two-people`'s session on
-lane C spent about five of its ten minutes building (SLNT-1267). With lane A on Boat, start one
-session there as the second account, with `main-run-second` shared for those minutes and put back at
-once. Each is one plain command, `<id>` being `main-run-second`'s id from `M projects --json`:
+one). On 22 Nov `shared-control.two-people`'s session on lane C spent about five of its ten minutes
+building (SLNT-1267); since 6 Dec it runs on lane A, in group 13, before this warm-up, so a night
+whose preview changed the image builds it there once. With lane A on Boat, start one session there
+as the second account, with `main-run-second` shared for those minutes and put back at once. Each is
+one plain command, `<id>` being `main-run-second`'s id from `M projects --json`:
 
 ```sh
 MAIN_RUN_PROJECT=<id> MAIN_RUN_VISIBILITY=shared ~/.local/state/mend-main-run/lanes/a/bin/web $E/warm-up/shared .agents/skills/box-main-run/recipes/second-visibility.mjs
