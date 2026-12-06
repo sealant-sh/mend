@@ -264,8 +264,8 @@ import {
   StoreRemotes,
   StoreRepositories,
 } from "@mend/store";
-import { Clock, Context, DateTime, Duration, Effect, Option, Result, Schema } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Clock, Context, DateTime, Duration, Effect, Option, Result, Schema, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess, signInOf } from "../access.ts";
 import { importAdoptedProjectSkills } from "../adoption-skills.ts";
@@ -685,6 +685,9 @@ export const SettingsHandlers = HttpApiBuilder.group(MendApi, "settings", (handl
         );
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "settings">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handlers) =>
@@ -1391,6 +1394,9 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "projects">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /**
@@ -1504,6 +1510,9 @@ export const DotfilesHandlers = HttpApiBuilder.group(MendApi, "dotfiles", (handl
         return yield* dotfilesView(caller.user.id);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "dotfiles">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** The machine's Mend git key — public half only, ever (docs/GIT-ACCESS.md). */
@@ -1610,6 +1619,9 @@ export const GitKeysHandlers = HttpApiBuilder.group(MendApi, "gitKeys", (handler
         return yield* gitAuthorView();
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "gitKeys">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /**
@@ -1739,6 +1751,9 @@ export const ProjectMountsHandlers = HttpApiBuilder.group(MendApi, "projectMount
         yield* rewarmHotSessions(params.id);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "projectMounts">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /**
@@ -1846,6 +1861,9 @@ export const ProjectLinksHandlers = HttpApiBuilder.group(MendApi, "projectLinks"
         yield* rewarmHotSessions(params.id);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "projectLinks">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** Repo write rejections → one 422 shape whose wording the settings UI shows verbatim. */
@@ -2124,6 +2142,9 @@ export const ProjectEnvironmentHandlers = HttpApiBuilder.group(
           });
         }),
       ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "projectEnvironment">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** Wording for a lane-level rejection, whichever typed shape the repo raised. */
@@ -2414,6 +2435,9 @@ export const ProjectSecretsHandlers = HttpApiBuilder.group(MendApi, "projectSecr
         });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "projectSecrets">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** Whether two Brokered bindings send a secret to the same places, in any order. */
@@ -2515,6 +2539,9 @@ export const ProjectClusterBindingsHandlers = HttpApiBuilder.group(
           });
         }),
       ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "projectClusterBindings">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 export const ProjectRecipesHandlers = HttpApiBuilder.group(MendApi, "projectRecipes", (handlers) =>
@@ -2585,6 +2612,9 @@ export const ProjectRecipesHandlers = HttpApiBuilder.group(MendApi, "projectReci
         yield* recipes.remove(params.id, params.name);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "projectRecipes">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /**
@@ -2751,6 +2781,9 @@ export const ReferencesHandlers = HttpApiBuilder.group(MendApi, "references", (h
         return yield* references.listForProject(params.id);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "references">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** A session's shared control as the caller reads it now (docs/adr/0026, decision 7). */
@@ -4686,6 +4719,9 @@ export const SessionsHandlers = HttpApiBuilder.group(MendApi, "sessions", (handl
           .pipe(Effect.mapError((error) => new StoreFailure({ message: error.message })));
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "sessions">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 const toFailure = (error: { readonly stderr: string }) =>
@@ -4698,7 +4734,7 @@ const toFailure = (error: { readonly stderr: string }) =>
  * minutes. A reference so a test can shorten it.
  */
 export const CheckpointRequestLimit: Context.Reference<Duration.Duration> =
-  Context.Reference<Duration.Duration>("@mend/api/CheckpointRequestLimit", {
+  Context.Reference<Duration.Duration>("@mend/api/routes/CheckpointRequestLimit", {
     defaultValue: () => Duration.seconds(90),
   });
 
@@ -5408,4 +5444,7 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
           .pipe(Effect.mapError(() => new NotFound({ id: params.commentId })));
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "sessionChanges">>(),
+  Layer.satisfiesErrorType<never>(),
 );

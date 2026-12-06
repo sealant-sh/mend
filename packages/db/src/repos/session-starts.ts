@@ -34,7 +34,7 @@ export class SessionStartsRepo extends Context.Service<
     /** Forget starts made before `before`: their sessions carry on alone. */
     readonly forgetBefore: (before: Date) => Effect.Effect<number>;
   }
->()("@mend/db/SessionStartsRepo") {
+>()("@mend/db/repos/SessionStartsRepo") {
   static readonly layer: Layer.Layer<SessionStartsRepo, never, MendDB> = Layer.effect(
     SessionStartsRepo,
     Effect.gen(function* () {

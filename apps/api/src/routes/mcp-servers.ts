@@ -15,8 +15,8 @@ import {
   secretKindOf,
 } from "@mend/domain/workbench";
 import { SecretCipher } from "@mend/store";
-import { Effect, Option, Result, Schema } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Option, Result, Schema, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 const decodeSecrets = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Record(Schema.String, Schema.String)),
@@ -139,4 +139,7 @@ export const McpServersHandlers = HttpApiBuilder.group(MendApi, "mcpServers", (h
         return server;
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "mcpServers">>(),
+  Layer.satisfiesErrorType<never>(),
 );

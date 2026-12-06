@@ -36,7 +36,7 @@ export class ChangesRepo extends Context.Service<
     readonly byId: (id: ChangeId) => Effect.Effect<Change, ChangeNotFoundError>;
     readonly byIssue: (issueId: IssueId) => Effect.Effect<Change, ChangeNotFoundError>;
   }
->()("@mend/db/ChangesRepo") {
+>()("@mend/db/repos/ChangesRepo") {
   static readonly layer: Layer.Layer<ChangesRepo, never, MendDB> = Layer.effect(
     ChangesRepo,
     Effect.gen(function* () {

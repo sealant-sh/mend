@@ -13,6 +13,7 @@ import * as Effect from "effect/Effect";
 import type * as FileSystem from "effect/FileSystem";
 import * as HttpApi from "effect/http-api/HttpApi";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
+import type * as HttpApiGroup from "effect/http-api/HttpApiGroup";
 import type * as Etag from "effect/http/Etag";
 import * as HttpEffect from "effect/http/HttpEffect";
 import type * as HttpPlatform from "effect/http/HttpPlatform";
@@ -171,6 +172,9 @@ export const MetadataHandlers = HttpApiBuilder.group(GatewayHttpApi, "metadata",
     const environment = yield* GatewayEnvironment;
     return handlers.handle("descriptor", () => Effect.succeed(environment.descriptor));
   }),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"environment", "metadata">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 export const AuthHandlers = HttpApiBuilder.group(GatewayHttpApi, "auth", (handlers) =>
@@ -246,6 +250,9 @@ export const AuthHandlers = HttpApiBuilder.group(GatewayHttpApi, "auth", (handle
         .handle("revokeOtherClients", () => scopeRequired(AuthAccessWriteScope))
     );
   }),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"environment", "auth">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /**
@@ -413,6 +420,9 @@ export const OrchestrationHandlers = HttpApiBuilder.group(
           )
       );
     }),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"environment", "orchestration">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 // ─── Router ──────────────────────────────────────────────────────────────────

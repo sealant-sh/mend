@@ -81,7 +81,7 @@ export class SessionDefaultsRepo extends Context.Service<
       defaults: SessionDefaults,
     ) => Effect.Effect<{ readonly saved: SessionDefaults; readonly adopted: boolean }>;
   }
->()("@mend/db/SessionDefaultsRepo") {
+>()("@mend/db/repos/SessionDefaultsRepo") {
   static readonly layer: Layer.Layer<SessionDefaultsRepo, never, MendDB> = Layer.effect(
     SessionDefaultsRepo,
     make,

@@ -63,7 +63,7 @@ export class ResourceImageResolver extends Context.Service<
     /** An image pinned `@sha256:` already is its own digest, and nothing is asked. */
     readonly resolve: (image: string) => Effect.Effect<ResolvedImage, ImageResolutionError>;
   }
->()("@mend/sessions/ResourceImageResolver") {
+>()("@mend/sessions/resources/ResourceImageResolver") {
   static readonly layer: Layer.Layer<ResourceImageResolver, Config.ConfigError> = Layer.unwrap(
     Effect.gen(function* () {
       const mirrors = yield* Config.String("SEALANT_DOCKER_REGISTRY_MIRRORS").pipe(

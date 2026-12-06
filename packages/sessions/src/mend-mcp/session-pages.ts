@@ -42,7 +42,7 @@ export class SessionPages extends Context.Service<
       | SessionPageStorageError
     >;
   }
->()("@mend/sessions/SessionPages") {
+>()("@mend/sessions/mend-mcp/SessionPages") {
   static readonly layer: Layer.Layer<SessionPages, never, SessionPagesRepo> = Layer.effect(
     SessionPages,
     Effect.gen(function* () {

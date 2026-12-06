@@ -43,7 +43,7 @@ export class SlackDefaultsRepo extends Context.Service<
       projectId: ProjectId | null,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/SlackDefaultsRepo") {
+>()("@mend/db/repos/SlackDefaultsRepo") {
   static readonly layer: Layer.Layer<SlackDefaultsRepo, never, MendDB> = Layer.effect(
     SlackDefaultsRepo,
     Effect.gen(function* () {

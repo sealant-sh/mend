@@ -1,6 +1,6 @@
 import { CurrentUser, MendApi, WorktreeNotFound } from "@mend/api-contracts";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess, signInOf } from "../access.ts";
 import { SessionStarts } from "../session-starts.ts";
@@ -32,4 +32,7 @@ export const SessionStartsHandlers = HttpApiBuilder.group(MendApi, "sessionStart
         return yield* (yield* SessionStarts).read(signInOf(caller), params.id);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "sessionStarts">>(),
+  Layer.satisfiesErrorType<never>(),
 );

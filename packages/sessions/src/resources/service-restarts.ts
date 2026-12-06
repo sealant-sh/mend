@@ -33,7 +33,7 @@ export class WorktreeServiceRestarts extends Context.Service<
       except: SessionId | null,
     ) => Effect.Effect<ReadonlyArray<string>>;
   }
->()("@mend/sessions/WorktreeServiceRestarts") {
+>()("@mend/sessions/resources/WorktreeServiceRestarts") {
   /** Restarts nothing: for a composition with no engine. */
   static readonly layerNone: Layer.Layer<WorktreeServiceRestarts> = Layer.succeed(
     WorktreeServiceRestarts,

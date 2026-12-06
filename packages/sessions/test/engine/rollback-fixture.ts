@@ -105,7 +105,6 @@ url.pathname = `/${database}`;
 const admin = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const infrastructure = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(url.toString()) })),
-  Layer.orDie,
 );
 const repos = Layer.mergeAll(
   SessionProcessReposLayer,
@@ -113,11 +112,10 @@ const repos = Layer.mergeAll(
   AgentConversationReposLayer,
   McpAppsRepo.layer,
 );
-const historyLayer = SessionHistoryReposLayer.pipe(Layer.provide(infrastructure), Layer.orDie);
+const historyLayer = SessionHistoryReposLayer.pipe(Layer.provide(infrastructure));
 const hostLayer = Layer.mergeAll(ProtocolHost.layer, ProtocolTurns.layer).pipe(
   Layer.provide(repos),
   Layer.provide(infrastructure),
-  Layer.orDie,
 );
 const withDatabase = <A, E>(
   effect: Effect.Effect<
@@ -134,6 +132,17 @@ const withDatabase = <A, E>(
     ),
     Effect.scoped,
   );
+/**
+ * `withDatabase` inside a fake's method, whose callers expect no database error: a connection the
+ * scratch database refuses fails the test as a defect, as a query would.
+ */
+const withDatabaseInFake = <A, E>(
+  effect: Effect.Effect<
+    A,
+    E,
+    SqlClient.SqlClient | SessionHistoryRepo | SessionRollbacksRepo | SessionProcessesRepo
+  >,
+) => withDatabase(effect).pipe(Effect.orDie);
 const run = <A, E>(
   effect: Effect.Effect<
     A,
@@ -566,7 +575,7 @@ export const rollbackCases = (
                 if (ownService && opened === 1) {
                   const sourceSessionId = currentSessionId;
                   if (sourceSessionId === null) return Effect.die("Missing rollback session");
-                  return withDatabase(
+                  return withDatabaseInFake(
                     Effect.flatMap(SessionProcessesRepo, (repo) =>
                       Effect.map(repo.listForSession(sourceSessionId), (rows) => {
                         expect(
@@ -1485,11 +1494,11 @@ export const rollbackCases = (
                 wrapProcesses: (inner) => ({
                   ...inner,
                   listForSession: (id) =>
-                    withDatabase(
+                    withDatabaseInFake(
                       Effect.flatMap(SessionProcessesRepo, (repo) => repo.listForSession(id)),
                     ),
                   create: (input) =>
-                    withDatabase(
+                    withDatabaseInFake(
                       Effect.flatMap(SessionProcessesRepo, (repo) => repo.create(input)),
                     ).pipe(
                       Effect.tap((process) =>
@@ -1499,7 +1508,7 @@ export const rollbackCases = (
                       ),
                     ),
                   markExited: (id, how, code) =>
-                    withDatabase(
+                    withDatabaseInFake(
                       Effect.flatMap(SessionProcessesRepo, (repo) =>
                         repo.markExited(id, how, code),
                       ),

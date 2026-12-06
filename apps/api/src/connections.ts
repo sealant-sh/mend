@@ -263,7 +263,17 @@ const closeAll = (held: ReadonlyArray<Registration>) =>
 const atCeiling = (limit: number, count: number) => limit > 0 && count >= limit;
 
 /** The in-memory registry, plus the accounts that hold connections right now. */
-export const makeConnectionRegistry = Effect.sync(() => {
+/** The registry itself: the service, plus what only its own layer reaches. */
+export type ConnectionRegistryState = ConnectionRegistry["Service"] & {
+  /** Closes every connection one person holds on one session. */
+  readonly closeForSessionPerson: (sessionId: string, userId: string) => Effect.Effect<number>;
+  /** Closes every connection this holder registered. */
+  readonly closeForHolder: (holder: ConnectionHolder) => Effect.Effect<number>;
+  /** The holders with a connection open right now. */
+  readonly holders: () => ReadonlyArray<ConnectionHolder>;
+};
+
+export const makeConnectionRegistry: Effect.Effect<ConnectionRegistryState> = Effect.sync(() => {
   const open = new Map<string, Set<Registration>>();
   const add = (registration: Registration) => {
     const userId = registration.holder.userId;

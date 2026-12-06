@@ -98,7 +98,7 @@ export class SessionRunsRepo extends Context.Service<
       summary: string | null,
     ) => Effect.Effect<void>;
   }
->()("@mend/db/SessionRunsRepo") {
+>()("@mend/db/repos/SessionRunsRepo") {
   static readonly layer: Layer.Layer<SessionRunsRepo, never, MendDB> = Layer.effect(
     SessionRunsRepo,
     Effect.gen(function* () {

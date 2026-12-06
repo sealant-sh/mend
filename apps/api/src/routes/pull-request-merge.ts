@@ -1,7 +1,7 @@
 import { CurrentUser, MendApi } from "@mend/api-contracts";
 import { PullRequestWorkspaces } from "@mend/landing";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { mergeGitHubPullRequest, readGitHubMergeAccess } from "../pull-request-merge.ts";
@@ -36,4 +36,7 @@ export const PullRequestMergeHandlers = HttpApiBuilder.group(
           );
         }),
       ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "pullRequestMerge">>(),
+  Layer.satisfiesErrorType<never>(),
 );

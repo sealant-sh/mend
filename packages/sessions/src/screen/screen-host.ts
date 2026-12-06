@@ -29,7 +29,7 @@ export class ScreenHost extends Context.Service<
       processId: SessionProcessId,
     ) => Effect.Effect<AgentTurnId | null>;
   }
->()("@mend/sessions/ScreenHost") {
+>()("@mend/sessions/screen/ScreenHost") {
   static readonly layer: Layer.Layer<
     ScreenHost,
     never,

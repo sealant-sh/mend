@@ -1,7 +1,7 @@
 import { Auth } from "@mend/auth";
 import { PreviewId } from "@mend/domain";
 import { previewAuthTarget } from "@mend/domain/workbench";
-import { Effect, Option } from "effect";
+import { Effect, Option, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { previewExchangeUrl } from "../preview-host.ts";
@@ -58,4 +58,4 @@ export const PreviewAuthRoutes = HttpRouter.use((router) =>
       cookie: request.headers["cookie"],
     }).pipe(Effect.map(toResponse)),
   ),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

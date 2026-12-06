@@ -345,7 +345,6 @@ const eventuallyEffect = <E, R>(ready: Effect.Effect<boolean, E, R>) =>
 const pgBossQueue = Layer.build(
   JobRunner.layer.pipe(
     Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: scratchUrl }))),
-    Layer.orDie,
   ),
 ).pipe(Effect.map(Layer.succeedContext));
 

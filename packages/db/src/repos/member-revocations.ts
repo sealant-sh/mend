@@ -54,7 +54,7 @@ export class MemberRevocationsRepo extends Context.Service<
     /** Postcommit pointers; failure of one does not skip the others. */
     readonly announce: (removed: MemberRevocation) => Effect.Effect<void>;
   }
->()("@mend/db/MemberRevocationsRepo") {
+>()("@mend/db/repos/MemberRevocationsRepo") {
   /** The existing repositories share this PostgreSQL client's ambient transaction connection. */
   static readonly layer: Layer.Layer<
     MemberRevocationsRepo,

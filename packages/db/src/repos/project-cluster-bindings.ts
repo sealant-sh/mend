@@ -78,7 +78,7 @@ export class ProjectClusterBindingsRepo extends Context.Service<
       ProjectNotFoundError | ClusterBindingInvalidInputError
     >;
   }
->()("@mend/db/ProjectClusterBindingsRepo") {
+>()("@mend/db/repos/ProjectClusterBindingsRepo") {
   static readonly layer: Layer.Layer<
     ProjectClusterBindingsRepo,
     never,

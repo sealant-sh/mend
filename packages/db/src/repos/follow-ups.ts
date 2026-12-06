@@ -139,7 +139,7 @@ export class FollowUpsRepo extends Context.Service<
       sealantRunId: SealantRunId,
     ) => Effect.Effect<FollowUp>;
   }
->()("@mend/db/FollowUpsRepo") {
+>()("@mend/db/repos/FollowUpsRepo") {
   static readonly layer: Layer.Layer<FollowUpsRepo, never, MendDB> = Layer.effect(
     FollowUpsRepo,
     Effect.gen(function* () {

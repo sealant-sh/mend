@@ -41,7 +41,7 @@ export class SettleSettingsRepo extends Context.Service<
     readonly forUser: (userId: string) => Effect.Effect<SettleSettings>;
     readonly set: (userId: string, settings: SettleSettings) => Effect.Effect<SettleSettings>;
   }
->()("@mend/db/SettleSettingsRepo") {
+>()("@mend/db/repos/SettleSettingsRepo") {
   static readonly layer: Layer.Layer<SettleSettingsRepo, never, MendDB> = Layer.effect(
     SettleSettingsRepo,
     make,

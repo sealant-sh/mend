@@ -11,7 +11,7 @@ import { SLACK_TOKEN_REFUSALS } from "@mend/slack/client";
 import { SlackSocket } from "@mend/slack/socket";
 import { SecretCipher } from "@mend/store";
 import { logFailure, quietWhenIdle, survivePass } from "@mend/telemetry";
-import { Clock, Effect, Exit, FiberMap, Layer, Schedule, Schema, Stream } from "effect";
+import { Clock, Effect, Exit, FiberMap, Layer, Schedule, Schema, type Scope, Stream } from "effect";
 
 import { SlackRunner } from "./slack-runner.ts";
 
@@ -49,7 +49,17 @@ export const reconnectDelayMs = (failures: number, refused: boolean): number =>
 const fingerprint = (install: SealedSlackInstall): string =>
   `${install.teamId}\n${install.sealedAppToken}`;
 
-export const makeSlackSockets = Effect.gen(function* () {
+/** The worker's open Slack sockets, one per organization with a working install. */
+export interface SlackSockets {
+  readonly reconcile: Effect.Effect<void>;
+  readonly open: () => ReadonlyArray<OrganizationId>;
+}
+
+export const makeSlackSockets: Effect.Effect<
+  SlackSockets,
+  never,
+  Scope.Scope | SecretCipher | SlackInstallsRepo | SlackRunner | SlackSocket
+> = Effect.gen(function* () {
   const installs = yield* SlackInstallsRepo;
   const cipher = yield* SecretCipher;
   const socket = yield* SlackSocket;

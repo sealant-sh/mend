@@ -10,6 +10,7 @@ import {
   type ScreenRead,
   SCREEN_LOG_PAGE,
   type ScreenSocketHello,
+  type RemovalInProgress,
 } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
 import {
@@ -23,9 +24,14 @@ import { SCREEN_LIMITS, type ScreenLogBody, screenHolderOf } from "@mend/domain/
 import { requestOpened } from "@mend/network/http-observation";
 import { type ScreenControlAnswer, Screens, type ViewerBytes, type WatchEnd } from "@mend/sessions";
 import { logFailure } from "@mend/telemetry";
-import { type Cause, Duration, Effect, Queue, Semaphore } from "effect";
-import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { type Cause, Duration, Effect, Queue, Semaphore, Layer } from "effect";
+import {
+  type HttpServerError,
+  HttpRouter,
+  type HttpServerRequest,
+  HttpServerResponse,
+} from "effect/http";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 import { Socket } from "effect/socket";
 
 import { ProjectAccess } from "../access.ts";
@@ -143,6 +149,9 @@ export const ScreensHandlers = HttpApiBuilder.group(MendApi, "screens", (handler
         return resultOf(yield* (yield* Screens).handBack(session.id, caller));
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "screens">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 export interface ScreenSocketTiming {
@@ -191,7 +200,24 @@ const closeOf = (end: WatchEnd): Socket.CloseEvent | null => {
 const upgradedSocketOf = (request: HttpServerRequest.HttpServerRequest) =>
   request.source instanceof IncomingMessage ? request.source.socket : null;
 
-export const makeScreenSocketRoutes = (timing: ScreenSocketTiming) =>
+export const makeScreenSocketRoutes = (
+  timing: ScreenSocketTiming,
+): Layer.Layer<
+  never,
+  never,
+  | Auth
+  | Budgets
+  | ConnectionRegistry
+  | HttpRouter.HttpRouter
+  | HttpRouter.Request<"Error", HttpServerError.HttpServerError>
+  | HttpRouter.Request<"Error", RemovalInProgress>
+  | HttpRouter.Request<"Error", Socket.SocketError>
+  | OrganizationMembersRepo
+  | Screens
+  | ScreenWatch
+  | UpgradeTicketsRepo
+  | UrlBearers
+> =>
   HttpRouter.use((router) =>
     Effect.gen(function* () {
       const auth = yield* Auth;
@@ -382,4 +408,8 @@ export const makeScreenSocketRoutes = (timing: ScreenSocketTiming) =>
   );
 
 /** `/api/screen-socket`: one viewer of a session's screen per socket. */
-export const ScreenSocketRoutes = makeScreenSocketRoutes(SCREEN_SOCKET_TIMING);
+export const ScreenSocketRoutes: Layer.Layer<
+  never,
+  never,
+  Layer.Services<ReturnType<typeof makeScreenSocketRoutes>>
+> = makeScreenSocketRoutes(SCREEN_SOCKET_TIMING);

@@ -57,7 +57,7 @@ export class ScreenWorkers extends Context.Service<
       pixels: Uint8Array<ArrayBuffer>,
     ) => Effect.Effect<Uint8Array, WorkerStopped>;
   }
->()("@mend/sessions/ScreenWorkers") {
+>()("@mend/sessions/screen/ScreenWorkers") {
   static readonly layer: Layer.Layer<ScreenWorkers> = Layer.effect(
     ScreenWorkers,
     Effect.gen(function* () {

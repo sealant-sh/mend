@@ -43,4 +43,4 @@ export class ScreenRecorder extends Context.Service<
     /** Wait without stopping or collecting, so auto-finished media can be persisted. */
     readonly onFinished: (id: RecordingId) => Effect.Effect<RecordedVideo, RecordingUnavailable>;
   }
->()("@mend/sessions/ScreenRecorder") {}
+>()("@mend/sessions/screen/ScreenRecorder") {}

@@ -16,7 +16,7 @@ import {
 } from "@mend/inference";
 import { type JobSpec, JobRunner } from "@mend/jobs";
 import { LaunchActions, ConversationActions } from "@mend/sessions";
-import { ConfigProvider, Effect, Exit, Layer } from "effect";
+import { type Config, ConfigProvider, Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
@@ -55,7 +55,7 @@ const unnamed = (harness: string, settledAt: Date | null = null) =>
 const world = (options: {
   readonly session: Session;
   readonly recorded: ReadonlyArray<string>;
-  readonly namer?: Layer.Layer<SessionNamer>;
+  readonly namer?: Layer.Layer<SessionNamer, Config.ConfigError>;
 }) => {
   const named: Array<SessionNamingInput> = [];
   const labels: Array<string> = [];
@@ -98,7 +98,6 @@ const modelAnswering = (label: string) =>
   SessionNamer.layer.pipe(
     Layer.provide(Layer.succeed(InferenceProvider, { respond: () => Effect.succeed({ label }) })),
     Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({}))),
-    Layer.orDie,
   );
 
 describe("naming a session from its first message", () => {

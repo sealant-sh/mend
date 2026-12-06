@@ -28,7 +28,7 @@ import { makeMemoryCaptureStore } from "@mend/sessions/testing";
 import { BlobStore, captureKeys, readCaptureFileBytes } from "@mend/store";
 import { buildManifest, sectionOf, snapshotDirectory, uploadObjects } from "@mend/store/testing";
 import { Effect, Layer, Redacted } from "effect";
-import { SqlClient } from "effect/sql";
+import { SqlClient, type SqlError } from "effect/sql";
 import * as Str from "effect/String";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -111,7 +111,7 @@ type CaptureStoreRepos =
   | CaptureRetentionRepo;
 
 const worldOf = (
-  repoBase: Layer.Layer<CaptureStoreRepos>,
+  repoBase: Layer.Layer<CaptureStoreRepos, SqlError.SqlError>,
   hooks: {
     readonly chains?: (inner: CaptureChainsRepo["Service"]) => CaptureChainsRepo["Service"];
     readonly retention?: (
@@ -232,7 +232,7 @@ const renamed = (built: Built, snapshot: ReturnType<typeof generationOf>) => {
  */
 interface Store {
   readonly label: string;
-  readonly repo: () => Layer.Layer<CaptureStoreRepos>;
+  readonly repo: () => Layer.Layer<CaptureStoreRepos, SqlError.SqlError>;
   readonly setup: (wt: WorktreeId) => Effect.Effect<void, never, CaptureChainsRepo>;
   readonly retentionNow: () => number;
   readonly age: () => void;
@@ -698,7 +698,7 @@ describe.skipIf(postgres.skip)("retention racing a register (Postgres)", () => {
   });
   scenarios({
     label: "postgres",
-    repo: () => pgLayer.pipe(Layer.orDie),
+    repo: () => pgLayer,
     setup: (wt) =>
       Effect.gen(function* () {
         const repo = yield* CaptureChainsRepo;

@@ -2,9 +2,9 @@ import { MendApi, NotFound, proofArtifactView } from "@mend/api-contracts";
 import { ProofArtifactsRepo } from "@mend/db";
 import type { ProofArtifactId } from "@mend/domain";
 import { BlobStore } from "@mend/store";
-import { Effect, Stream } from "effect";
+import { Effect, Stream, Layer } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 
@@ -90,4 +90,7 @@ export const ProofArtifactsHandlers = HttpApiBuilder.group(MendApi, "proofArtifa
     .handle("byId", ({ params }) => visible(params.id).pipe(Effect.map(proofArtifactView)))
     .handle("media", ({ params }) => media(params.id))
     .handle("mediaHead", ({ params }) => media(params.id)),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "proofArtifacts">>(),
+  Layer.satisfiesErrorType<never>(),
 );

@@ -123,7 +123,7 @@ export class SlackProofDeliveriesRepo extends Context.Service<
       use: (store: SlackProofDeliveryStore) => Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E | SlackProofDeliveryError, R>;
   }
->()("@mend/db/SlackProofDeliveriesRepo") {
+>()("@mend/db/repos/SlackProofDeliveriesRepo") {
   static readonly layer: Layer.Layer<SlackProofDeliveriesRepo, never, SqlClient.SqlClient> =
     Layer.effect(
       SlackProofDeliveriesRepo,

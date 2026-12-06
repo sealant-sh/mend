@@ -39,9 +39,9 @@ import {
 } from "@mend/slack";
 import { SLACK_TOKEN_REFUSALS, SlackApi, type SlackApiError } from "@mend/slack/client";
 import { SecretCipher } from "@mend/store";
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Layer } from "effect";
 import { HttpServerRequest } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess, signInOf } from "../access.ts";
 import { configuredOriginForRequest } from "./devices.ts";
@@ -509,4 +509,7 @@ export const SlackHandlers = HttpApiBuilder.group(MendApi, "slack", (handlers) =
         return new SlackLinkConfirmed({ link: yield* linkView(link), requestQueued: queued });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "slack">>(),
+  Layer.satisfiesErrorType<never>(),
 );

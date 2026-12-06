@@ -343,7 +343,7 @@ export class ResourceRemoval extends Context.Service<
       project: Project,
     ) => Effect.Effect<ReadonlyArray<string>, ResourceRemovalRefused>;
   }
->()("@mend/sessions/ResourceRemoval") {
+>()("@mend/sessions/resources/ResourceRemoval") {
   /** Resource preservation shares the server's database and public SDK scope adapter. */
   static readonly layer: Layer.Layer<
     ResourceRemoval,

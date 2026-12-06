@@ -135,7 +135,7 @@ export class ResourceRuntime extends Context.Service<
     /** Every instance of the project as Sealant observed it, in one call. */
     readonly observe: (projectId: ProjectId) => Effect.Effect<ProjectObservation>;
   }
->()("@mend/sessions/ResourceRuntime") {
+>()("@mend/sessions/resources/ResourceRuntime") {
   /** A runtime that runs nothing: every process gets no resource env. For tests and tools. */
   static readonly layerNone: Layer.Layer<ResourceRuntime> = Layer.succeed(ResourceRuntime, {
     prepare: () => Effect.succeed({ env: {}, views: [] }),

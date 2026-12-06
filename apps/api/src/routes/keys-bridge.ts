@@ -2,7 +2,7 @@ import { Auth } from "@mend/auth";
 import { OrganizationMembersRepo, UpgradeTicketsRepo, UserEvents } from "@mend/db";
 import { requestOpened } from "@mend/network/http-observation";
 import { AgentBridge } from "@mend/store";
-import { Effect, FiberSet } from "effect";
+import { Effect, FiberSet, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { Budgets } from "../budgets.ts";
@@ -118,4 +118,4 @@ export const KeysBridgeRoutes = HttpRouter.use((router) =>
       }),
     );
   }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

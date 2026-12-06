@@ -37,7 +37,7 @@ export class SessionGitOpsRepo extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<ReadonlyArray<SessionGitOpRow>>;
   }
->()("@mend/db/SessionGitOpsRepo") {
+>()("@mend/db/repos/SessionGitOpsRepo") {
   static readonly layer: Layer.Layer<SessionGitOpsRepo, never, MendDB> = Layer.effect(
     SessionGitOpsRepo,
     Effect.gen(function* () {

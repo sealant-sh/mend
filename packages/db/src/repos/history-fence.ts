@@ -11,7 +11,7 @@ export interface HistoryWorkerIdentity {
   readonly generation: number;
 }
 export const HistoryWorkerContext = Context.Reference<HistoryWorkerIdentity | null>(
-  "@mend/db/HistoryWorkerContext",
+  "@mend/db/repos/HistoryWorkerContext",
   { defaultValue: () => null },
 );
 

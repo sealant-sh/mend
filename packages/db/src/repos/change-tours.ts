@@ -32,7 +32,7 @@ export class ChangeToursRepo extends Context.Service<
     readonly upsert: (tour: NewChangeTour) => Effect.Effect<ChangeTour | null>;
     readonly byChange: (changeId: ChangeId) => Effect.Effect<ChangeTour | null>;
   }
->()("@mend/db/ChangeToursRepo") {
+>()("@mend/db/repos/ChangeToursRepo") {
   static readonly layer: Layer.Layer<ChangeToursRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ChangeToursRepo,

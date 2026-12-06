@@ -53,7 +53,7 @@ export class ProofCaptures extends Context.Service<
       params: ProofMissingParams,
     ) => Effect.Effect<McpSchema.CallToolResult>;
   }
->()("@mend/sessions/ProofCaptures") {
+>()("@mend/sessions/mend-mcp/ProofCaptures") {
   static readonly layer: Layer.Layer<
     ProofCaptures,
     never,

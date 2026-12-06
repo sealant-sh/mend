@@ -247,7 +247,27 @@ export const importedTurnsOf = (
 ): ReadonlyArray<BackfillTurnInput> =>
   backfillFromNative(harness, nativeId, transcript, null)?.turns ?? [];
 
-export const makeConversationImport = Effect.gen(function* () {
+/** What building ConversationImport needs: `makeConversationImport` and `ConversationImport.layer` share it. */
+type ConversationImportRequirements =
+  | AuditEventsRepo
+  | Budgets
+  | RemovalFencesRepo
+  | ImportedConversationsRepo
+  | ProjectAccess
+  | SessionCreateActions
+  | LaunchActions
+  | WorktreesRepo
+  | SessionLaunchRecordsRepo
+  | SessionsRepo
+  | SessionListsRepo
+  | ConversationTurnsRepo
+  | SessionProcessesRepo;
+
+export const makeConversationImport: Effect.Effect<
+  ConversationImport["Service"],
+  never,
+  ConversationImportRequirements
+> = Effect.gen(function* () {
   const access = yield* ProjectAccess;
   const sessionCreateActions = yield* SessionCreateActions;
   const { detach } = yield* LaunchActions;
@@ -511,21 +531,6 @@ export class ConversationImport extends Context.Service<
     ) => Effect.Effect<ConversationImported, ImportError>;
   }
 >()("@mend/api/ConversationImport") {
-  static readonly layer: Layer.Layer<
-    ConversationImport,
-    never,
-    | AuditEventsRepo
-    | Budgets
-    | RemovalFencesRepo
-    | ImportedConversationsRepo
-    | ProjectAccess
-    | SessionCreateActions
-    | LaunchActions
-    | WorktreesRepo
-    | SessionLaunchRecordsRepo
-    | SessionsRepo
-    | SessionListsRepo
-    | ConversationTurnsRepo
-    | SessionProcessesRepo
-  > = Layer.effect(ConversationImport, makeConversationImport);
+  static readonly layer: Layer.Layer<ConversationImport, never, ConversationImportRequirements> =
+    Layer.effect(ConversationImport, makeConversationImport);
 }

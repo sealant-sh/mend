@@ -152,7 +152,7 @@ export class ProjectSecretsRepo extends Context.Service<
       readonly binding: BrokeredSecretBinding | null;
     } | null>;
   }
->()("@mend/db/ProjectSecretsRepo") {
+>()("@mend/db/repos/ProjectSecretsRepo") {
   static readonly layer: Layer.Layer<ProjectSecretsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ProjectSecretsRepo,

@@ -128,7 +128,7 @@ export class SlackThreadsRepo extends Context.Service<
       readonly limit: number;
     }) => Effect.Effect<ReadonlyArray<SlackOwnedSession>>;
   }
->()("@mend/db/SlackThreadsRepo") {
+>()("@mend/db/repos/SlackThreadsRepo") {
   static readonly layer: Layer.Layer<SlackThreadsRepo, never, MendDB> = Layer.effect(
     SlackThreadsRepo,
     Effect.gen(function* () {

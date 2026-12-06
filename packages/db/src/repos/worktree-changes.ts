@@ -103,7 +103,7 @@ export class WorktreeChangesRepo extends Context.Service<
       sessionIds: ReadonlyArray<SessionId>,
     ) => Effect.Effect<ReadonlyArray<SessionAnnotationRow>>;
   }
->()("@mend/db/WorktreeChangesRepo") {
+>()("@mend/db/repos/WorktreeChangesRepo") {
   static readonly layer: Layer.Layer<WorktreeChangesRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       WorktreeChangesRepo,

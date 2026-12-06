@@ -1,6 +1,7 @@
 import type * as NodeServices from "@effect/platform-node/NodeServices";
 import { serveObserved } from "@mend/network/http-observation";
 import { EnvironmentHttpApi } from "@mend/t3-contracts";
+import type * as Config from "effect/Config";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
@@ -127,7 +128,7 @@ export const gatewayTestLayer = (
     readonly logs?: Array<string>;
     readonly spans?: Array<Tracer.Span>;
     /** The gateway's tracing, as `telemetryLayer` gives it (`tracingOff` with no DSN). */
-    readonly tracing?: Layer.Layer<never>;
+    readonly tracing?: Layer.Layer<never, Config.ConfigError>;
     /**
      * Find's parser, to share one worker pool across gateways. Without it the gateway starts its
      * own, as production does.
@@ -145,7 +146,7 @@ export const gatewayTestLayer = (
   | HttpServer.HttpServer
   | HttpClient.HttpClient
   | NodeServices.NodeServices,
-  GatewayStateError | ServeError
+  Config.ConfigError | GatewayStateError | ServeError
 > =>
   serveObserved(
     options.launchObserver === undefined &&

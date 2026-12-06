@@ -21,7 +21,7 @@ export class ExecutorInstancesRepo extends Context.Service<
       body: Effect.Effect<A, E, R>,
     ) => Effect.Effect<A, E, R>;
   }
->()("@mend/db/ExecutorInstancesRepo") {
+>()("@mend/db/repos/ExecutorInstancesRepo") {
   /** Database-backed lifecycle state and a cross-process, automatically released advisory lock. */
   static readonly layer: Layer.Layer<ExecutorInstancesRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(

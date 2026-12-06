@@ -41,7 +41,7 @@ export class ProjectServiceRecipesRepo extends Context.Service<
     ) => Effect.Effect<ServiceRecipe, RecipeNameTakenError>;
     readonly remove: (projectId: ProjectId, name: string) => Effect.Effect<void>;
   }
->()("@mend/db/ProjectServiceRecipesRepo") {
+>()("@mend/db/repos/ProjectServiceRecipesRepo") {
   static readonly layer: Layer.Layer<ProjectServiceRecipesRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ProjectServiceRecipesRepo,

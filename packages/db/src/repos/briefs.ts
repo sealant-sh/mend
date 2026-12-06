@@ -43,7 +43,7 @@ export class BriefsRepo extends Context.Service<
       document: BriefDocument,
     ) => Effect.Effect<{ readonly version: number }>;
   }
->()("@mend/db/BriefsRepo") {
+>()("@mend/db/repos/BriefsRepo") {
   static readonly layer: Layer.Layer<BriefsRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     BriefsRepo,
     Effect.gen(function* () {

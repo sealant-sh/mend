@@ -23,7 +23,7 @@ export class InferenceCallsRepo extends Context.Service<
   {
     readonly record: (call: NewInferenceCall) => Effect.Effect<void>;
   }
->()("@mend/db/InferenceCallsRepo") {
+>()("@mend/db/repos/InferenceCallsRepo") {
   static readonly layer: Layer.Layer<InferenceCallsRepo, never, MendDB> = Layer.effect(
     InferenceCallsRepo,
     Effect.gen(function* () {

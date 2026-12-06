@@ -504,7 +504,7 @@ const makeOrganizationExecutor: Effect.Effect<
 export class OrganizationExecutor extends Context.Service<
   OrganizationExecutor,
   OrganizationExecutorShape
->()("@mend/sessions/OrganizationExecutor") {
+>()("@mend/sessions/executor/OrganizationExecutor") {
   static readonly layerNoDeps: Layer.Layer<
     OrganizationExecutor,
     never,

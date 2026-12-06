@@ -125,7 +125,7 @@ export class SessionChannelTokensRepo extends Context.Service<
      */
     readonly revokeToken: (token: string) => Effect.Effect<void>;
   }
->()("@mend/db/SessionChannelTokensRepo") {
+>()("@mend/db/repos/SessionChannelTokensRepo") {
   static readonly layer: Layer.Layer<SessionChannelTokensRepo, never, MendDB> = Layer.effect(
     SessionChannelTokensRepo,
     Effect.gen(function* () {

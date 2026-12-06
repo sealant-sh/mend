@@ -131,7 +131,7 @@ export class WorktreesRepo extends Context.Service<
      */
     readonly newestLiveSessionId: (id: WorktreeId) => Effect.Effect<SessionId | null>;
   }
->()("@mend/db/WorktreesRepo") {
+>()("@mend/db/repos/WorktreesRepo") {
   static readonly layer: Layer.Layer<WorktreesRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       WorktreesRepo,

@@ -23,7 +23,7 @@ import {
 } from "@mend/sealant";
 import { WorkspaceCaller, TerminalActions } from "@mend/sessions";
 import { logFailure } from "@mend/telemetry";
-import { Clock, Duration, Effect, Option, Stream } from "effect";
+import { Clock, Duration, Effect, Option, Stream, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 
@@ -531,4 +531,4 @@ export const TtyRoutes = HttpRouter.use((router) =>
       }),
     );
   }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

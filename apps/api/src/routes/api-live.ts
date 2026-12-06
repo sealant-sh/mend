@@ -62,7 +62,7 @@ import {
 import { DeploymentConfig, SecretCipher, StoreConfig } from "@mend/store";
 import { Config, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
 import { HttpServerRequest } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { BoatKeyFullChecks } from "../boat-key-full-checks.ts";
@@ -251,6 +251,9 @@ export const HealthHandlers = HttpApiBuilder.group(MendApi, "health", (handlers)
       }),
     );
   }),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "health">>(),
+  Layer.satisfiesErrorType<Config.ConfigError>(),
 );
 
 /** Public by design: the login page asks this before anyone is signed in. */
@@ -265,6 +268,9 @@ export const InstanceHandlers = HttpApiBuilder.group(MendApi, "instance", (handl
       });
     }),
   ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "instance">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 export const SealantHandlers = HttpApiBuilder.group(MendApi, "sealant", (handlers) =>
@@ -274,6 +280,9 @@ export const SealantHandlers = HttpApiBuilder.group(MendApi, "sealant", (handler
       return yield* sealantControlPlane.connectionCheck();
     }),
   ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "sealant">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** A platform failure as the accounts endpoints report it: the provider's own words for 4xx. */
@@ -445,6 +454,9 @@ export const AccountsHandlers = HttpApiBuilder.group(MendApi, "accounts", (handl
         return saved;
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "accounts">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 export const IssuesHandlers = HttpApiBuilder.group(MendApi, "issues", (handlers) =>
@@ -488,6 +500,9 @@ export const IssuesHandlers = HttpApiBuilder.group(MendApi, "issues", (handlers)
           .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "issues">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** issue → change → brief, or 404 — the spine of every brief endpoint. */
@@ -564,6 +579,9 @@ export const BriefsHandlers = HttpApiBuilder.group(MendApi, "briefs", (handlers)
         return yield* briefs.versions(change.id);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "briefs">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** One trace page — big enough to read a phase, small enough to stay snappy. */
@@ -761,6 +779,9 @@ export const RunsHandlers = HttpApiBuilder.group(MendApi, "runs", (handlers) =>
         }),
       ),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "runs">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 const forgetCallingDevice = Effect.gen(function* () {
@@ -803,6 +824,9 @@ export const DevicesHandlers = HttpApiBuilder.group(MendApi, "devices", (handler
         return yield* (yield* NotificationSettingsRepo).set(caller.user.id, payload);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "devices">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /**

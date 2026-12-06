@@ -127,7 +127,7 @@ export class UpgradeTicketsRepo extends Context.Service<
     /** Whether the credential a ticket was minted by still stands. Null always does. */
     readonly credentialStands: (credential: TicketCredential | null) => Effect.Effect<boolean>;
   }
->()("@mend/db/UpgradeTicketsRepo") {
+>()("@mend/db/repos/UpgradeTicketsRepo") {
   static readonly layer: Layer.Layer<UpgradeTicketsRepo, never, MendDB> = Layer.effect(
     UpgradeTicketsRepo,
     Effect.gen(function* () {

@@ -67,7 +67,7 @@ export class PiProfilesRepo extends Context.Service<
     /** Whether there was a profile to remove. */
     readonly remove: (userId: string) => Effect.Effect<boolean>;
   }
->()("@mend/db/PiProfilesRepo") {
+>()("@mend/db/repos/PiProfilesRepo") {
   static readonly layer: Layer.Layer<PiProfilesRepo, never, MendDB> = Layer.effect(
     PiProfilesRepo,
     Effect.gen(function* () {

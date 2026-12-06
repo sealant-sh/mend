@@ -49,7 +49,7 @@ export class SecretFilesRepo extends Context.Service<
     /** Whether there was a file at `path` to remove. */
     readonly remove: (userId: string, path: string) => Effect.Effect<boolean>;
   }
->()("@mend/db/SecretFilesRepo") {
+>()("@mend/db/repos/SecretFilesRepo") {
   static readonly layer: Layer.Layer<SecretFilesRepo, never, MendDB> = Layer.effect(
     SecretFilesRepo,
     Effect.gen(function* () {

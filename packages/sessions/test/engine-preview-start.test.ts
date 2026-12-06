@@ -241,7 +241,7 @@ const requestFor = (
 });
 
 const resolutionOf = (world: World, preview: Preview) =>
-  PreviewsRepo.use((previews) => previews.gatewaySnapshot(preview.id)).pipe(
+  Effect.flatMap(PreviewsRepo, (previews) => previews.gatewaySnapshot(preview.id)).pipe(
     Effect.map((read) => read?.resolution),
     Effect.provide(previewsRepoOf(world)),
   );

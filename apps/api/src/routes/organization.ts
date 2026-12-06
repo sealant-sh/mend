@@ -39,8 +39,8 @@ import {
 import { handedLinkPath } from "@mend/network";
 import { MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
-import { Clock, Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Clock, Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { signInOf } from "../access.ts";
 import { MemberRemoval } from "../member-removal.ts";
@@ -507,6 +507,9 @@ export const OrganizationHandlers = HttpApiBuilder.group(MendApi, "organization"
         );
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "organization">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 export const AccountOrganizationsHandlers = HttpApiBuilder.group(
@@ -653,6 +656,9 @@ export const AccountOrganizationsHandlers = HttpApiBuilder.group(
           });
         }),
       ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "accountOrganizations">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 /** The join page's read, before the visitor has an account. Unknown tokens are 404. */
@@ -672,4 +678,7 @@ export const InvitationsHandlers = HttpApiBuilder.group(MendApi, "invitations", 
       });
     }),
   ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "invitations">>(),
+  Layer.satisfiesErrorType<never>(),
 );

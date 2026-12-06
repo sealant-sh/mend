@@ -140,7 +140,7 @@ export class Screens extends Context.Service<
      */
     readonly watch: (watcher: Watcher, viewer: ViewerBytes) => Effect.Effect<WatchEnd>;
   }
->()("@mend/sessions/Screens") {
+>()("@mend/sessions/screen/Screens") {
   static readonly layer: Layer.Layer<
     Screens,
     never,

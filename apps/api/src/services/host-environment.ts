@@ -32,7 +32,7 @@ export class HostEnvironment extends Context.Service<
   {
     readonly scan: () => Effect.Effect<HostEnvironmentSuggestions>;
   }
->()("@mend/api/HostEnvironment") {
+>()("@mend/api/services/HostEnvironment") {
   /** Scans this host's home directory and the server's own `PATH`, read through `Config`. */
   static readonly layer: Layer.Layer<HostEnvironment, Config.ConfigError> = Layer.effect(
     HostEnvironment,

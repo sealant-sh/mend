@@ -1,7 +1,7 @@
 import { CurrentUser, MendApi, NotFound, StoreFailure } from "@mend/api-contracts";
 import { ProjectLocalWorktrees } from "@mend/sessions";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { refuseStartWhileRemoving } from "../removal.ts";
@@ -54,4 +54,7 @@ export const ProjectLocalWorktreesHandlers = HttpApiBuilder.group(
             );
         }),
       ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "projectLocalWorktrees">>(),
+  Layer.satisfiesErrorType<never>(),
 );

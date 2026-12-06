@@ -18,8 +18,8 @@ import {
   Resources,
   ResourceLoads,
 } from "@mend/sessions";
-import { Effect, Schema } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Schema, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 
@@ -228,4 +228,7 @@ export const ResourcesHandlers = HttpApiBuilder.group(MendApi, "resources", (han
           );
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "resources">>(),
+  Layer.satisfiesErrorType<never>(),
 );

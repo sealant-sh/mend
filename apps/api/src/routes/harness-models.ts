@@ -1,7 +1,7 @@
 import { MendApi } from "@mend/api-contracts";
 import { HarnessModelsRepo } from "@mend/db";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 /**
  * The server-owned model catalog (docs/models-audit.md), read by every picker. One list for every
@@ -10,4 +10,7 @@ import { HttpApiBuilder } from "effect/http-api";
  */
 export const HarnessModelsHandlers = HttpApiBuilder.group(MendApi, "harnessModels", (handlers) =>
   handlers.handle("list", () => Effect.flatMap(HarnessModelsRepo, (repo) => repo.list())),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "harnessModels">>(),
+  Layer.satisfiesErrorType<never>(),
 );

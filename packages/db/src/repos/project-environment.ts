@@ -139,7 +139,7 @@ export class ProjectEnvironmentRepo extends Context.Service<
       ProjectEnvironmentWriteError
     >;
   }
->()("@mend/db/ProjectEnvironmentRepo") {
+>()("@mend/db/repos/ProjectEnvironmentRepo") {
   static readonly layer: Layer.Layer<ProjectEnvironmentRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ProjectEnvironmentRepo,

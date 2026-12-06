@@ -41,8 +41,6 @@ import { beforeEach, describe, expect, it } from "vitest";
 
 import { echo, fakeForward } from "./forward-fixture.ts";
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 /** The error code a client socket closed with, or null for a clean close. */
 const closedWith = (socket: net.Socket) =>
   new Promise<string | null>((resolve) => {
@@ -247,7 +245,9 @@ describe("ServiceHost", () => {
       listForService: () => Effect.succeed([]),
     });
     const answers: Array<"refuse" | "hang" | "open"> = ["refuse", "hang", "open"];
-    const hanging: { signal: AbortSignal | null } = { signal: null };
+    // The fake says when it holds the hanging dial and when that dial's signal aborts.
+    const hangHeld = Promise.withResolvers<AbortSignal>();
+    const hangAborted = Promise.withResolvers<void>();
     const opened: Array<ReturnType<typeof fakeForward>> = [];
     const sealant = sealantPlatformMock({
       forwardTarget: (workspaceId) =>
@@ -260,9 +260,12 @@ describe("ServiceHost", () => {
                   throw new ForwardDialError({ reason: "not-found", status: 404, message: "gone" });
                 }
                 if (answer === "hang") {
-                  hanging.signal = signal;
+                  hangHeld.resolve(signal);
                   return new Promise<never>((_, reject) =>
-                    signal.addEventListener("abort", () => reject(signal.reason)),
+                    signal.addEventListener("abort", () => {
+                      hangAborted.resolve();
+                      reject(signal.reason);
+                    }),
                   );
                 }
                 const forward = fakeForward(echo);
@@ -285,10 +288,10 @@ describe("ServiceHost", () => {
           expect(await closedWith(refused)).toBe("ECONNRESET");
           const leaving = connectTo();
           await once(leaving, "connect");
-          for (let i = 0; i < 100 && hanging.signal === null; i++) await sleep(5);
+          const hangSignal = await hangHeld.promise;
           leaving.resetAndDestroy();
-          for (let i = 0; i < 100 && hanging.signal?.aborted !== true; i++) await sleep(5);
-          expect(hanging.signal?.aborted).toBe(true);
+          await hangAborted.promise;
+          expect(hangSignal.aborted).toBe(true);
           const held = connectTo();
           const closing = closedWith(held);
           held.write("hello");

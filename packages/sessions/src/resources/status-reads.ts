@@ -70,7 +70,7 @@ export class ResourceStatusReads extends Context.Service<
       worktreeId: WorktreeId,
     ) => Effect.Effect<ReadonlyArray<WorktreeResourceStatus>>;
   }
->()("@mend/sessions/ResourceStatusReads") {
+>()("@mend/sessions/resources/ResourceStatusReads") {
   /** No resource observations for isolated engine compositions. */
   static readonly layerNone: Layer.Layer<ResourceStatusReads> = Layer.succeed(ResourceStatusReads, {
     viewsFor: () => Effect.die(new Error("no resources in this composition")),

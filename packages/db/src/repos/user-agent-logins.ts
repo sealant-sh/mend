@@ -19,7 +19,7 @@ export class UserAgentLoginsRepo extends Context.Service<
     /** Save the account's setting whole, and answer it. */
     readonly set: (userId: string, setting: AgentLogins) => Effect.Effect<AgentLogins>;
   }
->()("@mend/db/UserAgentLoginsRepo") {
+>()("@mend/db/repos/UserAgentLoginsRepo") {
   static readonly layer: Layer.Layer<UserAgentLoginsRepo, never, MendDB> = Layer.effect(
     UserAgentLoginsRepo,
     Effect.gen(function* () {

@@ -18,8 +18,8 @@ import {
 import type { OrganizationId } from "@mend/domain";
 import { organizationNameIssue } from "@mend/domain/workbench";
 import { handedLinkPath } from "@mend/network";
-import { Clock, Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Clock, Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { ExposureConfig } from "../exposure.ts";
@@ -251,4 +251,7 @@ export const OperatorHandlers = HttpApiBuilder.group(MendApi, "operator", (handl
         });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "operator">>(),
+  Layer.satisfiesErrorType<never>(),
 );

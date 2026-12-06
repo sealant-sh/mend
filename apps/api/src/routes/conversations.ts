@@ -1,6 +1,6 @@
 import { CurrentUser, MendApi } from "@mend/api-contracts";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { signInOf } from "../access.ts";
 import { ConversationImport } from "../conversation-import.ts";
@@ -21,4 +21,7 @@ export const ConversationsHandlers = HttpApiBuilder.group(MendApi, "conversation
         return yield* imports.importAs(signInOf(caller), params.id, query, payload);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "conversations">>(),
+  Layer.satisfiesErrorType<never>(),
 );

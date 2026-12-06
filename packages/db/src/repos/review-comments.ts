@@ -77,7 +77,7 @@ export class ReviewCommentsRepo extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<number>;
   }
->()("@mend/db/ReviewCommentsRepo") {
+>()("@mend/db/repos/ReviewCommentsRepo") {
   static readonly layer: Layer.Layer<ReviewCommentsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ReviewCommentsRepo,

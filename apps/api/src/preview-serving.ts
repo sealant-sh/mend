@@ -89,7 +89,26 @@ export const servePreviews = <E, R>(
       | EventBus
     >;
   },
-) =>
+): Layer.Layer<
+  never,
+  E | Config.ConfigError | PreviewListenFailed,
+  | Budgets
+  | ConnectionRegistry
+  | EventBus
+  | ForwardAdapter
+  | PreviewControlsRepo
+  | PreviewGrantsRepo
+  | PreviewsRepo
+  | PreviewTailnetPortsRepo
+  | ProjectAccess
+  | ResourceRuntime
+  | ServiceActions
+  | SessionProcessesRepo
+  | SessionsRepo
+  | UpgradeTicketsRepo
+  | WorkspaceCaller
+  | Exclude<Exclude<R, PreviewIdentity>, PreviewConfig>
+> =>
   Layer.merge(
     router,
     gatewayOf(options.setup, options.trustedProxies, options.frameAncestors),

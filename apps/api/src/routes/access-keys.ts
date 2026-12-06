@@ -8,8 +8,8 @@ import {
 } from "@mend/api-contracts";
 import { formatAccessKey, hashAccessKeySecret, mintAccessKeySecret } from "@mend/auth";
 import { type AccessKey, AccessKeysRepo, AuditEventsRepo } from "@mend/db";
-import { Clock, Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Clock, Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 
@@ -83,4 +83,7 @@ export const AccessKeysHandlers = HttpApiBuilder.group(MendApi, "accessKeys", (h
         return toAccessKeyView(key);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "accessKeys">>(),
+  Layer.satisfiesErrorType<never>(),
 );

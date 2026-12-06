@@ -185,7 +185,7 @@ export class RemovalFencesRepo extends Context.Service<
     /** Of those, the ones with a start admitted and still under way. */
     readonly startingIn: (worktreeId: WorktreeId) => Effect.Effect<ReadonlyArray<SessionId>>;
   }
->()("@mend/db/RemovalFencesRepo") {
+>()("@mend/db/repos/RemovalFencesRepo") {
   static readonly layer: Layer.Layer<RemovalFencesRepo, never, PgClient.PgClient> = Layer.effect(
     RemovalFencesRepo,
     Effect.gen(function* () {

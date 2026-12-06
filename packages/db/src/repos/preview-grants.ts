@@ -68,7 +68,7 @@ export class PreviewGrantsRepo extends Context.Service<
       readonly batch?: number;
     }) => Effect.Effect<number, PreviewGrantStorageError>;
   }
->()("@mend/db/PreviewGrantsRepo") {
+>()("@mend/db/repos/PreviewGrantsRepo") {
   static readonly layer: Layer.Layer<PreviewGrantsRepo, never, MendDB> = Layer.effect(
     PreviewGrantsRepo,
     Effect.gen(function* () {

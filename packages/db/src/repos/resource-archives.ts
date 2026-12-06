@@ -37,7 +37,7 @@ export class ResourceArchivesRepo extends Context.Service<
       organizationId: OrganizationId,
     ) => Effect.Effect<ReadonlyArray<ResourceArchive>>;
   }
->()("@mend/db/ResourceArchivesRepo") {
+>()("@mend/db/repos/ResourceArchivesRepo") {
   /** PostgreSQL archive inventory, with no transaction held across platform calls. */
   static readonly layer: Layer.Layer<ResourceArchivesRepo, never, MendDB> = Layer.effect(
     ResourceArchivesRepo,

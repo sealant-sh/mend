@@ -64,7 +64,7 @@ export class ExecutorTransport extends Context.Service<
       params: unknown,
     ) => Effect.Effect<unknown, ExecutorFailure>;
   }
->()("@mend/sessions/ExecutorTransport") {
+>()("@mend/sessions/executor/ExecutorTransport") {
   /** Every request stays on the configured origin; credentials never follow redirects. */
   static readonly layer: Layer.Layer<ExecutorTransport> = Layer.succeed(
     ExecutorTransport,

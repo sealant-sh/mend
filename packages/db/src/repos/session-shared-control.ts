@@ -93,7 +93,7 @@ export class SessionSharedControlRepo extends Context.Service<
      */
     readonly takeBack: (sessionId: SessionId, userId: string) => Effect.Effect<boolean, StepError>;
   }
->()("@mend/db/SessionSharedControlRepo") {
+>()("@mend/db/repos/SessionSharedControlRepo") {
   static readonly layer: Layer.Layer<SessionSharedControlRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       SessionSharedControlRepo,

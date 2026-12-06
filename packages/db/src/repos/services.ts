@@ -94,7 +94,7 @@ export class ServicesRepo extends Context.Service<
     readonly setStartedBy: (id: ServiceId, accountId: string) => Effect.Effect<void>;
     readonly startedByOf: (id: ServiceId) => Effect.Effect<string | null>;
   }
->()("@mend/db/ServicesRepo") {
+>()("@mend/db/repos/ServicesRepo") {
   static readonly layer: Layer.Layer<ServicesRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ServicesRepo,
@@ -373,7 +373,7 @@ export class ServiceForwardsRepo extends Context.Service<
     readonly markFailed: (id: ServiceForwardId, error: string) => Effect.Effect<void>;
     readonly markClosed: (id: ServiceForwardId) => Effect.Effect<void>;
   }
->()("@mend/db/ServiceForwardsRepo") {
+>()("@mend/db/repos/ServiceForwardsRepo") {
   static readonly layer: Layer.Layer<ServiceForwardsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ServiceForwardsRepo,
@@ -565,7 +565,7 @@ export class ServiceObservationsRepo extends Context.Service<
       serviceId: ServiceId,
     ) => Effect.Effect<ReadonlyArray<ServiceObservation>>;
   }
->()("@mend/db/ServiceObservationsRepo") {
+>()("@mend/db/repos/ServiceObservationsRepo") {
   static readonly layer: Layer.Layer<ServiceObservationsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ServiceObservationsRepo,

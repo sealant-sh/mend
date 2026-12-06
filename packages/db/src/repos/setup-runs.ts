@@ -117,7 +117,7 @@ export class SetupRunsRepo extends Context.Service<
     /** The fingerprint a site's finished run stamped, done or failed; null with none. */
     readonly stampAt: (siteKey: string) => Effect.Effect<string | null>;
   }
->()("@mend/db/SetupRunsRepo") {
+>()("@mend/db/repos/SetupRunsRepo") {
   static readonly layer: Layer.Layer<SetupRunsRepo, never, MendDB> = Layer.effect(
     SetupRunsRepo,
     Effect.gen(function* () {

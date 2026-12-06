@@ -1,9 +1,9 @@
 import { CurrentUser, MendApi, NotFound, PageFrame, PageViewRefused } from "@mend/api-contracts";
 import { SessionPagesRepo } from "@mend/db";
 import { isPageViewTarget, PAGE_VIEW_PATH, PAGE_VIEW_TOKEN_PARAM } from "@mend/network";
-import { Effect, Redacted } from "effect";
+import { Effect, Redacted, Layer } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
-import { HttpApiBuilder } from "effect/http-api";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { pageDocument } from "../page-document.ts";
@@ -34,6 +34,9 @@ export const PagesHandlers = HttpApiBuilder.group(MendApi, "pages", (handlers) =
         return new PageFrame({ url, expiresAt: issued.expiresAt });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "pages">>(),
+  Layer.satisfiesErrorType<never>(),
 );
 
 // The router also matches this route spelt in another case, with doubled slashes, with
@@ -56,4 +59,7 @@ export const PageViewHandlers = HttpApiBuilder.group(MendApi, "pageView", (handl
       });
     }),
   ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "pageView">>(),
+  Layer.satisfiesErrorType<never>(),
 );

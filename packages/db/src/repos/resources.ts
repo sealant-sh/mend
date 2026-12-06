@@ -140,7 +140,7 @@ export class ResourcesRepo extends Context.Service<
       ResourceDefinitionNotFoundError | ResourceSelectionRefusedError
     >;
   }
->()("@mend/db/ResourcesRepo") {
+>()("@mend/db/repos/ResourcesRepo") {
   /** Writes serialize with project removal; no database lock spans a registry or sealant call. */
   static readonly layer: Layer.Layer<ResourcesRepo, never, MendDB> = Layer.effect(
     ResourcesRepo,

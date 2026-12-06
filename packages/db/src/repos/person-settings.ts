@@ -68,7 +68,7 @@ export class PersonSettingsRepo extends Context.Service<
     /** Replace the person's own values. */
     readonly set: (userId: string, settings: PersonSettings) => Effect.Effect<PersonSettings>;
   }
->()("@mend/db/PersonSettingsRepo") {
+>()("@mend/db/repos/PersonSettingsRepo") {
   static readonly layer: Layer.Layer<PersonSettingsRepo, never, MendDB> = Layer.effect(
     PersonSettingsRepo,
     make,

@@ -108,7 +108,7 @@ export class McpServersRepo extends Context.Service<
     /** Drop the server's sign-in and note when; null when there is no server by that name. */
     readonly forgetSignIn: (userId: string, name: string) => Effect.Effect<McpServer | null>;
   }
->()("@mend/db/McpServersRepo") {
+>()("@mend/db/repos/McpServersRepo") {
   static readonly layer: Layer.Layer<McpServersRepo, never, MendDB> = Layer.effect(
     McpServersRepo,
     Effect.gen(function* () {

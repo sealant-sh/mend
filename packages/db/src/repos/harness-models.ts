@@ -24,7 +24,7 @@ export class HarnessModelsRepo extends Context.Service<
     /** One harness's catalog; a harness nobody listed models for gets an empty one. */
     readonly forHarness: (harness: string) => Effect.Effect<HarnessModelCatalog>;
   }
->()("@mend/db/HarnessModelsRepo") {
+>()("@mend/db/repos/HarnessModelsRepo") {
   static readonly layer: Layer.Layer<HarnessModelsRepo, never, MendDB> = Layer.effect(
     HarnessModelsRepo,
     Effect.gen(function* () {

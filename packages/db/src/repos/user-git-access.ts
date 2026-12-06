@@ -20,7 +20,7 @@ export class UserGitAccessRepo extends Context.Service<
     readonly mode: (userId: string) => Effect.Effect<GitAccessMode | null>;
     readonly setMode: (userId: string, mode: GitAccessMode) => Effect.Effect<GitAccessMode>;
   }
->()("@mend/db/UserGitAccessRepo") {
+>()("@mend/db/repos/UserGitAccessRepo") {
   static readonly layer: Layer.Layer<UserGitAccessRepo, never, MendDB> = Layer.effect(
     UserGitAccessRepo,
     Effect.gen(function* () {

@@ -66,7 +66,7 @@ export class ReviewSlicesRepo extends Context.Service<
     ) => Effect.Effect<ReviewSlice | null>;
     readonly latestForChange: (changeId: ChangeId) => Effect.Effect<ReviewSlice | null>;
   }
->()("@mend/db/ReviewSlicesRepo") {
+>()("@mend/db/repos/ReviewSlicesRepo") {
   static readonly layer: Layer.Layer<ReviewSlicesRepo, never, MendDB> = Layer.effect(
     ReviewSlicesRepo,
     Effect.gen(function* () {

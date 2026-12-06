@@ -160,7 +160,7 @@ export class DevicesRepo extends Context.Service<
       CliAuthUnknownError | CliAuthSpentError | CliAuthPendingError | CliAuthDeniedError
     >;
   }
->()("@mend/db/DevicesRepo") {
+>()("@mend/db/repos/DevicesRepo") {
   static readonly layer: Layer.Layer<DevicesRepo, never, MendDB | PgClient.PgClient> = Layer.effect(
     DevicesRepo,
     Effect.gen(function* () {

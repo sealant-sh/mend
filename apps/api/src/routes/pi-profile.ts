@@ -1,8 +1,8 @@
 import { CurrentUser, MendApi, PiProfileRejected } from "@mend/api-contracts";
 import { PiProfilesRepo } from "@mend/db";
 import { PiProfileRemoved, PiProfileSaved, PiProfileView } from "@mend/domain/workbench";
-import { Effect } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 /**
  * The signed-in account's pi setup over `PiProfilesRepo`. Only ever the caller's own: there is no
@@ -33,4 +33,7 @@ export const PiProfileHandlers = HttpApiBuilder.group(MendApi, "piProfile", (han
         return new PiProfileRemoved({ removed });
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "piProfile">>(),
+  Layer.satisfiesErrorType<never>(),
 );

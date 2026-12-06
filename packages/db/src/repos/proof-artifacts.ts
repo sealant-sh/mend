@@ -54,7 +54,7 @@ export class ProofArtifactsRepo extends Context.Service<
       capture: SettledProofCapture,
     ) => Effect.Effect<ProofArtifact | null, ProofArtifactStorageError>;
   }
->()("@mend/db/ProofArtifactsRepo") {
+>()("@mend/db/repos/ProofArtifactsRepo") {
   static readonly layer: Layer.Layer<ProofArtifactsRepo, never, MendDB | PgClient.PgClient> =
     Layer.effect(
       ProofArtifactsRepo,

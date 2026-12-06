@@ -11,7 +11,7 @@ import { requestOpened } from "@mend/network/http-observation";
 import { asSealantUser, withSealantRequestPriority, type ForwardIssueReason } from "@mend/sealant";
 import { ForwardAdapter, portTarget, ServiceHost } from "@mend/sessions";
 import { logFailure } from "@mend/telemetry";
-import { type Cause, Effect, Option, Queue, Semaphore } from "effect";
+import { type Cause, Effect, Option, Queue, Semaphore, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 
@@ -317,4 +317,4 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
       }),
     );
   }),
-);
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

@@ -89,7 +89,7 @@ export const busPayloads = (subscription: PubSub.Subscription<BusSignal>) =>
  */
 export const makeEventBus = <E, R>(
   open: Effect.Effect<Stream.Stream<string, E>, E, R | Scope.Scope>,
-) =>
+): Effect.Effect<EventBus["Service"], never, Scope.Scope | Exclude<R, Scope.Scope>> =>
   Effect.gen(function* () {
     const pubsub = yield* PubSub.sliding<BusSignal>(BUFFER);
     // One writer at a time (the listen fiber below), so the numbers go out in order.

@@ -2,8 +2,8 @@ import { CurrentUser, DopplerRejected, MendApi } from "@mend/api-contracts";
 import { DopplerRepo } from "@mend/db";
 import { dopplerSelectionIssue, dopplerTokenIssue } from "@mend/domain/workbench";
 import { SecretCipher } from "@mend/store";
-import { Effect, Redacted } from "effect";
-import { HttpApiBuilder } from "effect/http-api";
+import { Effect, Redacted, Layer } from "effect";
+import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { DopplerApi } from "../services/doppler.ts";
@@ -98,4 +98,7 @@ export const DopplerHandlers = HttpApiBuilder.group(MendApi, "doppler", (handler
         return yield* (yield* DopplerApi).configs(token, query.project);
       }),
     ),
+).pipe(
+  Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "doppler">>(),
+  Layer.satisfiesErrorType<never>(),
 );

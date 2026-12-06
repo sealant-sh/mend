@@ -55,9 +55,13 @@ export interface Hands {
  * One hand per live screen, held by this process for as long as the hand lasts. `ended` runs when
  * a hand ends by itself, never for the hands this scope's close ends.
  */
-export const makeHands = Effect.fnUntraced(function* (
+export const makeHands: (
   ended: (screen: Screen) => Effect.Effect<void>,
-) {
+) => Effect.Effect<
+  Hands,
+  never,
+  ScreensRepo | ScreenHost | ForwardAdapter | ScreenWorkers | Scope.Scope
+> = Effect.fnUntraced(function* (ended: (screen: Screen) => Effect.Effect<void>) {
   const screens = yield* ScreensRepo;
   const host = yield* ScreenHost;
   const forward = yield* ForwardAdapter;
