@@ -81,6 +81,7 @@ import { SessionScopeRegistry } from "../src/engine/session-scope-registry.ts";
 import { ProtocolHost } from "../src/protocol-host.ts";
 import {
   type ProtocolPipe,
+  REPLAY_POLL,
   REPLAY_QUIET,
   REPLAY_READY_WAIT,
   STREAMED_ITEM_WRITE_DELAY,
@@ -870,13 +871,28 @@ const earlierTurns = (peer: ReturnType<typeof makePipe>) => {
     });
   }
 };
+/**
+ * One turn of Node's event loop: the microtasks, Effect's scheduler and the fake peer's promises
+ * all run, and no time is waited for.
+ */
+const eventLoopTurn = Effect.promise(() => new Promise<void>((resolve) => setImmediate(resolve)));
+/**
+ * Runs everything the test set going until it waits on the test clock, a `Deferred` or the peer.
+ * The host, the peer and storage are all in memory here, so a bounded run of event-loop turns gets
+ * there without waiting on wall-clock time. It stands where a test asserts that something did not
+ * happen, or lets the host's fibers reach their sleep before the test clock moves.
+ */
+const settled = Effect.gen(function* () {
+  for (let turn = 0; turn < 64; turn += 1) yield* eventLoopTurn;
+});
+/** Waits, an event-loop turn at a time, until `predicate` holds; fails after 5 seconds. */
 const waitUntil = (predicate: () => boolean) =>
   Effect.gen(function* () {
-    for (let attempt = 0; attempt < 200; attempt += 1) {
-      if (predicate()) return;
-      yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
+    const deadline = Date.now() + 5_000;
+    while (!predicate()) {
+      if (Date.now() > deadline) return expect.fail("condition never became true");
+      yield* eventLoopTurn;
     }
-    expect.fail("condition never became true");
   });
 
 const codexTurnError = (message: string, willRetry: boolean, info: object) => ({
@@ -930,8 +946,6 @@ const attachCodex = (host: HostAndTurns, pipe: InteractiveSession) =>
  * The peer's pipe whose first attachment fails with `failure` once `cut` is done. Each later
  * attach succeeds, or, with `refused`, fails as sealant refusing it would.
  */
-/** Real time for the host's fibers and the reconnect between steps of the test clock. */
-const realPause = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
 
 const cutPipe = (
   peer: ReturnType<typeof makePipe>,
@@ -1592,7 +1606,6 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           Effect.sync(() => void ended.push(turn.id)).pipe(Effect.andThen(Deferred.await(sealed))),
       },
     });
-  const pause = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
 
   it.effect(
     "sends a message that comes as a turn ends once that turn's checkpoint is taken",
@@ -1612,7 +1625,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         // The turn reads ended while its checkpoint is still being taken: the person sends again.
         const second = yield* submit(host, "second").pipe(Effect.exit, Effect.forkChild);
         yield* waitUntil(() => turnWith(world, "second") !== undefined);
-        yield* pause;
+        yield* settled;
         expect(turnWith(world, "second")?.status).toBe("queued");
         expect(startedTexts(peer)).toEqual(["first"]);
         yield* Deferred.succeed(sealed, undefined);
@@ -1640,7 +1653,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const sending = yield* submit(host, "second").pipe(Effect.exit, Effect.forkChild);
       yield* waitUntil(() => second() !== undefined);
       yield* TestClock.adjust("9 seconds");
-      yield* pause;
+      yield* settled;
       expect(second()?.status).toBe("queued");
       // Past the bound the send goes ahead while the checkpoint is still being taken. (The
       // clock moves on its own fiber: what it frees runs in real time.)
@@ -1741,7 +1754,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         yield* submit(host, "first");
         const taken = attachments.from?.length ?? 0;
         yield* Deferred.succeed(cut, undefined);
-        yield* realPause;
+        yield* settled;
         yield* TestClock.adjust("1 second");
         yield* waitUntil(() => attachments.opened === 2);
         // The second attachment starts after the last record the first one delivered.
@@ -1796,7 +1809,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         yield* submit(host, "first");
         expect(turnWith(world, "first")).toMatchObject({ status: "running" });
         yield* Deferred.succeed(cut, undefined);
-        yield* realPause;
+        yield* settled;
         yield* TestClock.adjust("1 second");
         yield* waitUntil(() => turnWith(world, "first")?.status === "cancelled");
         // Not hosted and deaf: the process is gone, its socket let go and its session hung up.
@@ -1859,7 +1872,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         }).pipe(Effect.andThen(waitUntil(autonomousEnded(world)))),
       );
       yield* submit(host, "healthy storage words");
-      yield* Effect.sleep("100 millis");
+      yield* settled;
       expect(startsWith(peer, "healthy storage words")).toBe(1);
       expect(turnWith(world, "healthy storage words")).toMatchObject({
         status: "running",
@@ -1892,7 +1905,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         ),
       );
       yield* submit(host, "healthy words");
-      yield* Effect.sleep("100 millis");
+      yield* settled;
       expect(startsWith(peer, "healthy words")).toBe(1);
       expect(turnWith(world, "healthy words")).toMatchObject({
         status: "running",
@@ -1925,11 +1938,11 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       world.admission.afterClaim = once(
         Effect.sync(() => peer.push(autonomousStarted)).pipe(
           Effect.andThen(Deferred.await(eventEntered)),
-          Effect.andThen(Effect.sleep("20 millis")),
+          Effect.andThen(settled),
         ),
       );
       yield* submit(host, "healthy words");
-      yield* Effect.sleep("100 millis");
+      yield* settled;
       expect(attempts).toBe(1);
       expect(turnWith(world, "healthy words")).toMatchObject({
         status: "failed",
@@ -1953,7 +1966,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       yield* submit(host, "healthy words");
-      yield* Effect.sleep("50 millis");
+      yield* settled;
       expect(turnWith(world, "healthy words")).toMatchObject({
         status: "failed",
         providerTurnId: null,
@@ -1977,7 +1990,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* attachCodex(host, peer.pipe);
       yield* submit(host, "healthy words");
       peer.push(autonomousCompleted);
-      yield* Effect.sleep("100 millis");
+      yield* settled;
       expect(startsWith(peer, "healthy words")).toBe(1);
       expect(turnWith(world, "healthy words")).toMatchObject({
         status: "failed",
@@ -2003,7 +2016,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* submit(host, "healthy words");
       yield* waitUntil(() => turnWith(world, "healthy words")?.providerTurnId === "human-a");
       peer.push(autonomousCompleted);
-      yield* Effect.sleep("50 millis");
+      yield* settled;
       expect(turnWith(world, "healthy words")).toMatchObject({ status: "running" });
       peer.push({
         method: "turn/completed",
@@ -2095,7 +2108,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         status: "cancelled",
         providerTurnId: null,
       });
-      yield* Effect.sleep("50 millis");
+      yield* settled;
       expect(startsWith(peer, "stopped words")).toBe(1);
       yield* host.detach(processId);
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
@@ -2134,7 +2147,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const first = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
       for (let attempt = 0; attempt < 200 && first.pollUnsafe() === undefined; attempt += 1) {
         yield* TestClock.adjust("1 second");
-        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
+        yield* settled;
       }
       yield* Fiber.join(first);
       // The caller heard its turn was not sent, so the turn put back is withdrawn, never sent later.
@@ -2155,9 +2168,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     return Effect.gen(function* () {
       const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
-      const slowWithdrawal = once(
-        Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50))),
-      );
+      const slowWithdrawal = once(settled);
       world.admission.beforeCancel = slowWithdrawal;
       world.admission.beforeWithdraw = slowWithdrawal;
       const release = yield* Deferred.make<void>();
@@ -2192,9 +2203,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
       const failingWithdrawal = once(
-        Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50))).pipe(
-          Effect.andThen(storageAway("withdrawal query connection dropped")),
-        ),
+        settled.pipe(Effect.andThen(storageAway("withdrawal query connection dropped"))),
       );
       world.admission.beforeCancel = failingWithdrawal;
       world.admission.beforeWithdraw = failingWithdrawal;
@@ -2209,7 +2218,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       yield* Deferred.succeed(release, undefined);
       for (let attempt = 0; attempt < 200 && first.pollUnsafe() === undefined; attempt += 1) {
         yield* TestClock.adjust("1 second");
-        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
+        yield* settled;
       }
       const answered = yield* Fiber.join(first);
       yield* Fiber.join(second);
@@ -2242,7 +2251,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         attempt += 1
       ) {
         yield* TestClock.adjust("1 second");
-        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
+        yield* settled;
       }
       expect(turnWith(world, "first")).toMatchObject({
         status: "failed",
@@ -2377,7 +2386,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         const first = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
         for (let attempt = 0; attempt < 200 && first.pollUnsafe() === undefined; attempt += 1) {
           yield* TestClock.adjust("1 second");
-          yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
+          yield* settled;
         }
         yield* Fiber.join(first);
         world.admission.afterClaim = once(storageAway("the claim's notification failed"));
@@ -2504,8 +2513,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         claims += 1;
         if (claims > 1) return;
         peer.end();
-        while (yield* host.has(processId))
-          yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
+        while (yield* host.has(processId)) yield* settled;
       });
       yield* submit(host, "first");
       expect(turnWith(world, "first")).toMatchObject({
@@ -2865,7 +2873,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         // the record holds that turn, refused by the adapter, and queued again.
         world.admission.beforeHarnessTurn = Deferred.await(gate);
         claude.push({ type: "system", subtype: "init", uuid: "init-2" });
-        yield* Effect.sleep("30 millis");
+        yield* settled;
         const userLines = () => claude.sent.filter((line) => line.includes('"type":"user"'));
         const next = yield* host.submitTurn(sessionId, "and now this", "user-1");
         // Dispatch ran inside the submission: claimed, refused, and back in the queue unsent.
@@ -3037,7 +3045,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       return Effect.gen(function* () {
         const host = yield* hostAndTurns;
         yield* rehydrateCodex(host, peer.pipe);
-        yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
+        yield* settled;
         // No frame came: an older sealant's idle session, or a current one slow to say `ready`.
         yield* TestClock.adjust(Duration.subtract(REPLAY_READY_WAIT, Duration.millis(100)));
         expect(world.turns.get(queued.id)?.status).toBe("queued");
@@ -3093,8 +3101,9 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           },
         });
         yield* waitUntil(() => world.turns.get(running.id)?.status === "completed");
-        // Long enough for anything the replay would still do to the earlier turn.
-        yield* Effect.sleep("100 millis");
+        // Two of the replay watcher's live-clock polls: long enough for anything the replay would
+        // still do to the earlier turn.
+        yield* Effect.sleep(Duration.times(REPLAY_POLL, 2));
         expect(completed).toEqual([running.id]);
         expect(world.turns.get(earlier.id)).toMatchObject({
           status: "completed",
@@ -3105,8 +3114,6 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     },
   );
 
-  /** Real time for the host's fibers and the peer's promises between two steps of the test clock. */
-  const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 20)));
   const replayedDelta = {
     method: "item/agentMessage/delta",
     params: { threadId: "thread-1", turnId: "turn-b", itemId: "msg-turn-b", delta: "replayed" },
@@ -3128,15 +3135,15 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         const host = yield* hostAndTurns;
         const scopes = yield* SessionScopeRegistry;
         yield* rehydrateCodex(host, peer.pipe);
-        yield* settle;
+        yield* settled;
         // A send waits for the replay itself: it returns once the turn reached the agent.
         const sending = yield* host
           .submitTurn(sessionId, "after the restart", "user-1")
           .pipe(Effect.forkChild);
-        yield* settle;
+        yield* settled;
         // The replay has not been quiet long enough to be over: nothing reaches the agent.
         yield* TestClock.adjust("100 millis");
-        yield* settle;
+        yield* settled;
         expect(starts()).toEqual([]);
         yield* TestClock.adjust(REPLAY_QUIET);
         const sent = yield* Fiber.join(sending);
@@ -3185,7 +3192,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       return Effect.gen(function* () {
         const host = yield* hostAndTurns;
         yield* rehydrateCodex(host, peer.pipe, 0n);
-        yield* settle;
+        yield* settled;
         // About 1 MiB of output, in 32 KiB records: twice what an item keeps.
         for (let i = 0; i < 32; i += 1)
           peer.push({
@@ -3193,7 +3200,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
             params: { threadId: "thread-1", turnId: "turn-a", itemId: "cmd-1", delta: chunk },
           });
         yield* waitUntil(() => stored() !== null);
-        yield* settle;
+        yield* settled;
         // The clock has not moved: the first snapshot is written, the rest wait to be batched.
         expect(world.itemWrites.length).toBeLessThanOrEqual(2);
         yield* TestClock.adjust(STREAMED_ITEM_WRITE_DELAY);
@@ -3240,16 +3247,16 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         launchedWithLoginOf: "owner-1",
         hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
       });
-      yield* settle;
+      yield* settled;
       yield* TestClock.adjust("600 millis");
-      yield* settle;
+      yield* settled;
       expect(world.turns.get(queued.id)?.status).toBe("queued");
       yield* TestClock.adjust("600 millis");
-      yield* settle;
+      yield* settled;
       // The boundary is known and the replay has not run: the turn still waits.
       expect(world.turns.get(queued.id)?.status).toBe("queued");
       yield* Deferred.succeed(replayStarts, undefined);
-      yield* settle;
+      yield* settled;
       yield* TestClock.adjust("100 millis");
       yield* waitUntil(() => world.turns.get(queued.id)?.providerTurnId === "turn-c");
       yield* host.detach(processId);
@@ -3267,11 +3274,11 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     return Effect.gen(function* () {
       const host = yield* hostAndTurns;
       yield* rehydrateCodex(host, peer.pipe, 6n);
-      yield* settle;
+      yield* settled;
       const sending = yield* host
         .submitTurn(sessionId, "after the restart", "user-1")
         .pipe(Effect.forkChild);
-      yield* settle;
+      yield* settled;
       // Well inside the quiet window: the platform said where the replay ends.
       yield* TestClock.adjust("100 millis");
       const sent = yield* Fiber.join(sending);
@@ -3323,7 +3330,9 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           sender: "user-1",
           input: "after replay",
         }).pipe(Effect.forkChild);
-        yield* Effect.sleep("300 millis");
+        // The replay gate watches on the live clock: a quiet spell of the replay passes, and still
+        // nothing is sent.
+        yield* Effect.sleep(REPLAY_QUIET);
         expect(steerFrames()).toEqual([]);
         const saved = (yield* world.steerStore.turns.listConversationTurns(sessionId)).flatMap(
           (turn) => turn.steers,
@@ -4021,7 +4030,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
         sender: "user-1",
         input: "second",
       }).pipe(Effect.forkChild);
-      yield* Effect.sleep("100 millis");
+      yield* settled;
       expect(admissions).toBe(1);
       expect(steerFrames()).toEqual([]);
       yield* Deferred.succeed(released, undefined);
@@ -4144,7 +4153,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       peer.push(nativeCompleted("completed"));
       // A record after it shows the second completion was read.
       peer.push({ method: "idle/notification", params: {} });
-      yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+      yield* settled;
       expect(completions.map((ended) => ended.status)).toEqual(["interrupted"]);
       expect(world.cancelSweeps).toEqual([turn.id]);
       expect(world.turns.get(turn.id)?.status).toBe("interrupted");
@@ -4819,11 +4828,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       world.admission.beforeBind = once(Effect.die("the bind failed"));
       yield* submit(host, "first").pipe(Effect.exit);
       world.admission.afterClaim = once(
-        Effect.sync(() => peer.push(finished)).pipe(
-          Effect.andThen(
-            Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50))),
-          ),
-        ),
+        Effect.sync(() => peer.push(finished)).pipe(Effect.andThen(settled)),
       );
       yield* submit(host, "second");
       expect(turnWith(world, "second")?.status).toBe("running");
@@ -4842,7 +4847,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       const gate = yield* Deferred.make<void>();
       world.admission.beforeHarnessTurn = Deferred.await(gate);
       peer.push({ type: "system", subtype: "init", uuid: "init-1" });
-      yield* Effect.sleep("30 millis");
+      yield* settled;
       world.admission.beforeRequeue = once(Effect.die("the requeue failed"));
       const second = yield* submit(host, "second").pipe(Effect.exit);
       expect(turnWith(world, "second")).toMatchObject({ status: "cancelled", error: null });
@@ -5133,8 +5138,6 @@ describe("ProtocolHost Codex turn durability", () => {
     method: "turn/completed",
     params: { threadId: "thread-1", turn: { id: "turn-b", status: "completed" } },
   };
-  /** Real time for the host's fibers to run between two steps of the test clock. */
-  const settle = Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 5)));
 
   it.live("records a turn Codex starts on its own after a restart, with its items and end", () => {
     // Mend restarted under a running Codex. A turn a goal started afterwards bound to nothing
@@ -5209,7 +5212,7 @@ describe("ProtocolHost Codex turn durability", () => {
       });
       peer.push(sentTurnEnded);
       for (let step = 0; step < 20 && world.turns.get(turn.id)?.status === "running"; step++) {
-        yield* settle;
+        yield* settled;
         yield* TestClock.adjust("250 millis");
       }
       expect(world.turns.get(turn.id)?.status).toBe("completed");
@@ -5238,7 +5241,7 @@ describe("ProtocolHost Codex turn durability", () => {
         });
         peer.push(sentTurnEnded);
         for (let step = 0; step < 100 && (yield* host.has(processId)); step++) {
-          yield* settle;
+          yield* settled;
           yield* TestClock.adjust("1 second");
         }
         // The first save and its 15 retries, about a minute: then the process ends, its turn with it.
