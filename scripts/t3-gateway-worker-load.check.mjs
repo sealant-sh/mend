@@ -8,6 +8,7 @@ import { GatewayConfig } from "../apps/t3-gateway/src/config.ts";
 import { FindParser } from "../apps/t3-gateway/src/find-parser.ts";
 import { highlightLines } from "../apps/t3-gateway/src/highlight.ts";
 import { GatewayServerLayer } from "../apps/t3-gateway/src/server.ts";
+import { GatewayWorkers } from "../apps/t3-gateway/src/workers.ts";
 
 const bufferMiB = Number(process.argv[2] ?? "256");
 const highlights = Number(process.argv[3] ?? "1");
@@ -50,7 +51,10 @@ const result = await Effect.runPromise(
     return results;
   }).pipe(
     Effect.provide(
-      Layer.mergeAll(FindParser.layer, GatewayServerLayer.pipe(Layer.provide(GatewayConfig.layer))),
+      Layer.mergeAll(
+        FindParser.layer.pipe(Layer.provideMerge(GatewayWorkers.layer)),
+        GatewayServerLayer.pipe(Layer.provide(GatewayConfig.layer)),
+      ),
     ),
   ),
 );
