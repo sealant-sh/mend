@@ -452,7 +452,11 @@
 # recovered from interrupts too; and the layers name SessionRecoveryReadsRepo. No statement a model
 # action stands for changed, nor its order. No action changes. Full tlx run at 1743f0e0c3: every row as
 # expected, counts as check.sh pins.
-sync 1743f0e0c30f1becd5bfcc801b9ce6a32ef10167
+# baca8c62ee is the same branch after its local run: the launches and recoveries that read the
+# executor's session (`executorSessionOf`, now typed StorageUnavailable) die on it as they died on
+# the SQL error before; no statement or order changed. No action changes. Full tlx run at baca8c62ee:
+# every row as expected, counts as check.sh pins.
+sync baca8c62ee0b9f56b9de62d70a115196175a29b5
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

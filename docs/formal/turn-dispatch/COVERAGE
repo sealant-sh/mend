@@ -312,7 +312,10 @@
 # SQL error; their SQL is unchanged. dispatchOne dies on it after its onError cleanup as before. The
 # hand-over fiber releases its queue on an interrupt too, then lets the interrupt go on. No action
 # changes. Full tlx run at 1743f0e0c3: every row as expected, counts as check.sh pins.
-sync 1743f0e0c30f1becd5bfcc801b9ce6a32ef10167
+# baca8c62ee (SLNT-1559): no covered file changed since 1743f0e0c3; the run's supervision and the
+# platform's caller reads outside this model now wait storage out as well. Full tlx run at baca8c62ee:
+# every row as expected, counts as check.sh pins.
+sync baca8c62ee0b9f56b9de62d70a115196175a29b5
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
