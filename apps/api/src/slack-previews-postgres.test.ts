@@ -46,7 +46,7 @@ import { ResourceStatusReads } from "@mend/sessions";
 import { WorktreeReads } from "@mend/sessions";
 import { makeFakeSlack, type FakeSlackCall } from "@mend/slack/client";
 import { SecretCipher } from "@mend/store";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { eventually, it, layer } from "@mend/test-ci/effect-vitest";
 import {
   Deferred,
   Effect,
@@ -176,16 +176,6 @@ const worker = SlackReportEventsLayer.pipe(
   ),
 );
 const services = repos.pipe(Layer.provideMerge(outside));
-/** Runs `check` until its assertions hold, as vi.waitFor does; fails after 30 seconds. */
-const eventually = <A, E, R>(check: Effect.Effect<A, E, R>) =>
-  Effect.gen(function* () {
-    const deadline = Date.now() + 30_000;
-    for (;;) {
-      const exit = yield* Effect.exit(check);
-      if (Exit.isSuccess(exit) || Date.now() >= deadline) return yield* exit;
-      yield* Effect.sleep("50 millis");
-    }
-  });
 
 const editsOf = (statusTs: string) =>
   slack.calls.flatMap((call: FakeSlackCall) =>

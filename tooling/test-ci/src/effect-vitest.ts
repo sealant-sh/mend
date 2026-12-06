@@ -1,5 +1,5 @@
 import * as EffectVitest from "@effect/vitest";
-import { Clock, Effect, Layer, Logger, LogLevel, References } from "effect";
+import { Clock, Duration, Effect, Exit, Layer, Logger, LogLevel, References } from "effect";
 import { TestClock as RawTestClock } from "effect/testing";
 
 export * from "@effect/vitest";
@@ -175,3 +175,21 @@ export const makeMethods: typeof EffectVitest.makeMethods = (testApi) =>
 /** Wrapped suites receive the same guarded Effect methods as the local entrypoint. */
 export const describeWrapped: typeof EffectVitest.describeWrapped = (name, callback) =>
   EffectVitest.describeWrapped(name, (methods) => callback(guardMethods(methods)));
+
+/**
+ * Runs `check` until it succeeds, its assertions included, as `vi.waitFor` does, and fails with
+ * its last failure once `within` of wall-clock time has passed. It sleeps between tries, so it
+ * belongs in live tests: under the test clock nothing would wake it.
+ */
+export const eventually = <A, E, R>(
+  check: Effect.Effect<A, E, R>,
+  within: Duration.Input = "30 seconds",
+): Effect.Effect<A, E, R> =>
+  Effect.gen(function* () {
+    const deadline = Date.now() + Duration.toMillis(within);
+    for (;;) {
+      const exit = yield* Effect.exit(check);
+      if (Exit.isSuccess(exit) || Date.now() >= deadline) return yield* exit;
+      yield* Effect.sleep("20 millis");
+    }
+  });
