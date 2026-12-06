@@ -557,6 +557,6 @@ export const PASSWORD_RESET_TTL_MS = 24 * 60 * 60 * 1000;
  * The secret sign-in sessions and page-view tokens are signed with. Required outside development:
  * a deployment that forgot it refuses to start rather than sign with a value anyone can read here.
  */
-export const authSecret: Config.Config<Redacted.Redacted<string>> = Config.Redacted(
+export const authSecret: Config.Config<Redacted.Redacted> = Config.Redacted(
   "BETTER_AUTH_SECRET",
 ).pipe(withDevelopmentDefault(Redacted.make("mend-dev-secret-do-not-deploy")));

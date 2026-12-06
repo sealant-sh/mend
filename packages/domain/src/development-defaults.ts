@@ -33,6 +33,6 @@ export const withDevelopmentDefault =
 export const DEVELOPMENT_DATABASE_URL = "postgres://mend:mend@localhost:5434/mend";
 
 /** Mend's database: `DATABASE_URL`, required outside {@link DevelopmentMode}. */
-export const DatabaseUrl: Config.Config<Redacted.Redacted<string>> = Config.Redacted(
-  "DATABASE_URL",
-).pipe(withDevelopmentDefault(Redacted.make(DEVELOPMENT_DATABASE_URL)));
+export const DatabaseUrl: Config.Config<Redacted.Redacted> = Config.Redacted("DATABASE_URL").pipe(
+  withDevelopmentDefault(Redacted.make(DEVELOPMENT_DATABASE_URL)),
+);
