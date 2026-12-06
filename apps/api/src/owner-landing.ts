@@ -77,7 +77,7 @@ export class OwnerLanding extends Context.Service<
       });
 
       return {
-        land: (input: OwnerLandingInput) => land(input).pipe(Effect.provide(context)),
+        land: (input: OwnerLandingInput) => land(input).pipe(Effect.provideContext(context)),
       };
     }),
   );

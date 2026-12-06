@@ -62,16 +62,18 @@ const settle = <A>(
     Effect.result(operation).pipe(
       // The edge of a host bridge: its promise always settles, so a defect, or the runtime
       // interrupting it at shutdown, is the operation's io failure, never a rejection.
-      Effect.catchCause((cause) =>
-        Effect.succeed(
-          Result.fail(
-            new ForwardIoFailure({
-              reason: "io-failed",
-              message: Cause.hasInterruptsOnly(cause) ? "interrupted" : String(cause),
-            }),
-          ),
-        ),
-      ),
+      Effect.catchCause((cause) => {
+        const failed = Result.fail(
+          new ForwardIoFailure({
+            reason: "io-failed",
+            message: Cause.hasInterruptsOnly(cause) ? "interrupted" : String(cause),
+          }),
+        );
+        // A defect is a bug: the caller hears an io failure, the log keeps its whole cause.
+        return Cause.hasInterruptsOnly(cause)
+          ? Effect.succeed(failed)
+          : Effect.logError("forward: a byte operation died", cause).pipe(Effect.as(failed));
+      }),
     ),
   ).then(then);
 };

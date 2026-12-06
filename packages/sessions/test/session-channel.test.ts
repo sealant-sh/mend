@@ -16,6 +16,8 @@ import { makeScreenPasswords } from "../src/screen/passwords.ts";
 import {
   SessionChannelNetworkHost,
   SessionChannelRegistry,
+  handleSessionRequest,
+  makeChannelRuntime,
   parseChannelCredentials,
 } from "../src/session-channel.ts";
 import {
@@ -1619,5 +1621,62 @@ describe("SessionChannelNetworkHost", () => {
         ),
       ),
     );
+  });
+});
+
+describe("handleSessionRequest", () => {
+  it("logs a defect in the session stop as a warning and never rejects a promise", async () => {
+    // A stop whose store call was `orDie`'d dies. Unhandled, that rejection ends the Mend process.
+    const lines: string[] = [];
+    const captured = Logger.layer([
+      Logger.make((entry) => lines.push(Logger.formatJson.log(entry))),
+    ]);
+    const rejections: unknown[] = [];
+    const onRejection = (reason: unknown) => rejections.push(reason);
+    process.on("unhandledRejection", onRejection);
+    try {
+      await Effect.runPromise(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* makeChannelRuntime;
+            const dying: SessionSocketApi = {
+              ...api([]),
+              stopSession: () => Effect.die(new Error("the store connection is gone")),
+            };
+            const registry = {
+              mcp: () => undefined,
+              resources: () => undefined,
+              resourceLoads: () => undefined,
+            };
+            const server = http.createServer((request, response) => {
+              void handleSessionRequest(dying, request, response, registry, runtime);
+            });
+            yield* Effect.acquireRelease(
+              Effect.promise(
+                () => new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve)),
+              ),
+              () =>
+                Effect.promise(() => new Promise<void>((resolve) => server.close(() => resolve()))),
+            );
+            const where = server.address();
+            const address = typeof where === "object" && where !== null ? where.port : 0;
+            const stopped = yield* Effect.promise(() =>
+              call(`127.0.0.1:${address}`, "POST", "/session/stop", {}),
+            );
+            expect(stopped).toEqual({ status: 202, json: { status: "stopping" } });
+            yield* Effect.promise(() => new Promise<void>((resolve) => setTimeout(resolve, 50)));
+          }).pipe(Effect.provide(captured)),
+        ),
+      );
+    } finally {
+      process.off("unhandledRejection", onRejection);
+    }
+    const warnings = lines.filter((line) =>
+      line.includes("session channel: stop session failed; skipped"),
+    );
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('"level":"WARN"');
+    expect(warnings[0]).toContain("the store connection is gone");
+    expect(rejections).toEqual([]);
   });
 });

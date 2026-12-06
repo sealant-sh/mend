@@ -44,6 +44,14 @@ const framesOf = (cause: Cause.Cause<unknown>): string => {
     .join(" < ");
 };
 
+/** A failure named and placed for a log, never quoted: its tag or class, and its first frames. */
+export const failureByName = (
+  cause: Cause.Cause<unknown>,
+): { readonly failure: string; readonly at: string } => ({
+  failure: failureNameOf(cause),
+  at: framesOf(cause),
+});
+
 /**
  * `logFailure` for work whose failure may carry a person's words (a query error quotes its
  * parameters, a refusal its input): the failure is named and placed, never quoted.
@@ -56,8 +64,7 @@ export const logFailureByName =
         ? Effect.void
         : (Cause.hasDies(cause) ? Effect.logError : Effect.logWarning)(message, {
             ...context,
-            failure: failureNameOf(cause),
-            at: framesOf(cause),
+            ...failureByName(cause),
           }),
     );
 

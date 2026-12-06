@@ -14,7 +14,7 @@ import * as Context from "effect/Context";
 import { MendDB } from "../client.ts";
 import { mcpAppModelContexts, mcpAppSnapshots } from "../schema/mcp-apps.ts";
 import { agentItems, agentSessions, agentTurns } from "../schema/workbench.ts";
-import { notifyAgentConversation } from "./agent-conversation.ts";
+import { tryNotifyAgentConversation } from "./agent-conversation.ts";
 
 /** Storage failure without exposing HTML, app context or credentials. */
 export class McpAppStorageError extends Schema.TaggedError<McpAppStorageError>()(
@@ -77,7 +77,10 @@ const make: Effect.Effect<McpAppsRepo["Service"], never, MendDB | PgClient.PgCli
         .where(eq(agentItems.id, itemId))
         .limit(1)
         .pipe(Effect.mapError(storageFailed));
-      if (item !== undefined) yield* notifyAgentConversation(db, pg, item.sessionId);
+      if (item !== undefined)
+        yield* tryNotifyAgentConversation(db, pg, item.sessionId).pipe(
+          Effect.mapError(storageFailed),
+        );
     });
     const listForSession = Effect.fnUntraced(function* (sessionId: SessionId) {
       // HTML stays out of the conversation's small reference list.

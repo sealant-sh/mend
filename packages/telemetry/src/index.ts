@@ -31,6 +31,7 @@ export {
 export {
   catchUnlessInterrupted,
   exitUnlessInterrupted,
+  failureByName,
   logFailure,
   logFailureByName,
   survivePass,

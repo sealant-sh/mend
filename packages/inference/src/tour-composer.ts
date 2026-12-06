@@ -160,7 +160,7 @@ export class TourComposer extends Context.Service<
           worktreeId: change.worktreeId,
           change,
           sealantRunId,
-        }).pipe(Effect.provide(toolContext));
+        }).pipe(Effect.provideContext(toolContext));
 
         const answer = yield* provider.respond({
           context: "change-tour",

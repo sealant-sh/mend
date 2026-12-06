@@ -18,6 +18,7 @@ import {
   type SessionProcess,
   type TurnSteerQueueReason,
 } from "@mend/domain/workbench";
+import { failureByName } from "@mend/telemetry";
 import { Cause, Deferred, Effect, Exit, Fiber, Option, Schema, type Scope } from "effect";
 import type * as Semaphore from "effect/Semaphore";
 
@@ -81,6 +82,15 @@ export const failureName = (cause: Cause.Cause<unknown>): string => {
   if ("name" in failure && typeof failure.name === "string") return failure.name;
   return "unknown";
 };
+
+/**
+ * What a log says of a failed dispatch: its name always, and for a defect, a bug, where in the code
+ * it happened too. Never its message: a query's error quotes its parameters, a person's words.
+ */
+export const failureDetail = (
+  cause: Cause.Cause<unknown>,
+): { readonly failure: string; readonly at?: string } =>
+  Cause.hasDies(cause) ? failureByName(cause) : { failure: failureName(cause) };
 
 export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeringHost<P, E>) => {
   const { admissions, steers, turns } = host;

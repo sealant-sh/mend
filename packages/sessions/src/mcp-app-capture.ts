@@ -10,7 +10,7 @@ import {
   McpAppPermissions,
   type AgentItem,
 } from "@mend/domain/workbench";
-import { Cause, Effect, Option, Schema } from "effect";
+import { Effect, Option, Schema } from "effect";
 
 const resource = Schema.Struct({
   uri: Schema.optional(Schema.String),
@@ -113,12 +113,11 @@ export const captureMcpApp = (
     const document = documentOf(response.contents, target.resourceUri);
     if (document !== null) yield* repo.save(item.id, target, document);
   }).pipe(
-    Effect.catchCauseIf(
-      (cause) => !Cause.hasInterruptsOnly(cause),
-      () =>
-        Effect.logWarning("MCP app capture failed; showing the tool result.").pipe(
-          Effect.annotateLogs({ itemId: item.id, processId: item.processId }),
-        ),
+    // Storage, the server's answer and its timeout fail typed: the tool result is shown instead.
+    // A defect is a bug and goes on to the caller's fork, which logs it.
+    Effect.catch((error) =>
+      Effect.logWarning("MCP app capture failed; showing the tool result.").pipe(
+        Effect.annotateLogs({ itemId: item.id, processId: item.processId, failure: error._tag }),
+      ),
     ),
-    Effect.orDie,
   );

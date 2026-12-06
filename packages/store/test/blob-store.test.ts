@@ -6,11 +6,12 @@ import * as path from "node:path";
 import { Readable } from "node:stream";
 
 import { it as effectIt, TestClock } from "@mend/test-ci/effect-vitest";
-import { Effect, Exit, Layer } from "effect";
+import { Cause, ConfigProvider, Effect, Exit, Layer } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import {
   BlobStore,
+  BlobStoreConfig,
   BlobStoreConfigError,
   isValidBlobKey,
   makeS3BlobStore,
@@ -756,6 +757,25 @@ describe("resolveBlobStoreConfig", () => {
     expect(() =>
       resolveBlobStoreConfig({ MEND_BLOB_STORE: "s3://b", MEND_BLOB_STORE_PUBLIC_URL: "garage" }),
     ).toThrow(BlobStoreConfigError);
+  });
+
+  it("fails the config layer with a typed error, never a defect, on a store it cannot open", async () => {
+    const exit = await Effect.runPromiseExit(
+      Effect.asVoid(Effect.service(BlobStoreConfig)).pipe(
+        Effect.provide(
+          BlobStoreConfig.layer.pipe(
+            Layer.provide(
+              ConfigProvider.layer(ConfigProvider.fromUnknown({ MEND_BLOB_STORE: "ftp://x" })),
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(Exit.isFailure(exit)).toBe(true);
+    if (!Exit.isFailure(exit)) return;
+    expect(Cause.hasDies(exit.cause)).toBe(false);
+    const error = Cause.findErrorOption(exit.cause);
+    expect(error._tag === "Some" && error.value._tag).toBe("BlobStoreConfigError");
   });
 });
 

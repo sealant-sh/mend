@@ -235,8 +235,14 @@ export const PreviewGatewayLayer: Layer.Layer<
       return null;
     };
 
+    /**
+     * Whether the viewer may act in the workspace. Only the platform's typed refusal or failure
+     * reads as no, and the viewer is shown not found; a defect is a bug and fails the request.
+     */
     const lent = (viewerId: string, workspaceId: SealantWorkspaceId) =>
-      Effect.exit(asSealantUser(viewerId)(caller.mayAct(workspaceId)));
+      asSealantUser(viewerId)(caller.mayAct(workspaceId)).pipe(
+        Effect.match({ onFailure: () => false, onSuccess: () => true }),
+      );
 
     const readResolution = (id: PreviewId) =>
       targets.snapshot(id).pipe(
@@ -286,10 +292,7 @@ export const PreviewGatewayLayer: Layer.Layer<
             };
         }
         if (route._tag !== "Start") return route;
-        if (
-          route.workspaceId !== null &&
-          Exit.isFailure(yield* lent(viewerId, route.workspaceId))
-        ) {
+        if (route.workspaceId !== null && !(yield* lent(viewerId, route.workspaceId))) {
           return { _tag: "Refused", answer: NOT_FOUND };
         }
         const release = occupancy.occupy(preview.id, viewerId);
@@ -367,7 +370,7 @@ export const PreviewGatewayLayer: Layer.Layer<
         if (
           status &&
           outcome._tag === "Bound" &&
-          Exit.isFailure(yield* lent(viewerId, outcome.resolution.attempt.workspaceId))
+          !(yield* lent(viewerId, outcome.resolution.attempt.workspaceId))
         )
           return yield* reply(exchange, NOT_FOUND);
         if (status)
@@ -381,7 +384,7 @@ export const PreviewGatewayLayer: Layer.Layer<
           );
         if (outcome._tag === "Refused") return yield* reply(exchange, outcome.answer);
         const generation = generationOf(outcome.resolution);
-        if (Exit.isFailure(yield* lent(viewerId, generation.attempt.workspaceId))) {
+        if (!(yield* lent(viewerId, generation.attempt.workspaceId))) {
           entry.closeViewerPool(generation, viewerId);
           return yield* reply(exchange, NOT_FOUND);
         }

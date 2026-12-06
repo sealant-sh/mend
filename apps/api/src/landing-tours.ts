@@ -19,7 +19,7 @@ export const TourRequestsLayer: Layer.Layer<TourRequests, never, JobRunner | Cha
       return {
         request: ({ changeId, requestedBy }) =>
           queueReviewPass("tour", changeId, requestedBy).pipe(
-            Effect.provide(context),
+            Effect.provideContext(context),
             Effect.asVoid,
             Effect.catch((error) =>
               Effect.logWarning("landing: the tour could not be queued", error).pipe(

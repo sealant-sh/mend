@@ -46,6 +46,7 @@ import {
   type StoreRepositoriesShape,
   type StoreServices,
 } from "@mend/store";
+import { logFailure } from "@mend/telemetry";
 import { Deferred, Duration, Effect, Layer, Schema, Scope, Semaphore } from "effect";
 import * as Context from "effect/Context";
 
@@ -183,6 +184,8 @@ const rawFilesOf = Effect.gen(function* () {
       const done = Deferred.makeUnsafe<void, RawReadError>();
       inFlight.set(key, done);
       yield* Effect.flatMap(source, (tree) => cache.prepare(file, tree)).pipe(
+        // A waiter may have given up by the time it ends; its failure is logged either way.
+        logFailure("worktree reads: a raw file could not be prepared"),
         Effect.timeoutOrElse({
           duration: Duration.millis(limits.preparationMillis),
           orElse: () => Effect.fail(new RawReadError({ reason: "io" })),

@@ -1,11 +1,11 @@
 import { PgClient } from "@effect/sql-pg";
 import { OrganizationId, ProjectId, SessionId } from "@mend/domain";
 import { and, eq, isNull } from "drizzle-orm";
-import { Cause, DateTime, Effect, Layer, Schema } from "effect";
+import { DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../client.ts";
-import { type MendPointer, notifyEvent } from "../events.ts";
+import { type MendPointer, tryNotifyEvent } from "../events.ts";
 import { agentSessions, agentTurns, deviceTokens, projects } from "../schema/workbench.ts";
 import { cancelOpenTurnRows } from "./agent-conversation.ts";
 import { disableOwnerSharedControl } from "./agent-sessions.ts";
@@ -193,17 +193,17 @@ export class MemberRevocationsRepo extends Context.Service<
           ),
         ];
         for (const event of events) {
-          yield* notifyEvent(pg, event).pipe(
-            Effect.catchCauseIf(
-              (cause) => !Cause.hasInterrupts(cause),
-              (cause) =>
-                Effect.logWarning("member revocation: a pointer could not be published").pipe(
-                  Effect.annotateLogs({
-                    revocationId: removed.revocationId,
-                    event: event.type,
-                    cause: String(cause),
-                  }),
-                ),
+          // The pointer is a hint the clients read again on; a NOTIFY that fails is logged and
+          // the rest still go out. Only the query's typed failure is recovered here.
+          yield* tryNotifyEvent(pg, event).pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("member revocation: a pointer could not be published").pipe(
+                Effect.annotateLogs({
+                  revocationId: removed.revocationId,
+                  event: event.type,
+                  cause: error.message,
+                }),
+              ),
             ),
           );
         }

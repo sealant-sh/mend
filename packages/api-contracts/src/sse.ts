@@ -15,7 +15,6 @@ import {
   Cause,
   type Duration,
   Effect,
-  Fiber,
   Option,
   Ref,
   Result,
@@ -331,8 +330,10 @@ export const subscribeSse = <A>(
       ),
     ),
   );
+  // A DOM callback, outside any fiber: interrupt the stream's fiber directly, without
+  // forking a second fiber to do it.
   const close = () => {
-    Effect.runFork(Fiber.interrupt(fiber));
+    fiber.interruptUnsafe();
   };
   if (options.signal?.aborted === true) close();
   else options.signal?.addEventListener("abort", close, { once: true });

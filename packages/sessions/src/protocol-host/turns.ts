@@ -31,7 +31,7 @@ import * as Context from "effect/Context";
 import { memoizedLayer } from "../engine/memoized-layer.ts";
 import { SessionScopeRegistry } from "../engine/session-scope-registry.ts";
 import { onAnyFailure } from "../engine/unrecorded.ts";
-import { failureName, makeTurnSteering, type SteerTurnInput } from "../protocol-steer.ts";
+import { failureDetail, makeTurnSteering, type SteerTurnInput } from "../protocol-steer.ts";
 import { retried } from "../storage-retry.ts";
 import { ProtocolHostInternalsLayer } from "./internals.ts";
 import { HostedProcesses } from "./registry.ts";
@@ -163,6 +163,10 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
           { turnId: turn.id },
         );
         if (now === null) return yield* Effect.failCause(dispatched.cause);
+        // Answered as it stands, so the failure goes no further than this log.
+        yield* Effect.logWarning(
+          "protocol host: a turn's dispatch failed after another dispatch took it",
+        ).pipe(Effect.annotateLogs({ turnId: turn.id, ...failureDetail(dispatched.cause) }));
         return now;
       }
       if (!dispatched.value && (yield* withdraw))
@@ -295,7 +299,7 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
       if (Cause.hasInterruptsOnly(dispatched.cause))
         return yield* Effect.failCause(dispatched.cause);
       yield* Effect.logError("protocol host: a message's turn was not dispatched").pipe(
-        Effect.annotateLogs({ turnId: turn.id, failure: failureName(dispatched.cause) }),
+        Effect.annotateLogs({ turnId: turn.id, ...failureDetail(dispatched.cause) }),
       );
       // Withdrawn, the receipt says not sent. Otherwise another dispatch took the turn, and the
       // receipt says what became of it: never a failure the sender would send again.

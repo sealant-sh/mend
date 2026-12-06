@@ -663,24 +663,25 @@ const connectKey = (holder: KeyHolder, pasted: string) =>
         connectedByUserId: caller.user.id,
       })
       .pipe(
-        Effect.catchTag("BoatKeyTakenError", () =>
-          // Another connect won: the account made here holds nothing yet, so it goes.
+        // However the connect ends without a row (another connect won, storage failed, the
+        // request went away), the account made here holds nothing yet, so it goes.
+        Effect.onError(() =>
           clients.removeBoatAccount(account.boatAccountId).pipe(
-            Effect.ignore({
+            Effect.ignoreCause({
               log: "Warn",
               message: "boat key: remove boat account failed; skipped",
             }),
-            Effect.andThen(
-              Effect.fail(
-                new BoatKeyConflict({
-                  reason: "taken",
-                  message: `${holder.words.racer} connected ${holder.words.key} at the same moment, so this one was not kept. Read the status, and replace the key if it should be this one.`,
-                  liveRuns: null,
-                  buildsInFlight: null,
-                  unseen: null,
-                }),
-              ),
-            ),
+          ),
+        ),
+        Effect.catchTag("BoatKeyTakenError", () =>
+          Effect.fail(
+            new BoatKeyConflict({
+              reason: "taken",
+              message: `${holder.words.racer} connected ${holder.words.key} at the same moment, so this one was not kept. Read the status, and replace the key if it should be this one.`,
+              liveRuns: null,
+              buildsInFlight: null,
+              unseen: null,
+            }),
           ),
         ),
       );
