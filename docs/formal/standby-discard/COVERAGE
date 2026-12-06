@@ -456,7 +456,11 @@
 # executor's session (`executorSessionOf`, now typed StorageUnavailable) die on it as they died on
 # the SQL error before; no statement or order changed. No action changes. Full tlx run at baca8c62ee:
 # every row as expected, counts as check.sh pins.
-sync baca8c62ee0b9f56b9de62d70a115196175a29b5
+# 9d9792b1b6 is the SLNT-1565 branch (Effect audit E6b-2). Its one hunk in the covered files renames
+# HotWorkspacesRepo's service id to its full path (@mend/db/repos/HotWorkspacesRepo), a runtime key
+# no action stands for; no statement or order changed. No action changes. Full tlx run at
+# 9d9792b1b6: every row as expected, counts as check.sh pins.
+sync 9d9792b1b69105dfb12ee20fa9206c2731022610
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
