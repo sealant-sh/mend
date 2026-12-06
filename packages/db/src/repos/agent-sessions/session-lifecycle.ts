@@ -7,7 +7,7 @@ import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
 import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
-import { notifyEvent, tryNotifyEvent } from "../../events.ts";
+import { tryNotifyEvent } from "../../events.ts";
 import {
   agentRequests,
   agentSessions,
