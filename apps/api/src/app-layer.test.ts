@@ -104,10 +104,11 @@ describe.skipIf(postgres.skip)("the composition root", () => {
   );
 });
 
-describe("MEND_MODE", () => {
-  const modeFrom = (env: Record<string, string>) =>
-    MendModeConfig.parse(ConfigProvider.fromEnv({ env })).pipe(Effect.exit);
+/** MEND_MODE as the root reads it from `env`, and how that read ended. */
+const modeFrom = (env: Record<string, string>) =>
+  MendModeConfig.parse(ConfigProvider.fromEnv({ env })).pipe(Effect.exit);
 
+describe("MEND_MODE", () => {
   it.effect("is `all` when unset, and `web` reads as `api`", () =>
     Effect.gen(function* () {
       expect(yield* MendModeConfig.parse(ConfigProvider.fromEnv({ env: {} }))).toBe("all");
