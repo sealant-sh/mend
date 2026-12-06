@@ -8,7 +8,7 @@ import { composeLaunchArgv, type SessionProcess } from "@mend/domain/workbench";
 import { SessionCreateActions, LaunchActions } from "@mend/sessions";
 import { sessionStatePathOf } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
-import { Effect } from "effect";
+import { Deferred, Effect } from "effect";
 import { describe, expect } from "vitest";
 
 import { makeWorld, recordingProtocolHostLayer, type World } from "./engine/fixture.ts";
@@ -266,17 +266,29 @@ describe("the screen after Mend restarts (ADR 0020, D7)", () => {
           openFails: () => screenOpen,
         },
       );
+      // The boot's start reads files and mints passwords on the thread pool before it opens the
+      // screen, so it waits on that open, not on a count of event-loop turns (SLNT-1563).
+      const screenOpened = Deferred.makeUnsafe<void>();
+      let screenOpens = 0;
       yield* withScreens(
-        (_, platform) =>
+        () =>
           Effect.gen(function* () {
-            yield* screenRuns(world, sessionId, "the screen started at boot");
-            expect(screenStarts(platform)).toBe(1);
+            yield* Deferred.await(screenOpened);
+            expect(yield* runningScreen(world, sessionId)).not.toBeNull();
+            expect(screenOpens).toBe(1);
           }),
         {
           fixture,
           layoutState,
           restart: true,
           printed: ["mend-screen ready"],
+          aroundOpen: (argv) =>
+            argv[3] === "mend-screen"
+              ? Effect.suspend(() => {
+                  screenOpens += 1;
+                  return Effect.asVoid(Deferred.succeed(screenOpened, undefined));
+                })
+              : Effect.void,
         },
       );
     });
