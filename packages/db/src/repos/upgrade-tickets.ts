@@ -8,6 +8,7 @@ import * as Context from "effect/Context";
 import { MendDB } from "../client.ts";
 import { upgradeTickets } from "../schema/workbench.ts";
 import { credentialStanding } from "./credential-standing.ts";
+import { isRemovedProject, RemovedProjectError } from "./removal-fences.ts";
 
 /**
  * Upgrade tickets (docs/adr/0004-access-without-a-private-network.md, "Upgrade tickets"; MEND-08).
@@ -105,10 +106,13 @@ type UpgradeTicketMintInput = {
 export class UpgradeTicketsRepo extends Context.Service<
   UpgradeTicketsRepo,
   {
-    /** Mint and persist a ticket; returns the plaintext ONCE. */
+    /**
+     * Mint and persist a ticket; returns the plaintext ONCE. Fails with `RemovedProjectError` when
+     * the ticket's project was removed (migration 0167 refuses the insert).
+     */
     readonly mint: (
       input: UpgradeTicketMintInput,
-    ) => Effect.Effect<{ readonly ticket: string; readonly expiresAt: Date }>;
+    ) => Effect.Effect<{ readonly ticket: string; readonly expiresAt: Date }, RemovedProjectError>;
     /**
      * Spend a ticket, or null. One statement deletes it only when it is unexpired, for exactly
      * this target and scope, and minted by a credential that still stands (the sign-in exists and
@@ -133,19 +137,15 @@ export class UpgradeTicketsRepo extends Context.Service<
     Effect.gen(function* () {
       const db = yield* MendDB;
 
-      const mint = Effect.fnUntraced(function* (input: UpgradeTicketMintInput) {
-        const now = input.now ?? (yield* DateTime.nowAsDate);
-        // Expired rows are dead weight, and minting is the only thing that grows the table.
-        yield* db
-          .delete(upgradeTickets)
-          .where(lt(upgradeTickets.expiresAt, now))
-          .pipe(Effect.orDie);
-        const ticket = mintUpgradeTicket();
-        const expiresAt =
-          input.expiresAt ?? new Date(now.getTime() + (input.ttlMs ?? UPGRADE_TICKET_TTL_MS));
-        yield* db
-          .insert(upgradeTickets)
-          .values({
+      const mint = Effect.fnUntraced(
+        function* (input: UpgradeTicketMintInput) {
+          const now = input.now ?? (yield* DateTime.nowAsDate);
+          // Expired rows are dead weight, and minting is the only thing that grows the table.
+          yield* db.delete(upgradeTickets).where(lt(upgradeTickets.expiresAt, now));
+          const ticket = mintUpgradeTicket();
+          const expiresAt =
+            input.expiresAt ?? new Date(now.getTime() + (input.ttlMs ?? UPGRADE_TICKET_TTL_MS));
+          yield* db.insert(upgradeTickets).values({
             tokenHash: hashUpgradeTicket(ticket),
             userId: input.userId,
             target: input.target,
@@ -153,10 +153,15 @@ export class UpgradeTicketsRepo extends Context.Service<
             credential: input.credential,
             expiresAt,
             createdAt: now,
-          })
-          .pipe(Effect.orDie);
-        return { ticket, expiresAt };
-      });
+          });
+          return { ticket, expiresAt };
+        },
+        Effect.catch((error) =>
+          isRemovedProject(error)
+            ? Effect.fail(new RemovedProjectError({ cause: error }))
+            : Effect.die(error),
+        ),
+      );
 
       const consume = Effect.fnUntraced(function* (input: {
         readonly ticket: string;

@@ -72,6 +72,7 @@ import {
   type ConversationTerminalTurnsRepo,
   type ConversationTurnsRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import {
@@ -599,6 +600,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
   static readonly layer: Layer.Layer<
     LaunchActions,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo

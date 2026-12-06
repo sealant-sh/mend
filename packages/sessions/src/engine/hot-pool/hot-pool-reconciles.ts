@@ -68,6 +68,7 @@ import {
   type SessionExecutorsRepo,
   type SessionCaptureObservationsRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import { type ProjectId, type OrganizationId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
@@ -557,6 +558,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
   static readonly layer: Layer.Layer<
     HotPoolReconciles,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | DeploymentConfig
     | HotWorkspacesRepo

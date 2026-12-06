@@ -10,7 +10,7 @@ import {
   type SealantRequestPriority,
 } from "@mend/sealant";
 import { inOwnTrace } from "@mend/telemetry";
-import { Deferred, Effect, Exit, Scope } from "effect";
+import { Cause, Deferred, Effect, Exit, Scope } from "effect";
 
 import { ForwardAdapter } from "../forward.ts";
 import { type Hand, openHand } from "./hand.ts";
@@ -117,9 +117,10 @@ export const makeHands: (
         dialling.delete(screen.id);
         yield* release;
         if (Exit.isFailure(exit)) {
-          yield* Effect.logWarning("screen: no hand").pipe(
-            Effect.annotateLogs({ screenId: screen.id, cause: String(exit.cause) }),
-          );
+          // A dial that failed is an answer (no hand); one that died is a bug, said at error.
+          yield* (Cause.hasDies(exit.cause) ? Effect.logError : Effect.logWarning)(
+            "screen: no hand",
+          ).pipe(Effect.annotateLogs({ screenId: screen.id, cause: Cause.pretty(exit.cause) }));
         }
         return yield* Deferred.succeed(answer, null);
       }

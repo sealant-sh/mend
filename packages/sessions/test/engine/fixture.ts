@@ -110,6 +110,7 @@ import {
   EngineLease,
   CaptureRetentionRepo,
   SessionRepositoriesRepo,
+  SessionControlEventsRepo,
 } from "@mend/db";
 import {
   defaultWorkspaceImage,
@@ -1564,6 +1565,7 @@ export const mcpServersLayerOf = (
     savedOf: (userId, name) =>
       forLaunch(userId).pipe(
         Effect.map((servers) => servers.find((server) => server.name === name) ?? null),
+        Effect.orDie,
       ),
     save: () => Effect.die("not in test"),
     remove: () => Effect.die("not in test"),
@@ -4714,7 +4716,10 @@ export const withPreparedEngineEffect = <B, A, E>(
     const captureRuntimeLayer =
       captureLayers === null
         ? CaptureRuntime.layerOff
-        : CaptureRuntime.layer.pipe(Layer.provide(captureLayers));
+        : CaptureRuntime.layer.pipe(
+            Layer.provide(options.seals ?? CaptureSeals.layerNone),
+            Layer.provide(captureLayers),
+          );
     const offer =
       options.sessionRuntimes !== undefined
         ? { sessionRuntimes: options.sessionRuntimes }
@@ -4882,12 +4887,13 @@ export const withPreparedEngineEffect = <B, A, E>(
           options.hotWorkspacesLayer ?? hotWorkspacesEmptyLayer,
           boatKeysLayer(options.boatAccounts, options.personBoatAccounts),
           organizationRuntimesLayer(options.organizationRuntimes),
-          options.seals ?? CaptureSeals.layerNone,
           options.hostUserNamespaces ?? WorkspaceHostUserNamespaces.layerUnobserved,
           options.previewUrls ?? PreviewUrls.layerNone,
           networkConfigLayer,
           Layer.succeed(ScreensRepo, world.screens),
           makeEventPublisherMemory().layer,
+          // What a person did to a session; no engine test reads it back.
+          Layer.mock(SessionControlEventsRepo, { record: () => Effect.void }),
         ),
       ),
       Layer.provide(

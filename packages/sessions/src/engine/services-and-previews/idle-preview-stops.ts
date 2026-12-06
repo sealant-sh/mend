@@ -234,13 +234,11 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
           }),
         ),
       ).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.interrupt
-            : Effect.logWarning("preview: idle stop could not complete").pipe(
-                Effect.annotateLogs({ previewId, cause: Cause.pretty(cause) }),
-                Effect.as(false),
-              ),
+        Effect.catch((error) =>
+          Effect.logWarning("preview: idle stop could not complete").pipe(
+            Effect.annotateLogs({ previewId, cause: Cause.pretty(Cause.fail(error)) }),
+            Effect.as(false),
+          ),
         ),
       );
 

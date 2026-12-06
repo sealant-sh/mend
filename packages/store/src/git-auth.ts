@@ -18,10 +18,18 @@ import { mendHomeConfig } from "./paths.ts";
  * decides how a remote is reached.
  */
 
-/** `ssh-keygen` could not run or exited nonzero. */
+/** `ssh-keygen` could not run or exited nonzero, or the key's files could not be read or written. */
 export class KeygenError extends Schema.TaggedError<KeygenError>()("KeygenError", {
   stderr: Schema.String,
 }) {}
+
+/** A step on the key's files: a disk that refuses it (`EACCES`, `ENOSPC`) fails typed. */
+const keyFiles = <A>(run: () => Promise<A>): Effect.Effect<A, KeygenError> =>
+  Effect.tryPromise({
+    try: run,
+    catch: (cause) =>
+      new KeygenError({ stderr: cause instanceof Error ? cause.message : String(cause) }),
+  });
 
 export interface MendKeyInfo {
   /** OpenSSH public key line — what the user adds to their git account (or a repo's deploy keys). */
@@ -135,7 +143,7 @@ export class MendKeys extends Context.Service<
        * install, so the public key already on their git host keeps working.
        */
       const claimLegacy = (owner: string) =>
-        Effect.promise(async () => {
+        keyFiles(async () => {
           if (owner === LEGACY_OWNER || !(await pathExists(legacyPrivateKeyPath))) return;
           if ((await userDirs()).length > 0) return;
           const { privateKeyPath, publicKeyPath } = paths(owner);
@@ -171,11 +179,11 @@ export class MendKeys extends Context.Service<
         // can loosen it, and ssh then refuses the key outright — "UNPROTECTED
         // PRIVATE KEY FILE" — which surfaced through the shim as a session that
         // could not fetch. The whole mode rests on this bit.
-        yield* Effect.promise(async () => {
+        yield* keyFiles(async () => {
           if (await pathExists(privateKeyPath)) await fs.promises.chmod(privateKeyPath, 0o600);
         });
         if (label !== undefined) yield* relabel(owner, label);
-        const publicKey = yield* Effect.promise(async () =>
+        const publicKey = yield* keyFiles(async () =>
           (await fs.promises.readFile(publicKeyPath, "utf8")).trimEnd(),
         );
         const fingerprint = yield* sshKeygen(["-lf", publicKeyPath]);
@@ -187,14 +195,14 @@ export class MendKeys extends Context.Service<
         yield* claimLegacy(owner);
         const { privateKeyPath } = paths(owner);
         if (!(yield* Effect.promise(() => pathExists(privateKeyPath)))) {
-          yield* Effect.promise(() =>
+          yield* keyFiles(() =>
             fs.promises.mkdir(path.dirname(privateKeyPath), { recursive: true, mode: 0o700 }),
           );
           // The shim path knows only the owner's id; every signed-in path passes the email.
           const comment = label ?? `mend@${os.hostname()}`;
           yield* sshKeygen(["-q", "-t", "ed25519", "-N", "", "-C", comment, "-f", privateKeyPath]);
           // ssh-keygen already writes 0600/0644; pin it anyway — the whole mode rests on this.
-          yield* Effect.promise(() => fs.promises.chmod(privateKeyPath, 0o600));
+          yield* keyFiles(() => fs.promises.chmod(privateKeyPath, 0o600));
         }
         return yield* describe(owner, label);
       });

@@ -72,6 +72,7 @@ import {
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type CheckpointId } from "@mend/domain";
 import {
@@ -652,6 +653,7 @@ export class WorktreeGitActions extends Context.Service<
   static readonly layer: Layer.Layer<
     WorktreeGitActions,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo

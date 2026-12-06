@@ -154,14 +154,14 @@ const needleLinks = (length: number) => {
 
 const projectionsOver = (mendUrl: URL) =>
   Projections.layer.pipe(
-    Layer.provideMerge(
+    Layer.provide(
       Layer.mergeAll(
         MendClientFetchLayer,
         GatewayStateLayer,
         Socket.layerWebSocketConstructorGlobal,
       ),
     ),
-    Layer.provideMerge(
+    Layer.provide(
       Layer.succeed(GatewayConfig)({
         mendUrl,
         host: "127.0.0.1",

@@ -1,6 +1,4 @@
 import {
-  type NewSessionControlEvent,
-  SessionControlEventsRepo,
   type SessionNotFoundError,
   CheckpointsRepo,
   SessionLaunchRecordsRepo,
@@ -20,7 +18,6 @@ import {
   terminalHoldOf,
   messageWithRestoreNotes,
   type CheckpointRestore,
-  type SessionControlEvent,
 } from "@mend/domain/workbench";
 import { type WindowLimiter, makeWindowLimiter } from "@mend/network";
 import {
@@ -29,7 +26,7 @@ import {
   SealantProcesses,
 } from "@mend/sealant";
 import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Effect, Option, Cause, Clock, Context, Layer } from "effect";
+import { Effect, Cause, Clock, Context, Layer } from "effect";
 
 import { backfillFromNative } from "../../native-backfill.ts";
 import { type AgentHookOutcome } from "../../session-socket.ts";
@@ -64,14 +61,6 @@ export interface TerminalTurnsShape {
   readonly ingestTerminalTurns: (
     processId: SessionProcessId,
   ) => Effect.Effect<number, SealantPlatformError | SessionNotFoundError>;
-  readonly controlEventsRepo:
-    | {
-        readonly record: (event: NewSessionControlEvent) => Effect.Effect<void>;
-        readonly listForSession: (
-          sessionId: SessionId,
-        ) => Effect.Effect<ReadonlyArray<SessionControlEvent>>;
-      }
-    | undefined;
   /**
    * A message from the composer, typed into the terminal agent's TUI (SLNT-1235): the oldest
    * one waiting goes once the agent's turn has ended and nobody has typed there since
@@ -171,9 +160,6 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
     });
 
     // ── One session from its terminal and its conversation (SLNT-1235) ──────────────
-    const controlEventsRepo = Option.getOrUndefined(
-      yield* Effect.serviceOption(SessionControlEventsRepo),
-    );
 
     /** The newest key typed into each terminal agent's terminal, as `personTyped` saw it. */
     const terminalTypedAt = new Map<string, Date>();
@@ -255,7 +241,6 @@ export class TerminalTurns extends Context.Service<TerminalTurns, TerminalTurnsS
       terminalClosedAt,
       terminalTypedAt,
       ingestTerminalTurns,
-      controlEventsRepo,
       deliverTerminalTurns,
       noOp,
       agentWaitChanges,

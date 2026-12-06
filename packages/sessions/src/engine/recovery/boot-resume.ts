@@ -46,6 +46,7 @@ import type {
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
   SessionRecoveryReadsRepo,
+  SessionControlEventsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -643,6 +644,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
   static readonly layer: Layer.Layer<
     BootResume,
     never,
+    | SessionControlEventsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

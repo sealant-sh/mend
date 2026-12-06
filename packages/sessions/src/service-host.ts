@@ -265,6 +265,28 @@ export class ServiceHost extends Context.Service<
         resetSockets(entry);
       };
 
+      /**
+       * Bind a port and record what it bound in `active` as one step an interrupt cannot split: the
+       * bind finishes and its sockets are recorded before an interrupt is seen, and an interrupt
+       * seen then closes them. Otherwise a start interrupted mid-bind would leave a listener nobody
+       * recorded, holding its port until the process exits.
+       */
+      const bindAndRecord = <Bound>(
+        serviceId: ServiceId,
+        bind: Effect.Effect<Bound | null, ServiceBindError>,
+        record: (bound: Bound) => Effect.Effect<void>,
+      ): Effect.Effect<Bound | null, ServiceBindError> =>
+        Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const bound = yield* bind;
+            if (bound === null) return null;
+            yield* record(bound);
+            return yield* restore(Effect.succeed(bound)).pipe(
+              Effect.onInterrupt(() => Effect.sync(() => stopSync(serviceId))),
+            );
+          }),
+        );
+
       const hold = (
         serviceId: ServiceId,
         sever: (reason: ServiceSeverReason) => Effect.Effect<void>,
@@ -350,11 +372,7 @@ export class ServiceHost extends Context.Service<
                   }),
           }).pipe(Effect.catchTag("ServiceHostPortInUse", () => Effect.succeed(null)));
 
-        for (const port of candidates) {
-          const servers = yield* bindAll(port);
-          if (servers === null) {
-            continue;
-          }
+        const recordServers = Effect.fnUntraced(function* (servers: ReadonlyArray<net.Server>) {
           for (const server of servers) {
             server.on("connection", onConnection);
           }
@@ -386,6 +404,13 @@ export class ServiceHost extends Context.Service<
             sockets: new Set(),
             last: null,
           });
+        });
+
+        for (const port of candidates) {
+          const servers = yield* bindAndRecord(input.serviceId, bindAll(port), recordServers);
+          if (servers === null) {
+            continue;
+          }
           return {
             hostPort: port,
             boundAddresses: servers.map(serverAddress).filter((address) => address !== null),
@@ -525,11 +550,7 @@ export class ServiceHost extends Context.Service<
                   }),
           }).pipe(Effect.catchTag("ServiceHostPortInUse", () => Effect.succeed(null)));
 
-        for (const port of candidates) {
-          const sockets = yield* bindAllUdp(port);
-          if (sockets === null) {
-            continue;
-          }
+        const recordSockets = Effect.fnUntraced(function* (sockets: ReadonlyArray<dgram.Socket>) {
           for (const socket of sockets) {
             socket.on("message", (data, peer) => {
               const entry = active.get(input.serviceId);
@@ -594,6 +615,13 @@ export class ServiceHost extends Context.Service<
             sockets: new Set(),
             last: null,
           });
+        });
+
+        for (const port of candidates) {
+          const sockets = yield* bindAndRecord(input.serviceId, bindAllUdp(port), recordSockets);
+          if (sockets === null) {
+            continue;
+          }
           return { hostPort: port, boundAddresses: sockets.map(datagramAddress) };
         }
 

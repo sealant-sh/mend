@@ -85,7 +85,7 @@ export const TIMING = {
 } as const;
 
 /** `timing` as the preview identity reads it, through `Config`, ahead of the environment. */
-export const previewTimingConfig = (timing: typeof TIMING) =>
+export const previewTimingConfig = (timing: typeof TIMING): Layer.Layer<never> =>
   ConfigProvider.layerAdd(
     ConfigProvider.fromUnknown({
       MEND_PREVIEW_RECHECK_SWEEP_EVERY: timing.sweepEvery,
@@ -114,18 +114,19 @@ export const originOf = (key: PreviewKey) => {
 };
 export const hostOf = (key: PreviewKey) => new URL(originOf(key)).host;
 
-export const config = ConfigProvider.layer(
+export const config: Layer.Layer<never> = ConfigProvider.layer(
   ConfigProvider.fromUnknown({
     DATABASE_URL: databaseUrl.toString(),
     BETTER_AUTH_SECRET: "disposable-preview-auth-test-secret-32-bytes",
     MEND_STATIC_TOKEN: STATIC_TOKEN,
   }),
 );
-export const pg = PgClient.layer({
-  url: Redacted.make(databaseUrl.toString()),
-  transformResultNames: Str.snakeToCamel,
-  maxConnections: 6,
-});
+export const pg: Layer.Layer<PgClient.PgClient | SqlClient.SqlClient, SqlError.SqlError> =
+  PgClient.layer({
+    url: Redacted.make(databaseUrl.toString()),
+    transformResultNames: Str.snakeToCamel,
+    maxConnections: 6,
+  });
 export const databaseLayer: Layer.Layer<
   MendDB | PgClient.PgClient | SqlClient.SqlClient,
   SqlError.SqlError
@@ -184,8 +185,11 @@ export const repos: Layer.Layer<FixtureRepos, SqlError.SqlError> = Layer.mergeAl
   ),
   EventBus.layer,
 ).pipe(Layer.provideMerge(databaseLayer));
-export const previewConfig = Layer.succeed(PreviewConfig, { appUrl: APP, routing: ROUTING });
-export const previewSetup = Layer.succeed(PreviewSetupConfig, {
+export const previewConfig: Layer.Layer<PreviewConfig> = Layer.succeed(PreviewConfig, {
+  appUrl: APP,
+  routing: ROUTING,
+});
+export const previewSetup: Layer.Layer<PreviewSetupConfig> = Layer.succeed(PreviewSetupConfig, {
   setup: {
     _tag: "On",
     routing: ROUTING,
@@ -222,7 +226,7 @@ class StatementSpan extends Tracer.NativeSpan {
     super.attribute(key, value);
   }
 }
-export const countingTracer = Layer.succeed(
+export const countingTracer: Layer.Layer<never> = Layer.succeed(
   Tracer.Tracer,
   Tracer.make({ span: (options) => new StatementSpan(options) }),
 );
@@ -268,23 +272,24 @@ export const previewListenerPort = () => listener.port;
 let disposeMend: () => Promise<void>;
 export const printed: Array<string> = [];
 
-export const authRoute = HttpRouter.use((router) =>
-  Effect.gen(function* () {
-    const auth = yield* Auth;
-    yield* router.add("*", "/api/auth/*", (request) =>
-      Effect.gen(function* () {
-        const body = request.method === "POST" ? yield* Effect.orDie(request.text) : undefined;
-        const response = yield* auth.handler(
-          new Request(new URL(request.url, APP), {
-            method: request.method,
-            headers: new Headers(Object.entries(request.headers)),
-            ...(body === undefined ? {} : { body }),
-          }),
-        );
-        return HttpServerResponse.fromWeb(response);
-      }),
-    );
-  }),
+export const authRoute: Layer.Layer<never, never, HttpRouter.HttpRouter | Auth> = HttpRouter.use(
+  (router) =>
+    Effect.gen(function* () {
+      const auth = yield* Auth;
+      yield* router.add("*", "/api/auth/*", (request) =>
+        Effect.gen(function* () {
+          const body = request.method === "POST" ? yield* Effect.orDie(request.text) : undefined;
+          const response = yield* auth.handler(
+            new Request(new URL(request.url, APP), {
+              method: request.method,
+              headers: new Headers(Object.entries(request.headers)),
+              ...(body === undefined ? {} : { body }),
+            }),
+          );
+          return HttpServerResponse.fromWeb(response);
+        }),
+      );
+    }),
 );
 
 export const appGet = (path: string, headers: Record<string, string> = {}) =>

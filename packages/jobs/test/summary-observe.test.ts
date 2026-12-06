@@ -20,6 +20,7 @@ import {
   CaptureChannel,
   stampOf,
   WORKTREE_STAMP,
+  CaptureSeals,
 } from "@mend/sessions";
 import {
   wrapCaptureStore,
@@ -54,7 +55,10 @@ import { SummaryObserver } from "../src/summary-observe.ts";
  */
 describe("summary-observe", () => {
   const world = makeCaptureWorld();
-  const runtime = CaptureRuntime.layer.pipe(Layer.provide(world.layer));
+  const runtime = CaptureRuntime.layer.pipe(
+    Layer.provide(CaptureSeals.layerNone),
+    Layer.provide(world.layer),
+  );
   const reads = WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer));
   const layer = Layer.mergeAll(
     SummaryObserver.layer.pipe(
@@ -356,6 +360,7 @@ const observationHarness = () => {
       }),
   });
   const runtime = CaptureRuntime.layer.pipe(
+    Layer.provide(CaptureSeals.layerNone),
     Layer.provide(
       Layer.mergeAll(
         repo,

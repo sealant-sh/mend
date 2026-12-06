@@ -3,6 +3,7 @@ import { and, asc, eq, inArray, isNotNull, or, sql } from "drizzle-orm";
 import { Context, Effect, Layer } from "effect";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import { previewPorts, previews } from "../../schema/workbench.ts";
 import {
   TAILNET_PORT_QUIET_HOURS,
@@ -35,8 +36,14 @@ export interface PreviewTailnetPortsRepoShape {
    * assignment, so an assignment after it finds the port in use, and one before it wins.
    */
   readonly renewTailnetPort: (port: number, id: PreviewId) => Effect.Effect<"Renewed" | "Moved">;
-  /** A connection to each of these previews is open now: their ports were used. */
-  readonly touchTailnetPorts: (ids: ReadonlyArray<PreviewId>) => Effect.Effect<void>;
+  /**
+   * A connection to each of these previews is open now: their ports were used. Fails with
+   * `StorageUnavailable` when storage could not take the write, so a caller never counts an
+   * unwritten stamp as written.
+   */
+  readonly touchTailnetPorts: (
+    ids: ReadonlyArray<PreviewId>,
+  ) => Effect.Effect<void, StorageUnavailable>;
   /** Whether `port` held another preview before it held `id`. */
   readonly tailnetPortReused: (port: number, id: PreviewId) => Effect.Effect<boolean>;
 }
@@ -151,7 +158,7 @@ export class PreviewTailnetPortsRepo extends Context.Service<
           .update(previewPorts)
           .set({ lastUsedAt: sql`now()` })
           .where(inArray(previewPorts.previewId, [...new Set(ids)]));
-      }, Effect.orDie);
+      }, failTransientStorage("PreviewTailnetPortsRepo.touchTailnetPorts"));
       const tailnetPortReused = Effect.fnUntraced(function* (port: number, id: PreviewId) {
         const [row] = yield* db
           .select({ reused: previewPorts.reused })

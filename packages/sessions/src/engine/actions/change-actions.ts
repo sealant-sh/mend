@@ -72,6 +72,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionCaptureObservationsRepo,
   SessionRecoveryReadsRepo,
+  SessionControlEventsRepo,
 } from "@mend/db";
 import type { SessionId, CheckpointId, WorktreeId } from "@mend/domain";
 import type {
@@ -326,6 +327,7 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
   static readonly layer: Layer.Layer<
     ChangeActions,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo

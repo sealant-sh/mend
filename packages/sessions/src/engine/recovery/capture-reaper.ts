@@ -47,6 +47,7 @@ import type {
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
   SessionRecoveryReadsRepo,
+  SessionControlEventsRepo,
 } from "@mend/db";
 import {
   SessionExecutorsRepo,
@@ -517,6 +518,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
   static readonly layer: Layer.Layer<
     CaptureReaper,
     never,
+    | SessionControlEventsRepo
     | SessionScopeRegistry
     | DeploymentConfig
     | OrganizationSettingsRepo

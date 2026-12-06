@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { AuthSessionId, type OrchestrationMessageContext } from "@mend/t3-contracts";
+import { logFailure } from "@mend/telemetry";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -325,6 +326,9 @@ export const makeSteers = (
               Effect.andThen(Effect.fail(error)),
             ),
           ),
+          // A refusal is kept on the steer above; anything else is a bug, and a worker resumed by
+          // a read has nobody awaiting `done` to see it.
+          logFailure("t3 gateway: a steer's delivery stopped unexpectedly", { clientSteerId }),
           Effect.onExit((exit) =>
             locked(
               Effect.gen(function* () {

@@ -72,6 +72,7 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
 import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
@@ -237,6 +238,7 @@ const SessionEngineServicesLayer = Layer.mergeAll(
 export const SessionEngineLayer: Layer.Layer<
   SessionEngineServices,
   never,
+  | SessionControlEventsRepo
   | SessionEngineRequirements
   | EngineLease
   | OrganizationMembersRepo

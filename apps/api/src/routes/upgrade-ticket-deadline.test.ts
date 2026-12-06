@@ -2,7 +2,13 @@ import { createHash } from "node:crypto";
 
 import { PgClient } from "@effect/sql-pg";
 import { upgradeTicketExchangeGroup } from "@mend/api-contracts";
-import { makeUpgradeTicketsMemory, migrations, UpgradeTicketsRepo, MendDB } from "@mend/db";
+import {
+  makeUpgradeTicketsMemory,
+  migrations,
+  type RemovedProjectError,
+  UpgradeTicketsRepo,
+  MendDB,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { effect, layer } from "@mend/test-ci/effect-vitest";
 import { Context, Effect, Layer, Redacted } from "effect";
@@ -162,10 +168,10 @@ describe("absolute ticket deadline in memory", () => {
         credential: null,
       } satisfies Parameters<typeof tickets.mint>[0];
       expectTypeOf(tickets.mint({ ...input, expiresAt: new Date(2000) })).toEqualTypeOf<
-        Effect.Effect<{ readonly ticket: string; readonly expiresAt: Date }>
+        Effect.Effect<{ readonly ticket: string; readonly expiresAt: Date }, RemovedProjectError>
       >();
       expectTypeOf(tickets.mint({ ...input, ttlMs: 1234 })).toEqualTypeOf<
-        Effect.Effect<{ readonly ticket: string; readonly expiresAt: Date }>
+        Effect.Effect<{ readonly ticket: string; readonly expiresAt: Date }, RemovedProjectError>
       >();
       // @ts-expect-error An absolute deadline and a relative lifetime cannot both govern one mint.
       tickets.mint({ ...input, ttlMs: 1234, expiresAt: new Date(2000) });

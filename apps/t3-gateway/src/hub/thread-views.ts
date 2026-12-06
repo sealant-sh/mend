@@ -1,3 +1,4 @@
+import { logFailure } from "@mend/telemetry";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Stream from "effect/Stream";
@@ -118,6 +119,7 @@ export const makeThreadViews = (
                   return following === null ? Effect.void : Fiber.interrupt(following);
                 }),
               ),
+              logFailure("t3 gateway: an idle thread watch was not let go", { threadId }),
               Effect.forkIn(hubScope),
               Effect.asVoid,
             );

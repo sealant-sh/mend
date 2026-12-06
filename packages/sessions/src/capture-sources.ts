@@ -5,7 +5,7 @@ import { FoldersRepo, ReferencesRepo } from "@mend/db";
 import type { ProjectId, WorktreeId } from "@mend/domain";
 import { folderMountPath, referenceMountPath } from "@mend/domain/workbench";
 import { BlobStore, captureSourceKey } from "@mend/store";
-import { Effect, Layer } from "effect";
+import { Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 /**
@@ -159,6 +159,11 @@ export class CaptureSources extends Context.Service<
   );
 }
 
+/** A source that could not be archived: the command's own words. */
+class SourceArchiveError extends Schema.TaggedError<SourceArchiveError>()("SourceArchiveError", {
+  message: Schema.String,
+}) {}
+
 /**
  * One archive, in memory. `maxBuffer` is the ceiling itself: a source that would outgrow it fails
  * here instead of being buffered whole, and is then left out of the plan.
@@ -167,7 +172,7 @@ const archive = (
   command: string,
   args: ReadonlyArray<string>,
   cwd: string,
-): Effect.Effect<Buffer, Error> =>
+): Effect.Effect<Buffer, SourceArchiveError> =>
   Effect.callback((resume) => {
     const child = execFile(
       command,
@@ -179,7 +184,13 @@ const archive = (
           return;
         }
         const detail = stderr.toString("utf8").trim();
-        resume(Effect.fail(new Error(`${command} ${args[0] ?? ""}: ${detail || error.message}`)));
+        resume(
+          Effect.fail(
+            new SourceArchiveError({
+              message: `${command} ${args[0] ?? ""}: ${detail || error.message}`,
+            }),
+          ),
+        );
       },
     );
     return Effect.sync(() => {

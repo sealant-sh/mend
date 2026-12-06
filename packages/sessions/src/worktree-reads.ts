@@ -46,7 +46,7 @@ import {
   type StoreRepositoriesShape,
   type StoreServices,
 } from "@mend/store";
-import { Deferred, Duration, Effect, Layer, Option, Schema, Scope, Semaphore } from "effect";
+import { Deferred, Duration, Effect, Layer, Schema, Scope, Semaphore } from "effect";
 import * as Context from "effect/Context";
 
 /**
@@ -478,17 +478,16 @@ export class WorktreeReads extends Context.Service<
     | CaptureChainsRepo
     | CaptureRetentionRepo
     | ProjectsRepo
+    | StoreRepositories
+    | StoreReads
   > = Layer.effect(
     WorktreeReads,
     Effect.gen(function* () {
       const captureChains = yield* CaptureChainsRepo;
       const captureRetention = yield* CaptureRetentionRepo;
       const projects = yield* ProjectsRepo;
-      // The project's store holds the default branch; a composition without one reads none.
-      const store = Option.all({
-        repositories: yield* Effect.serviceOption(StoreRepositories),
-        reads: yield* Effect.serviceOption(StoreReads),
-      });
+      // Captures hold worktree branches; the default branch lives in the project's store.
+      const store = { repositories: yield* StoreRepositories, reads: yield* StoreReads };
       const blobs = yield* BlobStore;
       const runner = yield* GitOpsRunner;
       const refs = yield* StoreRefsRepo;
@@ -545,9 +544,8 @@ export class WorktreeReads extends Context.Service<
           ),
         openDefaultBranchRawFile: (projectId, target) =>
           Effect.gen(function* () {
-            if (Option.isNone(store)) return yield* new RawReadError({ reason: "missing" });
             const project = yield* projects.byId(projectId);
-            const branches = yield* store.value.repositories.listBranches(project.storePath);
+            const branches = yield* store.repositories.listBranches(project.storePath);
             const branch = branches.find((row) => row.name === project.defaultBranch);
             if (branch === undefined) return yield* new RawReadError({ reason: "missing" });
             const commit = yield* parseImmutableTree(branch.sha);
@@ -563,11 +561,9 @@ export class WorktreeReads extends Context.Service<
           ),
         readDefaultBranchFile: (projectId, relative, maxBytes) =>
           Effect.gen(function* () {
-            // Captures hold worktree branches; the default branch lives in the project's store.
-            if (Option.isNone(store)) return yield* defaultBranchUnavailable();
             const project = yield* projects.byId(projectId);
             return {
-              value: yield* readDefaultBranchBlob(store.value, project, relative, maxBytes),
+              value: yield* readDefaultBranchBlob(store, project, relative, maxBytes),
               stamp: WORKTREE_STAMP,
             };
           }),

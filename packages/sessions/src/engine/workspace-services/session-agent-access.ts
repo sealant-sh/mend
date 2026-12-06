@@ -22,6 +22,7 @@ import { Effect, Schema, Redacted, Context, Layer } from "effect";
 import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
 import { CHANNEL_OWNER_RUNS } from "../../channel-identity.ts";
 import { type ResourceRuntime } from "../../resources/runtime.ts";
+import { HelperRequestRefused } from "../../session-socket.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
@@ -82,13 +83,13 @@ export interface SessionAgentAccessShape {
         projects?: never;
         removed?: never;
       },
-    Error
+    HelperRequestRefused
   >;
   /** Only the session's owner runs a command in its workspace (docs/adr/0013). */
   readonly mayRunCommand: (
     sessionId: SessionId,
     actor: string | null,
-  ) => Effect.Effect<void, Error | SessionNotFoundError>;
+  ) => Effect.Effect<void, HelperRequestRefused | SessionNotFoundError>;
   /** Whose login a surviving protocol process's workspace launched with (docs/adr/0013). */
   readonly launchLoginOfProcess: (protocolProcess: SessionProcess) => Effect.Effect<string | null>;
 }
@@ -139,15 +140,22 @@ export class SessionAgentAccess extends Context.Service<
       Effect.gen(function* () {
         const parsed = Schema.decodeUnknownExit(dopplerRequest)(input);
         if (parsed._tag === "Failure")
-          return yield* Effect.fail(new Error("Invalid Doppler request"));
+          return yield* Effect.fail(
+            new HelperRequestRefused({ message: "Invalid Doppler request" }),
+          );
         const request = parsed.value;
         const session = yield* sessions.byId(sessionId).pipe(Effect.orDie);
         const person = actor ?? session.ownerUserId;
         if (person === null)
-          return yield* Effect.fail(new Error("Doppler requires your own account"));
+          return yield* Effect.fail(
+            new HelperRequestRefused({ message: "Doppler requires your own account" }),
+          );
         const project = yield* projects.byId(session.projectId).pipe(Effect.orDie);
         const role = yield* organizations.roleOf(project.organizationId, person);
-        if (role === null) return yield* Effect.fail(new Error("Project is not available"));
+        if (role === null)
+          return yield* Effect.fail(
+            new HelperRequestRefused({ message: "Project is not available" }),
+          );
         const visible = (yield* projects.listForOrganization(project.organizationId)).filter(
           (row) => row.visibility === "shared" || row.createdByUserId === person,
         );
@@ -161,31 +169,44 @@ export class SessionAgentAccess extends Context.Service<
           };
         if (request.action === "connect") {
           if (request.token === undefined)
-            return yield* Effect.fail(new Error("A Doppler token is required"));
+            return yield* Effect.fail(
+              new HelperRequestRefused({ message: "A Doppler token is required" }),
+            );
           const issue = dopplerTokenIssue(Redacted.value(request.token));
-          if (issue !== null) return yield* Effect.fail(new Error(issue));
+          if (issue !== null)
+            return yield* Effect.fail(new HelperRequestRefused({ message: issue }));
           const sealed = yield* secretCipher
             .encrypt(Redacted.value(request.token))
-            .pipe(Effect.mapError(() => new Error("Doppler token could not be encrypted")));
+            .pipe(
+              Effect.mapError(
+                () => new HelperRequestRefused({ message: "Doppler token could not be encrypted" }),
+              ),
+            );
           yield* doppler.save(person, sealed);
           return { connected: true };
         }
         if (request.action === "disconnect") return { removed: yield* doppler.disconnect(person) };
         const connection = yield* doppler.connection(person);
         if (request.action === "use") {
-          if (connection === null) return yield* Effect.fail(new Error("Connect Doppler first."));
+          if (connection === null)
+            return yield* Effect.fail(
+              new HelperRequestRefused({ message: "Connect Doppler first." }),
+            );
           const target =
             request.project === undefined
               ? project
               : visible.find((row) => row.id === request.project || row.name === request.project);
           if (target === undefined || !visible.some((row) => row.id === target.id))
-            return yield* Effect.fail(new Error("Project is not available"));
+            return yield* Effect.fail(
+              new HelperRequestRefused({ message: "Project is not available" }),
+            );
           const selection = {
             dopplerProject: request.dopplerProject ?? "",
             config: request.config ?? "",
           };
           const issue = dopplerSelectionIssue(selection);
-          if (issue !== null) return yield* Effect.fail(new Error(issue));
+          if (issue !== null)
+            return yield* Effect.fail(new HelperRequestRefused({ message: issue }));
           yield* doppler.use(person, target.id, selection);
           return {
             ...selection,
@@ -215,7 +236,7 @@ export class SessionAgentAccess extends Context.Service<
               Effect.flatMap((session) =>
                 canTypeInTerminal(session, actor)
                   ? Effect.void
-                  : Effect.fail(new Error(CHANNEL_OWNER_RUNS)),
+                  : Effect.fail(new HelperRequestRefused({ message: CHANNEL_OWNER_RUNS })),
               ),
             );
 

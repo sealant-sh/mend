@@ -90,6 +90,16 @@ const isAdmissionRefusal = (error: unknown): error is AdmissionRefusal =>
 export const isRemovedProject = (error: unknown): boolean =>
   isDriverError(error, REMOVED_PROJECT_SQLSTATE);
 
+/**
+ * A write the database refused because its project was removed (`isRemovedProject`), typed for
+ * the caller that answers it: an upgrade ticket minted for a project removed since the caller read
+ * it. `cause` is the refusal itself.
+ */
+export class RemovedProjectError extends Schema.TaggedError<RemovedProjectError>()(
+  "RemovedProjectError",
+  { cause: Schema.Defect() },
+) {}
+
 /** Whether the mark that refused it is a deletion that stopped partway. */
 export const isRemovalStopped = (error: unknown): boolean =>
   isDriverError(error, REMOVAL_STOPPED_SQLSTATE);

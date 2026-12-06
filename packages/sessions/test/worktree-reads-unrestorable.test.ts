@@ -4,7 +4,15 @@ import * as path from "node:path";
 
 import { CaptureChainsRepo, ProjectsRepo, WorktreesRepo } from "@mend/db";
 import { ProjectId, WorktreeId } from "@mend/domain";
-import { FORMAT_DIR_PACKS, GitOpsRunner, sha256Hex, BlobStore, RawBlobCache } from "@mend/store";
+import {
+  FORMAT_DIR_PACKS,
+  GitOpsRunner,
+  sha256Hex,
+  BlobStore,
+  RawBlobCache,
+  StoreReads,
+  StoreRepositories,
+} from "@mend/store";
 import { buildManifest, uploadObjects } from "@mend/store/testing";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
@@ -25,7 +33,15 @@ const changedFilesOver = async (manifest: "missing" | "malformed") => {
   const memory = makeMemoryCaptureStore();
   const blobs = BlobStore.layerFs(path.join(scratch, `blobs-${manifest}`));
   const layer = WorktreeReads.layerCaptured.pipe(
-    Layer.provide(Layer.merge(Layer.mock(ProjectsRepo, {}), Layer.mock(WorktreesRepo, {}))),
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.mock(ProjectsRepo, {}),
+        Layer.mock(WorktreesRepo, {}),
+        // No default-branch read here: the project's store is never asked.
+        Layer.mock(StoreRepositories, {}),
+        Layer.mock(StoreReads, {}),
+      ),
+    ),
     Layer.provide(memory.layer),
     Layer.provide(blobs),
     Layer.provide(memoryStoreRefs()),

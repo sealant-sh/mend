@@ -25,7 +25,13 @@ import {
   SealantWorkspaceId,
 } from "@mend/domain";
 import { Change, Project, Session, SessionProcess } from "@mend/domain/workbench";
-import { CaptureChannel, CaptureRuntime, WorktreeReads, WORKTREE_STAMP } from "@mend/sessions";
+import {
+  CaptureChannel,
+  CaptureRuntime,
+  WorktreeReads,
+  WORKTREE_STAMP,
+  CaptureSeals,
+} from "@mend/sessions";
 import { makeMemoryCaptureStore } from "@mend/sessions/testing";
 import { BlobStore, GitError } from "@mend/store";
 import { buildManifest } from "@mend/store/testing";
@@ -171,6 +177,7 @@ const makeWorld = (events: BusSignals, options: Options) => {
   const memory = makeMemoryCaptureStore(() => BASE);
   const capture = options.captured
     ? CaptureRuntime.layer.pipe(
+        Layer.provide(CaptureSeals.layerNone),
         Layer.provide(
           Layer.mergeAll(
             memory.layer,

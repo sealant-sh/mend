@@ -51,6 +51,7 @@ import {
 } from "../../pickup-tickets.ts";
 import type { PickupTickets } from "../../pickup-tickets.ts";
 import type { PickupPurpose } from "../../pickup-tickets.ts";
+import { HelperRequestRefused } from "../../session-socket.ts";
 import { makeWriteTokens } from "../../write-tokens.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import {
@@ -104,7 +105,7 @@ export interface ExecutorPickupsShape {
   readonly redeemPickup: (
     channel: PickupChannel,
     ticket: string,
-  ) => Effect.Effect<ReturnType<typeof pickupAnswerOf>, Error>;
+  ) => Effect.Effect<ReturnType<typeof pickupAnswerOf>, HelperRequestRefused>;
 }
 
 /**
@@ -178,7 +179,7 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
       string,
       {
         readonly channel: string;
-        readonly done: Deferred.Deferred<ReturnType<typeof pickupAnswerOf>, Error>;
+        readonly done: Deferred.Deferred<ReturnType<typeof pickupAnswerOf>, HelperRequestRefused>;
       }
     >();
 
@@ -312,11 +313,15 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
       files: ReadonlyArray<PickupFile>,
     ) {
       if (binding.personId === null || binding.launchId === null) {
-        return yield* Effect.fail(new Error("this identity ticket names no person or launch"));
+        return yield* Effect.fail(
+          new HelperRequestRefused({ message: "this identity ticket names no person or launch" }),
+        );
       }
       const [tokenFile, configFile] = files;
       if (tokenFile === undefined || configFile === undefined) {
-        return yield* Effect.fail(new Error("this identity ticket names no files"));
+        return yield* Effect.fail(
+          new HelperRequestRefused({ message: "this identity ticket names no files" }),
+        );
       }
       // The author first: the token is minted last, so nothing after it can fail and leave a
       // token nobody received.
@@ -346,7 +351,7 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
     const redeemPickup = (
       channel: PickupChannel,
       ticket: string,
-    ): Effect.Effect<ReturnType<typeof pickupAnswerOf>, Error> =>
+    ): Effect.Effect<ReturnType<typeof pickupAnswerOf>, HelperRequestRefused> =>
       Effect.gen(function* () {
         const taken = pickups.take(ticket);
         const refuse = (binding: PickupBinding | null, reason: string) =>
@@ -371,7 +376,7 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
                     purpose: binding.purpose,
                   }),
             }),
-            Effect.andThen(Effect.fail(new Error(reason))),
+            Effect.andThen(Effect.fail(new HelperRequestRefused({ message: reason }))),
           );
         if (taken.kind === "unknown") {
           return yield* refuse(null, "this pickup ticket is spent, expired or unknown");
@@ -457,7 +462,10 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
         }
         if (entry.binding.purpose === "session-token") {
           const key = ticketKeyOf(ticket);
-          const done = yield* Deferred.make<ReturnType<typeof pickupAnswerOf>, Error>();
+          const done = yield* Deferred.make<
+            ReturnType<typeof pickupAnswerOf>,
+            HelperRequestRefused
+          >();
           identityInFlight.set(key, { channel: channelKeyOf(channel), done });
           const made = yield* identityFilesAt(entry.binding, entry.files).pipe(
             // The store failed mid-answer (a typed failure, or a dropped connection's
@@ -467,17 +475,18 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
             // Stopped meanwhile (a shutdown): whoever waits on this answer is told, never left
             // waiting, and the interrupt goes on.
             Effect.onInterrupt(() =>
-              Deferred.fail(done, new Error("Mend stopped making this identity")).pipe(
-                Effect.andThen(Effect.sync(() => identityInFlight.delete(key))),
-              ),
+              Deferred.fail(
+                done,
+                new HelperRequestRefused({ message: "Mend stopped making this identity" }),
+              ).pipe(Effect.andThen(Effect.sync(() => identityInFlight.delete(key)))),
             ),
             catchUnlessInterrupted((cause) =>
               Effect.fail(
-                new Error(
-                  `Mend could not make this identity now: ${
+                new HelperRequestRefused({
+                  message: `Mend could not make this identity now: ${
                     Cause.pretty(cause).split("\n")[0] ?? "the store failed"
                   }`,
-                ),
+                }),
               ),
             ),
             Effect.result,
@@ -525,7 +534,9 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
         return pickupAnswerOf(files);
       }).pipe(
         Effect.mapError((error) =>
-          error instanceof Error ? error : new Error("the pickup could not be answered"),
+          error instanceof Error
+            ? error
+            : new HelperRequestRefused({ message: "the pickup could not be answered" }),
         ),
       );
 

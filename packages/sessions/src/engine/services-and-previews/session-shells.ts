@@ -73,6 +73,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionLifecycleRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -435,6 +436,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
   static readonly layer: Layer.Layer<
     SessionShells,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | WorkspaceCaller
     | ProtocolHost

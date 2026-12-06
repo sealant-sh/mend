@@ -69,6 +69,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
@@ -113,6 +114,7 @@ import type {
   SessionSocketApi,
   SessionSocketHost,
 } from "../../session-socket.ts";
+import { HelperRequestRefused } from "../../session-socket.ts";
 import type { WorkspaceCaller } from "../../workspace-caller.ts";
 import { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
@@ -241,8 +243,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
           }),
       recipes: () =>
         listServiceRecipes(sessionId).pipe(
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
+          Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       listServices: () =>
         services
@@ -253,8 +254,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
           Effect.andThen(
             runServiceRecipe(sessionId, name, { kind: "workspace", runsAs: actor }, null),
           ),
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
+          Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       runService: (argv, port, name, protocol, browserScheme) =>
         mayRunCommand(sessionId, actor).pipe(
@@ -271,13 +271,11 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
               null,
             ),
           ),
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
+          Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       addService: (port, name, protocol, browserScheme) =>
         addService(sessionId, port, name, protocol, browserScheme ?? null).pipe(
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
+          Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       stopService: (serviceReference) =>
         Effect.gen(function* () {
@@ -286,10 +284,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
             return yield* new ServiceNotFoundError({ processId: serviceReference });
           }
           return yield* stopService(service.id, WORKSPACE_STOP);
-        }).pipe(
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
-        ),
+        }).pipe(Effect.mapError((error) => new HelperRequestRefused({ message: error.message }))),
       restartService: (serviceReference) =>
         Effect.gen(function* () {
           const service = yield* services.byReference(serviceReference);
@@ -297,17 +292,13 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
             return yield* new ServiceNotFoundError({ processId: serviceReference });
           }
           return yield* restartService(service.id, { kind: "workspace", runsAs: actor });
-        }).pipe(
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
-        ),
+        }).pipe(Effect.mapError((error) => new HelperRequestRefused({ message: error.message }))),
       // The agent's own `mend stop` is a Stop session too. The Services it stops are stopped by
       // the workspace itself (WORKSPACE_STOP), so no person holds their previews stopped.
       stopSession: () =>
         stopSession(sessionId, WORKSPACE_STOP).pipe(
           Effect.asVoid,
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
+          Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       // The landing worker answers (`WorkspaceGitHooks`): it depends on the engine, so it
       // cannot be one of the engine's dependencies.
@@ -376,31 +367,26 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
             keep: keepMcpSignIn,
           });
         }).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : Effect.logWarning("session engine: MCP sign-ins not kept").pipe(
-                  Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
-                  Effect.as(signInsRefused("Mend could not keep them now")),
-                ),
+          Effect.catch((error) =>
+            Effect.logWarning("session engine: MCP sign-ins not kept").pipe(
+              Effect.annotateLogs({ sessionId, cause: Cause.pretty(Cause.fail(error)) }),
+              Effect.as(signInsRefused("Mend could not keep them now")),
+            ),
           ),
         ),
       // Repositories in a session (docs/adr/0011): the helper's `mend repo` verbs. A refusal
       // reaches the helper as its message.
       listRepositories: () =>
         listRepositories(sessionId).pipe(
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
+          Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       addableProjects: () =>
         addableProjects(sessionId).pipe(
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
+          Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       addRepository: (input) =>
         addRepository(sessionId, input).pipe(
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
+          Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       // The credential seam (docs/GIT-ACCESS.md): session → project → auth
       // mode, resolved per request so a mode change applies to the next op
@@ -413,14 +399,17 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
           const parsed = parseGitRemoteCommand(command);
           if (parsed === null) {
             return yield* Effect.fail(
-              new Error(
-                "this socket carries git transport only (git-upload-pack, git-receive-pack, git-upload-archive)",
-              ),
+              new HelperRequestRefused({
+                message:
+                  "this socket carries git transport only (git-upload-pack, git-receive-pack, git-upload-archive)",
+              }),
             );
           }
           if (host.startsWith("-")) {
             return yield* Effect.fail(
-              new Error(`refusing ssh target "${host}" — it reads as an option`),
+              new HelperRequestRefused({
+                message: `refusing ssh target "${host}" — it reads as an option`,
+              }),
             );
           }
           // The worktree's Access policy caps the signer; a push names the project's own
@@ -444,7 +433,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
             yield* Effect.logInfo("session git transport refused").pipe(
               Effect.annotateLogs({ sessionId, host, kind: parsed.kind, why: decision.message }),
             );
-            return yield* Effect.fail(new Error(decision.message));
+            return yield* Effect.fail(new HelperRequestRefused({ message: decision.message }));
           }
           const mode = project.gitAuthMode;
           // The session's owner signs: their Mend key, never another user's. In a person
@@ -457,7 +446,10 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
                   .ensure(owner)
                   .pipe(
                     Effect.mapError(
-                      (error) => new Error(`could not create the Mend key: ${error.stderr}`),
+                      (error) =>
+                        new HelperRequestRefused({
+                          message: `could not create the Mend key: ${error.stderr}`,
+                        }),
                     ),
                   )).privateKeyPath
               : null;
@@ -469,12 +461,14 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
           if (mode === "bridge") {
             if (owner === null) {
               return yield* Effect.fail(
-                new Error("this session has no owner, so no signer can be chosen"),
+                new HelperRequestRefused({
+                  message: "this session has no owner, so no signer can be chosen",
+                }),
               );
             }
             const bridgeStatus = yield* agentBridge.status(owner);
             if (!bridgeStatus.connected) {
-              return yield* Effect.fail(new Error(NO_SIGNER_MESSAGE));
+              return yield* Effect.fail(new HelperRequestRefused({ message: NO_SIGNER_MESSAGE }));
             }
             env = { SSH_AUTH_SOCK: agentBridge.socketPath(owner) };
           }
@@ -512,10 +506,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
             argv: ["ssh", ...sshTransportArgs(mode, keyPath, port), "--", host, command],
             ...(env === undefined ? {} : { env }),
           };
-        }).pipe(
-          Effect.mapError((error) => new Error(error.message)),
-          Effect.orDie,
-        ),
+        }).pipe(Effect.mapError((error) => new HelperRequestRefused({ message: error.message }))),
       gitTransportDone: (opId, exitCode, refUpdates) =>
         Effect.gen(function* () {
           yield* Effect.sync(() => {
@@ -581,6 +572,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
   static readonly layer: Layer.Layer<
     SocketClosures,
     never,
+    | SessionControlEventsRepo
     | WorkspaceGitHooks
     | ServicesRepo
     | RemovalFencesRepo

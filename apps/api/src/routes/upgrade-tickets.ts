@@ -3,6 +3,7 @@ import {
   type EmbedSocket,
   EmbedTickets,
   MendApi,
+  RemovalInProgress,
   UpgradeTicket,
   UpgradeTicketInvalid,
   UpgradeTicketRefused,
@@ -10,7 +11,6 @@ import {
 } from "@mend/api-contracts";
 import { ACCESS_KEY_PREFIX, type Auth } from "@mend/auth";
 import {
-  isRemovedProject,
   type OrganizationMembersRepo,
   ProjectsRepo,
   SessionProcessesRepo,
@@ -24,7 +24,8 @@ import {
   type UpgradeTicketTarget,
 } from "@mend/db";
 import { SessionId, SessionProcessId } from "@mend/domain";
-import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
+import { REMOVED_PROJECT_START_REFUSED } from "@mend/domain/workbench";
+import { Config, Effect, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
@@ -107,19 +108,26 @@ export const UpgradeTicketsHandlers = HttpApiBuilder.group(MendApi, "upgradeTick
         const session = SessionId.make(payload.session ?? "");
         yield* (yield* ProjectAccess).sessionAs(signInOf(caller), session);
       }
-      const minted = yield* tickets.mint({
-        userId: caller.user.id,
-        // Bound to the sign-in or device that asked: signing out, or revoking the device, ends
-        // every ticket it minted, renewals included.
-        credential: caller.credential ?? null,
-        target: payload.target,
-        scope: scopeOf(payload.target, {
-          process: payload.process,
-          session: payload.session,
-          service: payload.service,
-          host: payload.host,
-        }),
-      });
+      const minted = yield* tickets
+        .mint({
+          userId: caller.user.id,
+          // Bound to the sign-in or device that asked: signing out, or revoking the device, ends
+          // every ticket it minted, renewals included.
+          credential: caller.credential ?? null,
+          target: payload.target,
+          scope: scopeOf(payload.target, {
+            process: payload.process,
+            session: payload.session,
+            service: payload.service,
+            host: payload.host,
+          }),
+        })
+        .pipe(
+          Effect.catchTag(
+            "RemovedProjectError",
+            () => new RemovalInProgress({ message: REMOVED_PROJECT_START_REFUSED }),
+          ),
+        );
       return new UpgradeTicket({ ticket: minted.ticket, expiresInSeconds });
     }),
   ),
@@ -220,13 +228,7 @@ export const UpgradeTicketExchangeHandlers = HttpApiBuilder.group(
                   ),
                 })).ticket;
           return new EmbedTickets({ ticket: minted.ticket, renew, expiresInSeconds });
-        }).pipe(
-          Effect.catchCause((cause) =>
-            !Cause.hasInterruptsOnly(cause) && isRemovedProject(cause)
-              ? Effect.fail(new UpgradeTicketRefused())
-              : Effect.failCause(cause),
-          ),
-        );
+        }).pipe(Effect.catchTag("RemovedProjectError", () => new UpgradeTicketRefused()));
       }),
     ),
 ).pipe(

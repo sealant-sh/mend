@@ -415,7 +415,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         ).pipe(
           Effect.catch((error) =>
             Effect.logWarning("session engine: opencode launch snapshot not kept").pipe(
-              Effect.annotateLogs({ sessionId, error: String(error) }),
+              Effect.annotateLogs({ sessionId, error: error.message }),
             ),
           ),
         );

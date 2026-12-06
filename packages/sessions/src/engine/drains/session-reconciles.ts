@@ -303,7 +303,8 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
      * Drain `workspaceId`'s executor, then terminate it — the only way Mend lets compute that
      * holds a session go (docs/adr/0002, "Stop drains, then terminates"). One drain per
      * workspace at a time; a second ask (a relaunch behind a stop) waits for the first and
-     * reads its outcome. Never fails: an error keeps the workspace and the durable intent.
+     * reads its outcome. A failure keeps the workspace and the durable intent; a defect is a bug
+     * and fails whoever waits on the drain.
      */
     const drainThenTerminate = (
       sessionId: SessionId,
@@ -322,20 +323,18 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
           drains.set(workspaceId, done);
           return restore(
             runDrain(sessionId, workspaceId, reason, force).pipe(
-              Effect.catchCause((cause) =>
-                // A shutdown is not an outcome: whoever waits on this drain (a relaunch) is
-                // interrupted with it, and its durable intent stays for the next start.
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.interrupt
-                  : Effect.logWarning("session engine: capture drain failed · workspace kept").pipe(
-                      Effect.annotateLogs({
-                        sessionId,
-                        workspaceId,
-                        reason,
-                        cause: String(cause),
-                      }),
-                      Effect.as("kept" as const),
-                    ),
+              // A shutdown is not an outcome: whoever waits on this drain (a relaunch) is
+              // interrupted with it, and its durable intent stays for the next start.
+              Effect.catch((error) =>
+                Effect.logWarning("session engine: capture drain failed · workspace kept").pipe(
+                  Effect.annotateLogs({
+                    sessionId,
+                    workspaceId,
+                    reason,
+                    cause: Cause.pretty(Cause.fail(error)),
+                  }),
+                  Effect.as("kept" as const),
+                ),
               ),
               Effect.tap((outcome) =>
                 outcome === "kept"

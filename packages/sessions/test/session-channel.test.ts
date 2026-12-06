@@ -20,6 +20,7 @@ import {
 } from "../src/session-channel.ts";
 import {
   type AgentHookOutcome,
+  HelperRequestRefused,
   SessionSocketHost,
   type SessionSocketApi,
 } from "../src/session-socket.ts";
@@ -370,7 +371,11 @@ describe("SessionChannelNetworkHost", () => {
                 Effect.flatMap(() =>
                   ticket === "good"
                     ? Effect.succeed({ files: [{ path: ".npmrc", base64: "c2VjcmV0" }] })
-                    : Effect.fail(new Error("this pickup ticket is spent, expired or unknown")),
+                    : Effect.fail(
+                        new HelperRequestRefused({
+                          message: "this pickup ticket is spent, expired or unknown",
+                        }),
+                      ),
                 ),
               ),
           });
