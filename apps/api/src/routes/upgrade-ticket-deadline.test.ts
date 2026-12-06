@@ -4,7 +4,7 @@ import { PgClient } from "@effect/sql-pg";
 import { upgradeTicketExchangeGroup } from "@mend/api-contracts";
 import { makeUpgradeTicketsMemory, migrations, UpgradeTicketsRepo, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { effect, layer } from "@mend/test-ci/effect-vitest";
 import { Context, Effect, Layer, Redacted } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
@@ -51,8 +51,19 @@ const ticketOf = (body: unknown, kind: "ticket" | "renew") => {
   return value;
 };
 
+const inspect = (ticket: string) =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    const hash = createHash("sha256").update(ticket).digest("hex");
+    return yield* sql<{
+      target: string;
+      created_at: Date;
+      expires_at: Date;
+    }>`SELECT target, created_at, expires_at FROM upgrade_tickets WHERE token_hash = ${hash}`;
+  });
+
 describe("absolute ticket deadline in memory", () => {
-  it.effect("honors an absolute deadline without restarting a default lifetime", () =>
+  effect("honors an absolute deadline without restarting a default lifetime", () =>
     Effect.gen(function* () {
       let now = 1000;
       const tickets = makeUpgradeTicketsMemory(() => now);
@@ -83,7 +94,7 @@ describe("absolute ticket deadline in memory", () => {
     }),
   );
 
-  it.effect(
+  effect(
     "does not admit a renewal whose original window ends while the initial consume returns",
     () =>
       Effect.gen(function* () {
@@ -141,7 +152,7 @@ describe("absolute ticket deadline in memory", () => {
       }),
   );
 
-  it.effect("types a TTL or an absolute deadline as distinct mint choices", () =>
+  effect("types a TTL or an absolute deadline as distinct mint choices", () =>
     Effect.sync(() => {
       const tickets = makeUpgradeTicketsMemory();
       const input = {
@@ -326,16 +337,6 @@ describe.skipIf(postgres.skip)(
             const body: unknown = yield* Effect.promise(() => response.json());
             const renewal = ticketOf(body, "renew");
             const deadline = new Date(mintedAt.getTime() + 43_200_000);
-            const inspect = (ticket: string) =>
-              Effect.gen(function* () {
-                const sql = yield* SqlClient.SqlClient;
-                const hash = createHash("sha256").update(ticket).digest("hex");
-                return yield* sql<{
-                  target: string;
-                  created_at: Date;
-                  expires_at: Date;
-                }>`SELECT target, created_at, expires_at FROM upgrade_tickets WHERE token_hash = ${hash}`;
-              });
             const rows = yield* inspect(renewal);
             expect(rows).toHaveLength(1);
             expect(rows[0]?.expires_at).toEqual(deadline);

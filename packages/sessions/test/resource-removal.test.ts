@@ -18,7 +18,7 @@ import {
   resourceInstanceSpec,
 } from "@mend/domain/workbench";
 import { ResourceScopes, type ResourceScope, type ScopeInstance } from "@mend/sealant";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Redacted, Result } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";

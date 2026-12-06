@@ -140,7 +140,7 @@ const serveOverSocket = Effect.fn(function* (
     disableLogger: true,
     disableListenLog: true,
   }).pipe(Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })));
-  const served = yield* Layer.build(serving);
+  yield* Layer.build(serving);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("No HTTP address");
   return {
@@ -392,7 +392,7 @@ describe("bodies are bounded before they are decoded", () => {
           ),
           { disableLogger: true, disableListenLog: true },
         ).pipe(Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })));
-        const served = yield* Layer.build(serving);
+        yield* Layer.build(serving);
         const address = server.address();
         if (address === null || typeof address === "string") throw new Error("No HTTP address");
         const send = (body: string) =>

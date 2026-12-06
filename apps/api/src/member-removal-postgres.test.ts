@@ -19,7 +19,7 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
 import { LaunchActions, ConversationActions, MaintenanceActions } from "@mend/sessions";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import {
   Cause,
   Deferred,
@@ -32,7 +32,7 @@ import {
   Fiber,
 } from "effect";
 import { SqlClient } from "effect/sql";
-import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
+import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { ConnectionRegistry } from "./connections.ts";
 import { MemberRemoval } from "./member-removal.ts";

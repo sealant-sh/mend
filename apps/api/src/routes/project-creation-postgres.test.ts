@@ -55,7 +55,7 @@ import {
   UNSETTLED_REPOSITORY_MARKER,
   StoreServicesLayer,
 } from "@mend/store";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option, Redacted, Schema, String as Str } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";

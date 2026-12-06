@@ -8,9 +8,9 @@ import { GithubLoginsRepo, migrations, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import type { SealantClients } from "@mend/sealant";
 import { MendKeysConfig, SecretCipher } from "@mend/store";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Redacted } from "effect";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 
 import {
@@ -101,6 +101,17 @@ const platform = () => {
   return { accounts, connectedAccounts };
 };
 
+const sealedRows = () =>
+  Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    return yield* sql<{
+      user_id: string;
+      account_id: string;
+      login: string | null;
+      sealed_token: string;
+    }>`SELECT user_id, account_id, login, sealed_token FROM user_github_logins ORDER BY user_id, account_id`;
+  });
+
 describe.skipIf(postgres.skip)(
   "the repository list, asked of GitHub's API with Mend's copy",
   () => {
@@ -124,16 +135,6 @@ describe.skipIf(postgres.skip)(
       const parsed: unknown = text === "" ? null : JSON.parse(text);
       return { status: response.status, body: parsed };
     };
-    const sealedRows = () =>
-      Effect.gen(function* () {
-        const sql = yield* SqlClient.SqlClient;
-        return yield* sql<{
-          user_id: string;
-          account_id: string;
-          login: string | null;
-          sealed_token: string;
-        }>`SELECT user_id, account_id, login, sealed_token FROM user_github_logins ORDER BY user_id, account_id`;
-      });
 
     beforeAll(async () => {
       await runAdmin(

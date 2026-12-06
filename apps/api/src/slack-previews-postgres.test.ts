@@ -46,7 +46,7 @@ import { ResourceStatusReads } from "@mend/sessions";
 import { WorktreeReads } from "@mend/sessions";
 import { makeFakeSlack, type FakeSlackCall } from "@mend/slack/client";
 import { SecretCipher } from "@mend/store";
-import { eventually, it, layer } from "@mend/test-ci/effect-vitest";
+import { eventually, layer } from "@mend/test-ci/effect-vitest";
 import {
   Deferred,
   Effect,

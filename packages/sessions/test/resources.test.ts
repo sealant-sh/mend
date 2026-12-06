@@ -53,7 +53,7 @@ import {
   type ScopeInstanceSpec,
 } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { ConfigProvider, Duration, Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
@@ -350,6 +350,9 @@ const fromSession = (...argv: ReadonlyArray<string>) =>
       Effect.catch((error) => Effect.succeed([`refused: ${error.message}`])),
     ),
   );
+
+const ownRows = (worktreeId: WorktreeId) =>
+  Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(worktreeId));
 
 describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
   let db: StoredResourceInstance;
@@ -1034,8 +1037,6 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
       sealant.commands.length = 0;
       sealant.linkRefusals.clear();
     });
-    const ownRows = (worktreeId: WorktreeId) =>
-      Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(worktreeId));
 
     it.effect(
       "checks both own databases before archiving, removes their worktrees without a server, then archives the project",

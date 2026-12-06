@@ -10,7 +10,7 @@ import * as tls from "node:tls";
 import { SessionChannelTokensRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { BlobStoreConfig, BlobStorePresignEndpoint, makeS3BlobStore } from "@mend/store";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
@@ -157,7 +157,7 @@ beforeAll(async () => {
   storePort = typeof address === "object" && address !== null ? address.port : 0;
 });
 /** The file's executor, over the object store the first hook starts: built once it listens. */
-const sockets = Layer.unwrap(
+const executorSockets = Layer.unwrap(
   Effect.sync(() =>
     executorSocketsAt(root).pipe(
       Layer.provideMerge(
@@ -193,7 +193,7 @@ afterAll(async () => {
 });
 
 // Real sockets and an object store on the live clock.
-layer(Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(sockets)), {
+layer(Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(executorSockets)), {
   excludeTestServices: true,
 })("executor sockets", (it) => {
   describe("capture.sock", () => {
@@ -781,7 +781,7 @@ layer(Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(sockets)), {
       await new Promise<void>((resolve) => tlsStore.close(() => resolve()));
       fs.rmSync(dir, { recursive: true, force: true });
     });
-    it.layer(tlsBound)("bound over TLS", (it) => {
+    it.layer(tlsBound)("bound over TLS", (bound) => {
       const overTls = (servername: string, request: string): Promise<string> =>
         new Promise((resolve, reject) => {
           const client = tls.connect({
@@ -798,7 +798,7 @@ layer(Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(sockets)), {
           client.on("error", reject);
         });
 
-      it.effect(
+      bound.effect(
         "relays TLS naming the store to it unchanged, its certificate checked end to end",
         () =>
           Effect.gen(function* () {
@@ -817,7 +817,7 @@ layer(Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(sockets)), {
           }),
       );
 
-      it.effect("closes TLS that names another host, and reaches nothing", () =>
+      bound.effect("closes TLS that names another host, and reaches nothing", () =>
         Effect.gen(function* () {
           const before = seen.length;
           const answer = yield* Effect.promise(() =>
@@ -830,7 +830,7 @@ layer(Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(sockets)), {
         }),
       );
 
-      it.effect("still serves plain HTTP capture routes beside it", () =>
+      bound.effect("still serves plain HTTP capture routes beside it", () =>
         Effect.gen(function* () {
           const answer = yield* Effect.promise(() =>
             exchange(

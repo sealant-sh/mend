@@ -16,7 +16,6 @@ import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
-import * as ManagedRuntime from "effect/ManagedRuntime";
 import * as Option from "effect/Option";
 import * as RpcTest from "effect/rpc/RpcTest";
 import * as Schedule from "effect/Schedule";
@@ -38,7 +37,7 @@ import { SocketBearer } from "../src/socket-bearer.ts";
 import { GatewayStateLayer } from "../src/state-layer.ts";
 import { type BearerSession } from "../src/state.ts";
 import { FIND_CACHE_LIMITS, makeThreadFinder } from "../src/thread-find.ts";
-import { assert, describe, it, layer, vi } from "./support/effect-vitest.ts";
+import { assert, describe, layer, vi } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { inlineFindParser, recordingFindParser } from "./support/find-parser.ts";
 import { gatewayTestLayer, PERSON } from "./support/gateway.ts";
@@ -86,6 +85,105 @@ const connect = (mend: FakeMend, code: string) =>
 
 // One parser pool for the file, on the live clock: a pool's first parse boots a worker that loads
 // the parser's whole module graph, which costs more than most of these tests.
+const completeFlags = (streamed: ReadonlyArray<{ readonly complete?: boolean }>) =>
+  streamed.map((frame) => frame.complete);
+
+const longMessage = (i: number) =>
+  [
+    `## Step ${i}: parse the **quoted** fields`,
+    ...Array.from(
+      { length: 6 },
+      (_, line) =>
+        `- Line ${line} reads \`row[${line}]\`, splits on [commas](https://example.com/${i}/${line}) and keeps _quoted_ text.`,
+    ),
+    "```ts",
+    `const row${i} = parse(input, { quote: '"' });`,
+    "```",
+  ].join("\n");
+
+const repeatedNeedles = (i: number) => `needle ${i} `.repeat(800);
+
+const besideATicker = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.gen(function* () {
+    const gaps: Array<number> = [];
+    const ticker = yield* Effect.gen(function* () {
+      let last = performance.now();
+      for (;;) {
+        yield* Effect.sleep("2 millis");
+        const now = performance.now();
+        gaps.push(now - last);
+        last = now;
+      }
+    }).pipe(Effect.forkChild);
+    const started = performance.now();
+    const result = yield* effect;
+    const took = performance.now() - started;
+    yield* Fiber.interrupt(ticker);
+    return { result, took, longestGap: Math.max(0, ...gaps) };
+  });
+
+const withAnswer = (snapshot: ThreadSnapshot, text: string): ThreadSnapshot => ({
+  ...snapshot,
+  projection: {
+    ...snapshot.projection,
+    visibleTurnItems: snapshot.projection.visibleTurnItems.map((entry) =>
+      entry.item.type === "assistant_message" ? { ...entry, item: { ...entry.item, text } } : entry,
+    ),
+  },
+});
+
+const withQuestion = (snapshot: ThreadSnapshot, text: string): ThreadSnapshot => ({
+  ...snapshot,
+  projection: {
+    ...snapshot.projection,
+    visibleTurnItems: snapshot.projection.visibleTurnItems.map((entry) =>
+      entry.item.type === "user_message" ? { ...entry, item: { ...entry.item, text } } : entry,
+    ),
+  },
+});
+
+// Nested brackets parse in time quadratic in their length: about 2 s at the limit, 0.5 s at half.
+const slowToParse = (length: number) => `${"[".repeat(length / 2)}${"]".repeat(length / 2)}`;
+
+const needleLinks = (length: number) => {
+  const link = "[needle](https://example.com/needle) ";
+  const links = Math.floor(length / link.length);
+  return { text: link.repeat(links), links };
+};
+
+const projectionsOver = (mendUrl: URL) =>
+  Projections.layer.pipe(
+    Layer.provideMerge(
+      Layer.mergeAll(
+        MendClientFetchLayer,
+        GatewayStateLayer,
+        Socket.layerWebSocketConstructorGlobal,
+      ),
+    ),
+    Layer.provideMerge(
+      Layer.succeed(GatewayConfig)({
+        mendUrl,
+        host: "127.0.0.1",
+        port: 0,
+        statePath: ":memory:",
+        label: "Mend under test",
+      }),
+    ),
+  );
+
+const failureOf = <A, E>(effect: Effect.Effect<A, E>) =>
+  Effect.exit(effect).pipe(
+    Effect.map((exit) =>
+      Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined,
+    ),
+  );
+
+const sessionOf = (claim: FakeMend["claims"][number]): BearerSession => ({
+  ...testBearerSession,
+  deviceToken: claim.token,
+  mendDeviceId: claim.deviceId,
+});
+
 layer(FindParser.layer, { excludeTestServices: true })("find in threads", (it) => {
   describe("find in a thread", () => {
     it.effect(
@@ -306,9 +404,6 @@ layer(FindParser.layer, { excludeTestServices: true })("find in threads", (it) =
     );
   });
 
-  const completeFlags = (streamed: ReadonlyArray<{ readonly complete?: boolean }>) =>
-    streamed.map((frame) => frame.complete);
-
   const snapshotOf = (mend: FakeMend, code: string) =>
     Effect.gen(function* () {
       const { rpc } = yield* pairAndConnect(mend, code);
@@ -319,21 +414,6 @@ layer(FindParser.layer, { excludeTestServices: true })("find in threads", (it) =
       return snapshot;
     });
 
-  const longMessage = (i: number) =>
-    [
-      `## Step ${i}: parse the **quoted** fields`,
-      ...Array.from(
-        { length: 6 },
-        (_, line) =>
-          `- Line ${line} reads \`row[${line}]\`, splits on [commas](https://example.com/${i}/${line}) and keeps _quoted_ text.`,
-      ),
-      "```ts",
-      `const row${i} = parse(input, { quote: '"' });`,
-      "```",
-    ].join("\n");
-
-  const repeatedNeedles = (i: number) => `needle ${i} `.repeat(800);
-
   const retainedHeap = (() => {
     setFlagsFromString("--expose_gc");
     const gc: unknown = runInNewContext("gc");
@@ -342,56 +422,6 @@ layer(FindParser.layer, { excludeTestServices: true })("find in threads", (it) =
       return process.memoryUsage().heapUsed;
     };
   })();
-
-  const besideATicker = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
-    Effect.gen(function* () {
-      const gaps: Array<number> = [];
-      const ticker = yield* Effect.gen(function* () {
-        let last = performance.now();
-        for (;;) {
-          yield* Effect.sleep("2 millis");
-          const now = performance.now();
-          gaps.push(now - last);
-          last = now;
-        }
-      }).pipe(Effect.forkChild);
-      const started = performance.now();
-      const result = yield* effect;
-      const took = performance.now() - started;
-      yield* Fiber.interrupt(ticker);
-      return { result, took, longestGap: Math.max(0, ...gaps) };
-    });
-
-  const withAnswer = (snapshot: ThreadSnapshot, text: string): ThreadSnapshot => ({
-    ...snapshot,
-    projection: {
-      ...snapshot.projection,
-      visibleTurnItems: snapshot.projection.visibleTurnItems.map((entry) =>
-        entry.item.type === "assistant_message"
-          ? { ...entry, item: { ...entry.item, text } }
-          : entry,
-      ),
-    },
-  });
-
-  const withQuestion = (snapshot: ThreadSnapshot, text: string): ThreadSnapshot => ({
-    ...snapshot,
-    projection: {
-      ...snapshot.projection,
-      visibleTurnItems: snapshot.projection.visibleTurnItems.map((entry) =>
-        entry.item.type === "user_message" ? { ...entry, item: { ...entry.item, text } } : entry,
-      ),
-    },
-  });
-
-  // Nested brackets parse in time quadratic in their length: about 2 s at the limit, 0.5 s at half.
-  const slowToParse = (length: number) => `${"[".repeat(length / 2)}${"]".repeat(length / 2)}`;
-
-  const needleLinks = (length: number) => {
-    const link = "[needle](https://example.com/needle) ";
-    const links = Math.floor(length / link.length);
-    return { text: link.repeat(links), links };
-  };
 
   describe("find in a thread, as a shared gateway runs it", () => {
     it.effect("answers a query asked again of an unchanged thread with the count alone", () =>
@@ -686,26 +716,6 @@ layer(FindParser.layer, { excludeTestServices: true })("find in threads", (it) =
     open: () => Effect.die("No asset requests in this fixture"),
   };
 
-  const projectionsOver = (mendUrl: URL) =>
-    Projections.layer.pipe(
-      Layer.provideMerge(
-        Layer.mergeAll(
-          MendClientFetchLayer,
-          GatewayStateLayer,
-          Socket.layerWebSocketConstructorGlobal,
-        ),
-      ),
-      Layer.provideMerge(
-        Layer.succeed(GatewayConfig)({
-          mendUrl,
-          host: "127.0.0.1",
-          port: 0,
-          statePath: ":memory:",
-          label: "Mend under test",
-        }),
-      ),
-    );
-
   const deviceClient = (session: BearerSession, hub: PersonHub) =>
     RpcTest.makeClient(WsRpcGroup).pipe(
       Effect.provide(
@@ -727,19 +737,6 @@ layer(FindParser.layer, { excludeTestServices: true })("find in threads", (it) =
         ),
       ),
     );
-
-  const failureOf = <A, E>(effect: Effect.Effect<A, E>) =>
-    Effect.exit(effect).pipe(
-      Effect.map((exit) =>
-        Exit.isFailure(exit) ? Option.getOrUndefined(Cause.findErrorOption(exit.cause)) : undefined,
-      ),
-    );
-
-  const sessionOf = (claim: FakeMend["claims"][number]): BearerSession => ({
-    ...testBearerSession,
-    deviceToken: claim.token,
-    mendDeviceId: claim.deviceId,
-  });
 
   describe("find in a thread, across people", () => {
     it.effect("keeps each person's caches to their own hub", () =>

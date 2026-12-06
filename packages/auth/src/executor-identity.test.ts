@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { MigratorLayer, PgLayer } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { MendKeysConfig, SecretCipher } from "@mend/store";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { type Config, ConfigProvider, Context, Effect, Layer, Redacted, Schema } from "effect";
 import { Pool } from "pg";
 import { afterAll, beforeAll, describe, expect, vi } from "vitest";

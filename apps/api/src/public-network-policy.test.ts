@@ -51,7 +51,7 @@ import { eventually, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option, Schema } from "effect";
 import { HttpRouter } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { afterEach, beforeEach, describe, expect } from "vitest";
+import { describe, expect } from "vitest";
 
 import { ProjectAccess } from "./access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "./budgets.ts";

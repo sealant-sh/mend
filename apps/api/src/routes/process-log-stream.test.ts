@@ -125,7 +125,7 @@ const startServer = Effect.fn(function* (
     ),
     { disableLogger: true, disableListenLog: true },
   ).pipe(Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })));
-  const served = yield* Layer.build(serving);
+  yield* Layer.build(serving);
   const listening = server.address();
   if (listening === null || typeof listening === "string") throw new Error("no server address");
   const handle = {

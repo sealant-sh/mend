@@ -33,7 +33,7 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import type { Session } from "@mend/domain/workbench";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import {
   Deferred,
   Duration,
@@ -159,7 +159,7 @@ const makeProcess = Effect.fn(function* (options: { readonly refuseCreate?: bool
       };
     }),
   );
-  const layer = QueuedSessions.layer.pipe(
+  const processLayer = QueuedSessions.layer.pipe(
     Layer.provideMerge(Adoptions.layer.pipe(Layer.provide(EventPublisher.layer))),
     Layer.provide(sessionStart),
     Layer.provide(ProjectAccess.layer),
@@ -168,7 +168,7 @@ const makeProcess = Effect.fn(function* (options: { readonly refuseCreate?: bool
   // would, and ends when the test closes it.
   const scope = yield* Scope.make();
   const memoMap = yield* Layer.makeMemoMap;
-  const services = layer.pipe(Layer.provideMerge(repos));
+  const services = processLayer.pipe(Layer.provideMerge(repos));
   const context = yield* Layer.buildWithMemoMap(services, memoMap, scope);
   const api: ProcessApi = {
     run: (effect) => effect.pipe(Effect.provideContext(context)),

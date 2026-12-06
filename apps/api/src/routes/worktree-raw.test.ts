@@ -13,12 +13,11 @@ import {
   RawReadError,
   StoreConfig,
   StoreServicesLayer,
-  type StoreServices,
 } from "@mend/store";
 import { type StoreShape, testStore } from "@mend/store/test-store";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { Duration, Effect, Layer, type Tracer } from "effect";
-import { afterAll, beforeAll, expect } from "vitest";
+import { afterAll, expect } from "vitest";
 
 import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-api.ts";
 import { ids } from "../../test/support/tenancy-harness.ts";
@@ -116,6 +115,47 @@ const get = (query = "path=data.bin", headers = {}, method = "GET") =>
   api.request("alice", method, `/api/worktrees/${worktree}/raw?${query}`, undefined, headers);
 
 // The real store over a git repository on disk, on the live clock.
+const descriptors = () => fs.readdirSync("/proc/self/fd").length;
+
+/** What a browser on a keep-alive socket sees of a body: its end, a reset, or no end at all. */
+const readOverSocket = (url: string, onFirstChunk: () => void) => {
+  // The first of end, reset or hang is the answer; a promise settles once.
+  const seen = Promise.withResolvers<{
+    status: number;
+    length: number;
+    received: number;
+    outcome: string;
+  }>();
+  const agent = new Agent({ keepAlive: true });
+  let status = 0;
+  let length = 0;
+  let received = 0;
+  const finish = (outcome: string) => {
+    clearTimeout(timer);
+    request.destroy();
+    agent.destroy();
+    seen.resolve({ status, length, received, outcome });
+  };
+  const timer = setTimeout(() => finish("hang"), 3000);
+  const request = httpGet(url, { agent, headers: { authorization: "Bearer alice" } }, (res) => {
+    status = res.statusCode ?? 0;
+    length = Number(res.headers["content-length"]);
+    res.on("data", (chunk: Buffer) => {
+      if (received === 0) {
+        res.pause();
+        onFirstChunk();
+        setTimeout(() => res.resume(), 50);
+      }
+      received += chunk.length;
+    });
+    res.on("end", () => finish("end"));
+    res.on("close", () => finish("reset"));
+    res.on("error", () => finish("reset"));
+  });
+  request.on("error", () => finish("reset"));
+  return seen.promise;
+};
+
 layer(Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(storeLayer)), {
   excludeTestServices: true,
 })("raw worktree files", (it) => {
@@ -426,8 +466,6 @@ layer(Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(storeLayer)), {
       }),
   );
 
-  const descriptors = () => fs.readdirSync("/proc/self/fd").length;
-
   it.effect(
     "streams a large file without holding it, and lets go of it when the reader goes",
     () =>
@@ -464,45 +502,6 @@ layer(Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(storeLayer)), {
       }),
     60_000,
   );
-
-  /** What a browser on a keep-alive socket sees of a body: its end, a reset, or no end at all. */
-  const readOverSocket = (url: string, onFirstChunk: () => void) => {
-    // The first of end, reset or hang is the answer; a promise settles once.
-    const seen = Promise.withResolvers<{
-      status: number;
-      length: number;
-      received: number;
-      outcome: string;
-    }>();
-    const agent = new Agent({ keepAlive: true });
-    let status = 0;
-    let length = 0;
-    let received = 0;
-    const finish = (outcome: string) => {
-      clearTimeout(timer);
-      request.destroy();
-      agent.destroy();
-      seen.resolve({ status, length, received, outcome });
-    };
-    const timer = setTimeout(() => finish("hang"), 3000);
-    const request = httpGet(url, { agent, headers: { authorization: "Bearer alice" } }, (res) => {
-      status = res.statusCode ?? 0;
-      length = Number(res.headers["content-length"]);
-      res.on("data", (chunk: Buffer) => {
-        if (received === 0) {
-          res.pause();
-          onFirstChunk();
-          setTimeout(() => res.resume(), 50);
-        }
-        received += chunk.length;
-      });
-      res.on("end", () => finish("end"));
-      res.on("close", () => finish("reset"));
-      res.on("error", () => finish("reset"));
-    });
-    request.on("error", () => finish("reset"));
-    return seen.promise;
-  };
 
   it.effect("resets the socket when the file stops short after the headers went out", () =>
     Effect.gen(function* () {

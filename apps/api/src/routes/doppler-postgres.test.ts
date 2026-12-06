@@ -7,9 +7,9 @@ import { DopplerRepo, migrations, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId } from "@mend/domain";
 import { MendKeysConfig, SecretCipher } from "@mend/store";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Redacted } from "effect";
-import { SqlClient, type SqlError } from "effect/sql";
+import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-api.ts";

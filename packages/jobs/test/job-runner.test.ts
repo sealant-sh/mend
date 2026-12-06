@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import { postgresTestConfig } from "@mend/db/testing";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import {
   Cause,
   ConfigProvider,

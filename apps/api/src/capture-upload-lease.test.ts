@@ -26,7 +26,7 @@ import {
 } from "@mend/sessions";
 import { BlobStore, BlobStoreError, captureKeys, sha256Hex } from "@mend/store";
 import { buildManifest, uploadObjects } from "@mend/store/testing";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import {
   Cause,
   Deferred,

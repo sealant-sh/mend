@@ -13,7 +13,7 @@ import {
   WORKTREE_STAMP,
   type ResourceTableWrites,
 } from "@mend/sessions";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, afterEach, beforeAll, describe, expect } from "vitest";

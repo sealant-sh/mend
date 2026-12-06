@@ -221,13 +221,13 @@ const query = <A>(
 ) => Effect.flatMap(SqlClient.SqlClient, statement);
 
 const call = Effect.fn(function* (bearer: string, method: string, path: string, body?: unknown) {
-  const api = web;
-  if (api === null) throw new Error("the API is not up");
+  const current = web;
+  if (current === null) throw new Error("the API is not up");
   const context = yield* Effect.context<Layer.Success<typeof dependencies>>();
   const headers = new Headers({ authorization: `Bearer ${bearer}` });
   if (body !== undefined) headers.set("content-type", "application/json");
   const response = yield* Effect.promise(() =>
-    api.handler(
+    current.handler(
       new Request(`http://api.internal${path}`, {
         method,
         headers,

@@ -25,7 +25,7 @@ import { JobEnqueueError, JobRunner, type JobSpec } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { makeFakeSlack, SlackApiError, type FakeSlackWorkspace } from "@mend/slack/client";
 import { SecretCipher, SecretCipherError } from "@mend/store";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";

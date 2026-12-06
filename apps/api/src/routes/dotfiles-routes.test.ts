@@ -16,7 +16,6 @@ import {
 import type { DotfilesRepository } from "@mend/domain";
 import {
   DotfilesCloner,
-  type SessionEngineServices,
   LaunchActions,
   SessionCreateActions,
   ConversationActions,
@@ -145,16 +144,6 @@ const authLayer: Layer.Layer<Auth> = Layer.succeed(Auth, {
         : Option.none(),
     ),
 });
-
-type DotfilesRouteServices =
-  | Budgets
-  | DotfilesCloner
-  | UserDotfilesRepo
-  | DotfilesStore
-  | SourcePolicy
-  | ProjectAccess
-  | ProjectsRepo
-  | SessionEngineServices;
 
 /** Whose git access the probe's clone uses: an operator of a single-tenant install by default. */
 interface ClonerWorld {

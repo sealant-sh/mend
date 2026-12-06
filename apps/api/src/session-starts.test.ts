@@ -11,7 +11,7 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import type { Session } from "@mend/domain/workbench";
 import { LaunchActions } from "@mend/sessions";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import {
   Deferred,
   Effect,
@@ -136,12 +136,12 @@ const makeProcess = Effect.fn(function* (
       launchUnderWay: () => false,
     }),
   );
-  const layer = SessionStarts.layer.pipe(Layer.provide(sessionStart), Layer.provide(engine));
+  const processLayer = SessionStarts.layer.pipe(Layer.provide(sessionStart), Layer.provide(engine));
   // Its own scope and memo map: the process builds its own services and pool, as a second server
   // would, and ends when the test closes it.
   const scope = yield* Scope.make();
   const memoMap = yield* Layer.makeMemoMap;
-  const services = layer.pipe(Layer.provideMerge(repos));
+  const services = processLayer.pipe(Layer.provideMerge(repos));
   const context = yield* Layer.buildWithMemoMap(services, memoMap, scope);
   const api = {
     run: <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof services>>) =>

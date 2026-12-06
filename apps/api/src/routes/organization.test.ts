@@ -40,7 +40,7 @@ import { workspaceRuntimesReportOf } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
-import { it, TestClock, layer } from "@mend/test-ci/effect-vitest";
+import { TestClock, layer } from "@mend/test-ci/effect-vitest";
 import { Clock, Context, Effect, Layer, Option, Predicate } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
@@ -445,6 +445,14 @@ beforeEach(() => {
   organizationDefaultsStore.clear();
   runtimeChoices.clear();
   deployment.sessionRuntimes = bothRuntimes;
+});
+
+const fedora = (packages: ReadonlyArray<string>) => ({
+  mode: "family",
+  os: "fedora",
+  packages,
+  shell: "zsh",
+  services: { docker: true },
 });
 
 layer(dependencies)("organization routes", (it) => {
@@ -988,13 +996,6 @@ layer(dependencies)("organization routes", (it) => {
     );
   });
 
-  const fedora = (packages: ReadonlyArray<string>) => ({
-    mode: "family",
-    os: "fedora",
-    packages,
-    shell: "zsh",
-    services: { docker: true },
-  });
   const inheritAll = {
     workspaceImage: null,
     autoTour: null,

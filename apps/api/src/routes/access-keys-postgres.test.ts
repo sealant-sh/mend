@@ -320,12 +320,12 @@ const call = Effect.fn(function* (
   scheme = "Bearer",
 ) {
   const context = yield* Effect.context<Services>();
-  const api = web;
-  if (api === undefined) return yield* Effect.die("the API is built with the seeded world");
+  const current = web;
+  if (current === undefined) return yield* Effect.die("the API is built with the seeded world");
   const headers = new Headers({ "content-type": "application/json" });
   if (bearer !== null) headers.set("authorization", `${scheme} ${bearer}`);
   const response = yield* Effect.promise(() =>
-    api.handler(
+    current.handler(
       new Request(`${origin}/api${route}`, {
         method,
         headers,
@@ -456,6 +456,19 @@ let globex: OrganizationId;
 const project = (key: string) => ProjectId.make(`project-${key}`);
 const anaSession = SessionId.make("session-ana");
 const cleoSession = SessionId.make("session-cleo");
+
+const caller = (headers: Headers, url: string) =>
+  Effect.gen(function* () {
+    return yield* resolveUpgradeCaller({
+      auth: yield* Auth,
+      tickets: yield* UpgradeTicketsRepo,
+      organizations: yield* OrganizationMembersRepo,
+      urlBearers: { mode: "accept" },
+      headers,
+      url: new URL(url),
+      target: "tty",
+    });
+  });
 
 describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", () => {
   beforeAll(() =>
@@ -610,18 +623,6 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
         Effect.gen(function* () {
           const created = yield* createKey(ben.bearer, "forms");
           const secret = created.secret.slice(`mak_${created.key.id}_`.length);
-          const caller = (headers: Headers, url: string) =>
-            Effect.gen(function* () {
-              return yield* resolveUpgradeCaller({
-                auth: yield* Auth,
-                tickets: yield* UpgradeTicketsRepo,
-                organizations: yield* OrganizationMembersRepo,
-                urlBearers: { mode: "accept" },
-                headers,
-                url: new URL(url),
-                target: "tty",
-              });
-            });
           const inUrl = yield* caller(
             new Headers(),
             `${origin}/api/tty?session=s1&token=${encodeURIComponent(created.secret)}`,
@@ -904,8 +905,8 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
           yield* organizations.addMember(globex, fay.id, "member", null);
         });
       });
-      it.layer(Layer.effectDiscard(fayJoins()))("once Fay belongs to both", (it) => {
-        it.effect(
+      it.layer(Layer.effectDiscard(fayJoins()))("once Fay belongs to both", (withFay) => {
+        withFay.effect(
           "acts in the organization it was created in after the sign-in switches away",
           () =>
             Effect.gen(function* () {
@@ -933,7 +934,7 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
             }),
         );
 
-        it.effect(
+        withFay.effect(
           "created in B acts in B wherever any sign-in is, and a new sign-in's pin never moves it",
           () =>
             Effect.gen(function* () {
@@ -957,7 +958,7 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
             }),
         );
 
-        it.effect(
+        withFay.effect(
           "is refused listing, switching, leaving, joining and creating organizations, and changes nothing",
           () =>
             Effect.gen(function* () {
@@ -1006,7 +1007,7 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
             }),
         );
 
-        it.effect("is never pinned, however many requests it makes", () =>
+        withFay.effect("is never pinned, however many requests it makes", () =>
           Effect.gen(function* () {
             for (let request = 0; request < 3; request++) {
               yield* visibleProjects(fayKey);
@@ -1017,7 +1018,7 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
           }),
         );
 
-        it.effect(
+        withFay.effect(
           "removal from A revokes the A key; the B key, the sign-in and the device go on, and B's leaving takes the B key",
           () =>
             Effect.gen(function* () {

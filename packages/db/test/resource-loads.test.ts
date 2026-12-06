@@ -1,7 +1,7 @@
 import { PgClient } from "@effect/sql-pg";
 import { ProjectId, ResourceLoadId } from "@mend/domain";
 import { ImageDigest, presetDefinition, PresetVersion, ResourceName } from "@mend/domain/workbench";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { layer } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect } from "vitest";
