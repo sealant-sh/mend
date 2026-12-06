@@ -138,20 +138,6 @@ export interface WorkspaceStopAnswer {
   } | null;
 }
 
-/** A workspace that takes stop options: every SDK's, the older ones ignoring them. */
-interface StoppableWorkspace {
-  readonly stop: (options?: WorkspaceStopOptions) => Promise<unknown>;
-}
-
-/**
- * `workspace.stop(options)` as Mend sends it: the options exactly as given — the completion
- * attestation whole, `sealedAt` included — or no argument at all when there are none.
- */
-export const stopWith = (
-  workspace: StoppableWorkspace,
-  options: WorkspaceStopOptions | undefined,
-) => (options === undefined ? workspace.stop() : workspace.stop(options));
-
 const numberIn = (value: object, key: string): boolean =>
   key in value && typeof Reflect.get(value, key) === "number";
 

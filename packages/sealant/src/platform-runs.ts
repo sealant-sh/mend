@@ -1,12 +1,26 @@
 import type { LossReport, RunCommand, RunOptions, TimelineEntry } from "@sealant/sdk";
 import { Sealant } from "@sealant/sdk";
 import type { Harness } from "@sealant/sdk";
-import { createRunOp, getRunScrollbackOp, Runs, type RunsShape } from "@sealant/sdk/effect";
+import {
+  createRunOp,
+  getRunScrollbackOp,
+  runRecordCommands,
+  runRecordLoss,
+  runRecordTranscript,
+  Runs,
+  type RunsShape,
+} from "@sealant/sdk/effect";
 import { Duration, Effect, Scope, Stream } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
-import { type PlatformCall, toPlatformError, wrap, facadeFor } from "./platform-call.ts";
+import {
+  facadeFailureOf,
+  type PlatformCall,
+  toPlatformError,
+  wrap,
+  facadeFor,
+} from "./platform-call.ts";
 import {
   type RunChangesReading,
   runChangesOf,
@@ -124,10 +138,11 @@ const decodeBase64 = (base64: string): Uint8Array => {
 
 /** `SealantRuns` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeRuns = (call: PlatformCall): SealantRunsShape => {
-  const { asOwner, onFacade, ownerOf, env } = call;
+  const { asOwner, ownerOf, env } = call;
 
-  // The record as the SDK decodes it (typed entries) is composed on its facade alone: one facade
-  // per stream, open as long as the stream is.
+  // The record's stream and timeline as the SDK decodes them (typed entries) are composed on its
+  // facade alone: one facade per stream, open as long as the stream is. `Runs.stream` yields the
+  // wire's entries, and only the facade asks the priority provider again at each poll.
   const facadeOfOwner = Effect.flatMap(ownerOf, (ownerUserId) => facadeFor(env, ownerUserId));
   const readRun = Effect.fn("SealantRuns.readRun")((runId: string) =>
     asOwner(() => Effect.flatMap(Runs, (runs) => runs.get(runId))).pipe(Effect.map(toPlatformRun)),
@@ -177,19 +192,18 @@ export const makeRuns = (call: PlatformCall): SealantRunsShape => {
       record.timeline(options?.from === undefined ? {} : { from: options.from }),
     );
   const recordCommands = Effect.fn("SealantRuns.recordCommands")((runId: string) =>
-    onFacade((sealant) => wrap(async () => (await sealant.runs.get(runId)).record.commands())),
+    asOwner(() => runRecordCommands(runId).pipe(Effect.mapError(facadeFailureOf))),
   );
   const recordAudit = Effect.fn("SealantRuns.recordAudit")((runId: string) =>
-    onFacade((sealant) =>
-      wrap(async () => {
-        const { record } = await sealant.runs.get(runId);
-        const [commands, transcript, loss] = await Promise.all([
-          record.commands(),
-          record.transcript(),
-          record.loss(),
-        ]);
-        return { commands, transcript, loss };
-      }),
+    asOwner(() =>
+      Effect.all(
+        {
+          commands: runRecordCommands(runId),
+          transcript: runRecordTranscript(runId),
+          loss: runRecordLoss(runId),
+        },
+        { concurrency: "unbounded" },
+      ).pipe(Effect.mapError(facadeFailureOf)),
     ),
   );
   // The wire takes "pty" (verified: 150KB+ served for a live PTY run) beside stdout and stderr.

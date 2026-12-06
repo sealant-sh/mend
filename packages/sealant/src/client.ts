@@ -18,6 +18,7 @@ import {
   Runs,
   SealantApiClient,
   SealantConfig as SdkConfig,
+  SealantEvents,
   Sessions,
   setConnectedAccountDefaultOp,
   Workspaces,
@@ -243,14 +244,16 @@ export class SealantClients extends Context.Service<
       const env = yield* SealantEnv;
       const identities = yield* SealantIdentityStore;
       // The SDK's Effect services, one instance for the process: every flat call below runs on it,
-      // for whichever owner it names. Exactly these, with the SDK's config, which its composed
-      // operations (credential homes, dotfiles) read: a context captured whole here would
+      // for whichever owner it names. Exactly these, with the SDK's config and events channel,
+      // which its composed operations (credential homes, dotfiles, a workspace's create and
+      // stop, a run's record) read: a context captured whole here would
       // carry the layer's own scope and span over the caller's, and a session attached in it
       // would live as long as the server instead of as long as its caller's scope.
       const sdk: Context.Context<SdkServices> = Context.make(
         SealantApiClient,
         yield* SealantApiClient,
       ).pipe(
+        Context.add(SealantEvents, yield* SealantEvents),
         Context.add(Workspaces, yield* Workspaces),
         Context.add(Runs, yield* Runs),
         Context.add(Sessions, yield* Sessions),

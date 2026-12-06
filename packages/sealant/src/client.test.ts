@@ -15,8 +15,6 @@ import {
   runtimeDeadlineOf,
   runChangesOf,
   runtimeResourceIdOf,
-  stopWith,
-  type WorkspaceStopOptions,
   workspaceByKeyOf,
   workspaceCreateFenceOf,
   workspacePhaseOf,
@@ -313,30 +311,6 @@ describe("workspaceCreateFenceOf", () => {
     expect(fence({ id: "ws-8" })).toEqual({ kind: "found", workspaceId: "ws-8" });
     expect(fence(null)).toMatchObject({ kind: "unknown" });
     expect(fence({ cancelled: false })).toMatchObject({ kind: "unknown" });
-  });
-});
-
-describe("stopWith", () => {
-  it("hands sealant the completion attestation whole, the seal's time with it; no options, no argument", async () => {
-    const asked: Array<ReadonlyArray<unknown>> = [];
-    const workspace = {
-      stop: (...args: ReadonlyArray<unknown>) => {
-        asked.push(args);
-        return Promise.resolve(undefined);
-      },
-    };
-    const options: WorkspaceStopOptions = {
-      completion: {
-        captureN: 41,
-        epoch: 3,
-        executorId: "container-7f3a",
-        launchId: "launch:s:1:k",
-        sealedAt: "2026-09-28T00:00:11.000Z",
-      },
-    };
-    await stopWith(workspace, options);
-    await stopWith(workspace, undefined);
-    expect(asked).toEqual([[options], []]);
   });
 });
 

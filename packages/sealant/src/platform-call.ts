@@ -1,12 +1,19 @@
 import { reportStrayCall } from "@mend/telemetry";
-import type { SealantFeatures } from "@sealant/sdk";
-import { Sealant, SealantApiError, SealantBoatError, SealantError } from "@sealant/sdk";
+import type { BoatFailure, SealantFeatures } from "@sealant/sdk";
+import {
+  BOAT_FAILURE_KINDS,
+  Sealant,
+  SealantApiError,
+  SealantBoatError,
+  SealantError,
+} from "@sealant/sdk";
 import type { SealantConfig } from "@sealant/sdk";
 import {
   ActingOwner,
   Runs,
   SealantApiClient,
   type SealantConfig as SdkConfig,
+  type SealantEvents,
   Sessions,
   Workspaces,
 } from "@sealant/sdk/effect";
@@ -48,11 +55,18 @@ const strayCallContext = (): undefined => {
  * The SDK's Effect services the adapter calls, and the config its composed operations read: one
  * instance for the process, shared by every user.
  */
-export type SdkServices = SealantApiClient | SdkConfig | Workspaces | Runs | Sessions;
+export type SdkServices =
+  | SealantApiClient
+  | SdkConfig
+  | SealantEvents
+  | Workspaces
+  | Runs
+  | Sessions;
 
 /**
  * A facade acting as `ownerUserId`, at the fiber's priority (`facadeRequestPriority`), for one call:
- * closed with the scope it is made in. Only for what the SDK composes on its facade alone.
+ * closed with the scope it is made in. Only for what the SDK composes on its facade alone: a run
+ * record's decoded stream and timeline, whose polls ask a priority provider at each request.
  */
 export const facadeFor = (
   env: SealantEnvShape,
@@ -68,7 +82,7 @@ export const facadeFor = (
 /**
  * The platform as the Sealant user `ownerOf` names when each call runs: what every verb of the
  * platform services is built on. Every call runs on the process's one SDK context (`sdk`) as that
- * owner (`ActingOwner`); `onFacade` serves the verbs only the facade composes.
+ * owner (`ActingOwner`).
  */
 export interface PlatformCall {
   readonly env: SealantEnvShape;
@@ -82,10 +96,6 @@ export interface PlatformCall {
   readonly details: (
     workspaceId: string,
   ) => Effect.Effect<PlatformWorkspaceDetails, SealantPlatformError>;
-  /** A facade call as the owner: the facade is closed once `use` ends. */
-  readonly onFacade: <A>(
-    use: (sealant: Sealant) => Effect.Effect<A, SealantPlatformError, Scope.Scope>,
-  ) => Effect.Effect<A, SealantPlatformError>;
   /**
    * A process asked for as a Linux user is asked only of a control plane that reports the as-user
    * routes, as the SDK's facade asks (one answer kept five minutes), and nothing is sent otherwise.
@@ -119,14 +129,6 @@ export const makePlatformCall = (
   const details = (workspaceId: string) =>
     asOwner(() => Effect.flatMap(Workspaces, (workspaces) => workspaces.get(workspaceId)));
 
-  /** A facade call as the owner: the facade is closed once `use` ends. */
-  const onFacade = <A>(
-    use: (sealant: Sealant) => Effect.Effect<A, SealantPlatformError, Scope.Scope>,
-  ): Effect.Effect<A, SealantPlatformError> =>
-    Effect.flatMap(ownerOf, (ownerUserId) =>
-      Effect.scoped(Effect.flatMap(facadeFor(env, ownerUserId), use)),
-    );
-
   /**
    * A process asked for as a Linux user is asked only of a control plane that reports the as-user
    * routes, as the SDK's facade asks (one answer kept five minutes), and nothing is sent otherwise.
@@ -153,7 +155,7 @@ export const makePlatformCall = (
     (workspaceId: string) =>
       details(workspaceId).pipe(Effect.map(read));
 
-  return { env, sdk, ownerOf, asOwner, details, onFacade, requireProcessUserRoutes, reading };
+  return { env, sdk, ownerOf, asOwner, details, requireProcessUserRoutes, reading };
 };
 
 export const platformFailure = (code: string, message: string) =>
@@ -237,6 +239,81 @@ export const toPlatformError = (cause: unknown) => {
     message: cause instanceof Error ? cause.message : String(cause),
     ...(provider === undefined ? {} : { provider }),
     ...(cause instanceof SealantBoatError ? { boat: boatFailureOf(cause.boat) } : {}),
+    cause,
+  });
+};
+
+const nonEmptyIn = (record: object, key: string): string | undefined => {
+  const value: unknown = Reflect.get(record, key);
+  return typeof value === "string" && value !== "" ? value : undefined;
+};
+
+const stringsIn = (record: object, key: string): ReadonlyArray<string> | undefined => {
+  const value: unknown = Reflect.get(record, key);
+  return Array.isArray(value)
+    ? value.filter((item): item is string => typeof item === "string")
+    : undefined;
+};
+
+const isBoatFailure = (value: unknown): value is BoatFailure =>
+  Predicate.isObject(value) &&
+  "kind" in value &&
+  BOAT_FAILURE_KINDS.some((kind) => kind === value.kind) &&
+  "retryable" in value &&
+  typeof value.retryable === "boolean";
+
+/** The status a failure was answered with: its contract class's, else its own or its response's. */
+const answeredStatusOf = (record: object): number | undefined => {
+  const contract = contractStatusOf(record);
+  if (contract !== null) return contract;
+  const own: unknown = Reflect.get(record, "status");
+  if (typeof own === "number") return own;
+  const response: unknown = Reflect.get(record, "response");
+  const fromResponse: unknown = Predicate.isObject(response)
+    ? Reflect.get(response, "status")
+    : undefined;
+  return typeof fromResponse === "number" ? fromResponse : undefined;
+};
+
+/**
+ * A failure of the SDK's Effect operations as its Promise facade gave it (the SDK's own
+ * `toSealantError`, which it does not export). A contract error becomes a `SealantApiError` with
+ * the body's stable code, the refused account's provider and candidates, Boat's failure and the
+ * permissions a key lacks: what Mend's refusal readers (`refusedAccountOf`, a launch's Boat
+ * failure) read. A transport failure is named for what its last attempt failed with. Only the
+ * verbs that moved off the facade use it, so each fails as it did there; a Boat key report and an
+ * inference receipt, which none of them can meet, are left out.
+ */
+export const facadeFailureOf = (cause: unknown): unknown => {
+  if (cause instanceof SealantError || !Predicate.isObject(cause)) return cause;
+  const tag = tagOf(cause);
+  if (tag === null) return cause;
+  const message = cause instanceof Error ? cause.message : (nonEmptyIn(cause, "message") ?? tag);
+  const status = answeredStatusOf(cause);
+  if (tag === "SealantWaitTimeoutError") {
+    return new SealantError(message, { code: nonEmptyIn(cause, "code") ?? "wait_timeout", cause });
+  }
+  if (tag === "SealantTransportError") {
+    const last: unknown = Reflect.get(cause, "cause");
+    return new SealantApiError(message, {
+      code: (Predicate.isObject(last) ? tagOf(last) : null) ?? "transport_error",
+      ...(status === undefined ? {} : { status }),
+      cause,
+    });
+  }
+  const reason = nonEmptyIn(cause, "code");
+  const provider = nonEmptyIn(cause, "provider");
+  const candidateAccountIds = stringsIn(cause, "candidateAccountIds");
+  const missingPermissions = stringsIn(cause, "missingPermissions");
+  const boat: unknown = Reflect.get(cause, "boat");
+  return new SealantApiError(message, {
+    code: tag,
+    ...(status === undefined ? {} : { status }),
+    ...(reason === undefined ? {} : { reason }),
+    ...(provider === undefined ? {} : { provider }),
+    ...(candidateAccountIds === undefined ? {} : { candidateAccountIds }),
+    ...(isBoatFailure(boat) ? { boat } : {}),
+    ...(missingPermissions === undefined ? {} : { missingPermissions }),
     cause,
   });
 };
