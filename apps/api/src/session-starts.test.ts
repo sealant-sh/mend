@@ -11,18 +11,20 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import type { Session } from "@mend/domain/workbench";
 import { LaunchActions } from "@mend/sessions";
+import { it, layer } from "@mend/test-ci/effect-vitest";
 import {
   Deferred,
   Effect,
+  Exit,
   Fiber,
   Layer,
-  ManagedRuntime,
   Option,
   Redacted,
+  Scope,
   String as Str,
 } from "effect";
 import { SqlClient } from "effect/sql";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { SessionStart } from "./session-start.ts";
 import { SessionStarts } from "./session-starts.ts";
@@ -39,7 +41,6 @@ const pg = PgClient.layer({
 const repos = Layer.mergeAll(SessionStartsRepo.layer, SessionReposLayer).pipe(
   Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pg))),
 );
-const reposRuntime = ManagedRuntime.make(repos);
 
 const ORG = OrganizationId.make("org-northwind");
 const PROJECT = ProjectId.make("p-northwind");
@@ -56,14 +57,14 @@ type Asked =
  * One API process: `SessionStarts` over a `SessionStart` that writes the session row the engine
  * would and records each launch, and an engine whose `detach` forks past the caller.
  */
-const makeProcess = async (
+const makeProcess = Effect.fn(function* (
   options: {
     /** Making waits for this before it writes the session: a slow provision. */
     readonly madeAfter?: Deferred.Deferred<void>;
     readonly refuseMake?: boolean;
     readonly refuseLaunch?: boolean;
   } = {},
-) => {
+) {
   const asked: Asked[] = [];
   /** The span each launch ran in: its name, its trace, and the span it was parented on. */
   const launchSpans: Array<{ name: string; traceId: string; parent: string | null }> = [];
@@ -136,13 +137,25 @@ const makeProcess = async (
     }),
   );
   const layer = SessionStarts.layer.pipe(Layer.provide(sessionStart), Layer.provide(engine));
-  const runtime = ManagedRuntime.make(layer.pipe(Layer.provideMerge(repos)));
-  await runtime.runPromise(Effect.void);
-  return { runtime, asked, launchSpans };
-};
+  // Its own scope and memo map: the process builds its own services and pool, as a second server
+  // would, and ends when the test closes it.
+  const scope = yield* Scope.make();
+  const memoMap = yield* Layer.makeMemoMap;
+  const services = layer.pipe(Layer.provideMerge(repos));
+  const context = yield* Layer.buildWithMemoMap(services, memoMap, scope);
+  const api = {
+    run: <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof services>>) =>
+      effect.pipe(Effect.provideContext(context)),
+    /** A request on its own fiber, as the server runs one: it outlives the caller's. */
+    fork: <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof services>>) =>
+      Effect.forkDetach(effect.pipe(Effect.provideContext(context))),
+    close: () => Scope.close(scope, Exit.void),
+  };
+  return { api, asked, launchSpans };
+});
 
 const onDatabase = <A, E>(effect: Effect.Effect<A, E, Layer.Success<typeof repos>>) =>
-  reposRuntime.runPromise(effect.pipe(Effect.orDie));
+  effect.pipe(Effect.orDie);
 
 const startRequest = (key: string, prompt = "Fix the flaky test") =>
   new StartSessionRequest({
@@ -182,7 +195,9 @@ describe("SessionStarts (SLNT-1239)", () => {
         yield* (yield* SqlClient.SqlClient).unsafe(`CREATE DATABASE ${database}`);
       }).pipe(Effect.provide(adminLayer), Effect.scoped),
     );
-    await onDatabase(
+  });
+  const seedWorld = Effect.fn(function* () {
+    yield* onDatabase(
       Effect.gen(function* () {
         const sql = yield* SqlClient.SqlClient;
         for (const [, migration] of Object.entries(migrations).toSorted(([a], [b]) =>
@@ -201,7 +216,6 @@ describe("SessionStarts (SLNT-1239)", () => {
   });
 
   afterAll(async () => {
-    await reposRuntime.dispose();
     await Effect.runPromise(
       Effect.gen(function* () {
         yield* (yield* SqlClient.SqlClient).unsafe(
@@ -211,116 +225,138 @@ describe("SessionStarts (SLNT-1239)", () => {
     );
   });
 
-  it("makes the session and launches it on the first message in one request", async () => {
-    const { runtime, asked } = await makeProcess();
-    const key = crypto.randomUUID();
-    const session = await runtime.runPromise(
-      withStarts((starts) => starts.start(ADA, startRequest(key), null)),
-    );
-    expect(asked).toEqual([
-      { _tag: "made", sessionId: session.id },
-      { _tag: "launched", sessionId: session.id, prompt: "Fix the flaky test" },
-    ]);
-    const read = await runtime.runPromise(withStarts((starts) => starts.read(ADA, key)));
-    expect(read).toMatchObject({ key, state: "made", sessionId: session.id, failure: null });
-    await runtime.dispose();
-  });
-
-  it("makes and launches the session though the request that asked goes away (a closed tab)", async () => {
-    const madeAfter = await reposRuntime.runPromise(Deferred.make<void>());
-    const { runtime, asked } = await makeProcess({ madeAfter });
-    const key = crypto.randomUUID();
-    const request = runtime.runFork(
-      withStarts((starts) => starts.start(ADA, startRequest(key), null)),
-    );
-    // Mend has the start and is still making the session when the client goes away.
-    let state = "unknown";
-    for (let tries = 0; tries < 100 && state !== "making"; tries += 1) {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-      state = (await runtime.runPromise(withStarts((starts) => starts.read(ADA, key)))).state;
-    }
-    expect(state).toBe("making");
-    await runtime.runPromise(Fiber.interrupt(request));
-    await reposRuntime.runPromise(Deferred.succeed(madeAfter, undefined));
-    await eventually(() => asked.some((each) => each._tag === "launched"));
-    const made = asked.find((each) => each._tag === "made");
-    expect(asked).toEqual([
-      { _tag: "made", sessionId: made?.sessionId },
-      { _tag: "launched", sessionId: made?.sessionId, prompt: "Fix the flaky test" },
-    ]);
-    // A page reloaded meanwhile finds it by its key.
-    const read = await runtime.runPromise(withStarts((starts) => starts.read(ADA, key)));
-    expect(read).toMatchObject({ state: "made", sessionId: made?.sessionId });
-    await runtime.dispose();
-  });
-
-  it("launches in one span parented on the request, which joins the request's trace", async () => {
-    const { runtime, launchSpans } = await makeProcess();
-    const request = await runtime.runPromise(
+  const world = Layer.effectDiscard(seedWorld()).pipe(Layer.provideMerge(repos));
+  // Real PostgreSQL on the live clock; each test starts its own API process over it.
+  layer(world, { excludeTestServices: true })("with migrated storage", (it) => {
+    it.effect("makes the session and launches it on the first message in one request", () =>
       Effect.gen(function* () {
-        const span = yield* Effect.makeSpan("request");
-        yield* withStarts((starts) =>
-          starts.start(ADA, startRequest(crypto.randomUUID()), null),
-        ).pipe(Effect.withParentSpan(span));
-        return span;
+        const { api, asked } = yield* makeProcess();
+        const key = crypto.randomUUID();
+        const session = yield* api.run(
+          withStarts((starts) => starts.start(ADA, startRequest(key), null)),
+        );
+        expect(asked).toEqual([
+          { _tag: "made", sessionId: session.id },
+          { _tag: "launched", sessionId: session.id, prompt: "Fix the flaky test" },
+        ]);
+        const read = yield* api.run(withStarts((starts) => starts.read(ADA, key)));
+        expect(read).toMatchObject({ key, state: "made", sessionId: session.id, failure: null });
+        yield* api.close();
       }),
     );
-    await eventually(() => launchSpans.length === 1);
-    expect(launchSpans[0]?.name).toBe("mend.session.start");
-    expect(launchSpans[0]?.traceId).toBe(request.traceId);
-    await runtime.dispose();
-  });
 
-  it("starts no second session for the same key", async () => {
-    const { runtime, asked } = await makeProcess();
-    const key = crypto.randomUUID();
-    const start = withStarts((starts) => starts.start(ADA, startRequest(key), null));
-    const first = await runtime.runPromise(start);
-    const again = await runtime.runPromise(start);
-    expect(again.id).toBe(first.id);
-    expect(asked.filter((each) => each._tag === "made")).toHaveLength(1);
-    await runtime.dispose();
-  });
-
-  it("keeps why it made no session, for a page that reads the key", async () => {
-    const { runtime, asked } = await makeProcess({ refuseMake: true });
-    const key = crypto.randomUUID();
-    const refused = await runtime.runPromise(
-      withStarts((starts) => starts.start(ADA, startRequest(key), null)).pipe(Effect.flip),
+    it.effect(
+      "makes and launches the session though the request that asked goes away (a closed tab)",
+      () =>
+        Effect.gen(function* () {
+          const madeAfter = yield* Deferred.make<void>();
+          const { api, asked } = yield* makeProcess({ madeAfter });
+          const key = crypto.randomUUID();
+          const request = yield* api.fork(
+            withStarts((starts) => starts.start(ADA, startRequest(key), null)),
+          );
+          // Mend has the start and is still making the session when the client goes away.
+          let state = "unknown";
+          for (let tries = 0; tries < 100 && state !== "making"; tries += 1) {
+            yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 20)));
+            state = (yield* api.run(withStarts((starts) => starts.read(ADA, key)))).state;
+          }
+          expect(state).toBe("making");
+          yield* api.run(Fiber.interrupt(request));
+          yield* Deferred.succeed(madeAfter, undefined);
+          yield* Effect.promise(() =>
+            eventually(() => asked.some((each) => each._tag === "launched")),
+          );
+          const made = asked.find((each) => each._tag === "made");
+          expect(asked).toEqual([
+            { _tag: "made", sessionId: made?.sessionId },
+            { _tag: "launched", sessionId: made?.sessionId, prompt: "Fix the flaky test" },
+          ]);
+          // A page reloaded meanwhile finds it by its key.
+          const read = yield* api.run(withStarts((starts) => starts.read(ADA, key)));
+          expect(read).toMatchObject({ state: "made", sessionId: made?.sessionId });
+          yield* api.close();
+        }),
     );
-    expect(refused._tag).toBe("NotFound");
-    expect(asked).toEqual([]);
-    const read = await runtime.runPromise(withStarts((starts) => starts.read(ADA, key)));
-    expect(read).toMatchObject({
-      state: "failed",
-      sessionId: null,
-      failure: "The project isn't there any more.",
-    });
-    await runtime.dispose();
-  });
 
-  it("ends a session whose launch was refused, so it never reads Starting for good", async () => {
-    const { runtime, asked } = await makeProcess({ refuseLaunch: true });
-    const session = await runtime.runPromise(
-      withStarts((starts) => starts.start(ADA, startRequest(crypto.randomUUID()), null)),
+    it.effect("launches in one span parented on the request, which joins the request's trace", () =>
+      Effect.gen(function* () {
+        const { api, launchSpans } = yield* makeProcess();
+        const request = yield* api.run(
+          Effect.gen(function* () {
+            const span = yield* Effect.makeSpan("request");
+            yield* withStarts((starts) =>
+              starts.start(ADA, startRequest(crypto.randomUUID()), null),
+            ).pipe(Effect.withParentSpan(span));
+            return span;
+          }),
+        );
+        yield* Effect.promise(() => eventually(() => launchSpans.length === 1));
+        expect(launchSpans[0]?.name).toBe("mend.session.start");
+        expect(launchSpans[0]?.traceId).toBe(request.traceId);
+        yield* api.close();
+      }),
     );
-    expect(asked).toEqual([
-      { _tag: "made", sessionId: session.id },
-      {
-        _tag: "settled",
-        sessionId: session.id,
-        message: "Too many sessions are starting at once.",
-      },
-    ]);
-    await runtime.dispose();
-  });
 
-  it("is one person's: another reads nothing by the same key", async () => {
-    const { runtime } = await makeProcess();
-    const key = crypto.randomUUID();
-    await runtime.runPromise(withStarts((starts) => starts.start(ADA, startRequest(key), null)));
-    const read = await runtime.runPromise(withStarts((starts) => starts.read(BOB, key)));
-    expect(read).toMatchObject({ state: "unknown", sessionId: null, failure: null });
-    await runtime.dispose();
+    it.effect("starts no second session for the same key", () =>
+      Effect.gen(function* () {
+        const { api, asked } = yield* makeProcess();
+        const key = crypto.randomUUID();
+        const start = withStarts((starts) => starts.start(ADA, startRequest(key), null));
+        const first = yield* api.run(start);
+        const again = yield* api.run(start);
+        expect(again.id).toBe(first.id);
+        expect(asked.filter((each) => each._tag === "made")).toHaveLength(1);
+        yield* api.close();
+      }),
+    );
+
+    it.effect("keeps why it made no session, for a page that reads the key", () =>
+      Effect.gen(function* () {
+        const { api, asked } = yield* makeProcess({ refuseMake: true });
+        const key = crypto.randomUUID();
+        const refused = yield* api.run(
+          withStarts((starts) => starts.start(ADA, startRequest(key), null)).pipe(Effect.flip),
+        );
+        expect(refused._tag).toBe("NotFound");
+        expect(asked).toEqual([]);
+        const read = yield* api.run(withStarts((starts) => starts.read(ADA, key)));
+        expect(read).toMatchObject({
+          state: "failed",
+          sessionId: null,
+          failure: "The project isn't there any more.",
+        });
+        yield* api.close();
+      }),
+    );
+
+    it.effect("ends a session whose launch was refused, so it never reads Starting for good", () =>
+      Effect.gen(function* () {
+        const { api, asked } = yield* makeProcess({ refuseLaunch: true });
+        const session = yield* api.run(
+          withStarts((starts) => starts.start(ADA, startRequest(crypto.randomUUID()), null)),
+        );
+        expect(asked).toEqual([
+          { _tag: "made", sessionId: session.id },
+          {
+            _tag: "settled",
+            sessionId: session.id,
+            message: "Too many sessions are starting at once.",
+          },
+        ]);
+        yield* api.close();
+      }),
+    );
+
+    it.effect("is one person's: another reads nothing by the same key", () =>
+      Effect.gen(function* () {
+        const { api } = yield* makeProcess();
+        const key = crypto.randomUUID();
+        yield* api.run(withStarts((starts) => starts.start(ADA, startRequest(key), null)));
+        const read = yield* api.run(withStarts((starts) => starts.read(BOB, key)));
+        expect(read).toMatchObject({ state: "unknown", sessionId: null, failure: null });
+        yield* api.close();
+      }),
+    );
   });
 });
