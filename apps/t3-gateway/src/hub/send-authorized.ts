@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { selectionMatches, proposedPlanContentOf } from "@mend/domain/workbench";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
+import * as Result from "effect/Result";
 
 import {
   optionsChangeOf,
@@ -149,12 +149,16 @@ export const makeAuthorizedSends = (
             if (asked._tag === "Refused") return yield* refused(asked.reason);
             const normalized =
               catalog !== null &&
-              Exit.isSuccess(catalog) &&
+              Result.isSuccess(catalog) &&
               nextLaunchModelOf(thread, asked) !== thread.runningModel
                 ? withEffortTaken(
                     thread,
                     asked,
-                    effortsTakenBy(catalog.value, thread.harness, nextLaunchModelOf(thread, asked)),
+                    effortsTakenBy(
+                      catalog.success,
+                      thread.harness,
+                      nextLaunchModelOf(thread, asked),
+                    ),
                   )
                 : asked;
             const retrySelection = turnSelectionOfOptions({
@@ -198,13 +202,13 @@ export const makeAuthorizedSends = (
             if (asked._tag === "Refused") return yield* refused(asked.reason);
             const normalized =
               catalog !== null &&
-              Exit.isSuccess(catalog) &&
+              Result.isSuccess(catalog) &&
               nextLaunchModelOf(options, asked) !== options.runningModel
                 ? withEffortTaken(
                     options,
                     asked,
                     effortsTakenBy(
-                      catalog.value,
+                      catalog.success,
                       options.harness,
                       nextLaunchModelOf(options, asked),
                     ),

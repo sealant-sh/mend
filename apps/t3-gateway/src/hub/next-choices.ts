@@ -1,7 +1,7 @@
 import type { ModelSelection } from "@mend/t3-contracts";
 import * as Effect from "effect/Effect";
-import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
+import * as Result from "effect/Result";
 
 import { MAX_IMAGES_PER_MESSAGE, MAX_IMAGE_BYTES_PER_MESSAGE } from "../images.ts";
 import {
@@ -92,7 +92,7 @@ export const makeNextChoices = (
         source === null ||
         selection.model === threadModelOptionsOf(source).runningModel
         ? Effect.succeed(null)
-        : Effect.exit(mend.listHarnessModels(session.deviceToken));
+        : Effect.result(mend.listHarnessModels(session.deviceToken));
     });
   const keepNextChoices = (
     sessionId: string,
@@ -114,7 +114,7 @@ export const makeNextChoices = (
       let change = asked;
       const model = nextLaunchModelOf(thread, asked);
       if (model !== thread.runningModel) {
-        if (catalog === null || Exit.isFailure(catalog)) {
+        if (catalog === null || Result.isFailure(catalog)) {
           return yield* refused(
             "The gateway could not read Mend's model catalog, so nothing changed. Try again.",
           );
@@ -122,7 +122,7 @@ export const makeNextChoices = (
         change = withEffortTaken(
           thread,
           asked,
-          effortsTakenBy(catalog.value, thread.harness, model),
+          effortsTakenBy(catalog.success, thread.harness, model),
         );
       }
       if (keeper === null) {

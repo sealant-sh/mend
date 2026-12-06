@@ -31,7 +31,8 @@ import {
   type ThreadImage,
   type ThreadImageSkip,
 } from "@mend/slack";
-import { Effect } from "effect";
+import { exitUnlessInterrupted } from "@mend/telemetry";
+import { Cause, Effect } from "effect";
 
 import { type Actor } from "./access.ts";
 import type { SlackRunnerContext } from "./slack-runner-context.ts";
@@ -453,10 +454,10 @@ export const makeSlackRunnerThreads = (
   ) {
     const stoppedByEngine = yield* launchActions
       .stopSession(session.id, { kind: "person", userId })
-      .pipe(Effect.exit);
+      .pipe(exitUnlessInterrupted);
     if (stoppedByEngine._tag === "Failure") {
       yield* Effect.logWarning("slack runner: the switched session was not stopped").pipe(
-        Effect.annotateLogs({ sessionId: session.id, cause: String(stoppedByEngine.cause) }),
+        Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(stoppedByEngine.cause) }),
       );
       return yield* whisper(token, mention, earlierNotStopped);
     }

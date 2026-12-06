@@ -1,4 +1,4 @@
-import { Cause, Effect } from "effect";
+import { Cause, Effect, Exit } from "effect";
 
 /**
  * In Effect 4 a forked fiber that fails logs nothing, so a dead poller looks like a quiet one
@@ -85,3 +85,18 @@ export const catchUnlessInterrupted =
     Effect.catchCause(self, (cause) =>
       Cause.hasInterruptsOnly(cause) ? Effect.interrupt : f(cause),
     );
+
+/**
+ * `Effect.exit`, except that an interrupt passes through: for code that reads how an attempt
+ * ended (a failure or a defect alike) and goes on, but must still stop when it is stopped. Where
+ * only typed errors are an answer and a defect should fail the caller, use `Effect.result`. A
+ * caller that goes on after a defect logs it, with `Cause.pretty`, so the bug is still seen.
+ */
+export const exitUnlessInterrupted = <A, E, R>(
+  self: Effect.Effect<A, E, R>,
+): Effect.Effect<Exit.Exit<A, E>, never, R> =>
+  Effect.flatMap(Effect.exit(self), (exit) =>
+    Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)
+      ? Effect.interrupt
+      : Effect.succeed(exit),
+  );

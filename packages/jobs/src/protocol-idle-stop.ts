@@ -24,8 +24,8 @@ import {
 } from "@mend/domain/workbench";
 import { type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
-import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Clock, Config, Duration, Effect, Layer } from "effect";
+import { catchUnlessInterrupted, exitUnlessInterrupted } from "@mend/telemetry";
+import { Cause, Clock, Config, Duration, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { makeTerminalOutput } from "./terminal-output.ts";
@@ -172,11 +172,11 @@ export class ProtocolIdleStop extends Context.Service<
         }
         const retryBefore = new Date(nowMs - Duration.toMillis(IDLE_STOP_CLAIM_RETRY));
         if (!(yield* sessionLifecycle.claimIdleStop(session.id, retryBefore))) return false;
-        const stopped = yield* launchActions.stop(session.id, summary).pipe(Effect.exit);
+        const stopped = yield* launchActions.stop(session.id, summary).pipe(exitUnlessInterrupted);
         if (stopped._tag === "Failure") {
           yield* sessionLifecycle.releaseIdleStop(session.id);
           yield* Effect.logWarning("protocol idle stop: the stop failed").pipe(
-            Effect.annotateLogs({ sessionId: session.id, cause: String(stopped.cause) }),
+            Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(stopped.cause) }),
           );
           return false;
         }

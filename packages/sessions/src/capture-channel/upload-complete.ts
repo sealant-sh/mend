@@ -51,18 +51,20 @@ export const makeUploadComplete = (session: SessionContext) => {
       partNumber: part.part_number,
       etag: part.etag,
     }));
-    // Any failure that is not the write-once refusal aborts the upload before the 500, so
-    // the executor's retry starts from fresh URLs rather than an upload in an unknown state.
+    // A completion that did not finish aborts the upload before the 500, whether it failed,
+    // died or was interrupted, so the executor's retry starts from fresh URLs rather than an
+    // upload in an unknown state. The write-once refusal is an answer, not a failure: it keeps
+    // the upload as the bucket left it.
     const outcome = yield* blobs.completeMultipart(input.key, input.upload_id, parts).pipe(
-      Effect.catch((error) =>
+      Effect.onError(() =>
         blobs.abortMultipart(input.key, input.upload_id).pipe(
           Effect.ignore({
             log: "Debug",
             message: "upload complete: abort multipart failed; skipped",
           }),
-          Effect.andThen(storeError("completing a multipart upload", input.key)(error)),
         ),
       ),
+      Effect.catch(storeError("completing a multipart upload", input.key)),
     );
     if (!outcome.written) {
       return yield* new CaptureRouteError({

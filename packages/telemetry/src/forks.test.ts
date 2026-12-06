@@ -1,7 +1,7 @@
 import { Cause, Effect, Exit, Fiber, Logger, Option } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { logFailure, logFailureByName, survivePass } from "./forks.ts";
+import { exitUnlessInterrupted, logFailure, logFailureByName, survivePass } from "./forks.ts";
 
 /** Runs `self`, answering its exit and each line it logged as `level message`. */
 const run = <A, E>(self: Effect.Effect<A, E>) => {
@@ -99,5 +99,33 @@ describe("a loop that recovers every failure", () => {
     );
     expect(Option.isSome(stopped)).toBe(true);
     expect(handled).toBe(0);
+  });
+});
+
+describe("how an attempt ended, unless it was interrupted", () => {
+  it("answers a failure and a defect alike, as Effect.exit does", async () => {
+    const failed = await Effect.runPromise(exitUnlessInterrupted(Effect.fail("refused")));
+    expect(Exit.isFailure(failed) && Cause.hasFails(failed.cause)).toBe(true);
+    const died = await Effect.runPromise(exitUnlessInterrupted(Effect.die(new Error("boom"))));
+    expect(Exit.isFailure(died) && Cause.hasDies(died.cause)).toBe(true);
+    const done = await Effect.runPromise(exitUnlessInterrupted(Effect.succeed(1)));
+    expect(Exit.isSuccess(done) && done.value).toBe(1);
+  });
+
+  it("passes an interrupt through instead of answering it", async () => {
+    let after = false;
+    const exit = await Effect.runPromise(
+      Effect.exit(
+        exitUnlessInterrupted(Effect.interrupt).pipe(
+          Effect.tap(() =>
+            Effect.sync(() => {
+              after = true;
+            }),
+          ),
+        ),
+      ),
+    );
+    expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+    expect(after).toBe(false);
   });
 });

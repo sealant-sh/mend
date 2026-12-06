@@ -110,7 +110,7 @@ const repoLayer = Layer.effect(
     });
   }),
 ).pipe(Layer.provideMerge(actualRepoLayer));
-type GateAt = "head" | "presign" | "part" | "create";
+type GateAt = "head" | "presign" | "part" | "create" | "complete";
 let abortFails = false;
 let gateAt: GateAt | null = null;
 let gateAllAt: GateAt | null = null;
@@ -150,6 +150,8 @@ const blobs = Layer.effect(
       presignPart: (key, upload, part, ttl, size) =>
         actual.presignPart(key, upload, part, ttl, size).pipe(Effect.tap(() => pause("part"))),
       createMultipart: (key) => actual.createMultipart(key).pipe(Effect.tap(() => pause("create"))),
+      completeMultipart: (key, upload, parts) =>
+        pause("complete").pipe(Effect.andThen(actual.completeMultipart(key, upload, parts))),
       abortMultipart: (key, upload) =>
         abortFails
           ? Effect.fail(
@@ -447,6 +449,45 @@ describe.skipIf(postgres.skip)("upload publication with real PostgreSQL leases",
             yield* Fiber.await(completion);
           }
         }),
+    );
+
+    it.effect("aborts the multipart upload when its completion is interrupted", () =>
+      Effect.gen(function* () {
+        const at = yield* setup(false);
+        const answer = yield* at.api.uploadUrls({
+          worktree_id: at.worktreeId,
+          epoch: at.epoch,
+          keys: [at.key],
+          sizes: { [at.key]: 32 },
+        });
+        const plan = answer.multipart[at.key];
+        if (plan === undefined) return expect.fail("a 32-byte key is uploaded in parts");
+        gateAt = "complete";
+        const completion = yield* Effect.forkChild(
+          at.api.uploadComplete({
+            worktree_id: at.worktreeId,
+            epoch: at.epoch,
+            key: at.key,
+            upload_id: plan.upload_id,
+            parts: plan.part_urls.map((_, index) => ({
+              part_number: index + 1,
+              etag: `"part-${index + 1}"`,
+            })),
+          }),
+        );
+        try {
+          yield* Deferred.await(entered);
+          expect(yield* opens(at.worktreeId)).toHaveLength(1);
+          yield* Fiber.interrupt(completion);
+          const exit = yield* Fiber.await(completion);
+          expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
+          expect(aborted).toEqual([plan.upload_id]);
+          expect(yield* opens(at.worktreeId)).toEqual([]);
+        } finally {
+          yield* Deferred.succeed(resume, undefined);
+          yield* Fiber.await(completion);
+        }
+      }),
     );
 
     it.effect("registers multipart cleanup even when interrupted while creation settles", () =>

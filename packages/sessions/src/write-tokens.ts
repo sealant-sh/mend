@@ -21,7 +21,8 @@
  * `maxPending` (the oldest lapse first, and lapse regardless). Nothing here logs a token.
  */
 
-import { Duration, Effect, Exit } from "effect";
+import { catchUnlessInterrupted } from "@mend/telemetry";
+import { Cause, Duration, Effect } from "effect";
 
 export interface WriteTokens {
   /** A write's ticket (by its key) opens. */
@@ -70,9 +71,20 @@ export const makeWriteTokens = (deps: {
   const pending = new Map<string, number>();
   let sweeping = false;
 
-  /** One try; a failure or a defect alike reads as not revoked. */
+  /**
+   * One try; a failure reads as not revoked, and is logged: the store's revoke has no typed
+   * failure, so whatever stopped it is a defect someone should see. An interrupt is the owner
+   * stopping, and passes through.
+   */
   const tryRevoke = (token: string) =>
-    deps.revoke(token).pipe(Effect.exit, Effect.map(Exit.isSuccess));
+    deps.revoke(token).pipe(
+      Effect.as(true),
+      catchUnlessInterrupted((cause) =>
+        Effect.logWarning("write tokens: a revocation failed · tried again later", {
+          cause: Cause.pretty(cause),
+        }).pipe(Effect.as(false)),
+      ),
+    );
 
   /** Lapsed tokens need nothing more; past the cap, the oldest go first (they lapse first). */
   const prune = () => {

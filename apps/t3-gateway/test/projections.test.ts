@@ -25,10 +25,10 @@ const withGateway = <A, E, R>(test: (mend: FakeMend) => Effect.Effect<A, E, R>) 
     );
   });
 
-/** Hubs that close a moment after their last holder lets go. */
+/** Hubs that close a moment after their last holder lets go. The test yields only `Projections`. */
 const projectionsOver = (mendUrl: URL) =>
   Projections.layer.pipe(
-    Layer.provideMerge(
+    Layer.provide(
       Layer.mergeAll(
         MendClientFetchLayer,
         GatewayStateLayer,
@@ -36,7 +36,7 @@ const projectionsOver = (mendUrl: URL) =>
         Socket.layerWebSocketConstructorGlobal,
       ),
     ),
-    Layer.provideMerge(
+    Layer.provide(
       Layer.succeed(GatewayConfig)({
         mendUrl,
         host: "127.0.0.1",

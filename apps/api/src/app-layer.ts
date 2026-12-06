@@ -260,7 +260,7 @@ import {
   ServiceHost,
   PageCheckWorker,
   SessionPages,
-  SessionEngineLayer as SessionEngineBaseLive,
+  SessionEngineLayer as SessionEngineBaseLayer,
   SessionScopeRegistry,
   ProjectLocalWorktrees,
   SessionChannelNetworkHost,
@@ -636,7 +636,7 @@ const EngineLeaseLayer = EngineLease.layer.pipe(
     }),
   ),
 );
-const SessionEngineLayer = SessionEngineBaseLive.pipe(
+const SessionEngineLayer = SessionEngineBaseLayer.pipe(
   Layer.provide(EngineLeaseLayer),
   // docs/adr/0002, "Stop drains, then terminates": MEND_CAPTURE_DRAIN_STALL_SECONDS,
   // MEND_EXECUTOR_MAX_SECONDS and the planning margins.
@@ -1131,12 +1131,15 @@ const overPlatform = <A, E, R>(upper: Layer.Layer<A, E, R>) =>
 /** Which halves this process runs (`web` predates the api/web split: HTTP, no workers). */
 export type MendMode = "all" | "api" | "worker";
 
-/** MEND_MODE, read once: by the root and by telemetry's service name. Anything else is `all`. */
+/**
+ * MEND_MODE, read once: by the root and by telemetry's service name. Unset, it is `all`; a value
+ * that names no mode (`workr`) refuses to start, rather than running every half unasked.
+ */
 export const MendModeConfig: Config.Config<MendMode> = Config.schema(
   Schema.Literals(["all", "api", "worker", "web"]),
   "MEND_MODE",
 ).pipe(
-  Config.orElse(() => Config.succeed("all" as const)),
+  Config.withDefault("all" as const),
   Config.map((mode) => (mode === "web" ? "api" : mode)),
 );
 

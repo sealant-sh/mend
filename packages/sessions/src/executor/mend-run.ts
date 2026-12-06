@@ -137,8 +137,19 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
             "Mend could not finish the stopped Executor backup. Executor stays stopped; upgrade did not replace it.",
           ),
       });
+    /** `body` under the organization's Executor lock; a database that cannot give one refuses. */
+    const locked = <A, E, R>(organizationId: OrganizationId, body: Effect.Effect<A, E, R>) =>
+      instances
+        .withLock(organizationId, body)
+        .pipe(
+          Effect.catchTag("StorageUnavailable", () =>
+            Effect.fail(
+              failure("Mend could not reach its database to change this Executor. Try again."),
+            ),
+          ),
+        );
     const act = (organizationId: OrganizationId, action: typeof ExecutorManagedAction.Type) =>
-      instances.withLock(
+      locked(
         organizationId,
         Effect.gen(function* () {
           if (reason !== null) return yield* failure(reason);
@@ -383,7 +394,7 @@ const make: Effect.Effect<MendRunExecutor["Service"], Config.ConfigError, Depend
       };
     });
     const link = (organizationId: OrganizationId, userId: string) =>
-      instances.withLock(
+      locked(
         organizationId,
         Effect.gen(function* () {
           const row = yield* instances.get(organizationId);
