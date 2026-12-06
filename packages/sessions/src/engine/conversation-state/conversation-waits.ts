@@ -72,6 +72,7 @@ import {
   type MendKeys,
   type AgentBridge,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Context, Layer } from "effect";
 
 import { type AccessPolicyStore } from "../../access-policy.ts";
@@ -225,7 +226,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
         );
         yield* announceWait(sessionId);
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: the waiting line was not said").pipe(
             Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
           ),
@@ -277,7 +278,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
         yield* protocolHost.detachForHandOver(agent.id, to === "protocol");
       } else if (agent.kind === "agent-protocol") {
         yield* protocolHost.detach(agent.id);
-        yield* conversations.cancelOpenForProcess(agent.id);
+        yield* conversations.cancelOpenForProcess(agent.id).pipe(Effect.orDie);
       }
     });
 

@@ -30,7 +30,11 @@ import {
   type SessionsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
-import { type Project, type Session } from "@mend/domain/workbench";
+import {
+  type Project,
+  type Session,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
@@ -41,6 +45,7 @@ import {
   SealantProcesses,
 } from "@mend/sealant";
 import { harnessHomePathOf, type DeploymentConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Context, Layer, type Scope } from "effect";
 
 import {
@@ -151,7 +156,13 @@ export interface AgentMemoryDeliveryShape {
     project: Project,
     workspace: WorkspaceRef,
     as?: PersonDelivery,
-  ) => Effect.Effect<void, SealantPlatformError | WorkspaceFileError | AgentMemoryDeliveryError>;
+  ) => Effect.Effect<
+    void,
+    | SealantPlatformError
+    | WorkspaceFileError
+    | AgentMemoryDeliveryError
+    | HistoryAdmissionRefusedError
+  >;
 }
 
 /** Agent memory: delivered into a workspace for its agents, and handed over from an executor before it ends. */
@@ -465,7 +476,7 @@ export class AgentMemoryDelivery extends Context.Service<
                     "suspend",
                   ),
             ),
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: agent memory · forced capture failed").pipe(
                 Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
               ),

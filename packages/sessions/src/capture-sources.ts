@@ -129,13 +129,13 @@ export class CaptureSources extends Context.Service<
         for (const source of wanted) {
           const result = yield* archive(source.command, source.args, source.cwd).pipe(
             Effect.flatMap((bytes) => publish(worktreeId, epoch, bytes)),
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logWarning("capture sources: source left out of the plan")
                 .pipe(
                   Effect.annotateLogs({
                     name: source.name,
                     path: source.cwd,
-                    cause: String(cause),
+                    cause: String(error),
                   }),
                 )
                 .pipe(Effect.as(null)),

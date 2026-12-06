@@ -17,7 +17,7 @@ import {
   type SignIn,
 } from "@mend/db";
 import type { QueuedSessionId } from "@mend/domain";
-import { logFailure } from "@mend/telemetry";
+import { catchUnlessInterrupted, logFailure } from "@mend/telemetry";
 import { Cause, Context, DateTime, Duration, Effect, Layer, Result, Schema, Scope } from "effect";
 
 import { type ProjectRefusal, type Actor, ProjectAccess } from "./access.ts";
@@ -120,7 +120,7 @@ const make: Effect.Effect<
     },
     (effect, row) =>
       effect.pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("queued session: the start failed").pipe(
             Effect.annotateLogs({ queuedSessionId: row.id, cause: Cause.pretty(cause) }),
             Effect.andThen(
@@ -285,7 +285,7 @@ const make: Effect.Effect<
     }
     yield* repo.forgetStarted(new Date(bootedAt.getTime() - Duration.toMillis(STARTED_KEPT)));
   }).pipe(
-    Effect.catchCause((cause) =>
+    catchUnlessInterrupted((cause) =>
       Effect.logWarning("queued sessions: the sweep after a restart failed").pipe(
         Effect.annotateLogs({ cause: Cause.pretty(cause) }),
       ),

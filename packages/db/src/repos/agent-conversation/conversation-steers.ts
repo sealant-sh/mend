@@ -11,6 +11,7 @@ import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import { agentTurns, agentTurnSteers } from "../../schema/workbench.ts";
 import {
   type AdmitTurnSteerInput,
@@ -70,7 +71,9 @@ export interface ConversationSteersRepoShape {
     processId: SessionProcessId,
   ) => Effect.Effect<AgentTurnSteer>;
   /** A restart ends the process's steers left Sending as Unknown: they are never re-sent. */
-  readonly recoverSendingSteers: (processId: SessionProcessId) => Effect.Effect<void>;
+  readonly recoverSendingSteers: (
+    processId: SessionProcessId,
+  ) => Effect.Effect<void, StorageUnavailable>;
 }
 
 /** Steers sent into a running turn: admitted, queued, taken, settled or withdrawn, and the ones a restart left sending. */
@@ -100,7 +103,7 @@ export class ConversationSteersRepo extends Context.Service<
     });
     const admitTurnSteer = Effect.fnUntraced(function* (input: AdmitTurnSteerInput) {
       const clientSteerId = input.clientSteerId?.toLowerCase() ?? null;
-      const turn = yield* byTurnId(input.turnId);
+      const turn = yield* byTurnId(input.turnId).pipe(Effect.orDie);
       if (turn === null) return yield* new AgentTurnNotFoundError({ turnId: input.turnId });
       const admitted = yield* db
         .transaction((tx) =>
@@ -305,10 +308,9 @@ export class ConversationSteersRepo extends Context.Service<
             eq(agentTurnSteers.processId, processId),
           ),
         )
-        .returning({ sessionId: agentTurnSteers.sessionId })
-        .pipe(Effect.orDie);
+        .returning({ sessionId: agentTurnSteers.sessionId });
       for (const sessionId of new Set(rows.map((row) => row.sessionId))) yield* notify(sessionId);
-    });
+    }, failTransientStorage("ConversationSteersRepo.recoverSendingSteers"));
     return ConversationSteersRepo.of({
       steerByClientId,
       admitTurnSteer,

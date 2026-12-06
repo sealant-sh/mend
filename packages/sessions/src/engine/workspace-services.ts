@@ -6,6 +6,7 @@ import {
   ServiceStartProgress,
   type ServiceView,
   type SessionProcessKind,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import { SealantPlatformError } from "@mend/sealant";
 import { Effect, Deferred, Duration, Schedule } from "effect";
@@ -48,7 +49,8 @@ export type PlanFailure =
   | SealantPlatformError
   | EngineRefusal
   | ServiceBindError
-  | ServiceStartError;
+  | ServiceStartError
+  | HistoryAdmissionRefusedError;
 
 export type PlanRefusal = "stopped" | "taken" | "claim-lost";
 

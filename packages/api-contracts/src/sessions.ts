@@ -762,6 +762,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
         PastedImageRejected,
         SessionNotLive,
         RemovalInProgress,
+        HistoryAdmissionRefusedError,
       ],
     }),
   )
@@ -919,7 +920,14 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
     HttpApiEndpoint.post("openShell", "/sessions/:id/shell", {
       params: { id: SessionId },
       success: SessionProcess,
-      error: [NotFound, SessionNotSteerable, SessionNotLive, StoreFailure, RemovalInProgress],
+      error: [
+        NotFound,
+        SessionNotSteerable,
+        SessionNotLive,
+        StoreFailure,
+        RemovalInProgress,
+        HistoryAdmissionRefusedError,
+      ],
     }),
   )
   .add(
@@ -950,7 +958,14 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
         browserScheme: Schema.optional(ServiceBrowserScheme),
       }),
       success: ServiceView,
-      error: [NotFound, SessionNotSteerable, SessionNotLive, StoreFailure, RemovalInProgress],
+      error: [
+        NotFound,
+        SessionNotSteerable,
+        SessionNotLive,
+        StoreFailure,
+        RemovalInProgress,
+        HistoryAdmissionRefusedError,
+      ],
     }),
   )
   .add(
@@ -967,7 +982,14 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
         startId: Schema.optional(ServiceStartId),
       }),
       success: ServiceView,
-      error: [NotFound, SessionNotSteerable, SessionNotLive, StoreFailure, RemovalInProgress],
+      error: [
+        NotFound,
+        SessionNotSteerable,
+        SessionNotLive,
+        StoreFailure,
+        RemovalInProgress,
+        HistoryAdmissionRefusedError,
+      ],
     }),
   )
   .add(
@@ -989,6 +1011,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
         ServiceSetupFailed,
         ServiceStartUnderWay,
         RemovalInProgress,
+        HistoryAdmissionRefusedError,
       ],
     }),
   )
@@ -1272,7 +1295,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       params: { id: SessionId },
       payload: CheckpointRequest,
       success: Checkpoint,
-      error: [NotFound, StoreFailure, RemovalInProgress],
+      error: [NotFound, StoreFailure, RemovalInProgress, HistoryAdmissionRefusedError],
     }),
   )
   .add(
@@ -1301,6 +1324,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
         SessionMovedOn,
         SessionAgentLive,
         RemovalInProgress,
+        HistoryAdmissionRefusedError,
       ],
     }),
   )
@@ -1319,7 +1343,13 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       params: { id: SessionId },
       payload: ResumeRequest,
       success: Session,
-      error: [NotFound, SessionNotSteerable, StoreFailure, RemovalInProgress],
+      error: [
+        NotFound,
+        SessionNotSteerable,
+        StoreFailure,
+        RemovalInProgress,
+        HistoryAdmissionRefusedError,
+      ],
     }),
   )
   .add(
@@ -1329,7 +1359,14 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       params: { id: SessionId },
       payload: HandoffRequest,
       success: Session,
-      error: [NotFound, SessionNotSteerable, StoreFailure, HandoffUnsupported, RemovalInProgress],
+      error: [
+        NotFound,
+        SessionNotSteerable,
+        StoreFailure,
+        HandoffUnsupported,
+        RemovalInProgress,
+        HistoryAdmissionRefusedError,
+      ],
     }),
   )
   .add(

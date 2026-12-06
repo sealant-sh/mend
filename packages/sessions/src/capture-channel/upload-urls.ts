@@ -5,6 +5,7 @@ import {
   isCaptureObjectKey,
   storedObjectProblem,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Option } from "effect";
 
 import { MINTED_KEYS_REMEMBERED, sumOf } from "./channel-state.ts";
@@ -426,7 +427,7 @@ export const makeUploadUrls = (session: SessionContext) => {
                     opened.kind === "exists" || published
                       ? Effect.void
                       : blobs.abortMultipart(plan.key, opened.uploadId).pipe(
-                          Effect.catchCause((cause) =>
+                          catchUnlessInterrupted((cause) =>
                             Effect.logWarning(
                               "capture channel: incomplete multipart upload could not be aborted",
                             ).pipe(

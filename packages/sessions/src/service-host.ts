@@ -409,11 +409,14 @@ export class ServiceHost extends Context.Service<
             Effect.catch(() => Effect.succeed(null)),
             // The edge of a host bridge: its callers chain it unawaited, so a rejection here would
             // end the process (e2e8 F8). Anything else is said with its cause, then the same null.
+            // An interrupt here is the runtime shutting down: the same null, never a rejection.
             Effect.catchCause((cause) =>
-              Effect.logError("service host: a UDP forward could not be dialled").pipe(
-                Effect.annotateLogs({ workspaceId, workspacePort, cause: Cause.pretty(cause) }),
-                Effect.as(null),
-              ),
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.succeed(null)
+                : Effect.logError("service host: a UDP forward could not be dialled").pipe(
+                    Effect.annotateLogs({ workspaceId, workspacePort, cause: Cause.pretty(cause) }),
+                    Effect.as(null),
+                  ),
             ),
           ),
         );

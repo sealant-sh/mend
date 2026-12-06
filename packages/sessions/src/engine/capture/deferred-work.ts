@@ -10,7 +10,7 @@ import { holdsWorkspace, isWakeShell } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { forkSealantAwaited, forkSealantBackground } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
-import { inOwnTrace } from "@mend/telemetry";
+import { catchUnlessInterrupted, inOwnTrace } from "@mend/telemetry";
 import { Effect, Duration, Cause, Deferred, Fiber, Exit, Context, Layer, Scope } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
@@ -311,7 +311,7 @@ export class DeferredWork extends Context.Service<DeferredWork, DeferredWorkShap
               }
               return forkSealantBackground(
                 next(reading).pipe(
-                  Effect.catchCause((cause) =>
+                  catchUnlessInterrupted((cause) =>
                     Effect.logWarning(
                       "session engine: work deferred to the final flush failed",
                     ).pipe(

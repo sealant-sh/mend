@@ -19,6 +19,7 @@ import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import { agentItems, agentTurns, agentTurnSteers } from "../../schema/workbench.ts";
 import {
   type AgentTaskActivity,
@@ -44,7 +45,7 @@ import {
 
 /** A conversation's turns read back, a turn the harness opened on its own, and the facts written on a turn beside its status: payer, memory limit, intent, landing and task activity. */
 export interface ConversationTurnsRepoShape {
-  readonly byTurnId: (id: AgentTurnId) => Effect.Effect<AgentTurn | null>;
+  readonly byTurnId: (id: AgentTurnId) => Effect.Effect<AgentTurn | null, StorageUnavailable>;
   /** The trace context the turn was queued in, as stored: null for none or an older turn. */
   readonly traceOf: (id: AgentTurnId) => Effect.Effect<unknown>;
   readonly byLaunchCorrelation: (
@@ -55,7 +56,9 @@ export interface ConversationTurnsRepoShape {
     sessionId: SessionId,
     providerTurnId: string,
   ) => Effect.Effect<AgentTurn | null>;
-  readonly listTurns: (sessionId: SessionId) => Effect.Effect<ReadonlyArray<AgentTurn>>;
+  readonly listTurns: (
+    sessionId: SessionId,
+  ) => Effect.Effect<ReadonlyArray<AgentTurn>, StorageUnavailable>;
   /**
    * Whether a turn of the session after `ordinal` has been taken to be sent (its `started_at`,
    * which a claim stamps and a put-back clears): a turn's checkpoint taken from here on may hold
@@ -185,10 +188,9 @@ export class ConversationTurnsRepo extends Context.Service<
         .select()
         .from(agentTurns)
         .where(eq(agentTurns.sessionId, sessionId))
-        .orderBy(asc(agentTurns.ordinal))
-        .pipe(Effect.orDie);
+        .orderBy(asc(agentTurns.ordinal));
       return rows.map(toTurn);
-    });
+    }, failTransientStorage("ConversationTurnsRepo.listTurns"));
     const turnSentAfter = Effect.fnUntraced(function* (sessionId: SessionId, ordinal: number) {
       const [row] = yield* db
         .select({ id: agentTurns.id })

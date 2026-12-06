@@ -78,6 +78,7 @@ import {
   ProjectServiceRecipesRepo,
   ResourceArchivesRepo,
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   ResourceLoadsRepo,
   SessionRepositoriesRepo,
   AccessPoliciesRepo,
@@ -202,7 +203,7 @@ import { previewFrameAncestors, trustedProxyCidrs, NetworkConfig } from "@mend/n
 import { serveObserved } from "@mend/network/http-observation";
 import {
   asSealantUser,
-  PersonLayoutPlatformLayer,
+  PersonLayoutPlatform,
   type SealantClients,
   SealantEnv,
   SealantFromEnvLayer,
@@ -438,6 +439,8 @@ const RepositoriesLayer = Layer.mergeAll(
   ProjectServiceRecipesRepo.layer,
   ResourceArchivesRepo.layer,
   ResourcesRepo.layer,
+  ResourceOwnDatabasesRepo.layer,
+  ResourceOwnDatabasesRepo.layer,
   ResourceLoadsRepo.layer,
   SessionRepositoriesRepo.layer,
   SettingsRepo.layer.pipe(Layer.provide(BuiltInSettingsLayer)),
@@ -1100,7 +1103,7 @@ const DeploymentLayer = Layer.mergeAll(
   SourcePolicy.layer,
   DotfilesCloner.layer,
   HarnessLayoutConfig.layer,
-  PersonLayoutPlatformLayer,
+  PersonLayoutPlatform.layer,
 );
 
 /**

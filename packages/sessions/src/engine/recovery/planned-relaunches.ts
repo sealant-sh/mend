@@ -53,6 +53,7 @@ import type {
   ConversationRequestsRepo,
   ConversationSteersRepo,
   ConversationTerminalTurnsRepo,
+  SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -89,6 +90,7 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Duration, Exit, Clock, Context, Layer } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
@@ -529,7 +531,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         yield* sweepWorkspace(session.id);
       }).pipe(
         asSealantUser(session.ownerUserId),
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: a drain could not be taken up").pipe(
             Effect.annotateLogs({ sessionId: session.id, cause: String(cause) }),
           ),
@@ -666,6 +668,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

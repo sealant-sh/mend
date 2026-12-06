@@ -33,7 +33,7 @@ import {
 } from "@mend/domain/workbench";
 import { mayRunIn } from "@mend/sessions";
 import { slackThreadReach } from "@mend/slack";
-import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
+import { catchUnlessInterrupted, logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Effect, Layer, Redacted, Stream } from "effect";
 
 import { notificationRecipients } from "./notification-recipients.ts";
@@ -287,7 +287,7 @@ export const latestSenderWhoSees = (
 /** One event's failure is logged and ends nothing: the next event is read as ever. */
 const logged = <E>(effect: Effect.Effect<void, E>) =>
   effect.pipe(
-    Effect.catchCause((cause) =>
+    catchUnlessInterrupted((cause) =>
       Effect.logWarning("session notifier: event handling failed").pipe(
         Effect.annotateLogs({ cause: Cause.pretty(cause) }),
       ),
@@ -324,7 +324,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
       body: string,
       ownerOnly = false,
     ) {
-      const turns = yield* conversations.listTurns(session.id);
+      const turns = yield* conversations.listTurns(session.id).pipe(Effect.orDie);
       const project = yield* projects
         .byId(session.projectId)
         .pipe(Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(null)));
@@ -456,7 +456,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
       if (previous === undefined) return; // unknown baseline — record, never ring
       for (const turnId of previous) {
         if (openIds.has(turnId)) continue;
-        const ended = yield* conversations.byTurnId(AgentTurnId.make(turnId));
+        const ended = yield* conversations.byTurnId(AgentTurnId.make(turnId)).pipe(Effect.orDie);
         if (ended !== null) yield* ringForTurn(sessionId, ended);
       }
     });

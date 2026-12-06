@@ -70,6 +70,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { type SessionId, type PreviewId, type AgentTurnId } from "@mend/domain";
 import {
@@ -506,7 +507,7 @@ export class PreviewPreparations extends Context.Service<
         } satisfies PreviewPrepared;
       }
       const runsAs =
-        (yield* conversations.byTurnId(turnId))?.author ??
+        (yield* conversations.byTurnId(turnId).pipe(Effect.orDie))?.author ??
         (changedService !== null
           ? yield* services.startedByOf(changedService.id)
           : seen._tag === "Free"
@@ -765,6 +766,7 @@ export class PreviewPreparations extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

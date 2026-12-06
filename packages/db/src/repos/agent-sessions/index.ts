@@ -9,6 +9,7 @@ import { SessionExecutorsRepo } from "./session-executors.ts";
 import { SessionLaunchRecordsRepo } from "./session-launch-records.ts";
 import { SessionLifecycleRepo } from "./session-lifecycle.ts";
 import { SessionListsRepo } from "./session-lists.ts";
+import { SessionRecoveryReadsRepo } from "./session-recovery-reads.ts";
 import { SessionsRepo } from "./sessions.ts";
 
 export * from "./sessions.ts";
@@ -19,8 +20,9 @@ export * from "./session-capture-drains.ts";
 export * from "./session-capture-observations.ts";
 export * from "./session-executor-evidence.ts";
 export * from "./session-executors.ts";
+export * from "./session-recovery-reads.ts";
 
-/** Every session repository over one database: rows, lists, lifecycle, launch records, capture drains and observations, and executors. */
+/** Every session repository over one database: rows, lists, lifecycle, launch records, capture drains and observations, executors, and the reads that wait storage out. */
 export const SessionReposLayer: Layer.Layer<
   | SessionsRepo
   | SessionListsRepo
@@ -29,7 +31,8 @@ export const SessionReposLayer: Layer.Layer<
   | SessionCaptureDrainsRepo
   | SessionCaptureObservationsRepo
   | SessionExecutorEvidenceRepo
-  | SessionExecutorsRepo,
+  | SessionExecutorsRepo
+  | SessionRecoveryReadsRepo,
   never,
   MendDB | PgClient.PgClient
 > = Layer.mergeAll(
@@ -41,4 +44,5 @@ export const SessionReposLayer: Layer.Layer<
   SessionCaptureObservationsRepo.layer,
   SessionExecutorEvidenceRepo.layer,
   SessionExecutorsRepo.layer,
+  SessionRecoveryReadsRepo.layer,
 );

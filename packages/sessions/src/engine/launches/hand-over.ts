@@ -67,6 +67,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   type SessionProcess,
@@ -88,6 +89,7 @@ import type {
   MendKeys,
   AgentBridge,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Context, Layer, type Scope } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -400,7 +402,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
               isForeignReasoningRefusal(turn.error)
             ) {
               yield* sayForeignReasoning(turn, agentProcess).pipe(
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning("session engine: a refused turn's words were not set").pipe(
                     Effect.annotateLogs({ turnId: turn.id, cause: Cause.pretty(cause) }),
                   ),
@@ -426,7 +428,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
             const run =
               agentProcess.sealantRunId === null
                 ? null
-                : yield* sessionRuns.bySealantRunId(agentProcess.sealantRunId);
+                : yield* sessionRuns.bySealantRunId(agentProcess.sealantRunId).pipe(Effect.orDie);
             yield* sealTurnBoundary(currentSession, agentProcess, turn, native, {
               sealantRunId: agentProcess.sealantRunId,
               sequence: run?.lastSeenSequence ?? 0n,
@@ -593,6 +595,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

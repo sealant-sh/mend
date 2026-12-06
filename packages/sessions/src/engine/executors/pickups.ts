@@ -23,6 +23,7 @@ import {
   SealantProcesses,
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import {
   Effect,
   Duration,
@@ -460,16 +461,20 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
             // The store failed mid-answer (a typed failure, or a dropped connection's
             // defect): the ticket goes back, so the exec's retry redeems it rather than
             // reading as a theft.
-            Effect.catchCause((cause) =>
-              Effect.sync(() => pickups.restore(ticket, entry)).pipe(
-                Effect.andThen(
-                  Effect.fail(
-                    new Error(
-                      `Mend could not make this identity now: ${
-                        Cause.pretty(cause).split("\n")[0] ?? "the store failed"
-                      }`,
-                    ),
-                  ),
+            Effect.onError(() => Effect.sync(() => pickups.restore(ticket, entry))),
+            // Stopped meanwhile (a shutdown): whoever waits on this answer is told, never left
+            // waiting, and the interrupt goes on.
+            Effect.onInterrupt(() =>
+              Deferred.fail(done, new Error("Mend stopped making this identity")).pipe(
+                Effect.andThen(Effect.sync(() => identityInFlight.delete(key))),
+              ),
+            ),
+            catchUnlessInterrupted((cause) =>
+              Effect.fail(
+                new Error(
+                  `Mend could not make this identity now: ${
+                    Cause.pretty(cause).split("\n")[0] ?? "the store failed"
+                  }`,
                 ),
               ),
             ),

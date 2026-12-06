@@ -71,6 +71,7 @@ import {
   type SessionLaunchRecordsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import type { SessionId, ServiceId, SessionProcessId, AgentTurnId, PreviewId } from "@mend/domain";
 import type {
@@ -84,6 +85,7 @@ import type {
   PreviewStartRequest,
   PreviewPreparationHold,
   PreviewPrepared,
+  HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -178,6 +180,7 @@ export interface ServiceActionsShape {
     | SealantPlatformError
     | EngineRefusal
     | ServiceBindError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * Start and supervise a Service (docs/SESSION-SERVICES.md): a PTY-backed
@@ -208,6 +211,7 @@ export interface ServiceActionsShape {
     | EngineRefusal
     | ServiceBindError
     | ServiceStartError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * The session's declared Services: its worktree's `mend.toml` plus the project's recipes.
@@ -266,6 +270,7 @@ export interface ServiceActionsShape {
     | ServiceBindError
     | ServiceStartError
     | ServiceStartUnderWayError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * Where a recipe start stands, by the start id its client sent: each recipe of its plan, and
@@ -590,6 +595,7 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

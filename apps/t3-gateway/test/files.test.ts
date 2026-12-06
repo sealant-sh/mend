@@ -11,6 +11,7 @@ import * as Option from "effect/Option";
 
 import { entriesOf, listEntries, matchScore, searchEntries } from "../src/files.ts";
 import { highlightLines } from "../src/highlight.ts";
+import { GatewayWorkers } from "../src/workers.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
@@ -410,7 +411,10 @@ describe("reading and searching a worktree's files", () => {
 
 /** One line's highlights. */
 const one = (text: string, asked: Parameters<typeof highlightLines>[1]) =>
-  highlightLines([text], asked).pipe(Effect.map((lines) => lines[0]));
+  highlightLines([text], asked).pipe(
+    Effect.map((lines) => lines[0]),
+    Effect.provide(GatewayWorkers.layer),
+  );
 
 describe("file metadata for a thread's file chips", () => {
   it.live("answers each path in a worktree as Mend lists it, with a file's size", () =>
@@ -493,7 +497,9 @@ describe("matching", () => {
         ticks += 1;
       }, 10);
       const started = performance.now();
-      const ranges = yield* highlightLines([line, "aa"], query);
+      const ranges = yield* highlightLines([line, "aa"], query).pipe(
+        Effect.provide(GatewayWorkers.layer),
+      );
       const took = performance.now() - started;
       clearInterval(timer);
       // Answered within the budget, unhighlighted, and the loop kept running meanwhile.

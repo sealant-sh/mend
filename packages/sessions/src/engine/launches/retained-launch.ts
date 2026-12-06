@@ -65,9 +65,14 @@ import {
   type ConversationTerminalTurnsRepo,
   type ConversationTurnsRepo,
   type ConversationRequestsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { agentStartingWords, type Session } from "@mend/domain/workbench";
+import {
+  agentStartingWords,
+  type Session,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
@@ -176,6 +181,7 @@ export interface RetainedLaunchesShape {
     | ProjectNotFoundError
     | HarnessStateIOError
     | HarnessStateCommandError
+    | HistoryAdmissionRefusedError
   >;
 }
 
@@ -313,7 +319,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
                           : `protocol initialization failed: ${failureWords(cause)}`,
                       },
                       finishIfRecorded(agentProcess, "turn-boundary"),
-                      conversations.cancelOpenForProcess(agentProcess.id),
+                      conversations.cancelOpenForProcess(agentProcess.id).pipe(Effect.orDie),
                     ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(true))),
                     (ended) => ended,
                   );
@@ -534,6 +540,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -2,6 +2,7 @@ import {
   type DefinitionWithChoice,
   type StoredResourceLoad,
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   ResourceLoadsRepo,
 } from "@mend/db";
 import type { ProjectId, ResourceDefinitionId, WorktreeId } from "@mend/domain";
@@ -81,11 +82,16 @@ export class ResourceStatusReads extends Context.Service<
   static readonly layer: Layer.Layer<
     ResourceStatusReads,
     never,
-    ResourcesRepo | ResourceLoadsRepo | ResourceRuntime | ResourceTableReads
+    | ResourcesRepo
+    | ResourceOwnDatabasesRepo
+    | ResourceLoadsRepo
+    | ResourceRuntime
+    | ResourceTableReads
   > = Layer.effect(
     ResourceStatusReads,
     Effect.gen(function* () {
       const repo = yield* ResourcesRepo;
+      const ownDatabases = yield* ResourceOwnDatabasesRepo;
       const loads = yield* ResourceLoadsRepo;
       const runtime = yield* ResourceRuntime;
       const reads = yield* ResourceTableReads;
@@ -100,7 +106,7 @@ export class ResourceStatusReads extends Context.Service<
             listed.length === 0 ? Effect.succeed(null) : runtime.observe(projectId),
             worktreeId === null
               ? Effect.succeed(new Map<ResourceDefinitionId, OwnDatabaseOrigin>())
-              : repo.ownDatabases(worktreeId),
+              : ownDatabases.ownDatabases(worktreeId),
             loads.latest(projectId),
           ],
           { concurrency: "unbounded" },

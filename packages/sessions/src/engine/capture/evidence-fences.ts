@@ -10,6 +10,7 @@ import { type Session, saveCoversUnsaved } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { type WorkspaceStopOptions, type WorkspaceRef } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Duration, Cause, Clock, Context, Layer, Scope } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
@@ -130,7 +131,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
             answered: false,
             published: false,
           })),
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning(
               "session engine: capture evidence · the fence could not be written · not asked",
             ).pipe(
@@ -146,7 +147,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
             : sessionExecutorEvidence
                 .closeEvidenceFence(fence.ticket, fence.answered ? "unpublished" : "unanswered")
                 .pipe(
-                  Effect.catchCause((cause) =>
+                  catchUnlessInterrupted((cause) =>
                     Effect.logWarning(
                       "session engine: capture evidence · the fence could not be closed · the executor's evidence stays unknown",
                     ).pipe(Effect.annotateLogs({ workspaceId, cause: Cause.pretty(cause) })),

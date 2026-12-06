@@ -217,9 +217,9 @@ export class RetainedAgentStarts extends Context.Service<
                 ? personalPlaceOf(session.ownerUserId)
                 : SHARED_PLACE,
             ).pipe(
-              Effect.catchCause((cause) =>
+              Effect.catch((error) =>
                 Effect.logWarning("session engine: opencode launch snapshot not read").pipe(
-                  Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
+                  Effect.annotateLogs({ sessionId, cause: Cause.pretty(Cause.fail(error)) }),
                   Effect.as(null),
                 ),
               ),
@@ -357,9 +357,9 @@ export class RetainedAgentStarts extends Context.Service<
         // A retained executor already has its mounts. Read its launch record, never provision
         // the project's current settings again; a joined session has no mount record of its own.
         yield* Effect.gen(function* () {
-          const holder = yield* sessionExecutors.executorSessionOf(
-            SealantWorkspaceId.make(workspace.id),
-          );
+          const holder = yield* sessionExecutors
+            .executorSessionOf(SealantWorkspaceId.make(workspace.id))
+            .pipe(Effect.orDie);
           const mounted = holder ?? session;
           const repositorySessions =
             holder === null || holder.id === sessionId ? [sessionId] : [holder.id, sessionId];
@@ -379,8 +379,9 @@ export class RetainedAgentStarts extends Context.Service<
               : { sessionId, user: startAs.user, env: inConversation?.env ?? startAs.env },
             startAs !== null &&
               imageHasScreen(
-                (yield* sessionExecutors.executorSessionOf(SealantWorkspaceId.make(workspace.id)))
-                  ?.workspaceImage ?? session.workspaceImage,
+                (yield* sessionExecutors
+                  .executorSessionOf(SealantWorkspaceId.make(workspace.id))
+                  .pipe(Effect.orDie))?.workspaceImage ?? session.workspaceImage,
               ),
             session.purpose,
           );
@@ -404,8 +405,8 @@ export class RetainedAgentStarts extends Context.Service<
           : yield* displayOfLaunch(
               sessionId,
               workspaceId,
-              (yield* sessionExecutors.executorSessionOf(workspaceId))?.workspaceImage ??
-                session.workspaceImage,
+              (yield* sessionExecutors.executorSessionOf(workspaceId).pipe(Effect.orDie))
+                ?.workspaceImage ?? session.workspaceImage,
               startAs.user,
             );
       const pty = yield* refuseIfStoppedDuringLaunch(sessionId).pipe(

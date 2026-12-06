@@ -4,7 +4,7 @@ import { SqlError } from "effect/sql";
 import { describe, expect, it } from "vitest";
 
 import {
-  ConversationStorageError,
+  StorageUnavailable,
   failTransientStorage,
   isTransientStorageFailure,
 } from "../src/errors.ts";
@@ -77,7 +77,7 @@ describe("which storage failures pass", () => {
         Effect.flip,
       ),
     );
-    expect(transient).toBeInstanceOf(ConversationStorageError);
+    expect(transient).toBeInstanceOf(StorageUnavailable);
     expect(transient.operation).toBe("upsertItem");
 
     const deterministic = Effect.runSyncExit(

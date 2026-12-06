@@ -1,4 +1,5 @@
 import { OrganizationMembersRepo, type TicketCredential, EventBus, type BusSignal } from "@mend/db";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Layer, Stream } from "effect";
 import * as Context from "effect/Context";
 import type * as Scope from "effect/Scope";
@@ -115,7 +116,7 @@ export class ConnectionRegistry extends Context.Service<
                     ? registry.closeForHolder(holder)
                     : Effect.void,
                 ),
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning("connection registry: membership unreadable at resync").pipe(
                     Effect.annotateLogs({ userId: holder.userId, cause: String(cause) }),
                   ),
@@ -142,7 +143,7 @@ export class ConnectionRegistry extends Context.Service<
       yield* Stream.fromSubscription(subscription).pipe(
         Stream.runForEach((signal) =>
           handle(signal).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("connection registry: a signal could not be handled").pipe(
                 Effect.annotateLogs({ signal: signal.kind, cause: String(cause) }),
               ),

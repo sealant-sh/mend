@@ -24,7 +24,7 @@ import {
   type UpgradeTicketTarget,
 } from "@mend/db";
 import { SessionId, SessionProcessId } from "@mend/domain";
-import { Config, Effect, Layer, Option, Schema } from "effect";
+import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 import { HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
@@ -219,7 +219,7 @@ export const UpgradeTicketExchangeHandlers = HttpApiBuilder.group(
           return new EmbedTickets({ ticket: minted.ticket, renew, expiresInSeconds });
         }).pipe(
           Effect.catchCause((cause) =>
-            isRemovedProject(cause)
+            !Cause.hasInterruptsOnly(cause) && isRemovedProject(cause)
               ? Effect.fail(new UpgradeTicketRefused())
               : Effect.failCause(cause),
           ),

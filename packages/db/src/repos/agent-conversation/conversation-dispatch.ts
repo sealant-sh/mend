@@ -20,6 +20,7 @@ import { DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import {
   agentItems,
   agentRequests,
@@ -68,7 +69,7 @@ export interface ConversationDispatchRepoShape {
     providerTurnId: string,
     payer: TurnPayer,
     replacing?: string | null,
-  ) => Effect.Effect<AgentTurn | null>;
+  ) => Effect.Effect<AgentTurn | null, StorageUnavailable>;
   /**
    * Put the claimed, unsent turn back in the queue; null when the claim no longer holds it (a
    * Stop, a hand-over or a restart decided first).
@@ -76,13 +77,13 @@ export interface ConversationDispatchRepoShape {
   readonly putBackOwn: (
     claim: DispatchClaim,
     release?: ClaimRelease,
-  ) => Effect.Effect<AgentTurn | null>;
+  ) => Effect.Effect<AgentTurn | null, StorageUnavailable>;
   /** Fail the claimed, unsent turn with `error`; null when the claim no longer holds it. */
   readonly failOwn: (
     claim: DispatchClaim,
     error: string,
     release?: ClaimRelease,
-  ) => Effect.Effect<AgentTurn | null>;
+  ) => Effect.Effect<AgentTurn | null, StorageUnavailable>;
   /**
    * Fail a queued or running turn, or reword a failed one; a turn that ended otherwise (a
    * Stop's `cancelled`) is never moved, and reads as not found.
@@ -95,7 +96,9 @@ export interface ConversationDispatchRepoShape {
    * Fail a running turn no provider turn is bound to, with `TURN_DELIVERY_UNCONFIRMED`; null when
    * the harness's turn was bound to it or it ended meanwhile.
    */
-  readonly failUnconfirmedTurn: (id: AgentTurnId) => Effect.Effect<AgentTurn | null>;
+  readonly failUnconfirmedTurn: (
+    id: AgentTurnId,
+  ) => Effect.Effect<AgentTurn | null, StorageUnavailable>;
   /**
    * Ends the session's open turn (queued or running) with this provider turn id: the turn as it
    * ended, or null when no open turn has it. A turn that already ended is left exactly as it is
@@ -110,14 +113,16 @@ export interface ConversationDispatchRepoShape {
     error: string | null,
     /** Why a turn on a login with an endpoint could not connect; null or absent otherwise. */
     unreachable?: UnreachableCause | null,
-  ) => Effect.Effect<AgentTurn | null>;
+  ) => Effect.Effect<AgentTurn | null, StorageUnavailable>;
   readonly cancelOpenForTurn: (turnId: AgentTurnId) => Effect.Effect<void>;
   /**
    * A Stop's cancel of a queued turn: one statement that cancels it only while it is queued.
    * The turn it cancelled, or null when it was not queued (claimed, ended, or no such turn).
    */
   readonly cancelQueuedTurn: (turnId: AgentTurnId) => Effect.Effect<AgentTurn | null>;
-  readonly cancelOpenForProcess: (processId: SessionProcessId) => Effect.Effect<void>;
+  readonly cancelOpenForProcess: (
+    processId: SessionProcessId,
+  ) => Effect.Effect<void, StorageUnavailable>;
   /** Relaunch fallback: move still-queued turns onto the replacement process so dispatch finds them. */
   readonly requeueQueuedTurns: (
     from: SessionProcessId,
@@ -248,37 +253,35 @@ export class ConversationDispatchRepo extends Context.Service<
       payer: TurnPayer,
       replacing: string | null = null,
     ) {
-      const bound = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockAgentProcess(tx, claim.processId);
-            if ((yield* historyAdmission(tx, claim.sessionId))[0]?.fence != null) return null;
-            const [row] = yield* tx
-              .update(agentTurns)
-              .set({
-                providerTurnId,
-                billedUserId: payer.userId,
-                billedAccountId: payer.accountId,
-                billedAccountName: payer.accountName,
-              })
-              .where(
-                and(
-                  heldBy(claim),
-                  isNull(agentTurns.withdrawnHistoryRevision),
-                  or(
-                    eq(agentTurns.providerTurnId, providerTurnId),
-                    and(eq(agentTurns.status, "running"), unsentOrBoundTo(replacing)),
-                  ),
+      const bound = yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockAgentProcess(tx, claim.processId);
+          if ((yield* historyAdmission(tx, claim.sessionId))[0]?.fence != null) return null;
+          const [row] = yield* tx
+            .update(agentTurns)
+            .set({
+              providerTurnId,
+              billedUserId: payer.userId,
+              billedAccountId: payer.accountId,
+              billedAccountName: payer.accountName,
+            })
+            .where(
+              and(
+                heldBy(claim),
+                isNull(agentTurns.withdrawnHistoryRevision),
+                or(
+                  eq(agentTurns.providerTurnId, providerTurnId),
+                  and(eq(agentTurns.status, "running"), unsentOrBoundTo(replacing)),
                 ),
-              )
-              .returning();
-            return row === undefined ? null : toTurn(row);
-          }),
-        )
-        .pipe(Effect.orDie);
+              ),
+            )
+            .returning();
+          return row === undefined ? null : toTurn(row);
+        }),
+      );
       if (bound !== null) yield* notifyCommitted(bound.sessionId);
       return bound;
-    });
+    }, failTransientStorage("ConversationDispatchRepo.bindOwnSend"));
     /**
      * One move of a claimed, unsent turn by the dispatch that claimed it: a compare-and-set under
      * the process lock, which frees the process for a harness turn that waited for it.
@@ -317,7 +320,7 @@ export class ConversationDispatchRepo extends Context.Service<
           }),
         )
         .pipe(
-          Effect.orDie,
+          failTransientStorage("ConversationDispatchRepo.releaseOwn"),
           Effect.tap((turn) => (turn === null ? Effect.void : notifyCommitted(turn.sessionId))),
         );
     const putBackOwn = Effect.fnUntraced(function* (
@@ -362,12 +365,11 @@ export class ConversationDispatchRepo extends Context.Service<
             isNull(agentTurns.providerTurnId),
           ),
         )
-        .returning()
-        .pipe(Effect.orDie);
+        .returning();
       if (row === undefined) return null;
       yield* notifyCommitted(row.sessionId);
       return toTurn(row);
-    });
+    }, failTransientStorage("ConversationDispatchRepo.failUnconfirmedTurn"));
     const completeTurn = Effect.fnUntraced(function* (
       providerTurnId: string,
       sessionId: SessionId,
@@ -394,12 +396,11 @@ export class ConversationDispatchRepo extends Context.Service<
             inArray(agentTurns.status, [...OPEN_AGENT_TURN_STATUSES]),
           ),
         )
-        .returning()
-        .pipe(Effect.orDie);
+        .returning();
       if (row === undefined) return null;
       yield* notify(row.sessionId);
       return toTurn(row);
-    });
+    }, failTransientStorage("ConversationDispatchRepo.completeTurn"));
     const cancelQueuedTurn = Effect.fnUntraced(function* (turnId: AgentTurnId) {
       const [row] = yield* db
         .update(agentTurns)
@@ -415,7 +416,8 @@ export class ConversationDispatchRepo extends Context.Service<
       const rows = yield* cancelOpenTurnRows(db, [turnId]);
       // Readers hear of the turn itself too: a waiting turn has no process whose hooks say so
       // (SLNT-1237), and it may have no request to cancel.
-      const sessionId = rows[0]?.sessionId ?? (yield* byTurnId(turnId))?.sessionId;
+      const sessionId =
+        rows[0]?.sessionId ?? (yield* byTurnId(turnId).pipe(Effect.orDie))?.sessionId;
       if (sessionId !== undefined) yield* notify(sessionId);
     });
     /**
@@ -433,43 +435,40 @@ export class ConversationDispatchRepo extends Context.Service<
             eq(agentItems.status, "in-progress"),
           ),
         )
-        .limit(1)
-        .pipe(Effect.orDie);
+        .limit(1);
       if (first === undefined) return null;
       const sessionId = first.sessionId;
-      yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockAgentConversation(tx, sessionId);
-            const running = yield* tx
-              .select({ id: agentItems.id })
-              .from(agentItems)
-              .where(
-                and(
-                  eq(agentItems.processId, processId),
-                  eq(agentItems.kind, "task"),
-                  eq(agentItems.status, "in-progress"),
-                ),
-              )
-              .orderBy(asc(agentItems.seq));
-            let seq = yield* nextAgentItemSeq(tx, sessionId);
-            const now = yield* DateTime.nowAsDate;
-            for (const task of running) {
-              yield* tx
-                .update(agentItems)
-                .set({
-                  seq: seq++,
-                  status: "completed",
-                  data: sql`jsonb_set(${agentItems.data}, '{status}', '"stopped"')`,
-                  updatedAt: now,
-                })
-                .where(eq(agentItems.id, task.id));
-            }
-          }),
-        )
-        .pipe(Effect.orDie);
+      yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockAgentConversation(tx, sessionId);
+          const running = yield* tx
+            .select({ id: agentItems.id })
+            .from(agentItems)
+            .where(
+              and(
+                eq(agentItems.processId, processId),
+                eq(agentItems.kind, "task"),
+                eq(agentItems.status, "in-progress"),
+              ),
+            )
+            .orderBy(asc(agentItems.seq));
+          let seq = yield* nextAgentItemSeq(tx, sessionId);
+          const now = yield* DateTime.nowAsDate;
+          for (const task of running) {
+            yield* tx
+              .update(agentItems)
+              .set({
+                seq: seq++,
+                status: "completed",
+                data: sql`jsonb_set(${agentItems.data}, '{status}', '"stopped"')`,
+                updatedAt: now,
+              })
+              .where(eq(agentItems.id, task.id));
+          }
+        }),
+      );
       return sessionId;
-    });
+    }, failTransientStorage("ConversationDispatchRepo.stopTasksOf"));
     const cancelOpenForProcess = Effect.fnUntraced(function* (processId: SessionProcessId) {
       const now = yield* DateTime.nowAsDate;
       const rows = yield* db
@@ -481,8 +480,7 @@ export class ConversationDispatchRepo extends Context.Service<
           responseDelivery: sql`CASE WHEN ${agentRequests.responseDelivery} = 'sending' THEN 'failed' ELSE ${agentRequests.responseDelivery} END`,
         })
         .where(and(eq(agentRequests.processId, processId), eq(agentRequests.status, "pending")))
-        .returning({ sessionId: agentRequests.sessionId })
-        .pipe(Effect.orDie);
+        .returning({ sessionId: agentRequests.sessionId });
       yield* db
         .update(agentTurns)
         .set({ status: "cancelled", endedAt: now })
@@ -491,12 +489,11 @@ export class ConversationDispatchRepo extends Context.Service<
             eq(agentTurns.processId, processId),
             sql`${agentTurns.status} IN ('queued', 'running')`,
           ),
-        )
-        .pipe(Effect.orDie);
+        );
       const stoppedTasks = yield* stopTasksOf(processId);
       const sessionId = rows[0]?.sessionId ?? stoppedTasks;
       if (sessionId !== null) yield* notify(sessionId);
-    });
+    }, failTransientStorage("ConversationDispatchRepo.cancelOpenForProcess"));
     const requeueQueuedTurns = Effect.fnUntraced(function* (
       from: SessionProcessId,
       to: SessionProcessId,

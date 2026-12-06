@@ -72,6 +72,7 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionLifecycleRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   type SessionId,
@@ -79,7 +80,11 @@ import {
   SealantRunId,
   type SessionProcessId,
 } from "@mend/domain";
-import { keyAnswers, type SessionProcess } from "@mend/domain/workbench";
+import {
+  keyAnswers,
+  type SessionProcess,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
@@ -158,6 +163,7 @@ export interface SessionShellsShape {
     | SealantPlatformError
     | SessionNotLiveError
     | EngineRefusal
+    | HistoryAdmissionRefusedError
   >;
   readonly wakeScreen: (
     sessionId: SessionId,
@@ -177,6 +183,7 @@ export interface SessionShellsShape {
     | SessionNotLiveError
     | ScreenDisplaysFullError
     | ScreenNeedsPersonError
+    | HistoryAdmissionRefusedError
   >;
   readonly renameShell: (
     processId: SessionProcessId,
@@ -526,6 +533,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

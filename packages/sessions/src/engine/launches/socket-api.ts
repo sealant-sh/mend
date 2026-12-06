@@ -67,6 +67,7 @@ import {
   type SessionExecutorsRepo,
   type SessionLaunchRecordsRepo,
   type SessionCaptureObservationsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
@@ -80,6 +81,7 @@ import type {
   SourcePolicy,
   DeploymentConfig,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Context, Layer } from "effect";
 
 import type { AccessPolicies, AccessPolicyStore } from "../../access-policy.ts";
@@ -248,7 +250,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
         ...base,
         channelFor: (grant) =>
           channelGrant(sessionId, base, grant).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session channel: a token could not be checked").pipe(
                 Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
                 Effect.as({
@@ -380,6 +382,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

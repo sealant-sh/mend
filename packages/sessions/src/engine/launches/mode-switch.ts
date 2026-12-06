@@ -68,6 +68,7 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -83,6 +84,7 @@ import {
   TERMINAL_HOOK_HARNESSES,
   agentProcessesOf,
   type ProtocolHarnessUnsupportedError,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -99,6 +101,7 @@ import {
   type AgentBridge,
   type DotfilesStore,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Duration, Cause, Clock, Context, Layer } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -224,6 +227,7 @@ export interface ModeSwitchesShape {
     | DotfilesResolveError
     | SessionLaunchSetupError
     | SessionNotLiveError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * Cross-mode pickup: one live agent process at a time, the provider
@@ -253,6 +257,7 @@ export interface ModeSwitchesShape {
     | DotfilesResolveError
     | SessionLaunchSetupError
     | SessionNotLiveError
+    | HistoryAdmissionRefusedError
   >;
 }
 
@@ -383,7 +388,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
           .pipe(
             Effect.ensuring(
               reconcileSession(sessionId, { sweep: false }).pipe(
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning(
                     "session engine: the session was not reconciled after a mode switch",
                   ).pipe(Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) })),
@@ -513,7 +518,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         // History lands before the opening protocol turn, so the phone's
         // first render is already the full conversation.
         yield* backfillNativeHistory(session, sourceAgent).pipe(
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("session engine: native backfill failed").pipe(
               Effect.annotateLogs({ sessionId, cause: String(cause) }),
             ),
@@ -672,7 +677,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         detach(
           Effect.sleep(TERMINAL_RETURN_GRACE).pipe(
             Effect.andThen(returnToConversation(processId)),
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning(
                 "session engine: the session did not go back to a conversation",
               ).pipe(Effect.annotateLogs({ processId, cause: Cause.pretty(cause) })),
@@ -805,6 +810,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

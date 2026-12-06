@@ -22,6 +22,7 @@ import {
   SessionExtraMount,
   type SessionRepository as SessionRepositoryRow,
   type Session,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -194,7 +195,7 @@ export interface WorkspaceFilesShape {
     })[],
     purpose?: PickupPurpose,
     as?: PersonExec,
-  ) => Effect.Effect<undefined, WorkspaceFileError>;
+  ) => Effect.Effect<undefined, WorkspaceFileError | HistoryAdmissionRefusedError>;
 }
 
 /** What Mend writes into a live workspace (its note, converted files, git author, shell profile, harness home, files for a person) and the workspace a supporting process runs in. */
@@ -593,7 +594,7 @@ export class WorkspaceFiles extends Context.Service<WorkspaceFiles, WorkspaceFil
       }
     });
 
-    const writeWorkspaceFiles: typeof writeWorkspaceFilesBody = (session, ...rest) =>
+    const writeWorkspaceFiles: WorkspaceFilesShape["writeWorkspaceFiles"] = (session, ...rest) =>
       whileAdmitted(removalFences, session.id, writeWorkspaceFilesBody(session, ...rest));
 
     /**

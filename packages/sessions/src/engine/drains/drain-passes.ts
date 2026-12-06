@@ -45,6 +45,7 @@ import type {
   SessionExecutorsRepo,
   SessionLaunchRecordsRepo,
   SessionListsRepo,
+  SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -724,6 +725,7 @@ export class DrainPasses extends Context.Service<DrainPasses, DrainPassesShape>(
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

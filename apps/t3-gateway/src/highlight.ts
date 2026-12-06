@@ -2,7 +2,7 @@ import { Worker } from "node:worker_threads";
 
 import * as Effect from "effect/Effect";
 
-import { startGatewayWorker } from "./workers.ts";
+import { GatewayWorkers } from "./workers.ts";
 
 /**
  * Where a searched line matches, as t3code highlights it (`matchRanges`). A literal query is found
@@ -73,18 +73,20 @@ const isRangeLists = (value: unknown): value is ReadonlyArray<ReadonlyArray<Matc
 const regexRangesOf = (
   lines: ReadonlyArray<string>,
   query: HighlightQuery,
-): Effect.Effect<ReadonlyArray<ReadonlyArray<MatchRange>>> => {
+): Effect.Effect<ReadonlyArray<ReadonlyArray<MatchRange>>, never, GatewayWorkers> => {
   const unhighlighted = lines.map((): ReadonlyArray<MatchRange> => []);
   if (lines.length === 0) return Effect.succeed(unhighlighted);
   const source = query.wholeWord ? `\\b(?:${query.query})\\b` : query.query;
   return Effect.acquireUseRelease(
-    startGatewayWorker(
-      () =>
-        new Worker(REGEX_WORKER, {
-          eval: true,
-          resourceLimits: { codeRangeSizeMb: 64 },
-          workerData: { source, flags: query.caseSensitive ? "g" : "gi", lines: [...lines] },
-        }),
+    Effect.flatMap(GatewayWorkers, (workers) =>
+      workers.start(
+        () =>
+          new Worker(REGEX_WORKER, {
+            eval: true,
+            resourceLimits: { codeRangeSizeMb: 64 },
+            workerData: { source, flags: query.caseSensitive ? "g" : "gi", lines: [...lines] },
+          }),
+      ),
     ),
     ({ worker }) =>
       Effect.callback<ReadonlyArray<ReadonlyArray<MatchRange>>>((resume) => {
@@ -107,7 +109,7 @@ const regexRangesOf = (
 export const highlightLines = (
   lines: ReadonlyArray<string>,
   query: HighlightQuery,
-): Effect.Effect<ReadonlyArray<ReadonlyArray<MatchRange>>> =>
+): Effect.Effect<ReadonlyArray<ReadonlyArray<MatchRange>>, never, GatewayWorkers> =>
   query.useRegex
     ? regexRangesOf(lines, query)
     : Effect.succeed(lines.map((text) => literalRangesOf(text, query)));

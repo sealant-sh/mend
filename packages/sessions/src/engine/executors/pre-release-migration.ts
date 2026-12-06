@@ -39,6 +39,7 @@ import {
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { BlobStore, decodeManifest, listCaptureFiles } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Option, Context, Layer, Scope } from "effect";
 
 import { mergeTextUnion } from "../../agent-memory.ts";
@@ -363,7 +364,7 @@ export class PreReleaseMigration extends Context.Service<
     /** The migration, off every launch path: forked, and a failure only said. */
     const forkMigration = (worktreeId: WorktreeId): Effect.Effect<void> =>
       migratePreReleaseMemory(worktreeId).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: the migration of a shared home did not run").pipe(
             Effect.annotateLogs({ worktreeId, cause: Cause.pretty(cause) }),
           ),

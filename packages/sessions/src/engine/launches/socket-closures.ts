@@ -68,6 +68,7 @@ import {
   type SessionLaunchRecordsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
@@ -107,7 +108,11 @@ import type { ResourceStatusReads } from "../../resources/status-reads.ts";
 import type { ServiceHost } from "../../service-host.ts";
 import type { PreviewUrls } from "../../service-launch.ts";
 import type { SessionRepository } from "../../session-repository.ts";
-import type { SessionSocketApi, SessionSocketHost } from "../../session-socket.ts";
+import type {
+  AgentHookOutcome,
+  SessionSocketApi,
+  SessionSocketHost,
+} from "../../session-socket.ts";
 import type { WorkspaceCaller } from "../../workspace-caller.ts";
 import { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
@@ -307,7 +312,12 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
       // The landing worker answers (`WorkspaceGitHooks`): it depends on the engine, so it
       // cannot be one of the engine's dependencies.
       land: () => gitHooks.landRequested(sessionId, actor),
-      agentHook: (report) => whileAdmitted(removalFences, sessionId, agentHook(sessionId, report)),
+      agentHook: (report) =>
+        whileAdmitted(removalFences, sessionId, agentHook(sessionId, report)).pipe(
+          Effect.catchTag("HistoryAdmissionRefusedError", () =>
+            Effect.succeed<AgentHookOutcome>("history-blocked"),
+          ),
+        ),
       // Only a person's grant: a screen runs as its person, never as the workspace itself.
       ...(actor === null
         ? {}
@@ -668,6 +678,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

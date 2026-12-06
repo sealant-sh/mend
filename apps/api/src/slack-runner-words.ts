@@ -17,6 +17,7 @@ import {
   type Session,
   type SessionProcess,
   type SlackProjectSource,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import { PASTED_IMAGE_TYPES } from "@mend/sessions";
 import {
@@ -345,7 +346,8 @@ export type StartRefusal =
   | HarnessLayoutRefused
   | SessionMovedOn
   | SessionAgentLive
-  | RemovalInProgress;
+  | RemovalInProgress
+  | HistoryAdmissionRefusedError;
 
 /**
  * A refusal from `SessionStart`, as the thread reads it. A budget's words are the budget's own. A
@@ -372,8 +374,10 @@ export const refusalWords = (
     case "SessionMovedOn":
     case "SessionAgentLive":
       return error.message;
-    // The project or worktree is being removed: the refusal's own words, which carry no paths.
+    // The project or worktree is being removed, or a rollback holds the worktree: the
+    // refusal's own words, which carry no paths.
     case "RemovalInProgress":
+    case "HistoryAdmissionRefusedError":
       return error.message;
   }
 };

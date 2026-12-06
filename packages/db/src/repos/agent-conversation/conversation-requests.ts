@@ -6,6 +6,7 @@ import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import { agentRequests } from "../../schema/workbench.ts";
 import {
   AgentRequestAlreadyResolvedError,
@@ -22,7 +23,7 @@ export interface ConversationRequestsRepoShape {
   readonly listRequests: (
     sessionId: SessionId,
     pendingOnly: boolean,
-  ) => Effect.Effect<ReadonlyArray<AgentRequest>>;
+  ) => Effect.Effect<ReadonlyArray<AgentRequest>, StorageUnavailable>;
   readonly hasPendingRequests: (sessionId: SessionId) => Effect.Effect<boolean>;
   /** Each session's oldest request still pending, in one statement; sessions with none are absent. */
   readonly oldestPendingRequests: (
@@ -47,7 +48,9 @@ export interface ConversationRequestsRepoShape {
     providerRequestId: string,
   ) => Effect.Effect<void>;
   /** Crash recovery: a response caught mid-delivery reads `sending` forever; make it answerable again. */
-  readonly resetSendingResponses: (processId: SessionProcessId) => Effect.Effect<void>;
+  readonly resetSendingResponses: (
+    processId: SessionProcessId,
+  ) => Effect.Effect<void, StorageUnavailable>;
 }
 
 /** What the agent asks of a person mid-turn: requests opened, listed, answered and resolved, and their responses on the way back. */
@@ -114,10 +117,9 @@ export class ConversationRequestsRepo extends Context.Service<
             ? and(eq(agentRequests.sessionId, sessionId), eq(agentRequests.status, "pending"))
             : eq(agentRequests.sessionId, sessionId),
         )
-        .orderBy(asc(agentRequests.createdAt))
-        .pipe(Effect.orDie);
+        .orderBy(asc(agentRequests.createdAt));
       return rows.map(toRequest);
-    });
+    }, failTransientStorage("ConversationRequestsRepo.listRequests"));
     const hasPendingRequests = Effect.fnUntraced(function* (sessionId: SessionId) {
       const [row] = yield* db
         .select({ id: agentRequests.id })
@@ -251,11 +253,10 @@ export class ConversationRequestsRepo extends Context.Service<
             eq(agentRequests.responseDelivery, "sending"),
           ),
         )
-        .returning({ sessionId: agentRequests.sessionId })
-        .pipe(Effect.orDie);
+        .returning({ sessionId: agentRequests.sessionId });
       const first = rows[0];
       if (first !== undefined) yield* notify(first.sessionId);
-    });
+    }, failTransientStorage("ConversationRequestsRepo.resetSendingResponses"));
     return ConversationRequestsRepo.of({
       openRequest,
       byRequestId,

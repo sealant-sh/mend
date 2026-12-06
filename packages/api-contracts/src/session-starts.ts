@@ -1,5 +1,5 @@
 import { ProjectId, SessionId, WorktreeId } from "@mend/domain";
-import { Session } from "@mend/domain/workbench";
+import { HistoryAdmissionRefusedError, Session } from "@mend/domain/workbench";
 import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 
@@ -64,6 +64,7 @@ export const sessionStartsGroup = HttpApiGroup.make("sessionStarts")
         BudgetExceeded,
         HarnessLayoutRefused,
         RemovalInProgress,
+        HistoryAdmissionRefusedError,
       ],
     }),
   )

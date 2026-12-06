@@ -12,7 +12,7 @@ import {
   currentSealantRequestPriority,
   type SealantRequestPriority,
 } from "@mend/sealant";
-import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
+import { currentOrigin, inOwnTrace, survivePass, traced, untraced } from "@mend/telemetry";
 import { Cause, Clock, Deferred, Effect, Exit, Layer, Schedule, Scope, Stream } from "effect";
 import * as Context from "effect/Context";
 import * as Semaphore from "effect/Semaphore";
@@ -20,10 +20,8 @@ import * as Semaphore from "effect/Semaphore";
 import type { ConversationLiveEvent } from "../engine/conversation-feed.ts";
 import { ProtocolProcessError } from "../engine/refusals.ts";
 import { SessionScopeRegistry } from "../engine/session-scope-registry.ts";
-import { failureName } from "../protocol-steer.ts";
 import { openResumableAttachment } from "../resumable-attachment.ts";
 import type { ResumableAttachment } from "../resumable-attachment.ts";
-import { failedForStorage } from "../storage-retry.ts";
 import { ProtocolEventProjection } from "./event-projection.ts";
 import { HostedProcesses } from "./registry.ts";
 import {
@@ -333,31 +331,24 @@ export class ProtocolAttachmentStreams extends Context.Service<
         };
         const stillHosted = () => hosted.get(entry.process.id) === entry && !entry.stopping;
         return projectEvent(entry, pending.event, pending.position).pipe(
-          Effect.sandbox,
-          Effect.tapError((cause) =>
-            failedForStorage(cause)
-              ? Effect.logError("protocol host: a streamed item was not saved · retrying").pipe(
-                  Effect.annotateLogs({ ...about, cause: Cause.pretty(cause) }),
-                )
-              : Effect.void,
+          Effect.tapError((error) =>
+            Effect.logError("protocol host: a streamed item was not saved · retrying").pipe(
+              Effect.annotateLogs({ ...about, operation: error.operation, cause: error.message }),
+            ),
           ),
-          Effect.retry({
-            schedule: Schedule.spaced("1 second"),
-            while: (cause) => failedForStorage(cause) && stillHosted(),
-          }),
-          Effect.catch((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.interrupt
-              : failedForStorage(cause)
-                ? // Stopped or handed over meanwhile: whoever detached the process settles its turns.
-                  Effect.logWarning(
-                    "protocol host: a streamed item was not saved before its process ended",
-                  ).pipe(Effect.annotateLogs(about))
-                : // A failure storage did not cause fails this snapshot every time. It is dropped,
-                  // so the items behind it still land, and a later snapshot of the item may.
-                  Effect.logError(
-                    "protocol host: a streamed item was dropped: saving it failed, not for storage",
-                  ).pipe(Effect.annotateLogs({ ...about, cause: Cause.pretty(cause) })),
+          Effect.retry({ schedule: Schedule.spaced("1 second"), while: stillHosted }),
+          // Stopped or handed over meanwhile: whoever detached the process settles its turns.
+          Effect.catchTag("StorageUnavailable", () =>
+            Effect.logWarning(
+              "protocol host: a streamed item was not saved before its process ended",
+            ).pipe(Effect.annotateLogs(about)),
+          ),
+          // A failure storage did not cause (a broken invariant, a statement Postgres refuses)
+          // fails this snapshot every time. It is dropped, so the items behind it still land, and
+          // a later snapshot of the item may: this writer outlives it, but never an interrupt.
+          survivePass(
+            "protocol host: a streamed item was dropped: saving it failed, not for storage",
+            about,
           ),
         );
       };
@@ -475,35 +466,36 @@ export class ProtocolAttachmentStreams extends Context.Service<
         };
         const stillHosted = () => hosted.get(entry.process.id) === entry;
         return projectEvent(entry, event, position).pipe(
-          Effect.sandbox,
-          Effect.tapError((cause) =>
-            failedForStorage(cause) && stillHosted()
+          Effect.tapError((error) =>
+            stillHosted()
               ? Effect.logWarning("protocol host: an agent event was not saved · retrying").pipe(
-                  Effect.annotateLogs({ ...about, failure: failureName(cause) }),
+                  Effect.annotateLogs({
+                    ...about,
+                    failure: error._tag,
+                    operation: error.operation,
+                  }),
                 )
               : Effect.void,
           ),
-          Effect.retry({
-            schedule: PROJECTION_RETRY,
-            while: (cause) => failedForStorage(cause) && stillHosted(),
-          }),
-          Effect.catch((cause) => {
-            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
+          Effect.retry({ schedule: PROJECTION_RETRY, while: stillHosted }),
+          Effect.catchTag("StorageUnavailable", (error) =>
             // Stopped or handed over meanwhile: whoever detached the process settles its turns.
-            if (failedForStorage(cause) && !stillHosted())
-              return Effect.logWarning(
-                "protocol host: an agent event was not saved before its process ended",
-              ).pipe(Effect.annotateLogs(about));
-            return Effect.logError(
-              failedForStorage(cause)
-                ? "protocol host: an agent event was not saved after its retries; its process ends"
-                : "protocol host: an agent event could not be saved, not for storage; its process ends",
-            ).pipe(
-              Effect.annotateLogs({ ...about, cause: Cause.pretty(cause) }),
-              Effect.andThen(Effect.failCause(cause)),
-            );
-          }),
-          Effect.orDie,
+            stillHosted()
+              ? Effect.logError(
+                  "protocol host: an agent event was not saved after its retries; its process ends",
+                ).pipe(
+                  Effect.annotateLogs({ ...about, cause: error.message }),
+                  Effect.andThen(Effect.die(error)),
+                )
+              : Effect.logWarning(
+                  "protocol host: an agent event was not saved before its process ended",
+                ).pipe(Effect.annotateLogs(about)),
+          ),
+          Effect.tapDefect((defect) =>
+            Effect.logError(
+              "protocol host: an agent event could not be saved, not for storage; its process ends",
+            ).pipe(Effect.annotateLogs({ ...about, cause: Cause.pretty(Cause.die(defect)) })),
+          ),
         );
       };
       // Each event is projected untraced: an agent reports many per turn, and a span each would

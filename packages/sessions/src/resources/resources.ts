@@ -1,5 +1,6 @@
 import {
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   type StoredResourceInstance,
   type StoredResourceIdentity,
   UsersRepo,
@@ -148,6 +149,7 @@ export interface ResourcesShape {
 const makeResources: Effect.Effect<ResourcesShape, never, ResourcesNeeds> = Effect.gen(
   function* () {
     const repo = yield* ResourcesRepo;
+    const ownDatabases = yield* ResourceOwnDatabasesRepo;
     const worktrees = yield* WorktreesRepo;
     const tableReads = yield* ResourceTableReads;
     const images = yield* ResourceImageResolver;
@@ -346,7 +348,7 @@ const makeResources: Effect.Effect<ResourcesShape, never, ResourcesNeeds> = Effe
         requested === undefined &&
         postgresOwn &&
         projectServer !== undefined &&
-        !(yield* repo.ownDatabases(options.worktreeId)).has(projectServer.id)
+        !(yield* ownDatabases.ownDatabases(options.worktreeId)).has(projectServer.id)
       )
         return yield* refused(`no [resource.${name}] in this worktree's .mend/mend.toml`);
       const targetWorktree = options.level === "project" || postgresOwn ? null : options.worktreeId;
@@ -380,7 +382,7 @@ const makeResources: Effect.Effect<ResourcesShape, never, ResourcesNeeds> = Effe
         differs &&
         !postgresOwn &&
         changesWhatOwnIs(held.spec, spec) &&
-        (yield* repo.ownSelections(project.id)).has(held.id)
+        (yield* ownDatabases.ownSelections(project.id)).has(held.id)
       )
         return yield* refused(
           `@${name} · cannot change the Postgres preset while worktrees hold own databases`,
@@ -660,6 +662,7 @@ const controlled = (
 
 type ResourcesNeeds =
   | ResourcesRepo
+  | ResourceOwnDatabasesRepo
   | WorktreesRepo
   | ResourceTableReads
   | ResourceImageResolver

@@ -1,6 +1,7 @@
 import type { SessionProcessId } from "@mend/domain";
 import type { Session, SessionProcess } from "@mend/domain/workbench";
 import { asSealantUser, type SealantProcessesShape } from "@mend/sealant";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect } from "effect";
 
 /** When a session's terminals last printed, as one worker has seen it. */
@@ -52,7 +53,7 @@ export const makeTerminalOutput = (sealant: SealantProcessesShape, label: string
       return { cursor: yield* cursorAfterNow(terminal, platformSessionId), changedAt: now };
     }).pipe(
       asSealantUser(session.ownerUserId),
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.logInfo(`${label}: a terminal's output was not read`).pipe(
           Effect.annotateLogs({
             sessionId: session.id,

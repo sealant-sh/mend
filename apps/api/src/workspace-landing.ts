@@ -56,7 +56,7 @@ export const makeWorkspaceLanding = Effect.gen(function* () {
     const refusal = workspaceLandRefusal({
       session,
       changeOwnerUserId: owner,
-      turns: yield* conversations.listTurns(session.id),
+      turns: yield* conversations.listTurns(session.id).pipe(Effect.orDie),
       requestedBy,
     });
     if (refusal !== null || owner === null) {
@@ -87,9 +87,9 @@ export const makeWorkspaceLanding = Effect.gen(function* () {
   return {
     land: (sessionId: SessionId, requestedBy: string | null): Effect.Effect<WorkspaceLandOutcome> =>
       land(sessionId, requestedBy).pipe(
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.logWarning("workspace landing: failed").pipe(
-            Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
+            Effect.annotateLogs({ sessionId, cause: Cause.pretty(Cause.fail(error)) }),
             Effect.as(refused("not landed · Mend could not land it · see the server log")),
           ),
         ),

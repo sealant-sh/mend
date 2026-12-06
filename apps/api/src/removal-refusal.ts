@@ -48,6 +48,7 @@ export const refusedWhileRemoving = <A, E, R>(
 ): Effect.Effect<A, E | RemovalInProgress, R> =>
   start.pipe(
     Effect.catchCause((cause): Effect.Effect<never, E | RemovalInProgress> => {
+      if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
       const refusal = removalInProgressOf(cause);
       return refusal === null ? Effect.failCause(cause) : Effect.fail(refusal);
     }),

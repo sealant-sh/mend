@@ -25,7 +25,7 @@ import {
 } from "@mend/domain/workbench";
 import { CaptureRuntime, WorktreeReads } from "@mend/sessions";
 import type { GitError } from "@mend/store";
-import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
+import { catchUnlessInterrupted, logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Duration, Effect, FiberMap, Layer, Stream } from "effect";
 
 import { JobRunner } from "./job-runner.ts";
@@ -225,7 +225,7 @@ export const readFailureAnnotations = (
  */
 const logged = <E>(effect: Effect.Effect<void, E>) =>
   effect.pipe(
-    Effect.catchCause((cause) =>
+    catchUnlessInterrupted((cause) =>
       Effect.logWarning("review prep: event handling failed").pipe(
         Effect.annotateLogs({ cause: Cause.pretty(cause) }),
       ),
@@ -448,7 +448,7 @@ export const reviewPrep = (signals: Stream.Stream<BusSignal>) =>
           "review prep: a running pass still holds this change · the next settle prepares it",
         ).pipe(Effect.annotateLogs({ changeId }));
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("review prep: the retry failed · the next settle prepares it").pipe(
             Effect.annotateLogs({ changeId, cause: Cause.pretty(cause) }),
             Effect.andThen(Effect.sync(() => behind.delete(changeId))),

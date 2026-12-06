@@ -80,9 +80,9 @@ export const makePlanGet = (session: SessionContext) => {
       }
       return urls;
     }).pipe(
-      Effect.catchCause((cause) =>
+      Effect.catch((error) =>
         Effect.logWarning("capture sources: presigning a source GET failed")
-          .pipe(Effect.annotateLogs({ cause: String(cause) }))
+          .pipe(Effect.annotateLogs({ cause: error.message }))
           .pipe(Effect.as<Record<string, string>>({})),
       ),
     );

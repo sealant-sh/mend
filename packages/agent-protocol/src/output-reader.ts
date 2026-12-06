@@ -49,7 +49,7 @@ export const readOutput = (
     // A report that fails is logged, never lost with the fiber.
     Effect.catchCause((cause) =>
       Cause.hasInterruptsOnly(cause)
-        ? Effect.void
+        ? Effect.interrupt
         : Effect.logError(`${harness} output reader: reporting its end failed`).pipe(
             Effect.annotateLogs({ cause: Cause.pretty(cause) }),
           ),

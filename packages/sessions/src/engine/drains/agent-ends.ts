@@ -392,7 +392,7 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
           const run =
             agentProcess.sealantRunId === null
               ? null
-              : yield* sessionRuns.bySealantRunId(agentProcess.sealantRunId);
+              : yield* sessionRuns.bySealantRunId(agentProcess.sealantRunId).pipe(Effect.orDie);
           return {
             sealantRunId: agentProcess.sealantRunId,
             sequence: run?.lastSeenSequence ?? 0n,

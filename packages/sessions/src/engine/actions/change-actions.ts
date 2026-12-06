@@ -71,6 +71,7 @@ import type {
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
   SessionCaptureObservationsRepo,
+  SessionRecoveryReadsRepo,
 } from "@mend/db";
 import type { SessionId, CheckpointId, WorktreeId } from "@mend/domain";
 import type {
@@ -88,6 +89,7 @@ import type {
   WorktreeCommitResult,
   CheckpointRestore,
   WorktreePullResult,
+  HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -205,7 +207,10 @@ export interface ChangeActionsShape {
   readonly checkpointNow: (
     sessionId: SessionId,
     trigger: CheckpointTrigger,
-  ) => Effect.Effect<Checkpoint, SessionNotFoundError | ProjectNotFoundError | GitError>;
+  ) => Effect.Effect<
+    Checkpoint,
+    SessionNotFoundError | ProjectNotFoundError | GitError | HistoryAdmissionRefusedError
+  >;
   /**
    * A landing's checkpoint (docs/adr/0007-landing.md, step 1): in capture mode taken only once
    * the executor's captures caught up — a flush that registered what it holds, or a known
@@ -218,7 +223,11 @@ export interface ChangeActionsShape {
     trigger: CheckpointTrigger,
   ) => Effect.Effect<
     { readonly checkpoint: Checkpoint; readonly captureId: string | null },
-    SessionNotFoundError | ProjectNotFoundError | GitError | CapturesBehindError
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | GitError
+    | CapturesBehindError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * Ask the executor holding the session's worktree to ship and register what its disk holds
@@ -229,7 +238,7 @@ export interface ChangeActionsShape {
   readonly flushCaptures: (
     sessionId: SessionId,
     why: string,
-  ) => Effect.Effect<CaptureFlushObservation, SessionNotFoundError>;
+  ) => Effect.Effect<CaptureFlushObservation, SessionNotFoundError | HistoryAdmissionRefusedError>;
   /** Write a worktree file, waking its executor when needed and observing its capture afterward. */
   readonly writeWorktreeFile: (
     sessionId: SessionId,
@@ -244,6 +253,7 @@ export interface ChangeActionsShape {
     | WorkspaceFileError
     | SealantPlatformError
     | EngineRefusal
+    | HistoryAdmissionRefusedError
   >;
   /**
    * Capture mode: flush the session's own executor and answer what it still holds, recorded on
@@ -417,6 +427,7 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

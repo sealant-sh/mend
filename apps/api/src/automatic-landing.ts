@@ -40,7 +40,7 @@ import {
 import { NetworkConfig } from "@mend/network";
 import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import { WorkspaceGitHooks, WorktreeReads, ChangeActions } from "@mend/sessions";
-import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
+import { catchUnlessInterrupted, logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Duration, Effect, Layer, Result, Stream } from "effect";
 
 import { OwnerLanding } from "./owner-landing.ts";
@@ -390,7 +390,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
       }
       const change = yield* capturedChangeOf(session, turn);
       // The wait for the captures can outlast the next request: its end decides instead.
-      const since = yield* conversationTurns.listTurns(session.id);
+      const since = yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie);
       if (since.some((other) => other.ordinal > turn.ordinal)) {
         return skippedFor("a later turn decides");
       }
@@ -430,7 +430,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
 
     /** Decide every ended turn of the session nobody has decided yet. */
     const consider = Effect.fn("AutomaticLanding.consider")(function* (sessionId: SessionId) {
-      const turns = yield* conversationTurns.listTurns(sessionId);
+      const turns = yield* conversationTurns.listTurns(sessionId).pipe(Effect.orDie);
       const open = turns
         .filter(
           (turn) => ended(turn) && turn.landing === null && turn.withdrawnHistoryRevision === null,
@@ -474,7 +474,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
     const sweep = Effect.fn("AutomaticLanding.sweep")(function* () {
       for (const session of yield* sessionLists.listActive()) {
         yield* consider(session.id).pipe(
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("automatic landing: session look failed").pipe(
               Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
             ),
@@ -504,7 +504,7 @@ export const automaticLanding = (signals: Stream.Stream<BusSignal>) =>
         }
         looking.add(sessionId);
         return lander.consider(SessionId.make(sessionId)).pipe(
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("automatic landing: session look failed").pipe(
               Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
             ),

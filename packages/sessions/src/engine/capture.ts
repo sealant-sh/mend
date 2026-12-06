@@ -9,6 +9,7 @@ import {
   SPEED_MODES,
 } from "@mend/domain/workbench";
 import { type CaptureFlushKind, SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Option, Duration, Schema } from "effect";
 
 import { unreadableOutsideMemory } from "../agent-memory.ts";
@@ -285,7 +286,7 @@ export const markAnswered = (fence: { answered: boolean }) =>
 
 /** A log about evidence: its failure is its own, never the evidence's. */
 export const evidenceLog = (log: Effect.Effect<void>) =>
-  log.pipe(Effect.catchCause(() => Effect.void));
+  log.pipe(catchUnlessInterrupted(() => Effect.void));
 
 /** One ask's fence: its ticket, and how far its answer got. */
 export interface EvidenceFence {

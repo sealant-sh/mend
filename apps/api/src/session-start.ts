@@ -40,6 +40,7 @@ import {
   type Session,
   type SessionOrigin,
   type Worktree,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import { JobRunner } from "@mend/jobs";
 import {
@@ -141,7 +142,13 @@ type CreateError =
   | RemovalInProgress;
 
 /** Why a made session's launch did not go: it moved on, its agent is live, or it was refused. */
-type LaunchError = NotFound | StoreFailure | BudgetExceeded | SessionMovedOn | SessionAgentLive;
+type LaunchError =
+  | NotFound
+  | StoreFailure
+  | BudgetExceeded
+  | SessionMovedOn
+  | SessionAgentLive
+  | HistoryAdmissionRefusedError;
 
 /**
  * What a launch may launch over (SLNT-167): the attempt its caller saw wins; else `restart`
@@ -236,7 +243,7 @@ const make: Effect.Effect<
       });
       if (!on) return false;
     }
-    return (yield* conversationTurns.listTurns(session.id)).length === 0;
+    return (yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie)).length === 0;
   });
 
   const createAs = Effect.fn("SessionStart.createAs")(function* (
@@ -373,7 +380,7 @@ const make: Effect.Effect<
     const openingSetup =
       session.purpose === "setup" &&
       session.startedAt === null &&
-      (yield* conversationTurns.listTurns(session.id)).length === 0;
+      (yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie)).length === 0;
     if (
       openingSetup &&
       (request.argv !== undefined || !PROMPTABLE_HARNESSES.has(session.harness))

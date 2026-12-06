@@ -11,7 +11,7 @@ import * as Layer from "effect/Layer";
 import * as Semaphore from "effect/Semaphore";
 
 import type { ParseRequest } from "./find-parse.ts";
-import { startGatewayWorker, type GatewayWorker } from "./workers.ts";
+import { GatewayWorkers, type GatewayWorker } from "./workers.ts";
 
 export class FindParser extends Context.Service<
   FindParser,
@@ -19,9 +19,10 @@ export class FindParser extends Context.Service<
     readonly segments: (request: ParseRequest) => Effect.Effect<ReadonlyArray<string>>;
   }
 >()("@mend/t3-gateway/FindParser") {
-  static readonly layer: Layer.Layer<FindParser> = Layer.effect(
+  static readonly layer: Layer.Layer<FindParser, never, GatewayWorkers> = Layer.effect(
     FindParser,
     Effect.gen(function* () {
+      const workers = yield* GatewayWorkers;
       const pool = yield* FindParserPoolSettings;
       const permits = yield* Semaphore.make(pool.workers);
       const idle: Array<PooledWorker> = [];
@@ -64,27 +65,29 @@ export class FindParser extends Context.Service<
           if (pooled === undefined) endedEarly ??= { cause };
           else runFork(retire(pooled, cause));
         };
-        return startGatewayWorker(() => {
-          const worker = new Worker(pool.entry, {
-            resourceLimits: { maxOldGenerationSizeMb: pool.heapMiB, codeRangeSizeMb: 64 },
-          });
-          worker.unref();
-          worker.on("message", (segments: ReadonlyArray<string>) => {
-            if (pooled !== undefined) answer(pooled, Exit.succeed(segments));
-          });
-          worker.on("error", ended);
-          worker.on("exit", (code) => ended(new Error(`find's parse worker exited (${code})`)));
-          return worker;
-        }).pipe(
-          Effect.flatMap((lease) => {
-            const leased: PooledWorker = { ...lease, state: taken };
-            pooled = leased;
-            running.add(leased);
-            return endedEarly === undefined
-              ? Effect.succeed(leased)
-              : retire(leased, endedEarly.cause).pipe(Effect.as(leased));
-          }),
-        );
+        return workers
+          .start(() => {
+            const worker = new Worker(pool.entry, {
+              resourceLimits: { maxOldGenerationSizeMb: pool.heapMiB, codeRangeSizeMb: 64 },
+            });
+            worker.unref();
+            worker.on("message", (segments: ReadonlyArray<string>) => {
+              if (pooled !== undefined) answer(pooled, Exit.succeed(segments));
+            });
+            worker.on("error", ended);
+            worker.on("exit", (code) => ended(new Error(`find's parse worker exited (${code})`)));
+            return worker;
+          })
+          .pipe(
+            Effect.flatMap((lease) => {
+              const leased: PooledWorker = { ...lease, state: taken };
+              pooled = leased;
+              running.add(leased);
+              return endedEarly === undefined
+                ? Effect.succeed(leased)
+                : retire(leased, endedEarly.cause).pipe(Effect.as(leased));
+            }),
+          );
       });
       const take = Effect.suspend((): Effect.Effect<PooledWorker> => {
         const available = idle.pop();

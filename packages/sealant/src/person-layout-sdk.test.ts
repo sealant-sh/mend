@@ -9,7 +9,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 import { SealantClients } from "./client.ts";
 import { SealantEnv } from "./config.ts";
 import { SealantIdentityStore } from "./identity.ts";
-import { IMAGE_QUESTION_SOURCE, PersonLayoutPlatformLayer } from "./person-layout-live.ts";
+import { IMAGE_QUESTION_SOURCE } from "./person-layout-live.ts";
 import { type CaptureOwnerMap, PersonLayoutPlatform } from "./person-layout.ts";
 import { PrincipalSealantPlatformLayer } from "./principal-platform-layer.ts";
 import { asSealantUser } from "./principal.ts";
@@ -186,7 +186,7 @@ beforeEach(() => {
 
 /** The live platform on the live clients, as the server composes them. */
 const live = () =>
-  PersonLayoutPlatformLayer.pipe(
+  PersonLayoutPlatform.layer.pipe(
     Layer.provide(
       // The principal's own client, as the rule's layer would wrap it on the server.
       sealantPlatformFrom(principalSealantPlatform).pipe(

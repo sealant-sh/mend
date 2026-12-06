@@ -339,7 +339,7 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
           if (entry !== undefined) yield* entry.hooks.onRequestChanged(cancelled.sessionId);
           return;
         }
-        const turn = yield* conversationTurns.byTurnId(turnId);
+        const turn = yield* conversationTurns.byTurnId(turnId).pipe(Effect.orDie);
         if (turn === null) return yield* new ProtocolHostNotLiveError({ processId: turnId });
         // Put back since the cancel missed it: cancel it now.
         if (turn.status === "queued") continue;
@@ -391,7 +391,7 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
             // The turn may have completed while the send was in flight; its cancel sweep
             // skipped this row (delivery read `sending`). Sweep again now that it reads
             // `failed`, or the pending row pins the session at `waiting` forever.
-            const turn = yield* conversationTurns.byTurnId(request.turnId);
+            const turn = yield* conversationTurns.byTurnId(request.turnId).pipe(Effect.orDie);
             if (turn !== null && turn.status !== "running" && turn.status !== "queued") {
               yield* conversationDispatch.cancelOpenForTurn(request.turnId);
             }

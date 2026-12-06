@@ -45,6 +45,7 @@ import type {
   SessionLaunchRecordsRepo,
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
+  SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   SessionsRepo,
@@ -84,6 +85,7 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Option, Cause, Schedule, Context, Layer, Scope } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
@@ -339,7 +341,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
                 : sweepWorkspace(session.id);
             yield* forkSealantBackground(
               tail.pipe(
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning(
                     "session engine: the boot sweep of a folded session's workspace failed",
                   ).pipe(
@@ -587,7 +589,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
         enterRecovery(protocolProcess.sessionId);
         yield* forkSealantBackground(
           rehydrateProtocolProcess(protocolProcess).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logError("session engine: protocol rehydrate failed").pipe(
                 Effect.annotateLogs({
                   processId: protocolProcess.id,
@@ -738,6 +740,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

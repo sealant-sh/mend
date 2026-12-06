@@ -1,4 +1,4 @@
-import { ConversationTurnsRepo, ConversationDispatchRepo } from "@mend/db";
+import { ConversationTurnsRepo, ConversationDispatchRepo, type StorageUnavailable } from "@mend/db";
 import { DispatchAttemptId } from "@mend/domain";
 import type { AgentTurn } from "@mend/domain/workbench";
 import { Effect, Layer } from "effect";
@@ -25,27 +25,30 @@ export interface ProtocolTurnSettlesShape {
     entry: HostedProcess,
     attempt: DispatchAttemptId,
     bound?: string | null,
-  ) => Effect.Effect<AgentTurn | null>;
+  ) => Effect.Effect<AgentTurn | null, StorageUnavailable>;
   /** Fails the claimed, unsent turn with `words` and says so; true when it did. */
   readonly failClaimed: (
     entry: HostedProcess,
     attempt: DispatchAttemptId,
     words: string,
     bound?: string | null,
-  ) => Effect.Effect<boolean>;
+  ) => Effect.Effect<boolean, StorageUnavailable>;
   /** A turn's end, matched by its provider turn id only; null when no turn has that id. */
   readonly applyCompletion: (
     entry: HostedProcess,
     ended: TurnCompleted,
-  ) => Effect.Effect<AgentTurn | null>;
+  ) => Effect.Effect<AgentTurn | null, StorageUnavailable>;
   /** A turn's end, held while a send that may own it is out, or recorded for a waiting harness turn. */
-  readonly settleCompletion: (entry: HostedProcess, ended: TurnCompleted) => Effect.Effect<void>;
+  readonly settleCompletion: (
+    entry: HostedProcess,
+    ended: TurnCompleted,
+  ) => Effect.Effect<void, StorageUnavailable>;
   /** Records the turn the harness took for this send, again until it lands, then the ends it held. */
   readonly finishSend: (
     entry: HostedProcess,
     phase: Extract<DispatchPhase, { readonly _tag: "Writing" }>,
     providerTurnId: string,
-  ) => Effect.Effect<void>;
+  ) => Effect.Effect<void, StorageUnavailable>;
 }
 
 /** How a claimed turn's send and its end settle on its row (turn-dispatch model). */
@@ -130,7 +133,10 @@ export class ProtocolTurnSettles extends Context.Service<
      * a fast turn before it answers): it waits for the answer. A waiting harness turn that ends is
      * recorded as ended. Anything else is nobody's turn and changes no row.
      */
-    const settleCompletion = (entry: HostedProcess, ended: TurnCompleted): Effect.Effect<void> =>
+    const settleCompletion = (
+      entry: HostedProcess,
+      ended: TurnCompleted,
+    ): Effect.Effect<void, StorageUnavailable> =>
       Effect.gen(function* () {
         const send = sendWatch(entry);
         if (send !== null && send.started === ended.providerTurnId) {

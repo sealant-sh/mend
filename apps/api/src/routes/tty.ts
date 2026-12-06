@@ -479,7 +479,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
                     (typedAt) =>
                       terminalActions
                         .personTyped(agentProcessId, typedAt)
-                        .pipe(Effect.catchCause(() => Effect.succeed(false))),
+                        .pipe(Effect.catch(() => Effect.succeed(false))),
                     scope,
                   );
             const typed = Effect.andThen(typedTouch, keystrokeClear);

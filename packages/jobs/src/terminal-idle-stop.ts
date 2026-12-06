@@ -20,6 +20,7 @@ import {
 } from "@mend/domain/workbench";
 import { type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
@@ -175,7 +176,7 @@ export class TerminalIdleStop extends Context.Service<
             activity.get(candidate.session.id) ?? null,
             nowMs,
           ).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("terminal idle stop: a session was not read").pipe(
                 Effect.annotateLogs({ sessionId: candidate.session.id, cause: String(cause) }),
                 Effect.as(false),

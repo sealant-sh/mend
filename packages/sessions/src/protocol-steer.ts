@@ -89,6 +89,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     entry: P | undefined,
   ): Effect.Effect<SteerTarget<P>> =>
     turns.byTurnId(steer.turnId).pipe(
+      Effect.orDie,
       Effect.map((turn): SteerTarget<P> => {
         if (turn === null || turn.status !== "running") {
           return {
@@ -113,7 +114,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     steer: AgentTurnSteer,
     entry: P,
   ) {
-    let turn = yield* turns.byTurnId(steer.turnId);
+    let turn = yield* turns.byTurnId(steer.turnId).pipe(Effect.orDie);
     for (
       let attempt = 0;
       turn?.status === "running" && turn.providerTurnId === null && attempt < 60;
@@ -121,7 +122,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     ) {
       if (entry.stopping || host.hosted(entry.process.id) !== entry) break;
       yield* Effect.sleep("50 millis");
-      turn = yield* turns.byTurnId(steer.turnId);
+      turn = yield* turns.byTurnId(steer.turnId).pipe(Effect.orDie);
     }
     const target = yield* steerTarget(steer, entry);
     if (target._tag === "Carry") return yield* host.carryToNextTurn(steer, target.reason);
@@ -190,7 +191,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     );
 
   const steerMessage = Effect.fnUntraced(function* (input: SendMessageInput, turnId: AgentTurnId) {
-    const turn = yield* turns.byTurnId(turnId);
+    const turn = yield* turns.byTurnId(turnId).pipe(Effect.orDie);
     if (turn === null) return yield* new AgentTurnNotFoundError({ turnId });
     const entry = host.hosted(turn.processId);
     const attempt = Effect.gen(function* () {
@@ -207,7 +208,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
               ),
         ),
       );
-      return yield* admissions.messageById(messageId);
+      return yield* admissions.messageById(messageId).pipe(Effect.orDie);
     });
     const fiber = yield* Effect.forkIn(
       entry === undefined ? attempt : entry.steerPermit.withPermit(attempt),
@@ -219,7 +220,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
   const steerTurn = Effect.fn("ProtocolHost.steerTurn")(function* (input: SteerTurnInput) {
     if (input.input.trim().length === 0)
       return yield* new InvalidTurnSteerError({ message: "A steer must contain words." });
-    const turn = yield* turns.byTurnId(input.turnId);
+    const turn = yield* turns.byTurnId(input.turnId).pipe(Effect.orDie);
     if (turn === null) return yield* new AgentTurnNotFoundError({ turnId: input.turnId });
     const sender = turnSteerSender(turn);
     if (sender !== input.sender)

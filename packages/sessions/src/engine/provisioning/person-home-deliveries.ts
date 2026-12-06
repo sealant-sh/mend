@@ -50,6 +50,7 @@ import {
   type DotfilesStore,
   type SecretCipher,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Duration, Context, Layer } from "effect";
 
 import { AGENT_MEMORY_DELIVERED } from "../../agent-memory.ts";
@@ -359,8 +360,9 @@ export class PersonHomeDeliveries extends Context.Service<
           if ((records.get("first-done") ?? null) === null) {
             const image =
               session.workspaceImage ??
-              (yield* sessionExecutors.executorSessionOf(SealantWorkspaceId.make(workspace.id)))
-                ?.workspaceImage ??
+              (yield* sessionExecutors
+                .executorSessionOf(SealantWorkspaceId.make(workspace.id))
+                .pipe(Effect.orDie))?.workspaceImage ??
               project.workspaceImage;
             const dotfiles = yield* applyPersonDotfiles(
               session,
@@ -459,7 +461,7 @@ export class PersonHomeDeliveries extends Context.Service<
                 : Effect.void,
               input.agent && personal && input.harness === "codex"
                 ? carryCodexConversations(session, project, workspace, as).pipe(
-                    Effect.catchCause((cause) =>
+                    catchUnlessInterrupted((cause) =>
                       Effect.logWarning(
                         "session engine: codex conversations were not carried",
                       ).pipe(

@@ -10,6 +10,7 @@ import {
   FindParser,
   FindParserPoolSettings,
 } from "../../src/find-parser.ts";
+import { GatewayWorkers } from "../../src/workers.ts";
 
 const text = await readAll(process.stdin);
 // The pool unrefs its workers, and nothing else here keeps the process up until the parse answers.
@@ -28,6 +29,7 @@ const segments = await Effect.runPromise(
   }).pipe(
     Effect.provide(
       FindParser.layer.pipe(
+        Layer.provide(GatewayWorkers.layer),
         Layer.provide(
           Layer.succeed(FindParserPoolSettings, {
             ...DEFAULT_FIND_PARSER_POOL,

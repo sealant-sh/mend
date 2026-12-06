@@ -37,6 +37,7 @@ import { SocketBearer } from "../src/socket-bearer.ts";
 import { GatewayStateLayer } from "../src/state-layer.ts";
 import { type BearerSession } from "../src/state.ts";
 import { FIND_CACHE_LIMITS, makeThreadFinder } from "../src/thread-find.ts";
+import { GatewayWorkers } from "../src/workers.ts";
 import { assert, describe, layer, vi } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { inlineFindParser, recordingFindParser } from "./support/find-parser.ts";
@@ -184,7 +185,9 @@ const sessionOf = (claim: FakeMend["claims"][number]): BearerSession => ({
   mendDeviceId: claim.deviceId,
 });
 
-layer(FindParser.layer, { excludeTestServices: true })("find in threads", (it) => {
+layer(FindParser.layer.pipe(Layer.provideMerge(GatewayWorkers.layer)), {
+  excludeTestServices: true,
+})("find in threads", (it) => {
   describe("find in a thread", () => {
     it.effect(
       "is advertised to clients from v0.1.1 on, progressive included, and to no other",

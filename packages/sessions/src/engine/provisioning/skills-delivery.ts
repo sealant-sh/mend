@@ -17,7 +17,11 @@ import {
   type SessionListsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
-import { type Project, type Session } from "@mend/domain/workbench";
+import {
+  type Project,
+  type Session,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type WorkspaceRef,
@@ -137,7 +141,10 @@ export interface SkillsDeliveryShape {
     project: Project,
     workspace: WorkspaceRef,
     as?: PersonDelivery,
-  ) => Effect.Effect<undefined, WorkspaceFileError | SealantPlatformError>;
+  ) => Effect.Effect<
+    undefined,
+    WorkspaceFileError | SealantPlatformError | HistoryAdmissionRefusedError
+  >;
   /**
    * A pi session's harness home, made to hold its owner's freshly delivered profile, or none
    * (`preparePiProfileExec`, pi-profile.ts): in capture mode the harness home is the

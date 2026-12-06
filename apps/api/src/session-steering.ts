@@ -320,7 +320,7 @@ export class SessionSteering extends Context.Service<
       });
 
       const turn = Effect.fnUntraced(function* (id: AgentTurnId) {
-        const row = yield* conversationTurns.byTurnId(id);
+        const row = yield* conversationTurns.byTurnId(id).pipe(Effect.orDie);
         if (row === null) return yield* new NotFound({ id });
         return { turn: row, session: yield* through(id, row.sessionId) };
       });

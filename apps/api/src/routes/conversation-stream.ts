@@ -9,7 +9,7 @@ import { isTransientStorageFailure } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { type ConversationFrame, SessionScopeRegistry } from "@mend/sessions";
 import { currentOrigin, inOwnTrace, untraced } from "@mend/telemetry";
-import { Deferred, Effect, Option, Schedule, Schema, Stream } from "effect";
+import { Cause, Deferred, Effect, Option, Schedule, Schema, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ProjectAccess, signInOf } from "../access.ts";
@@ -84,7 +84,7 @@ export const ConversationStreamRoutes = HttpRouter.use((router) =>
         if (!(yield* sees)) return HttpServerResponse.empty({ status: 404 });
         const stillSees = untraced(sees).pipe(
           Effect.catchCause((cause) =>
-            isTransientStorageFailure(cause)
+            !Cause.hasInterruptsOnly(cause) && isTransientStorageFailure(cause)
               ? Effect.logWarning(
                   "conversation stream: storage did not answer the keepalive's access check · checking again next tick",
                 ).pipe(Effect.annotateLogs({ sessionId }), Effect.as(true))

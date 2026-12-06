@@ -61,6 +61,7 @@ import {
   type SessionLaunchRecordsRepo,
   type SessionListsRepo,
   type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
 import { isLiveProcess } from "@mend/domain/workbench";
@@ -513,6 +514,7 @@ export class ExecutorCreates extends Context.Service<ExecutorCreates, ExecutorCr
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

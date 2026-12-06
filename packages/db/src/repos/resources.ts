@@ -2,7 +2,6 @@ import { ProjectId, ResourceDefinitionId, WorktreeId } from "@mend/domain";
 import {
   type ImageDigest,
   type OwnDatabaseOrigin,
-  type OwnDatabaseRemoval,
   pinImage,
   ResourceDefinition,
   ResourceRefusal,
@@ -140,44 +139,6 @@ export class ResourcesRepo extends Context.Service<
       StoredSelection,
       ResourceDefinitionNotFoundError | ResourceSelectionRefusedError
     >;
-    readonly ownSelections: (
-      projectId: ProjectId,
-    ) => Effect.Effect<ReadonlyMap<ResourceDefinitionId, number>>;
-    readonly ownDatabases: (
-      worktreeId: WorktreeId,
-    ) => Effect.Effect<ReadonlyMap<ResourceDefinitionId, OwnDatabaseOrigin>>;
-    readonly ownDatabaseRemovals: (
-      worktreeId: WorktreeId,
-    ) => Effect.Effect<ReadonlyArray<OwnDatabaseRemoval>>;
-    /** Active own databases on one project server, including the worktree names for refusals. */
-    readonly ownDatabasesForResource: (
-      definitionId: ResourceDefinitionId,
-    ) => Effect.Effect<
-      ReadonlyArray<{ readonly worktreeId: WorktreeId; readonly worktreeName: string }>
-    >;
-    /** Reserves a retry path; archive refresh invalidates an earlier check before saving live data. */
-    readonly reserveRemovalDump: (
-      worktreeId: WorktreeId,
-      definitionId: ResourceDefinitionId,
-      dumpName: string,
-      at: Date,
-      refresh?: boolean,
-    ) => Effect.Effect<void>;
-    readonly checkRemovalDump: (
-      worktreeId: WorktreeId,
-      definitionId: ResourceDefinitionId,
-      at: Date,
-    ) => Effect.Effect<void>;
-    readonly removeOwnDatabase: (
-      worktreeId: WorktreeId,
-      definitionId: ResourceDefinitionId,
-      at: Date,
-    ) => Effect.Effect<void>;
-    readonly recordOwnDatabase: (
-      worktreeId: WorktreeId,
-      definitionId: ResourceDefinitionId,
-      origin: OwnDatabaseOrigin["kind"],
-    ) => Effect.Effect<void>;
   }
 >()("@mend/db/ResourcesRepo") {
   /** Writes serialize with project removal; no database lock spans a registry or sealant call. */
@@ -392,24 +353,6 @@ export class ResourcesRepo extends Context.Service<
             }),
           )
           .pipe(Effect.catchTags(queryErrorsDie));
-      const ownDatabases = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-        const rows = yield* db
-          .select()
-          .from(resourceOwnDatabases)
-          .where(
-            and(
-              eq(resourceOwnDatabases.worktreeId, worktreeId),
-              isNull(resourceOwnDatabases.removedAt),
-            ),
-          )
-          .pipe(Effect.orDie);
-        return new Map(
-          rows.map((row): readonly [ResourceDefinitionId, OwnDatabaseOrigin] => [
-            row.definitionId,
-            { kind: row.origin, at: row.madeAt },
-          ]),
-        );
-      });
 
       const ownDatabasesForWorktrees = Effect.fnUntraced(function* (
         worktreeIds: ReadonlyArray<WorktreeId>,
@@ -435,97 +378,6 @@ export class ResourcesRepo extends Context.Service<
           held.set(row.definitionId, { kind: row.origin, at: row.madeAt });
         }
         return result;
-      });
-
-      const ownDatabaseRemovals = (worktreeId: WorktreeId) =>
-        db
-          .select()
-          .from(resourceOwnDatabases)
-          .where(eq(resourceOwnDatabases.worktreeId, worktreeId))
-          .pipe(
-            Effect.orDie,
-            Effect.map((rows) =>
-              rows.map((row) => ({
-                worktreeId: row.worktreeId,
-                definitionId: row.definitionId,
-                dumpName: row.removalDumpName,
-                dumpAt: row.removalDumpAt,
-                checkedAt: row.removalCheckedAt,
-                removedAt: row.removedAt,
-              })),
-            ),
-          );
-      const ownDatabasesForResource = (definitionId: ResourceDefinitionId) =>
-        db
-          .select({ worktreeId: worktrees.id, worktreeName: worktrees.name })
-          .from(resourceOwnDatabases)
-          .innerJoin(worktrees, eq(worktrees.id, resourceOwnDatabases.worktreeId))
-          .where(
-            and(
-              eq(resourceOwnDatabases.definitionId, definitionId),
-              isNull(resourceOwnDatabases.removedAt),
-            ),
-          )
-          .orderBy(asc(worktrees.name), asc(worktrees.id))
-          .pipe(Effect.orDie);
-      const reserveRemovalDump = (
-        worktreeId: WorktreeId,
-        definitionId: ResourceDefinitionId,
-        dumpName: string,
-        at: Date,
-        refresh = false,
-      ) =>
-        db
-          .update(resourceOwnDatabases)
-          .set({
-            removalDumpName: dumpName,
-            removalDumpAt: at,
-            ...(refresh ? { removalCheckedAt: null } : {}),
-          })
-          .where(
-            and(
-              ownKey(worktreeId, definitionId),
-              isNull(resourceOwnDatabases.removedAt),
-              ...(refresh ? [] : [isNull(resourceOwnDatabases.removalDumpName)]),
-            ),
-          )
-          .pipe(Effect.orDie, Effect.asVoid);
-      const checkRemovalDump = (
-        worktreeId: WorktreeId,
-        definitionId: ResourceDefinitionId,
-        at: Date,
-      ) =>
-        db
-          .update(resourceOwnDatabases)
-          .set({ removalCheckedAt: at })
-          .where(
-            and(ownKey(worktreeId, definitionId), isNull(resourceOwnDatabases.removalCheckedAt)),
-          )
-          .pipe(Effect.orDie, Effect.asVoid);
-      const removeOwnDatabase = (
-        worktreeId: WorktreeId,
-        definitionId: ResourceDefinitionId,
-        at: Date,
-      ) =>
-        db
-          .update(resourceOwnDatabases)
-          .set({ removedAt: at })
-          .where(and(ownKey(worktreeId, definitionId), isNull(resourceOwnDatabases.removedAt)))
-          .pipe(Effect.orDie, Effect.asVoid);
-
-      const recordOwnDatabase = Effect.fnUntraced(function* (
-        worktreeId: WorktreeId,
-        definitionId: ResourceDefinitionId,
-        origin: OwnDatabaseOrigin["kind"],
-      ) {
-        yield* db
-          .insert(resourceOwnDatabases)
-          .values({ worktreeId, definitionId, origin })
-          .onConflictDoUpdate({
-            target: [resourceOwnDatabases.worktreeId, resourceOwnDatabases.definitionId],
-            set: { origin, madeAt: sql`now()` },
-          })
-          .pipe(Effect.orDie);
       });
 
       const bindingRows = Effect.fnUntraced(function* (
@@ -554,7 +406,9 @@ export class ResourcesRepo extends Context.Service<
             spec: row.spec,
           })),
           selections: selections.map((row) => ({ resourceId: row.definitionId, mode: row.mode })),
-          ownDatabases: new Set((yield* ownDatabases(worktreeId)).keys()),
+          ownDatabases: new Set(
+            (yield* ownDatabasesForWorktrees([worktreeId])).get(worktreeId)?.keys() ?? [],
+          ),
         };
       });
       const choicesOf = (
@@ -646,28 +500,6 @@ export class ResourcesRepo extends Context.Service<
         }
         return result;
       });
-      const ownSelections = (projectId: ProjectId) =>
-        db
-          .select({
-            definitionId: resourceOwnDatabases.definitionId,
-            n: sql<number>`count(*)::int`,
-          })
-          .from(resourceOwnDatabases)
-          .innerJoin(
-            resourceDefinitions,
-            eq(resourceDefinitions.id, resourceOwnDatabases.definitionId),
-          )
-          .where(
-            and(
-              eq(resourceDefinitions.projectId, projectId),
-              isNull(resourceOwnDatabases.removedAt),
-            ),
-          )
-          .groupBy(resourceOwnDatabases.definitionId)
-          .pipe(
-            Effect.orDie,
-            Effect.map((rows) => new Map(rows.map((row) => [row.definitionId, row.n]))),
-          );
       return {
         ensureIdentity,
         remember,
@@ -680,14 +512,6 @@ export class ResourcesRepo extends Context.Service<
         byName,
         declaredNames,
         setSelection,
-        ownSelections,
-        ownDatabases,
-        recordOwnDatabase,
-        ownDatabaseRemovals,
-        ownDatabasesForResource,
-        reserveRemovalDump,
-        checkRemovalDump,
-        removeOwnDatabase,
       };
     }),
   );
@@ -699,11 +523,6 @@ const instanceWhere = (id: ResourceDefinitionId, worktreeId: WorktreeId | null) 
     worktreeId === null
       ? isNull(resourceInstances.worktreeId)
       : eq(resourceInstances.worktreeId, worktreeId),
-  );
-const ownKey = (worktreeId: WorktreeId, definitionId: ResourceDefinitionId) =>
-  and(
-    eq(resourceOwnDatabases.worktreeId, worktreeId),
-    eq(resourceOwnDatabases.definitionId, definitionId),
   );
 const decodeSpec = Schema.decodeUnknownEffect(ResourceDefinition);
 const toInstance = Effect.fnUntraced(function* (

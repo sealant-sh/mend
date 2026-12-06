@@ -5,7 +5,6 @@ import {
   HOST_USER_NAMESPACE_FIXES,
   hostUserNamespacesRefusalParts,
 } from "@mend/domain/host-user-namespaces";
-import { HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { redactDetail } from "@mend/network";
 import { withoutRequestUrl } from "@mend/network/http-observation";
 import { reportCause } from "@mend/telemetry";
@@ -261,6 +260,8 @@ export const errorBoundary = (
           detail.mode === "verbose" ? Effect.succeed(response) : redactErrorResponse(response),
         ),
         Effect.catchCause((cause) => {
+          // An interruption is the client going away: it passes through untouched.
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
           // A removal's refusal on a route outside the HttpApi contract (a socket, a preview), which
           // nothing else encodes.
           for (const reason of cause.reasons) {
@@ -273,20 +274,6 @@ export const errorBoundary = (
           if (!Cause.hasDies(cause)) return Effect.failCause(cause);
           const part = undecodedRequestPart(cause);
           if (part !== null) return Effect.succeed(badRequest(part));
-          for (const reason of cause.reasons) {
-            if (Cause.isDieReason(reason) && reason.defect instanceof HistoryAdmissionRefusedError)
-              return Effect.succeed(
-                HttpServerResponse.jsonUnsafe(
-                  {
-                    _tag: reason.defect._tag,
-                    reason: reason.defect.reason,
-                    message: reason.defect.message,
-                    sessionId: reason.defect.sessionId,
-                  },
-                  { status: 409 },
-                ),
-              );
-          }
           const refusal = removalInProgressOf(cause);
           if (refusal !== null) return Effect.succeed(removalInProgress(refusal));
           const reference = makeReference();

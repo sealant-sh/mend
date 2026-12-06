@@ -81,6 +81,7 @@ import {
   type MendKeys,
   type AgentBridge,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Context, Layer } from "effect";
 
 import { type AccessPolicyStore } from "../../access-policy.ts";
@@ -196,7 +197,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
           live: peopleLiveIn(agentProcess.sealantWorkspaceId),
         });
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: a person's logins were not written again").pipe(
             Effect.annotateLogs({ processId: agentProcess.id, cause: Cause.pretty(cause) }),
           ),
@@ -216,7 +217,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
       const sender = agentProcess.runsAs;
       const harness = agentProcess.harness;
       if (sender === null || !isConversationHarness(harness)) return;
-      const previous = (yield* conversationTurns.listTurns(turn.sessionId))
+      const previous = (yield* conversationTurns.listTurns(turn.sessionId).pipe(Effect.orDie))
         .filter(
           (earlier) =>
             earlier.ordinal < turn.ordinal &&

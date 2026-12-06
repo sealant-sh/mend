@@ -6,7 +6,7 @@ import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
-import { ConversationStorageError, failTransientStorage } from "../../errors.ts";
+import { StorageUnavailable, failTransientStorage } from "../../errors.ts";
 import {
   agentItems,
   agentRequests,
@@ -38,12 +38,12 @@ import {
 /** What a conversation says: its items written as they stream, and the windows, ranges and first messages its readers ask for. */
 export interface ConversationItemsRepoShape {
   /**
-   * Fails with `ConversationStorageError` only when storage could not take the write for a
+   * Fails with `StorageUnavailable` only when storage could not take the write for a
    * reason that passes; any other failure is a defect.
    */
   readonly upsertItem: (
     input: UpsertAgentItemInput,
-  ) => Effect.Effect<AgentItem, ConversationStorageError>;
+  ) => Effect.Effect<AgentItem, StorageUnavailable>;
   readonly listItems: (
     sessionId: SessionId,
     after: number,

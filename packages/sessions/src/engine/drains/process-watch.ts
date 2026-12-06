@@ -46,6 +46,7 @@ import type {
   SessionExecutorEvidenceRepo,
   ConversationAdmissionsRepo,
   ConversationTurnsRepo,
+  SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   type SessionOutcome,
@@ -270,7 +271,11 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
                 ended.kind === "agent-protocol"
                   ? protocolHost
                       .detach(ended.id)
-                      .pipe(Effect.andThen(conversationDispatch.cancelOpenForProcess(ended.id)))
+                      .pipe(
+                        Effect.andThen(
+                          conversationDispatch.cancelOpenForProcess(ended.id).pipe(Effect.orDie),
+                        ),
+                      )
                   : ended.kind === "agent-pty"
                     ? conversationTerminalTurns.settleTerminalTurns(ended.id)
                     : Effect.void,
@@ -656,6 +661,7 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

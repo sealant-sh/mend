@@ -50,6 +50,7 @@ import {
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { processStatePathOf, harnessHomePathOf } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Option, Context, Layer } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
@@ -503,7 +504,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
         Effect.tap(() =>
           sessions.byId(agentProcess.sessionId).pipe(
             Effect.flatMap((session) => readBackAgentMemory(session, agentProcess)),
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: agent memory was not read back").pipe(
                 Effect.annotateLogs({
                   sessionId: agentProcess.sessionId,

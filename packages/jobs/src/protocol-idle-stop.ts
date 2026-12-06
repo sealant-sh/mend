@@ -24,6 +24,7 @@ import {
 } from "@mend/domain/workbench";
 import { type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
@@ -128,8 +129,8 @@ export class ProtocolIdleStop extends Context.Service<
         const facts = {
           session,
           processes: rows,
-          turns: yield* conversationTurns.listTurns(session.id),
-          requests: yield* conversationRequests.listRequests(session.id, false),
+          turns: yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie),
+          requests: yield* conversationRequests.listRequests(session.id, false).pipe(Effect.orDie),
           liveServices,
           tasks: isWakeShell(agent)
             ? { running: 0, lastUpdatedAt: null }
@@ -231,7 +232,7 @@ export class ProtocolIdleStop extends Context.Service<
             terminalActivity.get(session.id) ?? null,
             nowMs,
           ).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("protocol idle stop: a session was not read").pipe(
                 Effect.annotateLogs({ sessionId: session.id, cause: String(cause) }),
                 Effect.as(false),

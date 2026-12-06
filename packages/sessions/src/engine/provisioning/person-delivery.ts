@@ -337,9 +337,10 @@ export class PersonDeliveries extends Context.Service<PersonDeliveries, PersonDe
               workspaceId,
               workspace: Effect.succeed(workspace),
               live: peopleLiveIn(workspaceId),
-              launcher: sessionExecutors
-                .executorSessionOf(workspaceId)
-                .pipe(Effect.map((creator) => creator?.ownerUserId ?? null)),
+              launcher: sessionExecutors.executorSessionOf(workspaceId).pipe(
+                Effect.orDie,
+                Effect.map((creator) => creator?.ownerUserId ?? null),
+              ),
             })
             .pipe(forkSealantBackground(scope), Effect.asVoid)
         : Effect.void;

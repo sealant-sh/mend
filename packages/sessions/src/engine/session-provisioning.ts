@@ -46,6 +46,7 @@ import type {
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
   SessionCaptureObservationsRepo,
+  SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   SessionRunsRepo,
@@ -98,6 +99,7 @@ import type {
   SecretCipher,
 } from "@mend/store";
 import { GitError } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Option, Cause, Context, Layer } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../access-policy.ts";
@@ -483,7 +485,7 @@ export class SessionProvisioning extends Context.Service<
       workspaceId: SealantWorkspaceId,
     ) {
       const session = yield* sessions.byId(sessionId);
-      const existing = yield* sessionRuns.bySealantRunId(sealantRunId);
+      const existing = yield* sessionRuns.bySealantRunId(sealantRunId).pipe(Effect.orDie);
       if (existing === null) {
         // A run of the session still open and still live refuses this one: the session keeps
         // the run it has, and the attach changes nothing. Said in the log, never raised.
@@ -516,7 +518,7 @@ export class SessionProvisioning extends Context.Service<
           (yield* processes.listLive()).map((process) => process.sealantWorkspaceId),
         );
         for (const workspaceId of workspaceIds) {
-          const creator = yield* sessionExecutors.executorSessionOf(workspaceId);
+          const creator = yield* sessionExecutors.executorSessionOf(workspaceId).pipe(Effect.orDie);
           if (creator === null || creator.ownerUserId === null) continue;
           const launch = yield* sessionExecutors.executorLaunchOf(creator.id);
           if (launch === null || launch.workspaceId !== workspaceId) continue;
@@ -556,7 +558,7 @@ export class SessionProvisioning extends Context.Service<
           });
         }
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: logins were not reconciled at startup").pipe(
             Effect.annotateLogs({ cause: Cause.pretty(cause) }),
           ),
@@ -698,6 +700,7 @@ export class SessionProvisioning extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

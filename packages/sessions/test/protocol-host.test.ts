@@ -6,7 +6,7 @@ import {
   McpAppsRepo,
   AgentControlJournalError,
   AgentTurnNotFoundError,
-  ConversationStorageError,
+  StorageUnavailable,
   SessionProcessesRepo,
   SessionProcessObservationsRepo,
   SessionsRepo,
@@ -103,8 +103,18 @@ const hostAndTurns = Effect.all({ host: ProtocolHost, turns: ProtocolTurns }).pi
   Effect.map(({ host, turns }): HostAndTurns => ({ ...host, ...turns })),
 );
 
-/** A query that failed because storage went away: what the host retries until it lands. */
-const storageAway = (message: string) =>
+/**
+ * A statement storage refused while it was away, as the repos the host waits on fail with it
+ * (`failTransientStorage`): what the host retries until it lands.
+ */
+const storageAway = (message: string): Effect.Effect<never, StorageUnavailable> =>
+  Effect.fail(new StorageUnavailable({ operation: "test", message, cause: new Error(message) }));
+
+/**
+ * A query that died because storage went away, from a repo method that turns its SQL errors
+ * into defects (the claim): never retried as such, only cleaned up after.
+ */
+const storageDied = (message: string) =>
   Effect.die(
     new SqlError.SqlError({
       reason: new SqlError.ConnectionError({ cause: new Error(message), message }),
@@ -179,8 +189,8 @@ const makeConversationWorld = () => {
     journalFailure: boolean;
     beforeAdmit: Effect.Effect<void>;
     beforeHarnessTurn: Effect.Effect<void>;
-    beforeComplete: Effect.Effect<void>;
-    beforeUpsert: Effect.Effect<void, ConversationStorageError>;
+    beforeComplete: Effect.Effect<void, StorageUnavailable>;
+    beforeUpsert: Effect.Effect<void, StorageUnavailable>;
     beforeRequest: Effect.Effect<void>;
     afterSteerAdmit: Effect.Effect<void>;
     afterMessageAdmit: Effect.Effect<void>;
@@ -188,17 +198,17 @@ const makeConversationWorld = () => {
     afterSteerQueue: Effect.Effect<void>;
     beforeClaim: Effect.Effect<void>;
     afterClaim: Effect.Effect<void>;
-    beforeBind: Effect.Effect<void>;
-    beforePayer: Effect.Effect<void>;
-    beforeRequeue: Effect.Effect<void>;
+    beforeBind: Effect.Effect<void, StorageUnavailable>;
+    beforePayer: Effect.Effect<void, StorageUnavailable>;
+    beforeRequeue: Effect.Effect<void, StorageUnavailable>;
     beforeFail: Effect.Effect<void>;
     afterUnconfirmed: Effect.Effect<void>;
-    beforeCancel: Effect.Effect<void>;
-    beforeCancelForProcess: Effect.Effect<void>;
-    beforeWithdraw: Effect.Effect<void>;
+    beforeCancel: Effect.Effect<void, StorageUnavailable>;
+    beforeCancelForProcess: Effect.Effect<void, StorageUnavailable>;
+    beforeWithdraw: Effect.Effect<void, StorageUnavailable>;
     beforeTakeWaiting: Effect.Effect<void>;
-    beforeRecoverSteers: Effect.Effect<void>;
-    beforeListTurns: Effect.Effect<void>;
+    beforeRecoverSteers: Effect.Effect<void, StorageUnavailable>;
+    beforeListTurns: Effect.Effect<void, StorageUnavailable>;
   } = {
     stopping: false,
     journalFailure: false,
@@ -357,6 +367,7 @@ const makeConversationWorld = () => {
         ),
       cancelOpenForTurn: (turnId) =>
         Effect.suspend(() => admission.beforeCancel).pipe(
+          Effect.orDie,
           Effect.andThen(
             Effect.sync(() => {
               cancelSweeps.push(turnId);
@@ -369,6 +380,7 @@ const makeConversationWorld = () => {
         ),
       cancelQueuedTurn: (turnId) =>
         Effect.suspend(() => admission.beforeCancel).pipe(
+          Effect.orDie,
           Effect.andThen(
             Effect.sync(() => {
               cancelSweeps.push(turnId);
@@ -452,6 +464,7 @@ const makeConversationWorld = () => {
         ),
       setTurnPayer: (id, payer) =>
         Effect.suspend(() => admission.beforePayer).pipe(
+          Effect.orDie,
           Effect.map(() =>
             update(id, {
               billedUserId: payer.userId,
@@ -920,7 +933,7 @@ const startsWith = (peer: ReturnType<typeof makePipe>, words: string) =>
 const userFrames = (peer: ReturnType<typeof makeClaudePipe>) =>
   peer.sent.filter((line) => line.includes('"type":"user"'));
 /** `effect` the first time it runs, nothing after: one failed database call. */
-const once = (effect: Effect.Effect<void>): Effect.Effect<void> => {
+const once = <E>(effect: Effect.Effect<void, E>): Effect.Effect<void, E> => {
   let ran = false;
   return Effect.suspend(() => {
     if (ran) return Effect.void;
@@ -2142,7 +2155,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     return Effect.gen(function* () {
       const host = yield* hostAndTurns;
       yield* attachCodex(host, peer.pipe);
-      world.admission.afterClaim = once(storageAway("lost commit acknowledgement"));
+      world.admission.afterClaim = once(storageDied("lost commit acknowledgement"));
       world.admission.beforeRequeue = once(storageAway("storage still down during recovery"));
       const first = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
       for (let attempt = 0; attempt < 200 && first.pollUnsafe() === undefined; attempt += 1) {
@@ -2209,7 +2222,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
       world.admission.beforeWithdraw = failingWithdrawal;
       const release = yield* Deferred.make<void>();
       world.admission.afterClaim = once(
-        Deferred.await(release).pipe(Effect.andThen(storageAway("lost claim acknowledgement"))),
+        Deferred.await(release).pipe(Effect.andThen(storageDied("lost claim acknowledgement"))),
       );
       const first = yield* submit(host, "first").pipe(Effect.exit, Effect.forkChild);
       yield* waitUntil(() => turnWith(world, "first")?.status === "running");
@@ -2389,7 +2402,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           yield* settled;
         }
         yield* Fiber.join(first);
-        world.admission.afterClaim = once(storageAway("the claim's notification failed"));
+        world.admission.afterClaim = once(storageDied("the claim's notification failed"));
         yield* submit(host, "second").pipe(Effect.exit);
         yield* submit(host, "third").pipe(Effect.exit);
         expect(startsWith(peer, "first")).toBe(1);
@@ -4347,7 +4360,7 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
           ? Deferred.succeed(failed, undefined).pipe(
               Effect.andThen(
                 Effect.fail(
-                  new ConversationStorageError({
+                  new StorageUnavailable({
                     operation: "upsertItem",
                     message: "the database is restarting",
                     cause: null,
@@ -5107,21 +5120,6 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
   );
 });
 
-/**
- * A query that failed because storage went away, as drizzle reports it: its error's cause is an
- * Effect `Cause` holding the SqlError (`EffectDrizzleQueryError`, pg-core's session).
- */
-const queryAway = (message: string) =>
-  Effect.die(
-    Object.assign(new Error(`Failed query: ${message}`), {
-      cause: Cause.fail(
-        new SqlError.SqlError({
-          reason: new SqlError.ConnectionError({ cause: new Error(message), message }),
-        }),
-      ),
-    }),
-  );
-
 /** Every log line's message, and the layer that collects them. */
 const collectLogs = () => {
   const logs: Array<string> = [];
@@ -5208,7 +5206,7 @@ describe("ProtocolHost Codex turn durability", () => {
       let attempts = 0;
       world.admission.beforeComplete = Effect.suspend(() => {
         attempts += 1;
-        return attempts <= 2 ? queryAway("getaddrinfo EAI_AGAIN postgres") : Effect.void;
+        return attempts <= 2 ? storageAway("getaddrinfo EAI_AGAIN postgres") : Effect.void;
       });
       peer.push(sentTurnEnded);
       for (let step = 0; step < 20 && world.turns.get(turn.id)?.status === "running"; step++) {

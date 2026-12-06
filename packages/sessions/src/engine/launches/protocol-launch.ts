@@ -71,6 +71,7 @@ import {
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
   type ConversationTurnsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -86,6 +87,7 @@ import {
   nextTerminalLaunch,
   type PermissionMode,
   type Session,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type {
@@ -188,6 +190,7 @@ export interface ProtocolLaunchesShape {
     | LegacyBenchReadOnlyError
     | DotfilesResolveError
     | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
   readonly resumeSession: (
     sessionId: SessionId,
@@ -208,6 +211,7 @@ export interface ProtocolLaunchesShape {
     | LegacyBenchReadOnlyError
     | DotfilesResolveError
     | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
 }
 
@@ -735,6 +739,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

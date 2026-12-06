@@ -1,6 +1,7 @@
 import { type BusSignal, EventBus } from "@mend/db";
 import { ProjectId, SessionId, WorktreeId } from "@mend/domain";
 import { SlackReports, type SlackReportTarget } from "@mend/jobs";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Effect, Layer, Stream } from "effect";
 
 import { type PreviewSetup, PreviewSetupConfig } from "./preview-config.ts";
@@ -50,7 +51,7 @@ export const SlackReportEventsLayer: Layer.Layer<
         const target = slackReportTargetOf(signal, setup._tag);
         return target === null ? Effect.void : reports.request(target);
       }),
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.logWarning("slack reporter: events subscription ended").pipe(
           Effect.annotateLogs({ cause: Cause.pretty(cause) }),
         ),

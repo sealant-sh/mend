@@ -69,9 +69,14 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { type SessionId } from "@mend/domain";
-import { type Session, workspaceWakeLaunchId } from "@mend/domain/workbench";
+import {
+  type Session,
+  workspaceWakeLaunchId,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
@@ -146,6 +151,7 @@ export interface WorkspaceWakesShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * A workspace held for its owner with no agent (`HOLD_LAUNCH`), run under the session's
@@ -170,6 +176,7 @@ export interface WorkspaceWakesShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
 }
 
@@ -380,6 +387,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(FreshLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer)),

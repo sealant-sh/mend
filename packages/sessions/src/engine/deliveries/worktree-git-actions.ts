@@ -71,6 +71,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type CheckpointId } from "@mend/domain";
 import {
@@ -83,6 +84,7 @@ import {
   type WorktreeCommitResult,
   type CheckpointRestore,
   type WorktreePullResult,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -199,6 +201,7 @@ export interface WorktreeGitActionsShape {
     | SealantPlatformError
     | LaunchRefusedError
     | LaunchStepFailedError
+    | HistoryAdmissionRefusedError
   >;
 }
 
@@ -747,6 +750,7 @@ export class WorktreeGitActions extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -67,6 +67,7 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   SealantWorkspaceId,
@@ -84,6 +85,7 @@ import {
   type ServiceDeclarationSource,
   ServiceView,
   type SessionProcess,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -176,6 +178,7 @@ export interface ServiceAttemptsShape {
     | EngineRefusal
     | SessionNotLiveError
     | ServiceBindError
+    | HistoryAdmissionRefusedError
   >;
   readonly openServiceAttemptAsOwner: (start: {
     readonly session: Session;
@@ -225,6 +228,7 @@ export interface ServiceAttemptsShape {
     | ServiceStartError
     | SealantPlatformError
     | EngineRefusal
+    | HistoryAdmissionRefusedError
     | SessionNotLiveError
     | ServiceBindError
   >;
@@ -650,8 +654,8 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
       };
     });
 
-    const beginServiceStart: typeof beginServiceStartBody = (sessionId, ...rest) =>
-      whileAdmitted(removalFences, sessionId, beginServiceStartBody(sessionId, ...rest));
+    const beginServiceStart = (...args: Parameters<typeof beginServiceStartBody>) =>
+      whileAdmitted(removalFences, args[0], beginServiceStartBody(...args));
 
     const runServiceStart = (
       sessionId: SessionId,
@@ -825,6 +829,7 @@ export class ServiceAttempts extends Context.Service<ServiceAttempts, ServiceAtt
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

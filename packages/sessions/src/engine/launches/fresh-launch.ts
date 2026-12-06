@@ -69,9 +69,14 @@ import {
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
   type ConversationTurnsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { agentStartingWords, type Session } from "@mend/domain/workbench";
+import {
+  agentStartingWords,
+  type Session,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
@@ -205,6 +210,7 @@ export interface FreshLaunchesShape {
     | HarnessStateCommandError
     | DotfilesResolveError
     | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * A launch, with one exit handler over every step between its executor's provision and its
@@ -227,6 +233,7 @@ export interface FreshLaunchesShape {
     | HarnessStateCommandError
     | DotfilesResolveError
     | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
   readonly launch: (
     sessionId: SessionId,
@@ -244,6 +251,7 @@ export interface FreshLaunchesShape {
     | HarnessStateCommandError
     | DotfilesResolveError
     | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
 }
 
@@ -455,7 +463,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
                         : `protocol initialization failed: ${failureWords(cause)}`,
                     },
                     finishIfRecorded(launchedProcess, "turn-boundary"),
-                    conversations.cancelOpenForProcess(launchedProcess.id),
+                    conversations.cancelOpenForProcess(launchedProcess.id).pipe(Effect.orDie),
                   ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(true))),
                   (ended) => ended,
                 );
@@ -750,6 +758,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       // The launch's phases, then what the standby and setup phases yield of each other.

@@ -351,7 +351,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
           turnId: null,
           reason: "native_boundary_unknown",
         });
-      const local = yield* conversationTurns.listTurns(session.id);
+      const local = yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie);
       if (local.some((turn) => turn.providerTurnId !== null || turn.startedAt !== null))
         return yield* unavailable();
       const fork = yield* history.fork(session.id);
@@ -360,7 +360,7 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
       if (selection === null) return yield* unavailable();
       const worktree = yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie);
       const runId = agent.sealantRunId;
-      const run = yield* sessionRuns.bySealantRunId(runId);
+      const run = yield* sessionRuns.bySealantRunId(runId).pipe(Effect.orDie);
       const cursor = { sealantRunId: agent.sealantRunId, sequence: run?.lastSeenSequence ?? 0n };
       // Only a typed failure to take the snapshot or retain its files means the native boundary
       // cannot be proved; a database failure or a broken invariant below propagates as itself.
@@ -431,7 +431,10 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     ) {
       if (selected !== undefined) return selected;
       const fork = yield* history.fork(sessionId);
-      if (fork === null || (yield* conversationTurns.listTurns(sessionId)).length > 0)
+      if (
+        fork === null ||
+        (yield* conversationTurns.listTurns(sessionId).pipe(Effect.orDie)).length > 0
+      )
         return undefined;
       return (yield* history.boundary(fork.provenance.sourceBoundaryId))?.selection;
     });

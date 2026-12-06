@@ -21,6 +21,7 @@ import {
   proofLabel,
 } from "@mend/domain/workbench";
 import { BlobStore } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Context, DateTime, Effect, Fiber, Layer, Semaphore } from "effect";
 import { McpSchema } from "effect/ai";
 
@@ -135,8 +136,11 @@ export class ProofCaptures extends Context.Service<
                 });
               }).pipe(
                 // Any end but success settles the artifact, so it never reads "recording" for
-                // good; the cause, a bug included, goes to the log.
-                Effect.catchCause((cause) =>
+                // good; the cause, a bug included, goes to the log. An interrupt goes on after.
+                Effect.onInterrupt(() =>
+                  unavailable(current, "Mend could not store the screen video").pipe(Effect.ignore),
+                ),
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning("proof video could not be stored", cause).pipe(
                     Effect.andThen(unavailable(current, "Mend could not store the screen video")),
                   ),
@@ -145,7 +149,12 @@ export class ProofCaptures extends Context.Service<
             }),
           );
         }).pipe(
-          Effect.catchCause((cause) =>
+          Effect.onInterrupt(() =>
+            unavailable(recording.artifact, "Mend could not finish the screen video").pipe(
+              Effect.ignore,
+            ),
+          ),
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("proof video finalization failed", cause)
               .pipe(
                 Effect.andThen(
@@ -246,7 +255,7 @@ export class ProofCaptures extends Context.Service<
               `Waited ${SCREEN_LIMITS.batchMs / 1000} s for earlier screen_act calls; they have not finished. No screenshot was taken. Retry once they settle.`,
             );
           const source = yield* sourceOf(caller);
-          const turns = yield* conversation.listTurns(caller.sessionId);
+          const turns = yield* conversation.listTurns(caller.sessionId).pipe(Effect.orDie);
           const processId = caller.agentProcess?.id;
           const turn = turns
             .filter(
@@ -354,7 +363,7 @@ export class ProofCaptures extends Context.Service<
               recordings.set(caller.sessionId, recording);
               yield* Effect.forkIn(
                 finish(recording, recorder.onFinished(recording.id)).pipe(
-                  Effect.catchCause(() =>
+                  catchUnlessInterrupted(() =>
                     warn(caller.sessionId, "proof video finalization unavailable"),
                   ),
                 ),
@@ -442,7 +451,7 @@ export class ProofCaptures extends Context.Service<
         serially(
           caller,
           effect.pipe(
-            Effect.catchCause(() =>
+            catchUnlessInterrupted(() =>
               warn(caller.sessionId, "proof video capture unavailable").pipe(
                 Effect.as(
                   refused(

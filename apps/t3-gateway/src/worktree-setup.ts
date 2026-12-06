@@ -758,7 +758,7 @@ export const startSetupScript = (input: {
       }),
       // A failure or a defect reaches whoever waits for the exit; a reader that died must not
       // leave them waiting for good.
-      Effect.catchCause((cause) => Deferred.failCause(exited, cause)),
+      Effect.tapCause((cause) => Deferred.failCause(exited, cause)),
       Effect.forkScoped,
     );
     yield* input.terminals.write({

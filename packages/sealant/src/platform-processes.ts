@@ -22,7 +22,7 @@ import {
   type PersonSessionOptions,
   personProcessRefusal,
   withProcessUser,
-} from "./person-layout.ts";
+} from "./person-layout-model.ts";
 import {
   type PlatformCall,
   platformFailure,

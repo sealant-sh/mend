@@ -19,6 +19,7 @@ import {
   withCaptureReadPass,
   type WorktreeMetaDocument,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, type Clock, Deferred, Effect, Option, Result } from "effect";
 
 import { sealStandingOf } from "../capture-seals.ts";
@@ -268,7 +269,7 @@ export const makeSealChecks = (session: SessionContext) => {
       }),
     ).pipe(
       againstStore,
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.succeed({
           problems: [],
           unavailable: [`the seal checks ended without a verdict: ${Cause.pretty(cause)}`],

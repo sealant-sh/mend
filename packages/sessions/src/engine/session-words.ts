@@ -203,7 +203,7 @@ const build = Effect.gen(function* () {
       }).pipe(
         Effect.catchCause((cause) =>
           Cause.hasInterruptsOnly(cause)
-            ? Effect.void
+            ? Effect.interrupt
             : Effect.logWarning("session engine: launch phase watch ended").pipe(
                 Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
               ),

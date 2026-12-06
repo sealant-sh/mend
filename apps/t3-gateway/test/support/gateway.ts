@@ -32,6 +32,7 @@ import {
 import { type GatewayStateServices, GatewayStateLayer } from "../../src/state-layer.ts";
 import type { GatewayStateError } from "../../src/state.ts";
 import { WebSocketTickets } from "../../src/tickets.ts";
+import { GatewayWorkers } from "../../src/workers.ts";
 import { mendClient, mendClientFrom } from "./mend-clients.ts";
 
 /** Observes the real launch caller fiber and the refusal its live HTTP client decoded. */
@@ -157,6 +158,7 @@ export const gatewayTestLayer = (
     Layer.provide(
       options.parser === undefined ? FindParser.layer : Layer.succeed(FindParser, options.parser),
     ),
+    Layer.provide(GatewayWorkers.layer),
     Layer.provideMerge(
       HttpServer.layerTestClient.pipe(
         Layer.provide(

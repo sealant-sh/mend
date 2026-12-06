@@ -34,6 +34,7 @@ import { and, eq, gte, inArray, lte, isNotNull, isNull, max, or, sql, type SQL }
 import { Cause, DateTime, Effect, Schema } from "effect";
 
 import { type MendDatabase } from "../../client.ts";
+import { failTransientStorage } from "../../errors.ts";
 import {
   worktrees,
   sessionMessages,
@@ -394,18 +395,14 @@ export const withdrawUntakenTurn = Effect.fnUntraced(function* (
   return turn ?? null;
 });
 
-export const readMessage = Effect.fnUntraced(function* (
-  tx: Pick<MendDatabase, "select">,
-  where: SQL,
-) {
+const readMessageRow = Effect.fnUntraced(function* (tx: Pick<MendDatabase, "select">, where: SQL) {
   const [row] = yield* tx
     .select()
     .from(sessionMessages)
     .leftJoin(agentTurns, eq(sessionMessages.turnId, agentTurns.id))
     .leftJoin(agentTurnSteers, eq(sessionMessages.steerId, agentTurnSteers.id))
     .where(where)
-    .limit(1)
-    .pipe(Effect.orDie);
+    .limit(1);
   if (row === undefined) return null;
   const binding = row.session_messages;
   if (row.agent_turns !== null)
@@ -434,6 +431,14 @@ export const readMessage = Effect.fnUntraced(function* (
     };
   return yield* Effect.die(new Error("message target disappeared"));
 });
+
+/** A session message and what it became, by `where`; null when no message matches. */
+export const readMessage = (tx: Pick<MendDatabase, "select">, where: SQL) =>
+  readMessageRow(tx, where).pipe(Effect.orDie);
+
+/** `readMessage` for a caller that waits storage out: `StorageUnavailable` while it is away. */
+export const readMessageWaitingStorage = (tx: Pick<MendDatabase, "select">, where: SQL) =>
+  readMessageRow(tx, where).pipe(failTransientStorage("readMessage"));
 
 export const readMessageKey = Effect.fnUntraced(function* (
   tx: Pick<MendDatabase, "select">,
@@ -534,14 +539,9 @@ export const notifyCommittedIn = (db: MendDatabase, pg: PgClient.PgClient) => {
 
 export const byTurnIdIn = (db: MendDatabase) =>
   Effect.fnUntraced(function* (id: AgentTurnId) {
-    const [row] = yield* db
-      .select()
-      .from(agentTurns)
-      .where(eq(agentTurns.id, id))
-      .limit(1)
-      .pipe(Effect.orDie);
+    const [row] = yield* db.select().from(agentTurns).where(eq(agentTurns.id, id)).limit(1);
     return row === undefined ? null : toTurn(row);
-  });
+  }, failTransientStorage("byTurnId"));
 
 /**
  * The keys a session's messages were sent under, by the turn or steer each became: every one

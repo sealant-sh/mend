@@ -39,6 +39,7 @@ import { authInvalid, internal, notFound, requestInvalid, scopeRequired } from "
 import { Projections } from "./hub.ts";
 import { latestLocalTurnOrdinalOf } from "./thread-projection.ts";
 import { WebSocketTickets } from "./tickets.ts";
+import type { GatewayWorkers } from "./workers.ts";
 import { WebSocketRouteLayer } from "./ws.ts";
 
 /**
@@ -457,6 +458,7 @@ export const GatewayRoutesLayer: Layer.Layer<
   | Projections
   | AssetUrls
   | AttachmentUploads
+  | GatewayWorkers
 > = Layer.mergeAll(
   HttpApiBuilder.layer(GatewayHttpApi).pipe(
     Layer.provide(MetadataHandlers),

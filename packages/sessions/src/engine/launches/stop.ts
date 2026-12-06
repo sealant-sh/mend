@@ -66,6 +66,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionLaunchRecordsRepo,
   type SessionCaptureObservationsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { type WorktreeId, SessionId, type SealantWorkspaceId } from "@mend/domain";
 import {
@@ -84,6 +85,7 @@ import type {
   AgentBridge,
   DotfilesStore,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Duration, Cause, Clock, Context, Layer } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -270,7 +272,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
         stoppedDuringLaunch(sessionId)
           ? stop(sessionId).pipe(
               Effect.andThen(stopTailsSettled(sessionId)),
-              Effect.catchCause((cause) =>
+              catchUnlessInterrupted((cause) =>
                 Effect.logWarning(
                   "session engine: the stop after a stopped launch did not finish",
                 ).pipe(Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) })),
@@ -405,6 +407,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

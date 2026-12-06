@@ -137,9 +137,9 @@ export const makeSlackRunnerFollowUps = (
 
     // The owner's mention answers the agent's question, when it asked one.
     if (session.ownerUserId === userId) {
-      const [question] = (yield* conversationRequests.listRequests(session.id, true)).filter(
-        (request) => request.kind === "user-input",
-      );
+      const [question] = (yield* conversationRequests
+        .listRequests(session.id, true)
+        .pipe(Effect.orDie)).filter((request) => request.kind === "user-input");
       if (question !== undefined) {
         const answer = answersFromMention(question.questions, wordsOf(install.botUserId, mention));
         if (answer.kind === "refused") {

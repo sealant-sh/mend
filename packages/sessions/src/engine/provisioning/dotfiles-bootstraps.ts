@@ -23,6 +23,7 @@ import {
   type SealantPlatformServices,
 } from "@mend/sealant";
 import { type DeploymentConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Exit, Option, Duration, Fiber, Context, Layer, type Scope } from "effect";
 
 import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
@@ -325,7 +326,7 @@ export class DotfilesBootstraps extends Context.Service<
                 }),
               ),
             ),
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: a late dotfiles apply was not seen through").pipe(
                 Effect.annotateLogs({ person: as.person.name, cause: Cause.pretty(cause) }),
               ),

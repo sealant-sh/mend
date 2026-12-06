@@ -297,7 +297,7 @@ export class ExecutorLayouts extends Context.Service<ExecutorLayouts, ExecutorLa
         const executor =
           session.sealantWorkspaceId === null
             ? null
-            : yield* sessions.executorSessionOf(session.sealantWorkspaceId);
+            : yield* sessions.executorSessionOf(session.sealantWorkspaceId).pipe(Effect.orDie);
         const holder =
           session.sealantWorkspaceId === null ? session.ownerUserId : executor?.ownerUserId;
         const held = yield* Effect.gen(function* () {

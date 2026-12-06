@@ -116,7 +116,7 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
       );
 
     const laterTurn = (session: Session, turn: AgentTurn) =>
-      Effect.map(conversations.listTurns(session.id), (turns) =>
+      Effect.map(conversations.listTurns(session.id).pipe(Effect.orDie), (turns) =>
         turns.some((other) => other.ordinal > turn.ordinal),
       );
 
@@ -127,7 +127,7 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
     ) {
       if (session.purpose === "setup")
         return skipped("setup sessions write instructions; nothing starts");
-      const turns = yield* conversations.listTurns(session.id);
+      const turns = yield* conversations.listTurns(session.id).pipe(Effect.orDie);
       if (turns.some((other) => other.ordinal > turn.ordinal)) return SUPERSEDED;
       if (now() - (turn.endedAt ?? turn.createdAt).getTime() > TURN_FRESHNESS_MS) {
         return skipped("ended long ago");
@@ -217,7 +217,7 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
         .byId(sessionId)
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       if (session === null) return;
-      const turns = yield* conversations.listTurns(sessionId);
+      const turns = yield* conversations.listTurns(sessionId).pipe(Effect.orDie);
       for (const turnId of undecided) {
         const turn = turns.find((candidate) => candidate.id === turnId);
         if (turn === undefined) continue;

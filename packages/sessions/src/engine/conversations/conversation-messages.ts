@@ -70,6 +70,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { type SessionId, type SessionMessageId } from "@mend/domain";
 import {
@@ -84,6 +85,7 @@ import {
   nextTerminalLaunch,
   type AgentTurnSteer,
   type MessageTargetAmbiguousError,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -195,6 +197,7 @@ export interface ConversationMessagesShape {
     | HarnessStateInvalidError
     | EngineRefusal
     | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
 }
 
@@ -482,7 +485,9 @@ export class ConversationMessages extends Context.Service<
         );
       if (admitted._tag === "Replay") return admitted.result;
       yield* deliverTerminalTurns(agent.id);
-      return yield* conversationAdmissions.messageById(admitted.result.messageId);
+      return yield* conversationAdmissions
+        .messageById(admitted.result.messageId)
+        .pipe(Effect.orDie);
     });
 
     return ConversationMessages.of({ sendMessage, launchFollowUp });
@@ -613,6 +618,7 @@ export class ConversationMessages extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

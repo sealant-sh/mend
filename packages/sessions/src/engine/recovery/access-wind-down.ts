@@ -45,6 +45,7 @@ import type {
   SessionLaunchRecordsRepo,
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
+  SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   type ExecutorAccess,
@@ -244,7 +245,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
           });
         const theirs = new Set<SealantWorkspaceId>();
         for (const workspaceId of new Set(live.map((process) => process.sealantWorkspaceId))) {
-          const creator = yield* sessionExecutors.executorSessionOf(workspaceId);
+          const creator = yield* sessionExecutors.executorSessionOf(workspaceId).pipe(Effect.orDie);
           if (creator?.ownerUserId === userId && (yield* inOrganization(creator))) {
             theirs.add(workspaceId);
           }
@@ -357,7 +358,9 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
             .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
           const owner = row?.ownerUserId ?? null;
           if (owner === null) continue;
-          const access = yield* sessionExecutors.executorAccessOf(workspaceId, owner);
+          const access = yield* sessionExecutors
+            .executorAccessOf(workspaceId, owner)
+            .pipe(Effect.orDie);
           if (access === null) continue;
           const verdict = accessStopReason(access, owner);
           if (verdict === null) continue;
@@ -535,6 +538,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

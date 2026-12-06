@@ -6,6 +6,8 @@ import {
   SessionLifecycleRepo,
   SessionRunsRepo,
   SessionProcessesRepo,
+  SessionRecoveryReadsRepo,
+  type StorageUnavailable,
   SessionProcessObservationsRepo,
   ConversationAdmissionsRepo,
 } from "@mend/db";
@@ -24,7 +26,8 @@ import {
 import type { NetworkConfig } from "@mend/network";
 import { forkSealantBackground, type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
-import { Effect, Cause, Clock, Context, Layer, Scope } from "effect";
+import { catchUnlessInterrupted } from "@mend/telemetry";
+import { Cause, Effect, Clock, Context, Layer, Scope } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
 import { CaptureDrainPolicy } from "../../capture-runtime.ts";
@@ -57,10 +60,11 @@ export interface SessionRunWritesShape {
     sealantRunId: SealantRunId,
     occurredAt: string,
   ) => Effect.Effect<void>;
+  /** The agent process recording the run; `StorageUnavailable` while storage is away. */
   readonly agentProcessForRun: (
     sessionId: SessionId,
     sealantRunId: SealantRunId,
-  ) => Effect.Effect<SessionProcess | null>;
+  ) => Effect.Effect<SessionProcess | null, StorageUnavailable>;
 }
 
 /**
@@ -82,6 +86,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | ConversationAdmissionsRepo
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
+    | SessionRecoveryReadsRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
     // Epoch milliseconds remain comparable with persisted records and platform timestamps.
@@ -92,6 +97,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const processes = yield* SessionProcessesRepo;
+    const recoveryReads = yield* SessionRecoveryReadsRepo;
     const sessionProcessObservations = yield* SessionProcessObservationsRepo;
     const { clearAgentStartingWords } = yield* SessionWords;
     const { launchGate } = yield* SessionGates;
@@ -287,7 +293,9 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
         const stamped = yield* sessionProcessObservations.markFirstOutput(agentProcess.id, at);
         if (stamped) yield* clearAgentStartingWords(sessionId);
       }).pipe(
-        Effect.catchCause((cause) =>
+        // The stamp is a nicety, so the record goes on without it, whatever kept it (storage
+        // away, the session gone, a write that died with its connection); never past a stop.
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: first output not recorded").pipe(
             Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
           ),
@@ -299,7 +307,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
       sessionId: SessionId,
       sealantRunId: SealantRunId,
     ) {
-      const rows = yield* processes.listForSession(sessionId);
+      const rows = yield* recoveryReads.processesOf(sessionId);
       return (
         rows.find(
           (process) => isAgentProcessKind(process.kind) && process.sealantRunId === sealantRunId,
@@ -328,6 +336,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | ConversationAdmissionsRepo
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
+    | SessionRecoveryReadsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     SessionRunWrites,
@@ -346,6 +355,7 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
     | ConversationAdmissionsRepo
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(Layer.provide(Layer.mergeAll(SessionWords.layer, SessionGates.layer))),
   );

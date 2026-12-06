@@ -12,7 +12,7 @@ import type {
 } from "@mend/db";
 import {
   whileAdmittedOrRefused,
-  dieOnAdmissionRefusal,
+  dieOnRemovalFence,
   type AdmissionRefusal,
   type SessionsRepo,
   type SessionProcessesRepo,
@@ -32,6 +32,7 @@ import {
   type CheckpointTrigger,
   type Checkpoint,
   type CheckpointUnconfirmed,
+  type HistoryAdmissionRefusedError,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { type SealantPlatformServices } from "@mend/sealant";
@@ -81,7 +82,7 @@ export interface CheckpointsShape {
       readonly captureId: string | null;
       readonly gitHead: Sha | null;
     },
-    SessionRepositoryError | CapturesBehindError
+    SessionRepositoryError | CapturesBehindError | HistoryAdmissionRefusedError
   >;
   readonly takeWorktreeCheckpoint: (
     worktree: Worktree,
@@ -98,7 +99,7 @@ export interface CheckpointsShape {
     cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
     observed?: CaptureFlushObservation,
     turnEnd?: TurnEnd,
-  ) => Effect.Effect<Checkpoint, SessionRepositoryError>;
+  ) => Effect.Effect<Checkpoint, SessionRepositoryError | HistoryAdmissionRefusedError>;
   readonly takeCheckpoint: (
     session: Session,
     trigger:
@@ -113,7 +114,7 @@ export interface CheckpointsShape {
     cursor: { readonly sealantRunId: SealantRunId | null; readonly sequence: bigint },
     observed?: CaptureFlushObservation,
     turnEnd?: TurnEnd,
-  ) => Effect.Effect<Checkpoint, GitError | ProjectNotFoundError>;
+  ) => Effect.Effect<Checkpoint, GitError | ProjectNotFoundError | HistoryAdmissionRefusedError>;
   readonly tryCheckpoint: (
     session: Session,
     trigger: CheckpointTrigger,
@@ -320,8 +321,8 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
         : whileAdmittedOrRefused(removalFences, sessionId, snapshot);
     };
 
-    const takeWorktreeSnapshot: typeof takeWorktreeSnapshotBody = (...args) =>
-      dieOnAdmissionRefusal(takeWorktreeSnapshotOrRefused(...args));
+    const takeWorktreeSnapshot: CheckpointsShape["takeWorktreeSnapshot"] = (...args) =>
+      dieOnRemovalFence(takeWorktreeSnapshotOrRefused(...args));
 
     const takeWorktreeCheckpointOrRefused = (
       worktree: Worktree,
@@ -347,8 +348,8 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
 
     const takeWorktreeCheckpoint = (
       ...args: Parameters<typeof takeWorktreeCheckpointOrRefused>
-    ): Effect.Effect<Checkpoint, SessionRepositoryError> =>
-      dieOnAdmissionRefusal(takeWorktreeCheckpointOrRefused(...args));
+    ): Effect.Effect<Checkpoint, SessionRepositoryError | HistoryAdmissionRefusedError> =>
+      dieOnRemovalFence(takeWorktreeCheckpointOrRefused(...args));
 
     const takeCheckpointOrRefused = Effect.fn("SessionEngine.takeCheckpoint")(function* (
       session: Session,
@@ -370,7 +371,7 @@ export class Checkpoints extends Context.Service<Checkpoints, CheckpointsShape>(
     });
 
     const takeCheckpoint = (...args: Parameters<typeof takeCheckpointOrRefused>) =>
-      dieOnAdmissionRefusal(takeCheckpointOrRefused(...args));
+      dieOnRemovalFence(takeCheckpointOrRefused(...args));
 
     /**
      * A checkpoint that cannot be taken is a gap, carried as content — never a crash. That

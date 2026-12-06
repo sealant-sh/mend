@@ -66,6 +66,7 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -85,6 +86,7 @@ import type {
   AgentBridge,
   DotfilesStore,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Context, Layer } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -160,7 +162,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
           ? returnToConversation(processId)
           : deliverTerminalTurns(processId),
       ).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: after a terminal turn").pipe(
             Effect.annotateLogs({ processId, cause: Cause.pretty(cause) }),
           ),
@@ -197,7 +199,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
         // harness may write its last line just after the hook, so it is read again shortly.
         if (report.event === "Stop" && attempt === 0) {
           const ingest = ingestTerminalTurns(agent.id).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: terminal turns not landed").pipe(
                 Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
               ),
@@ -349,6 +351,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -94,6 +94,7 @@ import type { WorkspaceSkills } from "./skills.ts";
 import { SocketBearer } from "./socket-bearer.ts";
 import type { BearerSession, GatewayStateError } from "./state.ts";
 import { makeVcsHandlers } from "./vcs.ts";
+import type { GatewayWorkers } from "./workers.ts";
 import { createStandaloneWorktree } from "./worktree-launch.ts";
 
 /**
@@ -1565,7 +1566,7 @@ export type GatewayRpcHandlers = ReturnType<typeof gatewayRpcHandlers>;
 export const GatewayRpcHandlers: Layer.Layer<
   Rpc.ToHandler<WsRpc>,
   never,
-  GatewayEnvironment | AssetUrls | AttachmentUploads | SocketBearer
+  GatewayEnvironment | AssetUrls | AttachmentUploads | GatewayWorkers | SocketBearer
 > = WsRpcGroup.toLayer(
   Effect.gen(function* () {
     const { session, hub, clientAppVersion } = yield* SocketBearer;

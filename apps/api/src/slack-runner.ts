@@ -35,6 +35,7 @@ import {
 import { SlackApi } from "@mend/slack/client";
 import type { SlackEnvelope } from "@mend/slack/socket";
 import { SecretCipher, StoreReads, type StoreServices } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Clock, Config, Effect, FiberSet, Layer, Option, type Fiber } from "effect";
 import * as Context from "effect/Context";
 
@@ -442,7 +443,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
         if (envelope.type === "events_api") return yield* onEvent(install, envelope.body);
         if (envelope.type === "interactive") return yield* onInteraction(install, envelope.body);
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("slack runner: envelope handling failed").pipe(
             Effect.annotateLogs({
               organizationId,

@@ -50,6 +50,7 @@ import type {
   ConversationTerminalTurnsRepo,
   ConversationTurnsRepo,
   ConversationAdmissionsRepo,
+  SessionRecoveryReadsRepo,
 } from "@mend/db";
 import {
   type SessionNotFoundError,
@@ -746,6 +747,7 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
     | SessionProcessesRepo
     | ProjectsRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

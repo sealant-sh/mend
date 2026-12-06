@@ -72,9 +72,15 @@ import {
   type SessionLifecycleRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
-import type { SessionProcess, ScreenEndReason, Screen } from "@mend/domain/workbench";
+import type {
+  SessionProcess,
+  ScreenEndReason,
+  Screen,
+  HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
@@ -154,6 +160,7 @@ export interface TerminalActionsShape {
     | LegacyBenchReadOnlyError
     | SealantPlatformError
     | EngineRefusal
+    | HistoryAdmissionRefusedError
   >;
   /**
    * The session's screen (ADR 0020): Xvnc on the session's display, as its person, recorded as a
@@ -169,6 +176,7 @@ export interface TerminalActionsShape {
     | EngineRefusal
     | ScreenDisplaysFullError
     | ScreenNeedsPersonError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * Wake the workspace and start its screen, with no agent process or turn (ADR 0020).
@@ -189,6 +197,7 @@ export interface TerminalActionsShape {
     | DotfilesResolveError
     | ScreenDisplaysFullError
     | ScreenNeedsPersonError
+    | HistoryAdmissionRefusedError
   >;
   /** Ends the session's screen for `reason`; one already ended, or never started, is left. */
   readonly stopScreen: (sessionId: SessionId, reason: ScreenEndReason) => Effect.Effect<void>;
@@ -213,7 +222,10 @@ export interface TerminalActionsShape {
    * for their permission or answer before then has it, so that wait clears; true when one did
    * (`keyAnswers`). A wait that opened after the key stays. Keys in a shell clear nothing.
    */
-  readonly personTyped: (processId: SessionProcessId, typedAt: Date) => Effect.Effect<boolean>;
+  readonly personTyped: (
+    processId: SessionProcessId,
+    typedAt: Date,
+  ) => Effect.Effect<boolean, HistoryAdmissionRefusedError>;
 }
 
 /** A person's shells and screen in a session's workspace, each run as the session's owner. */
@@ -391,6 +403,7 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

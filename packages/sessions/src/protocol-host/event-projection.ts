@@ -9,7 +9,7 @@ import {
   SessionLaunchRecordsRepo,
   McpAppsRepo,
 } from "@mend/db";
-import type { ConversationStorageError } from "@mend/db";
+import type { StorageUnavailable } from "@mend/db";
 import { AgentTurnSteerId } from "@mend/domain";
 import type { AgentEvent } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
@@ -38,7 +38,7 @@ export interface ProtocolEventProjectionShape {
     entry: HostedProcess,
     event: AgentEvent,
     position: ProviderEventPosition,
-  ) => Effect.Effect<void, ConversationStorageError>;
+  ) => Effect.Effect<void, StorageUnavailable>;
 }
 
 /** An agent's events as the conversation's turns, items and requests, and what they start next. */
@@ -76,7 +76,10 @@ export class ProtocolEventProjection extends Context.Service<
     const { settleCompletion } = yield* ProtocolTurnSettles;
     const { dispatchNext } = yield* ProtocolTurnDispatch;
 
-    const openHarness = (entry: HostedProcess, harness: HarnessTurn): Effect.Effect<void> =>
+    const openHarness = (
+      entry: HostedProcess,
+      harness: HarnessTurn,
+    ): Effect.Effect<void, StorageUnavailable> =>
       Effect.gen(function* () {
         const opening = yield* conversationTurns.openHarnessTurn(
           entry.process.sessionId,

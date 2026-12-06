@@ -13,6 +13,7 @@ import { FolderId, type OrganizationId, type ProjectId } from "@mend/domain";
 import { FOLDER_MAX_LISTED_FILES, type Folder } from "@mend/domain/workbench";
 import { MaintenanceActions } from "@mend/sessions";
 import { FolderStore, folderDirectory, StoreConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -89,7 +90,7 @@ export const createFolderWithDirectory = (input: {
           : store
               .remove(directory)
               .pipe(
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning("folders: an unused folder directory was not removed").pipe(
                     Effect.annotateLogs({ directory, cause: Cause.pretty(cause) }),
                   ),

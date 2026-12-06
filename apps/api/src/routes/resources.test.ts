@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 
 import { PgClient } from "@effect/sql-pg";
-import { migrations, ResourcesRepo, UserFacts, MendDB } from "@mend/db";
+import { migrations, ResourcesRepo, ResourceOwnDatabasesRepo, UserFacts, MendDB } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ImageDigest, resourceListEntries, type ResourcesPage } from "@mend/domain/workbench";
 import {
@@ -60,7 +60,7 @@ describe.skipIf(postgres.skip)("a project's resources over the API", () => {
   const database = `mend_resource_routes_${process.pid}_${Date.now()}`;
   const url = new URL(postgres.adminUrl);
   url.pathname = `/${database}`;
-  const services = ResourcesRepo.layer.pipe(
+  const services = Layer.merge(ResourcesRepo.layer, ResourceOwnDatabasesRepo.layer).pipe(
     Layer.provideMerge(MendDB.layer),
     Layer.provideMerge(pgLayer(url.toString())),
   );

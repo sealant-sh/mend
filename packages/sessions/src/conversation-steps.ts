@@ -16,6 +16,7 @@ import {
   type SealantProcessesShape,
   type WorkspaceRef,
 } from "@mend/sealant";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -367,7 +368,7 @@ export const makeConversationSteps = (deps: {
         }),
       );
     }).pipe(
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.logWarning(
           "session engine: a conversation home's login was not released; it goes with the executor",
         ).pipe(Effect.annotateLogs({ sessionId: input.sessionId, cause: String(cause) })),

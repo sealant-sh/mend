@@ -113,6 +113,7 @@ import {
   forwardAdapterReadyLayer,
   serviceStateLayer,
   sessionProcessesLayer,
+  sessionRecoveryReadsLayer,
   sessionRunsLayer,
   sessionSocketStubLayer,
   sessionsLayer,
@@ -1097,7 +1098,7 @@ describe("SessionEngine", () => {
       Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))),
     );
     // One engine over the fake database, alone by construction.
-    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.unshared)).pipe(
+    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.layerUnshared)).pipe(
       Layer.provide(
         Layer.mergeAll(
           AccessPoliciesStandardLayer,
@@ -1121,7 +1122,7 @@ describe("SessionEngine", () => {
       ),
       Layer.provide(storeLayer),
       Layer.provide(byWorkspaceCreatorIn(world, sealantDeadLayer)),
-      Layer.provide(projectsLayer(world)),
+      Layer.provide(Layer.merge(projectsLayer(world), sessionRecoveryReadsLayer)),
       Layer.provide(sessionsLayer(world)),
       Layer.provide(sessionRunsLayer(world)),
       Layer.provide(sessionProcessesLayer(world)),

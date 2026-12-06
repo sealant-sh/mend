@@ -18,7 +18,7 @@ import type {
   SealantFeatures,
   WorkspaceProcessUserCapability,
 } from "@sealant/sdk";
-import { Cache, Clock, Duration, Effect, Equal, Exit, Hash, Layer, Option } from "effect";
+import { Cache, Clock, Duration, Effect, Equal, Exit, Hash, Option } from "effect";
 
 import { SealantClients, type SealantPlatformServices } from "./client.ts";
 import { SealantPlatformError } from "./errors.ts";
@@ -27,12 +27,12 @@ import {
   type ImageLayoutReport,
   LOGIN_PROVIDERS,
   type LoginProvider,
-  PersonLayoutPlatform,
+  type PersonLayoutPlatformShape,
   type PersonLogin,
   type PlacedLogin,
   type PlacedLogins,
   UNKNOWN_IMAGE_REPORT,
-} from "./person-layout.ts";
+} from "./person-layout-model.ts";
 import { SealantRuns } from "./platform-runs.ts";
 import { SealantWorkspaceAccess } from "./platform-workspace-access.ts";
 import { SealantWorkspaces } from "./platform-workspaces.ts";
@@ -271,328 +271,323 @@ export const workspaceProcessUserObstacleOf = (
 export const CONTROL_PLANE_UNREADABLE =
   "the Sealant control plane could not be asked whether it runs processes as a user";
 
-export const PersonLayoutPlatformLayer: Layer.Layer<
-  PersonLayoutPlatform,
+/** `PersonLayoutPlatform`'s pieces, each passed through to sealant's SDK (`PersonLayoutPlatform.layer`). */
+export const makePersonLayoutPlatform: Effect.Effect<
+  PersonLayoutPlatformShape,
   never,
   SealantClients | SealantPlatformServices
-> = Layer.effect(
-  PersonLayoutPlatform,
-  Effect.gen(function* () {
-    const clients = yield* SealantClients;
-    // Every verb about a workspace goes through the client the server reaches the platform
-    // through, by the workspace's id: as its principal, under the server's caller rule.
-    const sealantWorkspaces = yield* SealantWorkspaces;
-    const sealantWorkspaceAccess = yield* SealantWorkspaceAccess;
-    const sealantRuns = yield* SealantRuns;
-    /**
-     * sealant's answer per image key, kept (sealant: "call `inspectImage` only for a key you have not
-     * seen"): at most one call per image while the answer lasts, concurrent asks for one image
-     * share that call, and Mend's own record of what a prepare found wins over it from the first
-     * launch on (decision 1). An unknown answer is asked again sooner than a known one.
-     */
-    const answers = yield* Cache.makeWith(
-      (question: ImageQuestion) =>
-        clients.inspectImage(question.ownerUserId, question.options).pipe(
-          Effect.map(imageLayoutReportOf),
-          // Unknown, never a refusal: the launch runs shared and its prepare records the answer.
-          Effect.catch((error) =>
-            Effect.logWarning("person layout: the image's capability was not read").pipe(
-              Effect.annotateLogs({ message: error.message }),
-              Effect.as(UNKNOWN_IMAGE_REPORT),
-            ),
-          ),
-        ),
-      {
-        capacity: IMAGE_ANSWERS,
-        timeToLive: (exit) =>
-          Exit.isSuccess(exit) && exit.value.person !== null
-            ? IMAGE_ANSWER_MS
-            : UNKNOWN_IMAGE_ANSWER_MS,
-      },
-    );
-
-    const imageReport = Effect.fnUntraced(function* (input: {
-      readonly ownerUserId: string;
-      readonly image: WorkspaceImage;
-      readonly harness: Harness;
-    }) {
-      const options = imageCreateOptionsOf(input.image, input.harness);
-      // Options the SDK refuses are a fault of Mend's: said in the log, and the capability is
-      // unknown (as a question sealant cannot answer is), never a launch that fails before create.
-      const imageKey = yield* clients.imageKey(options).pipe(
-        Effect.tapError((error) =>
-          Effect.logError("person layout: the image's key was not computed").pipe(
-            Effect.annotateLogs({ message: error.message }),
-          ),
-        ),
-        Effect.option,
-      );
-      if (Option.isNone(imageKey)) return UNKNOWN_IMAGE_REPORT;
-      return yield* Cache.get(
-        answers,
-        new ImageQuestion(input.ownerUserId, imageKey.value, options),
-      );
-    });
-
-    /**
-     * Each account's person binding as sealant answered it: kept once made, a refusal a while, an
-     * unanswered ask not at all. Concurrent asks for one account share one call.
-     */
-    const bindings = yield* Cache.makeWith(
-      (person: PersonBindingQuestion) =>
-        clients
-          .bindPerson(person.accountId, {
-            id: person.accountId,
-            uid: person.uid,
-            home: person.home,
-          })
-          .pipe(
-            Effect.timeoutOrElse({
-              duration: SSH_USER_CALL_TIMEOUT,
-              orElse: () => Effect.succeed("unanswered" as const),
-            }),
-            Effect.catch((error) =>
-              Effect.logWarning("person layout: the person binding was not made").pipe(
-                Effect.annotateLogs({ accountId: person.accountId, message: error.message }),
-                Effect.as("unanswered" as const),
-              ),
-            ),
-            Effect.tap((bound) =>
-              bound === "refused"
-                ? // sealant holds another binding for them, or their uid is another user's: an
-                  // operator must look (docs/adr/0016). Asked again in a while, never overwritten.
-                  Effect.logWarning(
-                    "person layout: sealant refused the person binding: Remote-SSH stays root",
-                  ).pipe(Effect.annotateLogs({ accountId: person.accountId }))
-                : Effect.void,
-            ),
-          ),
-      {
-        capacity: PERSON_BINDINGS,
-        timeToLive: (exit) =>
-          Exit.isFailure(exit)
-            ? Duration.zero
-            : exit.value === "bound"
-              ? Duration.infinity
-              : exit.value === "refused"
-                ? BINDING_REFUSED_MS
-                : Duration.zero,
-      },
-    );
-
-    let controlPlane: {
-      readonly obstacle: string | null;
-      /** sealant runs SSH sessions as the owner's user; null when it could not be asked. */
-      readonly sshUser: boolean | null;
-      /** sealant binds a user's person (`users.bindPerson`); null when it could not be asked. */
-      readonly personBinding: boolean | null;
-      /** sealant's homes answer placement receipts (`credentialPlacements`). */
-      readonly placements: boolean;
-      readonly until: number;
-    } | null = null;
-    const controlPlaneAnswer = Effect.gen(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      if (controlPlane !== null && now < controlPlane.until) return controlPlane;
-      const answer = yield* clients.controlPlaneFeatures().pipe(
-        Effect.map((features) => ({
-          obstacle: controlPlaneObstacleOf(features),
-          sshUser: runsSshAsUser(features),
-          personBinding: bindsPersons(features),
-          placements: features.credentialPlacements,
-          until: now + CONTROL_PLANE_ANSWER_MS,
-        })),
+> = Effect.gen(function* () {
+  const clients = yield* SealantClients;
+  // Every verb about a workspace goes through the client the server reaches the platform
+  // through, by the workspace's id: as its principal, under the server's caller rule.
+  const sealantWorkspaces = yield* SealantWorkspaces;
+  const sealantWorkspaceAccess = yield* SealantWorkspaceAccess;
+  const sealantRuns = yield* SealantRuns;
+  /**
+   * sealant's answer per image key, kept (sealant: "call `inspectImage` only for a key you have not
+   * seen"): at most one call per image while the answer lasts, concurrent asks for one image
+   * share that call, and Mend's own record of what a prepare found wins over it from the first
+   * launch on (decision 1). An unknown answer is asked again sooner than a known one.
+   */
+  const answers = yield* Cache.makeWith(
+    (question: ImageQuestion) =>
+      clients.inspectImage(question.ownerUserId, question.options).pipe(
+        Effect.map(imageLayoutReportOf),
+        // Unknown, never a refusal: the launch runs shared and its prepare records the answer.
         Effect.catch((error) =>
-          Effect.logWarning("person layout: the control plane's features were not read").pipe(
+          Effect.logWarning("person layout: the image's capability was not read").pipe(
             Effect.annotateLogs({ message: error.message }),
-            Effect.as({
-              obstacle: CONTROL_PLANE_UNREADABLE,
-              sshUser: null,
-              personBinding: null,
-              placements: false,
-              until: now + CONTROL_PLANE_FAILURE_MS,
-            }),
+            Effect.as(UNKNOWN_IMAGE_REPORT),
           ),
         ),
-      );
-      controlPlane = answer;
-      return answer;
-    });
-    const controlPlaneObstacle = controlPlaneAnswer.pipe(Effect.map((answer) => answer.obstacle));
+      ),
+    {
+      capacity: IMAGE_ANSWERS,
+      timeToLive: (exit) =>
+        Exit.isSuccess(exit) && exit.value.person !== null
+          ? IMAGE_ANSWER_MS
+          : UNKNOWN_IMAGE_ANSWER_MS,
+    },
+  );
 
-    return {
-      controlPlaneObstacle,
-      sshUser: controlPlaneAnswer.pipe(Effect.map((answer) => answer.sshUser === true)),
-      sshAsOwnerFor: (person) =>
-        Effect.gen(function* () {
-          const answer = yield* controlPlaneAnswer;
-          if (answer.sshUser !== true) return "not-taken" as const;
-          if (answer.personBinding !== true) return "unbound" as const;
-          const bound = yield* Cache.get(
-            bindings,
-            new PersonBindingQuestion(person.accountId, person.uid, person.home),
-          );
-          return bound === "bound" ? ("yes" as const) : ("unbound" as const);
-        }).pipe(Effect.withSpan("PersonLayoutPlatform.sshAsOwnerFor")),
-      // `workspace.sshAsRoot` (sealant#348), only where sealant said it takes a user.
-      sshAsRoot: (workspace) =>
-        Effect.gen(function* () {
-          // Nothing to set: a sealant that says it takes no SSH user never ran this workspace's
-          // sessions as anyone but root.
-          if ((yield* controlPlaneAnswer).sshUser === false) return true;
-          // sealant takes one, or could not be asked: tried, and only sealant's yes is done. An
-          // unreadable answer never clears the obligation.
-          return yield* sealantWorkspaces.sshAsRoot(workspace.id).pipe(
-            Effect.timeoutOrElse({
-              duration: SSH_USER_CALL_TIMEOUT,
-              orElse: () =>
-                Effect.fail(
+  const imageReport = Effect.fnUntraced(function* (input: {
+    readonly ownerUserId: string;
+    readonly image: WorkspaceImage;
+    readonly harness: Harness;
+  }) {
+    const options = imageCreateOptionsOf(input.image, input.harness);
+    // Options the SDK refuses are a fault of Mend's: said in the log, and the capability is
+    // unknown (as a question sealant cannot answer is), never a launch that fails before create.
+    const imageKey = yield* clients.imageKey(options).pipe(
+      Effect.tapError((error) =>
+        Effect.logError("person layout: the image's key was not computed").pipe(
+          Effect.annotateLogs({ message: error.message }),
+        ),
+      ),
+      Effect.option,
+    );
+    if (Option.isNone(imageKey)) return UNKNOWN_IMAGE_REPORT;
+    return yield* Cache.get(answers, new ImageQuestion(input.ownerUserId, imageKey.value, options));
+  });
+
+  /**
+   * Each account's person binding as sealant answered it: kept once made, a refusal a while, an
+   * unanswered ask not at all. Concurrent asks for one account share one call.
+   */
+  const bindings = yield* Cache.makeWith(
+    (person: PersonBindingQuestion) =>
+      clients
+        .bindPerson(person.accountId, {
+          id: person.accountId,
+          uid: person.uid,
+          home: person.home,
+        })
+        .pipe(
+          Effect.timeoutOrElse({
+            duration: SSH_USER_CALL_TIMEOUT,
+            orElse: () => Effect.succeed("unanswered" as const),
+          }),
+          Effect.catch((error) =>
+            Effect.logWarning("person layout: the person binding was not made").pipe(
+              Effect.annotateLogs({ accountId: person.accountId, message: error.message }),
+              Effect.as("unanswered" as const),
+            ),
+          ),
+          Effect.tap((bound) =>
+            bound === "refused"
+              ? // sealant holds another binding for them, or their uid is another user's: an
+                // operator must look (docs/adr/0016). Asked again in a while, never overwritten.
+                Effect.logWarning(
+                  "person layout: sealant refused the person binding: Remote-SSH stays root",
+                ).pipe(Effect.annotateLogs({ accountId: person.accountId }))
+              : Effect.void,
+          ),
+        ),
+    {
+      capacity: PERSON_BINDINGS,
+      timeToLive: (exit) =>
+        Exit.isFailure(exit)
+          ? Duration.zero
+          : exit.value === "bound"
+            ? Duration.infinity
+            : exit.value === "refused"
+              ? BINDING_REFUSED_MS
+              : Duration.zero,
+    },
+  );
+
+  let controlPlane: {
+    readonly obstacle: string | null;
+    /** sealant runs SSH sessions as the owner's user; null when it could not be asked. */
+    readonly sshUser: boolean | null;
+    /** sealant binds a user's person (`users.bindPerson`); null when it could not be asked. */
+    readonly personBinding: boolean | null;
+    /** sealant's homes answer placement receipts (`credentialPlacements`). */
+    readonly placements: boolean;
+    readonly until: number;
+  } | null = null;
+  const controlPlaneAnswer = Effect.gen(function* () {
+    const now = yield* Clock.currentTimeMillis;
+    if (controlPlane !== null && now < controlPlane.until) return controlPlane;
+    const answer = yield* clients.controlPlaneFeatures().pipe(
+      Effect.map((features) => ({
+        obstacle: controlPlaneObstacleOf(features),
+        sshUser: runsSshAsUser(features),
+        personBinding: bindsPersons(features),
+        placements: features.credentialPlacements,
+        until: now + CONTROL_PLANE_ANSWER_MS,
+      })),
+      Effect.catch((error) =>
+        Effect.logWarning("person layout: the control plane's features were not read").pipe(
+          Effect.annotateLogs({ message: error.message }),
+          Effect.as({
+            obstacle: CONTROL_PLANE_UNREADABLE,
+            sshUser: null,
+            personBinding: null,
+            placements: false,
+            until: now + CONTROL_PLANE_FAILURE_MS,
+          }),
+        ),
+      ),
+    );
+    controlPlane = answer;
+    return answer;
+  });
+  const controlPlaneObstacle = controlPlaneAnswer.pipe(Effect.map((answer) => answer.obstacle));
+
+  return {
+    controlPlaneObstacle,
+    sshUser: controlPlaneAnswer.pipe(Effect.map((answer) => answer.sshUser === true)),
+    sshAsOwnerFor: (person) =>
+      Effect.gen(function* () {
+        const answer = yield* controlPlaneAnswer;
+        if (answer.sshUser !== true) return "not-taken" as const;
+        if (answer.personBinding !== true) return "unbound" as const;
+        const bound = yield* Cache.get(
+          bindings,
+          new PersonBindingQuestion(person.accountId, person.uid, person.home),
+        );
+        return bound === "bound" ? ("yes" as const) : ("unbound" as const);
+      }).pipe(Effect.withSpan("PersonLayoutPlatform.sshAsOwnerFor")),
+    // `workspace.sshAsRoot` (sealant#348), only where sealant said it takes a user.
+    sshAsRoot: (workspace) =>
+      Effect.gen(function* () {
+        // Nothing to set: a sealant that says it takes no SSH user never ran this workspace's
+        // sessions as anyone but root.
+        if ((yield* controlPlaneAnswer).sshUser === false) return true;
+        // sealant takes one, or could not be asked: tried, and only sealant's yes is done. An
+        // unreadable answer never clears the obligation.
+        return yield* sealantWorkspaces.sshAsRoot(workspace.id).pipe(
+          Effect.timeoutOrElse({
+            duration: SSH_USER_CALL_TIMEOUT,
+            orElse: () =>
+              Effect.fail(
+                new SealantPlatformError({
+                  code: "ssh_user_timeout",
+                  status: null,
+                  message: "Sealant did not answer within 5 s",
+                  cause: null,
+                }),
+              ),
+          }),
+          Effect.as(true),
+          Effect.catch((error) =>
+            Effect.logWarning(
+              "person layout: the workspace's SSH sessions were not set back to root",
+            ).pipe(
+              Effect.annotateLogs({ workspaceId: workspace.id, message: error.message }),
+              Effect.as(false),
+            ),
+          ),
+        );
+      }).pipe(Effect.withSpan("PersonLayoutPlatform.sshAsRoot")),
+    // Asked of sealant by the workspace's id. Unreadable is unknown, which is not a yes.
+    workspaceProcessUser: (workspace) =>
+      sealantWorkspaces
+        .workspaceProcessUser(workspace.id)
+        .pipe(Effect.orElseSucceed((): WorkspaceProcessUserCapability => "unknown")),
+    // sealant 0.39.0-next.703 (sealant#334, sealantd 0.20.0-next.152): `workspace.dotfiles.apply`.
+    dotfilesUser: true,
+    // sealant 0.39.0-next.696 (sealant#333): the map rides the capture source, and sealant passes
+    // it to sealantd as `SEALANT_CAPTURE_OWNER_MAP` at boot.
+    withOwnerMap: (options, map) =>
+      options.source?.kind === "capture"
+        ? { ...options, source: { ...options.source, ownerMap: map } }
+        : options,
+    imageReport,
+    postCredentials: Effect.fn("PersonLayoutPlatform.postCredentials")(
+      function* (workspace, input) {
+        const onBehalfOf = yield* clients.sealantUserId(input.onBehalfOf);
+        const written = yield* boundedCall(
+          "write",
+          input.home,
+          sealantWorkspaceAccess.putCredentials(workspace.id, {
+            home: input.home,
+            onBehalfOf,
+            ...(input.owner === undefined ? {} : { uid: input.owner.uid, gid: input.owner.gid }),
+            ...input.logins,
+            ...(input.partial === true ? { partial: true } : {}),
+          }),
+        );
+        const receipts = written.placements ?? [];
+        if (receipts.length === 0 || !(yield* controlPlaneAnswer).placements) {
+          return { skipped: written.skipped, placed: {} };
+        }
+        if (!receiptsAmbiguous(receipts)) {
+          return { skipped: written.skipped, placed: placedLoginsOf(receipts) };
+        }
+        // A Claude key beside a subscription, or beside another key: the person's chosen
+        // account is the one the put wrote. Unreadable, that provider is left out.
+        const accounts = yield* clients
+          .connectedAccounts(input.onBehalfOf)
+          .list()
+          .pipe(Effect.orElseSucceed(() => []));
+        const chosen = (accountProvider: string) => {
+          const choice = loginChoiceOf(accounts, accountProvider);
+          return choice._tag === "chosen" ? choice.account.id : null;
+        };
+        return { skipped: written.skipped, placed: placedLoginsOf(receipts, chosen) };
+      },
+    ),
+    deleteCredentials: Effect.fnUntraced(function* (workspace, input) {
+      yield* boundedCall(
+        "release",
+        input.home,
+        sealantWorkspaceAccess.releaseCredentials(workspace.id, input.home),
+      );
+    }),
+    loginOf: (accountId, provider) =>
+      clients
+        .connectedAccounts(accountId)
+        .list()
+        .pipe(
+          Effect.map((accounts): PersonLogin => {
+            const choice = loginChoiceOf(accounts, provider);
+            switch (choice._tag) {
+              case "none":
+                return { _tag: "missing" };
+              case "unchosen":
+                return { _tag: "unchosen", count: choice.accounts.length };
+              case "chosen":
+                return { _tag: choice.account.status === "active" ? "active" : "invalid" };
+            }
+          }),
+          Effect.orElseSucceed((): PersonLogin => ({ _tag: "unreachable" })),
+        ),
+    loginIsKey: (accountId, provider) =>
+      clients
+        .connectedAccounts(accountId)
+        .list()
+        .pipe(
+          Effect.map((accounts) => {
+            const choice = loginChoiceOf(accounts, provider);
+            return choice._tag === "chosen" && choice.account.login?.kind === "api-key";
+          }),
+          Effect.orElseSucceed(() => false),
+        ),
+    sealantUserOf: (accountId) => clients.sealantUserId(accountId),
+    listCredentials: Effect.fnUntraced(function* (workspace) {
+      const homes = yield* sealantWorkspaceAccess.listCredentials(workspace.id);
+      const receipts =
+        homes.some((home) => (home.placements ?? []).length > 0) &&
+        (yield* controlPlaneAnswer).placements;
+      return homes.map((home) => heldHomeOf(home, receipts));
+    }),
+    // One pass-through: the archives as Mend resolved them (a repository Mend cloned with
+    // the person's own git access, then their synced snapshot), applied as their user.
+    applyDotfiles: Effect.fnUntraced(function* (workspace, input) {
+      const onBehalfOf = yield* clients.sealantUserId(input.onBehalfOf);
+      const applied = yield* sealantWorkspaceAccess.applyDotfiles(workspace.id, {
+        onBehalfOf,
+        user: input.user.name,
+        home: input.home,
+        archives: input.archives.map((archive) => ({
+          data: archive.data,
+          manager: archive.manager,
+          bootstrap: archive.bootstrap,
+        })),
+      });
+      if (applied.bootstrap === null) return { bootstrap: null };
+      // The bootstrap ends with the apply's run: one wait, however many callers ask how it
+      // ended (the start, then the session line). A run that did not complete is the
+      // bootstrap's end unobserved, as the SDK's `bootstrap.wait()` reads it.
+      const ended = yield* Effect.cached(
+        sealantRuns.waitRun(applied.runId).pipe(
+          Effect.flatMap((run) =>
+            run.status === "completed"
+              ? Effect.succeed({ exitCode: run.exitCode ?? -1 })
+              : Effect.fail(
                   new SealantPlatformError({
-                    code: "ssh_user_timeout",
+                    code: "dotfiles_failed",
                     status: null,
-                    message: "Sealant did not answer within 5 s",
+                    message: `The dotfiles bootstrap did not complete: ${run.errorMessage ?? `its run is ${run.status}`}`,
                     cause: null,
                   }),
                 ),
-            }),
-            Effect.as(true),
-            Effect.catch((error) =>
-              Effect.logWarning(
-                "person layout: the workspace's SSH sessions were not set back to root",
-              ).pipe(
-                Effect.annotateLogs({ workspaceId: workspace.id, message: error.message }),
-                Effect.as(false),
-              ),
-            ),
-          );
-        }).pipe(Effect.withSpan("PersonLayoutPlatform.sshAsRoot")),
-      // Asked of sealant by the workspace's id. Unreadable is unknown, which is not a yes.
-      workspaceProcessUser: (workspace) =>
-        sealantWorkspaces
-          .workspaceProcessUser(workspace.id)
-          .pipe(Effect.orElseSucceed((): WorkspaceProcessUserCapability => "unknown")),
-      // sealant 0.39.0-next.703 (sealant#334, sealantd 0.20.0-next.152): `workspace.dotfiles.apply`.
-      dotfilesUser: true,
-      // sealant 0.39.0-next.696 (sealant#333): the map rides the capture source, and sealant passes
-      // it to sealantd as `SEALANT_CAPTURE_OWNER_MAP` at boot.
-      withOwnerMap: (options, map) =>
-        options.source?.kind === "capture"
-          ? { ...options, source: { ...options.source, ownerMap: map } }
-          : options,
-      imageReport,
-      postCredentials: Effect.fn("PersonLayoutPlatform.postCredentials")(
-        function* (workspace, input) {
-          const onBehalfOf = yield* clients.sealantUserId(input.onBehalfOf);
-          const written = yield* boundedCall(
-            "write",
-            input.home,
-            sealantWorkspaceAccess.putCredentials(workspace.id, {
-              home: input.home,
-              onBehalfOf,
-              ...(input.owner === undefined ? {} : { uid: input.owner.uid, gid: input.owner.gid }),
-              ...input.logins,
-              ...(input.partial === true ? { partial: true } : {}),
-            }),
-          );
-          const receipts = written.placements ?? [];
-          if (receipts.length === 0 || !(yield* controlPlaneAnswer).placements) {
-            return { skipped: written.skipped, placed: {} };
-          }
-          if (!receiptsAmbiguous(receipts)) {
-            return { skipped: written.skipped, placed: placedLoginsOf(receipts) };
-          }
-          // A Claude key beside a subscription, or beside another key: the person's chosen
-          // account is the one the put wrote. Unreadable, that provider is left out.
-          const accounts = yield* clients
-            .connectedAccounts(input.onBehalfOf)
-            .list()
-            .pipe(Effect.orElseSucceed(() => []));
-          const chosen = (accountProvider: string) => {
-            const choice = loginChoiceOf(accounts, accountProvider);
-            return choice._tag === "chosen" ? choice.account.id : null;
-          };
-          return { skipped: written.skipped, placed: placedLoginsOf(receipts, chosen) };
-        },
-      ),
-      deleteCredentials: Effect.fnUntraced(function* (workspace, input) {
-        yield* boundedCall(
-          "release",
-          input.home,
-          sealantWorkspaceAccess.releaseCredentials(workspace.id, input.home),
-        );
-      }),
-      loginOf: (accountId, provider) =>
-        clients
-          .connectedAccounts(accountId)
-          .list()
-          .pipe(
-            Effect.map((accounts): PersonLogin => {
-              const choice = loginChoiceOf(accounts, provider);
-              switch (choice._tag) {
-                case "none":
-                  return { _tag: "missing" };
-                case "unchosen":
-                  return { _tag: "unchosen", count: choice.accounts.length };
-                case "chosen":
-                  return { _tag: choice.account.status === "active" ? "active" : "invalid" };
-              }
-            }),
-            Effect.orElseSucceed((): PersonLogin => ({ _tag: "unreachable" })),
           ),
-      loginIsKey: (accountId, provider) =>
-        clients
-          .connectedAccounts(accountId)
-          .list()
-          .pipe(
-            Effect.map((accounts) => {
-              const choice = loginChoiceOf(accounts, provider);
-              return choice._tag === "chosen" && choice.account.login?.kind === "api-key";
-            }),
-            Effect.orElseSucceed(() => false),
-          ),
-      sealantUserOf: (accountId) => clients.sealantUserId(accountId),
-      listCredentials: Effect.fnUntraced(function* (workspace) {
-        const homes = yield* sealantWorkspaceAccess.listCredentials(workspace.id);
-        const receipts =
-          homes.some((home) => (home.placements ?? []).length > 0) &&
-          (yield* controlPlaneAnswer).placements;
-        return homes.map((home) => heldHomeOf(home, receipts));
-      }),
-      // One pass-through: the archives as Mend resolved them (a repository Mend cloned with
-      // the person's own git access, then their synced snapshot), applied as their user.
-      applyDotfiles: Effect.fnUntraced(function* (workspace, input) {
-        const onBehalfOf = yield* clients.sealantUserId(input.onBehalfOf);
-        const applied = yield* sealantWorkspaceAccess.applyDotfiles(workspace.id, {
-          onBehalfOf,
-          user: input.user.name,
-          home: input.home,
-          archives: input.archives.map((archive) => ({
-            data: archive.data,
-            manager: archive.manager,
-            bootstrap: archive.bootstrap,
-          })),
-        });
-        if (applied.bootstrap === null) return { bootstrap: null };
-        // The bootstrap ends with the apply's run: one wait, however many callers ask how it
-        // ended (the start, then the session line). A run that did not complete is the
-        // bootstrap's end unobserved, as the SDK's `bootstrap.wait()` reads it.
-        const ended = yield* Effect.cached(
-          sealantRuns.waitRun(applied.runId).pipe(
-            Effect.flatMap((run) =>
-              run.status === "completed"
-                ? Effect.succeed({ exitCode: run.exitCode ?? -1 })
-                : Effect.fail(
-                    new SealantPlatformError({
-                      code: "dotfiles_failed",
-                      status: null,
-                      message: `The dotfiles bootstrap did not complete: ${run.errorMessage ?? `its run is ${run.status}`}`,
-                      cause: null,
-                    }),
-                  ),
-            ),
-          ),
-        );
-        return { bootstrap: { ended } };
-      }),
-    };
-  }),
-);
+        ),
+      );
+      return { bootstrap: { ended } };
+    }),
+  };
+});

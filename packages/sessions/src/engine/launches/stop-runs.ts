@@ -62,6 +62,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationTerminalTurnsRepo,
   type ConversationTurnsRepo,
+  type SessionRecoveryReadsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -341,7 +342,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
         const protocol = agent.kind === "agent-protocol";
         if (protocol && ptyId === null) {
           yield* protocolHost.detach(agent.id);
-          yield* conversationDispatch.cancelOpenForProcess(agent.id);
+          yield* conversationDispatch.cancelOpenForProcess(agent.id).pipe(Effect.orDie);
         }
         if (ptyId !== null) {
           const close = closeProcessPty(agent.sealantWorkspaceId, ptyId).pipe(
@@ -356,7 +357,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
               )
             : yield* close;
           if (protocol && (Option.isNone(closed) ? drainEndsExecutor : closed.value)) {
-            yield* conversationDispatch.cancelOpenForProcess(agent.id);
+            yield* conversationDispatch.cancelOpenForProcess(agent.id).pipe(Effect.orDie);
           }
           if (Option.isNone(closed) && drainEndsExecutor) {
             // The tail's sweep reaps it and the drain's terminate ends it with its executor.
@@ -702,6 +703,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

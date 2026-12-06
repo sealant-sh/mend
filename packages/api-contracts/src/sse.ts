@@ -307,7 +307,7 @@ export const subscribeSse = <A>(
       Stream.runForEach((message) => Effect.sync(() => options.onMessage(message))),
       Effect.catchCause((cause) => {
         // Closed by its caller: nothing to tell.
-        if (Cause.hasInterruptsOnly(cause)) return Effect.void;
+        if (Cause.hasInterruptsOnly(cause)) return Effect.interrupt;
         const failure = Cause.findErrorOption(cause);
         const error: SseSubscriptionError = Option.isSome(failure)
           ? failure.value
@@ -323,7 +323,7 @@ export const subscribeSse = <A>(
       // A throw in `onError` itself is logged, not lost with the fiber.
       Effect.catchCause((cause) =>
         Cause.hasInterruptsOnly(cause)
-          ? Effect.void
+          ? Effect.interrupt
           : Effect.logError("an event stream's onError threw", {
               url: options.url,
               cause: Cause.pretty(cause),

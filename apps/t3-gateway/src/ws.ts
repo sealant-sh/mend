@@ -20,16 +20,17 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import * as Schedule from "effect/Schedule";
 
-import { AssetUrls } from "./assets.ts";
-import { AttachmentUploads } from "./attachment-uploads.ts";
+import type { AssetUrls } from "./assets.ts";
+import type { AttachmentUploads } from "./attachment-uploads.ts";
 import { GatewayAuth, type AuthenticatedBearer } from "./auth.ts";
-import { GatewayEnvironment } from "./environment.ts";
+import type { GatewayEnvironment } from "./environment.ts";
 import { authInvalid, internal } from "./http-errors.ts";
 import { Projections } from "./hub.ts";
 import { RpcScopeAuthorizationLayer } from "./rpc-scopes.ts";
 import { GatewayRpcHandlers } from "./rpc.ts";
 import { SocketBearer } from "./socket-bearer.ts";
 import { WebSocketTickets } from "./tickets.ts";
+import type { GatewayWorkers } from "./workers.ts";
 
 /**
  * `GET /ws`: t3code's RPC socket (ADR 0012, handshake step 3). The client spends a WebSocket
@@ -92,14 +93,21 @@ export const hasCompatibleOrchestrationProtocol = (url: URL): boolean =>
   url.searchParams.get(ORCHESTRATION_PROTOCOL_QUERY_PARAM) ===
   String(ORCHESTRATION_PROTOCOL_VERSION);
 
+/** What a socket's handlers read that is the same for every socket: closed over once at the root. */
+type SocketRootServices = GatewayEnvironment | AssetUrls | AttachmentUploads | GatewayWorkers;
+
 /**
  * One socket's RPC services: its person's handlers, and the scope check every call passes first.
- * Built once per socket, over the `SocketBearer` the route provides.
+ * Built once per socket, over the `SocketBearer` the route provides. It cannot be built once for
+ * the process: `RpcGroup.toLayer` (effect 4.0.5, `rpc/RpcGroup.d.ts`) makes every service a
+ * handler yields a requirement of the layer and captures it when the layer is built
+ * (`Rpc.Handler.context`), and only middleware on the group's methods could provide one per call.
+ * `WsRpcGroup` is t3code's contract, copied verbatim, so the bearer comes in at build.
  */
 const SocketRpcLayer: Layer.Layer<
   Layer.Success<typeof GatewayRpcHandlers> | Layer.Success<typeof RpcScopeAuthorizationLayer>,
   never,
-  GatewayEnvironment | AssetUrls | AttachmentUploads | SocketBearer
+  SocketRootServices | SocketBearer
 > = Layer.merge(GatewayRpcHandlers, RpcScopeAuthorizationLayer);
 
 /** t3code's answer to a client without the protocol parameter: 426 and what it needs. */
@@ -123,15 +131,16 @@ export const WebSocketRouteLayer: Layer.Layer<
   | Projections
   | AssetUrls
   | AttachmentUploads
+  | GatewayWorkers
   | RpcSerialization.RpcSerialization
 > = Layer.unwrap(
   Effect.gen(function* () {
     const serialization = yield* RpcSerialization.RpcSerialization;
-    const assetUrls = yield* AssetUrls;
-    const attachmentUploads = yield* AttachmentUploads;
+    // The services every socket's handlers share, taken once here and given to each socket's
+    // layer as they are (`SocketRpcLayer`).
+    const rootServices = yield* Effect.context<SocketRootServices>();
     const auth = yield* GatewayAuth;
     const tickets = yield* WebSocketTickets;
-    const environment = yield* GatewayEnvironment;
     const projections = yield* Projections;
 
     /**
@@ -201,9 +210,7 @@ export const WebSocketRouteLayer: Layer.Layer<
             clientAppVersion:
               url.value.searchParams.get(CLIENT_APP_VERSION_QUERY_PARAM)?.trim() || undefined,
           }),
-          Effect.provideService(GatewayEnvironment, environment),
-          Effect.provideService(AssetUrls, assetUrls),
-          Effect.provideService(AttachmentUploads, attachmentUploads),
+          Effect.provide(rootServices),
           // It runs for the socket's life; one that fails or dies leaves every call unanswered,
           // so how is logged, with its whole cause. The socket closing interrupts it: silent.
           logFailure("t3 gateway's RPC server for a socket stopped", {

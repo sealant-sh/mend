@@ -1,4 +1,8 @@
-import { ResourceArchivesRepo, ResourcesRepo, type StoredResourceInstance } from "@mend/db";
+import {
+  ResourceArchivesRepo,
+  ResourceOwnDatabasesRepo,
+  type StoredResourceInstance,
+} from "@mend/db";
 import type { ProjectId, ResourceDefinitionId, WorktreeId } from "@mend/domain";
 import { makeKeyedLocks } from "@mend/domain/keyed-locks";
 import {
@@ -74,7 +78,7 @@ const makeResourceDatabases: Effect.Effect<
   DatabasesNeeds | Scope.Scope
 > = Effect.gen(function* () {
   const idleStopAfterSeconds = yield* idleStopAfterSecondsConfig;
-  const repo = yield* ResourcesRepo;
+  const ownDatabases = yield* ResourceOwnDatabasesRepo;
   const archives = yield* ResourceArchivesRepo;
   const scopes = yield* ResourceScopes;
   // One own database is made or reset at a time per worktree and server: two at once wait.
@@ -92,7 +96,7 @@ const makeResourceDatabases: Effect.Effect<
     const own = ownDatabaseName(worktreeId);
     return yield* making.withLock(`${key}/${own}`)(
       Effect.gen(function* () {
-        if ((yield* repo.ownDatabases(worktreeId)).has(definitionId)) return null;
+        if ((yield* ownDatabases.ownDatabases(worktreeId)).has(definitionId)) return null;
         const result = yield* client.exec(key, {
           argv: ownDatabaseArgv(own),
           user: "postgres",
@@ -106,7 +110,7 @@ const makeResourceDatabases: Effect.Effect<
             : `exit ${result.exitCode ?? "none"}${tail === "" ? "" : ` · ${tail}`}`;
         }
         // One that exists already but has no row was made before its row: how it began is unknown.
-        yield* repo.recordOwnDatabase(
+        yield* ownDatabases.recordOwnDatabase(
           worktreeId,
           definitionId,
           outcome === "exists" ? "empty" : outcome,
@@ -122,7 +126,7 @@ const makeResourceDatabases: Effect.Effect<
     let startedForArchive = false;
     const own =
       definition.worktreeId === null && definition.spec.preset === "postgres"
-        ? yield* repo.ownDatabasesForResource(definition.id)
+        ? yield* ownDatabases.ownDatabasesForResource(definition.id)
         : [];
     let preserving = own.length > 0;
     return yield* Effect.gen(function* () {
@@ -154,13 +158,13 @@ const makeResourceDatabases: Effect.Effect<
         for (const row of own) {
           const dumpName = removalDumpName(ownDatabaseName(row.worktreeId), at);
           // Refresh even a previously checked dump: a refused archive left this database live.
-          yield* repo.reserveRemovalDump(row.worktreeId, definition.id, dumpName, at, true);
+          yield* ownDatabases.reserveRemovalDump(row.worktreeId, definition.id, dumpName, at, true);
           const result = yield* saveRemovalDump(client, key, row.worktreeId, dumpName, true).pipe(
             Effect.result,
           );
           if (result._tag === "Failure")
             failures.push({ name: row.worktreeName, reason: result.failure.message });
-          else yield* repo.checkRemovalDump(row.worktreeId, definition.id, at);
+          else yield* ownDatabases.checkRemovalDump(row.worktreeId, definition.id, at);
         }
         if (failures.length > 0)
           return {
@@ -260,7 +264,7 @@ const makeResourceDatabases: Effect.Effect<
             } satisfies ResetOutcome;
           }
           if (database !== SHARED_DATABASE) {
-            yield* repo.recordOwnDatabase(worktreeId, definition.id, outcome.origin);
+            yield* ownDatabases.recordOwnDatabase(worktreeId, definition.id, outcome.origin);
           }
           return {
             kind: "reset",
@@ -288,4 +292,4 @@ export class ResourceDatabases extends Context.Service<ResourceDatabases, Resour
     Layer.effect(ResourceDatabases, makeResourceDatabases);
 }
 
-type DatabasesNeeds = ResourcesRepo | ResourceArchivesRepo | ResourceScopes;
+type DatabasesNeeds = ResourceOwnDatabasesRepo | ResourceArchivesRepo | ResourceScopes;

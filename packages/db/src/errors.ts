@@ -72,11 +72,14 @@ const transientIn = (error: unknown, seen: Set<unknown>): boolean => {
 };
 
 /**
- * Storage was unreachable or refused a write for a reason that passes (see
- * `isTransientStorageFailure`): nothing was written, and the same write can be made again.
+ * Storage was unreachable or refused a statement for a reason that passes (see
+ * `isTransientStorageFailure`): nothing was written, and the same read or write can be made
+ * again. Repo methods whose callers wait storage out (the protocol host, boot repairs, run
+ * supervision) fail with it instead of dying, so those callers retry on this tag alone and never
+ * on a defect.
  */
-export class ConversationStorageError extends Schema.TaggedError<ConversationStorageError>()(
-  "ConversationStorageError",
+export class StorageUnavailable extends Schema.TaggedError<StorageUnavailable>()(
+  "StorageUnavailable",
   {
     operation: Schema.String,
     message: Schema.String,
@@ -85,17 +88,18 @@ export class ConversationStorageError extends Schema.TaggedError<ConversationSto
 ) {}
 
 /**
- * Keeps a transient storage failure in the typed channel as `ConversationStorageError` and turns
- * every other failure into a defect, as `Effect.orDie` would.
+ * Keeps a transient storage failure in the typed channel as `StorageUnavailable` and turns
+ * every other failure into a defect, as `Effect.orDie` would. Pipe a repo method's whole body
+ * through it, with no `Effect.orDie` inside, so a failed statement anywhere in it is classified.
  */
 export const failTransientStorage =
   (operation: string) =>
-  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, ConversationStorageError, R> =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, StorageUnavailable, R> =>
     effect.pipe(
       Effect.catch((error) =>
         isTransientStorageFailure(error)
           ? Effect.fail(
-              new ConversationStorageError({
+              new StorageUnavailable({
                 operation,
                 message: error instanceof Error ? error.message : String(error),
                 cause: error,

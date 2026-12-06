@@ -48,6 +48,7 @@ export * from "./repos/project-secrets.ts";
 export * from "./repos/project-service-recipes.ts";
 export * from "./repos/removal-fences.ts";
 export * from "./repos/resources.ts";
+export * from "./repos/resource-own-databases.ts";
 export * from "./repos/user-dotfiles.ts";
 export * from "./repos/user-git-access.ts";
 export * from "./repos/user-git-author.ts";

@@ -559,17 +559,19 @@ export class RemovalFencesRepo extends Context.Service<
 }
 
 /**
- * A refused admission raised as the defect it has always been, which every caller and the API's
- * error boundary answer alike (409): a rollback's `HistoryAdmissionRefusedError`, or the driver
- * error `isRemovalFenced` recognizes.
+ * A removal's refusal raised as the defect it has always been, the driver error
+ * `isRemovalFenced` recognizes, which the API's error boundary answers 409. A rollback's
+ * `HistoryAdmissionRefusedError` stays typed, so every caller up to the HTTP handler sees it and
+ * the contract declares it.
  */
-export const dieOnAdmissionRefusal = <A, E, R>(
+export const dieOnRemovalFence = <A, E, R>(
   self: Effect.Effect<A, E | AdmissionRefusal, R>,
-): Effect.Effect<A, Exclude<E, AdmissionRefusal>, R> =>
+): Effect.Effect<A, Exclude<E, AdmissionRefusal> | HistoryAdmissionRefusedError, R> =>
   Effect.catchIf(
     self,
     isAdmissionRefusal,
-    (refusal) => Effect.die(refusal._tag === "RemovalFencedError" ? refusal.cause : refusal),
+    (refusal) =>
+      refusal._tag === "RemovalFencedError" ? Effect.die(refusal.cause) : Effect.fail(refusal),
     (error) => Effect.fail(error),
   );
 
@@ -603,13 +605,13 @@ export const whileAdmittedOrRefused = <A, E, R>(
     (id) => fences.endAdmission(id),
   );
 
-/** `whileAdmittedOrRefused`, with a refused admission raised as `dieOnAdmissionRefusal` does. */
+/** `whileAdmittedOrRefused`, with a removal's refusal raised as `dieOnRemovalFence` does. */
 export const whileAdmitted = <A, E, R>(
   fences: RemovalFencesRepo["Service"],
   sessionId: SessionId,
   start: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E, R> =>
-  dieOnAdmissionRefusal(whileAdmittedOrRefused(fences, sessionId, start));
+): Effect.Effect<A, Exclude<E, AdmissionRefusal> | HistoryAdmissionRefusedError, R> =>
+  dieOnRemovalFence(whileAdmittedOrRefused(fences, sessionId, start));
 
 const FenceRow = Schema.Struct({
   marked: Schema.Boolean,

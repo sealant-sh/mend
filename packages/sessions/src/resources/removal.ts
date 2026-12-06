@@ -1,4 +1,9 @@
-import { ResourceArchivesRepo, ResourcesRepo, type StoredResourceInstance } from "@mend/db";
+import {
+  ResourceArchivesRepo,
+  ResourcesRepo,
+  ResourceOwnDatabasesRepo,
+  type StoredResourceInstance,
+} from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
 import {
   type ArchivedResourceVolume,
@@ -31,9 +36,10 @@ export class ResourceRemovalRefused extends Schema.TaggedError<ResourceRemovalRe
 const make: Effect.Effect<
   ResourceRemoval["Service"],
   never,
-  ResourcesRepo | ResourceArchivesRepo | ResourceScopes
+  ResourcesRepo | ResourceOwnDatabasesRepo | ResourceArchivesRepo | ResourceScopes
 > = Effect.gen(function* () {
   const repo = yield* ResourcesRepo;
+  const ownDatabases = yield* ResourceOwnDatabasesRepo;
   const archives = yield* ResourceArchivesRepo;
   const scopes = yield* ResourceScopes;
   const now = Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms)));
@@ -42,7 +48,7 @@ const make: Effect.Effect<
     const definitions = (yield* repo.listForProject(project.id)).filter(
       (row) => row.worktreeId === null || row.worktreeId === worktreeId,
     );
-    const held = yield* repo.ownDatabaseRemovals(worktreeId);
+    const held = yield* ownDatabases.ownDatabaseRemovals(worktreeId);
     if (definitions.length === 0 && held.length === 0) return [];
     const client = yield* scopes
       .of(resourceScopeKey(project.id))
@@ -123,7 +129,7 @@ const make: Effect.Effect<
       const identity = identities.find((each) => each.id === row.definitionId);
       if (identity === undefined) continue;
       if (row.removedAt === null)
-        yield* repo.removeOwnDatabase(worktreeId, row.definitionId, yield* now);
+        yield* ownDatabases.removeOwnDatabase(worktreeId, row.definitionId, yield* now);
       savedWhenArchived.add(row.definitionId);
       lines.push(
         resourceStatusLine(
@@ -142,14 +148,14 @@ const make: Effect.Effect<
     // Reserve all paths durably. A retry refreshes live data or reuses the dump of a completed drop.
     for (const row of held) {
       if (row.removedAt !== null || savedWhenArchived.has(row.definitionId)) continue;
-      yield* repo.reserveRemovalDump(
+      yield* ownDatabases.reserveRemovalDump(
         worktreeId,
         row.definitionId,
         removalDumpName(ownDatabaseName(worktreeId), at),
         at,
       );
     }
-    const planned = yield* repo.ownDatabaseRemovals(worktreeId);
+    const planned = yield* ownDatabases.ownDatabaseRemovals(worktreeId);
     for (const row of planned) {
       if (row.removedAt !== null || savedWhenArchived.has(row.definitionId)) continue;
       const definition = definitions.find(
@@ -179,7 +185,7 @@ const make: Effect.Effect<
                 }),
             ),
           );
-          yield* repo.checkRemovalDump(worktreeId, definition.id, at);
+          yield* ownDatabases.checkRemovalDump(worktreeId, definition.id, at);
         }),
       );
     }
@@ -212,7 +218,7 @@ const make: Effect.Effect<
                   clock,
                 ),
               });
-            yield* repo.removeOwnDatabase(worktreeId, definition.id, yield* now);
+            yield* ownDatabases.removeOwnDatabase(worktreeId, definition.id, yield* now);
           }),
         );
       }
@@ -342,6 +348,6 @@ export class ResourceRemoval extends Context.Service<
   static readonly layer: Layer.Layer<
     ResourceRemoval,
     never,
-    ResourcesRepo | ResourceArchivesRepo | ResourceScopes
+    ResourcesRepo | ResourceOwnDatabasesRepo | ResourceArchivesRepo | ResourceScopes
   > = Layer.effect(ResourceRemoval, make);
 }

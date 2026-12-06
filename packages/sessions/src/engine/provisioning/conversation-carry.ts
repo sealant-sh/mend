@@ -28,7 +28,11 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
 } from "@mend/db";
-import { type Project, type Session } from "@mend/domain/workbench";
+import {
+  type Project,
+  type Session,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type WorkspaceRef,
@@ -46,6 +50,7 @@ import {
   readCaptureFileBytes,
   type DeploymentConfig,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Option, Context, Layer } from "effect";
 
 import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
@@ -110,7 +115,10 @@ export interface ConversationCarriesShape {
     project: Project,
     workspace: WorkspaceRef,
     as?: PersonExec,
-  ) => Effect.Effect<string[], WorkspaceFileError | SealantPlatformError>;
+  ) => Effect.Effect<
+    string[],
+    WorkspaceFileError | SealantPlatformError | HistoryAdmissionRefusedError
+  >;
   /**
    * Capture mode, before a Codex starts in a worktree's home that is the launcher's (a launch,
    * or a later run in their own executor): every conversation there that is not the
@@ -530,7 +538,7 @@ export class ConversationCarries extends Context.Service<
       },
       (effect, session) =>
         inOneReadPass(effect).pipe(
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning(
               "session engine: a conversation from before per-person homes was not copied",
             ).pipe(Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) })),

@@ -3,6 +3,7 @@ import { ScreensRepo } from "@mend/db";
 import type { Screen } from "@mend/domain/workbench";
 import { asSealantUser, ForwardSessionOwner, forkSealantBackground } from "@mend/sealant";
 import { ForwardAdapter, ScreenHost } from "@mend/sessions";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Semaphore, type Scope } from "effect";
 import * as Context from "effect/Context";
 
@@ -75,12 +76,11 @@ const make: Effect.Effect<
                   });
                 }),
               ).pipe(
-                Effect.catchCause((cause) =>
-                  Effect.gen(function* () {
-                    yield* Deferred.fail(ready, new ScreenRtcUnavailable());
-                    if (!Cause.hasInterruptsOnly(cause))
-                      yield* Effect.logWarning("screen video: encoder stream ended");
-                  }),
+                Effect.onError(() => Deferred.fail(ready, new ScreenRtcUnavailable())),
+                catchUnlessInterrupted((cause) =>
+                  Effect.logWarning("screen video: encoder stream ended").pipe(
+                    Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+                  ),
                 ),
                 Effect.ensuring(
                   Effect.sync(() => {
