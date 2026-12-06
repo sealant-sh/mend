@@ -7,7 +7,7 @@ import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
 import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
-import { notifyEvent } from "../../events.ts";
+import { notifyEvent, tryNotifyEvent } from "../../events.ts";
 import {
   agentRequests,
   agentSessions,
@@ -17,7 +17,7 @@ import {
 import { lockAgentConversation } from "../agent-conversation.ts";
 import { type SessionOutcome, TerminalTouchError } from "../agent-sessions.ts";
 import { dropAsksOfSettled } from "../session-shared-control.ts";
-import { liveMarkFor, notifyIn, projectIdOfIn } from "./internal.ts";
+import { liveMarkFor, notifyIn } from "./internal.ts";
 
 /** A session's status from launch to settle: its transitions, progress, settles and restatements, idle stops, terminal activity and memory kills. */
 export interface SessionLifecycleRepoShape {
@@ -37,7 +37,11 @@ export interface SessionLifecycleRepoShape {
     sequence: bigint,
   ) => Effect.Effect<void, StorageUnavailable>;
   /** Live progress pointer for the Now feed and session page (plan §9.4). */
-  readonly notifyProgress: (id: SessionId, sequence: bigint, line: string) => Effect.Effect<void>;
+  readonly notifyProgress: (
+    id: SessionId,
+    sequence: bigint,
+    line: string,
+  ) => Effect.Effect<void, StorageUnavailable>;
   /**
    * First settle wins. Capture mode: a session whose stop drain still holds its workspace
    * (`captureDrain` `stop`) is not settled — it reads `stopping`, with the summary, until the
@@ -122,7 +126,6 @@ export class SessionLifecycleRepo extends Context.Service<
   > = Effect.gen(function* () {
     const db = yield* MendDB;
     const pg = yield* PgClient.PgClient;
-    const projectIdOf = projectIdOfIn(db);
     const notify = notifyIn(db, pg);
     const setHasTranscript = Effect.fnUntraced(function* (id: SessionId, hasTranscript: boolean) {
       yield* db
@@ -165,15 +168,19 @@ export class SessionLifecycleRepo extends Context.Service<
       sequence: bigint,
       line: string,
     ) {
-      const projectId = yield* projectIdOf(id);
-      yield* notifyEvent(pg, {
+      const [row] = yield* db
+        .select({ projectId: agentSessions.projectId })
+        .from(agentSessions)
+        .where(eq(agentSessions.id, id))
+        .limit(1);
+      yield* tryNotifyEvent(pg, {
         type: "session-progress",
         sessionId: id,
-        projectId,
+        projectId: row?.projectId ?? "",
         sequence: String(sequence),
         line,
       });
-    });
+    }, failTransientStorage("SessionLifecycleRepo.notifyProgress"));
     const settle = Effect.fnUntraced(function* (
       id: SessionId,
       outcome: SessionOutcome,

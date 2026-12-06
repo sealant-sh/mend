@@ -26,7 +26,8 @@ import {
 import type { NetworkConfig } from "@mend/network";
 import { forkSealantBackground, type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
-import { Effect, Clock, Context, Layer, Scope } from "effect";
+import { catchUnlessInterrupted } from "@mend/telemetry";
+import { Cause, Effect, Clock, Context, Layer, Scope } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
 import { CaptureDrainPolicy } from "../../capture-runtime.ts";
@@ -292,11 +293,11 @@ export class SessionRunWrites extends Context.Service<SessionRunWrites, SessionR
         const stamped = yield* sessionProcessObservations.markFirstOutput(agentProcess.id, at);
         if (stamped) yield* clearAgentStartingWords(sessionId);
       }).pipe(
-        // Storage away or the session gone: the stamp is a nicety, so the record goes on without
-        // it. A defect is a bug and fails the caller like any other.
-        Effect.catch((error) =>
+        // The stamp is a nicety, so the record goes on without it, whatever kept it (storage
+        // away, the session gone, a write that died with its connection); never past a stop.
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: first output not recorded").pipe(
-            Effect.annotateLogs({ sessionId, failure: error._tag }),
+            Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
           ),
         ),
       );
