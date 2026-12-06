@@ -100,7 +100,7 @@ const authorizeOwner = (owner: SkillOwner) =>
     if (owner.scope === "project") yield* (yield* ProjectAccess).manageProject(owner.projectId);
   });
 
-export const SkillsGroupLive = HttpApiBuilder.group(MendApi, "skills", (handlers) =>
+export const SkillsHandlers = HttpApiBuilder.group(MendApi, "skills", (handlers) =>
   handlers
     .handle("list", () =>
       Effect.gen(function* () {

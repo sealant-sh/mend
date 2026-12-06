@@ -2,6 +2,22 @@ import { randomUUID } from "node:crypto";
 
 import { NodeCrypto } from "@effect/platform-node";
 import { PgClient } from "@effect/sql-pg";
+import type {
+  OrganizationInvitationsRepo,
+  OrganizationMembersRepo,
+  OrganizationsRepo,
+  PreviewControlsRepo,
+  PreviewTailnetPortsRepo,
+  SessionCaptureDrainsRepo,
+  SessionCaptureObservationsRepo,
+  SessionExecutorEvidenceRepo,
+  SessionExecutorsRepo,
+  SessionLaunchRecordsRepo,
+  SessionLifecycleRepo,
+  SessionListsRepo,
+  SessionProcessObservationsRepo,
+  SessionProcessesRepo,
+} from "@mend/db";
 import {
   migrations,
   OrganizationReposLayer,
@@ -24,9 +40,9 @@ import { postgresTestConfig } from "@mend/db/testing";
 import { ProjectId, SessionId, Sha, WorktreeId } from "@mend/domain";
 import type { Preview } from "@mend/domain/workbench";
 import { Effect, Layer, Redacted, String as Str } from "effect";
-import { SqlClient } from "effect/sql";
+import { SqlClient, type SqlError } from "effect/sql";
 
-import { ProjectAccessLive } from "../../src/access.ts";
+import { ProjectAccess } from "../../src/access.ts";
 
 /** One viewer's pool holds at most six forwards, so tests that need more forwards use more people. */
 export const PEOPLE = ["alice", "carol", "dave", "erin", "frank", "gina"] as const;
@@ -55,7 +71,34 @@ const pgLayer = (url: string) =>
     transformQueryNames: Str.camelToSnake,
   });
 
-export const previewReposLayer = (url: string) =>
+/** What `previewReposLayer` serves: the preview, session and organization repositories over one pool. */
+type PreviewDatabaseServices =
+  | PreviewsRepo
+  | PreviewControlsRepo
+  | PreviewTailnetPortsRepo
+  | PreviewGrantsRepo
+  | UpgradeTicketsRepo
+  | SessionsRepo
+  | SessionListsRepo
+  | SessionLifecycleRepo
+  | SessionLaunchRecordsRepo
+  | SessionCaptureDrainsRepo
+  | SessionCaptureObservationsRepo
+  | SessionExecutorEvidenceRepo
+  | SessionExecutorsRepo
+  | SessionProcessesRepo
+  | SessionProcessObservationsRepo
+  | OrganizationsRepo
+  | OrganizationMembersRepo
+  | OrganizationInvitationsRepo
+  | ProjectAccess
+  | MendDB
+  | PgClient.PgClient
+  | SqlClient.SqlClient;
+
+export const previewReposLayer = (
+  url: string,
+): Layer.Layer<PreviewDatabaseServices, SqlError.SqlError> =>
   Layer.mergeAll(
     PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
     PreviewGrantsRepo.layer,
@@ -63,7 +106,7 @@ export const previewReposLayer = (url: string) =>
     SessionReposLayer,
     SessionProcessReposLayer,
     OrganizationReposLayer,
-    ProjectAccessLive.pipe(
+    ProjectAccess.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
           InstanceRolesRepo.layer,

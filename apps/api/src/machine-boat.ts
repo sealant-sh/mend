@@ -29,7 +29,110 @@ export class MachineBoatReport extends Context.Service<
      */
     readonly checkServerKey: () => Effect.Effect<ServerBoatKey, BoatUnavailable>;
   }
->()("@mend/api/MachineBoatReport") {}
+>()("@mend/api/MachineBoatReport") {
+  static readonly layer: Layer.Layer<
+    MachineBoatReport,
+    never,
+    SealantClients | WorkspaceRuntimesReport | DeploymentConfig | BlobStoreConfig
+  > = Layer.effect(
+    MachineBoatReport,
+    Effect.gen(function* () {
+      const clients = yield* SealantClients;
+      const runtimes = yield* WorkspaceRuntimesReport;
+      const deployment = yield* DeploymentConfig;
+      const blobStore = yield* BlobStoreConfig;
+      const gatewayDeclared = gatewayDeclaredOf(
+        deployment.mode,
+        yield* Config.String("SEALANT_BOAT_GATEWAY_HOST_ID").pipe(
+          Config.withDefault(""),
+          Effect.orElseSucceed(() => ""),
+        ),
+      );
+      const addresses: ReadonlyArray<readonly [BoatAddressPurpose, string]> = [
+        ...(deployment.sessionEndpoint === undefined
+          ? []
+          : [["sessions", deployment.sessionEndpoint.url] as const]),
+        ...(blobStore.publicUrl === undefined
+          ? []
+          : [["saved-work", blobStore.publicUrl] as const]),
+      ];
+      const timeout = Duration.millis(ANSWER_TIMEOUT_MS);
+      const serverKey: Effect.Effect<ServerBoatKey> = clients.boatInstallKey().pipe(
+        Effect.timeout(timeout),
+        Effect.map(
+          (key): ServerBoatKey => (key === null ? { state: "none" } : { state: "held", ...key }),
+        ),
+        Effect.catch((cause) =>
+          Effect.logWarning("machine view: the server's Boat key could not be read").pipe(
+            Effect.annotateLogs({ cause: String(cause) }),
+            Effect.as<ServerBoatKey>({ state: "unread", reason: UNREACHED }),
+          ),
+        ),
+      );
+      const storedKeys: Effect.Effect<number | null> = clients.listBoatAccounts().pipe(
+        Effect.timeout(timeout),
+        Effect.map((accounts) => accounts.filter((account) => account.state === "active").length),
+        Effect.orElseSucceed(() => null),
+      );
+      const observe = Effect.all(
+        {
+          addresses: Effect.forEach(addresses, ([purpose, url]) => askAddress(purpose, url), {
+            concurrency: "unbounded",
+          }),
+          serverKey,
+          storedKeys,
+          launch: runtimes.read().pipe(Effect.map(boatLaunchOf)),
+        },
+        { concurrency: "unbounded" },
+      ).pipe(
+        Effect.map(
+          (facts): ServerBoatFacts =>
+            gatewayDeclared === undefined ? facts : { ...facts, gatewayDeclared },
+        ),
+      );
+      const kept = yield* Ref.make<{
+        readonly until: number;
+        readonly facts: ServerBoatFacts;
+      } | null>(null);
+      const read = Effect.fnUntraced(function* () {
+        const now = yield* Clock.currentTimeMillis;
+        const known = yield* Ref.get(kept);
+        if (known !== null && known.until > now) return known.facts;
+        const facts = yield* observe;
+        yield* Ref.set(kept, { until: now + Duration.toMillis(MACHINE_BOAT_KEPT), facts });
+        return facts;
+      });
+      /** How long the operator's own check may take: Boat answers several reads. */
+      const checkTimeout = Duration.seconds(20);
+      const checkServerKey = Effect.fnUntraced(function* () {
+        const checked = yield* clients.checkBoatInstallKey().pipe(
+          Effect.timeout(checkTimeout),
+          Effect.mapError((error) => {
+            if (error._tag === "BoatAccountRefusal" && error.boat !== null)
+              return new BoatUnavailable({
+                message: boatProblemText(
+                  { kind: error.boat.kind, failure: error.boat },
+                  { holder: "server", place: "key-check" },
+                ).replace("\n", " "),
+              });
+            return new BoatUnavailable({
+              message:
+                error._tag === "BoatAccountRefusal" && error.reason === "key-unverified"
+                  ? "Boat did not answer this check, so sealant kept its last report. Try again in a minute."
+                  : "sealant did not answer this check, so nothing new was observed. Try again in a minute.",
+            });
+          }),
+        );
+        const key: ServerBoatKey =
+          checked === null ? { state: "none" } : { state: "held", ...checked };
+        // The next read shows this check, not a reading from before it.
+        yield* Ref.set(kept, null);
+        return key;
+      });
+      return { read, checkServerKey };
+    }),
+  );
+}
 
 /** A reading is kept this long, so a page that asks every thirty seconds asks Boat's addresses at most twice a minute. */
 export const MACHINE_BOAT_KEPT = Duration.seconds(30);
@@ -93,104 +196,3 @@ export const gatewayDeclaredOf = (
   mode: DeploymentMode,
   gatewayHostId: string,
 ): boolean | undefined => (mode === "local" ? gatewayHostId.trim() !== "" : undefined);
-
-export const MachineBoatReportLive: Layer.Layer<
-  MachineBoatReport,
-  never,
-  SealantClients | WorkspaceRuntimesReport | DeploymentConfig | BlobStoreConfig
-> = Layer.effect(
-  MachineBoatReport,
-  Effect.gen(function* () {
-    const clients = yield* SealantClients;
-    const runtimes = yield* WorkspaceRuntimesReport;
-    const deployment = yield* DeploymentConfig;
-    const blobStore = yield* BlobStoreConfig;
-    const gatewayDeclared = gatewayDeclaredOf(
-      deployment.mode,
-      yield* Config.String("SEALANT_BOAT_GATEWAY_HOST_ID").pipe(
-        Config.withDefault(""),
-        Effect.orElseSucceed(() => ""),
-      ),
-    );
-    const addresses: ReadonlyArray<readonly [BoatAddressPurpose, string]> = [
-      ...(deployment.sessionEndpoint === undefined
-        ? []
-        : [["sessions", deployment.sessionEndpoint.url] as const]),
-      ...(blobStore.publicUrl === undefined ? [] : [["saved-work", blobStore.publicUrl] as const]),
-    ];
-    const timeout = Duration.millis(ANSWER_TIMEOUT_MS);
-    const serverKey: Effect.Effect<ServerBoatKey> = clients.boatInstallKey().pipe(
-      Effect.timeout(timeout),
-      Effect.map(
-        (key): ServerBoatKey => (key === null ? { state: "none" } : { state: "held", ...key }),
-      ),
-      Effect.catch((cause) =>
-        Effect.logWarning("machine view: the server's Boat key could not be read").pipe(
-          Effect.annotateLogs({ cause: String(cause) }),
-          Effect.as<ServerBoatKey>({ state: "unread", reason: UNREACHED }),
-        ),
-      ),
-    );
-    const storedKeys: Effect.Effect<number | null> = clients.listBoatAccounts().pipe(
-      Effect.timeout(timeout),
-      Effect.map((accounts) => accounts.filter((account) => account.state === "active").length),
-      Effect.orElseSucceed(() => null),
-    );
-    const observe = Effect.all(
-      {
-        addresses: Effect.forEach(addresses, ([purpose, url]) => askAddress(purpose, url), {
-          concurrency: "unbounded",
-        }),
-        serverKey,
-        storedKeys,
-        launch: runtimes.read().pipe(Effect.map(boatLaunchOf)),
-      },
-      { concurrency: "unbounded" },
-    ).pipe(
-      Effect.map(
-        (facts): ServerBoatFacts =>
-          gatewayDeclared === undefined ? facts : { ...facts, gatewayDeclared },
-      ),
-    );
-    const kept = yield* Ref.make<{
-      readonly until: number;
-      readonly facts: ServerBoatFacts;
-    } | null>(null);
-    const read = Effect.fnUntraced(function* () {
-      const now = yield* Clock.currentTimeMillis;
-      const known = yield* Ref.get(kept);
-      if (known !== null && known.until > now) return known.facts;
-      const facts = yield* observe;
-      yield* Ref.set(kept, { until: now + Duration.toMillis(MACHINE_BOAT_KEPT), facts });
-      return facts;
-    });
-    /** How long the operator's own check may take: Boat answers several reads. */
-    const checkTimeout = Duration.seconds(20);
-    const checkServerKey = Effect.fnUntraced(function* () {
-      const checked = yield* clients.checkBoatInstallKey().pipe(
-        Effect.timeout(checkTimeout),
-        Effect.mapError((error) => {
-          if (error._tag === "BoatAccountRefusal" && error.boat !== null)
-            return new BoatUnavailable({
-              message: boatProblemText(
-                { kind: error.boat.kind, failure: error.boat },
-                { holder: "server", place: "key-check" },
-              ).replace("\n", " "),
-            });
-          return new BoatUnavailable({
-            message:
-              error._tag === "BoatAccountRefusal" && error.reason === "key-unverified"
-                ? "Boat did not answer this check, so sealant kept its last report. Try again in a minute."
-                : "sealant did not answer this check, so nothing new was observed. Try again in a minute.",
-          });
-        }),
-      );
-      const key: ServerBoatKey =
-        checked === null ? { state: "none" } : { state: "held", ...checked };
-      // The next read shows this check, not a reading from before it.
-      yield* Ref.set(kept, null);
-      return key;
-    });
-    return { read, checkServerKey };
-  }),
-);

@@ -20,59 +20,6 @@ import { ScreenVideoSource } from "./screen-video-source.ts";
 import { ScreenWatch } from "./screen-watch.ts";
 
 type RtcError = ProjectRefusal | BudgetExceeded | ScreenRtcUnavailable;
-/** The one-call signalling boundary. The layer holds admitted peers after the HTTP answer. */
-export class ScreenRtc extends Context.Service<
-  ScreenRtc,
-  {
-    readonly connect: (
-      subject: AccessSubject,
-      session: SessionId,
-      offer: string,
-    ) => Effect.Effect<ScreenRtcAnswer, RtcError>;
-  }
->()("@mend/api/ScreenRtc") {}
-
-const InputMessage = Schema.Union([
-  Schema.Struct({
-    x: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 1279 }))),
-    y: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 799 }))),
-    buttons: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 255 }))),
-  }),
-  Schema.Struct({
-    keysym: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 0xffffffff }))),
-    down: Schema.Boolean,
-  }),
-]);
-const parseInput = Schema.decodeUnknownOption(Schema.fromJsonString(InputMessage));
-type InputMessage = typeof InputMessage.Type;
-/** An explicit port and IPv4 hostname, set by the operator or the packaged edge. */
-export interface ScreenRtcOptions {
-  readonly port: number;
-  readonly host: string;
-}
-type Dependencies =
-  | ScreensRepo
-  | ScreenVideoSource
-  | Screens
-  | ScreenWatch
-  | Budgets
-  | ConnectionRegistry;
-
-/**
- * The UDP port and the IPv4 host peers reach it on: `MEND_SCREEN_RTC_UDP_PORT` (3140 for dev; the
- * packaged edge sets 443) and `MEND_SCREEN_RTC_PUBLIC_HOST`, the web hostname unless set.
- */
-const optionsConfig = Effect.gen(function* () {
-  const port = yield* Config.schema(
-    Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
-    "MEND_SCREEN_RTC_UDP_PORT",
-  ).pipe(Config.withDefault(3140));
-  const host = yield* Config.option(Config.String("MEND_SCREEN_RTC_PUBLIC_HOST"));
-  if (Option.isSome(host)) return { port, host: host.value } satisfies ScreenRtcOptions;
-  const network = yield* NetworkConfig;
-  return { port, host: new URL(network.appUrl).hostname } satisfies ScreenRtcOptions;
-});
-
 const make: Effect.Effect<
   ScreenRtc["Service"],
   Config.ConfigError,
@@ -298,9 +245,59 @@ const make: Effect.Effect<
   });
 });
 
-/** RTP subscribers share ScreenVideoSource; one public UDP socket serves every peer. */
-export const ScreenRtcLive: Layer.Layer<
+/** The one-call signalling boundary. The layer holds admitted peers after the HTTP answer. */
+export class ScreenRtc extends Context.Service<
   ScreenRtc,
-  Config.ConfigError,
-  Dependencies | NetworkConfig
-> = Layer.effect(ScreenRtc, make);
+  {
+    readonly connect: (
+      subject: AccessSubject,
+      session: SessionId,
+      offer: string,
+    ) => Effect.Effect<ScreenRtcAnswer, RtcError>;
+  }
+>()("@mend/api/ScreenRtc") {
+  /** RTP subscribers share ScreenVideoSource; one public UDP socket serves every peer. */
+  static readonly layer: Layer.Layer<ScreenRtc, Config.ConfigError, Dependencies | NetworkConfig> =
+    Layer.effect(ScreenRtc, make);
+}
+
+const InputMessage = Schema.Union([
+  Schema.Struct({
+    x: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 1279 }))),
+    y: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 799 }))),
+    buttons: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 255 }))),
+  }),
+  Schema.Struct({
+    keysym: Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 0, maximum: 0xffffffff }))),
+    down: Schema.Boolean,
+  }),
+]);
+const parseInput = Schema.decodeUnknownOption(Schema.fromJsonString(InputMessage));
+type InputMessage = typeof InputMessage.Type;
+/** An explicit port and IPv4 hostname, set by the operator or the packaged edge. */
+export interface ScreenRtcOptions {
+  readonly port: number;
+  readonly host: string;
+}
+type Dependencies =
+  | ScreensRepo
+  | ScreenVideoSource
+  | Screens
+  | ScreenWatch
+  | Budgets
+  | ConnectionRegistry;
+
+/**
+ * The UDP port and the IPv4 host peers reach it on: `MEND_SCREEN_RTC_UDP_PORT` (3140 for dev; the
+ * packaged edge sets 443) and `MEND_SCREEN_RTC_PUBLIC_HOST`, the web hostname unless set.
+ */
+const optionsConfig = Effect.gen(function* () {
+  const port = yield* Config.schema(
+    Schema.Int.pipe(Schema.check(Schema.isBetween({ minimum: 1, maximum: 65535 }))),
+    "MEND_SCREEN_RTC_UDP_PORT",
+  ).pipe(Config.withDefault(3140));
+  const host = yield* Config.option(Config.String("MEND_SCREEN_RTC_PUBLIC_HOST"));
+  if (Option.isSome(host)) return { port, host: host.value } satisfies ScreenRtcOptions;
+  const network = yield* NetworkConfig;
+  return { port, host: new URL(network.appUrl).hostname } satisfies ScreenRtcOptions;
+});

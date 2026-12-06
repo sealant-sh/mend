@@ -167,11 +167,6 @@ export interface MendSessionsShape {
   ) => Stream.Stream<ConversationEvent, MendDeviceRefused | MendUnavailable>;
 }
 
-/** Sessions in Mend: created, labelled, stopped and removed, their conversation read and followed, and their history forked, rolled back or merged back. */
-export class MendSessions extends Context.Service<MendSessions, MendSessionsShape>()(
-  "@mend/t3-gateway/MendSessions",
-) {}
-
 export const makeMendSessions: Effect.Effect<MendSessionsShape, never, MendHttp> = Effect.gen(
   function* () {
     const { url, send, read, command } = yield* MendHttp;
@@ -404,7 +399,12 @@ export const makeMendSessions: Effect.Effect<MendSessionsShape, never, MendHttp>
   },
 );
 
-export const MendSessionsLive: Layer.Layer<MendSessions, never, MendHttp> = Layer.effect(
-  MendSessions,
-  makeMendSessions,
-);
+/** Sessions in Mend: created, labelled, stopped and removed, their conversation read and followed, and their history forked, rolled back or merged back. */
+export class MendSessions extends Context.Service<MendSessions, MendSessionsShape>()(
+  "@mend/t3-gateway/MendSessions",
+) {
+  static readonly layer: Layer.Layer<MendSessions, never, MendHttp> = Layer.effect(
+    MendSessions,
+    makeMendSessions,
+  );
+}

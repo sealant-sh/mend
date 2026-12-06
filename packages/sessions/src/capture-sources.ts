@@ -62,12 +62,102 @@ export class CaptureSources extends Context.Service<
       epoch: number,
     ) => Effect.Effect<ReadonlyArray<PlanSource>>;
   }
->()("@mend/sessions/CaptureSources") {}
+>()("@mend/sessions/CaptureSources") {
+  /** Nothing travels (tests of the routes alone, and a world with no project selections). */
+  static readonly layerOff: Layer.Layer<CaptureSources> = Layer.succeed(CaptureSources, {
+    forProject: () => Effect.succeed([]),
+  });
 
-/** Nothing travels (tests of the routes alone, and a world with no project selections). */
-export const CaptureSourcesOff: Layer.Layer<CaptureSources> = Layer.succeed(CaptureSources, {
-  forProject: () => Effect.succeed([]),
-});
+  static readonly layer: Layer.Layer<
+    CaptureSources,
+    never,
+    FoldersRepo | ReferencesRepo | BlobStore
+  > = Layer.effect(
+    CaptureSources,
+    Effect.gen(function* () {
+      const folders = yield* FoldersRepo;
+      const references = yield* ReferencesRepo;
+      const blobs = yield* BlobStore;
+
+      /**
+       * Put the archive under the session's own epoch prefix. `ifAbsent` makes a re-plan of the
+       * same content a no-op, and capture retention sweeps the key when the epoch is fenced —
+       * which is why there is no longer-lived copy anywhere.
+       */
+      const publish = Effect.fn("CaptureSources.publish")(function* (
+        worktreeId: WorktreeId,
+        epoch: number,
+        bytes: Buffer,
+      ) {
+        const sha256 = digestOf(bytes);
+        const key = captureSourceKey(worktreeId, epoch, sha256);
+        yield* blobs.put(key, bytes, { ifAbsent: true });
+        return { key, sha256, bytes: bytes.length };
+      });
+
+      const forProject = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        worktreeId: WorktreeId,
+        epoch: number,
+      ) {
+        const selected = yield* folders
+          .listForProject(projectId)
+          .pipe(Effect.orElseSucceed(() => []));
+        const selectedReferences = yield* references
+          .listForProject(projectId)
+          .pipe(Effect.orElseSucceed(() => []));
+        const wanted = [
+          ...selected.map(({ folder, selection }) => ({
+            name: selection.name,
+            path: folderMountPath(selection.name),
+            readOnly: selection.readOnly,
+            cwd: folder.path,
+            // `.` keeps the folder's own name out of the archive: its contents are the mount.
+            command: "tar" as const,
+            args: ["-czf", "-", "."],
+          })),
+          ...selectedReferences.map((reference) => ({
+            name: reference.name,
+            path: referenceMountPath(reference.name),
+            readOnly: true,
+            cwd: reference.path,
+            command: "git" as const,
+            args: ["archive", "--format=tar.gz", "HEAD"],
+          })),
+        ];
+        const published: Array<PlanSource> = [];
+        for (const source of wanted) {
+          const result = yield* archive(source.command, source.args, source.cwd).pipe(
+            Effect.flatMap((bytes) => publish(worktreeId, epoch, bytes)),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("capture sources: source left out of the plan")
+                .pipe(
+                  Effect.annotateLogs({
+                    name: source.name,
+                    path: source.cwd,
+                    cause: String(cause),
+                  }),
+                )
+                .pipe(Effect.as(null)),
+            ),
+          );
+          if (result === null) continue;
+          published.push({
+            name: source.name,
+            path: source.path,
+            key: result.key,
+            sha256: result.sha256,
+            bytes: result.bytes,
+            read_only: source.readOnly,
+          });
+        }
+        return published;
+      });
+
+      return { forProject };
+    }),
+  );
+}
 
 /**
  * One archive, in memory. `maxBuffer` is the ceiling itself: a source that would outgrow it fails
@@ -98,93 +188,3 @@ const archive = (
   });
 
 const digestOf = (bytes: Buffer): string => createHash("sha256").update(bytes).digest("hex");
-
-export const CaptureSourcesLive: Layer.Layer<
-  CaptureSources,
-  never,
-  FoldersRepo | ReferencesRepo | BlobStore
-> = Layer.effect(
-  CaptureSources,
-  Effect.gen(function* () {
-    const folders = yield* FoldersRepo;
-    const references = yield* ReferencesRepo;
-    const blobs = yield* BlobStore;
-
-    /**
-     * Put the archive under the session's own epoch prefix. `ifAbsent` makes a re-plan of the
-     * same content a no-op, and capture retention sweeps the key when the epoch is fenced —
-     * which is why there is no longer-lived copy anywhere.
-     */
-    const publish = Effect.fn("CaptureSources.publish")(function* (
-      worktreeId: WorktreeId,
-      epoch: number,
-      bytes: Buffer,
-    ) {
-      const sha256 = digestOf(bytes);
-      const key = captureSourceKey(worktreeId, epoch, sha256);
-      yield* blobs.put(key, bytes, { ifAbsent: true });
-      return { key, sha256, bytes: bytes.length };
-    });
-
-    const forProject = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      worktreeId: WorktreeId,
-      epoch: number,
-    ) {
-      const selected = yield* folders
-        .listForProject(projectId)
-        .pipe(Effect.orElseSucceed(() => []));
-      const selectedReferences = yield* references
-        .listForProject(projectId)
-        .pipe(Effect.orElseSucceed(() => []));
-      const wanted = [
-        ...selected.map(({ folder, selection }) => ({
-          name: selection.name,
-          path: folderMountPath(selection.name),
-          readOnly: selection.readOnly,
-          cwd: folder.path,
-          // `.` keeps the folder's own name out of the archive: its contents are the mount.
-          command: "tar" as const,
-          args: ["-czf", "-", "."],
-        })),
-        ...selectedReferences.map((reference) => ({
-          name: reference.name,
-          path: referenceMountPath(reference.name),
-          readOnly: true,
-          cwd: reference.path,
-          command: "git" as const,
-          args: ["archive", "--format=tar.gz", "HEAD"],
-        })),
-      ];
-      const published: Array<PlanSource> = [];
-      for (const source of wanted) {
-        const result = yield* archive(source.command, source.args, source.cwd).pipe(
-          Effect.flatMap((bytes) => publish(worktreeId, epoch, bytes)),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("capture sources: source left out of the plan")
-              .pipe(
-                Effect.annotateLogs({
-                  name: source.name,
-                  path: source.cwd,
-                  cause: String(cause),
-                }),
-              )
-              .pipe(Effect.as(null)),
-          ),
-        );
-        if (result === null) continue;
-        published.push({
-          name: source.name,
-          path: source.path,
-          key: result.key,
-          sha256: result.sha256,
-          bytes: result.bytes,
-          read_only: source.readOnly,
-        });
-      }
-      return published;
-    });
-
-    return { forProject };
-  }),
-);

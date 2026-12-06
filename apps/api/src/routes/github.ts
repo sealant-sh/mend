@@ -608,93 +608,93 @@ export class Gh extends Context.Service<
     /** Open, closed, and merged pull requests of one `owner/name`, most recently updated first. */
     readonly pullRequests: (repo: string) => Effect.Effect<ReadonlyArray<PullRequestView>, GhError>;
   }
->()("@mend/api/Gh") {}
-
-/**
- * The live Gh: the real CLI on this machine. A separate constant — embedding
- * it in the class definition loses the provided-service type (`Layer<never>`).
- * Provided at the composition boundary like every other handler dependency:
- * group-scoped `HttpRouter.provideRequest` erases the requirement in types but
- * does NOT reach HttpApi group handlers at runtime ("Service not found").
- */
-export const GhLive: Layer.Layer<Gh> = Layer.succeed(Gh, {
-  status: () =>
-    gh(["--version"]).pipe(
-      Effect.flatMap(() =>
-        gh(["auth", "status", "--hostname", "github.com"]).pipe(
-          Effect.map(({ stdout, stderr }) => {
-            const login = /account (\S+)/.exec(`${stdout}\n${stderr}`)?.[1] ?? null;
-            return new GhStatusView({
-              available: true,
-              authenticated: true,
-              login,
-              detail: null,
-            });
-          }),
-          Effect.catch((error) =>
-            Effect.succeed(
-              new GhStatusView({
+>()("@mend/api/Gh") {
+  /**
+   * The live Gh: the real CLI on this machine. A separate constant — embedding
+   * it in the class definition loses the provided-service type (`Layer<never>`).
+   * Provided at the composition boundary like every other handler dependency:
+   * group-scoped `HttpRouter.provideRequest` erases the requirement in types but
+   * does NOT reach HttpApi group handlers at runtime ("Service not found").
+   */
+  static readonly layer: Layer.Layer<Gh> = Layer.succeed(Gh, {
+    status: () =>
+      gh(["--version"]).pipe(
+        Effect.flatMap(() =>
+          gh(["auth", "status", "--hostname", "github.com"]).pipe(
+            Effect.map(({ stdout, stderr }) => {
+              const login = /account (\S+)/.exec(`${stdout}\n${stderr}`)?.[1] ?? null;
+              return new GhStatusView({
                 available: true,
-                authenticated: false,
-                login: null,
-                detail: error.stderr === "" ? "gh is signed out" : error.stderr,
-              }),
+                authenticated: true,
+                login,
+                detail: null,
+              });
+            }),
+            Effect.catch((error) =>
+              Effect.succeed(
+                new GhStatusView({
+                  available: true,
+                  authenticated: false,
+                  login: null,
+                  detail: error.stderr === "" ? "gh is signed out" : error.stderr,
+                }),
+              ),
             ),
           ),
         ),
-      ),
-      Effect.catch((error) =>
-        Effect.succeed(
-          new GhStatusView({
-            available: false,
-            authenticated: false,
-            login: null,
-            detail: error.stderr === "" ? "gh was not found" : error.stderr,
-          }),
-        ),
-      ),
-    ),
-  pullRequests: (repo: string) => {
-    const args = [
-      "pr",
-      "list",
-      "--repo",
-      repo,
-      "--state",
-      "all",
-      "--limit",
-      String(PR_LIMIT),
-      "--json",
-      PR_FIELDS,
-    ];
-    return gh(args).pipe(
-      Effect.flatMap(({ stdout }) => parseJson(PullRequestItems, stdout, args)),
-      Effect.map((items) =>
-        items.map(
-          (item) =>
-            new PullRequestView({
-              number: item.number,
-              title: item.title,
-              state: prState(item.state),
-              isDraft: item.isDraft,
-              url: item.url,
-              headRefName: item.headRefName,
-              baseRefName: item.baseRefName,
-              author: item.author?.login ?? null,
-              reviewDecision: item.reviewDecision === "" ? null : item.reviewDecision,
-              additions: item.additions,
-              deletions: item.deletions,
-              createdAt: item.createdAt,
-              updatedAt: item.updatedAt,
-              mergedAt: item.mergedAt,
+        Effect.catch((error) =>
+          Effect.succeed(
+            new GhStatusView({
+              available: false,
+              authenticated: false,
+              login: null,
+              detail: error.stderr === "" ? "gh was not found" : error.stderr,
             }),
+          ),
         ),
       ),
-    );
-  },
-});
+    pullRequests: (repo: string) => {
+      const args = [
+        "pr",
+        "list",
+        "--repo",
+        repo,
+        "--state",
+        "all",
+        "--limit",
+        String(PR_LIMIT),
+        "--json",
+        PR_FIELDS,
+      ];
+      return gh(args).pipe(
+        Effect.flatMap(({ stdout }) => parseJson(PullRequestItems, stdout, args)),
+        Effect.map((items) =>
+          items.map(
+            (item) =>
+              new PullRequestView({
+                number: item.number,
+                title: item.title,
+                state: prState(item.state),
+                isDraft: item.isDraft,
+                url: item.url,
+                headRefName: item.headRefName,
+                baseRefName: item.baseRefName,
+                author: item.author?.login ?? null,
+                reviewDecision: item.reviewDecision === "" ? null : item.reviewDecision,
+                additions: item.additions,
+                deletions: item.deletions,
+                createdAt: item.createdAt,
+                updatedAt: item.updatedAt,
+                mergedAt: item.mergedAt,
+              }),
+          ),
+        ),
+      );
+    },
+  });
+}
 
-export const GithubGroupLive = HttpApiBuilder.group(MendApi, "github", (handlers) =>
+export const GithubHandlers = HttpApiBuilder.group(MendApi, "github", (handlers) =>
   handlers
     .handle("repository", ({ payload }) => lookupProjectRepository(payload.repository))
     .handle("status", () =>

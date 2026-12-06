@@ -1,19 +1,24 @@
+import type * as NodeServices from "@effect/platform-node/NodeServices";
 import { serveObserved } from "@mend/network/http-observation";
 import { EnvironmentHttpApi } from "@mend/t3-contracts";
 import type * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import type * as Fiber from "effect/Fiber";
 import * as HttpApiClient from "effect/http-api/HttpApiClient";
+import type * as Etag from "effect/http/Etag";
 import * as FetchHttpClient from "effect/http/FetchHttpClient";
+import type * as HttpClient from "effect/http/HttpClient";
+import type * as HttpPlatform from "effect/http/HttpPlatform";
 import * as HttpServer from "effect/http/HttpServer";
+import type { ServeError } from "effect/http/HttpServerError";
 import * as Layer from "effect/Layer";
 import * as Logger from "effect/Logger";
 import * as Stream from "effect/Stream";
 import * as Tracer from "effect/Tracer";
 
 import { GatewayConfig } from "../../src/config.ts";
-import { GatewayEnvironmentLive } from "../../src/environment.ts";
-import { FindParser, FindParserLive } from "../../src/find-parser.ts";
+import { GatewayEnvironment } from "../../src/environment.ts";
+import { FindParser } from "../../src/find-parser.ts";
 import { type MendCommand } from "../../src/mend-client.ts";
 import { type MendClients } from "../../src/mend-clients.ts";
 import type { MendEventPointer } from "../../src/mend-workbench.ts";
@@ -21,11 +26,12 @@ import type { QueueTimings } from "../../src/queue.ts";
 import {
   GatewayPlatformLayer,
   GatewayRoutesNoDeps,
-  MendClientFetchLive,
+  MendClientFetchLayer,
   gatewayHttpServerLayer,
 } from "../../src/server.ts";
-import { GatewayStateLive } from "../../src/state-layer.ts";
-import { WebSocketTicketsLive } from "../../src/tickets.ts";
+import { type GatewayStateServices, GatewayStateLayer } from "../../src/state-layer.ts";
+import type { GatewayStateError } from "../../src/state.ts";
+import { WebSocketTickets } from "../../src/tickets.ts";
 import { mendClient, mendClientFrom } from "./mend-clients.ts";
 
 /** Observes the real launch caller fiber and the refusal its live HTTP client decoded. */
@@ -90,19 +96,19 @@ const gatewayWithClientObservers = (observers: ClientObservers) => {
               ),
             ),
     })),
-  ).pipe(Layer.provide(MendClientFetchLive));
+  ).pipe(Layer.provide(MendClientFetchLayer));
   return gatewayAssembly(client);
 };
 
 /**
- * The gateway's routes over its shared services, as `GatewayAppLive` builds them, with those
+ * The gateway's routes over its shared services, as `GatewayAppLayer` builds them, with those
  * services merged in: tests yield the tickets, the environment, the Mend client and the state.
  */
 const gatewayAssembly = (client: Layer.Layer<MendClients, never, GatewayConfig>) =>
   GatewayRoutesNoDeps.pipe(
-    Layer.provideMerge(Layer.mergeAll(WebSocketTicketsLive, GatewayEnvironmentLive)),
+    Layer.provideMerge(Layer.mergeAll(WebSocketTickets.layer, GatewayEnvironment.layer)),
     Layer.provideMerge(client),
-    Layer.provideMerge(GatewayStateLive),
+    Layer.provideMerge(GatewayStateLayer),
     Layer.provide(GatewayPlatformLayer),
   );
 
@@ -127,17 +133,29 @@ export const gatewayTestLayer = (
      */
     readonly parser?: FindParser["Service"];
   } = {},
-) =>
+): Layer.Layer<
+  | MendClients
+  | GatewayConfig
+  | HttpPlatform.HttpPlatform
+  | Etag.Generator
+  | WebSocketTickets
+  | GatewayEnvironment
+  | GatewayStateServices
+  | HttpServer.HttpServer
+  | HttpClient.HttpClient
+  | NodeServices.NodeServices,
+  GatewayStateError | ServeError
+> =>
   serveObserved(
     options.launchObserver === undefined &&
       options.eventConsumed === undefined &&
       options.deviceCheckObserver === undefined
-      ? gatewayAssembly(MendClientFetchLive)
+      ? gatewayAssembly(MendClientFetchLayer)
       : gatewayWithClientObservers(options),
     { disableListenLog: true },
   ).pipe(
     Layer.provide(
-      options.parser === undefined ? FindParserLive : Layer.succeed(FindParser, options.parser),
+      options.parser === undefined ? FindParser.layer : Layer.succeed(FindParser, options.parser),
     ),
     Layer.provideMerge(
       HttpServer.layerTestClient.pipe(

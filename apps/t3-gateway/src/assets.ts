@@ -1,14 +1,11 @@
 import { createHash, randomBytes } from "node:crypto";
-import { IncomingMessage } from "node:http";
 import { posix } from "node:path";
 
-import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
 import type { ProofArtifactId } from "@mend/domain";
 import { PAGE_FRAME_TTL_MS } from "@mend/domain/workbench";
 import type { AuthSessionId } from "@mend/t3-contracts";
 import { MCP_APP_MAX_HTML_BYTES } from "@mend/t3-contracts/mcp-app";
 import {
-  Cause,
   Clock,
   Context,
   Duration,
@@ -19,7 +16,6 @@ import {
   type Scope,
   Stream,
 } from "effect";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { type AdmissionLimits, makeAdmission } from "./admission.ts";
 import { GatewayAuth } from "./auth.ts";
@@ -107,7 +103,436 @@ export class AssetUrls extends Context.Service<
       input: AssetRequest,
     ) => Effect.Effect<OpenedAsset, AssetUnavailable, Scope.Scope>;
   }
->()("@mend/t3-gateway/AssetUrls") {}
+>()("@mend/t3-gateway/AssetUrls") {
+  static readonly layer: Layer.Layer<
+    AssetUrls,
+    never,
+    GatewayAuth | GatewayStateServices | MendClients | Projections
+  > = Layer.effect(
+    AssetUrls,
+    Effect.gen(function* () {
+      const auth = yield* GatewayAuth;
+      const stateImage = yield* GatewayImageState;
+      const mend = yield* mendClientPieces;
+      const projections = yield* Projections;
+      const grants = new Map<string, Grant>();
+      const counts = new Map<string, number>();
+      /** Each subject's grants by digest, oldest first. */
+      const subjects = new Map<string, Array<string>>();
+      let metadataBytes = 0;
+      const limits = yield* AssetLimits;
+      const mints = makeAdmission(limits.mints, limits.wait);
+      const reads = makeAdmission(limits.reads, limits.wait);
+      const imageBytes = makeAdmission(
+        { total: limits.imageBytes, perKey: Number.POSITIVE_INFINITY, queue: limits.reads.queue },
+        limits.wait,
+      );
+      const drop = (key: string) => {
+        const grant = grants.get(key);
+        if (grant === undefined) return;
+        grants.delete(key);
+        metadataBytes -= grant.cost;
+        const remaining = (counts.get(grant.deviceId) ?? 1) - 1;
+        if (remaining === 0) counts.delete(grant.deviceId);
+        else counts.set(grant.deviceId, remaining);
+        const siblings = (subjects.get(grant.subject) ?? []).filter((sibling) => sibling !== key);
+        if (siblings.length === 0) subjects.delete(grant.subject);
+        else subjects.set(grant.subject, siblings);
+      };
+      const sweep = (now: number) => {
+        for (const [key, grant] of grants) if (grant.expiresAt <= now) drop(key);
+      };
+      const gated = (session: BearerSession) =>
+        gateDeviceCalls(mend, (token) => projections.refuseDevice(session.mendUser.id, token));
+      const opened = (session: BearerSession, worktreeId: string, input: MendRawFileRequest) =>
+        gated(session)
+          .openRawFile(Redacted.make(session.deviceToken), worktreeId, input)
+          .pipe(Effect.mapError(() => new AssetUnavailable({})));
+
+      const openTarget = (
+        session: BearerSession,
+        target: Extract<Source, { kind: "file" | "project-file" }>["target"],
+        input: MendRawFileRequest,
+      ) =>
+        target.kind === "worktree"
+          ? opened(session, target.worktreeId, { ...input, captureId: target.captureId })
+          : gated(session)
+              .openProjectRawFile(Redacted.make(session.deviceToken), target.projectId, input)
+              .pipe(Effect.mapError(() => new AssetUnavailable({})));
+
+      const openPage = (
+        session: BearerSession,
+        source: Extract<Source, { kind: "page" }>,
+        method: "GET" | "HEAD",
+      ): Effect.Effect<OpenedAsset, AssetUnavailable, Scope.Scope> =>
+        Effect.gen(function* () {
+          if (!session.scopes.includes("orchestration:read"))
+            return yield* new AssetUnavailable({});
+          const body = yield* gated(session)
+            .openPage(Redacted.make(session.deviceToken), source.pageId)
+            .pipe(Effect.mapError(() => new AssetUnavailable({})));
+          return {
+            status: 200,
+            // t3code's phone loads this as a top-level document, without an iframe sandbox.
+            headers: headersFor("text/html; charset=utf-8", "sandbox allow-scripts allow-forms"),
+            body:
+              method === "HEAD"
+                ? Stream.empty
+                : body.pipe(Stream.mapError(() => new AssetUnavailable({}))),
+          };
+        });
+
+      const openMcpApp = (
+        session: BearerSession,
+        source: McpAppAsset,
+        method: "GET" | "HEAD",
+      ): Effect.Effect<OpenedAsset, AssetUnavailable> =>
+        Effect.gen(function* () {
+          if (!session.scopes.includes("orchestration:read"))
+            return yield* new AssetUnavailable({});
+          const snapshot = yield* gated(session)
+            .mcpAppSnapshot(session.deviceToken, source)
+            .pipe(Effect.mapError(() => new AssetUnavailable({})));
+          const bytes = mcpAppDocument(snapshot);
+          if (bytes === null) return yield* new AssetUnavailable({});
+          return {
+            status: 200,
+            headers: {
+              ...headersFor(
+                "text/html; charset=utf-8",
+                "sandbox allow-scripts allow-forms allow-popups allow-downloads",
+              ),
+              "content-length": String(bytes.byteLength),
+            },
+            body: method === "HEAD" ? Stream.empty : chunked(bytes),
+          };
+        });
+
+      const openImage = (
+        grant: Grant,
+        source: Extract<Source, { kind: "image" }>,
+        method: "GET" | "HEAD",
+      ): Effect.Effect<OpenedAsset, AssetUnavailable> =>
+        Effect.gen(function* () {
+          const kept = yield* stateImage
+            .imageBytes(grant.userId, source.imageId)
+            .pipe(Effect.mapError(() => new AssetUnavailable({})));
+          if (kept === null || kept.bytes.byteLength > source.sizeBytes)
+            return yield* new AssetUnavailable({});
+          return {
+            status: 200,
+            headers: {
+              ...headersFor(kept.image.mimeType, null),
+              "content-length": String(kept.bytes.length),
+            },
+            body: method === "HEAD" ? Stream.empty : chunked(kept.bytes),
+          };
+        });
+
+      const openFile = (
+        session: BearerSession,
+        source: Extract<Source, { kind: "file" | "project-file" }>,
+        suffix: string,
+        input: AssetRequest,
+      ): Effect.Effect<OpenedAsset, AssetUnavailable, Scope.Scope> =>
+        Effect.gen(function* () {
+          if (!session.scopes.includes("filesystem:read")) return yield* new AssetUnavailable({});
+          const extent = source.extent;
+          const granted = Redacted.value(source.path);
+          const directory = extent.kind === "directory" ? extent.directory : "";
+          const name =
+            extent.kind === "exact"
+              ? granted
+              : directory === ""
+                ? suffix
+                : `${directory}/${suffix}`;
+          const requested =
+            extent.kind === "exact" ? grantable(name, source.preview) : dependency(suffix);
+          if (requested === null) return yield* new AssetUnavailable({});
+          const ranges = ranged(requested.family);
+          const file: MendRawFile = yield* openTarget(session, source.target, {
+            path: Redacted.make(name),
+            within: Redacted.make(directory),
+            method: input.method,
+            range:
+              ranges && input.method === "GET" && input.ifRange === undefined
+                ? input.range
+                : undefined,
+          });
+          const canonical = Redacted.value(file.canonicalPath);
+          const type =
+            extent.kind === "exact"
+              ? canonical === granted &&
+                (extent.identity === null || extent.identity === file.identity)
+                ? requested
+                : null
+              : withinDirectory(canonical, directory)
+                ? dependency(directory === "" ? canonical : canonical.slice(directory.length + 1))
+                : null;
+          if (type === null || (!ranges && file.status !== 200))
+            return yield* new AssetUnavailable({});
+          const headers = headersFor(type.contentType, type.csp);
+          headers["content-length"] = String(file.length);
+          if (ranges) headers["accept-ranges"] = "bytes";
+          if (file.contentRange !== undefined) headers["content-range"] = file.contentRange;
+          return {
+            status: file.status,
+            headers,
+            body:
+              input.method === "HEAD" || file.status === 416
+                ? Stream.empty
+                : file.body.pipe(Stream.mapError(() => new AssetUnavailable({}))),
+          };
+        });
+
+      const openProof = (
+        session: BearerSession,
+        source: ProofAsset,
+        input: Pick<AssetRequest, "method" | "range" | "ifRange">,
+      ): Effect.Effect<OpenedAsset, AssetUnavailable, Scope.Scope> =>
+        Effect.gen(function* () {
+          if (!session.scopes.includes("orchestration:read"))
+            return yield* new AssetUnavailable({});
+          const type = typeOf(source.fileName);
+          if (type === null || (type.family !== "image" && type.family !== "video"))
+            return yield* new AssetUnavailable({});
+          const ranges = ranged(type.family);
+          const media = yield* gated(session)
+            .openProofMedia(Redacted.make(session.deviceToken), source.artifactId, {
+              method: input.method,
+              range:
+                ranges && input.method === "GET" && input.ifRange === undefined
+                  ? input.range
+                  : undefined,
+            })
+            .pipe(Effect.mapError(() => new AssetUnavailable({})));
+          if (media.mimeType !== type.contentType || (!ranges && media.status !== 200))
+            return yield* new AssetUnavailable({});
+          const headers = headersFor(type.contentType, type.csp);
+          headers["content-length"] = String(media.length);
+          if (ranges) headers["accept-ranges"] = "bytes";
+          if (media.contentRange !== undefined) headers["content-range"] = media.contentRange;
+          return {
+            status: media.status,
+            headers,
+            body:
+              input.method === "HEAD" || media.status === 416
+                ? Stream.empty
+                : media.body.pipe(Stream.mapError(() => new AssetUnavailable({}))),
+          };
+        });
+
+      return {
+        issue: (sessionId, subject) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const bearer = yield* auth
+                .authenticateSession(sessionId)
+                .pipe(Effect.mapError(() => new AssetUnavailable({})));
+              const session = bearer.session;
+              if (!(yield* mints(session.mendDeviceId))) return yield* new AssetUnavailable({});
+              yield* auth
+                .confirmDevice(bearer)
+                .pipe(Effect.mapError(() => new AssetUnavailable({})));
+              let source: Source;
+              let fileRevision: string | undefined;
+              if (subject.kind === "mcp-app") {
+                if (!(yield* imageBytes(session.mendDeviceId, MCP_APP_MAX_HTML_BYTES)))
+                  return yield* new AssetUnavailable({});
+                yield* openMcpApp(session, subject, "HEAD");
+                source = subject;
+              } else if (subject.kind === "proof") {
+                const parsed = parseProofMediaPath(
+                  `${PROOF_MEDIA_PATH_PREFIX}/${subject.fileName}`,
+                );
+                if (parsed.kind !== "proof" || parsed.artifactId !== subject.artifactId)
+                  return yield* new AssetUnavailable({});
+                source = subject;
+                yield* openProof(session, source, {
+                  method: "HEAD",
+                  range: undefined,
+                  ifRange: undefined,
+                });
+              } else if (subject.kind === "page") {
+                if (!session.scopes.includes("orchestration:read"))
+                  return yield* new AssetUnavailable({});
+                source = subject;
+              } else if (subject.kind === "image") {
+                const name = Redacted.value(subject.fileName);
+                if (
+                  !validPath(name) ||
+                  name.includes("/") ||
+                  !Number.isSafeInteger(subject.sizeBytes) ||
+                  subject.sizeBytes < 0 ||
+                  subject.sizeBytes > MEND_IMAGE_MAX_BYTES
+                )
+                  return yield* new AssetUnavailable({});
+                source = {
+                  kind: "image",
+                  imageId: subject.imageId,
+                  name: subject.fileName,
+                  sizeBytes: subject.sizeBytes,
+                };
+              } else {
+                if (
+                  !session.scopes.includes("filesystem:read") ||
+                  !validPath(Redacted.value(subject.path))
+                )
+                  return yield* new AssetUnavailable({});
+                const target =
+                  subject.kind === "project-file"
+                    ? { kind: "project" as const, projectId: subject.projectId }
+                    : {
+                        kind: "worktree" as const,
+                        worktreeId: subject.worktreeId,
+                        captureId: null,
+                      };
+                const request: MendRawFileRequest = {
+                  path: subject.path,
+                  within: Redacted.make(""),
+                  method: "HEAD",
+                };
+                const file = yield* target.kind === "worktree"
+                  ? opened(session, target.worktreeId, request)
+                  : openTarget(session, target, request);
+                if (file.status !== 200) return yield* new AssetUnavailable({});
+                const name = Redacted.value(file.canonicalPath);
+                const type = grantable(name, subject.preview);
+                if (type === null) return yield* new AssetUnavailable({});
+                const directory = posix.dirname(name);
+                source = {
+                  kind: subject.kind,
+                  target:
+                    target.kind === "worktree" ? { ...target, captureId: file.captureId } : target,
+                  path: file.canonicalPath,
+                  preview: subject.preview,
+                  // As t3code: only a workspace document opens its directory; a media file is exact.
+                  extent:
+                    type.family === "document" && subject.preview === "workspace"
+                      ? { kind: "directory", directory: directory === "." ? "" : directory }
+                      : {
+                          kind: "exact",
+                          identity: subject.preview === "media" ? file.identity : null,
+                        },
+                };
+                if (subject.preview === "media") fileRevision = file.revision;
+              }
+              const { suffix, keyParts, ttlMs, reuseMinLifeMs } = termsOf(source);
+              const now = yield* Clock.currentTimeMillis;
+              if (reuseMinLifeMs !== null && session.expiresAt - now < reuseMinLifeMs)
+                return yield* new AssetUnavailable({});
+              if (source.kind === "page")
+                yield* gated(session)
+                  .pageFrame(Redacted.make(session.deviceToken), source.pageId)
+                  .pipe(Effect.mapError(() => new AssetUnavailable({})));
+              const subjectKey = [session.mendDeviceId, sessionId, ...keyParts].join("\0");
+              sweep(now);
+              const siblings = subjects.get(subjectKey) ?? [];
+              if (reuseMinLifeMs !== null) {
+                const kept = siblings
+                  .map((sibling) => grants.get(sibling))
+                  .findLast(
+                    (grant) => grant !== undefined && grant.expiresAt - now >= reuseMinLifeMs,
+                  );
+                if (kept !== undefined && kept.url !== null)
+                  return { relativeUrl: kept.url, expiresAt: kept.expiresAt };
+              }
+              const retired = siblings.length >= limits.grantsPerSubject ? siblings[0] : undefined;
+              if (retired !== undefined && reuseMinLifeMs !== null)
+                return yield* new AssetUnavailable({});
+              const token = `ast_${randomBytes(32).toString("base64url")}`;
+              const relativeUrl = `${ASSET_ROUTE_PREFIX}/${token}/${encodeURIComponent(suffix)}`;
+              const url = reuseMinLifeMs === null ? null : relativeUrl;
+              // The subject twice (its index and the grant's source), a kept URL, the digest and fields.
+              const cost =
+                2 * Buffer.byteLength(subjectKey) +
+                (url === null ? 0 : Buffer.byteLength(url)) +
+                256;
+              const freed = retired === undefined ? undefined : grants.get(retired);
+              const room = freed === undefined ? 0 : 1;
+              if (
+                grants.size - room >= limits.grants ||
+                (counts.get(session.mendDeviceId) ?? 0) - room >= limits.grantsPerDevice ||
+                metadataBytes - (freed?.cost ?? 0) + cost > limits.metadataBytes
+              )
+                return yield* new AssetUnavailable({});
+              if (retired !== undefined) drop(retired);
+              const key = digest(token);
+              const expiresAt = Math.min(now + ttlMs, session.expiresAt);
+              grants.set(key, {
+                sessionId,
+                userId: session.mendUser.id,
+                deviceId: session.mendDeviceId,
+                expiresAt,
+                source,
+                subject: subjectKey,
+                url,
+                cost,
+              });
+              subjects.set(subjectKey, [...(subjects.get(subjectKey) ?? []), key]);
+              counts.set(session.mendDeviceId, (counts.get(session.mendDeviceId) ?? 0) + 1);
+              metadataBytes += cost;
+              return {
+                relativeUrl,
+                expiresAt,
+                ...(fileRevision === undefined ? {} : { fileRevision }),
+              };
+            }),
+          ),
+        open: (input) =>
+          Effect.gen(function* () {
+            const target = Redacted.value(input.target).split("?")[0] ?? "";
+            if (!target.startsWith(`${ASSET_ROUTE_PREFIX}/`) || target.length > 16384)
+              return yield* new AssetUnavailable({});
+            const [token = "", ...encoded] = target.slice(ASSET_ROUTE_PREFIX.length + 1).split("/");
+            if (!/^ast_[A-Za-z0-9_-]{43}$/.test(token)) return yield* new AssetUnavailable({});
+            const grant = grants.get(digest(token));
+            if (grant === undefined || grant.expiresAt <= (yield* Clock.currentTimeMillis))
+              return yield* new AssetUnavailable({});
+            const parts = yield* Effect.try({
+              try: () => encoded.map((part) => decodeURIComponent(part)),
+              catch: () => new AssetUnavailable({}),
+            });
+            if (parts.length === 0 || parts.some((part) => !validPath(part) || part.includes("/")))
+              return yield* new AssetUnavailable({});
+            const suffix = parts.join("/");
+            const source = grant.source;
+            const exact =
+              (source.kind !== "file" && source.kind !== "project-file") ||
+              source.extent.kind === "exact";
+            if (exact && suffix !== termsOf(source).suffix) return yield* new AssetUnavailable({});
+            if (
+              !(yield* reads(grant.deviceId)) ||
+              (source.kind === "image" && !(yield* imageBytes(grant.deviceId, source.sizeBytes))) ||
+              (source.kind === "mcp-app" &&
+                !(yield* imageBytes(grant.deviceId, MCP_APP_MAX_HTML_BYTES)))
+            )
+              return yield* new AssetUnavailable({});
+            const bearer = yield* auth
+              .authenticateSession(grant.sessionId)
+              .pipe(Effect.mapError(() => new AssetUnavailable({})));
+            const session = bearer.session;
+            if (session.mendDeviceId !== grant.deviceId || session.mendUser.id !== grant.userId)
+              return yield* new AssetUnavailable({});
+            yield* auth.confirmDevice(bearer).pipe(Effect.mapError(() => new AssetUnavailable({})));
+            switch (source.kind) {
+              case "mcp-app":
+                return yield* openMcpApp(session, source, input.method);
+              case "proof":
+                return yield* openProof(session, source, input);
+              case "page":
+                return yield* openPage(session, source, input.method);
+              case "image":
+                return yield* openImage(grant, source, input.method);
+              case "file":
+              case "project-file":
+                return yield* openFile(session, source, suffix, input);
+            }
+          }),
+      };
+    }),
+  );
+}
 
 export interface AssetLimits {
   readonly mints: AdmissionLimits;
@@ -156,7 +581,7 @@ export const AssetLimits: Context.Reference<AssetLimits> = Context.Reference<Ass
   "@mend/t3-gateway/AssetLimits",
   { defaultValue: () => DEFAULT_ASSET_LIMITS },
 );
-const cacheControl = "private, no-store";
+export const ASSET_CACHE_CONTROL = "private, no-store";
 const digest = (value: string) => createHash("sha256").update(value).digest("hex");
 const validPath = (value: string) =>
   Buffer.byteLength(value) <= 4096 &&
@@ -245,7 +670,7 @@ const dependency = (suffix: string) => {
 };
 const headersFor = (contentType: string, csp: string | null): Record<string, string> => ({
   "content-type": contentType,
-  "cache-control": cacheControl,
+  "cache-control": ASSET_CACHE_CONTROL,
   "x-content-type-options": "nosniff",
   "referrer-policy": "no-referrer",
   "content-disposition": "inline",
@@ -348,418 +773,6 @@ const termsOf = (source: Source): Terms => {
   }
 };
 
-export const AssetUrlsLive: Layer.Layer<
-  AssetUrls,
-  never,
-  GatewayAuth | GatewayStateServices | MendClients | Projections
-> = Layer.effect(
-  AssetUrls,
-  Effect.gen(function* () {
-    const auth = yield* GatewayAuth;
-    const stateImage = yield* GatewayImageState;
-    const mend = yield* mendClientPieces;
-    const projections = yield* Projections;
-    const grants = new Map<string, Grant>();
-    const counts = new Map<string, number>();
-    /** Each subject's grants by digest, oldest first. */
-    const subjects = new Map<string, Array<string>>();
-    let metadataBytes = 0;
-    const limits = yield* AssetLimits;
-    const mints = makeAdmission(limits.mints, limits.wait);
-    const reads = makeAdmission(limits.reads, limits.wait);
-    const imageBytes = makeAdmission(
-      { total: limits.imageBytes, perKey: Number.POSITIVE_INFINITY, queue: limits.reads.queue },
-      limits.wait,
-    );
-    const drop = (key: string) => {
-      const grant = grants.get(key);
-      if (grant === undefined) return;
-      grants.delete(key);
-      metadataBytes -= grant.cost;
-      const remaining = (counts.get(grant.deviceId) ?? 1) - 1;
-      if (remaining === 0) counts.delete(grant.deviceId);
-      else counts.set(grant.deviceId, remaining);
-      const siblings = (subjects.get(grant.subject) ?? []).filter((sibling) => sibling !== key);
-      if (siblings.length === 0) subjects.delete(grant.subject);
-      else subjects.set(grant.subject, siblings);
-    };
-    const sweep = (now: number) => {
-      for (const [key, grant] of grants) if (grant.expiresAt <= now) drop(key);
-    };
-    const gated = (session: BearerSession) =>
-      gateDeviceCalls(mend, (token) => projections.refuseDevice(session.mendUser.id, token));
-    const opened = (session: BearerSession, worktreeId: string, input: MendRawFileRequest) =>
-      gated(session)
-        .openRawFile(Redacted.make(session.deviceToken), worktreeId, input)
-        .pipe(Effect.mapError(() => new AssetUnavailable({})));
-
-    const openTarget = (
-      session: BearerSession,
-      target: Extract<Source, { kind: "file" | "project-file" }>["target"],
-      input: MendRawFileRequest,
-    ) =>
-      target.kind === "worktree"
-        ? opened(session, target.worktreeId, { ...input, captureId: target.captureId })
-        : gated(session)
-            .openProjectRawFile(Redacted.make(session.deviceToken), target.projectId, input)
-            .pipe(Effect.mapError(() => new AssetUnavailable({})));
-
-    const openPage = (
-      session: BearerSession,
-      source: Extract<Source, { kind: "page" }>,
-      method: "GET" | "HEAD",
-    ): Effect.Effect<OpenedAsset, AssetUnavailable, Scope.Scope> =>
-      Effect.gen(function* () {
-        if (!session.scopes.includes("orchestration:read")) return yield* new AssetUnavailable({});
-        const body = yield* gated(session)
-          .openPage(Redacted.make(session.deviceToken), source.pageId)
-          .pipe(Effect.mapError(() => new AssetUnavailable({})));
-        return {
-          status: 200,
-          // t3code's phone loads this as a top-level document, without an iframe sandbox.
-          headers: headersFor("text/html; charset=utf-8", "sandbox allow-scripts allow-forms"),
-          body:
-            method === "HEAD"
-              ? Stream.empty
-              : body.pipe(Stream.mapError(() => new AssetUnavailable({}))),
-        };
-      });
-
-    const openMcpApp = (
-      session: BearerSession,
-      source: McpAppAsset,
-      method: "GET" | "HEAD",
-    ): Effect.Effect<OpenedAsset, AssetUnavailable> =>
-      Effect.gen(function* () {
-        if (!session.scopes.includes("orchestration:read")) return yield* new AssetUnavailable({});
-        const snapshot = yield* gated(session)
-          .mcpAppSnapshot(session.deviceToken, source)
-          .pipe(Effect.mapError(() => new AssetUnavailable({})));
-        const bytes = mcpAppDocument(snapshot);
-        if (bytes === null) return yield* new AssetUnavailable({});
-        return {
-          status: 200,
-          headers: {
-            ...headersFor(
-              "text/html; charset=utf-8",
-              "sandbox allow-scripts allow-forms allow-popups allow-downloads",
-            ),
-            "content-length": String(bytes.byteLength),
-          },
-          body: method === "HEAD" ? Stream.empty : chunked(bytes),
-        };
-      });
-
-    const openImage = (
-      grant: Grant,
-      source: Extract<Source, { kind: "image" }>,
-      method: "GET" | "HEAD",
-    ): Effect.Effect<OpenedAsset, AssetUnavailable> =>
-      Effect.gen(function* () {
-        const kept = yield* stateImage
-          .imageBytes(grant.userId, source.imageId)
-          .pipe(Effect.mapError(() => new AssetUnavailable({})));
-        if (kept === null || kept.bytes.byteLength > source.sizeBytes)
-          return yield* new AssetUnavailable({});
-        return {
-          status: 200,
-          headers: {
-            ...headersFor(kept.image.mimeType, null),
-            "content-length": String(kept.bytes.length),
-          },
-          body: method === "HEAD" ? Stream.empty : chunked(kept.bytes),
-        };
-      });
-
-    const openFile = (
-      session: BearerSession,
-      source: Extract<Source, { kind: "file" | "project-file" }>,
-      suffix: string,
-      input: AssetRequest,
-    ): Effect.Effect<OpenedAsset, AssetUnavailable, Scope.Scope> =>
-      Effect.gen(function* () {
-        if (!session.scopes.includes("filesystem:read")) return yield* new AssetUnavailable({});
-        const extent = source.extent;
-        const granted = Redacted.value(source.path);
-        const directory = extent.kind === "directory" ? extent.directory : "";
-        const name =
-          extent.kind === "exact" ? granted : directory === "" ? suffix : `${directory}/${suffix}`;
-        const requested =
-          extent.kind === "exact" ? grantable(name, source.preview) : dependency(suffix);
-        if (requested === null) return yield* new AssetUnavailable({});
-        const ranges = ranged(requested.family);
-        const file: MendRawFile = yield* openTarget(session, source.target, {
-          path: Redacted.make(name),
-          within: Redacted.make(directory),
-          method: input.method,
-          range:
-            ranges && input.method === "GET" && input.ifRange === undefined
-              ? input.range
-              : undefined,
-        });
-        const canonical = Redacted.value(file.canonicalPath);
-        const type =
-          extent.kind === "exact"
-            ? canonical === granted &&
-              (extent.identity === null || extent.identity === file.identity)
-              ? requested
-              : null
-            : withinDirectory(canonical, directory)
-              ? dependency(directory === "" ? canonical : canonical.slice(directory.length + 1))
-              : null;
-        if (type === null || (!ranges && file.status !== 200))
-          return yield* new AssetUnavailable({});
-        const headers = headersFor(type.contentType, type.csp);
-        headers["content-length"] = String(file.length);
-        if (ranges) headers["accept-ranges"] = "bytes";
-        if (file.contentRange !== undefined) headers["content-range"] = file.contentRange;
-        return {
-          status: file.status,
-          headers,
-          body:
-            input.method === "HEAD" || file.status === 416
-              ? Stream.empty
-              : file.body.pipe(Stream.mapError(() => new AssetUnavailable({}))),
-        };
-      });
-
-    const openProof = (
-      session: BearerSession,
-      source: ProofAsset,
-      input: Pick<AssetRequest, "method" | "range" | "ifRange">,
-    ): Effect.Effect<OpenedAsset, AssetUnavailable, Scope.Scope> =>
-      Effect.gen(function* () {
-        if (!session.scopes.includes("orchestration:read")) return yield* new AssetUnavailable({});
-        const type = typeOf(source.fileName);
-        if (type === null || (type.family !== "image" && type.family !== "video"))
-          return yield* new AssetUnavailable({});
-        const ranges = ranged(type.family);
-        const media = yield* gated(session)
-          .openProofMedia(Redacted.make(session.deviceToken), source.artifactId, {
-            method: input.method,
-            range:
-              ranges && input.method === "GET" && input.ifRange === undefined
-                ? input.range
-                : undefined,
-          })
-          .pipe(Effect.mapError(() => new AssetUnavailable({})));
-        if (media.mimeType !== type.contentType || (!ranges && media.status !== 200))
-          return yield* new AssetUnavailable({});
-        const headers = headersFor(type.contentType, type.csp);
-        headers["content-length"] = String(media.length);
-        if (ranges) headers["accept-ranges"] = "bytes";
-        if (media.contentRange !== undefined) headers["content-range"] = media.contentRange;
-        return {
-          status: media.status,
-          headers,
-          body:
-            input.method === "HEAD" || media.status === 416
-              ? Stream.empty
-              : media.body.pipe(Stream.mapError(() => new AssetUnavailable({}))),
-        };
-      });
-
-    return {
-      issue: (sessionId, subject) =>
-        Effect.scoped(
-          Effect.gen(function* () {
-            const bearer = yield* auth
-              .authenticateSession(sessionId)
-              .pipe(Effect.mapError(() => new AssetUnavailable({})));
-            const session = bearer.session;
-            if (!(yield* mints(session.mendDeviceId))) return yield* new AssetUnavailable({});
-            yield* auth.confirmDevice(bearer).pipe(Effect.mapError(() => new AssetUnavailable({})));
-            let source: Source;
-            let fileRevision: string | undefined;
-            if (subject.kind === "mcp-app") {
-              if (!(yield* imageBytes(session.mendDeviceId, MCP_APP_MAX_HTML_BYTES)))
-                return yield* new AssetUnavailable({});
-              yield* openMcpApp(session, subject, "HEAD");
-              source = subject;
-            } else if (subject.kind === "proof") {
-              const parsed = parseProofMediaPath(`${PROOF_MEDIA_PATH_PREFIX}/${subject.fileName}`);
-              if (parsed.kind !== "proof" || parsed.artifactId !== subject.artifactId)
-                return yield* new AssetUnavailable({});
-              source = subject;
-              yield* openProof(session, source, {
-                method: "HEAD",
-                range: undefined,
-                ifRange: undefined,
-              });
-            } else if (subject.kind === "page") {
-              if (!session.scopes.includes("orchestration:read"))
-                return yield* new AssetUnavailable({});
-              source = subject;
-            } else if (subject.kind === "image") {
-              const name = Redacted.value(subject.fileName);
-              if (
-                !validPath(name) ||
-                name.includes("/") ||
-                !Number.isSafeInteger(subject.sizeBytes) ||
-                subject.sizeBytes < 0 ||
-                subject.sizeBytes > MEND_IMAGE_MAX_BYTES
-              )
-                return yield* new AssetUnavailable({});
-              source = {
-                kind: "image",
-                imageId: subject.imageId,
-                name: subject.fileName,
-                sizeBytes: subject.sizeBytes,
-              };
-            } else {
-              if (
-                !session.scopes.includes("filesystem:read") ||
-                !validPath(Redacted.value(subject.path))
-              )
-                return yield* new AssetUnavailable({});
-              const target =
-                subject.kind === "project-file"
-                  ? { kind: "project" as const, projectId: subject.projectId }
-                  : { kind: "worktree" as const, worktreeId: subject.worktreeId, captureId: null };
-              const request: MendRawFileRequest = {
-                path: subject.path,
-                within: Redacted.make(""),
-                method: "HEAD",
-              };
-              const file = yield* target.kind === "worktree"
-                ? opened(session, target.worktreeId, request)
-                : openTarget(session, target, request);
-              if (file.status !== 200) return yield* new AssetUnavailable({});
-              const name = Redacted.value(file.canonicalPath);
-              const type = grantable(name, subject.preview);
-              if (type === null) return yield* new AssetUnavailable({});
-              const directory = posix.dirname(name);
-              source = {
-                kind: subject.kind,
-                target:
-                  target.kind === "worktree" ? { ...target, captureId: file.captureId } : target,
-                path: file.canonicalPath,
-                preview: subject.preview,
-                // As t3code: only a workspace document opens its directory; a media file is exact.
-                extent:
-                  type.family === "document" && subject.preview === "workspace"
-                    ? { kind: "directory", directory: directory === "." ? "" : directory }
-                    : {
-                        kind: "exact",
-                        identity: subject.preview === "media" ? file.identity : null,
-                      },
-              };
-              if (subject.preview === "media") fileRevision = file.revision;
-            }
-            const { suffix, keyParts, ttlMs, reuseMinLifeMs } = termsOf(source);
-            const now = yield* Clock.currentTimeMillis;
-            if (reuseMinLifeMs !== null && session.expiresAt - now < reuseMinLifeMs)
-              return yield* new AssetUnavailable({});
-            if (source.kind === "page")
-              yield* gated(session)
-                .pageFrame(Redacted.make(session.deviceToken), source.pageId)
-                .pipe(Effect.mapError(() => new AssetUnavailable({})));
-            const subjectKey = [session.mendDeviceId, sessionId, ...keyParts].join("\0");
-            sweep(now);
-            const siblings = subjects.get(subjectKey) ?? [];
-            if (reuseMinLifeMs !== null) {
-              const kept = siblings
-                .map((sibling) => grants.get(sibling))
-                .findLast(
-                  (grant) => grant !== undefined && grant.expiresAt - now >= reuseMinLifeMs,
-                );
-              if (kept !== undefined && kept.url !== null)
-                return { relativeUrl: kept.url, expiresAt: kept.expiresAt };
-            }
-            const retired = siblings.length >= limits.grantsPerSubject ? siblings[0] : undefined;
-            if (retired !== undefined && reuseMinLifeMs !== null)
-              return yield* new AssetUnavailable({});
-            const token = `ast_${randomBytes(32).toString("base64url")}`;
-            const relativeUrl = `${ASSET_ROUTE_PREFIX}/${token}/${encodeURIComponent(suffix)}`;
-            const url = reuseMinLifeMs === null ? null : relativeUrl;
-            // The subject twice (its index and the grant's source), a kept URL, the digest and fields.
-            const cost =
-              2 * Buffer.byteLength(subjectKey) + (url === null ? 0 : Buffer.byteLength(url)) + 256;
-            const freed = retired === undefined ? undefined : grants.get(retired);
-            const room = freed === undefined ? 0 : 1;
-            if (
-              grants.size - room >= limits.grants ||
-              (counts.get(session.mendDeviceId) ?? 0) - room >= limits.grantsPerDevice ||
-              metadataBytes - (freed?.cost ?? 0) + cost > limits.metadataBytes
-            )
-              return yield* new AssetUnavailable({});
-            if (retired !== undefined) drop(retired);
-            const key = digest(token);
-            const expiresAt = Math.min(now + ttlMs, session.expiresAt);
-            grants.set(key, {
-              sessionId,
-              userId: session.mendUser.id,
-              deviceId: session.mendDeviceId,
-              expiresAt,
-              source,
-              subject: subjectKey,
-              url,
-              cost,
-            });
-            subjects.set(subjectKey, [...(subjects.get(subjectKey) ?? []), key]);
-            counts.set(session.mendDeviceId, (counts.get(session.mendDeviceId) ?? 0) + 1);
-            metadataBytes += cost;
-            return {
-              relativeUrl,
-              expiresAt,
-              ...(fileRevision === undefined ? {} : { fileRevision }),
-            };
-          }),
-        ),
-      open: (input) =>
-        Effect.gen(function* () {
-          const target = Redacted.value(input.target).split("?")[0] ?? "";
-          if (!target.startsWith(`${ASSET_ROUTE_PREFIX}/`) || target.length > 16384)
-            return yield* new AssetUnavailable({});
-          const [token = "", ...encoded] = target.slice(ASSET_ROUTE_PREFIX.length + 1).split("/");
-          if (!/^ast_[A-Za-z0-9_-]{43}$/.test(token)) return yield* new AssetUnavailable({});
-          const grant = grants.get(digest(token));
-          if (grant === undefined || grant.expiresAt <= (yield* Clock.currentTimeMillis))
-            return yield* new AssetUnavailable({});
-          const parts = yield* Effect.try({
-            try: () => encoded.map((part) => decodeURIComponent(part)),
-            catch: () => new AssetUnavailable({}),
-          });
-          if (parts.length === 0 || parts.some((part) => !validPath(part) || part.includes("/")))
-            return yield* new AssetUnavailable({});
-          const suffix = parts.join("/");
-          const source = grant.source;
-          const exact =
-            (source.kind !== "file" && source.kind !== "project-file") ||
-            source.extent.kind === "exact";
-          if (exact && suffix !== termsOf(source).suffix) return yield* new AssetUnavailable({});
-          if (
-            !(yield* reads(grant.deviceId)) ||
-            (source.kind === "image" && !(yield* imageBytes(grant.deviceId, source.sizeBytes))) ||
-            (source.kind === "mcp-app" &&
-              !(yield* imageBytes(grant.deviceId, MCP_APP_MAX_HTML_BYTES)))
-          )
-            return yield* new AssetUnavailable({});
-          const bearer = yield* auth
-            .authenticateSession(grant.sessionId)
-            .pipe(Effect.mapError(() => new AssetUnavailable({})));
-          const session = bearer.session;
-          if (session.mendDeviceId !== grant.deviceId || session.mendUser.id !== grant.userId)
-            return yield* new AssetUnavailable({});
-          yield* auth.confirmDevice(bearer).pipe(Effect.mapError(() => new AssetUnavailable({})));
-          switch (source.kind) {
-            case "mcp-app":
-              return yield* openMcpApp(session, source, input.method);
-            case "proof":
-              return yield* openProof(session, source, input);
-            case "page":
-              return yield* openPage(session, source, input.method);
-            case "image":
-              return yield* openImage(grant, source, input.method);
-            case "file":
-            case "project-file":
-              return yield* openFile(session, source, suffix, input);
-          }
-        }),
-    };
-  }),
-);
-
 const CHUNK_BYTES = 64 * 1024;
 /** In pieces, so a stalled reader shows as one that stopped taking chunks. */
 const chunked = (bytes: Uint8Array) =>
@@ -767,56 +780,4 @@ const chunked = (bytes: Uint8Array) =>
     Array.from({ length: Math.ceil(bytes.byteLength / CHUNK_BYTES) }, (_, index) =>
       bytes.subarray(index * CHUNK_BYTES, (index + 1) * CHUNK_BYTES),
     ),
-  );
-
-const notFound = () =>
-  HttpServerResponse.text("Not Found", { status: 404, headers: { "cache-control": cacheControl } });
-
-/** Asset failures before headers are indistinguishable; a failure after them resets the socket. */
-export const AssetRouteLive: Layer.Layer<never, never, HttpRouter.HttpRouter | AssetUrls> =
-  Layer.unwrap(
-    Effect.gen(function* () {
-      const urls = yield* AssetUrls;
-      const stall = Duration.toMillis((yield* AssetLimits).stall);
-      const handler = Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const asset = yield* urls.open({
-          target: Redacted.make(request.url),
-          method: request.method === "HEAD" ? "HEAD" : "GET",
-          range: request.headers.range,
-          ifRange: request.headers["if-range"],
-        });
-        if (request.method === "HEAD" || asset.status === 416)
-          return HttpServerResponse.empty({ status: asset.status, headers: asset.headers });
-        // The one way to end a body whose headers went out: Node's adapter would end it short,
-        // and a keep-alive client would wait for the rest.
-        const reset = () => {
-          if (request.source instanceof IncomingMessage)
-            NodeHttpServerRequest.toServerResponse(request).destroy();
-        };
-        let taken = yield* Clock.currentTimeMillis;
-        yield* Effect.forkScoped(
-          Effect.gen(function* () {
-            while ((yield* Clock.currentTimeMillis) - taken < stall) yield* Effect.sleep(stall / 4);
-            reset();
-          }),
-        );
-        return HttpServerResponse.stream(
-          asset.body.pipe(
-            Stream.tap(() =>
-              Effect.map(Clock.currentTimeMillis, (now) => {
-                taken = now;
-              }),
-            ),
-            Stream.onError(() => Effect.sync(reset)),
-          ),
-          { status: asset.status, headers: asset.headers },
-        );
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(notFound()),
-        ),
-      );
-      return HttpRouter.add("GET", `${ASSET_ROUTE_PREFIX}/*`, handler);
-    }),
   );

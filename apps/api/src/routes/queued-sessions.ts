@@ -6,7 +6,7 @@ import { signInOf } from "../access.ts";
 import { QueuedSessions } from "../queued-sessions.ts";
 
 /** Sessions started while their project still clones (SLNT-1099). */
-export const QueuedSessionsGroupLive = HttpApiBuilder.group(MendApi, "queuedSessions", (handlers) =>
+export const QueuedSessionsHandlers = HttpApiBuilder.group(MendApi, "queuedSessions", (handlers) =>
   handlers
     .handle("queue", ({ payload }) =>
       Effect.gen(function* () {

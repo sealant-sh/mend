@@ -25,7 +25,6 @@ import { afterAll, afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
   BYTE_QUOTA_FLOOR,
   CaptureChannel,
-  CaptureChannelLive,
   CaptureUploadPolicy,
   CaptureUploadPolicyError,
   dispatchCaptureRoute,
@@ -35,15 +34,10 @@ import {
   MANIFEST_FEATURES,
   UPLOAD_ANSWER_PRESENT,
 } from "../src/capture-channel.ts";
-import { CaptureRemotes, CaptureRemotesOff } from "../src/capture-remotes.ts";
-import { CaptureSourcesLive, CaptureSourcesOff } from "../src/capture-sources.ts";
-import { CaptureGitVerifierOff } from "../src/capture-verify.ts";
-import {
-  SessionChannelNetworkHost,
-  SessionChannelNetworkHostLive,
-  SessionChannelRegistry,
-  SessionChannelRegistryLive,
-} from "../src/session-channel.ts";
+import { CaptureRemotes } from "../src/capture-remotes.ts";
+import { CaptureSources } from "../src/capture-sources.ts";
+import { CaptureGitVerifier } from "../src/capture-verify.ts";
+import { SessionChannelNetworkHost, SessionChannelRegistry } from "../src/session-channel.ts";
 import type { SessionSocketApi } from "../src/session-socket.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 
@@ -177,7 +171,7 @@ const makeRouteFixture = async () => {
     const folderPath = path.join(scratch, "folder-docs");
     fs.mkdirSync(folderPath, { recursive: true });
     fs.writeFileSync(path.join(folderPath, "NOTES.md"), "read me\n");
-    const sources = CaptureSourcesLive.pipe(
+    const sources = CaptureSources.layer.pipe(
       Layer.provide(
         Layer.mock(FoldersRepo, {
           listForProject: () =>
@@ -206,7 +200,7 @@ const makeRouteFixture = async () => {
       Layer.provide(Layer.mock(ReferencesRepo, { listForProject: () => Effect.succeed([]) })),
       Layer.provide(blobs),
     );
-    const registry = SessionChannelRegistryLive;
+    const registry = SessionChannelRegistry.layer;
     const tokens = SessionChannelTokensRepo.layerMemory;
     const deployment = Layer.succeed(DeploymentConfig, {
       mode: "local",
@@ -214,13 +208,13 @@ const makeRouteFixture = async () => {
       sessionStore: "captured",
     });
     const layer = Layer.mergeAll(
-      SessionChannelNetworkHostLive.pipe(
+      SessionChannelNetworkHost.layer.pipe(
         Layer.provide(deployment),
         Layer.provide(registry),
         Layer.provide(tokens),
       ),
-      CaptureChannelLive.pipe(
-        Layer.provide(CaptureGitVerifierOff),
+      CaptureChannel.layer.pipe(
+        Layer.provide(CaptureGitVerifier.layerOff),
         Layer.provide(sources),
         Layer.provide(
           Layer.succeed(CaptureRemotes, {
@@ -1756,10 +1750,10 @@ describe("manifest_format on both plan.gets", () => {
     async (manifestFormat) => {
       const memory = makeMemoryCaptureStore();
       const blobs = BlobStore.layerFs(path.join(scratch, `blobs-${manifestFormat}`));
-      const layer = CaptureChannelLive.pipe(
-        Layer.provide(CaptureGitVerifierOff),
-        Layer.provide(CaptureSourcesOff),
-        Layer.provide(CaptureRemotesOff),
+      const layer = CaptureChannel.layer.pipe(
+        Layer.provide(CaptureGitVerifier.layerOff),
+        Layer.provide(CaptureSources.layerOff),
+        Layer.provide(CaptureRemotes.layerOff),
         Layer.provide(memory.layer),
         Layer.provide(blobs),
         Layer.provide(

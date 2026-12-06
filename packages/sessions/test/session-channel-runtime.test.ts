@@ -8,12 +8,8 @@ import { StoreConfig, DeploymentConfig } from "@mend/store";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
 import { ConfigProvider, Context, Deferred, Effect, Exit, Layer, Logger, Scope } from "effect";
 
-import { SessionChannelRegistryLive } from "../src/session-channel.ts";
-import {
-  SessionSocketHost,
-  SessionSocketHostLive,
-  type SessionSocketApi,
-} from "../src/session-socket.ts";
+import { SessionChannelRegistry } from "../src/session-channel.ts";
+import { SessionSocketHost, type SessionSocketApi } from "../src/session-socket.ts";
 
 /**
  * A request on a workspace's socket runs in the runtime its listener's layer was built with: the
@@ -72,10 +68,10 @@ const get = (socketPath: string, route: string): Promise<{ status: number; json:
 
 /** The socket host over a temporary store, built with `Installed` and a logger that keeps lines. */
 const hostLayer = (root: string, lines: Array<string>) =>
-  SessionSocketHostLive.pipe(
+  SessionSocketHost.layer.pipe(
     Layer.provide(StoreConfig.layerFor(path.join(root, "store"))),
     Layer.provide(DeploymentConfig.layerColocated),
-    Layer.provide(SessionChannelRegistryLive),
+    Layer.provide(SessionChannelRegistry.layer),
     Layer.provide(Layer.succeed(Installed, "the listener's layer")),
     Layer.provide(Logger.layer([Logger.make((entry) => lines.push(Logger.formatJson.log(entry)))])),
     Layer.provide(

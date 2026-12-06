@@ -26,16 +26,14 @@ import { makeProject } from "../test/support/tenancy-harness.ts";
 import {
   type ConnectionHolder,
   ConnectionRegistry,
-  ConnectionRegistryLive,
   guardSocket,
   makeConnectionRegistry,
 } from "./connections.ts";
-import { MemberRemoval, MemberRemovalLive } from "./member-removal.ts";
+import { MemberRemoval } from "./member-removal.ts";
 import {
   SSH_KEY_REVOCATION_LEASE,
   SshKeyFirstAttemptLimit,
   SshKeyRevoker,
-  SshKeyRevokerLive,
 } from "./ssh-key-revocation.ts";
 
 const ACME = OrganizationId.make("org-acme");
@@ -271,7 +269,10 @@ const removalWorld = (
       }),
     ),
   );
-  const layer = MemberRemovalLive.pipe(Layer.provideMerge(SshKeyRevokerLive), Layer.provide(deps));
+  const layer = MemberRemoval.layer.pipe(
+    Layer.provideMerge(SshKeyRevoker.layer),
+    Layer.provide(deps),
+  );
   const makeDue = (userId: string) => {
     const row = owed.get(userId);
     if (row !== undefined) owed.set(userId, { ...row, due: true });
@@ -560,7 +561,7 @@ describe("the connection registry", () => {
   /** Built in the caller's scope, so the registry's event fiber lives as long as the test. */
   const buildRegistry = <E>(listen: Stream.Stream<string, E>, members: ReadonlySet<string>) =>
     Layer.build(
-      ConnectionRegistryLive.pipe(
+      ConnectionRegistry.layer.pipe(
         Layer.provide(Layer.effect(EventBus, makeEventBus(Effect.succeed(listen)))),
         Layer.provide(membersOnly(members)),
       ),
@@ -674,7 +675,7 @@ describe("the connection registry", () => {
               : Stream.fromQueue(source);
           });
           const built = yield* Layer.build(
-            ConnectionRegistryLive.pipe(
+            ConnectionRegistry.layer.pipe(
               Layer.provide(Layer.effect(EventBus, makeEventBus(listen))),
               Layer.provide(
                 Layer.mock(OrganizationMembersRepo, {
@@ -766,7 +767,7 @@ describe("the connection registry", () => {
             }),
           );
           const built = yield* Layer.build(
-            ConnectionRegistryLive.pipe(
+            ConnectionRegistry.layer.pipe(
               Layer.provide(Layer.effect(EventBus, makeEventBus(Effect.succeed(listen)))),
               Layer.provide(
                 Layer.mock(OrganizationMembersRepo, {

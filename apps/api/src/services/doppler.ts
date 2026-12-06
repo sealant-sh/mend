@@ -15,7 +15,24 @@ export class DopplerApi extends Context.Service<
       project: string,
     ) => Effect.Effect<typeof DopplerConfigs.Type, DopplerUnavailable>;
   }
->()("@mend/api/DopplerApi") {}
+>()("@mend/api/DopplerApi") {
+  static readonly layer: Layer.Layer<DopplerApi> = Layer.succeed(DopplerApi, {
+    projects: (token) =>
+      get(token, "projects?per_page=100").pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(DopplerProjects)),
+        Effect.mapError(
+          () => new DopplerUnavailable({ message: "Doppler could not list projects." }),
+        ),
+      ),
+    configs: (token, project) =>
+      get(token, `configs?project=${encodeURIComponent(project)}&per_page=100`).pipe(
+        Effect.flatMap(Schema.decodeUnknownEffect(DopplerConfigs)),
+        Effect.mapError(
+          () => new DopplerUnavailable({ message: "Doppler could not list configs." }),
+        ),
+      ),
+  });
+}
 
 const get = (token: Redacted.Redacted, path: string) =>
   Effect.tryPromise({
@@ -34,18 +51,3 @@ const get = (token: Redacted.Redacted, path: string) =>
           "Doppler could not list these choices. Check your connection and token permissions.",
       }),
   });
-
-export const DopplerApiLive: Layer.Layer<DopplerApi> = Layer.succeed(DopplerApi, {
-  projects: (token) =>
-    get(token, "projects?per_page=100").pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(DopplerProjects)),
-      Effect.mapError(
-        () => new DopplerUnavailable({ message: "Doppler could not list projects." }),
-      ),
-    ),
-  configs: (token, project) =>
-    get(token, `configs?project=${encodeURIComponent(project)}&per_page=100`).pipe(
-      Effect.flatMap(Schema.decodeUnknownEffect(DopplerConfigs)),
-      Effect.mapError(() => new DopplerUnavailable({ message: "Doppler could not list configs." })),
-    ),
-});

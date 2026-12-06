@@ -16,8 +16,8 @@ import { Deferred, Effect, Fiber, Layer, Queue } from "effect";
 import { expect } from "vitest";
 
 import { ScreenH264 } from "./screen-h264.ts";
-import { ScreenRecorderLive } from "./screen-recorder.ts";
-import { ScreenVideoSource, ScreenVideoSourceLive } from "./screen-video-source.ts";
+import { ScreenRecorderLayer } from "./screen-recorder.ts";
+import { ScreenVideoSource } from "./screen-video-source.ts";
 import type { ScreenVideoFrame } from "./screen-video.ts";
 
 const fixtureBytes = readFileSync(new URL("./test-fixtures/proof-baseline.h264", import.meta.url));
@@ -90,10 +90,10 @@ const world = Effect.gen(function* () {
         value === null ? null : { screen: value, takenAt: null },
       ),
   });
-  const source = ScreenVideoSourceLive.pipe(
+  const source = ScreenVideoSource.layer.pipe(
     Layer.provide(Layer.mergeAll(forwards, host, Layer.succeed(ScreensRepo, repo))),
   );
-  const layer = ScreenRecorderLive.pipe(Layer.provideMerge(source), Layer.provide(screens));
+  const layer = ScreenRecorderLayer.pipe(Layer.provideMerge(source), Layer.provide(screens));
   return { screen, input, repo, opens, layer, openCount: () => openCount };
 });
 

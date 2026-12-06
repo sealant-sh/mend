@@ -63,7 +63,23 @@ export class ResourceImageResolver extends Context.Service<
     /** An image pinned `@sha256:` already is its own digest, and nothing is asked. */
     readonly resolve: (image: string) => Effect.Effect<ResolvedImage, ImageResolutionError>;
   }
->()("@mend/sessions/ResourceImageResolver") {}
+>()("@mend/sessions/ResourceImageResolver") {
+  static readonly layer: Layer.Layer<ResourceImageResolver, Config.ConfigError> = Layer.unwrap(
+    Effect.gen(function* () {
+      const mirrors = yield* Config.String("SEALANT_DOCKER_REGISTRY_MIRRORS").pipe(
+        Config.withDefault(""),
+      );
+      return resourceImageResolverWith({
+        mirrors: mirrorsOf(mirrors),
+        resolve: async (host) =>
+          (await dnsLookup(host, { all: true, verbatim: true })).map((each) => each.address),
+        isPublic: (address) => classifyAddress(address) === "public",
+        deadlineMs: 15_000,
+        maxManifestBytes: 4 * 1024 * 1024,
+      });
+    }),
+  );
+}
 
 export interface RegistryAccess {
   /** Docker Hub's mirrors, which the operator runs, asked in order before Docker Hub itself. */
@@ -359,20 +375,3 @@ const mirrorsOf = (value: string): ReadonlyArray<URL> =>
       return [];
     }
   });
-
-export const ResourceImageResolverLive: Layer.Layer<ResourceImageResolver, Config.ConfigError> =
-  Layer.unwrap(
-    Effect.gen(function* () {
-      const mirrors = yield* Config.String("SEALANT_DOCKER_REGISTRY_MIRRORS").pipe(
-        Config.withDefault(""),
-      );
-      return resourceImageResolverWith({
-        mirrors: mirrorsOf(mirrors),
-        resolve: async (host) =>
-          (await dnsLookup(host, { all: true, verbatim: true })).map((each) => each.address),
-        isPublic: (address) => classifyAddress(address) === "public",
-        deadlineMs: 15_000,
-        maxManifestBytes: 4 * 1024 * 1024,
-      });
-    }),
-  );

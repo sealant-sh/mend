@@ -3,7 +3,7 @@ import { reportCause, telemetryLayer } from "@mend/telemetry";
 import { Config, Effect, Layer } from "effect";
 
 import { MainLayer, MendModeConfig } from "./app-layer.ts";
-import { RedactingConsoleLive } from "./redacting-console.ts";
+import { RedactingConsoleLayer } from "./redacting-console.ts";
 import { recordStopSignal, signalTeardown } from "./shutdown.ts";
 
 /** The Mend API server's entrypoint: the root (`app-layer.ts`) under telemetry, launched. */
@@ -14,7 +14,7 @@ import { recordStopSignal, signalTeardown } from "./shutdown.ts";
  * server that fails to start reports why. It is the last layer to close, and drains what it holds
  * as it closes, within a bound.
  */
-const TelemetryLive = Layer.unwrap(
+const TelemetryLayer = Layer.unwrap(
   Effect.gen(function* () {
     const mode = yield* MendModeConfig;
     const version = yield* Config.String("MEND_VERSION").pipe(Config.withDefault("dev"));
@@ -37,7 +37,7 @@ const stopSignal = recordStopSignal();
 // Every log line goes through a console that strips URL credentials.
 NodeRuntime.runMain(
   Layer.launch(
-    ReportedMainLayer.pipe(Layer.provide(TelemetryLive), Layer.provide(RedactingConsoleLive)),
+    ReportedMainLayer.pipe(Layer.provide(TelemetryLayer), Layer.provide(RedactingConsoleLayer)),
   ),
   { teardown: signalTeardown(stopSignal) },
 );

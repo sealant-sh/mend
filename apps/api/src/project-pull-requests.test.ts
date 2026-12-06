@@ -3,7 +3,7 @@ import { PullRequestWorkspaces } from "@mend/landing";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { ProjectPullRequests, ProjectPullRequestsLive } from "./project-pull-requests.ts";
+import { ProjectPullRequests } from "./project-pull-requests.ts";
 
 const pr = {
   number: 123,
@@ -82,7 +82,7 @@ describe("caller-owned PR reads", () => {
     const result = await Effect.runPromise(
       Effect.gen(function* () {
         return yield* (yield* ProjectPullRequests).identity("ada-account");
-      }).pipe(Effect.provide(ProjectPullRequestsLive.pipe(Layer.provide(workspaces)))),
+      }).pipe(Effect.provide(ProjectPullRequests.layer.pipe(Layer.provide(workspaces)))),
     );
     expect(result).toEqual({ viewer: "ada" });
     expect(targets).toEqual([{ ownerUserId: "ada-account", sessionId: null }]);
@@ -124,7 +124,7 @@ describe("caller-owned PR reads", () => {
           limit: 20,
           cursor: null,
         });
-      }).pipe(Effect.provide(ProjectPullRequestsLive.pipe(Layer.provide(workspaces)))),
+      }).pipe(Effect.provide(ProjectPullRequests.layer.pipe(Layer.provide(workspaces)))),
     );
     expect(targets).toEqual([{ ownerUserId: "ada-account", sessionId: null }]);
     expect(commands[0]?.slice(0, 3)).toEqual(["gh", "api", "graphql"]);
@@ -154,7 +154,7 @@ describe("caller-owned PR reads", () => {
         return yield* (yield* ProjectPullRequests)
           .detail("ada-account", "acme/api", 123)
           .pipe(Effect.flip);
-      }).pipe(Effect.provide(ProjectPullRequestsLive.pipe(Layer.provide(workspaces)))),
+      }).pipe(Effect.provide(ProjectPullRequests.layer.pipe(Layer.provide(workspaces)))),
     );
     expect(result).toBeInstanceOf(PullRequestReadFailed);
   });
@@ -201,7 +201,7 @@ describe("caller-owned PR reads", () => {
         return yield* (yield* ProjectPullRequests)
           .detail("ada-account", "acme/api", 123)
           .pipe(Effect.flip);
-      }).pipe(Effect.provide(ProjectPullRequestsLive.pipe(Layer.provide(workspaces)))),
+      }).pipe(Effect.provide(ProjectPullRequests.layer.pipe(Layer.provide(workspaces)))),
     );
     expect(result).toBeInstanceOf(PullRequestReadFailed);
     expect(result.message).toContain("more than 100 checks or labels");

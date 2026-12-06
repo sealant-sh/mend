@@ -5,12 +5,7 @@ import { Auth } from "@mend/auth";
 import { type TicketCredential, EventBus } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ForwardSessionOwner } from "@mend/sealant";
-import {
-  ResourceRuntimeNone,
-  WorkspaceCaller,
-  LaunchActions,
-  ServiceActions,
-} from "@mend/sessions";
+import { ResourceRuntime, WorkspaceCaller, LaunchActions, ServiceActions } from "@mend/sessions";
 import { Effect, Layer, Option } from "effect";
 import { HttpRouter } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -28,9 +23,9 @@ import {
 import { localForwards } from "../test/support/preview-forward.ts";
 import { freePort, send } from "../test/support/preview-gateway-world.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "./budgets.ts";
-import { ConnectionRegistryLive } from "./connections.ts";
+import { ConnectionRegistry } from "./connections.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
-import { PreviewIdentity, PreviewIdentityLive } from "./preview-identity.ts";
+import { PreviewIdentity } from "./preview-identity.ts";
 import { servePreviews } from "./preview-serving.ts";
 import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
 
@@ -98,7 +93,7 @@ describe.skipIf(postgres.skip)("the API's HTTP tier with previews on", () => {
         identities += 1;
         return yield* PreviewIdentity;
       }),
-    ).pipe(Layer.provide(PreviewIdentityLive));
+    ).pipe(Layer.provide(PreviewIdentity.layer));
     const repos = previewReposLayer(url);
     const credentials = new Map<string, TicketCredential>();
 
@@ -118,11 +113,11 @@ describe.skipIf(postgres.skip)("the API's HTTP tier with previews on", () => {
         identity: counted,
       },
     ).pipe(
-      Layer.provide(ConnectionRegistryLive),
+      Layer.provide(ConnectionRegistry.layer),
       Layer.provide(EventBus.layer),
       Layer.provide(
         Layer.mergeAll(
-          ResourceRuntimeNone,
+          ResourceRuntime.layerNone,
           authFor(credentials),
           lendingToEveryone,
           forwards.layer,

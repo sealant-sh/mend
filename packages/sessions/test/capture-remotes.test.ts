@@ -3,7 +3,7 @@ import { Project } from "@mend/domain/workbench";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { CaptureRemotes, CaptureRemotesLive, workspaceRemoteUrl } from "../src/capture-remotes.ts";
+import { CaptureRemotes, workspaceRemoteUrl } from "../src/capture-remotes.ts";
 import { projectFor, projectsFor } from "./capture-world.ts";
 
 describe("workspaceRemoteUrl", () => {
@@ -60,10 +60,10 @@ const remotesOf = (project: Project, id: ProjectId) =>
     Effect.gen(function* () {
       const service = yield* CaptureRemotes;
       return yield* service.forProject(id);
-    }).pipe(Effect.provide(CaptureRemotesLive.pipe(Layer.provide(projectsFor(project))))),
+    }).pipe(Effect.provide(CaptureRemotes.layer.pipe(Layer.provide(projectsFor(project))))),
   );
 
-describe("CaptureRemotesLive", () => {
+describe("CaptureRemotes.layer", () => {
   const adopted = projectFor("/store/fixture/repo.git", "0".repeat(40));
   const withOrigin = new Project({ ...adopted, originUrl: "git@example.invalid:acme/api.git" });
 

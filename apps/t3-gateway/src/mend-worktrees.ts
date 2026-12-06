@@ -155,11 +155,6 @@ export interface MendWorktreesShape {
   ) => MendCommand<MendLocalWorktree>;
 }
 
-/** Worktrees in Mend: listed, made, joined, branched, pulled, committed and removed, with their checkpoints, diffs and files. */
-export class MendWorktrees extends Context.Service<MendWorktrees, MendWorktreesShape>()(
-  "@mend/t3-gateway/MendWorktrees",
-) {}
-
 export const makeMendWorktrees: Effect.Effect<MendWorktreesShape, never, MendHttp> = Effect.gen(
   function* () {
     const { read, command, removal, openRawAt, contentsAt } = yield* MendHttp;
@@ -335,7 +330,12 @@ export const makeMendWorktrees: Effect.Effect<MendWorktreesShape, never, MendHtt
   },
 );
 
-export const MendWorktreesLive: Layer.Layer<MendWorktrees, never, MendHttp> = Layer.effect(
-  MendWorktrees,
-  makeMendWorktrees,
-);
+/** Worktrees in Mend: listed, made, joined, branched, pulled, committed and removed, with their checkpoints, diffs and files. */
+export class MendWorktrees extends Context.Service<MendWorktrees, MendWorktreesShape>()(
+  "@mend/t3-gateway/MendWorktrees",
+) {
+  static readonly layer: Layer.Layer<MendWorktrees, never, MendHttp> = Layer.effect(
+    MendWorktrees,
+    makeMendWorktrees,
+  );
+}

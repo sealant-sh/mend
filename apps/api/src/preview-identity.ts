@@ -134,7 +134,330 @@ export class PreviewIdentity extends Context.Service<
       Exclude<R, Scope.Scope>
     >;
   }
->()("@mend/api/PreviewIdentity") {}
+>()("@mend/api/PreviewIdentity") {
+  static readonly layer: Layer.Layer<
+    PreviewIdentity,
+    Config.ConfigError,
+    | PreviewConfig
+    | PreviewGrantsRepo
+    | UpgradeTicketsRepo
+    | ProjectAccess
+    | EventBus
+    | PreviewTailnetPortsRepo
+    | PreviewsRepo
+  > = Layer.effect(
+    PreviewIdentity,
+    Effect.gen(function* () {
+      const timing = yield* PreviewTimingConfig;
+      const config = yield* PreviewConfig;
+      const grants = yield* PreviewGrantsRepo;
+      const previewTailnetPorts = yield* PreviewTailnetPortsRepo;
+      const previews = yield* PreviewsRepo;
+      const tickets = yield* UpgradeTicketsRepo;
+      const access = yield* ProjectAccess;
+      const scope = yield* Effect.scope;
+
+      const unavailable = () => new PreviewUnavailable({ operation: "admit" });
+
+      const routing = Effect.suspend(() =>
+        config.routing === null
+          ? Effect.fail(new PreviewUnavailable({ operation: "address" }))
+          : Effect.succeed(config.routing),
+      );
+
+      /** The preview at `origin`, and its tailnet port when an admission renews it before serving. */
+      const previewAt = Effect.fnUntraced(function* (origin: PreviewOrigin) {
+        const routed = yield* routing;
+        const at = previewAtOrigin(routed, origin);
+        if (at === null) return yield* new PreviewNotFound();
+        const held =
+          "label" in at ? null : yield* previewTailnetPorts.byTailnetPort(at.tailnetPort);
+        const preview =
+          "label" in at
+            ? yield* previews.byLabel(at.label).pipe(Effect.mapError(unavailable))
+            : (held?.preview ?? null);
+        if (preview === null || preview.state !== "kept") return yield* new PreviewNotFound();
+        const tailnetPort = "tailnetPort" in at ? at.tailnetPort : null;
+        if (previewOriginOf(routed, { label: preview.label, tailnetPort }) !== origin) {
+          return yield* new PreviewNotFound();
+        }
+        return { preview, renewPort: held?.renewDue === true ? tailnetPort : null };
+      });
+
+      const canSee = (signIn: SignIn, preview: KeptPreview) =>
+        access.projectAs(signIn, preview.projectId).pipe(
+          Effect.asVoid,
+          Effect.mapError(() => new PreviewNotFound()),
+        );
+
+      const admit = (request: {
+        readonly origin: PreviewOrigin;
+        readonly grant: PreviewGrantSecret | null;
+      }): Effect.Effect<Admitted, PreviewRefusal | PreviewUnavailable> =>
+        withinDeadline(
+          scope,
+          timing.admissionDeadline,
+          Effect.gen(function* () {
+            const { preview, renewPort } = yield* previewAt(request.origin);
+            if (request.grant === null) {
+              return yield* new PreviewNoIdentity({
+                reason: "missing-grant",
+                previewId: preview.id,
+              });
+            }
+            const key = { grant: request.grant, previewId: preview.id, origin: request.origin };
+            const [standing = null] = yield* grants
+              .standing([key])
+              .pipe(Effect.mapError(unavailable));
+            const verdict = judge(standing, preview.id);
+            if (verdict._tag === "Refused") return yield* Effect.fail(verdict.refusal);
+            if (
+              renewPort !== null &&
+              (yield* previewTailnetPorts.renewTailnetPort(renewPort, preview.id)) === "Moved"
+            ) {
+              return yield* new PreviewNoIdentity({ reason: "port-moved", previewId: preview.id });
+            }
+            return {
+              viewer: {
+                viewer: verdict.viewer,
+                credential: verdict.subject.credential,
+                preview,
+                origin: request.origin,
+              },
+              subject: verdict.subject,
+              key,
+              projectId: preview.projectId,
+              organizationId: verdict.viewer.organizationId,
+            };
+          }),
+        ).pipe(
+          Effect.flatMap(
+            Option.match({ onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed }),
+          ),
+        );
+
+      /** A preview gets its port on the tailnet default when it is first opened, never sooner. */
+      const assignedPort = (
+        previewId: PreviewId,
+        ports: ReadonlyArray<number>,
+      ): Effect.Effect<number, PreviewNotFound | PreviewPoolFull | PreviewUnavailable> =>
+        Effect.gen(function* () {
+          const assignment = yield* previewTailnetPorts.assignTailnetPort(previewId, ports);
+          switch (assignment._tag) {
+            case "Assigned":
+              return assignment.port;
+            case "PoolFull":
+              return yield* new PreviewPoolFull({
+                size: assignment.size,
+                nextFreeAt: assignment.nextFreeAt,
+              });
+            case "Removed":
+              return yield* new PreviewNotFound();
+            case "ReservedOutsidePool":
+              return yield* new PreviewUnavailable({ operation: "address" });
+          }
+        });
+
+      const issueTicket = Effect.fnUntraced(function* (request: {
+        readonly previewId: PreviewId;
+        readonly opener: SignedInAccount;
+      }) {
+        const routed = yield* routing;
+        const preview = yield* previews.byId(request.previewId).pipe(Effect.mapError(unavailable));
+        if (preview === null || preview.state !== "kept") return yield* new PreviewNotFound();
+        yield* canSee(request.opener, preview);
+        const tailnetPort =
+          routed.mode === "tailnet-https" ? yield* assignedPort(preview.id, routed.ports) : null;
+        const origin = previewOriginOf(routed, { label: preview.label, tailnetPort });
+        if (origin === null) return yield* new PreviewUnavailable({ operation: "address" });
+        const minted = yield* tickets.mint({
+          userId: request.opener.userId,
+          credential: request.opener.credential,
+          target: "preview",
+          scope: previewTicketScope({ previewId: preview.id, origin }),
+        });
+        return { origin, ticket: Redacted.make(minted.ticket) };
+      });
+
+      /**
+       * A browser's first open of a preview on a port that held another one: the earlier preview's
+       * storage and cache at this origin are still the browser's (ADR 0017, decision 6).
+       */
+      const firstOnReusedPort = (
+        preview: KeptPreview,
+        origin: PreviewOrigin,
+        presented: PreviewGrantSecret | null,
+      ) =>
+        Effect.gen(function* () {
+          const routed = yield* routing;
+          const at = previewAtOrigin(routed, origin);
+          if (at === null || !("tailnetPort" in at)) return false;
+          if (!(yield* previewTailnetPorts.tailnetPortReused(at.tailnetPort, preview.id)))
+            return false;
+          if (presented === null) return true;
+          const [standing = null] = yield* grants
+            .standing([{ grant: presented, previewId: preview.id, origin }])
+            .pipe(Effect.mapError(unavailable));
+          return judge(standing, preview.id)._tag === "Refused";
+        });
+
+      const exchangeTicket = Effect.fn("PreviewIdentity.exchangeTicket")(function* (request: {
+        readonly origin: PreviewOrigin;
+        readonly ticket: Redacted.Redacted;
+        readonly presented: PreviewGrantSecret | null;
+      }) {
+        const { preview } = yield* previewAt(request.origin);
+        const spent = yield* tickets.consume({
+          ticket: Redacted.value(request.ticket),
+          target: "preview",
+          scope: previewTicketScope({ previewId: preview.id, origin: request.origin }),
+        });
+        if (spent === null) {
+          return yield* new PreviewNoIdentity({ reason: "invalid-ticket", previewId: preview.id });
+        }
+        if (spent.credential === null) {
+          return yield* new PreviewNoIdentity({
+            reason: "credential-required",
+            previewId: preview.id,
+          });
+        }
+        yield* canSee({ userId: spent.userId, credential: spent.credential }, preview);
+        const clearSiteData = yield* firstOnReusedPort(preview, request.origin, request.presented);
+        const grant = yield* grants
+          .create({
+            subject: { userId: spent.userId, credential: spent.credential },
+            previewId: preview.id,
+            origin: request.origin,
+          })
+          .pipe(Effect.mapError(unavailable));
+        return { origin: request.origin, grant, clearSiteData };
+      });
+
+      /** A switched target or moved address ends the old stream before any grant is read. */
+      const moved = (batch: ReadonlyArray<Admitted>) =>
+        Effect.gen(function* () {
+          const routed = config.routing;
+          if (routed === null) return yield* unavailable();
+          const held =
+            routed.mode === "tailnet-https"
+              ? yield* previewTailnetPorts.tailnetPorts(
+                  batch.map(({ viewer }) => viewer.preview.id),
+                )
+              : new Map<PreviewId, number>();
+          const current = yield* previews.byIds(batch.map(({ viewer }) => viewer.preview.id));
+          return batch.map(({ viewer, key }): PreviewRefusal | null =>
+            current.get(viewer.preview.id)?.worktreeId === viewer.preview.worktreeId &&
+            previewOriginOf(routed, {
+              label: viewer.preview.label,
+              tailnetPort: held.get(viewer.preview.id) ?? null,
+            }) === key.origin
+              ? null
+              : new PreviewNotFound(),
+          );
+        });
+
+      /** The rest of a pass: each stream stands while its grant does. */
+      const standing = (batch: ReadonlyArray<Admitted>) =>
+        Effect.map(grants.standing(batch.map(({ key }) => key)), (answers) =>
+          batch.map(({ key }, at): PreviewRefusal | null => {
+            const verdict = judge(answers[at] ?? null, key.previewId);
+            return verdict._tag === "Refused" ? verdict.refusal : null;
+          }),
+        );
+
+      const recheck = yield* makeAccessRecheck<Admitted, PreviewRefusal>({
+        name: "preview",
+        timing,
+        groupOf: ({ key }) => Redacted.value(key.grant),
+        known: moved,
+        standing,
+      });
+
+      // Each pass stamps every preview with a connection open; a close stamps its own preview
+      // unless this process stamped it within the last pass, so short requests cost no write each.
+      const lastStamped = new Map<PreviewId, number>();
+      const stampUsed = (ids: ReadonlyArray<PreviewId>) =>
+        Effect.gen(function* () {
+          if (config.routing?.mode !== "tailnet-https" || ids.length === 0) return;
+          const now = yield* Clock.currentTimeMillis;
+          for (const id of ids) lastStamped.set(id, now);
+          yield* previewTailnetPorts.touchTailnetPorts(ids);
+        }).pipe(
+          Effect.catchCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.logWarning("preview: a port's last use could not be stamped").pipe(
+                  Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+                ),
+          ),
+        );
+      const stampOpen = Effect.suspend(() => {
+        lastStamped.clear();
+        return stampUsed([...new Set(recheck.held().map(({ viewer }) => viewer.preview.id))]);
+      });
+      const stampClosed = (id: PreviewId) =>
+        Effect.gen(function* () {
+          const now = yield* Clock.currentTimeMillis;
+          const last = lastStamped.get(id);
+          if (last !== undefined && now - last < Duration.toMillis(timing.sweepEvery)) return;
+          yield* stampUsed([id]);
+        });
+
+      const withViewer = <E, R>(
+        request: { readonly origin: PreviewOrigin; readonly grant: PreviewGrantSecret | null },
+        write: (admitted: PreviewViewer) => Effect.Effect<undefined, E, R>,
+      ): Effect.Effect<
+        void,
+        E | PreviewRefusal | PreviewUnavailable | PreviewAccessEnded,
+        Exclude<R, Scope.Scope>
+      > =>
+        Effect.suspend(() => {
+          let opened: PreviewId | null = null;
+          return recheck
+            .hold({
+              admit: Effect.tap(admit(request), (first) =>
+                Effect.sync(() => {
+                  opened ??= first.viewer.preview.id;
+                }),
+              ),
+              use: (admitted) => Effect.scoped(write(admitted.viewer)),
+              stopped: (stop, during) =>
+                during === "admission"
+                  ? stop._tag === "Refused"
+                    ? stop.refusal
+                    : unavailable()
+                  : new PreviewAccessEnded({
+                      reason: stop._tag === "Refused" ? "access-ended" : "admission-unavailable",
+                    }),
+            })
+            .pipe(
+              Effect.ensuring(
+                Effect.suspend(() =>
+                  opened === null ? Effect.void : forkSealantBackground(stampClosed(opened), scope),
+                ),
+              ),
+            );
+        });
+
+      // A pass that stamps nothing leaves no trace (SLNT-1404).
+      yield* stampOpen.pipe(
+        Effect.delay(timing.sweepEvery),
+        Effect.forever,
+        quietWhenIdle,
+        Effect.forkScoped,
+      );
+      yield* grants
+        .cleanup()
+        .pipe(
+          survivePass("preview: grant cleanup failed; it runs again"),
+          Effect.repeat(Schedule.fixed(timing.cleanupEvery)),
+          quietWhenIdle,
+          Effect.forkScoped,
+        );
+      return { issueTicket, exchangeTicket, withViewer };
+    }),
+  );
+}
 
 export interface PreviewTiming extends RecheckTiming {
   readonly admissionDeadline: Duration.Input;
@@ -190,323 +513,3 @@ interface Admitted extends Admission {
   readonly viewer: PreviewViewer;
   readonly key: PreviewGrantKey;
 }
-
-export const PreviewIdentityLive: Layer.Layer<
-  PreviewIdentity,
-  Config.ConfigError,
-  | PreviewConfig
-  | PreviewGrantsRepo
-  | UpgradeTicketsRepo
-  | ProjectAccess
-  | EventBus
-  | PreviewTailnetPortsRepo
-  | PreviewsRepo
-> = Layer.effect(
-  PreviewIdentity,
-  Effect.gen(function* () {
-    const timing = yield* PreviewTimingConfig;
-    const config = yield* PreviewConfig;
-    const grants = yield* PreviewGrantsRepo;
-    const previewTailnetPorts = yield* PreviewTailnetPortsRepo;
-    const previews = yield* PreviewsRepo;
-    const tickets = yield* UpgradeTicketsRepo;
-    const access = yield* ProjectAccess;
-    const scope = yield* Effect.scope;
-
-    const unavailable = () => new PreviewUnavailable({ operation: "admit" });
-
-    const routing = Effect.suspend(() =>
-      config.routing === null
-        ? Effect.fail(new PreviewUnavailable({ operation: "address" }))
-        : Effect.succeed(config.routing),
-    );
-
-    /** The preview at `origin`, and its tailnet port when an admission renews it before serving. */
-    const previewAt = Effect.fnUntraced(function* (origin: PreviewOrigin) {
-      const routed = yield* routing;
-      const at = previewAtOrigin(routed, origin);
-      if (at === null) return yield* new PreviewNotFound();
-      const held = "label" in at ? null : yield* previewTailnetPorts.byTailnetPort(at.tailnetPort);
-      const preview =
-        "label" in at
-          ? yield* previews.byLabel(at.label).pipe(Effect.mapError(unavailable))
-          : (held?.preview ?? null);
-      if (preview === null || preview.state !== "kept") return yield* new PreviewNotFound();
-      const tailnetPort = "tailnetPort" in at ? at.tailnetPort : null;
-      if (previewOriginOf(routed, { label: preview.label, tailnetPort }) !== origin) {
-        return yield* new PreviewNotFound();
-      }
-      return { preview, renewPort: held?.renewDue === true ? tailnetPort : null };
-    });
-
-    const canSee = (signIn: SignIn, preview: KeptPreview) =>
-      access.projectAs(signIn, preview.projectId).pipe(
-        Effect.asVoid,
-        Effect.mapError(() => new PreviewNotFound()),
-      );
-
-    const admit = (request: {
-      readonly origin: PreviewOrigin;
-      readonly grant: PreviewGrantSecret | null;
-    }): Effect.Effect<Admitted, PreviewRefusal | PreviewUnavailable> =>
-      withinDeadline(
-        scope,
-        timing.admissionDeadline,
-        Effect.gen(function* () {
-          const { preview, renewPort } = yield* previewAt(request.origin);
-          if (request.grant === null) {
-            return yield* new PreviewNoIdentity({
-              reason: "missing-grant",
-              previewId: preview.id,
-            });
-          }
-          const key = { grant: request.grant, previewId: preview.id, origin: request.origin };
-          const [standing = null] = yield* grants
-            .standing([key])
-            .pipe(Effect.mapError(unavailable));
-          const verdict = judge(standing, preview.id);
-          if (verdict._tag === "Refused") return yield* Effect.fail(verdict.refusal);
-          if (
-            renewPort !== null &&
-            (yield* previewTailnetPorts.renewTailnetPort(renewPort, preview.id)) === "Moved"
-          ) {
-            return yield* new PreviewNoIdentity({ reason: "port-moved", previewId: preview.id });
-          }
-          return {
-            viewer: {
-              viewer: verdict.viewer,
-              credential: verdict.subject.credential,
-              preview,
-              origin: request.origin,
-            },
-            subject: verdict.subject,
-            key,
-            projectId: preview.projectId,
-            organizationId: verdict.viewer.organizationId,
-          };
-        }),
-      ).pipe(
-        Effect.flatMap(
-          Option.match({ onNone: () => Effect.fail(unavailable()), onSome: Effect.succeed }),
-        ),
-      );
-
-    /** A preview gets its port on the tailnet default when it is first opened, never sooner. */
-    const assignedPort = (
-      previewId: PreviewId,
-      ports: ReadonlyArray<number>,
-    ): Effect.Effect<number, PreviewNotFound | PreviewPoolFull | PreviewUnavailable> =>
-      Effect.gen(function* () {
-        const assignment = yield* previewTailnetPorts.assignTailnetPort(previewId, ports);
-        switch (assignment._tag) {
-          case "Assigned":
-            return assignment.port;
-          case "PoolFull":
-            return yield* new PreviewPoolFull({
-              size: assignment.size,
-              nextFreeAt: assignment.nextFreeAt,
-            });
-          case "Removed":
-            return yield* new PreviewNotFound();
-          case "ReservedOutsidePool":
-            return yield* new PreviewUnavailable({ operation: "address" });
-        }
-      });
-
-    const issueTicket = Effect.fnUntraced(function* (request: {
-      readonly previewId: PreviewId;
-      readonly opener: SignedInAccount;
-    }) {
-      const routed = yield* routing;
-      const preview = yield* previews.byId(request.previewId).pipe(Effect.mapError(unavailable));
-      if (preview === null || preview.state !== "kept") return yield* new PreviewNotFound();
-      yield* canSee(request.opener, preview);
-      const tailnetPort =
-        routed.mode === "tailnet-https" ? yield* assignedPort(preview.id, routed.ports) : null;
-      const origin = previewOriginOf(routed, { label: preview.label, tailnetPort });
-      if (origin === null) return yield* new PreviewUnavailable({ operation: "address" });
-      const minted = yield* tickets.mint({
-        userId: request.opener.userId,
-        credential: request.opener.credential,
-        target: "preview",
-        scope: previewTicketScope({ previewId: preview.id, origin }),
-      });
-      return { origin, ticket: Redacted.make(minted.ticket) };
-    });
-
-    /**
-     * A browser's first open of a preview on a port that held another one: the earlier preview's
-     * storage and cache at this origin are still the browser's (ADR 0017, decision 6).
-     */
-    const firstOnReusedPort = (
-      preview: KeptPreview,
-      origin: PreviewOrigin,
-      presented: PreviewGrantSecret | null,
-    ) =>
-      Effect.gen(function* () {
-        const routed = yield* routing;
-        const at = previewAtOrigin(routed, origin);
-        if (at === null || !("tailnetPort" in at)) return false;
-        if (!(yield* previewTailnetPorts.tailnetPortReused(at.tailnetPort, preview.id)))
-          return false;
-        if (presented === null) return true;
-        const [standing = null] = yield* grants
-          .standing([{ grant: presented, previewId: preview.id, origin }])
-          .pipe(Effect.mapError(unavailable));
-        return judge(standing, preview.id)._tag === "Refused";
-      });
-
-    const exchangeTicket = Effect.fn("PreviewIdentity.exchangeTicket")(function* (request: {
-      readonly origin: PreviewOrigin;
-      readonly ticket: Redacted.Redacted;
-      readonly presented: PreviewGrantSecret | null;
-    }) {
-      const { preview } = yield* previewAt(request.origin);
-      const spent = yield* tickets.consume({
-        ticket: Redacted.value(request.ticket),
-        target: "preview",
-        scope: previewTicketScope({ previewId: preview.id, origin: request.origin }),
-      });
-      if (spent === null) {
-        return yield* new PreviewNoIdentity({ reason: "invalid-ticket", previewId: preview.id });
-      }
-      if (spent.credential === null) {
-        return yield* new PreviewNoIdentity({
-          reason: "credential-required",
-          previewId: preview.id,
-        });
-      }
-      yield* canSee({ userId: spent.userId, credential: spent.credential }, preview);
-      const clearSiteData = yield* firstOnReusedPort(preview, request.origin, request.presented);
-      const grant = yield* grants
-        .create({
-          subject: { userId: spent.userId, credential: spent.credential },
-          previewId: preview.id,
-          origin: request.origin,
-        })
-        .pipe(Effect.mapError(unavailable));
-      return { origin: request.origin, grant, clearSiteData };
-    });
-
-    /** A switched target or moved address ends the old stream before any grant is read. */
-    const moved = (batch: ReadonlyArray<Admitted>) =>
-      Effect.gen(function* () {
-        const routed = config.routing;
-        if (routed === null) return yield* unavailable();
-        const held =
-          routed.mode === "tailnet-https"
-            ? yield* previewTailnetPorts.tailnetPorts(batch.map(({ viewer }) => viewer.preview.id))
-            : new Map<PreviewId, number>();
-        const current = yield* previews.byIds(batch.map(({ viewer }) => viewer.preview.id));
-        return batch.map(({ viewer, key }): PreviewRefusal | null =>
-          current.get(viewer.preview.id)?.worktreeId === viewer.preview.worktreeId &&
-          previewOriginOf(routed, {
-            label: viewer.preview.label,
-            tailnetPort: held.get(viewer.preview.id) ?? null,
-          }) === key.origin
-            ? null
-            : new PreviewNotFound(),
-        );
-      });
-
-    /** The rest of a pass: each stream stands while its grant does. */
-    const standing = (batch: ReadonlyArray<Admitted>) =>
-      Effect.map(grants.standing(batch.map(({ key }) => key)), (answers) =>
-        batch.map(({ key }, at): PreviewRefusal | null => {
-          const verdict = judge(answers[at] ?? null, key.previewId);
-          return verdict._tag === "Refused" ? verdict.refusal : null;
-        }),
-      );
-
-    const recheck = yield* makeAccessRecheck<Admitted, PreviewRefusal>({
-      name: "preview",
-      timing,
-      groupOf: ({ key }) => Redacted.value(key.grant),
-      known: moved,
-      standing,
-    });
-
-    // Each pass stamps every preview with a connection open; a close stamps its own preview
-    // unless this process stamped it within the last pass, so short requests cost no write each.
-    const lastStamped = new Map<PreviewId, number>();
-    const stampUsed = (ids: ReadonlyArray<PreviewId>) =>
-      Effect.gen(function* () {
-        if (config.routing?.mode !== "tailnet-https" || ids.length === 0) return;
-        const now = yield* Clock.currentTimeMillis;
-        for (const id of ids) lastStamped.set(id, now);
-        yield* previewTailnetPorts.touchTailnetPorts(ids);
-      }).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.logWarning("preview: a port's last use could not be stamped").pipe(
-                Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-              ),
-        ),
-      );
-    const stampOpen = Effect.suspend(() => {
-      lastStamped.clear();
-      return stampUsed([...new Set(recheck.held().map(({ viewer }) => viewer.preview.id))]);
-    });
-    const stampClosed = (id: PreviewId) =>
-      Effect.gen(function* () {
-        const now = yield* Clock.currentTimeMillis;
-        const last = lastStamped.get(id);
-        if (last !== undefined && now - last < Duration.toMillis(timing.sweepEvery)) return;
-        yield* stampUsed([id]);
-      });
-
-    const withViewer = <E, R>(
-      request: { readonly origin: PreviewOrigin; readonly grant: PreviewGrantSecret | null },
-      write: (admitted: PreviewViewer) => Effect.Effect<undefined, E, R>,
-    ): Effect.Effect<
-      void,
-      E | PreviewRefusal | PreviewUnavailable | PreviewAccessEnded,
-      Exclude<R, Scope.Scope>
-    > =>
-      Effect.suspend(() => {
-        let opened: PreviewId | null = null;
-        return recheck
-          .hold({
-            admit: Effect.tap(admit(request), (first) =>
-              Effect.sync(() => {
-                opened ??= first.viewer.preview.id;
-              }),
-            ),
-            use: (admitted) => Effect.scoped(write(admitted.viewer)),
-            stopped: (stop, during) =>
-              during === "admission"
-                ? stop._tag === "Refused"
-                  ? stop.refusal
-                  : unavailable()
-                : new PreviewAccessEnded({
-                    reason: stop._tag === "Refused" ? "access-ended" : "admission-unavailable",
-                  }),
-          })
-          .pipe(
-            Effect.ensuring(
-              Effect.suspend(() =>
-                opened === null ? Effect.void : forkSealantBackground(stampClosed(opened), scope),
-              ),
-            ),
-          );
-      });
-
-    // A pass that stamps nothing leaves no trace (SLNT-1404).
-    yield* stampOpen.pipe(
-      Effect.delay(timing.sweepEvery),
-      Effect.forever,
-      quietWhenIdle,
-      Effect.forkScoped,
-    );
-    yield* grants
-      .cleanup()
-      .pipe(
-        survivePass("preview: grant cleanup failed; it runs again"),
-        Effect.repeat(Schedule.fixed(timing.cleanupEvery)),
-        quietWhenIdle,
-        Effect.forkScoped,
-      );
-    return { issueTicket, exchangeTicket, withViewer };
-  }),
-);

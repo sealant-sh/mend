@@ -42,7 +42,35 @@ export class SessionPages extends Context.Service<
       | SessionPageStorageError
     >;
   }
->()("@mend/sessions/SessionPages") {}
+>()("@mend/sessions/SessionPages") {
+  static readonly layer: Layer.Layer<SessionPages, never, SessionPagesRepo> = Layer.effect(
+    SessionPages,
+    Effect.gen(function* () {
+      const repo = yield* SessionPagesRepo;
+      const checkWorker = yield* PageCheckWorker;
+
+      const publish = Effect.fn("SessionPages.publish")(function* (
+        caller: Caller,
+        page: PageInput,
+      ) {
+        yield* checkPageOnWorker(checkWorker, page);
+        const callKey = caller.callKey ?? `unkeyed:${crypto.randomUUID()}`;
+        const row = yield* repo.publish({
+          sessionId: caller.sessionId,
+          callKey,
+          accountId: caller.accountId,
+          agentProcessId: caller.agentProcess?.id ?? null,
+          html: page.html,
+          title: page.title.trim() || "Page",
+          height: clampPageHeight(page.height),
+        });
+        return pageRefOf(row);
+      });
+
+      return { publish };
+    }),
+  );
+}
 
 /** How long one page's check may run. parse5 is superlinear on deep nesting and long attribute lists. */
 export const PAGE_CHECK_DEADLINE = Duration.seconds(2);
@@ -103,28 +131,3 @@ const checkPageOnWorker = (worker: URL, page: PageInput): Effect.Effect<void, Pa
         ),
     }),
   );
-
-export const SessionPagesLive: Layer.Layer<SessionPages, never, SessionPagesRepo> = Layer.effect(
-  SessionPages,
-  Effect.gen(function* () {
-    const repo = yield* SessionPagesRepo;
-    const checkWorker = yield* PageCheckWorker;
-
-    const publish = Effect.fn("SessionPages.publish")(function* (caller: Caller, page: PageInput) {
-      yield* checkPageOnWorker(checkWorker, page);
-      const callKey = caller.callKey ?? `unkeyed:${crypto.randomUUID()}`;
-      const row = yield* repo.publish({
-        sessionId: caller.sessionId,
-        callKey,
-        accountId: caller.accountId,
-        agentProcessId: caller.agentProcess?.id ?? null,
-        html: page.html,
-        title: page.title.trim() || "Page",
-        height: clampPageHeight(page.height),
-      });
-      return pageRefOf(row);
-    });
-
-    return { publish };
-  }),
-);

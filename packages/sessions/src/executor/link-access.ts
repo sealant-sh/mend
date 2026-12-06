@@ -51,18 +51,6 @@ export interface ExecutorLinkAccessShape {
   >;
 }
 
-export class ExecutorLinkAccess extends Context.Service<
-  ExecutorLinkAccess,
-  ExecutorLinkAccessShape
->()("@mend/sessions/executor/ExecutorLinkAccess") {}
-
-type LinkAccessNeeds =
-  | MendRunExecutor
-  | ExecutorTransport
-  | SecretCipher
-  | ExecutorConfigurationsRepo
-  | ExecutorLinksRepo;
-
 const makeExecutorLinkAccess: Effect.Effect<ExecutorLinkAccessShape, never, LinkAccessNeeds> =
   Effect.gen(function* () {
     const executorConfigurations = yield* ExecutorConfigurationsRepo;
@@ -146,6 +134,20 @@ const makeExecutorLinkAccess: Effect.Effect<ExecutorLinkAccessShape, never, Link
     return { requireConfiguration, addressOf, seal, unseal, fresh };
   });
 
-/** Shared by the organization's link, its services and a session's calls: one per graph. */
-export const ExecutorLinkAccessLive: Layer.Layer<ExecutorLinkAccess, never, LinkAccessNeeds> =
-  Layer.effect(ExecutorLinkAccess, makeExecutorLinkAccess);
+export class ExecutorLinkAccess extends Context.Service<
+  ExecutorLinkAccess,
+  ExecutorLinkAccessShape
+>()("@mend/sessions/executor/ExecutorLinkAccess") {
+  /** Shared by the organization's link, its services and a session's calls: one per graph. */
+  static readonly layer: Layer.Layer<ExecutorLinkAccess, never, LinkAccessNeeds> = Layer.effect(
+    ExecutorLinkAccess,
+    makeExecutorLinkAccess,
+  );
+}
+
+type LinkAccessNeeds =
+  | MendRunExecutor
+  | ExecutorTransport
+  | SecretCipher
+  | ExecutorConfigurationsRepo
+  | ExecutorLinksRepo;

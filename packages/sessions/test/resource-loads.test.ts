@@ -22,7 +22,7 @@ import { Effect, Fiber, Layer, Logger, ManagedRuntime, Redacted, Stream } from "
 import { describe, expect, it } from "vitest";
 
 import { loadNames } from "../src/resources/load-ops.ts";
-import { ResourceLoads, ResourceLoadsLive } from "../src/resources/loads.ts";
+import { ResourceLoads } from "../src/resources/loads.ts";
 import { ResourceRuntime } from "../src/resources/runtime.ts";
 
 const projectId = ProjectId.make("load-project");
@@ -153,7 +153,7 @@ const world = (
     Layer.mock(OrganizationMembersRepo, {}),
   );
   const runtime = ManagedRuntime.make(
-    ResourceLoadsLive.pipe(
+    ResourceLoads.layer.pipe(
       Layer.provide(deps),
       Layer.provide(
         Logger.layer([Logger.make((event) => logs.push(Logger.formatJson.log(event)))]),

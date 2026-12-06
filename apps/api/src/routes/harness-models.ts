@@ -8,6 +8,6 @@ import { HttpApiBuilder } from "effect/http-api";
  * signed-in account: which models a harness takes is a fact about the machine, not about a person
  * or a project.
  */
-export const HarnessModelsGroupLive = HttpApiBuilder.group(MendApi, "harnessModels", (handlers) =>
+export const HarnessModelsHandlers = HttpApiBuilder.group(MendApi, "harnessModels", (handlers) =>
   handlers.handle("list", () => Effect.flatMap(HarnessModelsRepo, (repo) => repo.list())),
 );

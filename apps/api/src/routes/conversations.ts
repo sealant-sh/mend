@@ -5,7 +5,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { signInOf } from "../access.ts";
 import { ConversationImport } from "../conversation-import.ts";
 
-export const ConversationsGroupLive = HttpApiBuilder.group(MendApi, "conversations", (handlers) =>
+export const ConversationsHandlers = HttpApiBuilder.group(MendApi, "conversations", (handlers) =>
   handlers
     .handle("lookup", ({ params, query }) =>
       Effect.gen(function* () {

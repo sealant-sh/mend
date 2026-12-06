@@ -173,5 +173,5 @@ const make: Effect.Effect<
 });
 
 /** Recording and RTC consume the same ScreenVideoSource instance in the HTTP process. */
-export const ScreenRecorderLive: Layer.Layer<ScreenRecorder, never, Screens | ScreenVideoSource> =
+export const ScreenRecorderLayer: Layer.Layer<ScreenRecorder, never, Screens | ScreenVideoSource> =
   Layer.effect(ScreenRecorder, make);

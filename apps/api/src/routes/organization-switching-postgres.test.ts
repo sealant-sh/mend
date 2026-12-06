@@ -40,18 +40,18 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { ProjectAccessLive } from "../access.ts";
+import { ProjectAccess } from "../access.ts";
 import { ConnectionRegistry } from "../connections.ts";
-import { MemberRemovalLive } from "../member-removal.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
+import { MemberRemoval } from "../member-removal.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
-import { OperatorGroupLive } from "./operator.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
+import { OperatorHandlers } from "./operator.ts";
 import {
-  AccountOrganizationsGroupLive,
-  InvitationsGroupLive,
-  OrganizationGroupLive,
+  AccountOrganizationsHandlers,
+  InvitationsHandlers,
+  OrganizationHandlers,
 } from "./organization.ts";
 
 const postgres = postgresTestConfig();
@@ -185,7 +185,7 @@ const repos = Layer.mergeAll(
   ),
 ).pipe(Layer.provideMerge(databaseLayer));
 
-const dependencies = Layer.mergeAll(ProjectAccessLive, MemberRemovalLive, authLayer).pipe(
+const dependencies = Layer.mergeAll(ProjectAccess.layer, MemberRemoval.layer, authLayer).pipe(
   Layer.provideMerge(Layer.mergeAll(repos, recorded)),
 );
 
@@ -199,15 +199,15 @@ const apiLayerWith = (auth: Auth["Service"]) =>
   HttpApiBuilder.layer(api).pipe(
     Layer.provide(
       Layer.mergeAll(
-        OrganizationGroupLive,
-        AccountOrganizationsGroupLive,
-        InvitationsGroupLive,
-        OperatorGroupLive,
+        OrganizationHandlers,
+        AccountOrganizationsHandlers,
+        InvitationsHandlers,
+        OperatorHandlers,
       ),
     ),
-    Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(Layer.succeed(Auth, auth)))),
+    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(Layer.succeed(Auth, auth)))),
     Layer.provide(HttpServer.layerServices),
-    Layer.provide(RemovalFenceLive),
+    Layer.provide(RemovalFenceLayer),
   );
 
 let runtime: ManagedRuntime.ManagedRuntime<

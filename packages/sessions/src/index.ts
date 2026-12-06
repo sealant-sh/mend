@@ -114,6 +114,7 @@ export * from "./follow-up-delivery.ts";
 export * from "./git-transport.ts";
 export * from "./git-policy.ts";
 export * from "./access-policy.ts";
+export * from "./access-policy-layers.ts";
 export * from "./access-policy-enforcement.ts";
 export * from "./workspace-git-hooks.ts";
 export * from "./harness-state.ts";
@@ -140,7 +141,7 @@ export {
   type WatchEnd,
   type Watcher,
 } from "./screen/viewer.ts";
-export { ScreenWorkerModule, ScreenWorkersLive } from "./screen/screen-workers.ts";
+export { ScreenWorkerModule, ScreenWorkers } from "./screen/screen-workers.ts";
 export * from "./forward-node.ts";
 export * from "./service-host.ts";
 export * from "./service-launch.ts";
@@ -151,12 +152,14 @@ export * from "./setup.ts";
 export * from "./session-socket.ts";
 export * from "./session-channel.ts";
 export * from "./executor-sockets.ts";
+export * from "./launch-executor-sockets.ts";
 export { SCRIPT_TRANSPORT_PRELUDE } from "./script-transport.ts";
 export * from "./run-eligibility.ts";
 export { mergeTextUnion } from "./agent-memory.ts";
 export { codexDatabaseHolds, mergeCodexDatabases } from "./codex-memory.ts";
 export * from "./harness-layout-steps.ts";
 export * from "./workspace-caller.ts";
+export * from "./workspace-creator-platform.ts";
 export * from "./mend-mcp/index.ts";
 export * from "./executor/call-relay.ts";
 export * from "./executor/executor.ts";
@@ -174,8 +177,4 @@ export * from "./resources/removal.ts";
 
 export * from "./resources/status-reads.ts";
 
-export {
-  readWorktreeTables,
-  ResourceTableReads,
-  ResourceTableReadsLive,
-} from "./resources/worktree-tables.ts";
+export { readWorktreeTables, ResourceTableReads } from "./resources/worktree-tables.ts";

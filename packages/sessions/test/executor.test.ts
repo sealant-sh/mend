@@ -27,13 +27,11 @@ import { McpSchema } from "effect/ai";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from "vitest";
 
-import { ExecutorCallRelay, ExecutorCallRelayLive } from "../src/executor/call-relay.ts";
+import { ExecutorCallRelay } from "../src/executor/call-relay.ts";
 import {
   executorObservations,
   OrganizationExecutor,
-  OrganizationExecutorLive,
   OrganizationExecutorServices,
-  OrganizationExecutorServicesLive,
 } from "../src/executor/executor.ts";
 import { MendRunExecutor } from "../src/executor/mend-run.ts";
 import {
@@ -163,9 +161,9 @@ const transport = Layer.succeed(ExecutorTransport, {
     }),
 });
 const services = Layer.mergeAll(
-  OrganizationExecutorLive,
-  OrganizationExecutorServicesLive,
-  ExecutorCallRelayLive,
+  OrganizationExecutor.layer,
+  OrganizationExecutorServices.layer,
+  ExecutorCallRelay.layer,
 ).pipe(
   Layer.provide(
     Layer.succeed(MendRunExecutor, {

@@ -35,7 +35,37 @@ export const NO_GITHUB_IDENTITY =
 export class GithubIdentity extends Context.Service<
   GithubIdentity,
   { readonly forCaller: () => Effect.Effect<GithubAuthority, never, CurrentUser> }
->()("@mend/api/GithubIdentity") {}
+>()("@mend/api/GithubIdentity") {
+  static readonly layer: Layer.Layer<
+    GithubIdentity,
+    never,
+    TenancyConfig | InstanceRolesRepo | SealantClients
+  > = Layer.effect(
+    GithubIdentity,
+    Effect.gen(function* () {
+      const tenancy = yield* TenancyConfig;
+      const roles = yield* InstanceRolesRepo;
+      const clients = yield* SealantClients;
+      const forCaller = Effect.fnUntraced(function* () {
+        const caller = yield* CurrentUser;
+        // A platform that can't be read counts as no connected login: the host rule still answers.
+        const accounts = yield* clients
+          .connectedAccounts(caller.user.id)
+          .list()
+          .pipe(
+            Effect.tapError((error) =>
+              Effect.logInfo("github: the caller's connected accounts could not be read").pipe(
+                Effect.annotateLogs({ error: error.message }),
+              ),
+            ),
+            Effect.orElseSucceed((): ReadonlyArray<ConnectedAccount> => []),
+          );
+        return githubAuthority(tenancy.mode, yield* roles.isOperator(caller.user.id), accounts);
+      });
+      return { forCaller };
+    }),
+  );
+}
 
 /** The login a connected GitHub account names: gh's account name, as the platform records it. */
 export const loginOf = (account: ConnectedAccount): string | null => {
@@ -61,33 +91,3 @@ export const githubAuthority = (
   if (own !== undefined) return { kind: "caller", login: loginOf(own), hostGh };
   return hostGh ? { kind: "host-gh" } : { kind: "none", detail: NO_GITHUB_IDENTITY };
 };
-
-export const GithubIdentityLive: Layer.Layer<
-  GithubIdentity,
-  never,
-  TenancyConfig | InstanceRolesRepo | SealantClients
-> = Layer.effect(
-  GithubIdentity,
-  Effect.gen(function* () {
-    const tenancy = yield* TenancyConfig;
-    const roles = yield* InstanceRolesRepo;
-    const clients = yield* SealantClients;
-    const forCaller = Effect.fnUntraced(function* () {
-      const caller = yield* CurrentUser;
-      // A platform that can't be read counts as no connected login: the host rule still answers.
-      const accounts = yield* clients
-        .connectedAccounts(caller.user.id)
-        .list()
-        .pipe(
-          Effect.tapError((error) =>
-            Effect.logInfo("github: the caller's connected accounts could not be read").pipe(
-              Effect.annotateLogs({ error: error.message }),
-            ),
-          ),
-          Effect.orElseSucceed((): ReadonlyArray<ConnectedAccount> => []),
-        );
-      return githubAuthority(tenancy.mode, yield* roles.isOperator(caller.user.id), accounts);
-    });
-    return { forCaller };
-  }),
-);

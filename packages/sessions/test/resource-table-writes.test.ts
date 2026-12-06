@@ -12,8 +12,8 @@ import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { afterEach, describe, expect } from "vitest";
 
-import { ResourceTableWrites, ResourceTableWritesLive } from "../src/resources/append-table.ts";
-import { ResourceTableReads, ResourceTableReadsLive } from "../src/resources/worktree-tables.ts";
+import { ResourceTableWrites } from "../src/resources/append-table.ts";
+import { ResourceTableReads } from "../src/resources/worktree-tables.ts";
 import { SessionRepository } from "../src/session-repository.ts";
 import { WorktreeReads, WORKTREE_STAMP } from "../src/worktree-reads.ts";
 import { execAnswer } from "./fake-workspace.ts";
@@ -155,7 +155,7 @@ const withWrites = <A, E>(
     readFile: () =>
       Effect.succeed({ value: null, stamp: { ...WORKTREE_STAMP, source: "capture", captureN: 1 } }),
   });
-  const testLayer = Layer.merge(ResourceTableWritesLive, ResourceTableReadsLive).pipe(
+  const testLayer = Layer.merge(ResourceTableWrites.layer, ResourceTableReads.layer).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(SessionRepository, {

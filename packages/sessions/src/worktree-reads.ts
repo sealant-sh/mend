@@ -328,144 +328,376 @@ export class WorktreeReads extends Context.Service<
       worktreeId: WorktreeId,
     ) => Effect.Effect<Stamped<PathsBeyondGit> | null>;
   }
->()("@mend/sessions/WorktreeReads") {}
-
-// ─── Co-located ─────────────────────────────────────────────────────────────
-
-export const WorktreeReadsColocatedLive: Layer.Layer<
-  WorktreeReads,
-  never,
-  StoreServices | WorktreesRepo | RawBlobCache | ProjectsRepo
-> = Layer.effect(
-  WorktreeReads,
-  Effect.gen(function* () {
-    const storeRepositories = yield* StoreRepositories;
-    const storeReads = yield* StoreReads;
-    const projects = yield* ProjectsRepo;
-    const worktrees = yield* WorktreesRepo;
-    const rawFiles = yield* rawFilesOf;
-    const pathOf = (projectId: ProjectId, worktreeId: WorktreeId) =>
-      Effect.gen(function* () {
-        const project = yield* projects.byId(projectId);
-        const worktree = yield* worktrees.byId(worktreeId);
-        return worktreePathOf(project.storePath, worktree.directory);
-      });
-    const stamped = <A>(value: A): Stamped<A> => ({ value, stamp: WORKTREE_STAMP });
-    return {
-      listBranches: (projectId, worktreeId) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) =>
-            storeRepositories.listBranches(dir, { localOnly: true, includeSessionBranches: true }),
-          ),
-          Effect.map(stamped),
-        ),
-      openDefaultBranchRawFile: (projectId, target) =>
+>()("@mend/sessions/WorktreeReads") {
+  // ─── Co-located ─────────────────────────────────────────────────────────────
+  static readonly layerColocated: Layer.Layer<
+    WorktreeReads,
+    never,
+    StoreServices | WorktreesRepo | RawBlobCache | ProjectsRepo
+  > = Layer.effect(
+    WorktreeReads,
+    Effect.gen(function* () {
+      const storeRepositories = yield* StoreRepositories;
+      const storeReads = yield* StoreReads;
+      const projects = yield* ProjectsRepo;
+      const worktrees = yield* WorktreesRepo;
+      const rawFiles = yield* rawFilesOf;
+      const pathOf = (projectId: ProjectId, worktreeId: WorktreeId) =>
         Effect.gen(function* () {
           const project = yield* projects.byId(projectId);
-          const branches = yield* storeRepositories.listBranches(project.storePath);
-          const branch = branches.find((row) => row.name === project.defaultBranch);
-          if (branch === undefined) return yield* new RawReadError({ reason: "missing" });
-          const commit = yield* parseImmutableTree(branch.sha);
-          return yield* rawFiles(
-            { project: projectId, name: { kind: "commit", commit }, ...target },
-            Effect.succeed({ repository: project.storePath, tree: commit }),
-          );
-        }).pipe(
-          Effect.catchTags({
-            GitError: () => Effect.fail(new RawReadError({ reason: "missing" })),
-            ProjectNotFoundError: () => Effect.fail(new RawReadError({ reason: "missing" })),
-          }),
-        ),
-      readDefaultBranchFile: (projectId, relative, maxBytes) =>
-        Effect.gen(function* () {
-          const project = yield* projects.byId(projectId);
-          return stamped(
-            yield* readDefaultBranchBlob(
-              { repositories: storeRepositories, reads: storeReads },
-              project,
-              relative,
-              maxBytes,
+          const worktree = yield* worktrees.byId(worktreeId);
+          return worktreePathOf(project.storePath, worktree.directory);
+        });
+      const stamped = <A>(value: A): Stamped<A> => ({ value, stamp: WORKTREE_STAMP });
+      return {
+        listBranches: (projectId, worktreeId) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) =>
+              storeRepositories.listBranches(dir, {
+                localOnly: true,
+                includeSessionBranches: true,
+              }),
             ),
-          );
-        }),
-      diffWorktree: (projectId, worktreeId, base) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => storeReads.diffWorktree(dir, base)),
-          Effect.map(stamped),
-        ),
-      changedFiles: (projectId, worktreeId, base) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => storeReads.changedFiles(dir, base, null)),
-          Effect.map(stamped),
-        ),
-      diffRange: (projectId, worktreeId, a, b, options) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => storeReads.diffRange(dir, a, b, options)),
-          Effect.map(stamped),
-        ),
-      diffFileFacts: (projectId, worktreeId, a, b, options) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => storeReads.diffFileFacts(dir, a, b, options)),
-          Effect.map(stamped),
-        ),
-      diffFileFactsBounded: (projectId, worktreeId, a, b, options) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => storeReads.diffFileFactsBounded(dir, a, b, options)),
-          Effect.map(stamped),
-        ),
-      worktreeMatchesCommit: (projectId, worktreeId, commit) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => storeReads.worktreeMatchesCommit(dir, commit)),
-          Effect.map(stamped),
-        ),
-      listWorktreeFiles: (projectId, worktreeId, limit, after) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => storeReads.listWorktreeFiles(dir, limit, after)),
-          Effect.map(stamped),
-        ),
-      openRawFile: (projectId, worktreeId, target) =>
+            Effect.map(stamped),
+          ),
+        openDefaultBranchRawFile: (projectId, target) =>
+          Effect.gen(function* () {
+            const project = yield* projects.byId(projectId);
+            const branches = yield* storeRepositories.listBranches(project.storePath);
+            const branch = branches.find((row) => row.name === project.defaultBranch);
+            if (branch === undefined) return yield* new RawReadError({ reason: "missing" });
+            const commit = yield* parseImmutableTree(branch.sha);
+            return yield* rawFiles(
+              { project: projectId, name: { kind: "commit", commit }, ...target },
+              Effect.succeed({ repository: project.storePath, tree: commit }),
+            );
+          }).pipe(
+            Effect.catchTags({
+              GitError: () => Effect.fail(new RawReadError({ reason: "missing" })),
+              ProjectNotFoundError: () => Effect.fail(new RawReadError({ reason: "missing" })),
+            }),
+          ),
+        readDefaultBranchFile: (projectId, relative, maxBytes) =>
+          Effect.gen(function* () {
+            const project = yield* projects.byId(projectId);
+            return stamped(
+              yield* readDefaultBranchBlob(
+                { repositories: storeRepositories, reads: storeReads },
+                project,
+                relative,
+                maxBytes,
+              ),
+            );
+          }),
+        diffWorktree: (projectId, worktreeId, base) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) => storeReads.diffWorktree(dir, base)),
+            Effect.map(stamped),
+          ),
+        changedFiles: (projectId, worktreeId, base) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) => storeReads.changedFiles(dir, base, null)),
+            Effect.map(stamped),
+          ),
+        diffRange: (projectId, worktreeId, a, b, options) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) => storeReads.diffRange(dir, a, b, options)),
+            Effect.map(stamped),
+          ),
+        diffFileFacts: (projectId, worktreeId, a, b, options) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) => storeReads.diffFileFacts(dir, a, b, options)),
+            Effect.map(stamped),
+          ),
+        diffFileFactsBounded: (projectId, worktreeId, a, b, options) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) => storeReads.diffFileFactsBounded(dir, a, b, options)),
+            Effect.map(stamped),
+          ),
+        worktreeMatchesCommit: (projectId, worktreeId, commit) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) => storeReads.worktreeMatchesCommit(dir, commit)),
+            Effect.map(stamped),
+          ),
+        listWorktreeFiles: (projectId, worktreeId, limit, after) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) => storeReads.listWorktreeFiles(dir, limit, after)),
+            Effect.map(stamped),
+          ),
+        openRawFile: (projectId, worktreeId, target) =>
+          Effect.gen(function* () {
+            const view = target.view;
+            if (view?.kind === "capture") return yield* new RawReadError({ reason: "missing" });
+            if (view?.kind === "checkpoint") {
+              const project = yield* projects
+                .byId(projectId)
+                .pipe(Effect.mapError(() => new RawReadError({ reason: "missing" })));
+              const commit = yield* parseImmutableTree(view.commit);
+              const file: RawBlobTarget = {
+                project: projectId,
+                name: { kind: "commit", commit },
+                path: target.path,
+                within: target.within,
+              };
+              return yield* rawFiles(
+                file,
+                Effect.succeed({ repository: project.storePath, tree: commit }),
+              );
+            }
+            const dir = yield* pathOf(projectId, worktreeId).pipe(
+              Effect.mapError(() => new RawReadError({ reason: "missing" })),
+            );
+            return yield* storeReads.openRawWorktreeFile(dir, target.path, target.within);
+          }),
+        readFile: (projectId, worktreeId, relative, at, maxBytes) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) =>
+              at === null
+                ? storeReads.readWorktreeFile(dir, relative, maxBytes)
+                : storeReads.readBlob(dir, at, relative, maxBytes),
+            ),
+            Effect.map(stamped),
+          ),
+        searchFiles: (projectId, worktreeId, query, limit) =>
+          pathOf(projectId, worktreeId).pipe(
+            Effect.flatMap((dir) => storeReads.grep(dir, null, query, limit)),
+            Effect.map(stamped),
+          ),
+        pathsBeyondGit: () => Effect.succeed(null),
+      };
+    }),
+  );
+
+  static readonly layerCaptured: Layer.Layer<
+    WorktreeReads,
+    never,
+    | BlobStore
+    | GitOpsRunner
+    | StoreRefsRepo
+    | RawBlobCache
+    | CaptureChainsRepo
+    | CaptureRetentionRepo
+    | ProjectsRepo
+  > = Layer.effect(
+    WorktreeReads,
+    Effect.gen(function* () {
+      const captureChains = yield* CaptureChainsRepo;
+      const captureRetention = yield* CaptureRetentionRepo;
+      const projects = yield* ProjectsRepo;
+      // The project's store holds the default branch; a composition without one reads none.
+      const store = Option.all({
+        repositories: yield* Effect.serviceOption(StoreRepositories),
+        reads: yield* Effect.serviceOption(StoreReads),
+      });
+      const blobs = yield* BlobStore;
+      const runner = yield* GitOpsRunner;
+      const refs = yield* StoreRefsRepo;
+      /** Per capture: a capture never changes, so its count is read once. */
+      const beyondGit = new Map<string, PathsBeyondGit>();
+      const BEYOND_GIT_CACHE = 256;
+      const prepared = (projectId: ProjectId, worktreeId: WorktreeId, exactHead = false) =>
+        ensureCaptureCache(projectId, worktreeId, undefined, exactHead).pipe(
+          Effect.provideService(CaptureChainsRepo, captureChains),
+          Effect.provideService(CaptureRetentionRepo, captureRetention),
+          Effect.provideService(BlobStore, blobs),
+          Effect.provideService(GitOpsRunner, runner),
+          Effect.provideService(StoreRefsRepo, refs),
+        );
+      const rawFiles = yield* rawFilesOf;
+      const restores = yield* Semaphore.make((yield* RawCacheLimits).restores);
+      /**
+       * Where Git finds `file`. The runner cache is restored on every preparation, never kept: the
+       * runner prunes a project's repository when others need the room.
+       */
+      const rawSource = (
+        projectId: ProjectId,
+        worktreeId: WorktreeId,
+        head: CaptureRow,
+        file: RawBlobTarget,
+      ): Effect.Effect<RawTreeSource, RawReadError> =>
         Effect.gen(function* () {
-          const view = target.view;
-          if (view?.kind === "capture") return yield* new RawReadError({ reason: "missing" });
-          if (view?.kind === "checkpoint") {
-            const project = yield* projects
-              .byId(projectId)
-              .pipe(Effect.mapError(() => new RawReadError({ reason: "missing" })));
-            const commit = yield* parseImmutableTree(view.commit);
+          const ready = yield* restoreCapture(projectId, worktreeId, head, true);
+          if (file.name.kind === "commit")
+            return { repository: ready.cache.path, tree: file.name.commit };
+          // The files' bytes as they stood, before clean, LFS and line-ending filters.
+          const tree = yield* runner.resolve(
+            ready.cache,
+            rawTreeOf(ready.manifest.sections.git) ?? ready.manifest.sections.git.head,
+          );
+          return { repository: ready.cache.path, tree: yield* parseImmutableTree(tree) };
+        }).pipe(
+          Effect.provideService(CaptureChainsRepo, captureChains),
+          Effect.provideService(CaptureRetentionRepo, captureRetention),
+          Effect.provideService(BlobStore, blobs),
+          Effect.provideService(GitOpsRunner, runner),
+          Effect.provideService(StoreRefsRepo, refs),
+          Effect.mapError(() => new RawReadError({ reason: "missing" })),
+          restores.withPermits(1),
+        );
+      return {
+        listBranches: (projectId, worktreeId) =>
+          prepared(projectId, worktreeId, true).pipe(
+            Effect.flatMap((ready) =>
+              runner
+                .listBranches(ready.cache, { localOnly: true, includeSessionBranches: true })
+                .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
+            ),
+          ),
+        openDefaultBranchRawFile: (projectId, target) =>
+          Effect.gen(function* () {
+            if (Option.isNone(store)) return yield* new RawReadError({ reason: "missing" });
+            const project = yield* projects.byId(projectId);
+            const branches = yield* store.value.repositories.listBranches(project.storePath);
+            const branch = branches.find((row) => row.name === project.defaultBranch);
+            if (branch === undefined) return yield* new RawReadError({ reason: "missing" });
+            const commit = yield* parseImmutableTree(branch.sha);
+            return yield* rawFiles(
+              { project: projectId, name: { kind: "commit", commit }, ...target },
+              Effect.succeed({ repository: project.storePath, tree: commit }),
+            );
+          }).pipe(
+            Effect.catchTags({
+              GitError: () => Effect.fail(new RawReadError({ reason: "missing" })),
+              ProjectNotFoundError: () => Effect.fail(new RawReadError({ reason: "missing" })),
+            }),
+          ),
+        readDefaultBranchFile: (projectId, relative, maxBytes) =>
+          Effect.gen(function* () {
+            // Captures hold worktree branches; the default branch lives in the project's store.
+            if (Option.isNone(store)) return yield* defaultBranchUnavailable();
+            const project = yield* projects.byId(projectId);
+            return {
+              value: yield* readDefaultBranchBlob(store.value, project, relative, maxBytes),
+              stamp: WORKTREE_STAMP,
+            };
+          }),
+        diffWorktree: (projectId, worktreeId, base) =>
+          prepared(projectId, worktreeId).pipe(
+            Effect.flatMap((ready) =>
+              runner
+                .diffRange(ready.cache, base, ready.worktreeTree)
+                .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
+            ),
+          ),
+        changedFiles: (projectId, worktreeId, base, options) =>
+          prepared(projectId, worktreeId, options?.exactHead === true).pipe(
+            Effect.flatMap((ready) =>
+              runner
+                .changedFiles(ready.cache, base, ready.worktreeTree)
+                .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
+            ),
+          ),
+        diffRange: (projectId, worktreeId, a, b, options) =>
+          prepared(projectId, worktreeId).pipe(
+            Effect.flatMap((ready) =>
+              runner
+                .diffRange(ready.cache, a, b, options)
+                .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
+            ),
+          ),
+        diffFileFacts: (projectId, worktreeId, a, b, options) =>
+          prepared(projectId, worktreeId).pipe(
+            Effect.flatMap((ready) =>
+              runner
+                .diffFileFacts(ready.cache, a, b, options)
+                .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
+            ),
+          ),
+        diffFileFactsBounded: (projectId, worktreeId, a, b, options) =>
+          prepared(projectId, worktreeId).pipe(
+            Effect.flatMap((ready) =>
+              runner
+                .diffFileFactsBounded(ready.cache, a, b, options)
+                .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
+            ),
+          ),
+        worktreeMatchesCommit: (projectId, worktreeId, commit) =>
+          prepared(projectId, worktreeId).pipe(
+            Effect.flatMap((ready) =>
+              Effect.all([
+                runner.treeOf(ready.cache, ready.worktreeTree),
+                runner.treeOf(ready.cache, commit),
+              ]).pipe(
+                Effect.map(([current, expected]) => ({
+                  value: current === expected,
+                  stamp: ready.stamp,
+                })),
+              ),
+            ),
+          ),
+        listWorktreeFiles: (projectId, worktreeId, limit, after) =>
+          prepared(projectId, worktreeId).pipe(
+            Effect.flatMap((ready) =>
+              runner
+                .listTreeFiles(ready.cache, ready.worktreeTree, limit, after)
+                .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
+            ),
+          ),
+        openRawFile: (projectId, worktreeId, target) =>
+          Effect.gen(function* () {
+            const view = target.view ?? { kind: "current" };
+            // Selected before any open, so a capture no longer retained is never served from the cache.
+            const head = yield* rawCapture(worktreeId, view).pipe(
+              Effect.provideService(CaptureChainsRepo, captureChains),
+              Effect.provideService(CaptureRetentionRepo, captureRetention),
+              Effect.mapError(() => new RawReadError({ reason: "missing" })),
+            );
             const file: RawBlobTarget = {
               project: projectId,
-              name: { kind: "commit", commit },
+              name:
+                view.kind === "checkpoint"
+                  ? { kind: "commit", commit: yield* parseImmutableTree(view.commit) }
+                  : { kind: "capture", captureId: head.id },
               path: target.path,
               within: target.within,
             };
-            return yield* rawFiles(
-              file,
-              Effect.succeed({ repository: project.storePath, tree: commit }),
-            );
-          }
-          const dir = yield* pathOf(projectId, worktreeId).pipe(
-            Effect.mapError(() => new RawReadError({ reason: "missing" })),
-          );
-          return yield* storeReads.openRawWorktreeFile(dir, target.path, target.within);
-        }),
-      readFile: (projectId, worktreeId, relative, at, maxBytes) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) =>
-            at === null
-              ? storeReads.readWorktreeFile(dir, relative, maxBytes)
-              : storeReads.readBlob(dir, at, relative, maxBytes),
+            const opened = yield* rawFiles(file, rawSource(projectId, worktreeId, head, file));
+            return { ...opened, stamp: stampOf(head) };
+          }),
+        // The worktree as it stands is the head capture's tree.
+        readFile: (projectId, worktreeId, relative, at, maxBytes) =>
+          prepared(projectId, worktreeId).pipe(
+            Effect.flatMap((ready) =>
+              runner
+                .readBlob(ready.cache, at ?? ready.worktreeTree, relative, maxBytes)
+                .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
+            ),
           ),
-          Effect.map(stamped),
-        ),
-      searchFiles: (projectId, worktreeId, query, limit) =>
-        pathOf(projectId, worktreeId).pipe(
-          Effect.flatMap((dir) => storeReads.grep(dir, null, query, limit)),
-          Effect.map(stamped),
-        ),
-      pathsBeyondGit: () => Effect.succeed(null),
-    };
-  }),
-);
+        searchFiles: (projectId, worktreeId, query, limit) =>
+          prepared(projectId, worktreeId).pipe(
+            Effect.flatMap((ready) =>
+              runner
+                .grep(ready.cache, ready.worktreeTree, query, limit)
+                .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
+            ),
+          ),
+        pathsBeyondGit: (_projectId, worktreeId) =>
+          Effect.gen(function* () {
+            const head = (yield* captureChains.headOf(worktreeId))?.head ?? null;
+            if (head === null) return null;
+            const known = beyondGit.get(head.id);
+            if (known !== undefined) return { value: known, stamp: stampOf(head) };
+            const bytes = yield* blobs.get(head.manifestKey);
+            const manifest = yield* decodeManifest(head.manifestKey, bytes);
+            const value = yield* pathsBeyondGit(manifest).pipe(
+              Effect.provideService(BlobStore, blobs),
+            );
+            if (beyondGit.size >= BEYOND_GIT_CACHE) beyondGit.clear();
+            beyondGit.set(head.id, value);
+            return { value, stamp: stampOf(head) };
+          }).pipe(
+            // Unreadable is not none: the caller says nothing rather than `0 paths`.
+            Effect.catch((error) =>
+              Effect.logWarning("capture reads: paths beyond git unreadable").pipe(
+                Effect.annotateLogs({ worktreeId, error: error._tag }),
+                Effect.as(null),
+              ),
+            ),
+          ),
+      };
+    }),
+  );
+}
 
 // ─── Captured ───────────────────────────────────────────────────────────────
 
@@ -689,233 +921,3 @@ const restoreCapture = Effect.fnUntraced(function* (
   const worktreeTree = worktreeTreeOf(manifest.sections.git) ?? manifest.sections.git.head;
   return { cache, head, manifest, stamp: stampOf(head), worktreeTree } satisfies CaptureCache;
 });
-
-export const WorktreeReadsCapturedLive: Layer.Layer<
-  WorktreeReads,
-  never,
-  | BlobStore
-  | GitOpsRunner
-  | StoreRefsRepo
-  | RawBlobCache
-  | CaptureChainsRepo
-  | CaptureRetentionRepo
-  | ProjectsRepo
-> = Layer.effect(
-  WorktreeReads,
-  Effect.gen(function* () {
-    const captureChains = yield* CaptureChainsRepo;
-    const captureRetention = yield* CaptureRetentionRepo;
-    const projects = yield* ProjectsRepo;
-    // The project's store holds the default branch; a composition without one reads none.
-    const store = Option.all({
-      repositories: yield* Effect.serviceOption(StoreRepositories),
-      reads: yield* Effect.serviceOption(StoreReads),
-    });
-    const blobs = yield* BlobStore;
-    const runner = yield* GitOpsRunner;
-    const refs = yield* StoreRefsRepo;
-    /** Per capture: a capture never changes, so its count is read once. */
-    const beyondGit = new Map<string, PathsBeyondGit>();
-    const BEYOND_GIT_CACHE = 256;
-    const prepared = (projectId: ProjectId, worktreeId: WorktreeId, exactHead = false) =>
-      ensureCaptureCache(projectId, worktreeId, undefined, exactHead).pipe(
-        Effect.provideService(CaptureChainsRepo, captureChains),
-        Effect.provideService(CaptureRetentionRepo, captureRetention),
-        Effect.provideService(BlobStore, blobs),
-        Effect.provideService(GitOpsRunner, runner),
-        Effect.provideService(StoreRefsRepo, refs),
-      );
-    const rawFiles = yield* rawFilesOf;
-    const restores = yield* Semaphore.make((yield* RawCacheLimits).restores);
-    /**
-     * Where Git finds `file`. The runner cache is restored on every preparation, never kept: the
-     * runner prunes a project's repository when others need the room.
-     */
-    const rawSource = (
-      projectId: ProjectId,
-      worktreeId: WorktreeId,
-      head: CaptureRow,
-      file: RawBlobTarget,
-    ): Effect.Effect<RawTreeSource, RawReadError> =>
-      Effect.gen(function* () {
-        const ready = yield* restoreCapture(projectId, worktreeId, head, true);
-        if (file.name.kind === "commit")
-          return { repository: ready.cache.path, tree: file.name.commit };
-        // The files' bytes as they stood, before clean, LFS and line-ending filters.
-        const tree = yield* runner.resolve(
-          ready.cache,
-          rawTreeOf(ready.manifest.sections.git) ?? ready.manifest.sections.git.head,
-        );
-        return { repository: ready.cache.path, tree: yield* parseImmutableTree(tree) };
-      }).pipe(
-        Effect.provideService(CaptureChainsRepo, captureChains),
-        Effect.provideService(CaptureRetentionRepo, captureRetention),
-        Effect.provideService(BlobStore, blobs),
-        Effect.provideService(GitOpsRunner, runner),
-        Effect.provideService(StoreRefsRepo, refs),
-        Effect.mapError(() => new RawReadError({ reason: "missing" })),
-        restores.withPermits(1),
-      );
-    return {
-      listBranches: (projectId, worktreeId) =>
-        prepared(projectId, worktreeId, true).pipe(
-          Effect.flatMap((ready) =>
-            runner
-              .listBranches(ready.cache, { localOnly: true, includeSessionBranches: true })
-              .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
-          ),
-        ),
-      openDefaultBranchRawFile: (projectId, target) =>
-        Effect.gen(function* () {
-          if (Option.isNone(store)) return yield* new RawReadError({ reason: "missing" });
-          const project = yield* projects.byId(projectId);
-          const branches = yield* store.value.repositories.listBranches(project.storePath);
-          const branch = branches.find((row) => row.name === project.defaultBranch);
-          if (branch === undefined) return yield* new RawReadError({ reason: "missing" });
-          const commit = yield* parseImmutableTree(branch.sha);
-          return yield* rawFiles(
-            { project: projectId, name: { kind: "commit", commit }, ...target },
-            Effect.succeed({ repository: project.storePath, tree: commit }),
-          );
-        }).pipe(
-          Effect.catchTags({
-            GitError: () => Effect.fail(new RawReadError({ reason: "missing" })),
-            ProjectNotFoundError: () => Effect.fail(new RawReadError({ reason: "missing" })),
-          }),
-        ),
-      readDefaultBranchFile: (projectId, relative, maxBytes) =>
-        Effect.gen(function* () {
-          // Captures hold worktree branches; the default branch lives in the project's store.
-          if (Option.isNone(store)) return yield* defaultBranchUnavailable();
-          const project = yield* projects.byId(projectId);
-          return {
-            value: yield* readDefaultBranchBlob(store.value, project, relative, maxBytes),
-            stamp: WORKTREE_STAMP,
-          };
-        }),
-      diffWorktree: (projectId, worktreeId, base) =>
-        prepared(projectId, worktreeId).pipe(
-          Effect.flatMap((ready) =>
-            runner
-              .diffRange(ready.cache, base, ready.worktreeTree)
-              .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
-          ),
-        ),
-      changedFiles: (projectId, worktreeId, base, options) =>
-        prepared(projectId, worktreeId, options?.exactHead === true).pipe(
-          Effect.flatMap((ready) =>
-            runner
-              .changedFiles(ready.cache, base, ready.worktreeTree)
-              .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
-          ),
-        ),
-      diffRange: (projectId, worktreeId, a, b, options) =>
-        prepared(projectId, worktreeId).pipe(
-          Effect.flatMap((ready) =>
-            runner
-              .diffRange(ready.cache, a, b, options)
-              .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
-          ),
-        ),
-      diffFileFacts: (projectId, worktreeId, a, b, options) =>
-        prepared(projectId, worktreeId).pipe(
-          Effect.flatMap((ready) =>
-            runner
-              .diffFileFacts(ready.cache, a, b, options)
-              .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
-          ),
-        ),
-      diffFileFactsBounded: (projectId, worktreeId, a, b, options) =>
-        prepared(projectId, worktreeId).pipe(
-          Effect.flatMap((ready) =>
-            runner
-              .diffFileFactsBounded(ready.cache, a, b, options)
-              .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
-          ),
-        ),
-      worktreeMatchesCommit: (projectId, worktreeId, commit) =>
-        prepared(projectId, worktreeId).pipe(
-          Effect.flatMap((ready) =>
-            Effect.all([
-              runner.treeOf(ready.cache, ready.worktreeTree),
-              runner.treeOf(ready.cache, commit),
-            ]).pipe(
-              Effect.map(([current, expected]) => ({
-                value: current === expected,
-                stamp: ready.stamp,
-              })),
-            ),
-          ),
-        ),
-      listWorktreeFiles: (projectId, worktreeId, limit, after) =>
-        prepared(projectId, worktreeId).pipe(
-          Effect.flatMap((ready) =>
-            runner
-              .listTreeFiles(ready.cache, ready.worktreeTree, limit, after)
-              .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
-          ),
-        ),
-      openRawFile: (projectId, worktreeId, target) =>
-        Effect.gen(function* () {
-          const view = target.view ?? { kind: "current" };
-          // Selected before any open, so a capture no longer retained is never served from the cache.
-          const head = yield* rawCapture(worktreeId, view).pipe(
-            Effect.provideService(CaptureChainsRepo, captureChains),
-            Effect.provideService(CaptureRetentionRepo, captureRetention),
-            Effect.mapError(() => new RawReadError({ reason: "missing" })),
-          );
-          const file: RawBlobTarget = {
-            project: projectId,
-            name:
-              view.kind === "checkpoint"
-                ? { kind: "commit", commit: yield* parseImmutableTree(view.commit) }
-                : { kind: "capture", captureId: head.id },
-            path: target.path,
-            within: target.within,
-          };
-          const opened = yield* rawFiles(file, rawSource(projectId, worktreeId, head, file));
-          return { ...opened, stamp: stampOf(head) };
-        }),
-      // The worktree as it stands is the head capture's tree.
-      readFile: (projectId, worktreeId, relative, at, maxBytes) =>
-        prepared(projectId, worktreeId).pipe(
-          Effect.flatMap((ready) =>
-            runner
-              .readBlob(ready.cache, at ?? ready.worktreeTree, relative, maxBytes)
-              .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
-          ),
-        ),
-      searchFiles: (projectId, worktreeId, query, limit) =>
-        prepared(projectId, worktreeId).pipe(
-          Effect.flatMap((ready) =>
-            runner
-              .grep(ready.cache, ready.worktreeTree, query, limit)
-              .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
-          ),
-        ),
-      pathsBeyondGit: (_projectId, worktreeId) =>
-        Effect.gen(function* () {
-          const head = (yield* captureChains.headOf(worktreeId))?.head ?? null;
-          if (head === null) return null;
-          const known = beyondGit.get(head.id);
-          if (known !== undefined) return { value: known, stamp: stampOf(head) };
-          const bytes = yield* blobs.get(head.manifestKey);
-          const manifest = yield* decodeManifest(head.manifestKey, bytes);
-          const value = yield* pathsBeyondGit(manifest).pipe(
-            Effect.provideService(BlobStore, blobs),
-          );
-          if (beyondGit.size >= BEYOND_GIT_CACHE) beyondGit.clear();
-          beyondGit.set(head.id, value);
-          return { value, stamp: stampOf(head) };
-        }).pipe(
-          // Unreadable is not none: the caller says nothing rather than `0 paths`.
-          Effect.catch((error) =>
-            Effect.logWarning("capture reads: paths beyond git unreadable").pipe(
-              Effect.annotateLogs({ worktreeId, error: error._tag }),
-              Effect.as(null),
-            ),
-          ),
-        ),
-    };
-  }),
-);

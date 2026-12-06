@@ -19,25 +19,17 @@ import { Effect, Layer, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { AccessPoliciesStandard } from "../src/access-policy.ts";
+import { AccessPoliciesStandardLayer } from "../src/access-policy-layers.ts";
 import { ExecutorCallRelay } from "../src/executor/call-relay.ts";
-import { ForwardAdapterLive } from "../src/forward.ts";
+import { ForwardAdapter } from "../src/forward.ts";
 import { agentProcessRefOf } from "../src/mend-mcp/caller.ts";
 import { ProofCaptures } from "../src/mend-mcp/proof-captures.ts";
-import { MendMcpLive } from "../src/mend-mcp/server.ts";
+import { MendMcp } from "../src/mend-mcp/server.ts";
 import { SessionPages } from "../src/mend-mcp/session-pages.ts";
-import { ScreenWorkersLive } from "../src/screen/screen-workers.ts";
-import { Screens, ScreensLive } from "../src/screen/screens.ts";
-import {
-  SessionChannelNetworkHost,
-  SessionChannelNetworkHostLive,
-  SessionChannelRegistryLive,
-} from "../src/session-channel.ts";
-import {
-  SessionSocketHost,
-  SessionSocketHostLive,
-  type SessionSocketApi,
-} from "../src/session-socket.ts";
+import { ScreenWorkers } from "../src/screen/screen-workers.ts";
+import { Screens } from "../src/screen/screens.ts";
+import { SessionChannelNetworkHost, SessionChannelRegistry } from "../src/session-channel.ts";
+import { SessionSocketHost, type SessionSocketApi } from "../src/session-socket.ts";
 import { startMendMcp } from "./mend-mcp-process.ts";
 import { decodePng } from "./png.ts";
 import { OWNER, makeScreenWorld, screenHostLayer, screenSealantLayer } from "./screen-world.ts";
@@ -65,31 +57,31 @@ const world = makeScreenWorld();
 const dbLayer = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
 );
-const registry = SessionChannelRegistryLive;
+const registry = SessionChannelRegistry.layer;
 const deployment = Layer.succeed(DeploymentConfig, {
   mode: "kubernetes",
   sessionEndpoint: { listen: "127.0.0.1:0", url: "http://127.0.0.1:0" },
   sessionStore: "colocated",
 });
-const screens = ScreensLive.pipe(
+const screens = Screens.layer.pipe(
   Layer.provide(screenHostLayer(world)),
-  Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world)))),
+  Layer.provide(ForwardAdapter.layer.pipe(Layer.provide(screenSealantLayer(world)))),
   Layer.provide(BlobStore.layerFs(path.join(scratch, "blobs"))),
-  Layer.provide(ScreenWorkersLive),
+  Layer.provide(ScreenWorkers.layer),
 );
 /** The process that serves HTTP: one `Screens`, and Mend's MCP server asking it. */
 const appLayer = Layer.mergeAll(
-  SessionSocketHostLive.pipe(
+  SessionSocketHost.layer.pipe(
     Layer.provide(StoreConfig.layerFor(path.join(scratch, "store"))),
     Layer.provide(deployment),
     Layer.provide(registry),
   ),
-  SessionChannelNetworkHostLive.pipe(Layer.provide(deployment), Layer.provide(registry)),
-  MendMcpLive.pipe(
+  SessionChannelNetworkHost.layer.pipe(Layer.provide(deployment), Layer.provide(registry)),
+  MendMcp.layer.pipe(
     Layer.provide(registry),
     Layer.provide(Layer.mock(ProofCaptures)({})),
     Layer.provide(Layer.mock(ExecutorCallRelay)({})),
-    Layer.provide(AccessPoliciesStandard),
+    Layer.provide(AccessPoliciesStandardLayer),
     Layer.provide(Layer.succeed(SessionPages, { publish: () => Effect.die("not in this test") })),
     Layer.provideMerge(screens),
     Layer.provide(UsersRepo.layer),

@@ -447,10 +447,6 @@ export interface MendHttpShape {
   ) => MendCommand<MendWorktreeContents>;
 }
 
-export class MendHttp extends Context.Service<MendHttp, MendHttpShape>()(
-  "@mend/t3-gateway/MendHttp",
-) {}
-
 export const makeMendHttp: Effect.Effect<
   MendHttpShape,
   never,
@@ -740,6 +736,10 @@ export const makeMendHttp: Effect.Effect<
   });
 });
 
-/** Speaks to the configured Mend through whatever `HttpClient` it is given. */
-export const MendHttpLive: Layer.Layer<MendHttp, never, GatewayConfig | HttpClient.HttpClient> =
-  Layer.effect(MendHttp, makeMendHttp);
+export class MendHttp extends Context.Service<MendHttp, MendHttpShape>()(
+  "@mend/t3-gateway/MendHttp",
+) {
+  /** Speaks to the configured Mend through whatever `HttpClient` it is given. */
+  static readonly layer: Layer.Layer<MendHttp, never, GatewayConfig | HttpClient.HttpClient> =
+    Layer.effect(MendHttp, makeMendHttp);
+}

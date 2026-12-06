@@ -541,7 +541,7 @@ export const automaticLanding = (signals: Stream.Stream<BusSignal>) =>
   });
 
 /** On the process's events bus: it reconnects after the database drops, and says `resync`. */
-export const AutomaticLandingLive: Layer.Layer<
+export const AutomaticLandingLayer: Layer.Layer<
   never,
   never,
   | EventBus

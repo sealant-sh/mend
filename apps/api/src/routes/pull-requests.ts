@@ -7,7 +7,7 @@ import { ProjectAccess } from "../access.ts";
 import { ProjectPullRequests } from "../project-pull-requests.ts";
 
 /** Project visibility is checked before the caller's GitHub account is used. */
-export const PullRequestsGroupLive = HttpApiBuilder.group(MendApi, "pullRequests", (handlers) =>
+export const PullRequestsHandlers = HttpApiBuilder.group(MendApi, "pullRequests", (handlers) =>
   handlers
     .handle("identity", () =>
       Effect.gen(function* () {

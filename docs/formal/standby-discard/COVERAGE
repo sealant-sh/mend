@@ -433,7 +433,12 @@
 # `HotWorkspacesRepo.layer`, the same `Layer.effect` over the same methods; no query, status
 # condition or method body changed. No action changes. Full tlx run at 2cbd25b954: every row as
 # expected, counts as check.sh pins.
-sync 2cbd25b9545a88ebd93af59ea6cdc9c45c86d6ca
+# ccda5b0cfa is the SLNT-1554 branch (Effect audit E5a-2). In the covered files its only hunk
+# moves CaptureChannel's layer from `CaptureChannelLive` onto the class as `CaptureChannel.layer`,
+# the same `Layer.effect` over the same `make`, and moves the class below `make`; no route, register
+# or standby path changed. No action changes. Full tlx run at ccda5b0cfa: every row as expected,
+# counts as check.sh pins.
+sync ccda5b0cfa3f05db7b52910a8b148e4f9b525f96
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

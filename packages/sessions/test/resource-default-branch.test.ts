@@ -8,8 +8,6 @@ import { describe, expect, it } from "vitest";
 import { readDefaultBranchTables } from "../src/resources/worktree-tables.ts";
 import {
   WorktreeReads,
-  WorktreeReadsColocatedLive,
-  WorktreeReadsCapturedLive,
   DefaultBranchUnavailableError,
   WORKTREE_STAMP,
 } from "../src/worktree-reads.ts";
@@ -91,8 +89,11 @@ describe("default branch resource tables", () => {
       const world = makeCaptureWorld();
       const reads =
         mode === "co-located"
-          ? WorktreeReadsColocatedLive.pipe(Layer.provide(world.layer))
-          : Layer.mergeAll(world.layer, WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)));
+          ? WorktreeReads.layerColocated.pipe(Layer.provide(world.layer))
+          : Layer.mergeAll(
+              world.layer,
+              WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
+            );
       const runtime = ManagedRuntime.make(reads);
       const read = () =>
         runtime.runPromise(

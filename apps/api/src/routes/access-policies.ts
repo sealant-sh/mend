@@ -157,7 +157,7 @@ const enforcementView = (result: WorkspaceEnforcement) =>
     message: result.message,
   });
 
-export const AccessPoliciesGroupLive = HttpApiBuilder.group(MendApi, "accessPolicies", (handlers) =>
+export const AccessPoliciesHandlers = HttpApiBuilder.group(MendApi, "accessPolicies", (handlers) =>
   handlers
     .handle("list", () =>
       Effect.gen(function* () {
@@ -346,7 +346,7 @@ const storedProjectPolicy = (projectId: ProjectId) =>
     return policy ?? STANDARD_PROJECT_ACCESS_POLICY;
   });
 
-export const ProjectAccessPolicyGroupLive = HttpApiBuilder.group(
+export const ProjectAccessPolicyHandlers = HttpApiBuilder.group(
   MendApi,
   "projectAccessPolicy",
   (handlers) =>
@@ -405,7 +405,7 @@ export const ProjectAccessPolicyGroupLive = HttpApiBuilder.group(
       ),
 );
 
-export const WorktreeAccessPolicyGroupLive = HttpApiBuilder.group(
+export const WorktreeAccessPolicyHandlers = HttpApiBuilder.group(
   MendApi,
   "worktreeAccessPolicy",
   (handlers) =>

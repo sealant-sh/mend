@@ -9,7 +9,7 @@ import { buildManifest, uploadObjects } from "@mend/store/testing";
 import { Effect, Layer } from "effect";
 import { expect, it } from "vitest";
 
-import { SessionRepositoryCapturedLive } from "../src/session-repository-captured.ts";
+import { SessionRepositoryCapturedLayer } from "../src/session-repository-captured.ts";
 import { SessionRepository } from "../src/session-repository.ts";
 import { makeCaptureWorld, newWorktreeId, sh, worktreeRowFor } from "./capture-world.ts";
 
@@ -43,7 +43,7 @@ it.each(
       world.worktrees.set(sourceId, worktreeRowFor(world, sourceId, branch));
       const layer = Layer.mergeAll(
         world.layer,
-        SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
+        SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
       );
       await Effect.runPromise(
         Effect.scoped(

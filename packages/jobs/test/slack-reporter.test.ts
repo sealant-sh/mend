@@ -68,7 +68,7 @@ import {
   type TurnLanding,
 } from "@mend/domain/workbench";
 import { PublicOrigin } from "@mend/network";
-import { ResourceStatusReadsNone } from "@mend/sessions";
+import { ResourceStatusReads } from "@mend/sessions";
 import { WORKTREE_STAMP, WorktreeReads } from "@mend/sessions";
 import {
   editedReceipt,
@@ -563,7 +563,7 @@ const world = (options: WorldOptions = {}) => {
   const clock = Effect.runSync(Layer.buildWithScope(TestClock.layer(), scope));
 
   const layer = Layer.mergeAll(
-    ResourceStatusReadsNone,
+    ResourceStatusReads.layerNone,
     Layer.mock(SlackProofDeliveriesRepo, {
       readyTurn: (_session, turnId, context) =>
         Effect.sync(() => {

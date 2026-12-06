@@ -6,7 +6,7 @@ import { Deferred, Effect, Fiber, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { makeProject } from "../test/support/tenancy-harness.ts";
-import { Adoptions, AdoptionsLive } from "./adoptions.ts";
+import { Adoptions } from "./adoptions.ts";
 
 const ID = "5c0ffee0-1b2c-4d3e-8f4a-5b6c7d8e9f00";
 const start = {
@@ -29,7 +29,7 @@ const adopted = new Project(
 const runWith = <A, E>(effect: Effect.Effect<A, E, Adoptions>) =>
   Effect.runPromise(
     effect.pipe(
-      Effect.provide(AdoptionsLive.pipe(Layer.provide(makeEventPublisherMemory().layer))),
+      Effect.provide(Adoptions.layer.pipe(Layer.provide(makeEventPublisherMemory().layer))),
       Effect.scoped,
     ),
   );
@@ -199,7 +199,7 @@ describe("adoptions as they run", () => {
         yield* Deferred.succeed(finish, undefined);
         yield* Fiber.join(request);
         expect(publisher.published).toEqual([pointer, pointer, pointer, pointer]);
-      }).pipe(Effect.provide(AdoptionsLive.pipe(Layer.provide(publisher.layer))));
+      }).pipe(Effect.provide(Adoptions.layer.pipe(Layer.provide(publisher.layer))));
     },
   );
 

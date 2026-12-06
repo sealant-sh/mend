@@ -5,14 +5,14 @@ import { TourRequests } from "@mend/landing";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { TourRequestsLive } from "./landing-tours.ts";
+import { TourRequestsLayer } from "./landing-tours.ts";
 
 /** A landing with no tour asks for one (docs/adr/0007-landing.md), and never fails for it. */
 
 const request = (fails: boolean) => {
   const enqueued: Array<JobSpec> = [];
   const passes: Array<string> = [];
-  const layer = TourRequestsLive.pipe(
+  const layer = TourRequestsLayer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(JobRunner, {
@@ -42,7 +42,7 @@ const request = (fails: boolean) => {
   );
 };
 
-describe("TourRequestsLive", () => {
+describe("TourRequestsLayer", () => {
   it("queues the compose-tour pass on the lander's login, under the key review prep and the review page use", async () => {
     const { enqueued, passes } = await request(false);
     expect(enqueued).toEqual([

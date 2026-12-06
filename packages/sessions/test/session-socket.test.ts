@@ -4,13 +4,13 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { SessionId } from "@mend/domain";
-import { SessionSocketHost, SessionSocketHostLive, makeFrameFeed, frame } from "@mend/sessions";
+import { SessionSocketHost, makeFrameFeed, frame } from "@mend/sessions";
 import { StoreConfig, DeploymentConfig } from "@mend/store";
 import { ConfigProvider, Effect, Layer } from "effect";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { CHROMIUM_WRAPPER_SCRIPT } from "../src/screen/chromium.ts";
-import { SessionChannelRegistryLive } from "../src/session-channel.ts";
+import { SessionChannelRegistry } from "../src/session-channel.ts";
 import type { SessionSocketApi } from "../src/session-socket.ts";
 
 /**
@@ -27,11 +27,11 @@ afterEach(() => {
 });
 
 const socketHostLayer = () =>
-  SessionSocketHostLive.pipe(
+  SessionSocketHost.layer.pipe(
     Layer.provide(StoreConfig.layerFor(path.join(root, "store"))),
     // The socket is the co-located store's transport: capture mode binds none (docs/adr/0016).
     Layer.provide(DeploymentConfig.layerColocated),
-    Layer.provide(SessionChannelRegistryLive),
+    Layer.provide(SessionChannelRegistry.layer),
     Layer.provide(
       ConfigProvider.layer(
         ConfigProvider.fromEnv({ env: { MEND_RUN_DIR: path.join(root, "run") } }),

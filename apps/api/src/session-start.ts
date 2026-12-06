@@ -181,69 +181,7 @@ export const settleIfUnlaunched = Effect.fnUntraced(function* (
 });
 
 /**
- * Starting a session, as a given account (docs/adr/0006-slack.md, "Slack starts sessions through
- * the same path as everyone else"). The HTTP routes call the two halves with the caller's id;
- * Slack calls `startAs` with the linked user's id. One implementation, one set of checks.
- *
- * `createAs` authorizes the project and the session budget before the worktree exists, so a
- * refusal leaves nothing behind. `launchAs` takes a session its caller already authorized to
- * steer: the HTTP route resolves it through `SessionSteering`, and `startAs` launches the session
- * it just provisioned for the same account, which owns it.
- */
-export class SessionStart extends Context.Service<
-  SessionStart,
-  {
-    readonly createAs: (
-      actor: Actor,
-      projectId: ProjectId,
-      input: CreateSessionInput,
-    ) => Effect.Effect<Session, CreateError>;
-    /** A new session in a worktree the caller already resolved, and so may see. */
-    readonly createInWorktreeAs: (
-      actor: Actor,
-      worktree: Worktree,
-      input: CreateInWorktreeInput,
-    ) => Effect.Effect<Session, WorktreeNotFound | StoreFailure | RemovalInProgress>;
-    readonly launchAs: (
-      userId: string,
-      session: Session,
-      input: LaunchRequest,
-      answer?: LaunchAnswer,
-    ) => Effect.Effect<Session, LaunchError>;
-    /**
-     * End a session whose launch never got under way: failed, with `launch failed: <message>`,
-     * and what waited for its agent with it. A session that launched is left as it is.
-     */
-    readonly settleUnlaunched: (session: Session, message: string) => Effect.Effect<void>;
-    /** Project access, the session budget, provision, the launch slot, launch, the auto-namer. */
-    readonly startAs: (
-      actor: Actor,
-      input: StartSessionInput,
-    ) => Effect.Effect<Session, CreateError | LaunchError>;
-  }
->()("@mend/api/SessionStart") {}
-
-/** What `SessionStart` reads: the services the root provides it, once for every caller. */
-type SessionStartRequirements =
-  | ConversationTurnsRepo
-  | ConversationAdmissionsRepo
-  | Budgets
-  | HarnessModelsRepo
-  | JobRunner
-  | ProjectAccess
-  | ProjectsRepo
-  | PreviewsRepo
-  | PreviewTailnetPortsRepo
-  | PreviewSetupConfig
-  | RemovalFencesRepo
-  | SessionCreateActions
-  | LaunchActions
-  | SessionsRepo
-  | SessionLaunchRecordsRepo
-  | SettingsRepo;
-
-/**
- * The implementation, over the services it reads. Built once by `SessionStartLive`; the HTTP
+ * The implementation, over the services it reads. Built once by `SessionStart.layer`; the HTTP
  * handlers, the queue, client starts and Slack all yield the one `SessionStart`.
  */
 const make: Effect.Effect<
@@ -699,8 +637,70 @@ const make: Effect.Effect<
   });
 });
 
-export const SessionStartLive: Layer.Layer<
+/**
+ * Starting a session, as a given account (docs/adr/0006-slack.md, "Slack starts sessions through
+ * the same path as everyone else"). The HTTP routes call the two halves with the caller's id;
+ * Slack calls `startAs` with the linked user's id. One implementation, one set of checks.
+ *
+ * `createAs` authorizes the project and the session budget before the worktree exists, so a
+ * refusal leaves nothing behind. `launchAs` takes a session its caller already authorized to
+ * steer: the HTTP route resolves it through `SessionSteering`, and `startAs` launches the session
+ * it just provisioned for the same account, which owns it.
+ */
+export class SessionStart extends Context.Service<
   SessionStart,
-  never,
-  SessionStartRequirements | SessionExecutorsRepo | SessionLifecycleRepo | SessionListsRepo
-> = Layer.effect(SessionStart, make);
+  {
+    readonly createAs: (
+      actor: Actor,
+      projectId: ProjectId,
+      input: CreateSessionInput,
+    ) => Effect.Effect<Session, CreateError>;
+    /** A new session in a worktree the caller already resolved, and so may see. */
+    readonly createInWorktreeAs: (
+      actor: Actor,
+      worktree: Worktree,
+      input: CreateInWorktreeInput,
+    ) => Effect.Effect<Session, WorktreeNotFound | StoreFailure | RemovalInProgress>;
+    readonly launchAs: (
+      userId: string,
+      session: Session,
+      input: LaunchRequest,
+      answer?: LaunchAnswer,
+    ) => Effect.Effect<Session, LaunchError>;
+    /**
+     * End a session whose launch never got under way: failed, with `launch failed: <message>`,
+     * and what waited for its agent with it. A session that launched is left as it is.
+     */
+    readonly settleUnlaunched: (session: Session, message: string) => Effect.Effect<void>;
+    /** Project access, the session budget, provision, the launch slot, launch, the auto-namer. */
+    readonly startAs: (
+      actor: Actor,
+      input: StartSessionInput,
+    ) => Effect.Effect<Session, CreateError | LaunchError>;
+  }
+>()("@mend/api/SessionStart") {
+  static readonly layer: Layer.Layer<
+    SessionStart,
+    never,
+    SessionStartRequirements | SessionExecutorsRepo | SessionLifecycleRepo | SessionListsRepo
+  > = Layer.effect(SessionStart, make);
+}
+
+/** What `SessionStart` reads: the services the root provides it, once for every caller. */
+type SessionStartRequirements =
+  | ConversationTurnsRepo
+  | ConversationAdmissionsRepo
+  | Budgets
+  | HarnessModelsRepo
+  | JobRunner
+  | ProjectAccess
+  | ProjectsRepo
+  | PreviewsRepo
+  | PreviewTailnetPortsRepo
+  | PreviewSetupConfig
+  | RemovalFencesRepo
+  | SessionCreateActions
+  | LaunchActions
+  | SessionsRepo
+  | SessionLaunchRecordsRepo
+  | SettingsRepo;

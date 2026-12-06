@@ -63,7 +63,6 @@ import {
 } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
-  ResourceStatusReadsNone,
   ResourceStatusReads,
   WorktreeReads,
   type SessionEngineServices,
@@ -94,18 +93,18 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { describe, expect, it } from "vitest";
 
-import { ProjectAccess, ProjectAccessLive } from "../access.ts";
-import { Adoptions, AdoptionsLive } from "../adoptions.ts";
+import { ProjectAccess } from "../access.ts";
+import { Adoptions } from "../adoptions.ts";
 import { Budgets, makeBudgets, DEFAULT_BUDGET_LIMITS } from "../budgets.ts";
 import { errorBoundary } from "../error-boundary.ts";
 import { GithubIdentity } from "../github-identity.ts";
 import { ProjectCreation } from "../project-creation.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { Removal, RemovedProjects } from "../removal.ts";
 import { TenancyConfig } from "../tenancy.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
 import { Gh } from "./github.ts";
-import { ProjectsGroupLive } from "./workbench.ts";
+import { ProjectsHandlers } from "./workbench.ts";
 
 const PROJECT_ID = ProjectId.make("project-visible");
 const OTHER_PROJECT_ID = ProjectId.make("project-other");
@@ -412,9 +411,9 @@ type UnusedProjectRouteServices = Exclude<
 const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.mergeAll(
   Layer.mock(SessionExecutorsRepo, {}),
   Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
-  ResourceStatusReadsNone,
+  ResourceStatusReads.layerNone,
   Layer.mock(ProjectCreation, {}),
-  AdoptionsLive.pipe(Layer.provide(makeEventPublisherMemory().layer)),
+  Adoptions.layer.pipe(Layer.provide(makeEventPublisherMemory().layer)),
   Layer.mock(AuditEventsRepo, {}),
   Layer.mock(OrganizationSettingsRepo, {
     sessionRuntime: () => Effect.succeed(null),
@@ -520,7 +519,7 @@ const requestRoute = async (
     storeMock({}),
   ),
 ): Promise<{ readonly response: Response; readonly body: unknown }> => {
-  const projectRouteDependencies = ProjectAccessLive.pipe(
+  const projectRouteDependencies = ProjectAccess.layer.pipe(
     Layer.provideMerge(
       Layer.mergeAll(
         projectsLayer(world),
@@ -534,13 +533,13 @@ const requestRoute = async (
       ),
     ),
   );
-  const authMiddlewareLayer = AuthMiddlewareLive.pipe(Layer.provide(authLayer));
+  const authMiddlewareLayer = AuthMiddlewareLayer.pipe(Layer.provide(authLayer));
   // The production error boundary, so an error body reads as a client would read it.
   const apiLayer = Layer.mergeAll(
     HttpApiBuilder.layer(ProjectsApi).pipe(
-      Layer.provide(ProjectsGroupLive),
+      Layer.provide(ProjectsHandlers),
       Layer.provide(authMiddlewareLayer),
-      Layer.provide(RemovalFenceLive),
+      Layer.provide(RemovalFenceLayer),
     ),
     errorBoundary({ mode: "redacted" }),
   ).pipe(Layer.provide(HttpServer.layerServices));

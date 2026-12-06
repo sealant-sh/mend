@@ -27,10 +27,10 @@ import { afterAll, beforeEach, describe, expect } from "vitest";
 
 import { ProjectAccess } from "../access.ts";
 import { ExposureConfig, type ExposureOutcome } from "../exposure.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { evaluateGate, TenancyConfig } from "../tenancy.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
-import { OperatorGroupLive } from "./operator.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
+import { OperatorHandlers } from "./operator.ts";
 
 const NOW = new Date("2026-09-17T10:00:00.000Z");
 const ACME = OrganizationId.make("org-acme");
@@ -205,10 +205,10 @@ const operatorOnly = Layer.mock(ProjectAccess, {
 
 const api = HttpApi.make("mend").add(operatorGroup).prefix("/api");
 const apiLayer = HttpApiBuilder.layer(api).pipe(
-  Layer.provide(OperatorGroupLive),
-  Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
+  Layer.provide(OperatorHandlers),
+  Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
   Layer.provide(HttpServer.layerServices),
-  Layer.provide(RemovalFenceLive),
+  Layer.provide(RemovalFenceLayer),
 );
 const all = Layer.merge(dependencies, operatorOnly);
 const runtime = ManagedRuntime.make(all);

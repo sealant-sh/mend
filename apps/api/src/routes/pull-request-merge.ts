@@ -7,7 +7,7 @@ import { ProjectAccess } from "../access.ts";
 import { mergeGitHubPullRequest, readGitHubMergeAccess } from "../pull-request-merge.ts";
 
 /** Project visibility first; GitHub decides the caller's authority to merge. */
-export const PullRequestMergeGroupLive = HttpApiBuilder.group(
+export const PullRequestMergeHandlers = HttpApiBuilder.group(
   MendApi,
   "pullRequestMerge",
   (handlers) =>

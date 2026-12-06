@@ -18,8 +18,10 @@ export class WorkspaceHostUserNamespaces extends Context.Service<
   {
     readonly observe: () => Effect.Effect<HostUserNamespaces | null>;
   }
->()("@mend/sessions/WorkspaceHostUserNamespaces") {}
-
-/** Nothing observed: the workspaces run elsewhere, or nothing here reads the host. */
-export const WorkspaceHostUserNamespacesUnobserved: Layer.Layer<WorkspaceHostUserNamespaces> =
-  Layer.succeed(WorkspaceHostUserNamespaces, { observe: () => Effect.succeed(null) });
+>()("@mend/sessions/WorkspaceHostUserNamespaces") {
+  /** Nothing observed: the workspaces run elsewhere, or nothing here reads the host. */
+  static readonly layerUnobserved: Layer.Layer<WorkspaceHostUserNamespaces> = Layer.succeed(
+    WorkspaceHostUserNamespaces,
+    { observe: () => Effect.succeed(null) },
+  );
+}

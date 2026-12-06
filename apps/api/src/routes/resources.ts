@@ -68,7 +68,7 @@ const controlRefused = {
  * on; the agent in a session reaches the same acts through its session's channel, as the
  * session's owner.
  */
-export const ResourcesGroupLive = HttpApiBuilder.group(MendApi, "resources", (handlers) =>
+export const ResourcesHandlers = HttpApiBuilder.group(MendApi, "resources", (handlers) =>
   handlers
     .handle("list", ({ params, query }) =>
       Effect.gen(function* () {

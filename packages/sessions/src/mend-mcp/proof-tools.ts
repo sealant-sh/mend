@@ -30,7 +30,7 @@ const toolJson = (schema: Schema.Top) => {
 };
 
 /** Raw tools preserve image blocks in the answer Codex receives. */
-export const ProofToolsLive: Layer.Layer<never, never, ProofCaptures> = Layer.effectDiscard(
+export const ProofToolsLayer: Layer.Layer<never, never, ProofCaptures> = Layer.effectDiscard(
   Effect.gen(function* () {
     const server = yield* McpServer.McpServer;
     const captures = yield* ProofCaptures;

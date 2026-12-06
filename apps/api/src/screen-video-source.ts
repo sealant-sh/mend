@@ -14,23 +14,6 @@ export interface ScreenVideoSubscriber {
   readonly ended: () => void;
 }
 
-/** One upstream per screen process, shared by RTC viewers and intentional capture. */
-export class ScreenVideoSource extends Context.Service<
-  ScreenVideoSource,
-  {
-    readonly subscribe: (
-      screen: Screen,
-      subscriber: ScreenVideoSubscriber,
-    ) => Effect.Effect<void, ScreenRtcUnavailable, Scope.Scope>;
-  }
->()("@mend/api/ScreenVideoSource") {}
-
-interface Upstream {
-  readonly subscribers: Set<ScreenVideoSubscriber>;
-  readonly ready: Deferred.Deferred<void, ScreenRtcUnavailable>;
-  readonly fiber: Fiber.Fiber<void>;
-}
-
 const make: Effect.Effect<
   ScreenVideoSource["Service"],
   never,
@@ -133,9 +116,26 @@ const make: Effect.Effect<
   });
 });
 
-/** Only the API process builds this layer; all consumers share this exact layer object. */
-export const ScreenVideoSourceLive: Layer.Layer<
+/** One upstream per screen process, shared by RTC viewers and intentional capture. */
+export class ScreenVideoSource extends Context.Service<
   ScreenVideoSource,
-  never,
-  ScreensRepo | ScreenHost | ForwardAdapter
-> = Layer.effect(ScreenVideoSource, make);
+  {
+    readonly subscribe: (
+      screen: Screen,
+      subscriber: ScreenVideoSubscriber,
+    ) => Effect.Effect<void, ScreenRtcUnavailable, Scope.Scope>;
+  }
+>()("@mend/api/ScreenVideoSource") {
+  /** Only the API process builds this layer; all consumers share this exact layer object. */
+  static readonly layer: Layer.Layer<
+    ScreenVideoSource,
+    never,
+    ScreensRepo | ScreenHost | ForwardAdapter
+  > = Layer.effect(ScreenVideoSource, make);
+}
+
+interface Upstream {
+  readonly subscribers: Set<ScreenVideoSubscriber>;
+  readonly ready: Deferred.Deferred<void, ScreenRtcUnavailable>;
+  readonly fiber: Fiber.Fiber<void>;
+}

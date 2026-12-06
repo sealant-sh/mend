@@ -147,7 +147,7 @@ export interface SealantWorkspacesShape {
 
 /**
  * A workspace's life on the platform: its create (keyed, fenced, found again), its status and launch, restart, stop and TTL, its binds, and what sealant reports of its runtime. Every call about a workspace is made as the person who created it, for whoever may work in
- * it (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`).
+ * it (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`).
  */
 export class SealantWorkspaces extends Context.Service<SealantWorkspaces, SealantWorkspacesShape>()(
   "@mend/sealant/SealantWorkspaces",
@@ -155,7 +155,7 @@ export class SealantWorkspaces extends Context.Service<SealantWorkspaces, Sealan
 
 /**
  * `SealantWorkspaces` as the principal in context and nothing more (principal.ts). Only the rule's own
- * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
+ * layer (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`) reads it.
  */
 export class PrincipalSealantWorkspaces extends Context.Service<
   PrincipalSealantWorkspaces,

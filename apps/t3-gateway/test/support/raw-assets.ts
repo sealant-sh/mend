@@ -7,20 +7,19 @@ import type { AuthEnvironmentScope } from "@mend/t3-contracts";
 import { Clock, Context, Effect, Layer, Logger, PubSub, Tracer } from "effect";
 import { HttpClient, HttpClientResponse, HttpServer } from "effect/http";
 
-import {
-  AssetLimits,
-  AssetRouteLive,
-  DEFAULT_ASSET_LIMITS,
-  AssetUrls,
-  AssetUrlsLive,
-} from "../../src/assets.ts";
-import { GatewayAuthLive } from "../../src/auth.ts";
+import { AssetRouteLayer } from "../../src/asset-route.ts";
+import { AssetLimits, DEFAULT_ASSET_LIMITS, AssetUrls } from "../../src/assets.ts";
+import { GatewayAuth } from "../../src/auth.ts";
 import { GatewayConfig } from "../../src/config.ts";
 import { gateDeviceCalls } from "../../src/device-gate.ts";
 import { GatewayEnvironment, makeGatewayEnvironment } from "../../src/environment.ts";
-import { GatewayCorsLive } from "../../src/http.ts";
+import { GatewayCorsLayer } from "../../src/http.ts";
 import { Projections, type PersonHub } from "../../src/hub.ts";
-import { MendClientsLive, mendClientPieces, type MendClientShape } from "../../src/mend-clients.ts";
+import {
+  MendClientsLayer,
+  mendClientPieces,
+  type MendClientShape,
+} from "../../src/mend-clients.ts";
 import { makeGatewayRpcHandlers } from "../../src/rpc.ts";
 import { type GatewayStateError, type StoredImage } from "../../src/state.ts";
 import { gatewayStateLayerOf } from "./gateway-state.ts";
@@ -332,7 +331,7 @@ export const withAssetHarness = <A, E, R>(
           });
         }),
       );
-      const mend = MendClientsLive.pipe(
+      const mend = MendClientsLayer.pipe(
         Layer.provide(Layer.succeed(HttpClient.HttpClient, transport)),
         Layer.provide(
           Layer.succeed(GatewayConfig, {
@@ -355,8 +354,8 @@ export const withAssetHarness = <A, E, R>(
           }),
       });
       const services = yield* Layer.build(
-        AssetUrlsLive.pipe(
-          Layer.provideMerge(GatewayAuthLive),
+        AssetUrls.layer.pipe(
+          Layer.provideMerge(GatewayAuth.layer),
           Layer.provideMerge(projections),
           Layer.provideMerge(mend),
           Layer.provideMerge(gatewayStateLayerOf(state)),
@@ -367,7 +366,7 @@ export const withAssetHarness = <A, E, R>(
       const urls = Context.get(services, AssetUrls);
       const pieces = yield* mendClientPieces.pipe(Effect.provideContext(services));
       const client = yield* mendClient.pipe(Effect.provideContext(services));
-      const routes = Layer.mergeAll(AssetRouteLive, GatewayCorsLive).pipe(
+      const routes = Layer.mergeAll(AssetRouteLayer, GatewayCorsLayer).pipe(
         Layer.provide(Layer.succeedContext(services)),
         Layer.provideMerge(Layer.succeed(Tracer.Tracer, tracer)),
         Layer.provide(Layer.succeed(Clock.Clock, clock)),

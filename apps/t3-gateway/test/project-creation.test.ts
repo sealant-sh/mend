@@ -18,7 +18,7 @@ import { gateDeviceCalls } from "../src/device-gate.ts";
 import { makeGatewayEnvironment } from "../src/environment.ts";
 import { makePersonHub, ThreadCommandRefused, type PersonHub } from "../src/hub.ts";
 import { MendNotFound, MendUnavailable } from "../src/mend-client.ts";
-import { type MendClientShape, MendClientsLive } from "../src/mend-clients.ts";
+import { type MendClientShape, MendClientsLayer } from "../src/mend-clients.ts";
 import type { MendProject, MendSession } from "../src/mend-workbench.ts";
 import { personProjectPaths } from "../src/project-paths.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
@@ -233,7 +233,7 @@ describe("project creation through the gateway", () => {
         );
       }),
     );
-    const live = MendClientsLive.pipe(
+    const live = MendClientsLayer.pipe(
       Layer.provide(
         Layer.mergeAll(
           Layer.succeed(HttpClient.HttpClient, transport),

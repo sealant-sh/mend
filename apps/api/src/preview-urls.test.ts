@@ -8,7 +8,7 @@ import { describe, expect, it } from "vitest";
 import { type PreviewSetup, PreviewSetupConfig } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
 import type { PreviewRouting } from "./preview-routing.ts";
-import { PreviewUrlsLive } from "./preview-urls.ts";
+import { PreviewUrlsLayer } from "./preview-urls.ts";
 
 const WORKTREE = WorktreeId.make("worktree-1");
 const LABEL = PreviewLabel.make("aaaaaaaaaaaaaaaaaaaaaaaaaa");
@@ -40,7 +40,7 @@ const urlOf = (
   Effect.runPromise(
     Effect.flatMap(PreviewUrls, (urls) => urls.of(WORKTREE, serviceName)).pipe(
       Effect.provide(
-        PreviewUrlsLive.pipe(
+        PreviewUrlsLayer.pipe(
           Layer.provide(Layer.succeed(PreviewSetupConfig, { setup })),
           Layer.provide(
             Layer.mergeAll(

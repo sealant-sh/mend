@@ -26,12 +26,35 @@ export class CaptureRemotes extends Context.Service<
     /** The project's remotes. Never fails: a project that cannot be read names none. */
     readonly forProject: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<PlanRemote>>;
   }
->()("@mend/sessions/CaptureRemotes") {}
+>()("@mend/sessions/CaptureRemotes") {
+  /** No remotes travel (tests of the routes alone). */
+  static readonly layerOff: Layer.Layer<CaptureRemotes> = Layer.succeed(CaptureRemotes, {
+    forProject: () => Effect.succeed([]),
+  });
 
-/** No remotes travel (tests of the routes alone). */
-export const CaptureRemotesOff: Layer.Layer<CaptureRemotes> = Layer.succeed(CaptureRemotes, {
-  forProject: () => Effect.succeed([]),
-});
+  static readonly layer: Layer.Layer<CaptureRemotes, never, ProjectsRepo> = Layer.effect(
+    CaptureRemotes,
+    Effect.gen(function* () {
+      const projects = yield* ProjectsRepo;
+      return {
+        forProject: (projectId) =>
+          projects.byId(projectId).pipe(
+            Effect.map((project) =>
+              project.originUrl === null
+                ? []
+                : [{ name: "origin", url: workspaceRemoteUrl(project.originUrl) }],
+            ),
+            Effect.catch(() =>
+              Effect.logWarning("capture remotes: the project could not be read").pipe(
+                Effect.annotateLogs({ projectId }),
+                Effect.as([]),
+              ),
+            ),
+          ),
+      };
+    }),
+  );
+}
 
 /**
  * The URL as the workspace may hold it, and as an exec's argv or a log line may carry it. An
@@ -41,26 +64,3 @@ export const CaptureRemotesOff: Layer.Layer<CaptureRemotes> = Layer.succeed(Capt
  * workspace: the rule is `redactRepositoryUrl`, the one every project read applies.
  */
 export const workspaceRemoteUrl = (originUrl: string): string => redactRepositoryUrl(originUrl);
-
-export const CaptureRemotesLive: Layer.Layer<CaptureRemotes, never, ProjectsRepo> = Layer.effect(
-  CaptureRemotes,
-  Effect.gen(function* () {
-    const projects = yield* ProjectsRepo;
-    return {
-      forProject: (projectId) =>
-        projects.byId(projectId).pipe(
-          Effect.map((project) =>
-            project.originUrl === null
-              ? []
-              : [{ name: "origin", url: workspaceRemoteUrl(project.originUrl) }],
-          ),
-          Effect.catch(() =>
-            Effect.logWarning("capture remotes: the project could not be read").pipe(
-              Effect.annotateLogs({ projectId }),
-              Effect.as([]),
-            ),
-          ),
-        ),
-    };
-  }),
-);

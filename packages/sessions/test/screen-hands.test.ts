@@ -8,9 +8,9 @@ import { it } from "@mend/test-ci/effect-vitest";
 import { Deferred, Effect, Exit, Layer, Scope } from "effect";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
-import { ForwardAdapterLive } from "../src/forward.ts";
+import { ForwardAdapter } from "../src/forward.ts";
 import { makeHands } from "../src/screen/hands.ts";
-import { ScreenWorkersLive } from "../src/screen/screen-workers.ts";
+import { ScreenWorkers } from "../src/screen/screen-workers.ts";
 import { dialLog } from "./forward-fixture.ts";
 import { decodePng } from "./png.ts";
 import {
@@ -28,8 +28,8 @@ const dials = dialLog();
 
 const layer = Layer.mergeAll(
   screenHostLayer(world),
-  ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world))),
-  ScreenWorkersLive,
+  ForwardAdapter.layer.pipe(Layer.provide(screenSealantLayer(world))),
+  ScreenWorkers.layer,
 ).pipe(Layer.provideMerge(ScreensRepo.layerMemory));
 
 /** A screen of its own session, Live on a process of its own unless `life` says otherwise. */

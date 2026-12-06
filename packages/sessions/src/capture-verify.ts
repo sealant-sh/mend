@@ -104,17 +104,254 @@ export class CaptureGitVerifier extends Context.Service<
       tree: string,
     ) => Effect.Effect<ReadonlyMap<string, RestoreTreePath> | null>;
   }
->()("@mend/sessions/CaptureGitVerifier") {}
-
-/** No runner at hand (tests of the routes alone): every capture stays `unverified`. */
-export const CaptureGitVerifierOff: Layer.Layer<CaptureGitVerifier> = Layer.succeed(
-  CaptureGitVerifier,
-  {
+>()("@mend/sessions/CaptureGitVerifier") {
+  /** No runner at hand (tests of the routes alone): every capture stays `unverified`. */
+  static readonly layerOff: Layer.Layer<CaptureGitVerifier> = Layer.succeed(CaptureGitVerifier, {
     verify: () => Effect.succeed({ outcome: "unverified", detail: "no git verifier configured" }),
     treePaths: () => Effect.succeed(null),
     treeObjects: () => Effect.succeed(null),
-  },
-);
+  });
+
+  static readonly layer: Layer.Layer<CaptureGitVerifier, never, GitOpsRunner | StoreRefsRepo> =
+    Layer.effect(
+      CaptureGitVerifier,
+      Effect.gen(function* () {
+        const runner = yield* GitOpsRunner;
+        const refs = yield* StoreRefsRepo;
+        // Store ref sha → the pack digests a walk proved hold its whole closure.
+        const closedIn = new Map<string, Set<string>>();
+
+        /** Whether the pack `key` alone holds `sha` and every object reachable from it. */
+        const closureHeldBy = (
+          cachePath: string,
+          key: string,
+          sha: string,
+          format: GitObjectFormat,
+        ) =>
+          isolatedPacks(cachePath, [key], format, (repo) =>
+            Effect.gen(function* () {
+              if ((yield* presentIn(repo, [sha], format)).length === 0) return false;
+              yield* gitQuiet(
+                ["rev-list", "--objects", "--missing=error", "--no-object-names", sha],
+                repo,
+              );
+              return true;
+            }),
+          ).pipe(Effect.catch(() => Effect.succeed(false)));
+
+        /**
+         * Which of `candidates` (store refs the listed packs hold) may bound the walk: those whose
+         * whole closure one of `packKeys` holds, proved by a walk (or remembered from one).
+         */
+        const closedBoundaries = (
+          cachePath: string,
+          packKeys: ReadonlyArray<string>,
+          candidates: ReadonlyArray<string>,
+          format: GitObjectFormat,
+        ) =>
+          Effect.filter(candidates, (sha) =>
+            Effect.gen(function* () {
+              const proved = closedIn.get(sha);
+              const digests = packKeys.map((key) => ({ key, digest: digestOfKey(key) }));
+              if (digests.some(({ digest }) => digest !== null && proved?.has(digest) === true)) {
+                return true;
+              }
+              for (const { key, digest } of digests) {
+                if (digest === null) continue;
+                if (yield* closureHeldBy(cachePath, key, sha, format)) {
+                  if (closedIn.size >= CLOSED_BOUNDARY_LIMIT) closedIn.clear();
+                  closedIn.set(sha, new Set([...(closedIn.get(sha) ?? []), digest]));
+                  return true;
+                }
+              }
+              return false;
+            }),
+          );
+
+        const verify = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          manifest: CaptureManifest,
+        ) {
+          const section = manifest.sections.git;
+          // The section's object format (`object_format`, absent: sha1): the width of every id it
+          // names, and the format of the repository its packs are read in (review 2026-09-28 (8)
+          // #10). One Mend does not read is never verified — nor failed: nothing was observed.
+          const format = gitObjectFormatOf(section);
+          if (format === null) {
+            return {
+              outcome: "unverified",
+              detail: `object format ${JSON.stringify(section.object_format)} is not one Mend reads`,
+            } satisfies GitVerification;
+          }
+          // The section's ref backend (`ref_format`, absent: files; cross-repo decision 24): one Mend
+          // does not read is never verified, and the walk runs in a repository of the section's own.
+          const refFormat = gitRefFormatOf(section);
+          if (refFormat === null) {
+            return {
+              outcome: "unverified",
+              detail: `ref backend ${JSON.stringify(section.ref_format)} is not one Mend reads`,
+            } satisfies GitVerification;
+          }
+          // A reftable repository's `.git/HEAD` file is a stub naming `refs/heads/.invalid` (no valid
+          // ref name): a section naming that as HEAD read the file, not the repository's HEAD
+          // (sealantd review 9 #1). It restores nothing that was checked out.
+          if (section.head === REFTABLE_HEAD_STUB) {
+            return {
+              outcome: "unverified",
+              detail: `HEAD names ${REFTABLE_HEAD_STUB}, a reftable repository's stub, not its HEAD`,
+            } satisfies GitVerification;
+          }
+          const id = gitObjectIdPattern(format);
+          // Every ref, `head`, and every tree the section names beside its refs (the `git_trees`
+          // fields, or the pseudo-refs before them): a restore checks each out.
+          const named = [
+            ...new Set([...Object.values(section.refs), section.head, ...gitSectionTrees(section)]),
+          ].filter((value) => GIT_OBJECT_ID.test(value));
+          // An id of another width than the section's format names objects no walk here reads: never
+          // verified by walking nothing.
+          const otherWidth = named.filter((sha) => !id.test(sha));
+          if (otherWidth.length > 0) {
+            return {
+              outcome: "unverified",
+              detail: `${otherWidth.length} object id(s) the git section names are not ${format} ids`,
+            } satisfies GitVerification;
+          }
+          const tips = named;
+          // Nothing named, nothing to walk: a git section without objects restores nothing.
+          if (tips.length === 0)
+            return { outcome: "verified", detail: null } satisfies GitVerification;
+          const storeRefs = yield* refs.refsMap(projectId);
+          const ensured = yield* runner
+            .ensure({ projectId, manifest, storeRefs })
+            .pipe(Effect.result);
+          // `failed` is a fact about the capture, and only git's word on its bytes or the bucket
+          // missing a pack is one: a pack whose bytes `index-pack --verify` rejects or that hash to
+          // another name (`RunnerPackError`), a pack not stored. Anything the Mend host could not
+          // finish — the download, the disk, a git run killed or out of memory, the cache's own
+          // `git init` (`RunnerCacheError`, `GitError`), the bucket not answering — observed nothing:
+          // `unverified`, verified again on the next ask and at the next plan (review 2026-09-28 (13)
+          // #1).
+          if (Result.isFailure(ensured)) {
+            const error = ensured.failure;
+            switch (error._tag) {
+              case "RunnerPackError":
+                return {
+                  outcome: "failed",
+                  detail: `${error.key}: ${error.reason}`,
+                } satisfies GitVerification;
+              case "BlobNotFoundError":
+                return {
+                  outcome: "failed",
+                  detail: `pack missing from the bucket: ${error.key}`,
+                } satisfies GitVerification;
+              case "GitError":
+                return {
+                  outcome: "unverified",
+                  detail: `the runner cache could not be prepared: ${gitHostFaultWords(error)}`,
+                  transient: true,
+                } satisfies GitVerification;
+              case "RunnerCacheError":
+                return {
+                  outcome: "unverified",
+                  detail: `the runner cache could not be prepared: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}`,
+                  transient: true,
+                  ...(error.unexplained === true ? { unexplained: true } : {}),
+                } satisfies GitVerification;
+              default:
+                // The bucket did not answer: nothing was observed.
+                return {
+                  outcome: "unverified",
+                  detail: `the runner cache could not be prepared: ${error._tag}`,
+                  transient: true,
+                } satisfies GitVerification;
+            }
+          }
+          const tipSet = new Set(tips);
+          const storeTips = [...new Set(Object.values(storeRefs))].filter(
+            (sha) => id.test(sha) && !tipSet.has(sha),
+          );
+          // The closure walk sees the listed packs alone (review 2026-09-28 (4) #12): what a restore
+          // fetches is what must hold it.
+          const cachePath = ensured.success.path;
+          const walked = yield* isolatedPacks(
+            cachePath,
+            section.packs,
+            format,
+            (repo) =>
+              Effect.gen(function* () {
+                const held = yield* presentIn(repo, storeTips, format);
+                const boundary = yield* closedBoundaries(cachePath, section.packs, held, format);
+                // Its output is counted, never buffered: a walk of millions of objects prints tens
+                // of megabytes (review 2026-09-28 (13) #1).
+                return yield* gitQuiet(
+                  [
+                    "rev-list",
+                    "--objects",
+                    "--missing=error",
+                    "--no-object-names",
+                    ...tips,
+                    ...(boundary.length === 0 ? [] : ["--not", ...boundary]),
+                  ],
+                  repo,
+                );
+              }),
+            refFormat,
+          ).pipe(Effect.result);
+          if (Result.isFailure(walked)) {
+            const error = walked.failure;
+            if (error._tag === "IsolationError") {
+              return {
+                outcome: "unverified",
+                detail: `the listed packs could not be isolated: ${error.detail}`,
+                transient: true,
+              } satisfies GitVerification;
+            }
+            // Only the walk naming an object the packs do not hold is about the capture.
+            return gitRejectsContent(error)
+              ? ({ outcome: "failed", detail: error.stderr.trim() } satisfies GitVerification)
+              : ({
+                  outcome: "unverified",
+                  detail: `the closure walk did not finish: ${gitHostFaultWords(error)}`,
+                  transient: true,
+                  ...(gitExitUnexplained(error) ? { unexplained: true } : {}),
+                } satisfies GitVerification);
+          }
+          return { outcome: "verified", detail: null } satisfies GitVerification;
+        });
+
+        const listTree = Effect.fnUntraced(function* (
+          projectId: ProjectId,
+          manifest: CaptureManifest,
+          tree: string,
+        ) {
+          const format = gitObjectFormatOf(manifest.sections.git);
+          if (format === null || !gitObjectIdPattern(format).test(tree)) return null;
+          const storeRefs = yield* refs.refsMap(projectId);
+          const ensured = yield* runner
+            .ensure({ projectId, manifest, storeRefs })
+            .pipe(Effect.result);
+          if (Result.isFailure(ensured)) return null;
+          const listed = yield* gitBytes(
+            ["ls-tree", "-r", "-t", "-z", "--full-tree", tree],
+            ensured.success.path,
+          ).pipe(Effect.result);
+          return Result.isFailure(listed) ? null : listed.success;
+        });
+
+        const treePaths = (projectId: ProjectId, manifest: CaptureManifest, tree: string) =>
+          listTree(projectId, manifest, tree).pipe(
+            Effect.map((listed) => (listed === null ? null : parseTreeListing(listed))),
+          );
+
+        const treeObjects = (projectId: ProjectId, manifest: CaptureManifest, tree: string) =>
+          listTree(projectId, manifest, tree).pipe(
+            Effect.map((listed) => (listed === null ? null : parseTreeObjects(listed))),
+          );
+
+        return { verify, treePaths, treeObjects };
+      }),
+    );
+}
 
 /** A git mode (`ls-tree`) as what the path is on disk after a checkout. */
 const kindOfMode = (mode: string): WorktreeTreeKind | null => {
@@ -269,233 +506,3 @@ const presentIn = (repo: string, shas: ReadonlyArray<string>, format: GitObjectF
             .filter((line) => gitObjectIdPattern(format).test(line)),
         ),
       );
-
-export const CaptureGitVerifierLive: Layer.Layer<
-  CaptureGitVerifier,
-  never,
-  GitOpsRunner | StoreRefsRepo
-> = Layer.effect(
-  CaptureGitVerifier,
-  Effect.gen(function* () {
-    const runner = yield* GitOpsRunner;
-    const refs = yield* StoreRefsRepo;
-    // Store ref sha → the pack digests a walk proved hold its whole closure.
-    const closedIn = new Map<string, Set<string>>();
-
-    /** Whether the pack `key` alone holds `sha` and every object reachable from it. */
-    const closureHeldBy = (cachePath: string, key: string, sha: string, format: GitObjectFormat) =>
-      isolatedPacks(cachePath, [key], format, (repo) =>
-        Effect.gen(function* () {
-          if ((yield* presentIn(repo, [sha], format)).length === 0) return false;
-          yield* gitQuiet(
-            ["rev-list", "--objects", "--missing=error", "--no-object-names", sha],
-            repo,
-          );
-          return true;
-        }),
-      ).pipe(Effect.catch(() => Effect.succeed(false)));
-
-    /**
-     * Which of `candidates` (store refs the listed packs hold) may bound the walk: those whose
-     * whole closure one of `packKeys` holds, proved by a walk (or remembered from one).
-     */
-    const closedBoundaries = (
-      cachePath: string,
-      packKeys: ReadonlyArray<string>,
-      candidates: ReadonlyArray<string>,
-      format: GitObjectFormat,
-    ) =>
-      Effect.filter(candidates, (sha) =>
-        Effect.gen(function* () {
-          const proved = closedIn.get(sha);
-          const digests = packKeys.map((key) => ({ key, digest: digestOfKey(key) }));
-          if (digests.some(({ digest }) => digest !== null && proved?.has(digest) === true)) {
-            return true;
-          }
-          for (const { key, digest } of digests) {
-            if (digest === null) continue;
-            if (yield* closureHeldBy(cachePath, key, sha, format)) {
-              if (closedIn.size >= CLOSED_BOUNDARY_LIMIT) closedIn.clear();
-              closedIn.set(sha, new Set([...(closedIn.get(sha) ?? []), digest]));
-              return true;
-            }
-          }
-          return false;
-        }),
-      );
-
-    const verify = Effect.fnUntraced(function* (projectId: ProjectId, manifest: CaptureManifest) {
-      const section = manifest.sections.git;
-      // The section's object format (`object_format`, absent: sha1): the width of every id it
-      // names, and the format of the repository its packs are read in (review 2026-09-28 (8)
-      // #10). One Mend does not read is never verified — nor failed: nothing was observed.
-      const format = gitObjectFormatOf(section);
-      if (format === null) {
-        return {
-          outcome: "unverified",
-          detail: `object format ${JSON.stringify(section.object_format)} is not one Mend reads`,
-        } satisfies GitVerification;
-      }
-      // The section's ref backend (`ref_format`, absent: files; cross-repo decision 24): one Mend
-      // does not read is never verified, and the walk runs in a repository of the section's own.
-      const refFormat = gitRefFormatOf(section);
-      if (refFormat === null) {
-        return {
-          outcome: "unverified",
-          detail: `ref backend ${JSON.stringify(section.ref_format)} is not one Mend reads`,
-        } satisfies GitVerification;
-      }
-      // A reftable repository's `.git/HEAD` file is a stub naming `refs/heads/.invalid` (no valid
-      // ref name): a section naming that as HEAD read the file, not the repository's HEAD
-      // (sealantd review 9 #1). It restores nothing that was checked out.
-      if (section.head === REFTABLE_HEAD_STUB) {
-        return {
-          outcome: "unverified",
-          detail: `HEAD names ${REFTABLE_HEAD_STUB}, a reftable repository's stub, not its HEAD`,
-        } satisfies GitVerification;
-      }
-      const id = gitObjectIdPattern(format);
-      // Every ref, `head`, and every tree the section names beside its refs (the `git_trees`
-      // fields, or the pseudo-refs before them): a restore checks each out.
-      const named = [
-        ...new Set([...Object.values(section.refs), section.head, ...gitSectionTrees(section)]),
-      ].filter((value) => GIT_OBJECT_ID.test(value));
-      // An id of another width than the section's format names objects no walk here reads: never
-      // verified by walking nothing.
-      const otherWidth = named.filter((sha) => !id.test(sha));
-      if (otherWidth.length > 0) {
-        return {
-          outcome: "unverified",
-          detail: `${otherWidth.length} object id(s) the git section names are not ${format} ids`,
-        } satisfies GitVerification;
-      }
-      const tips = named;
-      // Nothing named, nothing to walk: a git section without objects restores nothing.
-      if (tips.length === 0) return { outcome: "verified", detail: null } satisfies GitVerification;
-      const storeRefs = yield* refs.refsMap(projectId);
-      const ensured = yield* runner.ensure({ projectId, manifest, storeRefs }).pipe(Effect.result);
-      // `failed` is a fact about the capture, and only git's word on its bytes or the bucket
-      // missing a pack is one: a pack whose bytes `index-pack --verify` rejects or that hash to
-      // another name (`RunnerPackError`), a pack not stored. Anything the Mend host could not
-      // finish — the download, the disk, a git run killed or out of memory, the cache's own
-      // `git init` (`RunnerCacheError`, `GitError`), the bucket not answering — observed nothing:
-      // `unverified`, verified again on the next ask and at the next plan (review 2026-09-28 (13)
-      // #1).
-      if (Result.isFailure(ensured)) {
-        const error = ensured.failure;
-        switch (error._tag) {
-          case "RunnerPackError":
-            return {
-              outcome: "failed",
-              detail: `${error.key}: ${error.reason}`,
-            } satisfies GitVerification;
-          case "BlobNotFoundError":
-            return {
-              outcome: "failed",
-              detail: `pack missing from the bucket: ${error.key}`,
-            } satisfies GitVerification;
-          case "GitError":
-            return {
-              outcome: "unverified",
-              detail: `the runner cache could not be prepared: ${gitHostFaultWords(error)}`,
-              transient: true,
-            } satisfies GitVerification;
-          case "RunnerCacheError":
-            return {
-              outcome: "unverified",
-              detail: `the runner cache could not be prepared: ${error.cause instanceof Error ? error.cause.message : String(error.cause)}`,
-              transient: true,
-              ...(error.unexplained === true ? { unexplained: true } : {}),
-            } satisfies GitVerification;
-          default:
-            // The bucket did not answer: nothing was observed.
-            return {
-              outcome: "unverified",
-              detail: `the runner cache could not be prepared: ${error._tag}`,
-              transient: true,
-            } satisfies GitVerification;
-        }
-      }
-      const tipSet = new Set(tips);
-      const storeTips = [...new Set(Object.values(storeRefs))].filter(
-        (sha) => id.test(sha) && !tipSet.has(sha),
-      );
-      // The closure walk sees the listed packs alone (review 2026-09-28 (4) #12): what a restore
-      // fetches is what must hold it.
-      const cachePath = ensured.success.path;
-      const walked = yield* isolatedPacks(
-        cachePath,
-        section.packs,
-        format,
-        (repo) =>
-          Effect.gen(function* () {
-            const held = yield* presentIn(repo, storeTips, format);
-            const boundary = yield* closedBoundaries(cachePath, section.packs, held, format);
-            // Its output is counted, never buffered: a walk of millions of objects prints tens
-            // of megabytes (review 2026-09-28 (13) #1).
-            return yield* gitQuiet(
-              [
-                "rev-list",
-                "--objects",
-                "--missing=error",
-                "--no-object-names",
-                ...tips,
-                ...(boundary.length === 0 ? [] : ["--not", ...boundary]),
-              ],
-              repo,
-            );
-          }),
-        refFormat,
-      ).pipe(Effect.result);
-      if (Result.isFailure(walked)) {
-        const error = walked.failure;
-        if (error._tag === "IsolationError") {
-          return {
-            outcome: "unverified",
-            detail: `the listed packs could not be isolated: ${error.detail}`,
-            transient: true,
-          } satisfies GitVerification;
-        }
-        // Only the walk naming an object the packs do not hold is about the capture.
-        return gitRejectsContent(error)
-          ? ({ outcome: "failed", detail: error.stderr.trim() } satisfies GitVerification)
-          : ({
-              outcome: "unverified",
-              detail: `the closure walk did not finish: ${gitHostFaultWords(error)}`,
-              transient: true,
-              ...(gitExitUnexplained(error) ? { unexplained: true } : {}),
-            } satisfies GitVerification);
-      }
-      return { outcome: "verified", detail: null } satisfies GitVerification;
-    });
-
-    const listTree = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      manifest: CaptureManifest,
-      tree: string,
-    ) {
-      const format = gitObjectFormatOf(manifest.sections.git);
-      if (format === null || !gitObjectIdPattern(format).test(tree)) return null;
-      const storeRefs = yield* refs.refsMap(projectId);
-      const ensured = yield* runner.ensure({ projectId, manifest, storeRefs }).pipe(Effect.result);
-      if (Result.isFailure(ensured)) return null;
-      const listed = yield* gitBytes(
-        ["ls-tree", "-r", "-t", "-z", "--full-tree", tree],
-        ensured.success.path,
-      ).pipe(Effect.result);
-      return Result.isFailure(listed) ? null : listed.success;
-    });
-
-    const treePaths = (projectId: ProjectId, manifest: CaptureManifest, tree: string) =>
-      listTree(projectId, manifest, tree).pipe(
-        Effect.map((listed) => (listed === null ? null : parseTreeListing(listed))),
-      );
-
-    const treeObjects = (projectId: ProjectId, manifest: CaptureManifest, tree: string) =>
-      listTree(projectId, manifest, tree).pipe(
-        Effect.map((listed) => (listed === null ? null : parseTreeObjects(listed))),
-      );
-
-    return { verify, treePaths, treeObjects };
-  }),
-);

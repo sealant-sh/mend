@@ -44,6 +44,45 @@ export interface CaptureCompletionSeal {
 }
 
 /**
+ * The store's seals as they stand (`sealStandingOf`): a recorded seal is answered only while it
+ * stands; withheld or void, the answer is null — nothing reads saved on it.
+ */
+export const makeCaptureSealsStore = (options?: {
+  readonly now?: () => number;
+}): Layer.Layer<
+  CaptureSeals,
+  never,
+  CaptureUploadAuthorityRepo | CaptureChainsRepo | CaptureSealsRepo | BlobStore
+> =>
+  Layer.effect(
+    CaptureSeals,
+    Effect.gen(function* () {
+      const captureChains = yield* CaptureChainsRepo;
+      const captureSeals = yield* CaptureSealsRepo;
+      const captureUploadAuthority = yield* CaptureUploadAuthorityRepo;
+      const blobs = yield* BlobStore;
+      const clock = yield* Clock.Clock;
+      const now = options?.now ?? (() => clock.currentTimeMillisUnsafe());
+      const sealedCompletion = Effect.fnUntraced(function* (
+        worktreeId: WorktreeId,
+        executorId: string,
+        epoch?: number,
+      ) {
+        const seal = yield* captureSeals.sealedCompletion(worktreeId, executorId, epoch);
+        if (seal === null) return null;
+        const standing = yield* sealStandingOf(seal, now).pipe(
+          Effect.provideService(CaptureChainsRepo, captureChains),
+          Effect.provideService(CaptureSealsRepo, captureSeals),
+          Effect.provideService(CaptureUploadAuthorityRepo, captureUploadAuthority),
+          Effect.provideService(BlobStore, blobs),
+        );
+        return standing.state === "standing" ? seal : null;
+      });
+      return { sealedCompletion };
+    }),
+  );
+
+/**
  * Read the sealed record for one worktree, executor and epoch (the newest when the epoch is
  * omitted) — the same signature as `CaptureSealsRepo.sealedCompletion`, which records a seal only
  * for `final_seal.complete === true`, under the matching epoch, for the executor the session token
@@ -53,8 +92,8 @@ export interface CaptureCompletionSeal {
  *
  * The API provides it from `CaptureSealsRepo.sealedCompletion` (migration 0080) beside the capture
  * runtime (`apps/api/src/app-layer.ts`), as it stands over what the bucket can still replace
- * (`CaptureSealsStoreLive`). Where nothing provides it — the co-located store, tests —
- * the engine reads `CaptureSealsNone`: no seal is ever found, so nothing reads saved on a seal
+ * (`CaptureSeals.layer`). Where nothing provides it — the co-located store, tests —
+ * the engine reads `CaptureSeals.layerNone`: no seal is ever found, so nothing reads saved on a seal
  * and every drain still needs the executor's own `complete: true`. Never the other way round.
  */
 export class CaptureSeals extends Context.Service<
@@ -66,12 +105,23 @@ export class CaptureSeals extends Context.Service<
       epoch?: number,
     ) => Effect.Effect<CaptureCompletionSeal | null>;
   }
->()("@mend/sessions/CaptureSeals") {}
+>()("@mend/sessions/CaptureSeals") {
+  /** No seal is recorded anywhere: what the engine reads when nothing provides the store's. */
+  static readonly layerNone: Layer.Layer<CaptureSeals> = Layer.succeed(CaptureSeals, {
+    sealedCompletion: () => Effect.succeed(null),
+  });
 
-/** No seal is recorded anywhere: what the engine reads when nothing provides the store's. */
-export const CaptureSealsNone: Layer.Layer<CaptureSeals> = Layer.succeed(CaptureSeals, {
-  sealedCompletion: () => Effect.succeed(null),
-});
+  /**
+   * `makeCaptureSealsStore` on Effect's wall clock: what the API provides beside the capture store.
+   * Suspended because the factory names `CaptureSeals`, which is not initialized while this class's
+   * statics are.
+   */
+  static readonly layer: Layer.Layer<
+    CaptureSeals,
+    never,
+    BlobStore | CaptureChainsRepo | CaptureSealsRepo | CaptureUploadAuthorityRepo
+  > = Layer.suspend(() => makeCaptureSealsStore());
+}
 
 /**
  * How a recorded seal stands right now (review 2026-09-28 (7) #8, (8) #5): what every reader of
@@ -352,49 +402,3 @@ export const sealStandingOf = Effect.fnUntraced(function* (
     ),
   );
 });
-
-/**
- * The store's seals as they stand (`sealStandingOf`): a recorded seal is answered only while it
- * stands; withheld or void, the answer is null — nothing reads saved on it.
- */
-export const makeCaptureSealsStore = (options?: {
-  readonly now?: () => number;
-}): Layer.Layer<
-  CaptureSeals,
-  never,
-  CaptureUploadAuthorityRepo | CaptureChainsRepo | CaptureSealsRepo | BlobStore
-> =>
-  Layer.effect(
-    CaptureSeals,
-    Effect.gen(function* () {
-      const captureChains = yield* CaptureChainsRepo;
-      const captureSeals = yield* CaptureSealsRepo;
-      const captureUploadAuthority = yield* CaptureUploadAuthorityRepo;
-      const blobs = yield* BlobStore;
-      const clock = yield* Clock.Clock;
-      const now = options?.now ?? (() => clock.currentTimeMillisUnsafe());
-      const sealedCompletion = Effect.fnUntraced(function* (
-        worktreeId: WorktreeId,
-        executorId: string,
-        epoch?: number,
-      ) {
-        const seal = yield* captureSeals.sealedCompletion(worktreeId, executorId, epoch);
-        if (seal === null) return null;
-        const standing = yield* sealStandingOf(seal, now).pipe(
-          Effect.provideService(CaptureChainsRepo, captureChains),
-          Effect.provideService(CaptureSealsRepo, captureSeals),
-          Effect.provideService(CaptureUploadAuthorityRepo, captureUploadAuthority),
-          Effect.provideService(BlobStore, blobs),
-        );
-        return standing.state === "standing" ? seal : null;
-      });
-      return { sealedCompletion };
-    }),
-  );
-
-/** `makeCaptureSealsStore` on Effect's wall clock: what the API provides beside the capture store. */
-export const CaptureSealsStoreLive: Layer.Layer<
-  CaptureSeals,
-  never,
-  BlobStore | CaptureChainsRepo | CaptureSealsRepo | CaptureUploadAuthorityRepo
-> = makeCaptureSealsStore();

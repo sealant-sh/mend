@@ -100,39 +100,39 @@ export class SessionChannelRegistry extends Context.Service<
     readonly serveResourceLoads?: (handler: SessionResourceLoads | undefined) => void;
     readonly resourceLoads?: () => SessionResourceLoads | undefined;
   }
->()("@mend/sessions/SessionChannelRegistry") {}
-
-export const SessionChannelRegistryLive: Layer.Layer<SessionChannelRegistry> = Layer.sync(
-  SessionChannelRegistry,
-  () => {
-    const live = new Map<SessionId, SessionSocketApi>();
-    let mcp: MendMcp["Service"] | undefined;
-    let resources: SessionResources | undefined;
-    let loads: SessionResourceLoads | undefined;
-    return {
-      register: (sessionId, api) => {
-        live.set(sessionId, api);
-      },
-      unregister: (sessionId) => {
-        live.delete(sessionId);
-      },
-      lookup: (sessionId) => live.get(sessionId),
-      size: () => live.size,
-      serveMcp: (server) => {
-        mcp = server;
-      },
-      mcp: () => mcp,
-      serveResources: (reader) => {
-        resources = reader;
-      },
-      resources: () => resources,
-      serveResourceLoads: (handler) => {
-        loads = handler;
-      },
-      resourceLoads: () => loads,
-    };
-  },
-);
+>()("@mend/sessions/SessionChannelRegistry") {
+  static readonly layer: Layer.Layer<SessionChannelRegistry> = Layer.sync(
+    SessionChannelRegistry,
+    () => {
+      const live = new Map<SessionId, SessionSocketApi>();
+      let mcp: MendMcp["Service"] | undefined;
+      let resources: SessionResources | undefined;
+      let loads: SessionResourceLoads | undefined;
+      return {
+        register: (sessionId, api) => {
+          live.set(sessionId, api);
+        },
+        unregister: (sessionId) => {
+          live.delete(sessionId);
+        },
+        lookup: (sessionId) => live.get(sessionId),
+        size: () => live.size,
+        serveMcp: (server) => {
+          mcp = server;
+        },
+        mcp: () => mcp,
+        serveResources: (reader) => {
+          resources = reader;
+        },
+        resources: () => resources,
+        serveResourceLoads: (handler) => {
+          loads = handler;
+        },
+        resourceLoads: () => loads,
+      };
+    },
+  );
+}
 
 // ─── The listeners' runtime ─────────────────────────────────────────────────
 
@@ -999,101 +999,101 @@ export class SessionChannelNetworkHost extends Context.Service<
     /** The bound address (tests; undefined when not listening). */
     readonly address: string | undefined;
   }
->()("@mend/sessions/SessionChannelNetworkHost") {}
+>()("@mend/sessions/SessionChannelNetworkHost") {
+  /**
+   * Bind the network session channel when `DeploymentConfig.sessionEndpoint` is set. Every
+   * request — plain or CONNECT — is authenticated first: bearer token + session id → token hash
+   * check → registry lookup (the session must be live). Failures are uniform `401` so the
+   * endpoint is not an oracle for which session ids exist; a valid token for a session that is
+   * no longer live is `409`.
+   */
+  static readonly layer: Layer.Layer<
+    SessionChannelNetworkHost,
+    never,
+    DeploymentConfig | SessionChannelRegistry | SessionChannelTokensRepo
+  > = Layer.effect(
+    SessionChannelNetworkHost,
+    Effect.gen(function* () {
+      const deployment = yield* DeploymentConfig;
+      const registry = yield* SessionChannelRegistry;
+      const tokens = yield* SessionChannelTokensRepo;
+      const config = deployment.sessionEndpoint;
+      if (config === undefined) {
+        return { endpoint: undefined, address: undefined };
+      }
+      const runtime = yield* makeChannelRuntime;
 
-/**
- * Bind the network session channel when `DeploymentConfig.sessionEndpoint` is set. Every
- * request — plain or CONNECT — is authenticated first: bearer token + session id → token hash
- * check → registry lookup (the session must be live). Failures are uniform `401` so the
- * endpoint is not an oracle for which session ids exist; a valid token for a session that is
- * no longer live is `409`.
- */
-export const SessionChannelNetworkHostLive: Layer.Layer<
-  SessionChannelNetworkHost,
-  never,
-  DeploymentConfig | SessionChannelRegistry | SessionChannelTokensRepo
-> = Layer.effect(
-  SessionChannelNetworkHost,
-  Effect.gen(function* () {
-    const deployment = yield* DeploymentConfig;
-    const registry = yield* SessionChannelRegistry;
-    const tokens = yield* SessionChannelTokensRepo;
-    const config = deployment.sessionEndpoint;
-    if (config === undefined) {
-      return { endpoint: undefined, address: undefined };
-    }
-    const runtime = yield* makeChannelRuntime;
+      const { onRequest, onConnect, onUpgrade } = tokenChannelHandlers(
+        (headers) => authenticateChannelRequest(headers, { tokens, registry, runtime }),
+        registry,
+        runtime,
+      );
 
-    const { onRequest, onConnect, onUpgrade } = tokenChannelHandlers(
-      (headers) => authenticateChannelRequest(headers, { tokens, registry, runtime }),
-      registry,
-      runtime,
-    );
+      const tls = config.tls;
+      const server =
+        tls === undefined
+          ? http.createServer(onRequest)
+          : https.createServer(
+              yield* Effect.promise(async () => ({
+                cert: await fs.promises.readFile(tls.certPath),
+                key: await fs.promises.readFile(tls.keyPath),
+              })),
+              onRequest,
+            );
+      server.on("connect", onConnect);
+      // The same tunnel as an HTTP Upgrade, which a TLS proxy in front of the channel (Mend's edge)
+      // passes through both ways where it would not tunnel a CONNECT.
+      server.on("upgrade", onUpgrade);
+      // Bound header budget: helper requests are small; a huge header block is not a client.
+      server.maxHeadersCount = 64;
+      server.headersTimeout = 10_000;
+      server.requestTimeout = 30_000;
 
-    const tls = config.tls;
-    const server =
-      tls === undefined
-        ? http.createServer(onRequest)
-        : https.createServer(
-            yield* Effect.promise(async () => ({
-              cert: await fs.promises.readFile(tls.certPath),
-              key: await fs.promises.readFile(tls.keyPath),
-            })),
-            onRequest,
-          );
-    server.on("connect", onConnect);
-    // The same tunnel as an HTTP Upgrade, which a TLS proxy in front of the channel (Mend's edge)
-    // passes through both ways where it would not tunnel a CONNECT.
-    server.on("upgrade", onUpgrade);
-    // Bound header budget: helper requests are small; a huge header block is not a client.
-    server.maxHeadersCount = 64;
-    server.headersTimeout = 10_000;
-    server.requestTimeout = 30_000;
-
-    const [host, portText] = splitListen(config.listen);
-    yield* Effect.promise(
-      () =>
-        new Promise<void>((resolve, reject) => {
-          server.once("error", reject);
-          server.listen(Number(portText), host, () => {
-            server.removeListener("error", reject);
-            resolve();
-          });
+      const [host, portText] = splitListen(config.listen);
+      yield* Effect.promise(
+        () =>
+          new Promise<void>((resolve, reject) => {
+            server.once("error", reject);
+            server.listen(Number(portText), host, () => {
+              server.removeListener("error", reject);
+              resolve();
+            });
+          }),
+      );
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          server.close();
+          server.closeAllConnections?.();
         }),
-    );
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        server.close();
-        server.closeAllConnections?.();
-      }),
-    );
-    const bound = server.address();
-    const address =
-      typeof bound === "object" && bound !== null
-        ? `${bound.address}:${String(bound.port)}`
-        : undefined;
-    yield* Effect.logInfo("session channel: network endpoint listening").pipe(
-      Effect.annotateLogs({
-        listen: config.listen,
-        endpoint: config.url,
-        tls: config.tls !== undefined,
-      }),
-    );
-    return { endpoint: config.url, address };
-  }),
-);
+      );
+      const bound = server.address();
+      const address =
+        typeof bound === "object" && bound !== null
+          ? `${bound.address}:${String(bound.port)}`
+          : undefined;
+      yield* Effect.logInfo("session channel: network endpoint listening").pipe(
+        Effect.annotateLogs({
+          listen: config.listen,
+          endpoint: config.url,
+          tls: config.tls !== undefined,
+        }),
+      );
+      return { endpoint: config.url, address };
+    }),
+  );
+
+  /** The listener that serves nothing: local mode, or tests that only exercise the socket. */
+  static readonly layerOff: Layer.Layer<SessionChannelNetworkHost> = Layer.succeed(
+    SessionChannelNetworkHost,
+    {
+      endpoint: undefined,
+      address: undefined,
+    },
+  );
+}
 
 const splitListen = (listen: string): readonly [string, string] => {
   const index = listen.lastIndexOf(":");
   const host = listen.slice(0, index).replace(/^\[|\]$/g, "");
   return [host, listen.slice(index + 1)];
 };
-
-/** The listener that serves nothing: local mode, or tests that only exercise the socket. */
-export const SessionChannelNetworkHostOff: Layer.Layer<SessionChannelNetworkHost> = Layer.succeed(
-  SessionChannelNetworkHost,
-  {
-    endpoint: undefined,
-    address: undefined,
-  },
-);

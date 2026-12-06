@@ -52,30 +52,6 @@ const AGAIN_READ = Duration.millis(250);
 /** What a start that died before it made its session says. */
 export const START_BROKE = "Mend couldn't start this session. The server log has the detail.";
 
-/**
- * Starts named by the client's key (SLNT-1239). One request makes the session and launches it:
- * both run in the engine's own lifetime, detached from the request, so a client that goes away
- * once Mend has the request, a closed tab or a reload, can't leave a session made and never
- * launched. The key is stored with the session made, or with the reason there is none, so a page
- * reloaded before Mend answered finds its start again.
- */
-export class SessionStarts extends Context.Service<
-  SessionStarts,
-  {
-    /**
-     * Make the session (in `request.target`; a worktree target needs `worktree`, the one the caller
-     * resolved and may see) and launch it. Answers once it is made and its launch is under way, or
-     * the launch has ended, or the launch window has passed: the launch goes on.
-     */
-    readonly start: (
-      actor: Actor,
-      request: StartSessionRequest,
-      worktree: Worktree | null,
-    ) => Effect.Effect<Session, StartRefused>;
-    readonly read: (actor: Actor, key: string) => Effect.Effect<SessionStartRead>;
-  }
->()("@mend/api/SessionStarts") {}
-
 const make: Effect.Effect<
   SessionStarts["Service"],
   never,
@@ -239,8 +215,32 @@ const make: Effect.Effect<
   return { start, read };
 });
 
-export const SessionStartsLive: Layer.Layer<
+/**
+ * Starts named by the client's key (SLNT-1239). One request makes the session and launches it:
+ * both run in the engine's own lifetime, detached from the request, so a client that goes away
+ * once Mend has the request, a closed tab or a reload, can't leave a session made and never
+ * launched. The key is stored with the session made, or with the reason there is none, so a page
+ * reloaded before Mend answered finds its start again.
+ */
+export class SessionStarts extends Context.Service<
   SessionStarts,
-  never,
-  LaunchActions | SessionStart | SessionStartsRepo | SessionsRepo
-> = Layer.effect(SessionStarts, make);
+  {
+    /**
+     * Make the session (in `request.target`; a worktree target needs `worktree`, the one the caller
+     * resolved and may see) and launch it. Answers once it is made and its launch is under way, or
+     * the launch has ended, or the launch window has passed: the launch goes on.
+     */
+    readonly start: (
+      actor: Actor,
+      request: StartSessionRequest,
+      worktree: Worktree | null,
+    ) => Effect.Effect<Session, StartRefused>;
+    readonly read: (actor: Actor, key: string) => Effect.Effect<SessionStartRead>;
+  }
+>()("@mend/api/SessionStarts") {
+  static readonly layer: Layer.Layer<
+    SessionStarts,
+    never,
+    LaunchActions | SessionStart | SessionStartsRepo | SessionsRepo
+  > = Layer.effect(SessionStarts, make);
+}

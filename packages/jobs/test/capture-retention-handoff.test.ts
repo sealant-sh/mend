@@ -4,12 +4,10 @@ import * as path from "node:path";
 import { CaptureChainsRepo, WorktreesRepo } from "@mend/db";
 import {
   CaptureGitVerifier,
-  CaptureGitVerifierLive,
-  CaptureRuntimeLive,
+  CaptureRuntime,
   SessionRepository,
-  SessionRepositoryCapturedLive,
+  SessionRepositoryCapturedLayer,
   WorktreeReads,
-  WorktreeReadsCapturedLive,
 } from "@mend/sessions";
 import { makeCaptureWorld, newWorktreeId } from "@mend/sessions/testing";
 import { BlobStore, decodeManifest, skippedFreshen, type StoreServices } from "@mend/store";
@@ -29,11 +27,11 @@ import { CaptureRetention, RETENTION_GRACE_MS } from "../src/capture-retention.t
 describe("CaptureRetention and a handoff awaiting capture 0", () => {
   const world = makeCaptureWorld();
   const layer = Layer.mergeAll(
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
-    WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
-    CaptureGitVerifierLive.pipe(Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
+    WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
+    CaptureGitVerifier.layer.pipe(Layer.provide(world.layer)),
     CaptureRetention.layer.pipe(
-      Layer.provide(CaptureRuntimeLive.pipe(Layer.provide(world.layer))),
+      Layer.provide(CaptureRuntime.layer.pipe(Layer.provide(world.layer))),
       Layer.provide(world.layer),
     ),
     world.layer,

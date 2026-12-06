@@ -209,7 +209,7 @@ const pathOf = (fact: DiffFileFact) => fact.newPath ?? fact.oldPath ?? "";
  * place, list and read it, open conversations inside it, and the ONE explicit
  * destructive act that removes it with everything it owns.
  */
-export const WorktreesGroupLive = HttpApiBuilder.group(MendApi, "worktrees", (handlers) =>
+export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (handlers) =>
   handlers
     .handle("pull", ({ params }) =>
       Effect.gen(function* () {

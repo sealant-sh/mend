@@ -32,7 +32,20 @@ export class HostEnvironment extends Context.Service<
   {
     readonly scan: () => Effect.Effect<HostEnvironmentSuggestions>;
   }
->()("@mend/api/HostEnvironment") {}
+>()("@mend/api/HostEnvironment") {
+  /** Scans this host's home directory and the server's own `PATH`, read through `Config`. */
+  static readonly layer: Layer.Layer<HostEnvironment, Config.ConfigError> = Layer.effect(
+    HostEnvironment,
+    Effect.gen(function* () {
+      const searchPath = yield* Config.String("PATH").pipe(Config.withDefault(""));
+      const input: HostEnvironmentScanInput = {
+        homeDirectory: homedir(),
+        pathDirectories: searchPath.split(delimiter).filter((part) => part !== ""),
+      };
+      return HostEnvironment.of({ scan: () => Effect.promise(() => scanHostEnvironment(input)) });
+    }),
+  );
+}
 
 const TOOL_PROBES: ReadonlyArray<{
   readonly executables: ReadonlyArray<string>;
@@ -129,16 +142,3 @@ export const scanHostEnvironment = async (
 
   return { tools, configs };
 };
-
-/** Scans this host's home directory and the server's own `PATH`, read through `Config`. */
-export const HostEnvironmentLive: Layer.Layer<HostEnvironment, Config.ConfigError> = Layer.effect(
-  HostEnvironment,
-  Effect.gen(function* () {
-    const searchPath = yield* Config.String("PATH").pipe(Config.withDefault(""));
-    const input: HostEnvironmentScanInput = {
-      homeDirectory: homedir(),
-      pathDirectories: searchPath.split(delimiter).filter((part) => part !== ""),
-    };
-    return HostEnvironment.of({ scan: () => Effect.promise(() => scanHostEnvironment(input)) });
-  }),
-);

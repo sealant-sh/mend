@@ -26,7 +26,6 @@ import { type PersonSessionOptions, type SealantPlatformServices } from "@mend/s
 import {
   WORKSPACE_MEND_TOML_SCRIPT,
   WorkspaceGitHooks,
-  WorkspaceGitHooksLive,
   type SessionEngineServices,
 } from "@mend/sessions";
 import { AgentBridge } from "@mend/store";
@@ -90,7 +89,7 @@ const recordingLandings = (asked: Array<string>): Layer.Layer<WorkspaceGitHooks>
           return { landed: false, lines: ["not landed · recorded"] };
         }),
     })),
-  ).pipe(Layer.provide(WorkspaceGitHooksLive));
+  ).pipe(Layer.provide(WorkspaceGitHooks.layer));
 
 /** The identity pickups an exec carries (`identityPickupScript`): ticket, name, home, uid each. */
 const identityArgsOf = (

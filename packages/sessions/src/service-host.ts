@@ -118,7 +118,494 @@ export class ServiceHost extends Context.Service<
     /** Reset every open connection and close the listener(s). Idempotent. */
     readonly stop: (serviceId: ServiceId) => Effect.Effect<void>;
   }
->()("@mend/sessions/ServiceHost") {}
+>()("@mend/sessions/ServiceHost") {
+  static readonly layer: Layer.Layer<
+    ServiceHost,
+    Config.ConfigError,
+    ForwardAdapter | SealantPlatformServices | ServiceForwardsRepo | ServiceObservationsRepo
+  > = Layer.effect(
+    ServiceHost,
+    Effect.gen(function* () {
+      const settings = yield* serviceHostSettings;
+      const sealantProcesses = yield* SealantProcesses;
+      const adapter = yield* ForwardAdapter;
+      const forwards = yield* ServiceForwardsRepo;
+      const observations = yield* ServiceObservationsRepo;
+      const clock = yield* Clock.Clock;
+      const scope = yield* Scope.Scope;
+      // The sockets' callbacks run their effects with this layer's logger, tracer and clock.
+      const runPromise = Effect.runPromiseWith(yield* Effect.context());
+      const active = new Map<ServiceId, ActiveService>();
+      const held = new Map<ServiceId, Set<(reason: ServiceSeverReason) => Effect.Effect<void>>>();
+
+      // Schedule.fixed uses epoch milliseconds. Native intervals were independent of
+      // wall-clock corrections, so keep these boundaries on the monotonic clock.
+      const intervalNanos = BigInt(PROBE_INTERVAL_MS) * 1_000_000n;
+      const cadence = Schedule.fromStep(
+        Effect.succeed((_now: number, started: bigint) =>
+          Effect.sync((): [void, Duration.Duration] => {
+            // Native intervals rearm from the actual callback start, including
+            // late wakes. Never catch up to an older phase after an event-loop stall.
+            const remaining = started + intervalNanos - clock.currentTimeNanosUnsafe();
+            return [undefined, Duration.nanos(remaining > 0n ? remaining : 0n)];
+          }),
+        ),
+      );
+
+      // Fixed triggers preserve interval overlap: a slow pass does not postpone the next one.
+      // Stop cancels only the triggers; passes already started remain owned by the layer scope.
+      const supervise = (pass: Effect.Effect<void>) =>
+        forkSealantBackground(
+          clock.sleep(Duration.millis(PROBE_INTERVAL_MS)).pipe(
+            Effect.andThen(
+              Effect.gen(function* () {
+                const started = clock.currentTimeNanosUnsafe();
+                yield* forkSealantBackground(pass, scope);
+                return started;
+              }).pipe(Effect.repeat(cadence), Effect.asVoid),
+            ),
+            Effect.provideService(Clock.Clock, clock),
+          ),
+          scope,
+        );
+
+      // Graceful shutdown: close every listener and sever every relay, or the
+      // open handles keep the process alive and `pnpm dev` restarts wedge into
+      // a half-dead server (HTTP gone, Service ports still held).
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          for (const serviceId of Array.from(active.keys())) {
+            stopSync(serviceId);
+          }
+        }),
+      );
+
+      /**
+       * Persist target-state episodes, but only when the state or its reason changes — not per
+       * connection. A refused dial's reason is the observation's error.
+       */
+      const observe = (
+        input: ServiceStartInput,
+        state: "reachable" | "unreachable",
+        source: ServiceObservationSource,
+        error: string | null = null,
+        httpStatus: number | null = null,
+      ): Promise<void> => {
+        const entry = active.get(input.serviceId);
+        if (
+          entry === undefined ||
+          (entry.last?.state === state &&
+            entry.last.error === error &&
+            entry.last.httpStatus === httpStatus)
+        ) {
+          return Promise.resolve();
+        }
+        entry.last = { state, error, httpStatus };
+        return runPromise(
+          observations
+            .record({
+              serviceId: input.serviceId,
+              forwardId: input.forwardId,
+              state,
+              source,
+              error,
+              httpStatus,
+            })
+            .pipe(Effect.ignore({ log: "Warn", message: "service host: record failed; skipped" })),
+        );
+      };
+
+      const observeVerdict = (input: ServiceStartInput, verdict: ReadyVerdict): Promise<void> => {
+        if (verdict._tag === "Ready") {
+          return observe(input, "reachable", "probe", null, verdict.httpStatus);
+        }
+        if (verdict.issue?.reason === "cancelled") return Promise.resolve();
+        return observe(input, "unreachable", "probe", verdict.reason);
+      };
+
+      const observeDial = (
+        input: ServiceStartInput,
+        record: ForwardDialRecord,
+        source: ServiceObservationSource,
+      ): Promise<void> => {
+        // A connection accepted is no HTTP answer: only the probe says an HTTP-ready Service is up.
+        if (record.kind === "ready") {
+          return input.ready?._tag === "Http"
+            ? Promise.resolve()
+            : observe(input, "reachable", source);
+        }
+        // A dial given up because the client left says nothing about the Service.
+        if (record.issue.reason === "cancelled") return Promise.resolve();
+        return observe(input, "unreachable", source, record.issue.reason);
+      };
+
+      const stopSync = (serviceId: ServiceId): void => {
+        const entry = active.get(serviceId);
+        if (entry === undefined) {
+          return;
+        }
+        active.delete(serviceId);
+        entry.timer.interruptUnsafe();
+        for (const server of entry.servers) {
+          server.close();
+        }
+        for (const socket of entry.dgrams) {
+          socket.close();
+        }
+        for (const flow of entry.flows.values()) {
+          for (const forward of flow.forwards) {
+            forward.close();
+          }
+        }
+        entry.flows.clear();
+        // server.close() only stops accepting; established relays must be
+        // severed or they hold the event loop (and a graceful shutdown) open.
+        resetSockets(entry);
+      };
+
+      const hold = (
+        serviceId: ServiceId,
+        sever: (reason: ServiceSeverReason) => Effect.Effect<void>,
+      ) =>
+        Effect.acquireRelease(
+          Effect.sync(() => {
+            const severs = held.get(serviceId) ?? new Set();
+            severs.add(sever);
+            held.set(serviceId, severs);
+          }),
+          () =>
+            Effect.sync(() => {
+              const severs = held.get(serviceId);
+              severs?.delete(sever);
+              if (severs?.size === 0) held.delete(serviceId);
+            }),
+        );
+
+      const sever = Effect.fnUntraced(function* (serviceId: ServiceId, reason: ServiceSeverReason) {
+        const entry = active.get(serviceId);
+        if (entry !== undefined) resetSockets(entry);
+        yield* Effect.forEach([...(held.get(serviceId) ?? [])], (close) => close(reason), {
+          discard: true,
+        });
+      });
+
+      const bindAddresses = Effect.fnUntraced(function* () {
+        return yield* validatedBindAddresses(settings.bindAddresses);
+      });
+
+      const start = Effect.fn("ServiceHost.start")(function* (input: ServiceStartInput) {
+        if (input.protocol === "udp") {
+          return yield* startUdp(input);
+        }
+        const hosts = yield* validatedBindAddresses(input.bindAddresses);
+        const { min, max } = settings.ports;
+        const candidates = input.preferredHostPort === undefined ? [] : [input.preferredHostPort];
+        for (let port = min; port <= max; port++) {
+          if (port !== input.preferredHostPort) {
+            candidates.push(port);
+          }
+        }
+
+        // Every connection dials as the Service's owner: detached from any request.
+        const connect = yield* forwardSockets.pipe(
+          Effect.provideService(ForwardAdapter, adapter),
+          asSealantUser(input.ownerUserId),
+        );
+        const target = portTarget(input.workspaceId, input.workspacePort);
+        const onConnection = (socket: net.Socket): void => {
+          const entry = active.get(input.serviceId);
+          if (entry !== undefined) {
+            entry.sockets.add(socket);
+            socket.once("close", () => entry.sockets.delete(socket));
+          }
+          relayForwardSocket(socket, connect, target, {
+            purpose: "service",
+            observe: (record) => void observeDial(input, record, "connection"),
+          });
+        };
+
+        // All configured interfaces bind the SAME port, so one URL works from
+        // every route to the machine; any collision moves to the next port.
+        const bindAll = (port: number) =>
+          Effect.tryPromise({
+            try: async () => {
+              const servers: net.Server[] = [];
+              try {
+                for (const host of hosts) {
+                  servers.push(await listenOnce(host, port));
+                }
+                return servers;
+              } catch (cause) {
+                await Promise.all(servers.map(closeServer));
+                throw cause;
+              }
+            },
+            catch: (cause) =>
+              errorCode(cause) === "EADDRINUSE"
+                ? new ServiceHostPortInUse({ port })
+                : new ServiceBindError({
+                    message: `Could not bind Service port ${port}: ${errorMessage(cause)}`,
+                  }),
+          }).pipe(Effect.catchTag("ServiceHostPortInUse", () => Effect.succeed(null)));
+
+        for (const port of candidates) {
+          const servers = yield* bindAll(port);
+          if (servers === null) {
+            continue;
+          }
+          for (const server of servers) {
+            server.on("connection", onConnection);
+          }
+          // The supervisor: keep an idle Service's state honest, and follow
+          // the record — a row that exited (stopped, workspace reaped) closes
+          // the listener from here.
+          const timer = yield* supervise(
+            Effect.gen(function* () {
+              const row = yield* forwards.byId(input.forwardId);
+              if (row === null || (row.state !== "binding" && row.state !== "bound")) {
+                stopSync(input.serviceId);
+                return;
+              }
+              const verdict = yield* checkReady(adapter, target, input.ready ?? TCP_READY);
+              yield* Effect.promise(() => observeVerdict(input, verdict));
+            }).pipe(
+              asSealantUser(input.ownerUserId),
+              Effect.ignore({
+                log: "Warn",
+                message: "service host: a forward's readiness check failed",
+              }),
+            ),
+          );
+          active.set(input.serviceId, {
+            servers,
+            dgrams: [],
+            flows: new Map(),
+            timer,
+            sockets: new Set(),
+            last: null,
+          });
+          return {
+            hostPort: port,
+            boundAddresses: servers.map(serverAddress).filter((address) => address !== null),
+          };
+        }
+
+        return yield* new ServiceBindError({
+          message: `No free host port in ${min}..${max} on ${hosts.join(", ")}.`,
+        });
+      });
+
+      /** Dial one UDP forward to a target; null when the target cannot resolve. */
+      const dialUdp = (
+        workspaceId: SealantWorkspaceId,
+        workspacePort: number,
+        host: "127.0.0.1" | "docker",
+        ownerUserId: string | null,
+      ): Promise<WorkspaceForward | null> =>
+        runPromise(
+          sealantProcesses.forwardUdp(workspaceId, workspacePort, host).pipe(
+            asSealantUser(ownerUserId),
+            Effect.map((forward): WorkspaceForward | null => forward),
+            Effect.catch(() => Effect.succeed(null)),
+            // The edge of a host bridge: its callers chain it unawaited, so a rejection here would
+            // end the process (e2e8 F8). Anything else is said with its cause, then the same null.
+            Effect.catchCause((cause) =>
+              Effect.logError("service host: a UDP forward could not be dialled").pipe(
+                Effect.annotateLogs({ workspaceId, workspacePort, cause: Cause.pretty(cause) }),
+                Effect.as(null),
+              ),
+            ),
+          ),
+        );
+
+      const startUdp = Effect.fn("ServiceHost.startUdp")(function* (input: ServiceStartInput) {
+        const hosts = yield* validatedBindAddresses(input.bindAddresses);
+        const { min, max } = settings.ports;
+        const candidates = input.preferredHostPort === undefined ? [] : [input.preferredHostPort];
+        for (let port = min; port <= max; port++) {
+          if (port !== input.preferredHostPort) {
+            candidates.push(port);
+          }
+        }
+
+        const openFlow = (socket: dgram.Socket, peer: dgram.RemoteInfo): UdpFlow => {
+          const flow: UdpFlow = {
+            forwards: [],
+            pinned: null,
+            pending: [],
+            dialing: 2,
+            lastSeen: clock.currentTimeMillisUnsafe(),
+          };
+          // Both possible targets, concurrently: a native process listens on
+          // the workspace loopback, inner compose publishes on the sidecar.
+          // The first one that sends anything back is THE target; the other
+          // forward closes. Until then outbound datagrams go to both — the
+          // wrong target simply drops them, which is UDP's own contract.
+          const attach = (forward: WorkspaceForward | null): void => {
+            flow.dialing--;
+            if (forward === null) {
+              if (flow.dialing === 0) flow.pending = [];
+              return;
+            }
+            const current = active.get(input.serviceId)?.flows.get(`${peer.address}:${peer.port}`);
+            if (current !== flow || flow.pinned !== null) {
+              forward.close();
+              return;
+            }
+            flow.forwards.push(forward);
+            for (const datagram of flow.pending) {
+              forward.send(datagram);
+            }
+            if (flow.dialing === 0) flow.pending = [];
+            void (async () => {
+              try {
+                for await (const chunk of forward.output) {
+                  if (flow.pinned !== null && flow.pinned !== forward) return;
+                  flow.lastSeen = clock.currentTimeMillisUnsafe();
+                  if (flow.pinned === null) {
+                    flow.pinned = forward;
+                    flow.pending = [];
+                    for (const other of flow.forwards) {
+                      if (other !== forward) {
+                        other.close();
+                      }
+                    }
+                    flow.forwards = [forward];
+                    // A reply is the only reachability evidence UDP has.
+                    void observe(input, "reachable", "udp-reply");
+                  }
+                  socket.send(chunk, peer.port, peer.address);
+                }
+              } catch {
+                // Forward died; the flow reaps on idle or service stop.
+              }
+            })();
+          };
+          void dialUdp(input.workspaceId, input.workspacePort, "127.0.0.1", input.ownerUserId).then(
+            attach,
+          );
+          void dialUdp(input.workspaceId, input.workspacePort, "docker", input.ownerUserId).then(
+            attach,
+          );
+          return flow;
+        };
+
+        const bindAllUdp = (port: number) =>
+          Effect.tryPromise({
+            try: async () => {
+              const sockets: dgram.Socket[] = [];
+              try {
+                for (const host of hosts) {
+                  const socket = dgram.createSocket(host.includes(":") ? "udp6" : "udp4");
+                  await new Promise<void>((resolve, reject) => {
+                    socket.once("error", reject);
+                    socket.bind(port, host, () => {
+                      socket.removeListener("error", reject);
+                      resolve();
+                    });
+                  });
+                  sockets.push(socket);
+                }
+                return sockets;
+              } catch (cause) {
+                await Promise.all(sockets.map(closeDatagram));
+                throw cause;
+              }
+            },
+            catch: (cause) =>
+              errorCode(cause) === "EADDRINUSE"
+                ? new ServiceHostPortInUse({ port })
+                : new ServiceBindError({
+                    message: `Could not bind UDP Service port ${port}: ${errorMessage(cause)}`,
+                  }),
+          }).pipe(Effect.catchTag("ServiceHostPortInUse", () => Effect.succeed(null)));
+
+        for (const port of candidates) {
+          const sockets = yield* bindAllUdp(port);
+          if (sockets === null) {
+            continue;
+          }
+          for (const socket of sockets) {
+            socket.on("message", (data, peer) => {
+              const entry = active.get(input.serviceId);
+              if (entry === undefined) {
+                return;
+              }
+              const key = `${peer.address}:${peer.port}`;
+              let flow = entry.flows.get(key);
+              if (flow === undefined) {
+                flow = openFlow(socket, peer);
+                entry.flows.set(key, flow);
+              }
+              flow.lastSeen = clock.currentTimeMillisUnsafe();
+              if (flow.pinned !== null) {
+                flow.pinned.send(data);
+                return;
+              }
+              // Keep replay for every candidate still dialing, including packets
+              // already sent to a candidate that attached earlier.
+              if (flow.dialing > 0 && flow.pending.length < UDP_PENDING_MAX) {
+                flow.pending.push(data);
+              }
+              for (const forward of flow.forwards) {
+                forward.send(data);
+              }
+            });
+          }
+          // The supervisor follows the record (row exited → close) and reaps
+          // idle flows. No probe: UDP offers no handshake to observe.
+          const timer = yield* supervise(
+            Effect.gen(function* () {
+              const row = yield* forwards.byId(input.forwardId);
+              if (row === null || (row.state !== "binding" && row.state !== "bound")) {
+                stopSync(input.serviceId);
+                return;
+              }
+              const entry = active.get(input.serviceId);
+              if (entry === undefined) {
+                return;
+              }
+              const now = clock.currentTimeMillisUnsafe();
+              for (const [key, flow] of entry.flows) {
+                if (now - flow.lastSeen > UDP_FLOW_IDLE_MS) {
+                  for (const forward of flow.forwards) {
+                    forward.close();
+                  }
+                  entry.flows.delete(key);
+                }
+              }
+            }).pipe(
+              Effect.ignore({
+                log: "Warn",
+                message: "service host: idle UDP flows were not swept",
+              }),
+            ),
+          );
+          active.set(input.serviceId, {
+            servers: [],
+            dgrams: sockets,
+            flows: new Map(),
+            timer,
+            sockets: new Set(),
+            last: null,
+          });
+          return { hostPort: port, boundAddresses: sockets.map(datagramAddress) };
+        }
+
+        return yield* new ServiceBindError({
+          message: `No free host port in ${min}..${max} on ${hosts.join(", ")}.`,
+        });
+      });
+
+      const stop = Effect.fn("ServiceHost.stop")(function* (serviceId: ServiceId) {
+        yield* sever(serviceId, "service-stopping");
+        yield* Effect.sync(() => stopSync(serviceId));
+      });
+
+      return { bindAddresses, start, hold, sever, stop };
+    }),
+  );
+}
 
 export type ServiceBindPolicyResult =
   | { readonly ok: true; readonly addresses: ReadonlyArray<string> }
@@ -306,487 +793,3 @@ const PROBE_INTERVAL_MS = 20_000;
 
 /** A UDP flow with no datagram either way for this long is over. */
 const UDP_FLOW_IDLE_MS = 120_000;
-
-export const ServiceHostLive: Layer.Layer<
-  ServiceHost,
-  Config.ConfigError,
-  ForwardAdapter | SealantPlatformServices | ServiceForwardsRepo | ServiceObservationsRepo
-> = Layer.effect(
-  ServiceHost,
-  Effect.gen(function* () {
-    const settings = yield* serviceHostSettings;
-    const sealantProcesses = yield* SealantProcesses;
-    const adapter = yield* ForwardAdapter;
-    const forwards = yield* ServiceForwardsRepo;
-    const observations = yield* ServiceObservationsRepo;
-    const clock = yield* Clock.Clock;
-    const scope = yield* Scope.Scope;
-    // The sockets' callbacks run their effects with this layer's logger, tracer and clock.
-    const runPromise = Effect.runPromiseWith(yield* Effect.context());
-    const active = new Map<ServiceId, ActiveService>();
-    const held = new Map<ServiceId, Set<(reason: ServiceSeverReason) => Effect.Effect<void>>>();
-
-    // Schedule.fixed uses epoch milliseconds. Native intervals were independent of
-    // wall-clock corrections, so keep these boundaries on the monotonic clock.
-    const intervalNanos = BigInt(PROBE_INTERVAL_MS) * 1_000_000n;
-    const cadence = Schedule.fromStep(
-      Effect.succeed((_now: number, started: bigint) =>
-        Effect.sync((): [void, Duration.Duration] => {
-          // Native intervals rearm from the actual callback start, including
-          // late wakes. Never catch up to an older phase after an event-loop stall.
-          const remaining = started + intervalNanos - clock.currentTimeNanosUnsafe();
-          return [undefined, Duration.nanos(remaining > 0n ? remaining : 0n)];
-        }),
-      ),
-    );
-
-    // Fixed triggers preserve interval overlap: a slow pass does not postpone the next one.
-    // Stop cancels only the triggers; passes already started remain owned by the layer scope.
-    const supervise = (pass: Effect.Effect<void>) =>
-      forkSealantBackground(
-        clock.sleep(Duration.millis(PROBE_INTERVAL_MS)).pipe(
-          Effect.andThen(
-            Effect.gen(function* () {
-              const started = clock.currentTimeNanosUnsafe();
-              yield* forkSealantBackground(pass, scope);
-              return started;
-            }).pipe(Effect.repeat(cadence), Effect.asVoid),
-          ),
-          Effect.provideService(Clock.Clock, clock),
-        ),
-        scope,
-      );
-
-    // Graceful shutdown: close every listener and sever every relay, or the
-    // open handles keep the process alive and `pnpm dev` restarts wedge into
-    // a half-dead server (HTTP gone, Service ports still held).
-    yield* Effect.addFinalizer(() =>
-      Effect.sync(() => {
-        for (const serviceId of Array.from(active.keys())) {
-          stopSync(serviceId);
-        }
-      }),
-    );
-
-    /**
-     * Persist target-state episodes, but only when the state or its reason changes — not per
-     * connection. A refused dial's reason is the observation's error.
-     */
-    const observe = (
-      input: ServiceStartInput,
-      state: "reachable" | "unreachable",
-      source: ServiceObservationSource,
-      error: string | null = null,
-      httpStatus: number | null = null,
-    ): Promise<void> => {
-      const entry = active.get(input.serviceId);
-      if (
-        entry === undefined ||
-        (entry.last?.state === state &&
-          entry.last.error === error &&
-          entry.last.httpStatus === httpStatus)
-      ) {
-        return Promise.resolve();
-      }
-      entry.last = { state, error, httpStatus };
-      return runPromise(
-        observations
-          .record({
-            serviceId: input.serviceId,
-            forwardId: input.forwardId,
-            state,
-            source,
-            error,
-            httpStatus,
-          })
-          .pipe(Effect.ignore({ log: "Warn", message: "service host: record failed; skipped" })),
-      );
-    };
-
-    const observeVerdict = (input: ServiceStartInput, verdict: ReadyVerdict): Promise<void> => {
-      if (verdict._tag === "Ready") {
-        return observe(input, "reachable", "probe", null, verdict.httpStatus);
-      }
-      if (verdict.issue?.reason === "cancelled") return Promise.resolve();
-      return observe(input, "unreachable", "probe", verdict.reason);
-    };
-
-    const observeDial = (
-      input: ServiceStartInput,
-      record: ForwardDialRecord,
-      source: ServiceObservationSource,
-    ): Promise<void> => {
-      // A connection accepted is no HTTP answer: only the probe says an HTTP-ready Service is up.
-      if (record.kind === "ready") {
-        return input.ready?._tag === "Http"
-          ? Promise.resolve()
-          : observe(input, "reachable", source);
-      }
-      // A dial given up because the client left says nothing about the Service.
-      if (record.issue.reason === "cancelled") return Promise.resolve();
-      return observe(input, "unreachable", source, record.issue.reason);
-    };
-
-    const stopSync = (serviceId: ServiceId): void => {
-      const entry = active.get(serviceId);
-      if (entry === undefined) {
-        return;
-      }
-      active.delete(serviceId);
-      entry.timer.interruptUnsafe();
-      for (const server of entry.servers) {
-        server.close();
-      }
-      for (const socket of entry.dgrams) {
-        socket.close();
-      }
-      for (const flow of entry.flows.values()) {
-        for (const forward of flow.forwards) {
-          forward.close();
-        }
-      }
-      entry.flows.clear();
-      // server.close() only stops accepting; established relays must be
-      // severed or they hold the event loop (and a graceful shutdown) open.
-      resetSockets(entry);
-    };
-
-    const hold = (
-      serviceId: ServiceId,
-      sever: (reason: ServiceSeverReason) => Effect.Effect<void>,
-    ) =>
-      Effect.acquireRelease(
-        Effect.sync(() => {
-          const severs = held.get(serviceId) ?? new Set();
-          severs.add(sever);
-          held.set(serviceId, severs);
-        }),
-        () =>
-          Effect.sync(() => {
-            const severs = held.get(serviceId);
-            severs?.delete(sever);
-            if (severs?.size === 0) held.delete(serviceId);
-          }),
-      );
-
-    const sever = Effect.fnUntraced(function* (serviceId: ServiceId, reason: ServiceSeverReason) {
-      const entry = active.get(serviceId);
-      if (entry !== undefined) resetSockets(entry);
-      yield* Effect.forEach([...(held.get(serviceId) ?? [])], (close) => close(reason), {
-        discard: true,
-      });
-    });
-
-    const bindAddresses = Effect.fnUntraced(function* () {
-      return yield* validatedBindAddresses(settings.bindAddresses);
-    });
-
-    const start = Effect.fn("ServiceHost.start")(function* (input: ServiceStartInput) {
-      if (input.protocol === "udp") {
-        return yield* startUdp(input);
-      }
-      const hosts = yield* validatedBindAddresses(input.bindAddresses);
-      const { min, max } = settings.ports;
-      const candidates = input.preferredHostPort === undefined ? [] : [input.preferredHostPort];
-      for (let port = min; port <= max; port++) {
-        if (port !== input.preferredHostPort) {
-          candidates.push(port);
-        }
-      }
-
-      // Every connection dials as the Service's owner: detached from any request.
-      const connect = yield* forwardSockets.pipe(
-        Effect.provideService(ForwardAdapter, adapter),
-        asSealantUser(input.ownerUserId),
-      );
-      const target = portTarget(input.workspaceId, input.workspacePort);
-      const onConnection = (socket: net.Socket): void => {
-        const entry = active.get(input.serviceId);
-        if (entry !== undefined) {
-          entry.sockets.add(socket);
-          socket.once("close", () => entry.sockets.delete(socket));
-        }
-        relayForwardSocket(socket, connect, target, {
-          purpose: "service",
-          observe: (record) => void observeDial(input, record, "connection"),
-        });
-      };
-
-      // All configured interfaces bind the SAME port, so one URL works from
-      // every route to the machine; any collision moves to the next port.
-      const bindAll = (port: number) =>
-        Effect.tryPromise({
-          try: async () => {
-            const servers: net.Server[] = [];
-            try {
-              for (const host of hosts) {
-                servers.push(await listenOnce(host, port));
-              }
-              return servers;
-            } catch (cause) {
-              await Promise.all(servers.map(closeServer));
-              throw cause;
-            }
-          },
-          catch: (cause) =>
-            errorCode(cause) === "EADDRINUSE"
-              ? new ServiceHostPortInUse({ port })
-              : new ServiceBindError({
-                  message: `Could not bind Service port ${port}: ${errorMessage(cause)}`,
-                }),
-        }).pipe(Effect.catchTag("ServiceHostPortInUse", () => Effect.succeed(null)));
-
-      for (const port of candidates) {
-        const servers = yield* bindAll(port);
-        if (servers === null) {
-          continue;
-        }
-        for (const server of servers) {
-          server.on("connection", onConnection);
-        }
-        // The supervisor: keep an idle Service's state honest, and follow
-        // the record — a row that exited (stopped, workspace reaped) closes
-        // the listener from here.
-        const timer = yield* supervise(
-          Effect.gen(function* () {
-            const row = yield* forwards.byId(input.forwardId);
-            if (row === null || (row.state !== "binding" && row.state !== "bound")) {
-              stopSync(input.serviceId);
-              return;
-            }
-            const verdict = yield* checkReady(adapter, target, input.ready ?? TCP_READY);
-            yield* Effect.promise(() => observeVerdict(input, verdict));
-          }).pipe(
-            asSealantUser(input.ownerUserId),
-            Effect.ignore({
-              log: "Warn",
-              message: "service host: a forward's readiness check failed",
-            }),
-          ),
-        );
-        active.set(input.serviceId, {
-          servers,
-          dgrams: [],
-          flows: new Map(),
-          timer,
-          sockets: new Set(),
-          last: null,
-        });
-        return {
-          hostPort: port,
-          boundAddresses: servers.map(serverAddress).filter((address) => address !== null),
-        };
-      }
-
-      return yield* new ServiceBindError({
-        message: `No free host port in ${min}..${max} on ${hosts.join(", ")}.`,
-      });
-    });
-
-    /** Dial one UDP forward to a target; null when the target cannot resolve. */
-    const dialUdp = (
-      workspaceId: SealantWorkspaceId,
-      workspacePort: number,
-      host: "127.0.0.1" | "docker",
-      ownerUserId: string | null,
-    ): Promise<WorkspaceForward | null> =>
-      runPromise(
-        sealantProcesses.forwardUdp(workspaceId, workspacePort, host).pipe(
-          asSealantUser(ownerUserId),
-          Effect.map((forward): WorkspaceForward | null => forward),
-          Effect.catch(() => Effect.succeed(null)),
-          // The edge of a host bridge: its callers chain it unawaited, so a rejection here would
-          // end the process (e2e8 F8). Anything else is said with its cause, then the same null.
-          Effect.catchCause((cause) =>
-            Effect.logError("service host: a UDP forward could not be dialled").pipe(
-              Effect.annotateLogs({ workspaceId, workspacePort, cause: Cause.pretty(cause) }),
-              Effect.as(null),
-            ),
-          ),
-        ),
-      );
-
-    const startUdp = Effect.fn("ServiceHost.startUdp")(function* (input: ServiceStartInput) {
-      const hosts = yield* validatedBindAddresses(input.bindAddresses);
-      const { min, max } = settings.ports;
-      const candidates = input.preferredHostPort === undefined ? [] : [input.preferredHostPort];
-      for (let port = min; port <= max; port++) {
-        if (port !== input.preferredHostPort) {
-          candidates.push(port);
-        }
-      }
-
-      const openFlow = (socket: dgram.Socket, peer: dgram.RemoteInfo): UdpFlow => {
-        const flow: UdpFlow = {
-          forwards: [],
-          pinned: null,
-          pending: [],
-          dialing: 2,
-          lastSeen: clock.currentTimeMillisUnsafe(),
-        };
-        // Both possible targets, concurrently: a native process listens on
-        // the workspace loopback, inner compose publishes on the sidecar.
-        // The first one that sends anything back is THE target; the other
-        // forward closes. Until then outbound datagrams go to both — the
-        // wrong target simply drops them, which is UDP's own contract.
-        const attach = (forward: WorkspaceForward | null): void => {
-          flow.dialing--;
-          if (forward === null) {
-            if (flow.dialing === 0) flow.pending = [];
-            return;
-          }
-          const current = active.get(input.serviceId)?.flows.get(`${peer.address}:${peer.port}`);
-          if (current !== flow || flow.pinned !== null) {
-            forward.close();
-            return;
-          }
-          flow.forwards.push(forward);
-          for (const datagram of flow.pending) {
-            forward.send(datagram);
-          }
-          if (flow.dialing === 0) flow.pending = [];
-          void (async () => {
-            try {
-              for await (const chunk of forward.output) {
-                if (flow.pinned !== null && flow.pinned !== forward) return;
-                flow.lastSeen = clock.currentTimeMillisUnsafe();
-                if (flow.pinned === null) {
-                  flow.pinned = forward;
-                  flow.pending = [];
-                  for (const other of flow.forwards) {
-                    if (other !== forward) {
-                      other.close();
-                    }
-                  }
-                  flow.forwards = [forward];
-                  // A reply is the only reachability evidence UDP has.
-                  void observe(input, "reachable", "udp-reply");
-                }
-                socket.send(chunk, peer.port, peer.address);
-              }
-            } catch {
-              // Forward died; the flow reaps on idle or service stop.
-            }
-          })();
-        };
-        void dialUdp(input.workspaceId, input.workspacePort, "127.0.0.1", input.ownerUserId).then(
-          attach,
-        );
-        void dialUdp(input.workspaceId, input.workspacePort, "docker", input.ownerUserId).then(
-          attach,
-        );
-        return flow;
-      };
-
-      const bindAllUdp = (port: number) =>
-        Effect.tryPromise({
-          try: async () => {
-            const sockets: dgram.Socket[] = [];
-            try {
-              for (const host of hosts) {
-                const socket = dgram.createSocket(host.includes(":") ? "udp6" : "udp4");
-                await new Promise<void>((resolve, reject) => {
-                  socket.once("error", reject);
-                  socket.bind(port, host, () => {
-                    socket.removeListener("error", reject);
-                    resolve();
-                  });
-                });
-                sockets.push(socket);
-              }
-              return sockets;
-            } catch (cause) {
-              await Promise.all(sockets.map(closeDatagram));
-              throw cause;
-            }
-          },
-          catch: (cause) =>
-            errorCode(cause) === "EADDRINUSE"
-              ? new ServiceHostPortInUse({ port })
-              : new ServiceBindError({
-                  message: `Could not bind UDP Service port ${port}: ${errorMessage(cause)}`,
-                }),
-        }).pipe(Effect.catchTag("ServiceHostPortInUse", () => Effect.succeed(null)));
-
-      for (const port of candidates) {
-        const sockets = yield* bindAllUdp(port);
-        if (sockets === null) {
-          continue;
-        }
-        for (const socket of sockets) {
-          socket.on("message", (data, peer) => {
-            const entry = active.get(input.serviceId);
-            if (entry === undefined) {
-              return;
-            }
-            const key = `${peer.address}:${peer.port}`;
-            let flow = entry.flows.get(key);
-            if (flow === undefined) {
-              flow = openFlow(socket, peer);
-              entry.flows.set(key, flow);
-            }
-            flow.lastSeen = clock.currentTimeMillisUnsafe();
-            if (flow.pinned !== null) {
-              flow.pinned.send(data);
-              return;
-            }
-            // Keep replay for every candidate still dialing, including packets
-            // already sent to a candidate that attached earlier.
-            if (flow.dialing > 0 && flow.pending.length < UDP_PENDING_MAX) {
-              flow.pending.push(data);
-            }
-            for (const forward of flow.forwards) {
-              forward.send(data);
-            }
-          });
-        }
-        // The supervisor follows the record (row exited → close) and reaps
-        // idle flows. No probe: UDP offers no handshake to observe.
-        const timer = yield* supervise(
-          Effect.gen(function* () {
-            const row = yield* forwards.byId(input.forwardId);
-            if (row === null || (row.state !== "binding" && row.state !== "bound")) {
-              stopSync(input.serviceId);
-              return;
-            }
-            const entry = active.get(input.serviceId);
-            if (entry === undefined) {
-              return;
-            }
-            const now = clock.currentTimeMillisUnsafe();
-            for (const [key, flow] of entry.flows) {
-              if (now - flow.lastSeen > UDP_FLOW_IDLE_MS) {
-                for (const forward of flow.forwards) {
-                  forward.close();
-                }
-                entry.flows.delete(key);
-              }
-            }
-          }).pipe(
-            Effect.ignore({ log: "Warn", message: "service host: idle UDP flows were not swept" }),
-          ),
-        );
-        active.set(input.serviceId, {
-          servers: [],
-          dgrams: sockets,
-          flows: new Map(),
-          timer,
-          sockets: new Set(),
-          last: null,
-        });
-        return { hostPort: port, boundAddresses: sockets.map(datagramAddress) };
-      }
-
-      return yield* new ServiceBindError({
-        message: `No free host port in ${min}..${max} on ${hosts.join(", ")}.`,
-      });
-    });
-
-    const stop = Effect.fn("ServiceHost.stop")(function* (serviceId: ServiceId) {
-      yield* sever(serviceId, "service-stopping");
-      yield* Effect.sync(() => stopSync(serviceId));
-    });
-
-    return { bindAddresses, start, hold, sever, stop };
-  }),
-);

@@ -306,7 +306,7 @@ export const previewPreparation = (
   });
 
 /** Hears turns end on the process's events bus: one LISTEN per process, not one per worker. */
-export const PreviewPreparationLive: Layer.Layer<
+export const PreviewPreparationLayer: Layer.Layer<
   never,
   never,
   | EventBus

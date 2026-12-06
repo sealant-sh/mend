@@ -118,11 +118,6 @@ export interface MendProjectsShape {
   ) => Effect.Effect<MendRawFile, MendRawFileUnavailable | MendDeviceRefused, Scope.Scope>;
 }
 
-/** A person's projects in Mend: adopted, created, renamed, read, refreshed and removed, with their files, skills and default-branch contents. */
-export class MendProjects extends Context.Service<MendProjects, MendProjectsShape>()(
-  "@mend/t3-gateway/MendProjects",
-) {}
-
 export const makeMendProjects: Effect.Effect<MendProjectsShape, never, MendHttp> = Effect.gen(
   function* () {
     const { read, command, removal, openRawAt, contentsAt } = yield* MendHttp;
@@ -266,7 +261,12 @@ export const makeMendProjects: Effect.Effect<MendProjectsShape, never, MendHttp>
   },
 );
 
-export const MendProjectsLive: Layer.Layer<MendProjects, never, MendHttp> = Layer.effect(
-  MendProjects,
-  makeMendProjects,
-);
+/** A person's projects in Mend: adopted, created, renamed, read, refreshed and removed, with their files, skills and default-branch contents. */
+export class MendProjects extends Context.Service<MendProjects, MendProjectsShape>()(
+  "@mend/t3-gateway/MendProjects",
+) {
+  static readonly layer: Layer.Layer<MendProjects, never, MendHttp> = Layer.effect(
+    MendProjects,
+    makeMendProjects,
+  );
+}

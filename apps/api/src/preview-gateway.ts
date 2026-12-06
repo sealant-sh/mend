@@ -179,7 +179,7 @@ const makeOccupancy = () => {
   };
 };
 
-export const PreviewGatewayLive: Layer.Layer<
+export const PreviewGatewayLayer: Layer.Layer<
   never,
   PreviewListenFailed,
   | PreviewGatewayOptions

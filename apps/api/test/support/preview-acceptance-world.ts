@@ -10,7 +10,7 @@ import {
   serviceStartCorrelation,
 } from "@mend/domain/workbench";
 import {
-  ResourceRuntimeNone,
+  ResourceRuntime,
   type PreviewStartDeclined,
   PreviewStartRefused,
   WorkspaceCaller,
@@ -26,12 +26,12 @@ import { Effect, Exit, Layer, ManagedRuntime, Redacted, Schema, Scope } from "ef
 import { SqlClient } from "effect/sql";
 
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../../src/budgets.ts";
-import { ConnectionRegistryLive } from "../../src/connections.ts";
+import { ConnectionRegistry } from "../../src/connections.ts";
 import {
   PREVIEW_GATEWAY_DEFAULTS,
   type PreviewGatewaySettings,
 } from "../../src/preview-gateway-settings.ts";
-import { PreviewConfig, PreviewIdentity, PreviewIdentityLive } from "../../src/preview-identity.ts";
+import { PreviewConfig, PreviewIdentity } from "../../src/preview-identity.ts";
 import { previewOriginOf, type PreviewRouting } from "../../src/preview-routing.ts";
 import { servePreviews } from "../../src/preview-serving.ts";
 import { type RunningFixture, spawnFixture } from "../fixtures/preview/apps.ts";
@@ -194,13 +194,13 @@ export const acceptanceGateway = (
         appUrl: options.appUrl ?? APP_URL,
         trustedProxies: [],
         frameAncestors: `frame-ancestors 'self' ${options.appUrl ?? APP_URL}`,
-        identity: PreviewIdentityLive,
+        identity: PreviewIdentity.layer,
       }).pipe(
-        Layer.provide(ConnectionRegistryLive),
+        Layer.provide(ConnectionRegistry.layer),
         Layer.provide(EventBus.layer),
         Layer.provide(
           Layer.mergeAll(
-            ResourceRuntimeNone,
+            ResourceRuntime.layerNone,
             lendingToEveryone,
             forwards.layer,
             Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
@@ -241,7 +241,7 @@ export const previewSignIn = (
   previews: Readonly<Record<ServiceKey, KeptPreview>>,
 ): PreviewSignIn => {
   const runtime = ManagedRuntime.make(
-    PreviewIdentityLive.pipe(
+    PreviewIdentity.layer.pipe(
       Layer.provideMerge(Layer.succeed(PreviewConfig, { appUrl: APP_URL, routing })),
       Layer.provide(EventBus.layer),
       Layer.provideMerge(previewReposLayer(databaseUrl)),

@@ -39,7 +39,6 @@ import { describe, expect, it } from "vitest";
 
 import {
   HarnessLayoutConfig,
-  HarnessLayoutConfigLive,
   PREPARE_UNSETTLED_REFUSAL,
   PREPARE_WAIT_SECONDS,
   type PersonHome,
@@ -361,14 +360,14 @@ const settleInput = (launchId: string, stdout: string, worktree = "wt-1") => ({
   fallback: { credentials: { claude: true, codex: true, github: true }, dotfiles: [] },
 });
 
-/** The layout `HarnessLayoutConfigLive` reads from an environment. */
+/** The layout `HarnessLayoutConfig.layer` reads from an environment. */
 const flagWith = (env: Record<string, string>) =>
   Effect.runPromise(
     Effect.gen(function* () {
       return (yield* HarnessLayoutConfig).flag;
     }).pipe(
       Effect.provide(
-        HarnessLayoutConfigLive.pipe(
+        HarnessLayoutConfig.layer.pipe(
           Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))),
         ),
       ),

@@ -69,16 +69,200 @@ export class ResourceStatusReads extends Context.Service<
       worktreeId: WorktreeId,
     ) => Effect.Effect<ReadonlyArray<WorktreeResourceStatus>>;
   }
->()("@mend/sessions/ResourceStatusReads") {}
-/** No resource observations for isolated engine compositions. */
-export const ResourceStatusReadsNone: Layer.Layer<ResourceStatusReads> = Layer.succeed(
-  ResourceStatusReads,
-  {
+>()("@mend/sessions/ResourceStatusReads") {
+  /** No resource observations for isolated engine compositions. */
+  static readonly layerNone: Layer.Layer<ResourceStatusReads> = Layer.succeed(ResourceStatusReads, {
     viewsFor: () => Effect.die(new Error("no resources in this composition")),
     forWorktree: () => Effect.succeed([]),
     forWorktrees: () => Effect.succeed(new Map()),
-  },
-);
+  });
+
+  /** Reads rows and sealant without creating or starting an instance. */
+  static readonly layer: Layer.Layer<
+    ResourceStatusReads,
+    never,
+    ResourcesRepo | ResourceLoadsRepo | ResourceRuntime | ResourceTableReads
+  > = Layer.effect(
+    ResourceStatusReads,
+    Effect.gen(function* () {
+      const repo = yield* ResourcesRepo;
+      const loads = yield* ResourceLoadsRepo;
+      const runtime = yield* ResourceRuntime;
+      const reads = yield* ResourceTableReads;
+      const viewsFor = Effect.fnUntraced(function* (
+        listed: ReadonlyArray<DefinitionWithChoice>,
+        projectId: ProjectId,
+        worktreeId: WorktreeId | null,
+        clock: ReaderClock,
+      ) {
+        const [observation, owns, latestLoads] = yield* Effect.all(
+          [
+            listed.length === 0 ? Effect.succeed(null) : runtime.observe(projectId),
+            worktreeId === null
+              ? Effect.succeed(new Map<ResourceDefinitionId, OwnDatabaseOrigin>())
+              : repo.ownDatabases(worktreeId),
+            loads.latest(projectId),
+          ],
+          { concurrency: "unbounded" },
+        );
+        return viewsWith(worktreeId, clock, observation, owns, latestLoads);
+      });
+      const viewsWith = (
+        worktreeId: WorktreeId | null,
+        clock: ReaderClock,
+        observation: ProjectObservation | null,
+        owns: ReadonlyMap<ResourceDefinitionId, OwnDatabaseOrigin>,
+        latestLoads: ReadonlyArray<StoredResourceLoad>,
+      ) => {
+        const lookup = lookupIn(observation, clock.now);
+        return (each: DefinitionWithChoice): Shown => {
+          const shown = resourceViewOf({
+            definition: each.definition,
+            choice: each.choice,
+            worktreeId,
+            owns,
+            lookup,
+            addedBy: each.definition.startedBy,
+          });
+          const database =
+            each.choice === "worktree" && worktreeId !== null && each.definition.worktreeId === null
+              ? ownDatabaseName(worktreeId)
+              : SHARED_DATABASE;
+          const key = resourceInstanceKey(each.definition.id, each.definition.worktreeId);
+          const load =
+            each.choice === "off"
+              ? undefined
+              : latestLoads.find(
+                  (row) =>
+                    row.instanceKey === key && row.database === database && loadIsLive(row.phase),
+                );
+          return load === undefined
+            ? shown
+            : {
+                instance: shown.instance,
+                view: {
+                  kind: "load",
+                  definition: each.definition.spec,
+                  target: load.target,
+                  phase: load.phase,
+                  label: load.label,
+                  bytesDone: load.bytesDone,
+                  bytesTotal: load.bytesTotal,
+                  savedAt: load.savedAt,
+                  message: load.message,
+                },
+              };
+        };
+      };
+      const statusesOf = (
+        listed: ReadonlyArray<DefinitionWithChoice>,
+        file: ReadonlyArray<ResourceDefinition>,
+        bindingRows: ResourceBindingRows,
+        shownOf: (each: DefinitionWithChoice) => Shown,
+        clock: ReaderClock,
+      ): ReadonlyArray<WorktreeResourceStatus> => {
+        const postgres = [...file, ...listed.map((row) => row.definition.spec)].find(
+          (spec) => spec.preset === "postgres",
+        )?.name;
+        const bindings = resourceBindings(bindingRows);
+        const names = resourceEnvNames(bindings);
+        const result: WorktreeResourceStatus[] = listed.map((each) => {
+          const spec = each.definition.spec;
+          const binding = bindings.find((row) => row.resourceId === each.definition.id);
+          const kind =
+            spec.preset === "postgres"
+              ? "Postgres"
+              : spec.preset === "redis"
+                ? "Redis"
+                : spec.preset === "mysql"
+                  ? "MySQL"
+                  : (imageReference(spec.image).repository.split("/").at(-1) ?? spec.image);
+          return {
+            statusLine: resourceStatusLine(shownOf(each).view, clock),
+            envNames: names.get(spec.name) ?? [],
+            ...(binding === undefined
+              ? {}
+              : {
+                  available: {
+                    name: spec.name,
+                    kind,
+                    level: binding.level,
+                    urlName: `${resourceEnvPrefix(spec.name)}URL`,
+                  },
+                }),
+            ...(postgres === undefined ? {} : { postgresName: postgres }),
+          };
+        });
+        const declaredPostgres = file.find((spec) => spec.name === postgres);
+        if (result.length === 0 && declaredPostgres !== undefined)
+          result.push({
+            statusLine: resourceStatusLine(
+              { kind: "defined", definition: declaredPostgres },
+              clock,
+            ),
+            envNames: [],
+            postgresName: declaredPostgres.name,
+          });
+        return result;
+      };
+      const forWorktree = Effect.fn("ResourceStatusReads.forWorktree")(function* (
+        projectId: ProjectId,
+        worktreeId: WorktreeId,
+      ) {
+        const listed = yield* repo.listWithChoices(projectId, worktreeId);
+        const file = tablesOf(yield* reads.forWorktree(projectId, worktreeId));
+        const clock = { now: new Date(yield* Clock.currentTimeMillis), timeZone: "UTC" };
+        const shownOf = yield* viewsFor(listed, projectId, worktreeId, clock);
+        return statusesOf(
+          listed,
+          file,
+          yield* repo.bindingRows(projectId, worktreeId),
+          shownOf,
+          clock,
+        );
+      });
+      const forWorktrees = Effect.fnUntraced(function* (
+        projectId: ProjectId,
+        worktreeIds: ReadonlyArray<WorktreeId>,
+        options: { readonly files: boolean },
+      ) {
+        const ids = [...new Set(worktreeIds)];
+        const [first] = ids;
+        const result = new Map<WorktreeId, ReadonlyArray<WorktreeResourceStatus>>();
+        if (first === undefined) return result;
+        // Single-session reads retain the direct query and all workspace-note metadata.
+        if (ids.length === 1 && options.files) {
+          result.set(first, yield* forWorktree(projectId, first));
+          return result;
+        }
+        const facts = yield* repo.listForWorktrees(projectId, ids);
+        const [observation, latestLoads] = yield* Effect.all(
+          [
+            [...facts.values()].some((row) => row.listed.length > 0)
+              ? runtime.observe(projectId)
+              : Effect.succeed(null),
+            loads.latest(projectId),
+          ],
+          { concurrency: 2 },
+        );
+        const clock = { now: new Date(yield* Clock.currentTimeMillis), timeZone: "UTC" };
+        yield* Effect.forEach(
+          facts,
+          ([id, row]) =>
+            Effect.gen(function* () {
+              const file = options.files ? tablesOf(yield* reads.forWorktree(projectId, id)) : [];
+              const shownOf = viewsWith(id, clock, observation, row.owns, latestLoads);
+              result.set(id, statusesOf(row.listed, file, row.bindings, shownOf, clock));
+            }),
+          { concurrency: 4 },
+        );
+        return result;
+      });
+      return { viewsFor, forWorktree, forWorktrees };
+    }),
+  );
+}
+
 type Lookup = (key: string) => InstanceObserved;
 const lookupIn =
   (observation: ProjectObservation | null, now: Date): Lookup =>
@@ -137,185 +321,3 @@ export const resourceViewOf = (input: {
     instance: use.kind === "off" ? "none" : seen.instance.kind,
   };
 };
-
-/** Reads rows and sealant without creating or starting an instance. */
-export const ResourceStatusReadsLive: Layer.Layer<
-  ResourceStatusReads,
-  never,
-  ResourcesRepo | ResourceLoadsRepo | ResourceRuntime | ResourceTableReads
-> = Layer.effect(
-  ResourceStatusReads,
-  Effect.gen(function* () {
-    const repo = yield* ResourcesRepo;
-    const loads = yield* ResourceLoadsRepo;
-    const runtime = yield* ResourceRuntime;
-    const reads = yield* ResourceTableReads;
-    const viewsFor = Effect.fnUntraced(function* (
-      listed: ReadonlyArray<DefinitionWithChoice>,
-      projectId: ProjectId,
-      worktreeId: WorktreeId | null,
-      clock: ReaderClock,
-    ) {
-      const [observation, owns, latestLoads] = yield* Effect.all(
-        [
-          listed.length === 0 ? Effect.succeed(null) : runtime.observe(projectId),
-          worktreeId === null
-            ? Effect.succeed(new Map<ResourceDefinitionId, OwnDatabaseOrigin>())
-            : repo.ownDatabases(worktreeId),
-          loads.latest(projectId),
-        ],
-        { concurrency: "unbounded" },
-      );
-      return viewsWith(worktreeId, clock, observation, owns, latestLoads);
-    });
-    const viewsWith = (
-      worktreeId: WorktreeId | null,
-      clock: ReaderClock,
-      observation: ProjectObservation | null,
-      owns: ReadonlyMap<ResourceDefinitionId, OwnDatabaseOrigin>,
-      latestLoads: ReadonlyArray<StoredResourceLoad>,
-    ) => {
-      const lookup = lookupIn(observation, clock.now);
-      return (each: DefinitionWithChoice): Shown => {
-        const shown = resourceViewOf({
-          definition: each.definition,
-          choice: each.choice,
-          worktreeId,
-          owns,
-          lookup,
-          addedBy: each.definition.startedBy,
-        });
-        const database =
-          each.choice === "worktree" && worktreeId !== null && each.definition.worktreeId === null
-            ? ownDatabaseName(worktreeId)
-            : SHARED_DATABASE;
-        const key = resourceInstanceKey(each.definition.id, each.definition.worktreeId);
-        const load =
-          each.choice === "off"
-            ? undefined
-            : latestLoads.find(
-                (row) =>
-                  row.instanceKey === key && row.database === database && loadIsLive(row.phase),
-              );
-        return load === undefined
-          ? shown
-          : {
-              instance: shown.instance,
-              view: {
-                kind: "load",
-                definition: each.definition.spec,
-                target: load.target,
-                phase: load.phase,
-                label: load.label,
-                bytesDone: load.bytesDone,
-                bytesTotal: load.bytesTotal,
-                savedAt: load.savedAt,
-                message: load.message,
-              },
-            };
-      };
-    };
-    const statusesOf = (
-      listed: ReadonlyArray<DefinitionWithChoice>,
-      file: ReadonlyArray<ResourceDefinition>,
-      bindingRows: ResourceBindingRows,
-      shownOf: (each: DefinitionWithChoice) => Shown,
-      clock: ReaderClock,
-    ): ReadonlyArray<WorktreeResourceStatus> => {
-      const postgres = [...file, ...listed.map((row) => row.definition.spec)].find(
-        (spec) => spec.preset === "postgres",
-      )?.name;
-      const bindings = resourceBindings(bindingRows);
-      const names = resourceEnvNames(bindings);
-      const result: WorktreeResourceStatus[] = listed.map((each) => {
-        const spec = each.definition.spec;
-        const binding = bindings.find((row) => row.resourceId === each.definition.id);
-        const kind =
-          spec.preset === "postgres"
-            ? "Postgres"
-            : spec.preset === "redis"
-              ? "Redis"
-              : spec.preset === "mysql"
-                ? "MySQL"
-                : (imageReference(spec.image).repository.split("/").at(-1) ?? spec.image);
-        return {
-          statusLine: resourceStatusLine(shownOf(each).view, clock),
-          envNames: names.get(spec.name) ?? [],
-          ...(binding === undefined
-            ? {}
-            : {
-                available: {
-                  name: spec.name,
-                  kind,
-                  level: binding.level,
-                  urlName: `${resourceEnvPrefix(spec.name)}URL`,
-                },
-              }),
-          ...(postgres === undefined ? {} : { postgresName: postgres }),
-        };
-      });
-      const declaredPostgres = file.find((spec) => spec.name === postgres);
-      if (result.length === 0 && declaredPostgres !== undefined)
-        result.push({
-          statusLine: resourceStatusLine({ kind: "defined", definition: declaredPostgres }, clock),
-          envNames: [],
-          postgresName: declaredPostgres.name,
-        });
-      return result;
-    };
-    const forWorktree = Effect.fn("ResourceStatusReads.forWorktree")(function* (
-      projectId: ProjectId,
-      worktreeId: WorktreeId,
-    ) {
-      const listed = yield* repo.listWithChoices(projectId, worktreeId);
-      const file = tablesOf(yield* reads.forWorktree(projectId, worktreeId));
-      const clock = { now: new Date(yield* Clock.currentTimeMillis), timeZone: "UTC" };
-      const shownOf = yield* viewsFor(listed, projectId, worktreeId, clock);
-      return statusesOf(
-        listed,
-        file,
-        yield* repo.bindingRows(projectId, worktreeId),
-        shownOf,
-        clock,
-      );
-    });
-    const forWorktrees = Effect.fnUntraced(function* (
-      projectId: ProjectId,
-      worktreeIds: ReadonlyArray<WorktreeId>,
-      options: { readonly files: boolean },
-    ) {
-      const ids = [...new Set(worktreeIds)];
-      const [first] = ids;
-      const result = new Map<WorktreeId, ReadonlyArray<WorktreeResourceStatus>>();
-      if (first === undefined) return result;
-      // Single-session reads retain the direct query and all workspace-note metadata.
-      if (ids.length === 1 && options.files) {
-        result.set(first, yield* forWorktree(projectId, first));
-        return result;
-      }
-      const facts = yield* repo.listForWorktrees(projectId, ids);
-      const [observation, latestLoads] = yield* Effect.all(
-        [
-          [...facts.values()].some((row) => row.listed.length > 0)
-            ? runtime.observe(projectId)
-            : Effect.succeed(null),
-          loads.latest(projectId),
-        ],
-        { concurrency: 2 },
-      );
-      const clock = { now: new Date(yield* Clock.currentTimeMillis), timeZone: "UTC" };
-      yield* Effect.forEach(
-        facts,
-        ([id, row]) =>
-          Effect.gen(function* () {
-            const file = options.files ? tablesOf(yield* reads.forWorktree(projectId, id)) : [];
-            const shownOf = viewsWith(id, clock, observation, row.owns, latestLoads);
-            result.set(id, statusesOf(row.listed, file, row.bindings, shownOf, clock));
-          }),
-        { concurrency: 4 },
-      );
-      return result;
-    });
-    return { viewsFor, forWorktree, forWorktrees };
-  }),
-);

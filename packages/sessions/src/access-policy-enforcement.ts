@@ -133,7 +133,229 @@ export class AccessPolicyEnforcement extends Context.Service<
       revocation: AccessRevocation,
     ) => Effect.Effect<ReadonlyArray<WorkspaceEnforcement>>;
   }
->()("@mend/sessions/AccessPolicyEnforcement") {}
+>()("@mend/sessions/AccessPolicyEnforcement") {
+  static readonly layer: Layer.Layer<
+    AccessPolicyEnforcement,
+    never,
+    | SealantPlatformServices
+    | WorktreesRepo
+    | AccessPoliciesRepo
+    | ProjectSecretsRepo
+    | SecretCipher
+    | McpServersRepo
+    | DopplerRepo
+    | AccessPolicyStore
+    | SessionListsRepo
+    | ProjectsRepo
+  > = Layer.effect(
+    AccessPolicyEnforcement,
+    Effect.gen(function* () {
+      const sealantWorkspaceAccess = yield* SealantWorkspaceAccess;
+      const sessions = yield* SessionListsRepo;
+      const worktrees = yield* WorktreesRepo;
+      const repo = yield* AccessPoliciesRepo;
+      const secrets = yield* ProjectSecretsRepo;
+      const cipher = yield* SecretCipher;
+      const mcpServers = yield* McpServersRepo;
+      const doppler = yield* DopplerRepo;
+      const projects = yield* ProjectsRepo;
+      const store = yield* AccessPolicyStore;
+
+      /** Each running workspace of a worktree, with the harnesses and people of its sessions. */
+      const runningWorkspaces = (worktreeId: WorktreeId) =>
+        sessions.listForWorktree(worktreeId).pipe(
+          Effect.map((all) => {
+            const byWorkspace = new Map<string, { harnesses: Set<string>; people: Set<string> }>();
+            for (const session of all) {
+              if (!LIVE.has(session.status) || session.sealantWorkspaceId === null) continue;
+              const entry = byWorkspace.get(session.sealantWorkspaceId) ?? {
+                harnesses: new Set<string>(),
+                people: new Set<string>(),
+              };
+              entry.harnesses.add(session.harness);
+              if (session.ownerUserId !== null) entry.people.add(session.ownerUserId);
+              byWorkspace.set(session.sealantWorkspaceId, entry);
+            }
+            return byWorkspace;
+          }),
+        );
+
+      /** The hosts a Restricted workspace reaches unlisted: providers, Doppler, MCP servers. */
+      const autoHostsFor = (
+        projectId: ProjectId,
+        harnesses: ReadonlySet<string>,
+        people: ReadonlySet<string>,
+      ) =>
+        Effect.gen(function* () {
+          const hosts = new Set<string>();
+          for (const harness of harnesses)
+            for (const host of providerHostsFor(harness)) hosts.add(host);
+          for (const person of people) {
+            const mappings = yield* doppler.mappings(person).pipe(Effect.orElseSucceed(() => []));
+            if (mappings.some((mapping) => mapping.projectId === projectId))
+              hosts.add(DOPPLER_HOST);
+            const servers = yield* mcpServers.list(person).pipe(Effect.orElseSucceed(() => []));
+            for (const server of servers) {
+              if (!server.enabled || server.transport._tag === "stdio") continue;
+              const host = mcpServerHost(server.transport.url);
+              if (host !== null) hosts.add(host);
+            }
+          }
+          return [...hosts];
+        });
+
+      const applyTo = (
+        workspaceId: string,
+        policy: LaunchAccessPolicy,
+        projectId: ProjectId,
+        who: { harnesses: ReadonlySet<string>; people: ReadonlySet<string> },
+        brokered: BrokeredForLaunch,
+        mirrors: ReadonlyArray<PolicyMirror>,
+      ) =>
+        Effect.gen(function* () {
+          const autoHosts = yield* autoHostsFor(projectId, who.harnesses, who.people);
+          const answer = yield* sealantWorkspaceAccess.applyNetworkPolicy(workspaceId, {
+            networkPolicy: networkPolicyFor({
+              policy,
+              autoHosts,
+              mirrors,
+              brokered: brokered.secrets,
+            }),
+            ...(brokered.secrets.length === 0
+              ? {}
+              : {
+                  brokeredSecrets: brokeredSecretsFor(brokered.secrets),
+                  brokeredSecretValues: brokered.values,
+                }),
+          });
+          return {
+            workspaceId,
+            enforcement: answer.enforcement,
+            message: null,
+          } satisfies WorkspaceEnforcement;
+        }).pipe(Effect.catch((error) => Effect.succeed(failed(workspaceId, error))));
+
+      const applyUpdatedPolicy = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+        const worktree = yield* worktrees.byId(worktreeId);
+        const project = yield* projects
+          .byId(worktree.projectId)
+          .pipe(
+            Effect.mapError(
+              () =>
+                new AccessPolicyApplyError({ message: "the worktree's project could not be read" }),
+            ),
+          );
+        const projectPolicy = yield* store.projectPolicy(worktree.projectId);
+        const pin = accessPolicyPin(
+          projectPolicy.rules,
+          projectPolicy.source,
+          yield* DateTime.nowAsDate,
+        );
+        const revocations = yield* store.revocationsForProject(worktree.projectId);
+        const policy = launchAccessPolicyOf(pin, revocations);
+        const sealed = yield* secrets
+          .sealedForLaunch(worktree.projectId)
+          .pipe(
+            Effect.mapError(
+              () =>
+                new AccessPolicyApplyError({ message: "the project's secrets could not be read" }),
+            ),
+          );
+        // The worktree's runtime must hold to the new rules before anything changes: refused, the
+        // worktree keeps the pin it had, as a launch under them would be refused (§8.3).
+        const deliverable = deliverableSecrets(sealed.secrets, policy);
+        const refusal = accessPolicyAdmissionRefusal({
+          rules: policy.rules,
+          runtime: worktree.sessionRuntime,
+          dockerInside: project.workspaceImage.services.docker,
+          brokeredCount: deliverable.brokered.length,
+          brokeredNames: deliverable.brokered.map((secret) => secret.name),
+          revokesHosts: policy.revokedAll || policy.revokedHosts.length > 0,
+        });
+        if (refusal !== null) return yield* new AccessPolicyApplyError({ message: refusal });
+        const brokered = policy.rules.allowBrokeredSecrets
+          ? yield* brokeredForLaunch(sealed.secrets, policy, cipher.decrypt)
+          : { secrets: [], values: {} };
+        const mirrors = yield* configuredPolicyMirrors;
+        // Only an egress proxy holds network rules: rules neither side of the change needs one for
+        // (a new Git cap, Executor tools) are Mend's own, and re-pinning is all they take.
+        const before = launchAccessPolicyOf(pinOrStandard(worktree.accessPolicy), revocations);
+        const pushes =
+          launchNeedsNetworkPolicy(policy, brokered.secrets.length) ||
+          launchNeedsNetworkPolicy(before, 0);
+        const running = pushes ? yield* runningWorkspaces(worktreeId) : new Map();
+        const workspaces = yield* Effect.forEach(
+          [...running.entries()],
+          ([workspaceId, who]) =>
+            applyTo(workspaceId, policy, worktree.projectId, who, brokered, mirrors),
+          { concurrency: 4 },
+        );
+        // A running workspace whose egress proxy did not confirm the rules (refused, not answered,
+        // or no proxy runs and they would reach it only at its next start) keeps the worktree on its
+        // old pin: Mend never says a worktree holds rules a running workspace does not.
+        const refused = workspaces.filter((workspace) => workspace.enforcement !== "enforced");
+        if (refused.length > 0) {
+          return yield* new AccessPolicyApplyError({
+            message: `The worktree keeps the policy it had: ${refused
+              .map((workspace) =>
+                workspace.enforcement === "failed"
+                  ? `workspace ${workspace.workspaceId} did not take the new rules (${workspace.message ?? "no answer"})`
+                  : workspace.enforcement === "next-start"
+                    ? `workspace ${workspace.workspaceId} runs no egress proxy now, so it would take the new rules only when it starts again`
+                    : `workspace ${workspace.workspaceId}'s egress proxy has not confirmed the new rules`,
+              )
+              .join("; ")}. ${
+              // A workspace with no proxy takes the rules only when it starts, and a session started
+              // before the re-pin starts under the old ones: stop, apply, then start.
+              refused.some((workspace) => workspace.enforcement === "next-start")
+                ? "Stop the worktree's sessions, apply the updated policy, then start one."
+                : "Try again once its workspace answers, or stop the worktree's sessions and apply the updated policy then."
+            }`,
+          });
+        }
+        yield* worktrees.setAccessPolicy(worktreeId, pin);
+        return { pin, workspaces };
+      });
+
+      const fanOutRevocation = Effect.fnUntraced(function* (revocation: AccessRevocation) {
+        const reached = yield* repo.worktreesFrom(revocation.organizationId, revocation.policyId);
+        const options =
+          revocation.kind === "all"
+            ? { all: true }
+            : revocation.kind === "host"
+              ? { hosts: [revocation.target ?? ""] }
+              : { secretIds: [revocation.target ?? ""] };
+        const results: Array<WorkspaceEnforcement> = [];
+        for (const worktree of reached) {
+          // A secret revocation reaches only the project that owns the secret.
+          if (revocation.kind === "secret") {
+            const owned = yield* secrets
+              .deliveryOf(worktree.projectId, ProjectSecretId.make(revocation.target ?? ""))
+              .pipe(Effect.orElseSucceed(() => null));
+            if (owned === null) continue;
+          }
+          const running = yield* runningWorkspaces(worktree.worktreeId);
+          for (const workspaceId of running.keys()) {
+            const result = yield* sealantWorkspaceAccess.revokeAccess(workspaceId, options).pipe(
+              Effect.map(
+                (answer): WorkspaceEnforcement => ({
+                  workspaceId,
+                  enforcement: answer.enforcement,
+                  message: null,
+                }),
+              ),
+              Effect.catch((error) => Effect.succeed(failed(workspaceId, error))),
+            );
+            results.push(result);
+          }
+        }
+        return results;
+      });
+
+      return AccessPolicyEnforcement.of({ applyUpdatedPolicy, fanOutRevocation });
+    }),
+  );
+}
 
 const failed = (workspaceId: string, error: unknown): WorkspaceEnforcement => ({
   workspaceId,
@@ -143,224 +365,3 @@ const failed = (workspaceId: string, error: unknown): WorkspaceEnforcement => ({
       ? String(error.message)
       : String(error),
 });
-
-export const AccessPolicyEnforcementLive: Layer.Layer<
-  AccessPolicyEnforcement,
-  never,
-  | SealantPlatformServices
-  | WorktreesRepo
-  | AccessPoliciesRepo
-  | ProjectSecretsRepo
-  | SecretCipher
-  | McpServersRepo
-  | DopplerRepo
-  | AccessPolicyStore
-  | SessionListsRepo
-  | ProjectsRepo
-> = Layer.effect(
-  AccessPolicyEnforcement,
-  Effect.gen(function* () {
-    const sealantWorkspaceAccess = yield* SealantWorkspaceAccess;
-    const sessions = yield* SessionListsRepo;
-    const worktrees = yield* WorktreesRepo;
-    const repo = yield* AccessPoliciesRepo;
-    const secrets = yield* ProjectSecretsRepo;
-    const cipher = yield* SecretCipher;
-    const mcpServers = yield* McpServersRepo;
-    const doppler = yield* DopplerRepo;
-    const projects = yield* ProjectsRepo;
-    const store = yield* AccessPolicyStore;
-
-    /** Each running workspace of a worktree, with the harnesses and people of its sessions. */
-    const runningWorkspaces = (worktreeId: WorktreeId) =>
-      sessions.listForWorktree(worktreeId).pipe(
-        Effect.map((all) => {
-          const byWorkspace = new Map<string, { harnesses: Set<string>; people: Set<string> }>();
-          for (const session of all) {
-            if (!LIVE.has(session.status) || session.sealantWorkspaceId === null) continue;
-            const entry = byWorkspace.get(session.sealantWorkspaceId) ?? {
-              harnesses: new Set<string>(),
-              people: new Set<string>(),
-            };
-            entry.harnesses.add(session.harness);
-            if (session.ownerUserId !== null) entry.people.add(session.ownerUserId);
-            byWorkspace.set(session.sealantWorkspaceId, entry);
-          }
-          return byWorkspace;
-        }),
-      );
-
-    /** The hosts a Restricted workspace reaches unlisted: providers, Doppler, MCP servers. */
-    const autoHostsFor = (
-      projectId: ProjectId,
-      harnesses: ReadonlySet<string>,
-      people: ReadonlySet<string>,
-    ) =>
-      Effect.gen(function* () {
-        const hosts = new Set<string>();
-        for (const harness of harnesses)
-          for (const host of providerHostsFor(harness)) hosts.add(host);
-        for (const person of people) {
-          const mappings = yield* doppler.mappings(person).pipe(Effect.orElseSucceed(() => []));
-          if (mappings.some((mapping) => mapping.projectId === projectId)) hosts.add(DOPPLER_HOST);
-          const servers = yield* mcpServers.list(person).pipe(Effect.orElseSucceed(() => []));
-          for (const server of servers) {
-            if (!server.enabled || server.transport._tag === "stdio") continue;
-            const host = mcpServerHost(server.transport.url);
-            if (host !== null) hosts.add(host);
-          }
-        }
-        return [...hosts];
-      });
-
-    const applyTo = (
-      workspaceId: string,
-      policy: LaunchAccessPolicy,
-      projectId: ProjectId,
-      who: { harnesses: ReadonlySet<string>; people: ReadonlySet<string> },
-      brokered: BrokeredForLaunch,
-      mirrors: ReadonlyArray<PolicyMirror>,
-    ) =>
-      Effect.gen(function* () {
-        const autoHosts = yield* autoHostsFor(projectId, who.harnesses, who.people);
-        const answer = yield* sealantWorkspaceAccess.applyNetworkPolicy(workspaceId, {
-          networkPolicy: networkPolicyFor({
-            policy,
-            autoHosts,
-            mirrors,
-            brokered: brokered.secrets,
-          }),
-          ...(brokered.secrets.length === 0
-            ? {}
-            : {
-                brokeredSecrets: brokeredSecretsFor(brokered.secrets),
-                brokeredSecretValues: brokered.values,
-              }),
-        });
-        return {
-          workspaceId,
-          enforcement: answer.enforcement,
-          message: null,
-        } satisfies WorkspaceEnforcement;
-      }).pipe(Effect.catch((error) => Effect.succeed(failed(workspaceId, error))));
-
-    const applyUpdatedPolicy = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
-      const worktree = yield* worktrees.byId(worktreeId);
-      const project = yield* projects
-        .byId(worktree.projectId)
-        .pipe(
-          Effect.mapError(
-            () =>
-              new AccessPolicyApplyError({ message: "the worktree's project could not be read" }),
-          ),
-        );
-      const projectPolicy = yield* store.projectPolicy(worktree.projectId);
-      const pin = accessPolicyPin(
-        projectPolicy.rules,
-        projectPolicy.source,
-        yield* DateTime.nowAsDate,
-      );
-      const revocations = yield* store.revocationsForProject(worktree.projectId);
-      const policy = launchAccessPolicyOf(pin, revocations);
-      const sealed = yield* secrets
-        .sealedForLaunch(worktree.projectId)
-        .pipe(
-          Effect.mapError(
-            () =>
-              new AccessPolicyApplyError({ message: "the project's secrets could not be read" }),
-          ),
-        );
-      // The worktree's runtime must hold to the new rules before anything changes: refused, the
-      // worktree keeps the pin it had, as a launch under them would be refused (§8.3).
-      const deliverable = deliverableSecrets(sealed.secrets, policy);
-      const refusal = accessPolicyAdmissionRefusal({
-        rules: policy.rules,
-        runtime: worktree.sessionRuntime,
-        dockerInside: project.workspaceImage.services.docker,
-        brokeredCount: deliverable.brokered.length,
-        brokeredNames: deliverable.brokered.map((secret) => secret.name),
-        revokesHosts: policy.revokedAll || policy.revokedHosts.length > 0,
-      });
-      if (refusal !== null) return yield* new AccessPolicyApplyError({ message: refusal });
-      const brokered = policy.rules.allowBrokeredSecrets
-        ? yield* brokeredForLaunch(sealed.secrets, policy, cipher.decrypt)
-        : { secrets: [], values: {} };
-      const mirrors = yield* configuredPolicyMirrors;
-      // Only an egress proxy holds network rules: rules neither side of the change needs one for
-      // (a new Git cap, Executor tools) are Mend's own, and re-pinning is all they take.
-      const before = launchAccessPolicyOf(pinOrStandard(worktree.accessPolicy), revocations);
-      const pushes =
-        launchNeedsNetworkPolicy(policy, brokered.secrets.length) ||
-        launchNeedsNetworkPolicy(before, 0);
-      const running = pushes ? yield* runningWorkspaces(worktreeId) : new Map();
-      const workspaces = yield* Effect.forEach(
-        [...running.entries()],
-        ([workspaceId, who]) =>
-          applyTo(workspaceId, policy, worktree.projectId, who, brokered, mirrors),
-        { concurrency: 4 },
-      );
-      // A running workspace whose egress proxy did not confirm the rules (refused, not answered,
-      // or no proxy runs and they would reach it only at its next start) keeps the worktree on its
-      // old pin: Mend never says a worktree holds rules a running workspace does not.
-      const refused = workspaces.filter((workspace) => workspace.enforcement !== "enforced");
-      if (refused.length > 0) {
-        return yield* new AccessPolicyApplyError({
-          message: `The worktree keeps the policy it had: ${refused
-            .map((workspace) =>
-              workspace.enforcement === "failed"
-                ? `workspace ${workspace.workspaceId} did not take the new rules (${workspace.message ?? "no answer"})`
-                : workspace.enforcement === "next-start"
-                  ? `workspace ${workspace.workspaceId} runs no egress proxy now, so it would take the new rules only when it starts again`
-                  : `workspace ${workspace.workspaceId}'s egress proxy has not confirmed the new rules`,
-            )
-            .join("; ")}. ${
-            // A workspace with no proxy takes the rules only when it starts, and a session started
-            // before the re-pin starts under the old ones: stop, apply, then start.
-            refused.some((workspace) => workspace.enforcement === "next-start")
-              ? "Stop the worktree's sessions, apply the updated policy, then start one."
-              : "Try again once its workspace answers, or stop the worktree's sessions and apply the updated policy then."
-          }`,
-        });
-      }
-      yield* worktrees.setAccessPolicy(worktreeId, pin);
-      return { pin, workspaces };
-    });
-
-    const fanOutRevocation = Effect.fnUntraced(function* (revocation: AccessRevocation) {
-      const reached = yield* repo.worktreesFrom(revocation.organizationId, revocation.policyId);
-      const options =
-        revocation.kind === "all"
-          ? { all: true }
-          : revocation.kind === "host"
-            ? { hosts: [revocation.target ?? ""] }
-            : { secretIds: [revocation.target ?? ""] };
-      const results: Array<WorkspaceEnforcement> = [];
-      for (const worktree of reached) {
-        // A secret revocation reaches only the project that owns the secret.
-        if (revocation.kind === "secret") {
-          const owned = yield* secrets
-            .deliveryOf(worktree.projectId, ProjectSecretId.make(revocation.target ?? ""))
-            .pipe(Effect.orElseSucceed(() => null));
-          if (owned === null) continue;
-        }
-        const running = yield* runningWorkspaces(worktree.worktreeId);
-        for (const workspaceId of running.keys()) {
-          const result = yield* sealantWorkspaceAccess.revokeAccess(workspaceId, options).pipe(
-            Effect.map(
-              (answer): WorkspaceEnforcement => ({
-                workspaceId,
-                enforcement: answer.enforcement,
-                message: null,
-              }),
-            ),
-            Effect.catch((error) => Effect.succeed(failed(workspaceId, error))),
-          );
-          results.push(result);
-        }
-      }
-      return results;
-    });
-
-    return AccessPolicyEnforcement.of({ applyUpdatedPolicy, fanOutRevocation });
-  }),
-);

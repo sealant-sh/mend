@@ -43,26 +43,6 @@ import { requireSessionRoom } from "./session-budgets.ts";
 
 type PreviewReadNeeds = Effect.Services<ReturnType<typeof describeWorktreePreviews>>;
 
-/** Coordinates the project address without creating a checkout on a read or a target choice. */
-export class ProjectPreviews extends Context.Service<
-  ProjectPreviews,
-  {
-    readonly read: (projectId: ProjectId) => Effect.Effect<ProjectPreviewView>;
-    readonly use: (
-      projectId: ProjectId,
-      target: ProjectPreviewTarget,
-    ) => Effect.Effect<ProjectPreviewView, ProjectPreviewRefused>;
-    readonly start: (
-      projectId: ProjectId,
-      userId: string,
-    ) => Effect.Effect<ProjectPreviewView, ProjectPreviewRefused>;
-  }
->()("@mend/api/ProjectPreviews") {}
-
-const refused = (message: string) => new ProjectPreviewRefused({ message });
-const FILE_LIMIT = 256 * 1024;
-const SESSION_LABEL = "Project preview";
-
 const make: Effect.Effect<
   ProjectPreviews["Service"],
   never,
@@ -351,21 +331,41 @@ const make: Effect.Effect<
   return ProjectPreviews.of({ read, use, start });
 });
 
-/** The API supplies its existing engine, read services and shared Local-worktree service once. */
-export const ProjectPreviewsLive: Layer.Layer<
+/** Coordinates the project address without creating a checkout on a read or a target choice. */
+export class ProjectPreviews extends Context.Service<
   ProjectPreviews,
-  never,
-  | ProjectServiceRecipesRepo
-  | WorktreesRepo
-  | ProjectLocalWorktrees
-  | SessionCreateActions
-  | LaunchActions
-  | ServiceActions
-  | WorktreeReads
-  | PreviewSetupConfig
-  | PreviewReadNeeds
-  | Budgets
-  | PreviewTailnetPortsRepo
-  | SessionListsRepo
-  | ProjectsRepo
-> = Layer.effect(ProjectPreviews, make);
+  {
+    readonly read: (projectId: ProjectId) => Effect.Effect<ProjectPreviewView>;
+    readonly use: (
+      projectId: ProjectId,
+      target: ProjectPreviewTarget,
+    ) => Effect.Effect<ProjectPreviewView, ProjectPreviewRefused>;
+    readonly start: (
+      projectId: ProjectId,
+      userId: string,
+    ) => Effect.Effect<ProjectPreviewView, ProjectPreviewRefused>;
+  }
+>()("@mend/api/ProjectPreviews") {
+  /** The API supplies its existing engine, read services and shared Local-worktree service once. */
+  static readonly layer: Layer.Layer<
+    ProjectPreviews,
+    never,
+    | ProjectServiceRecipesRepo
+    | WorktreesRepo
+    | ProjectLocalWorktrees
+    | SessionCreateActions
+    | LaunchActions
+    | ServiceActions
+    | WorktreeReads
+    | PreviewSetupConfig
+    | PreviewReadNeeds
+    | Budgets
+    | PreviewTailnetPortsRepo
+    | SessionListsRepo
+    | ProjectsRepo
+  > = Layer.effect(ProjectPreviews, make);
+}
+
+const refused = (message: string) => new ProjectPreviewRefused({ message });
+const FILE_LIMIT = 256 * 1024;
+const SESSION_LABEL = "Project preview";

@@ -180,7 +180,7 @@ const untilDecided = (turnId: string, timeout: Duration.Input = "5 seconds") =>
     Effect.timeoutOrElse({ duration: timeout, orElse: () => Effect.die(`${turnId} undecided`) }),
   );
 
-describe.skipIf(postgres.skip)("PreviewPreparationLive across API processes", () => {
+describe.skipIf(postgres.skip)("PreviewPreparationLayer across API processes", () => {
   beforeAll(async () => {
     await withAdmin(
       Effect.gen(function* () {

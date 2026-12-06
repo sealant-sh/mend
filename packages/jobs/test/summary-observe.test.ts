@@ -13,10 +13,9 @@ import {
 import { ProjectId, Sha, WorktreeId } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
 import {
-  CaptureRuntimeLive,
+  CaptureRuntime,
   SessionRepository,
-  SessionRepositoryCapturedLive,
-  WorktreeReadsCapturedLive,
+  SessionRepositoryCapturedLayer,
   WorktreeReads,
   CaptureChannel,
   stampOf,
@@ -55,15 +54,15 @@ import { SummaryObserver } from "../src/summary-observe.ts";
  */
 describe("summary-observe", () => {
   const world = makeCaptureWorld();
-  const runtime = CaptureRuntimeLive.pipe(Layer.provide(world.layer));
-  const reads = WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer));
+  const runtime = CaptureRuntime.layer.pipe(Layer.provide(world.layer));
+  const reads = WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer));
   const layer = Layer.mergeAll(
     SummaryObserver.layer.pipe(
       Layer.provide(runtime),
       Layer.provide(reads),
       Layer.provide(world.layer),
     ),
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
     reads,
     world.layer,
   );
@@ -356,7 +355,7 @@ const observationHarness = () => {
         return Effect.succeed({ written: true });
       }),
   });
-  const runtime = CaptureRuntimeLive.pipe(
+  const runtime = CaptureRuntime.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         repo,

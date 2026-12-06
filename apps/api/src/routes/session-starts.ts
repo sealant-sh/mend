@@ -6,7 +6,7 @@ import { ProjectAccess, signInOf } from "../access.ts";
 import { SessionStarts } from "../session-starts.ts";
 
 /** Sessions made and launched in one request, named by the client's key (SLNT-1239). */
-export const SessionStartsGroupLive = HttpApiBuilder.group(MendApi, "sessionStarts", (handlers) =>
+export const SessionStartsHandlers = HttpApiBuilder.group(MendApi, "sessionStarts", (handlers) =>
   handlers
     .handle("start", ({ payload }) =>
       Effect.gen(function* () {

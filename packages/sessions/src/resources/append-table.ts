@@ -36,6 +36,79 @@ export type AppendResourceTableResult =
   | { readonly kind: "unreachable"; readonly reason: string; readonly table: string }
   | { readonly kind: "unparsed"; readonly path: ResourceTablePath; readonly message: string };
 
+const make: Effect.Effect<
+  ResourceTableWrites["Service"],
+  never,
+  | SessionRepository
+  | WorktreesRepo
+  | SealantPlatformServices
+  | SessionCaptureDrainsRepo
+  | SessionListsRepo
+> = Effect.gen(function* () {
+  const repository = yield* SessionRepository;
+  const worktrees = yield* WorktreesRepo;
+  const sealantProcesses = yield* SealantProcesses;
+
+  const liveWorkspace = yield* resourceWorkspace;
+
+  const appendResourceTable = Effect.fn("ResourceTableWrites.appendResourceTable")(
+    function* (input: AppendResourceTableInput) {
+      const worktree = yield* worktrees.byId(input.worktreeId);
+      if (worktree.projectId !== input.projectId)
+        return unreachable(input.table, "The worktree does not belong to this project");
+      const mount = yield* repository.worktreeMount(input.projectId, worktree.directory);
+      if (mount !== undefined) return yield* appendLocal(mount, input);
+      const live = yield* liveWorkspace(input.worktreeId);
+      if (live === null)
+        return unreachable(input.table, "The worktree has no co-located files or live workspace");
+      const exec = (args: ReadonlyArray<string>) =>
+        sealantProcesses
+          .exec(live.workspace.id, [
+            "sh",
+            "-c",
+            WORKSPACE_RESOURCE_TABLE_SCRIPT,
+            "sh",
+            "/workspace/repo",
+            ...args,
+          ])
+          .pipe(asSealantUser(live.owner));
+      const read = yield* exec(["read"]);
+      if (read.exitCode !== 0)
+        return unreachable(input.table, "The worktree file could not be read in its workspace");
+      const newline = read.stdout.indexOf("\n");
+      const name = read.stdout.slice(0, newline);
+      if (name !== MEND_TOML && name !== LEGACY_MEND_TOML)
+        return unreachable(input.table, "The workspace returned no repository file path");
+      const text = read.stdout.slice(newline + 1);
+      const refused = refusal(text, name, input.name);
+      if (refused !== null) return refused;
+      const write = yield* exec([
+        "write",
+        name,
+        Buffer.from(text).toString("base64"),
+        Buffer.from(
+          `${suffix(text)}${input.table.endsWith("\n") ? input.table.slice(0, -1) : input.table}\n`,
+        ).toString("base64"),
+      ]);
+      return write.exitCode === 0
+        ? ({ kind: "written", path: name } satisfies AppendResourceTableResult)
+        : unreachable(
+            input.table,
+            "The worktree file changed or could not be written in its workspace",
+          );
+    },
+    (effect, input) =>
+      effect.pipe(
+        Effect.catch(() =>
+          Effect.succeed(
+            unreachable(input.table, "The worktree file could not be reached or written"),
+          ),
+        ),
+      ),
+  );
+  return ResourceTableWrites.of({ appendResourceTable });
+});
+
 /** Append a declaration at the worktree's writable authority, never a captured snapshot. */
 export class ResourceTableWrites extends Context.Service<
   ResourceTableWrites,
@@ -45,7 +118,18 @@ export class ResourceTableWrites extends Context.Service<
       input: AppendResourceTableInput,
     ) => Effect.Effect<AppendResourceTableResult>;
   }
->()("@mend/sessions/resources/ResourceTableWrites") {}
+>()("@mend/sessions/resources/ResourceTableWrites") {
+  /** Uses the store mount when available, otherwise execs as the live workspace's owner. */
+  static readonly layer: Layer.Layer<
+    ResourceTableWrites,
+    never,
+    | SessionRepository
+    | WorktreesRepo
+    | SealantPlatformServices
+    | SessionCaptureDrainsRepo
+    | SessionListsRepo
+  > = Layer.effect(ResourceTableWrites, make);
+}
 
 class ResourceTableWriteError extends Schema.TaggedError<ResourceTableWriteError>()(
   "ResourceTableWriteError",
@@ -217,87 +301,3 @@ printf '%s' "$5" | base64 -d >> "$tmp"
 check_inside "$(cd -P "$(dirname "$target")" && pwd -P)"
 mv -f -- "$tmp" "$target"
 `;
-
-const make: Effect.Effect<
-  ResourceTableWrites["Service"],
-  never,
-  | SessionRepository
-  | WorktreesRepo
-  | SealantPlatformServices
-  | SessionCaptureDrainsRepo
-  | SessionListsRepo
-> = Effect.gen(function* () {
-  const repository = yield* SessionRepository;
-  const worktrees = yield* WorktreesRepo;
-  const sealantProcesses = yield* SealantProcesses;
-
-  const liveWorkspace = yield* resourceWorkspace;
-
-  const appendResourceTable = Effect.fn("ResourceTableWrites.appendResourceTable")(
-    function* (input: AppendResourceTableInput) {
-      const worktree = yield* worktrees.byId(input.worktreeId);
-      if (worktree.projectId !== input.projectId)
-        return unreachable(input.table, "The worktree does not belong to this project");
-      const mount = yield* repository.worktreeMount(input.projectId, worktree.directory);
-      if (mount !== undefined) return yield* appendLocal(mount, input);
-      const live = yield* liveWorkspace(input.worktreeId);
-      if (live === null)
-        return unreachable(input.table, "The worktree has no co-located files or live workspace");
-      const exec = (args: ReadonlyArray<string>) =>
-        sealantProcesses
-          .exec(live.workspace.id, [
-            "sh",
-            "-c",
-            WORKSPACE_RESOURCE_TABLE_SCRIPT,
-            "sh",
-            "/workspace/repo",
-            ...args,
-          ])
-          .pipe(asSealantUser(live.owner));
-      const read = yield* exec(["read"]);
-      if (read.exitCode !== 0)
-        return unreachable(input.table, "The worktree file could not be read in its workspace");
-      const newline = read.stdout.indexOf("\n");
-      const name = read.stdout.slice(0, newline);
-      if (name !== MEND_TOML && name !== LEGACY_MEND_TOML)
-        return unreachable(input.table, "The workspace returned no repository file path");
-      const text = read.stdout.slice(newline + 1);
-      const refused = refusal(text, name, input.name);
-      if (refused !== null) return refused;
-      const write = yield* exec([
-        "write",
-        name,
-        Buffer.from(text).toString("base64"),
-        Buffer.from(
-          `${suffix(text)}${input.table.endsWith("\n") ? input.table.slice(0, -1) : input.table}\n`,
-        ).toString("base64"),
-      ]);
-      return write.exitCode === 0
-        ? ({ kind: "written", path: name } satisfies AppendResourceTableResult)
-        : unreachable(
-            input.table,
-            "The worktree file changed or could not be written in its workspace",
-          );
-    },
-    (effect, input) =>
-      effect.pipe(
-        Effect.catch(() =>
-          Effect.succeed(
-            unreachable(input.table, "The worktree file could not be reached or written"),
-          ),
-        ),
-      ),
-  );
-  return ResourceTableWrites.of({ appendResourceTable });
-});
-
-/** Uses the store mount when available, otherwise execs as the live workspace's owner. */
-export const ResourceTableWritesLive: Layer.Layer<
-  ResourceTableWrites,
-  never,
-  | SessionRepository
-  | WorktreesRepo
-  | SealantPlatformServices
-  | SessionCaptureDrainsRepo
-  | SessionListsRepo
-> = Layer.effect(ResourceTableWrites, make);

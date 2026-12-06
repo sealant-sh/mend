@@ -78,7 +78,7 @@ them. Socket Mode apps cannot be listed in the Slack Marketplace.
 Mend connects to Slack and Slack never connects to Mend. That works the same on a `loopback`,
 `private` or `public` instance, and it adds no route to the public exposure gate.
 
-The Socket Mode client runs in the worker (`WorkerLive`, next to `SessionNotifierLayer`), with one
+The Socket Mode client runs in the worker (`WorkerLayer`, next to `SessionNotifierLayer`), with one
 connection per installed organization per worker process. Every envelope is acknowledged as soon as
 it arrives, before any work. Slack may deliver an event twice, or to two workers, so the event is
 claimed once in Postgres by its Slack `event_id` before anything acts on it. A claimed event is done

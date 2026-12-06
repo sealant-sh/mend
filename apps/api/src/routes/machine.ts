@@ -145,7 +145,7 @@ const userNamespacesView = (observed: HostUserNamespaces | null): MachineView["u
  * current `ConfigProvider`; the socket and the kernel files are read afresh on every call, so a
  * host the operator fixed answers at once.
  */
-export const WorkspaceHostUserNamespacesLive: Layer.Layer<
+export const WorkspaceHostUserNamespacesLayer: Layer.Layer<
   WorkspaceHostUserNamespaces,
   Config.ConfigError
 > = Layer.effect(
@@ -204,7 +204,7 @@ export const readMachine = (
 };
 
 /** The operator's check of the server's own Boat key, now (SLNT-822). */
-export const ServerBoatKeyGroupLive = HttpApiBuilder.group(MendApi, "serverBoatKey", (handlers) =>
+export const ServerBoatKeyHandlers = HttpApiBuilder.group(MendApi, "serverBoatKey", (handlers) =>
   handlers.handle("check", () =>
     Effect.gen(function* () {
       // The server's own key is its operator's (docs/adr/0003): anyone else gets a 404.
@@ -214,7 +214,7 @@ export const ServerBoatKeyGroupLive = HttpApiBuilder.group(MendApi, "serverBoatK
   ),
 );
 
-export const MachineGroupLive = HttpApiBuilder.group(MendApi, "machine", (handlers) =>
+export const MachineHandlers = HttpApiBuilder.group(MendApi, "machine", (handlers) =>
   handlers.handle("get", () =>
     Effect.gen(function* () {
       const exposure = yield* ExposureConfig;

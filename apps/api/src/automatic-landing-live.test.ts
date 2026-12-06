@@ -59,7 +59,7 @@ import { describe, expect, it } from "vitest";
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
 import { automaticLanding } from "./automatic-landing.ts";
-import { OwnerLandingLive } from "./owner-landing.ts";
+import { OwnerLanding } from "./owner-landing.ts";
 
 const BASE = Sha.make("a".repeat(40));
 const unused = (): never => {
@@ -370,7 +370,7 @@ const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
     Layer.succeed(NetworkConfig, makePublicNetwork(PublicOrigin.make("https://owned.invalid"), [])),
   );
   const layer = Layer.effectDiscard(automaticLanding(events.stream)).pipe(
-    Layer.provide(OwnerLandingLive.pipe(Layer.provideMerge(dependencies))),
+    Layer.provide(OwnerLanding.layer.pipe(Layer.provideMerge(dependencies))),
   );
   return {
     a,
@@ -433,7 +433,7 @@ const withWorld = <E>(
 const nextDecision = (world: World) =>
   Queue.take(world.decisions).pipe(Effect.timeout("2 seconds"));
 
-describe("AutomaticLandingLive scoped event worker", () => {
+describe("AutomaticLandingLayer scoped event worker", () => {
   it("coalesces a burst for one held session while another lands independently", () =>
     withWorld(
       false,

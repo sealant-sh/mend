@@ -74,7 +74,7 @@ import { SlackReports } from "@mend/jobs";
 import { Landing, LandingNotStartedError, type LandInput } from "@mend/landing";
 import { currentSealantRequestPriority, SealantClients, SealantPrincipal } from "@mend/sealant";
 import {
-  ResourceStatusReadsNone,
+  ResourceStatusReads,
   ProtocolHostNotLiveError,
   SessionNotLiveError,
   SessionTurnRefusedError,
@@ -112,9 +112,9 @@ import {
 } from "../test/support/refused-admissions.ts";
 import { makeProject, makeSession } from "../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "./access.ts";
-import { OwnerLanding, OwnerLandingLive, type OwnerLandingInput } from "./owner-landing.ts";
+import { OwnerLanding, type OwnerLandingInput } from "./owner-landing.ts";
 import { SessionStart, type CreateSessionInput } from "./session-start.ts";
-import { SessionSteering, SessionSteeringLive } from "./session-steering.ts";
+import { SessionSteering } from "./session-steering.ts";
 import {
   chooseProject,
   followUpWhenNotLive,
@@ -590,7 +590,7 @@ const world = (options: WorldOptions = {}) => {
       }),
   };
   const dependencies = Layer.mergeAll(
-    ResourceStatusReadsNone,
+    ResourceStatusReads.layerNone,
     Layer.succeed(SlackApi, {
       ...slack.service,
       filesDownload: (token, url, limit) =>
@@ -994,7 +994,7 @@ const world = (options: WorldOptions = {}) => {
         note(`reports.request:${target._tag === "Session" ? target.id : target._tag}`),
     }),
     options.liveBoundaries === true
-      ? SessionSteeringLive
+      ? SessionSteering.layer
       : Layer.mock(SessionSteering, {
           authorizeUser: (session, { userId }) =>
             session.ownerUserId === userId || session.sharedControlEnabledAt !== null
@@ -1007,7 +1007,7 @@ const world = (options: WorldOptions = {}) => {
                 ),
         }),
     options.liveBoundaries === true
-      ? OwnerLandingLive
+      ? OwnerLanding.layer
       : Layer.succeed(OwnerLanding, fakeOwnerLanding),
   ).pipe(Layer.provideMerge(dependencies));
 

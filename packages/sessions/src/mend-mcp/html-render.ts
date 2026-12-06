@@ -106,6 +106,6 @@ const HtmlRenderHandlers = HtmlRenderToolkit.toLayer(
   }),
 );
 
-export const HtmlRenderToolkitLive: Layer.Layer<never, never, SessionPages> = McpServer.toolkit(
+export const HtmlRenderToolkitLayer: Layer.Layer<never, never, SessionPages> = McpServer.toolkit(
   HtmlRenderToolkit,
 ).pipe(Layer.provide(HtmlRenderHandlers));

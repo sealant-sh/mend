@@ -15,7 +15,7 @@ import {
 import { connectInside, dockerReady } from "../../test/xvnc.ts";
 import { planActions } from "./hand-steps.ts";
 import { openHand } from "./hand.ts";
-import { ScreenWorkersLive } from "./screen-workers.ts";
+import { ScreenWorkers } from "./screen-workers.ts";
 import { SCREEN_REKEYED, screenPort, screenRekeyArgv, screenStartOfArgv } from "./script.ts";
 
 const REKEYED_FULL = "newfull1";
@@ -66,7 +66,7 @@ describe.skipIf(!dockerReady)("screen script password rekeying", () => {
         inside(`kill ${pid}`);
         yield* Effect.promise(() => screen.exited);
         expect(yield* settled).toEqual(BASELINE);
-      }).pipe(Effect.scoped, Effect.provide(ScreenWorkersLive)),
+      }).pipe(Effect.scoped, Effect.provide(ScreenWorkers.layer)),
     { timeout: 180_000 },
   );
 
@@ -181,7 +181,7 @@ read go < /tmp/rekey-go
       }).pipe(
         Effect.ensuring(Effect.sync(unstagePairHelper)),
         Effect.scoped,
-        Effect.provide(ScreenWorkersLive),
+        Effect.provide(ScreenWorkers.layer),
       ),
     { timeout: 180_000 },
   );
@@ -216,7 +216,7 @@ read go < /tmp/rekey-go
       }).pipe(
         Effect.ensuring(Effect.sync(unstagePairHelper)),
         Effect.scoped,
-        Effect.provide(ScreenWorkersLive),
+        Effect.provide(ScreenWorkers.layer),
       ),
     { timeout: 180_000 },
   );

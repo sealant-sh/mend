@@ -97,18 +97,18 @@ export const serviceProcessEnv = (layers: {
 /**
  * Where a worktree's preview is reached, for `MEND_PREVIEW_URL`. The API provides it from its
  * preview routing; it answers null while previews are off and for a preview with no address yet.
- * A composition root without previews provides `PreviewUrlsNone`.
+ * A composition root without previews provides `PreviewUrls.layerNone`.
  */
 export class PreviewUrls extends Context.Service<
   PreviewUrls,
   {
     readonly of: (worktreeId: WorktreeId, serviceName: string) => Effect.Effect<string | null>;
   }
->()("@mend/sessions/PreviewUrls") {}
-
-export const PreviewUrlsNone: Layer.Layer<PreviewUrls> = Layer.succeed(PreviewUrls, {
-  of: () => Effect.succeed(null),
-});
+>()("@mend/sessions/PreviewUrls") {
+  static readonly layerNone: Layer.Layer<PreviewUrls> = Layer.succeed(PreviewUrls, {
+    of: () => Effect.succeed(null),
+  });
+}
 
 /** The `Host` an HTTP readiness request carries, as the preview's requests will. */
 export const readyHostOf = (policy: ServiceHostPolicy, port: number, previewUrl: string | null) =>

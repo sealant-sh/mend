@@ -58,14 +58,10 @@ import {
   type CaptureUploadPolicy,
   MULTIPART_THRESHOLD_BYTES,
 } from "../src/capture-channel.ts";
-import {
-  CaptureSeals,
-  CaptureSealsStoreLive,
-  makeCaptureSealsStore,
-} from "../src/capture-seals.ts";
-import { SessionRepositoryCapturedLive } from "../src/session-repository-captured.ts";
+import { CaptureSeals, makeCaptureSealsStore } from "../src/capture-seals.ts";
+import { SessionRepositoryCapturedLayer } from "../src/session-repository-captured.ts";
 import { SessionRepository } from "../src/session-repository.ts";
-import { WorktreeReads, WorktreeReadsCapturedLive } from "../src/worktree-reads.ts";
+import { WorktreeReads } from "../src/worktree-reads.ts";
 import {
   makeCaptureWorld,
   newWorktreeId,
@@ -191,8 +187,8 @@ const realGit = (): string => {
 describe("capture git verification", () => {
   const world = makeCaptureWorld();
   const layer = Layer.mergeAll(
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
-    WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
+    WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
     world.layer,
   );
   type Services =
@@ -536,8 +532,8 @@ const section = (
 describe("review 13 #1: a git step the Mend host could not finish concludes nothing about the capture", () => {
   const world = makeCaptureWorld();
   const layer = Layer.mergeAll(
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
-    WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
+    WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
     world.layer,
   );
   type Services =
@@ -967,7 +963,7 @@ describe("review 13 #1: a git step the Mend host could not finish concludes noth
 describe("a seal rests only on sections Mend observed restore", () => {
   const world = makeCaptureWorld();
   const layer = Layer.mergeAll(
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
     world.layer,
   );
   type Services =
@@ -2313,8 +2309,8 @@ describe("a seal rests only on sections Mend observed restore", () => {
 describe("git sections that name their trees (git_trees)", () => {
   const world = makeCaptureWorld();
   const layer = Layer.mergeAll(
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
-    WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
+    WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
     world.layer,
   );
   type Services =
@@ -2508,7 +2504,7 @@ const describeSeals = (
       ...(options.policy === undefined ? {} : { policy: options.policy }),
     });
     const layer = Layer.mergeAll(
-      SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
+      SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
       world.layer,
     );
     type Services =
@@ -2841,9 +2837,7 @@ describeSeals(
         Effect.flatMap(CaptureSeals, (service) =>
           service.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
         ).pipe(
-          Effect.provide(
-            now === undefined ? CaptureSealsStoreLive : makeCaptureSealsStore({ now }),
-          ),
+          Effect.provide(now === undefined ? CaptureSeals.layer : makeCaptureSealsStore({ now })),
         ),
       );
     const planned = (at: {
@@ -3130,7 +3124,7 @@ describeSeals(
       const standing = await run(
         Effect.flatMap(CaptureSeals, (service) =>
           service.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
-        ).pipe(Effect.provide(CaptureSealsStoreLive)),
+        ).pipe(Effect.provide(CaptureSeals.layer)),
       );
       expect(standing?.captureId).toBe(file.cap.id);
       // An object the seal does not name still gets a URL, its authority recorded.
@@ -3215,7 +3209,7 @@ describeSeals(
       run(
         Effect.flatMap(CaptureSeals, (service) =>
           service.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
-        ).pipe(Effect.provide(CaptureSealsStoreLive)),
+        ).pipe(Effect.provide(CaptureSeals.layer)),
       );
     const recordedSeal = (at: { readonly worktreeId: WorktreeId; readonly epoch: number }) =>
       run(
@@ -3700,7 +3694,7 @@ describeSeals(
         run(
           Effect.flatMap(CaptureSeals, (service) =>
             service.sealedCompletion(at.worktreeId, "executor-1", at.epoch),
-          ).pipe(Effect.provide(CaptureSealsStoreLive)),
+          ).pipe(Effect.provide(CaptureSeals.layer)),
         );
       const plannedSeal = async () =>
         (
@@ -3861,7 +3855,7 @@ describeSeals(
       run(
         Effect.flatMap(CaptureSeals, (service) =>
           service.sealedCompletion(worktreeId, "launch-next", epoch),
-        ).pipe(Effect.provide(CaptureSealsStoreLive)),
+        ).pipe(Effect.provide(CaptureSeals.layer)),
       );
 
     it("a new epoch's seal is withheld while an upload URL of the epoch whose pack it carries lives, and void once that pack reads back changed", async () => {

@@ -60,49 +60,6 @@ type ProvisionOutcome =
   | { readonly kind: "name-taken"; readonly name: string }
   | { readonly kind: "replayed" };
 
-export class HandoffStart extends Context.Service<
-  HandoffStart,
-  {
-    readonly termsAs: (
-      caller: SignIn,
-      projectId: ProjectId,
-    ) => Effect.Effect<HandoffTerms, ProjectRefusal | HandoffRefused>;
-    readonly instanceTerms: Effect.Effect<HandoffTerms, HandoffRefused>;
-    readonly receiveAs: (
-      caller: SignIn,
-      projectId: ProjectId,
-      query: HandoffQueryInput,
-      bytes: Uint8Array,
-    ) => Effect.Effect<HandoffReceived, HandoffError>;
-  }
->()("@mend/api/HandoffStart") {}
-
-const termOf = (limit: number): number => (limit > 0 ? limit : Number.MAX_SAFE_INTEGER);
-
-const refused = (reason: HandoffRefused["reason"], message: string) =>
-  new HandoffRefused({ reason, message: `${message} · nothing was created` });
-
-const BRANCH_PREFIX = "refs/heads/mend/";
-
-/** The newest of the account's handoffs of `localBranch` among the names this one passed over. */
-const previousOf = (
-  rows: ReadonlyArray<Worktree>,
-  passed: ReadonlySet<string>,
-  userId: string,
-  localBranch: string | null,
-): string | null =>
-  rows
-    .filter(
-      (row) =>
-        passed.has(row.name) &&
-        row.handoff !== null &&
-        row.handoff.ownerUserId === userId &&
-        row.handoff.localBranch !== null &&
-        row.handoff.localBranch === localBranch,
-    )
-    .toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
-    .at(0)?.name ?? null;
-
 export const makeHandoffStart = Effect.gen(function* () {
   const access = yield* ProjectAccess;
   const { detach } = yield* LaunchActions;
@@ -472,21 +429,64 @@ export const makeHandoffStart = Effect.gen(function* () {
   return { termsAs, instanceTerms, receiveAs };
 });
 
-export const HandoffStartLive: Layer.Layer<
+export class HandoffStart extends Context.Service<
   HandoffStart,
-  never,
-  | AgentBridge
-  | AuditEventsRepo
-  | Budgets
-  | DeploymentConfig
-  | MendKeys
-  | ProjectAccess
-  | LaunchActions
-  | SessionCreateActions
-  | SourcePolicy
-  | StoreServices
-  | StoreRefsRepo
-  | WorktreesRepo
-  | SessionListsRepo
-  | SessionsRepo
-> = Layer.effect(HandoffStart, makeHandoffStart);
+  {
+    readonly termsAs: (
+      caller: SignIn,
+      projectId: ProjectId,
+    ) => Effect.Effect<HandoffTerms, ProjectRefusal | HandoffRefused>;
+    readonly instanceTerms: Effect.Effect<HandoffTerms, HandoffRefused>;
+    readonly receiveAs: (
+      caller: SignIn,
+      projectId: ProjectId,
+      query: HandoffQueryInput,
+      bytes: Uint8Array,
+    ) => Effect.Effect<HandoffReceived, HandoffError>;
+  }
+>()("@mend/api/HandoffStart") {
+  static readonly layer: Layer.Layer<
+    HandoffStart,
+    never,
+    | AgentBridge
+    | AuditEventsRepo
+    | Budgets
+    | DeploymentConfig
+    | MendKeys
+    | ProjectAccess
+    | LaunchActions
+    | SessionCreateActions
+    | SourcePolicy
+    | StoreServices
+    | StoreRefsRepo
+    | WorktreesRepo
+    | SessionListsRepo
+    | SessionsRepo
+  > = Layer.effect(HandoffStart, makeHandoffStart);
+}
+
+const termOf = (limit: number): number => (limit > 0 ? limit : Number.MAX_SAFE_INTEGER);
+
+const refused = (reason: HandoffRefused["reason"], message: string) =>
+  new HandoffRefused({ reason, message: `${message} · nothing was created` });
+
+const BRANCH_PREFIX = "refs/heads/mend/";
+
+/** The newest of the account's handoffs of `localBranch` among the names this one passed over. */
+const previousOf = (
+  rows: ReadonlyArray<Worktree>,
+  passed: ReadonlySet<string>,
+  userId: string,
+  localBranch: string | null,
+): string | null =>
+  rows
+    .filter(
+      (row) =>
+        passed.has(row.name) &&
+        row.handoff !== null &&
+        row.handoff.ownerUserId === userId &&
+        row.handoff.localBranch !== null &&
+        row.handoff.localBranch === localBranch,
+    )
+    .toSorted((a, b) => b.createdAt.getTime() - a.createdAt.getTime())
+    .at(0)?.name ?? null;

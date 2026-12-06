@@ -27,7 +27,25 @@ export class GatewayEnvironment extends Context.Service<
     /** The gateway's own directory and the paths t3code's server config names inside it. */
     readonly paths: GatewayPaths;
   }
->()("@mend/t3-gateway/GatewayEnvironment") {}
+>()("@mend/t3-gateway/GatewayEnvironment") {
+  static readonly layer: Layer.Layer<
+    GatewayEnvironment,
+    never,
+    GatewayConfig | GatewayStateServices
+  > = Layer.effect(
+    GatewayEnvironment,
+    Effect.gen(function* () {
+      const config = yield* GatewayConfig;
+      const stateAuth = yield* GatewayAuthState;
+      return makeGatewayEnvironment({
+        environmentId: stateAuth.environmentId,
+        label: config.label,
+        host: config.host,
+        statePath: config.statePath,
+      });
+    }),
+  );
+}
 
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "::1", "localhost"]);
 
@@ -121,21 +139,3 @@ export const gatewayPaths = (statePath: string): GatewayPaths => {
     logsDirectoryPath: join(directory, "logs"),
   };
 };
-
-export const GatewayEnvironmentLive: Layer.Layer<
-  GatewayEnvironment,
-  never,
-  GatewayConfig | GatewayStateServices
-> = Layer.effect(
-  GatewayEnvironment,
-  Effect.gen(function* () {
-    const config = yield* GatewayConfig;
-    const stateAuth = yield* GatewayAuthState;
-    return makeGatewayEnvironment({
-      environmentId: stateAuth.environmentId,
-      label: config.label,
-      host: config.host,
-      statePath: config.statePath,
-    });
-  }),
-);

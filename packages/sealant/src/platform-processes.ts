@@ -156,7 +156,7 @@ export interface SealantProcessesShape {
 
 /**
  * Processes in a workspace: PTY and pipe sessions opened, attached, written to and closed, commands run, forwards dialled, and a git diff read there. Every call about a workspace is made as the person who created it, for whoever may work in
- * it (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`).
+ * it (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`).
  */
 export class SealantProcesses extends Context.Service<SealantProcesses, SealantProcessesShape>()(
   "@mend/sealant/SealantProcesses",
@@ -164,7 +164,7 @@ export class SealantProcesses extends Context.Service<SealantProcesses, SealantP
 
 /**
  * `SealantProcesses` as the principal in context and nothing more (principal.ts). Only the rule's own
- * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
+ * layer (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`) reads it.
  */
 export class PrincipalSealantProcesses extends Context.Service<
   PrincipalSealantProcesses,

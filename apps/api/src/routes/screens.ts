@@ -51,7 +51,7 @@ const GIVES_INPUT: ReadonlyArray<ScreenLogBody["_tag"]> = [
   "Paused",
 ];
 
-export const ScreensGroupLive = HttpApiBuilder.group(MendApi, "screens", (handlers) =>
+export const ScreensHandlers = HttpApiBuilder.group(MendApi, "screens", (handlers) =>
   handlers
     .handle("look", ({ params }) =>
       Effect.gen(function* () {

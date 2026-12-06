@@ -22,7 +22,7 @@ import { ConfigProvider, Duration, Effect, Layer, Redacted, Schema } from "effec
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { AccessPoliciesStandard } from "../src/access-policy.ts";
+import { AccessPoliciesStandardLayer } from "../src/access-policy-layers.ts";
 import { ExecutorCallRelay } from "../src/executor/call-relay.ts";
 import {
   agentProcessRefOf,
@@ -31,21 +31,15 @@ import {
   McpCallerUnavailableError,
 } from "../src/mend-mcp/caller.ts";
 import { ProofCaptures } from "../src/mend-mcp/proof-captures.ts";
-import { MendMcp, MendMcpLive } from "../src/mend-mcp/server.ts";
-import { SessionPagesLive } from "../src/mend-mcp/session-pages.ts";
+import { MendMcp } from "../src/mend-mcp/server.ts";
+import { SessionPages } from "../src/mend-mcp/session-pages.ts";
 import { Screens } from "../src/screen/screens.ts";
 import {
   SessionChannelNetworkHost,
-  SessionChannelNetworkHostLive,
   SessionChannelRegistry,
-  SessionChannelRegistryLive,
   MAX_BODY_BYTES,
 } from "../src/session-channel.ts";
-import {
-  SessionSocketHost,
-  SessionSocketHostLive,
-  type SessionSocketApi,
-} from "../src/session-socket.ts";
+import { SessionSocketHost, type SessionSocketApi } from "../src/session-socket.ts";
 import { startMendMcp } from "./mend-mcp-process.ts";
 
 const postgres = postgresTestConfig();
@@ -64,7 +58,7 @@ const ownerOf = (id: SessionId) => (id === ALICE_SESSION ? "alice" : "ben");
 const dbLayer = MendDB.layer.pipe(
   Layer.provideMerge(PgClient.layer({ url: Redacted.make(scratchUrl.toString()) })),
 );
-const registry = SessionChannelRegistryLive;
+const registry = SessionChannelRegistry.layer;
 const deployment = Layer.succeed(DeploymentConfig, {
   mode: "kubernetes",
   sessionEndpoint: { listen: "127.0.0.1:0", url: "http://127.0.0.1:0" },
@@ -72,26 +66,26 @@ const deployment = Layer.succeed(DeploymentConfig, {
 });
 const channelLayer = (options: { readonly idle?: Duration.Input } = {}) =>
   Layer.mergeAll(
-    SessionSocketHostLive.pipe(
+    SessionSocketHost.layer.pipe(
       Layer.provide(StoreConfig.layerFor(storeRoot)),
       Layer.provide(deployment),
       Layer.provide(registry),
     ),
-    SessionChannelNetworkHostLive.pipe(
+    SessionChannelNetworkHost.layer.pipe(
       Layer.provide(deployment),
       Layer.provide(registry),
       Layer.provide(SessionChannelTokensRepo.layerMemory),
     ),
     SessionChannelTokensRepo.layerMemory,
     SessionProcessReposLayer,
-    MendMcpLive.pipe(
-      Layer.provide(SessionPagesLive),
+    MendMcp.layer.pipe(
+      Layer.provide(SessionPages.layer),
       Layer.provide(SessionPagesRepo.layer),
       Layer.provide(registry),
       // The screen tools' own tests drive a real `Screens` (`mend-mcp-screens.test.ts`).
       Layer.provide(Layer.mock(ProofCaptures)({})),
       Layer.provide(Layer.mock(ExecutorCallRelay)({})),
-      Layer.provide(AccessPoliciesStandard),
+      Layer.provide(AccessPoliciesStandardLayer),
       Layer.provide(Layer.mock(Screens)({})),
       Layer.provide(Layer.mock(UsersRepo)({})),
     ),

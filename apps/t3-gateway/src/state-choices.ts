@@ -99,12 +99,6 @@ export interface GatewayChoiceStateShape {
   ) => Effect.Effect<ReadonlyMap<string, ReadonlyArray<ProjectScript>>, GatewayStateError>;
 }
 
-/** A person's next choices (mode, model, effort, speed), model preferences, configuration and project scripts. */
-export class GatewayChoiceState extends Context.Service<
-  GatewayChoiceState,
-  GatewayChoiceStateShape
->()("@mend/t3-gateway/GatewayChoiceState") {}
-
 export const makeGatewayChoiceState: Effect.Effect<
   GatewayChoiceStateShape,
   never,
@@ -329,5 +323,13 @@ export const makeGatewayChoiceState: Effect.Effect<
   });
 });
 
-export const GatewayChoiceStateLive: Layer.Layer<GatewayChoiceState, never, GatewayDatabase> =
-  Layer.effect(GatewayChoiceState, makeGatewayChoiceState);
+/** A person's next choices (mode, model, effort, speed), model preferences, configuration and project scripts. */
+export class GatewayChoiceState extends Context.Service<
+  GatewayChoiceState,
+  GatewayChoiceStateShape
+>()("@mend/t3-gateway/GatewayChoiceState") {
+  static readonly layer: Layer.Layer<GatewayChoiceState, never, GatewayDatabase> = Layer.effect(
+    GatewayChoiceState,
+    makeGatewayChoiceState,
+  );
+}

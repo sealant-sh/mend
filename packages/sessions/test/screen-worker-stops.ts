@@ -12,7 +12,7 @@ import { constants, deflateRawSync, deflateSync } from "node:zlib";
 import { Duration, Effect } from "effect";
 
 import { ENCODING } from "../src/screen/rfb-client.ts";
-import { ScreenWorkers, ScreenWorkersLive } from "../src/screen/screen-workers.ts";
+import { ScreenWorkers } from "../src/screen/screen-workers.ts";
 
 const STOPS = Number(process.argv[2] ?? 200);
 const RECTS = 4000;
@@ -66,6 +66,6 @@ await Effect.runPromise(
     {
       discard: true,
     },
-  ).pipe(Effect.provide(ScreenWorkersLive)),
+  ).pipe(Effect.provide(ScreenWorkers.layer)),
 );
 console.log(`stopped ${STOPS} decoders mid-decode`);

@@ -14,23 +14,23 @@ import type * as Path from "effect/Path";
 import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as Socket from "effect/socket/Socket";
 
-import { AssetUrlsLive } from "./assets.ts";
-import { AttachmentUploadsLive } from "./attachment-uploads.ts";
-import { GatewayAuthLive } from "./auth.ts";
+import { AssetUrls } from "./assets.ts";
+import { AttachmentUploads } from "./attachment-uploads.ts";
+import { GatewayAuth } from "./auth.ts";
 import { GatewayConfig } from "./config.ts";
-import { GatewayEnvironment, GatewayEnvironmentLive } from "./environment.ts";
-import { type FindParser, FindParserLive } from "./find-parser.ts";
-import { GatewayRoutesLive } from "./http.ts";
-import { ProjectionsLive } from "./hub.ts";
+import { GatewayEnvironment } from "./environment.ts";
+import { FindParser } from "./find-parser.ts";
+import { GatewayRoutesLayer } from "./http.ts";
+import { Projections } from "./hub.ts";
 import { MAX_IMAGE_BYTES_PER_MESSAGE } from "./images.ts";
-import { type MendClients, MendClientsLive } from "./mend-clients.ts";
-import { type GatewayStateServices, GatewayStateLive } from "./state-layer.ts";
+import { type MendClients, MendClientsLayer } from "./mend-clients.ts";
+import { type GatewayStateServices, GatewayStateLayer } from "./state-layer.ts";
 import type { GatewayStateError } from "./state.ts";
-import { WebSocketTickets, WebSocketTicketsLive } from "./tickets.ts";
+import { WebSocketTickets } from "./tickets.ts";
 
 /** Mend over fetch. Its own client, so nothing else's `HttpClient` can redirect Mend calls. */
-export const MendClientFetchLive: Layer.Layer<MendClients, never, GatewayConfig> =
-  MendClientsLive.pipe(Layer.provide(FetchHttpClient.layer));
+export const MendClientFetchLayer: Layer.Layer<MendClients, never, GatewayConfig> =
+  MendClientsLayer.pipe(Layer.provide(FetchHttpClient.layer));
 
 /**
  * The platform services every socket shares, provided once at the root: RPC's JSON framing, and
@@ -50,10 +50,10 @@ export const GatewayRoutesNoDeps: Layer.Layer<
   never,
   never,
   GatewayServerServices | GatewayRootServices
-> = GatewayRoutesLive.pipe(
-  Layer.provide(Layer.mergeAll(AttachmentUploadsLive, AssetUrlsLive)),
-  Layer.provide(GatewayAuthLive),
-  Layer.provide(ProjectionsLive),
+> = GatewayRoutesLayer.pipe(
+  Layer.provide(Layer.mergeAll(AttachmentUploads.layer, AssetUrls.layer)),
+  Layer.provide(GatewayAuth.layer),
+  Layer.provide(Projections.layer),
 );
 
 /**
@@ -61,11 +61,11 @@ export const GatewayRoutesNoDeps: Layer.Layer<
  * every tier above it, so state, tickets and the Mend client are built once and shared by every
  * route; nothing above reads a service of the root's own.
  */
-export const GatewayAppLive: Layer.Layer<never, GatewayStateError, GatewayServerServices> =
+export const GatewayAppLayer: Layer.Layer<never, GatewayStateError, GatewayServerServices> =
   GatewayRoutesNoDeps.pipe(
-    Layer.provide(Layer.mergeAll(WebSocketTicketsLive, GatewayEnvironmentLive)),
-    Layer.provide(MendClientFetchLive),
-    Layer.provide(GatewayStateLive),
+    Layer.provide(Layer.mergeAll(WebSocketTickets.layer, GatewayEnvironment.layer)),
+    Layer.provide(MendClientFetchLayer),
+    Layer.provide(GatewayStateLayer),
     Layer.provide(GatewayPlatformLayer),
   );
 
@@ -103,12 +103,13 @@ export const gatewayHttpServerLayer = (
   });
 
 /** The gateway listening on the configured host and port. */
-export const GatewayServerLive = Layer.unwrap(
-  Effect.gen(function* () {
-    const config = yield* GatewayConfig;
-    return serveObserved(GatewayAppLive).pipe(
-      Layer.provide(FindParserLive),
-      Layer.provide(gatewayHttpServerLayer(config.host, config.port)),
-    );
-  }),
-);
+export const GatewayServerLayer: Layer.Layer<never, GatewayStateError | ServeError, GatewayConfig> =
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const config = yield* GatewayConfig;
+      return serveObserved(GatewayAppLayer).pipe(
+        Layer.provide(FindParser.layer),
+        Layer.provide(gatewayHttpServerLayer(config.host, config.port)),
+      );
+    }),
+  );

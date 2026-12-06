@@ -45,62 +45,6 @@ export const CLONE_STOPPED_BY_RESTART =
 export const START_STOPPED_BY_RESTART =
   "The Mend server restarted while it was starting this session. Start it again.";
 
-/**
- * Sessions started while their project still clones (SLNT-1099). A queued session waits on the
- * caller's adoption; when the clone finishes it starts through `SessionStart`, as the person who
- * queued it, exactly as `POST /projects/:id/sessions` and `POST /sessions/:id/launch` would have
- * started it then. When the clone fails it says so and waits for a start again or a cancel.
- *
- * Writers of one row: its clone's end (a fiber of this process), a cancel, a start again, and the
- * sweep after a restart. Each moves the row only from the state it saw (`QueuedSessionsRepo`), and
- * only the writer that moved it to `starting` creates the session: none starts it twice.
- */
-export class QueuedSessions extends Context.Service<
-  QueuedSessions,
-  {
-    readonly queue: (
-      caller: SignIn,
-      request: QueueSessionRequest,
-    ) => Effect.Effect<QueuedSession, ProjectRefusal>;
-    readonly list: (caller: SignIn) => Effect.Effect<ReadonlyArray<QueuedSession>>;
-    readonly read: (
-      caller: SignIn,
-      id: QueuedSessionId,
-    ) => Effect.Effect<QueuedSession, ProjectRefusal>;
-    readonly start: (
-      caller: SignIn,
-      id: QueuedSessionId,
-      target: StartQueuedSessionRequest,
-    ) => Effect.Effect<QueuedSession, ProjectRefusal | QueuedSessionMovedOn>;
-    readonly cancel: (
-      caller: SignIn,
-      id: QueuedSessionId,
-    ) => Effect.Effect<void, ProjectRefusal | QueuedSessionMovedOn>;
-  }
->()("@mend/api/QueuedSessions") {}
-
-/** The create route's input, from the request as the person sent it. */
-const createInputOf = (session: NewWorkbenchSession): CreateSessionInput => ({
-  harness: session.harness,
-  label: session.label,
-  name: session.name,
-  base: session.base,
-  origin: "mend",
-  autoLand: session.autoLand,
-  ...(session.purpose === undefined ? {} : { purpose: session.purpose }),
-  ...(session.harnessLayout === undefined ? {} : { harnessLayout: session.harnessLayout }),
-});
-
-const MOVED_ON: Record<QueuedSessionState, string> = {
-  waiting: "This session is still waiting for its project's clone.",
-  starting: "This session is starting; stop the session once it has started.",
-  started: "This session has started.",
-  failed: "This session did not start.",
-};
-
-const movedOn = (row: QueuedSessionRow) =>
-  new QueuedSessionMovedOn({ id: row.id, state: row.state, message: MOVED_ON[row.state] });
-
 const make: Effect.Effect<
   QueuedSessions["Service"],
   never,
@@ -352,9 +296,65 @@ const make: Effect.Effect<
   return { queue, list, read, start, cancel };
 });
 
-/** The API process's queued sessions, swept once as it starts. */
-export const QueuedSessionsLive: Layer.Layer<
+/**
+ * Sessions started while their project still clones (SLNT-1099). A queued session waits on the
+ * caller's adoption; when the clone finishes it starts through `SessionStart`, as the person who
+ * queued it, exactly as `POST /projects/:id/sessions` and `POST /sessions/:id/launch` would have
+ * started it then. When the clone fails it says so and waits for a start again or a cancel.
+ *
+ * Writers of one row: its clone's end (a fiber of this process), a cancel, a start again, and the
+ * sweep after a restart. Each moves the row only from the state it saw (`QueuedSessionsRepo`), and
+ * only the writer that moved it to `starting` creates the session: none starts it twice.
+ */
+export class QueuedSessions extends Context.Service<
   QueuedSessions,
-  never,
-  Adoptions | ProjectAccess | QueuedSessionsRepo | SessionStart | OrganizationMembersRepo
-> = Layer.effect(QueuedSessions, make);
+  {
+    readonly queue: (
+      caller: SignIn,
+      request: QueueSessionRequest,
+    ) => Effect.Effect<QueuedSession, ProjectRefusal>;
+    readonly list: (caller: SignIn) => Effect.Effect<ReadonlyArray<QueuedSession>>;
+    readonly read: (
+      caller: SignIn,
+      id: QueuedSessionId,
+    ) => Effect.Effect<QueuedSession, ProjectRefusal>;
+    readonly start: (
+      caller: SignIn,
+      id: QueuedSessionId,
+      target: StartQueuedSessionRequest,
+    ) => Effect.Effect<QueuedSession, ProjectRefusal | QueuedSessionMovedOn>;
+    readonly cancel: (
+      caller: SignIn,
+      id: QueuedSessionId,
+    ) => Effect.Effect<void, ProjectRefusal | QueuedSessionMovedOn>;
+  }
+>()("@mend/api/QueuedSessions") {
+  /** The API process's queued sessions, swept once as it starts. */
+  static readonly layer: Layer.Layer<
+    QueuedSessions,
+    never,
+    Adoptions | ProjectAccess | QueuedSessionsRepo | SessionStart | OrganizationMembersRepo
+  > = Layer.effect(QueuedSessions, make);
+}
+
+/** The create route's input, from the request as the person sent it. */
+const createInputOf = (session: NewWorkbenchSession): CreateSessionInput => ({
+  harness: session.harness,
+  label: session.label,
+  name: session.name,
+  base: session.base,
+  origin: "mend",
+  autoLand: session.autoLand,
+  ...(session.purpose === undefined ? {} : { purpose: session.purpose }),
+  ...(session.harnessLayout === undefined ? {} : { harnessLayout: session.harnessLayout }),
+});
+
+const MOVED_ON: Record<QueuedSessionState, string> = {
+  waiting: "This session is still waiting for its project's clone.",
+  starting: "This session is starting; stop the session once it has started.",
+  started: "This session has started.",
+  failed: "This session did not start.",
+};
+
+const movedOn = (row: QueuedSessionRow) =>
+  new QueuedSessionMovedOn({ id: row.id, state: row.state, message: MOVED_ON[row.state] });

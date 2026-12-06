@@ -5,7 +5,7 @@ import { HttpApiBuilder } from "effect/http-api";
 import { signInOf } from "../access.ts";
 import { HandoffStart } from "../handoff-start.ts";
 
-export const HandoffsGroupLive = HttpApiBuilder.group(MendApi, "handoffs", (handlers) =>
+export const HandoffsHandlers = HttpApiBuilder.group(MendApi, "handoffs", (handlers) =>
   handlers
     .handle("terms", ({ params }) =>
       Effect.gen(function* () {

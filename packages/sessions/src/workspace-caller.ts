@@ -2,28 +2,14 @@ import { type ExecutorAccess, SessionRunsRepo, SessionExecutorsRepo } from "@men
 import { SealantRunId, SealantWorkspaceId } from "@mend/domain";
 import { canSeeProject, type OrganizationRole, type ProjectTenancy } from "@mend/domain/workbench";
 import {
-  PrincipalSealantWorkspaces,
-  SealantWorkspaces,
   type SealantWorkspacesShape,
-  PrincipalSealantWorkspaceAccess,
-  SealantWorkspaceAccess,
   type SealantWorkspaceAccessShape,
-  PrincipalSealantCaptures,
-  SealantCaptures,
   type SealantCapturesShape,
-  PrincipalSealantRuns,
-  SealantRuns,
   type SealantRunsShape,
-  PrincipalSealantProcesses,
-  SealantProcesses,
   type SealantProcessesShape,
-  PrincipalSealantControlPlane,
-  SealantControlPlane,
   type SealantControlPlaneShape,
-  type PrincipalSealantPlatformServices,
   type SealantClientShape,
   SealantPlatformError,
-  type SealantPlatformServices,
   SealantPrincipal,
 } from "@mend/sealant";
 import { Clock, Effect, Layer, Stream } from "effect";
@@ -115,7 +101,139 @@ export class WorkspaceCaller extends Context.Service<
       workspaceId: string,
     ) => Effect.Effect<void, SealantPlatformError>;
   }
->()("@mend/sessions/WorkspaceCaller") {}
+>()("@mend/sessions/WorkspaceCaller") {
+  static readonly layer: Layer.Layer<
+    WorkspaceCaller,
+    never,
+    SessionRunsRepo | SessionExecutorsRepo
+  > = Layer.effect(
+    WorkspaceCaller,
+    Effect.gen(function* () {
+      const sessions = yield* SessionExecutorsRepo;
+      const sessionRuns = yield* SessionRunsRepo;
+      const clock = yield* Clock.Clock;
+      // A workspace's creator never changes, nor a run's workspace: an answer is kept for good, "none
+      // on record" for `UNKNOWN_CREATOR_MS` (the co-located store records none, ever).
+      const creators = new Map<string, string>();
+      const unknownSince = new Map<string, number>();
+      const runWorkspaces = new Map<string, string>();
+
+      /** `trustUnknown` false: an act never rests on a cached "none on record" (review 2, P2-2). */
+      const creatorOf = (workspaceId: string, trustUnknown = true): Effect.Effect<string | null> =>
+        Effect.suspend(() => {
+          const known = creators.get(workspaceId);
+          if (known !== undefined) return Effect.succeed(known);
+          const since = unknownSince.get(workspaceId);
+          if (
+            trustUnknown &&
+            since !== undefined &&
+            clock.currentTimeMillisUnsafe() - since < UNKNOWN_CREATOR_MS
+          ) {
+            return Effect.succeed(null);
+          }
+          return sessions.executorSessionOf(SealantWorkspaceId.make(workspaceId)).pipe(
+            Effect.map((session) => {
+              const userId = session?.ownerUserId ?? null;
+              if (userId === null) {
+                remember(unknownSince, workspaceId, clock.currentTimeMillisUnsafe());
+                return null;
+              }
+              unknownSince.delete(workspaceId);
+              remember(creators, workspaceId, userId);
+              return userId;
+            }),
+          );
+        });
+
+      /** Observing and ending: the creator, for any named person. */
+      const observer = (workspaceId: string): Effect.Effect<string | null> =>
+        Effect.gen(function* () {
+          const principal = yield* SealantPrincipal;
+          if (principal.kind === "none") return null;
+          const creator = yield* creatorOf(workspaceId);
+          return creator === null || creator === principal.userId ? null : creator;
+        });
+
+      /** Acting: the creator, while both may work there; refused otherwise. */
+      const actor = (
+        workspaceId: string,
+        trustUnknown = false,
+      ): Effect.Effect<string | null, SealantPlatformError> =>
+        Effect.gen(function* () {
+          const principal = yield* SealantPrincipal;
+          if (principal.kind === "none") return null;
+          const creator = yield* creatorOf(workspaceId, trustUnknown);
+          if (creator === null || creator === principal.userId) return null;
+          const access = yield* sessions.executorAccessOf(
+            SealantWorkspaceId.make(workspaceId),
+            principal.userId,
+          );
+          if (access === null) return null;
+          const refusal = actRefusal(access, principal.userId);
+          if (refusal === null) return access.creatorUserId;
+          yield* Effect.logInfo(
+            "workspace caller: an act in another person's workspace refused",
+          ).pipe(Effect.annotateLogs({ workspaceId, asker: principal.userId, code: refusal.code }));
+          return yield* refusal;
+        });
+
+      const runWorkspace = (runId: string): Effect.Effect<string | null> =>
+        Effect.suspend(() => {
+          const known = runWorkspaces.get(runId);
+          if (known !== undefined) return Effect.succeed(known);
+          return sessionRuns.bySealantRunId(SealantRunId.make(runId)).pipe(
+            Effect.map((run) => {
+              if (run === null) return null;
+              remember(runWorkspaces, runId, run.sealantWorkspaceId);
+              return run.sealantWorkspaceId;
+            }),
+          );
+        });
+
+      const runObserver = (runId: string) =>
+        runWorkspace(runId).pipe(
+          Effect.flatMap((workspaceId) =>
+            workspaceId === null ? Effect.succeed(null) : observer(workspaceId),
+          ),
+        );
+
+      return {
+        creatorOf: (workspaceId) => creatorOf(workspaceId),
+        recorded: (workspaceId, userId) =>
+          Effect.sync(() => {
+            unknownSince.delete(workspaceId);
+            if (userId !== null) remember(creators, workspaceId, userId);
+          }),
+        // A check before input on every terminal attach: a cached "none on record" stands (the
+        // co-located store never records one), so it costs no query there (review 3, P3-6). The
+        // act itself still re-reads it.
+        mayAct: (workspaceId) => Effect.asVoid(actor(workspaceId, true)),
+        observe: (workspaceId) => asLent(observer(workspaceId)),
+        observeStream: (workspaceId) => asLentStream(observer(workspaceId)),
+        act:
+          (workspaceId) =>
+          <A, E, R>(self: Effect.Effect<A, E, R>) =>
+            Effect.flatMap(actor(workspaceId), (userId) => as(userId)(self)),
+        observeRun: (runId) => asLent(runObserver(runId)),
+        observeRunStream: (runId) => asLentStream(runObserver(runId)),
+        refuseHarnessForOthers: (workspaceId) =>
+          Effect.gen(function* () {
+            const principal = yield* SealantPrincipal;
+            const creator = yield* creatorOf(workspaceId);
+            if (creator === null || principal.kind === "none") return;
+            if (creator === principal.userId) return;
+            return yield* new SealantPlatformError({
+              code: "harness_login_not_yours",
+              status: 403,
+              message:
+                "a harness run in this workspace spends the logins it was created with, which are another person's; only they start one",
+              cause: null,
+            });
+          }),
+      };
+    }),
+  );
+}
 
 /** How long "no creator on record" is believed before it is asked again. */
 const UNKNOWN_CREATOR_MS = 10_000;
@@ -184,138 +302,6 @@ const remember = <V>(cache: Map<string, V>, key: string, value: V) => {
   if (cache.size >= CACHE_ENTRIES) cache.clear();
   cache.set(key, value);
 };
-
-export const WorkspaceCallerLive: Layer.Layer<
-  WorkspaceCaller,
-  never,
-  SessionRunsRepo | SessionExecutorsRepo
-> = Layer.effect(
-  WorkspaceCaller,
-  Effect.gen(function* () {
-    const sessions = yield* SessionExecutorsRepo;
-    const sessionRuns = yield* SessionRunsRepo;
-    const clock = yield* Clock.Clock;
-    // A workspace's creator never changes, nor a run's workspace: an answer is kept for good, "none
-    // on record" for `UNKNOWN_CREATOR_MS` (the co-located store records none, ever).
-    const creators = new Map<string, string>();
-    const unknownSince = new Map<string, number>();
-    const runWorkspaces = new Map<string, string>();
-
-    /** `trustUnknown` false: an act never rests on a cached "none on record" (review 2, P2-2). */
-    const creatorOf = (workspaceId: string, trustUnknown = true): Effect.Effect<string | null> =>
-      Effect.suspend(() => {
-        const known = creators.get(workspaceId);
-        if (known !== undefined) return Effect.succeed(known);
-        const since = unknownSince.get(workspaceId);
-        if (
-          trustUnknown &&
-          since !== undefined &&
-          clock.currentTimeMillisUnsafe() - since < UNKNOWN_CREATOR_MS
-        ) {
-          return Effect.succeed(null);
-        }
-        return sessions.executorSessionOf(SealantWorkspaceId.make(workspaceId)).pipe(
-          Effect.map((session) => {
-            const userId = session?.ownerUserId ?? null;
-            if (userId === null) {
-              remember(unknownSince, workspaceId, clock.currentTimeMillisUnsafe());
-              return null;
-            }
-            unknownSince.delete(workspaceId);
-            remember(creators, workspaceId, userId);
-            return userId;
-          }),
-        );
-      });
-
-    /** Observing and ending: the creator, for any named person. */
-    const observer = (workspaceId: string): Effect.Effect<string | null> =>
-      Effect.gen(function* () {
-        const principal = yield* SealantPrincipal;
-        if (principal.kind === "none") return null;
-        const creator = yield* creatorOf(workspaceId);
-        return creator === null || creator === principal.userId ? null : creator;
-      });
-
-    /** Acting: the creator, while both may work there; refused otherwise. */
-    const actor = (
-      workspaceId: string,
-      trustUnknown = false,
-    ): Effect.Effect<string | null, SealantPlatformError> =>
-      Effect.gen(function* () {
-        const principal = yield* SealantPrincipal;
-        if (principal.kind === "none") return null;
-        const creator = yield* creatorOf(workspaceId, trustUnknown);
-        if (creator === null || creator === principal.userId) return null;
-        const access = yield* sessions.executorAccessOf(
-          SealantWorkspaceId.make(workspaceId),
-          principal.userId,
-        );
-        if (access === null) return null;
-        const refusal = actRefusal(access, principal.userId);
-        if (refusal === null) return access.creatorUserId;
-        yield* Effect.logInfo(
-          "workspace caller: an act in another person's workspace refused",
-        ).pipe(Effect.annotateLogs({ workspaceId, asker: principal.userId, code: refusal.code }));
-        return yield* refusal;
-      });
-
-    const runWorkspace = (runId: string): Effect.Effect<string | null> =>
-      Effect.suspend(() => {
-        const known = runWorkspaces.get(runId);
-        if (known !== undefined) return Effect.succeed(known);
-        return sessionRuns.bySealantRunId(SealantRunId.make(runId)).pipe(
-          Effect.map((run) => {
-            if (run === null) return null;
-            remember(runWorkspaces, runId, run.sealantWorkspaceId);
-            return run.sealantWorkspaceId;
-          }),
-        );
-      });
-
-    const runObserver = (runId: string) =>
-      runWorkspace(runId).pipe(
-        Effect.flatMap((workspaceId) =>
-          workspaceId === null ? Effect.succeed(null) : observer(workspaceId),
-        ),
-      );
-
-    return {
-      creatorOf: (workspaceId) => creatorOf(workspaceId),
-      recorded: (workspaceId, userId) =>
-        Effect.sync(() => {
-          unknownSince.delete(workspaceId);
-          if (userId !== null) remember(creators, workspaceId, userId);
-        }),
-      // A check before input on every terminal attach: a cached "none on record" stands (the
-      // co-located store never records one), so it costs no query there (review 3, P3-6). The
-      // act itself still re-reads it.
-      mayAct: (workspaceId) => Effect.asVoid(actor(workspaceId, true)),
-      observe: (workspaceId) => asLent(observer(workspaceId)),
-      observeStream: (workspaceId) => asLentStream(observer(workspaceId)),
-      act:
-        (workspaceId) =>
-        <A, E, R>(self: Effect.Effect<A, E, R>) =>
-          Effect.flatMap(actor(workspaceId), (userId) => as(userId)(self)),
-      observeRun: (runId) => asLent(runObserver(runId)),
-      observeRunStream: (runId) => asLentStream(runObserver(runId)),
-      refuseHarnessForOthers: (workspaceId) =>
-        Effect.gen(function* () {
-          const principal = yield* SealantPrincipal;
-          const creator = yield* creatorOf(workspaceId);
-          if (creator === null || principal.kind === "none") return;
-          if (creator === principal.userId) return;
-          return yield* new SealantPlatformError({
-            code: "harness_login_not_yours",
-            status: 403,
-            message:
-              "a harness run in this workspace spends the logins it was created with, which are another person's; only they start one",
-            cause: null,
-          });
-        }),
-    };
-  }),
-);
 
 /*
  * The platform services under the rule (`WorkspaceCaller`), one function per service. Every
@@ -488,94 +474,3 @@ export const byWorkspaceCreator = (
   ...processesByWorkspaceCreator(client, caller),
   ...controlPlaneByWorkspaceCreator(client, caller),
 });
-
-/*
- * The platform services every part of the server reaches the platform through, under the rule: the
- * principal's own services (`PrincipalSealant*`), with every call about a workspace made as its
- * creator for whoever may work there. The only readers of `PrincipalSealant*`.
- */
-export const SealantWorkspacesByWorkspaceCreator: Layer.Layer<
-  SealantWorkspaces,
-  never,
-  PrincipalSealantWorkspaces | WorkspaceCaller
-> = Layer.effect(
-  SealantWorkspaces,
-  Effect.gen(function* () {
-    return workspacesByWorkspaceCreator(yield* PrincipalSealantWorkspaces, yield* WorkspaceCaller);
-  }),
-);
-
-export const SealantWorkspaceAccessByWorkspaceCreator: Layer.Layer<
-  SealantWorkspaceAccess,
-  never,
-  PrincipalSealantWorkspaceAccess | WorkspaceCaller
-> = Layer.effect(
-  SealantWorkspaceAccess,
-  Effect.gen(function* () {
-    return workspaceAccessByWorkspaceCreator(
-      yield* PrincipalSealantWorkspaceAccess,
-      yield* WorkspaceCaller,
-    );
-  }),
-);
-
-export const SealantCapturesByWorkspaceCreator: Layer.Layer<
-  SealantCaptures,
-  never,
-  PrincipalSealantCaptures | WorkspaceCaller
-> = Layer.effect(
-  SealantCaptures,
-  Effect.gen(function* () {
-    return capturesByWorkspaceCreator(yield* PrincipalSealantCaptures, yield* WorkspaceCaller);
-  }),
-);
-
-export const SealantRunsByWorkspaceCreator: Layer.Layer<
-  SealantRuns,
-  never,
-  PrincipalSealantRuns | WorkspaceCaller
-> = Layer.effect(
-  SealantRuns,
-  Effect.gen(function* () {
-    return runsByWorkspaceCreator(yield* PrincipalSealantRuns, yield* WorkspaceCaller);
-  }),
-);
-
-export const SealantProcessesByWorkspaceCreator: Layer.Layer<
-  SealantProcesses,
-  never,
-  PrincipalSealantProcesses | WorkspaceCaller
-> = Layer.effect(
-  SealantProcesses,
-  Effect.gen(function* () {
-    return processesByWorkspaceCreator(yield* PrincipalSealantProcesses, yield* WorkspaceCaller);
-  }),
-);
-
-export const SealantControlPlaneByWorkspaceCreator: Layer.Layer<
-  SealantControlPlane,
-  never,
-  PrincipalSealantControlPlane | WorkspaceCaller
-> = Layer.effect(
-  SealantControlPlane,
-  Effect.gen(function* () {
-    return controlPlaneByWorkspaceCreator(
-      yield* PrincipalSealantControlPlane,
-      yield* WorkspaceCaller,
-    );
-  }),
-);
-
-/** Every platform service under the rule (`Sealant*ByWorkspaceCreator`). */
-export const SealantPlatformByWorkspaceCreator: Layer.Layer<
-  SealantPlatformServices,
-  never,
-  PrincipalSealantPlatformServices | WorkspaceCaller
-> = Layer.mergeAll(
-  SealantWorkspacesByWorkspaceCreator,
-  SealantWorkspaceAccessByWorkspaceCreator,
-  SealantCapturesByWorkspaceCreator,
-  SealantRunsByWorkspaceCreator,
-  SealantProcessesByWorkspaceCreator,
-  SealantControlPlaneByWorkspaceCreator,
-);

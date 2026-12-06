@@ -148,7 +148,7 @@ export const ownership = (id: string) =>
  * change roles, take over projects a departed member created, set those defaults, and read the
  * audit log.
  */
-export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization", (handlers) =>
+export const OrganizationHandlers = HttpApiBuilder.group(MendApi, "organization", (handlers) =>
   handlers
     .handle("current", () =>
       Effect.gen(function* () {
@@ -509,7 +509,7 @@ export const OrganizationGroupLive = HttpApiBuilder.group(MendApi, "organization
     ),
 );
 
-export const AccountOrganizationsGroupLive = HttpApiBuilder.group(
+export const AccountOrganizationsHandlers = HttpApiBuilder.group(
   MendApi,
   "accountOrganizations",
   (handlers) =>
@@ -656,7 +656,7 @@ export const AccountOrganizationsGroupLive = HttpApiBuilder.group(
 );
 
 /** The join page's read, before the visitor has an account. Unknown tokens are 404. */
-export const InvitationsGroupLive = HttpApiBuilder.group(MendApi, "invitations", (handlers) =>
+export const InvitationsHandlers = HttpApiBuilder.group(MendApi, "invitations", (handlers) =>
   handlers.handle("preview", ({ payload }) =>
     Effect.gen(function* () {
       const organizations = yield* OrganizationInvitationsRepo;

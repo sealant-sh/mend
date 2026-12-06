@@ -22,14 +22,12 @@ import {
 import { Change, ProofArtifact } from "@mend/domain/workbench";
 import {
   type Caller,
-  ForwardAdapterLive,
+  ForwardAdapter,
   ProofCaptures,
-  ProofCapturesLive,
   ScreenHost,
   Screens,
-  ScreensLive,
   ScreenWorkerModule,
-  ScreenWorkersLive,
+  ScreenWorkers,
   ChangeActions,
   LaunchActions,
 } from "@mend/sessions";
@@ -47,7 +45,7 @@ import { BufferSource, Input, MP4 } from "mediabunny";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { ScreenH264 } from "./screen-h264.ts";
-import { ScreenRecorderLive } from "./screen-recorder.ts";
+import { ScreenRecorderLayer } from "./screen-recorder.ts";
 import { ScreenVideoSource } from "./screen-video-source.ts";
 
 const sessionId = SessionId.make("proof-screen-acts");
@@ -115,7 +113,7 @@ describe.skipIf(!dockerReady)("proof captures ordered behind real screen actions
           return yield* repo.control(id, event, owner, frame);
         }),
     });
-    const screens = ScreensLive.pipe(
+    const screens = Screens.layer.pipe(
       Layer.provide(
         Layer.mock(ScreenHost, {
           ownerOf: () => Effect.succeed("alice"),
@@ -129,9 +127,9 @@ describe.skipIf(!dockerReady)("proof captures ordered behind real screen actions
           turnOf: () => Effect.succeed(null),
         }),
       ),
-      Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(screenWorld)))),
+      Layer.provide(ForwardAdapter.layer.pipe(Layer.provide(screenSealantLayer(screenWorld)))),
       Layer.provide(
-        ScreenWorkersLive.pipe(
+        ScreenWorkers.layer.pipe(
           Layer.provide(
             Layer.succeed(ScreenWorkerModule, new URL("./screen-worker.ts", import.meta.url)),
           ),
@@ -152,8 +150,8 @@ describe.skipIf(!dockerReady)("proof captures ordered behind real screen actions
           ),
         ).pipe(Effect.asVoid),
     });
-    const layer = ProofCapturesLive.pipe(
-      Layer.provideMerge(ScreenRecorderLive.pipe(Layer.provide(source))),
+    const layer = ProofCaptures.layer.pipe(
+      Layer.provideMerge(ScreenRecorderLayer.pipe(Layer.provide(source))),
       Layer.provideMerge(screens),
       Layer.provideMerge(blobs),
       Layer.provide(

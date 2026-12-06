@@ -8,9 +8,9 @@ import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { describe, expect, it } from "vitest";
 
-import { RemovalFenceLive } from "../removal-refusal.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
-import { GitKeysGroupLive } from "./workbench.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
+import { GitKeysHandlers } from "./workbench.ts";
 
 /** The account setting "Git author" (docs/GIT-ACCESS.md) over `/api/me/git-author`. */
 
@@ -84,10 +84,10 @@ const call = async (
     }),
   );
   const apiLayer = HttpApiBuilder.layer(GitKeysApi).pipe(
-    Layer.provide(GitKeysGroupLive),
-    Layer.provide(AuthMiddlewareLive.pipe(Layer.provide(authLayer))),
+    Layer.provide(GitKeysHandlers),
+    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
     Layer.provide(HttpServer.layerServices),
-    Layer.provide(RemovalFenceLive),
+    Layer.provide(RemovalFenceLayer),
   );
   const runtime = ManagedRuntime.make(dependencies);
   const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });

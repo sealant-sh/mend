@@ -9,7 +9,7 @@ import { ProjectAccess } from "../access.ts";
 import { pageDocument } from "../page-document.ts";
 import { PageViewTokens } from "../page-view-tokens.ts";
 
-export const PagesGroupLive = HttpApiBuilder.group(MendApi, "pages", (handlers) =>
+export const PagesHandlers = HttpApiBuilder.group(MendApi, "pages", (handlers) =>
   handlers
     .handle("listForSession", ({ params }) =>
       Effect.gen(function* () {
@@ -39,7 +39,7 @@ export const PagesGroupLive = HttpApiBuilder.group(MendApi, "pages", (handlers) 
 // The router also matches this route spelt in another case, with doubled slashes, with
 // percent-escapes or with a `;` suffix, and every header policy keys on the exact path, so only
 // that spelling serves.
-export const PageViewGroupLive = HttpApiBuilder.group(MendApi, "pageView", (handlers) =>
+export const PageViewHandlers = HttpApiBuilder.group(MendApi, "pageView", (handlers) =>
   handlers.handle("view", ({ query }) =>
     Effect.gen(function* () {
       const request = yield* HttpServerRequest.HttpServerRequest;

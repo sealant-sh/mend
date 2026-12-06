@@ -39,46 +39,46 @@ export class OwnerLanding extends Context.Service<
       input: OwnerLandingInput,
     ) => Effect.Effect<LandingReport, LandingNotStartedError>;
   }
->()("@mend/api/OwnerLanding") {}
+>()("@mend/api/OwnerLanding") {
+  static readonly layer: Layer.Layer<
+    OwnerLanding,
+    never,
+    AgentBridge | AuditEventsRepo | Landing | MendKeys | ProjectAccess | SourcePolicy
+  > = Layer.effect(
+    OwnerLanding,
+    Effect.gen(function* () {
+      const landing = yield* Landing;
+      // What the push and the audit read, captured once so a landing needs nothing more.
+      const context = yield* capturedServices<
+        AgentBridge | AuditEventsRepo | MendKeys | ProjectAccess | SourcePolicy
+      >();
 
-export const OwnerLandingLive: Layer.Layer<
-  OwnerLanding,
-  never,
-  AgentBridge | AuditEventsRepo | Landing | MendKeys | ProjectAccess | SourcePolicy
-> = Layer.effect(
-  OwnerLanding,
-  Effect.gen(function* () {
-    const landing = yield* Landing;
-    // What the push and the audit read, captured once so a landing needs nothing more.
-    const context = yield* capturedServices<
-      AgentBridge | AuditEventsRepo | MendKeys | ProjectAccess | SourcePolicy
-    >();
+      const land = Effect.fn("OwnerLanding.land")(function* (input: OwnerLandingInput) {
+        const { session, project, ownerUserId } = input;
+        const pushTarget = yield* landingPushFor(project, ownerUserId);
+        const report = yield* withSignerContext(
+          project.gitAuthMode,
+          ownerUserId,
+          `land ${session.label ?? session.id} → origin`,
+          landing.land({
+            sessionId: session.id,
+            actorUserId: ownerUserId,
+            trigger: input.trigger,
+            remoteBranch: null,
+            pullRequest: true,
+            title: null,
+            body: null,
+            webOrigin: input.webOrigin,
+            pushTarget,
+          }),
+        ).pipe(asSealantUser(ownerUserId));
+        yield* auditLanding(report.landing, project.organizationId, ownerUserId);
+        return report;
+      });
 
-    const land = Effect.fn("OwnerLanding.land")(function* (input: OwnerLandingInput) {
-      const { session, project, ownerUserId } = input;
-      const pushTarget = yield* landingPushFor(project, ownerUserId);
-      const report = yield* withSignerContext(
-        project.gitAuthMode,
-        ownerUserId,
-        `land ${session.label ?? session.id} → origin`,
-        landing.land({
-          sessionId: session.id,
-          actorUserId: ownerUserId,
-          trigger: input.trigger,
-          remoteBranch: null,
-          pullRequest: true,
-          title: null,
-          body: null,
-          webOrigin: input.webOrigin,
-          pushTarget,
-        }),
-      ).pipe(asSealantUser(ownerUserId));
-      yield* auditLanding(report.landing, project.organizationId, ownerUserId);
-      return report;
-    });
-
-    return {
-      land: (input: OwnerLandingInput) => land(input).pipe(Effect.provide(context)),
-    };
-  }),
-);
+      return {
+        land: (input: OwnerLandingInput) => land(input).pipe(Effect.provide(context)),
+      };
+    }),
+  );
+}

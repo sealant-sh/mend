@@ -11,7 +11,7 @@ import {
 import { OrganizationId, WorktreeId } from "@mend/domain";
 import { Organization, Project } from "@mend/domain/workbench";
 import {
-  CaptureRuntimeLive,
+  CaptureRuntime,
   bulkSectionOfCache,
   dependencyCachePrefix,
   readDependencyCache,
@@ -30,7 +30,7 @@ import { DependencyInstaller, InstallRunError, InstallRunner } from "../src/depe
  */
 describe("dependency-install", () => {
   const world = makeCaptureWorld();
-  const runtime = CaptureRuntimeLive.pipe(Layer.provide(world.layer));
+  const runtime = CaptureRuntime.layer.pipe(Layer.provide(world.layer));
   const PLATFORM = "linux-x86_64-gnu";
   afterAll(() => {
     fs.rmSync(world.scratch, { recursive: true, force: true });

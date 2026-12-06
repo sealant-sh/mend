@@ -957,7 +957,17 @@ export interface GatewayDatabaseShape {
 
 export class GatewayDatabase extends Context.Service<GatewayDatabase, GatewayDatabaseShape>()(
   "@mend/t3-gateway/GatewayDatabase",
-) {}
+) {
+  /** The state file at the configured path. */
+  static readonly layer: Layer.Layer<GatewayDatabase, GatewayStateError, GatewayConfig> =
+    Layer.effect(
+      GatewayDatabase,
+      Effect.gen(function* () {
+        const config = yield* GatewayConfig;
+        return yield* openGatewayDatabase(config.statePath);
+      }),
+    );
+}
 
 /** Opens (or creates) the state file at `path`, migrated, and closes it with the scope. */
 export const openGatewayDatabase = (
@@ -1027,13 +1037,3 @@ export const openGatewayDatabase = (
       writeLifecycleReceipt,
     });
   });
-
-/** The state file at the configured path. */
-export const GatewayDatabaseLive: Layer.Layer<GatewayDatabase, GatewayStateError, GatewayConfig> =
-  Layer.effect(
-    GatewayDatabase,
-    Effect.gen(function* () {
-      const config = yield* GatewayConfig;
-      return yield* openGatewayDatabase(config.statePath);
-    }),
-  );

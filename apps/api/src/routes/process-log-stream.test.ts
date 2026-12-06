@@ -15,7 +15,7 @@ import {
   type HarnessUser,
   ids,
 } from "../../test/support/tenancy-harness.ts";
-import { ProjectAccessLive } from "../access.ts";
+import { ProjectAccess } from "../access.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { ConnectionRegistry, makeConnectionRegistry } from "../connections.ts";
 import { logResumeFrom, ProcessLogStreamRoutes } from "./process-log-stream.ts";
@@ -121,7 +121,7 @@ const startServer = async (
   const runtime = ManagedRuntime.make(
     HttpRouter.serve(
       ProcessLogStreamRoutes.pipe(
-        Layer.provide(ProjectAccessLive.pipe(Layer.provideMerge(dependencies))),
+        Layer.provide(ProjectAccess.layer.pipe(Layer.provideMerge(dependencies))),
       ),
       { disableLogger: true, disableListenLog: true },
     ).pipe(Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" }))),

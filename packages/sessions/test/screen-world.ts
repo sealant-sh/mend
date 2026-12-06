@@ -9,6 +9,7 @@ import {
   type ForwardDestination,
   openBoundedForward,
   SealantPrincipal,
+  type SealantPlatformServices,
   type SealantPrincipalValue,
   type SealantRequestPriority,
   type WorkspaceForwardTarget,
@@ -146,7 +147,7 @@ const tcpForward = (world: ScreenWorld, destination: ForwardDestination) =>
   });
 
 /** The fake SDK: every forward is a TCP connection to the test's Xvnc. */
-export const screenSealantLayer = (world: ScreenWorld) =>
+export const screenSealantLayer = (world: ScreenWorld): Layer.Layer<SealantPlatformServices> =>
   sealantPlatformMock({
     forwardTarget: (workspaceId) =>
       Effect.gen(function* () {
@@ -174,7 +175,7 @@ export const screenSealantLayer = (world: ScreenWorld) =>
  * fixed one, or with `signWith` fresh at each start and rekey and held by this process alone, so
  * a later process holds none of what an earlier one issued.
  */
-export const screenHostLayer = (world: ScreenWorld) =>
+export const screenHostLayer = (world: ScreenWorld): Layer.Layer<ScreenHost, never, ScreensRepo> =>
   Layer.effect(
     ScreenHost,
     Effect.gen(function* () {

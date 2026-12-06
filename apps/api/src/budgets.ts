@@ -244,7 +244,21 @@ export class Budgets extends Context.Service<
      */
     readonly previewStartSlot: (userId: string) => Effect.Effect<boolean, never, Scope.Scope>;
   }
->()("@mend/api/Budgets") {}
+>()("@mend/api/Budgets") {
+  static readonly layer: Layer.Layer<Budgets, Config.ConfigError> = Layer.effect(
+    Budgets,
+    Effect.gen(function* () {
+      const limits = yield* budgetLimitsConfig;
+      const off = budgetsOff(limits);
+      yield* Effect.logInfo("budgets").pipe(
+        Effect.annotateLogs({
+          off: off.length === 0 ? "none" : off.map(budgetEnvName).join(","),
+        }),
+      );
+      return makeBudgets(limits);
+    }),
+  );
+}
 
 const makeSlots = (ceiling: number) => {
   const held = new Map<string, number>();
@@ -407,17 +421,3 @@ export const budgetLimitsConfig = Config.all({
   accountPreviewStartsInFlight: limit("accountPreviewStartsInFlight"),
   accountPreviewStartsPerMinute: limit("accountPreviewStartsPerMinute"),
 });
-
-export const BudgetsLive: Layer.Layer<Budgets, Config.ConfigError> = Layer.effect(
-  Budgets,
-  Effect.gen(function* () {
-    const limits = yield* budgetLimitsConfig;
-    const off = budgetsOff(limits);
-    yield* Effect.logInfo("budgets").pipe(
-      Effect.annotateLogs({
-        off: off.length === 0 ? "none" : off.map(budgetEnvName).join(","),
-      }),
-    );
-    return makeBudgets(limits);
-  }),
-);

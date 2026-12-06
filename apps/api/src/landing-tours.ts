@@ -11,7 +11,7 @@ import { Cause, Effect, Layer } from "effect";
  * request, and one whose diff has not changed is not composed again. The landing never waits on
  * it and never fails for it; the worker writes the tour into the pull request when it completes.
  */
-export const TourRequestsLive: Layer.Layer<TourRequests, never, JobRunner | ChangePassesRepo> =
+export const TourRequestsLayer: Layer.Layer<TourRequests, never, JobRunner | ChangePassesRepo> =
   Layer.effect(
     TourRequests,
     Effect.gen(function* () {

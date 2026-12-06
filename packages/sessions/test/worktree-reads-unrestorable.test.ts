@@ -9,7 +9,7 @@ import { buildManifest, uploadObjects } from "@mend/store/testing";
 import { Cause, Effect, Exit, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { WorktreeReads, WorktreeReadsCapturedLive } from "../src/worktree-reads.ts";
+import { WorktreeReads } from "../src/worktree-reads.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { memoryStoreRefs } from "./capture-world.ts";
 
@@ -24,7 +24,7 @@ afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 const changedFilesOver = async (manifest: "missing" | "malformed") => {
   const memory = makeMemoryCaptureStore();
   const blobs = BlobStore.layerFs(path.join(scratch, `blobs-${manifest}`));
-  const layer = WorktreeReadsCapturedLive.pipe(
+  const layer = WorktreeReads.layerCaptured.pipe(
     Layer.provide(Layer.merge(Layer.mock(ProjectsRepo, {}), Layer.mock(WorktreesRepo, {}))),
     Layer.provide(memory.layer),
     Layer.provide(blobs),

@@ -17,50 +17,6 @@ type Target = { readonly sessionId: SessionId; readonly itemId: AgentItemId };
 type LiveTarget = Target & { readonly accountId: string };
 type RequestError = McpAppError | McpAppStorageError;
 
-/** Runs callbacks only against the server recorded on the originating app item. */
-export class McpAppRequests extends Context.Service<
-  McpAppRequests,
-  {
-    readonly snapshot: (target: Target) => Effect.Effect<McpAppSnapshot, RequestError>;
-    readonly toolInfo: (
-      input: LiveTarget & { readonly name: string },
-    ) => Effect.Effect<McpAppToolInfo, RequestError>;
-    readonly callTool: (
-      input: LiveTarget & {
-        readonly name: string;
-        readonly arguments: Readonly<Record<string, unknown>>;
-      },
-    ) => Effect.Effect<McpAppToolResult, RequestError>;
-    readonly readResource: (
-      input: LiveTarget & { readonly uri: string },
-    ) => Effect.Effect<McpAppResourceResult, RequestError>;
-    readonly updateModelContext: (
-      input: Target & {
-        readonly conversationSessionId?: SessionId;
-        readonly content?: ReadonlyArray<unknown>;
-        readonly structuredContent?: Readonly<Record<string, unknown>>;
-      },
-    ) => Effect.Effect<void, RequestError>;
-  }
->()("@mend/sessions/McpAppRequests") {}
-
-const callable = (meta: unknown) => {
-  const parsed = Schema.decodeUnknownOption(
-    Schema.Struct({
-      ui: Schema.optional(
-        Schema.Struct({ visibility: Schema.optional(Schema.Array(Schema.Unknown)) }),
-      ),
-    }),
-  )(meta);
-  return (
-    Option.isNone(parsed) ||
-    parsed.value.ui?.visibility === undefined ||
-    parsed.value.ui.visibility.includes("app")
-  );
-};
-
-const failed = () => new McpAppError({ reason: "request-failed" });
-
 const make: Effect.Effect<McpAppRequests["Service"], never, McpAppsRepo | McpAppConnections> =
   Effect.gen(function* () {
     const repo = yield* McpAppsRepo;
@@ -136,9 +92,50 @@ const make: Effect.Effect<McpAppRequests["Service"], never, McpAppsRepo | McpApp
     return McpAppRequests.of({ snapshot, toolInfo, callTool, readResource, updateModelContext });
   });
 
-/** Uses the same live connection registry as the protocol host. */
-export const McpAppRequestsLive: Layer.Layer<
+/** Runs callbacks only against the server recorded on the originating app item. */
+export class McpAppRequests extends Context.Service<
   McpAppRequests,
-  never,
-  McpAppsRepo | McpAppConnections
-> = Layer.effect(McpAppRequests, make);
+  {
+    readonly snapshot: (target: Target) => Effect.Effect<McpAppSnapshot, RequestError>;
+    readonly toolInfo: (
+      input: LiveTarget & { readonly name: string },
+    ) => Effect.Effect<McpAppToolInfo, RequestError>;
+    readonly callTool: (
+      input: LiveTarget & {
+        readonly name: string;
+        readonly arguments: Readonly<Record<string, unknown>>;
+      },
+    ) => Effect.Effect<McpAppToolResult, RequestError>;
+    readonly readResource: (
+      input: LiveTarget & { readonly uri: string },
+    ) => Effect.Effect<McpAppResourceResult, RequestError>;
+    readonly updateModelContext: (
+      input: Target & {
+        readonly conversationSessionId?: SessionId;
+        readonly content?: ReadonlyArray<unknown>;
+        readonly structuredContent?: Readonly<Record<string, unknown>>;
+      },
+    ) => Effect.Effect<void, RequestError>;
+  }
+>()("@mend/sessions/McpAppRequests") {
+  /** Uses the same live connection registry as the protocol host. */
+  static readonly layer: Layer.Layer<McpAppRequests, never, McpAppsRepo | McpAppConnections> =
+    Layer.effect(McpAppRequests, make);
+}
+
+const callable = (meta: unknown) => {
+  const parsed = Schema.decodeUnknownOption(
+    Schema.Struct({
+      ui: Schema.optional(
+        Schema.Struct({ visibility: Schema.optional(Schema.Array(Schema.Unknown)) }),
+      ),
+    }),
+  )(meta);
+  return (
+    Option.isNone(parsed) ||
+    parsed.value.ui?.visibility === undefined ||
+    parsed.value.ui.visibility.includes("app")
+  );
+};
+
+const failed = () => new McpAppError({ reason: "request-failed" });

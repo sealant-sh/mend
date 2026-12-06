@@ -25,7 +25,7 @@ import { makeCapturedPacks } from "./session-repository-captured-packs.ts";
 import { gitFailure } from "./session-repository-captured-words.ts";
 import { SessionRepository } from "./session-repository.ts";
 
-export const SessionRepositoryCapturedLive: Layer.Layer<
+export const SessionRepositoryCapturedLayer: Layer.Layer<
   SessionRepository,
   never,
   | StoreServices

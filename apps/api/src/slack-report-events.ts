@@ -36,7 +36,7 @@ export const slackReportTargetOf = (
 };
 
 /** A reconnect's `resync` makes the reporter look at every active session again. */
-export const SlackReportEventsLive: Layer.Layer<
+export const SlackReportEventsLayer: Layer.Layer<
   never,
   never,
   EventBus | SlackReports | PreviewSetupConfig

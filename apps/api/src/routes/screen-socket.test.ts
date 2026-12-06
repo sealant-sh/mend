@@ -24,13 +24,11 @@ import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { currentSealantRequestPriority } from "@mend/sealant";
 import {
   ForwardAdapter,
-  ForwardAdapterLive,
   type ScreenControlAnswer,
   ScreenHost,
   Screens,
-  ScreensLive,
   ScreenWorkerModule,
-  ScreenWorkersLive,
+  ScreenWorkers,
   type WatchEnd,
 } from "@mend/sessions";
 import {
@@ -66,15 +64,15 @@ import {
   type HarnessUser,
   ids,
 } from "../../test/support/tenancy-harness.ts";
-import { ProjectAccessLive } from "../access.ts";
+import { ProjectAccess } from "../access.ts";
 import { type BudgetLimits, Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
-import { ConnectionRegistry, ConnectionRegistryLive } from "../connections.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
-import { type ScreenRtc, ScreenRtcLive } from "../screen-rtc.ts";
-import { ScreenVideoSourceLive } from "../screen-video-source.ts";
-import { ScreenWatchLive } from "../screen-watch.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
-import { makeScreenSocketRoutes, ScreensGroupLive } from "./screens.ts";
+import { ConnectionRegistry } from "../connections.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
+import { ScreenRtc } from "../screen-rtc.ts";
+import { ScreenVideoSource } from "../screen-video-source.ts";
+import { ScreenWatch } from "../screen-watch.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
+import { makeScreenSocketRoutes, ScreensHandlers } from "./screens.ts";
 import { scopeOf, UrlBearers } from "./upgrade-tickets.ts";
 
 declare global {
@@ -223,7 +221,7 @@ const startServer = async (limits: Partial<BudgetLimits> = {}, options: ServerOp
     Layer.succeed(Budgets, makeBudgets({ ...DEFAULT_BUDGET_LIMITS, ...limits })),
   );
   const shared = Layer.mergeAll(
-    ScreenWatchLive.pipe(
+    ScreenWatch.layer.pipe(
       Layer.provide(
         testConfig({
           MEND_SCREEN_RECHECK_SWEEP_EVERY: "1 hour",
@@ -232,22 +230,22 @@ const startServer = async (limits: Partial<BudgetLimits> = {}, options: ServerOp
         }),
       ),
     ),
-    ConnectionRegistryLive,
-  ).pipe(Layer.provideMerge(ProjectAccessLive), Layer.provideMerge(dependencies));
+    ConnectionRegistry.layer,
+  ).pipe(Layer.provideMerge(ProjectAccess.layer), Layer.provideMerge(dependencies));
   const rtc: NonNullable<ServerOptions["rtc"]> =
     options.rtc ??
-    ScreenRtcLive.pipe(
+    ScreenRtc.layer.pipe(
       Layer.provide(rtcAt(3140, "127.0.0.1")),
       Layer.provide(
-        ScreenVideoSourceLive.pipe(
+        ScreenVideoSource.layer.pipe(
           Layer.provide(Layer.merge(Layer.mock(ScreenHost, {}), Layer.mock(ForwardAdapter, {}))),
         ),
       ),
     );
   const api = HttpApiBuilder.layer(HttpApi.make("mend").add(screensGroup).prefix("/api")).pipe(
-    Layer.provide(ScreensGroupLive),
-    Layer.provide(AuthMiddlewareLive),
-    Layer.provide(RemovalFenceLive),
+    Layer.provide(ScreensHandlers),
+    Layer.provide(AuthMiddlewareLayer),
+    Layer.provide(RemovalFenceLayer),
   );
   const server = createServer();
   const runtime = ManagedRuntime.make(
@@ -798,12 +796,12 @@ describe.skipIf(!dockerReady)(
         ptyOf: () => Effect.succeed("pty-screen-process"),
         turnOf: () => Effect.succeed(null),
       });
-      return ScreensLive.pipe(
+      return Screens.layer.pipe(
         Layer.provide(host),
-        Layer.provide(ForwardAdapterLive.pipe(Layer.provide(screenSealantLayer(world)))),
+        Layer.provide(ForwardAdapter.layer.pipe(Layer.provide(screenSealantLayer(world)))),
         Layer.provide(BlobStore.layerFs(blobs)),
         Layer.provide(
-          ScreenWorkersLive.pipe(
+          ScreenWorkers.layer.pipe(
             Layer.provide(
               Layer.succeed(ScreenWorkerModule, new URL("../screen-worker.ts", import.meta.url)),
             ),
@@ -1030,11 +1028,11 @@ describe.skipIf(!dockerReady || !existsSync(chromiumPath))(
           }),
       });
       const deps = Layer.mergeAll(host, forwards, Layer.succeed(ScreensRepo, repo));
-      const screens = ScreensLive.pipe(
+      const screens = Screens.layer.pipe(
         Layer.provide(deps),
         Layer.provide(BlobStore.layerFs(blobs)),
         Layer.provide(
-          ScreenWorkersLive.pipe(
+          ScreenWorkers.layer.pipe(
             Layer.provide(
               Layer.succeed(ScreenWorkerModule, new URL("../screen-worker.ts", import.meta.url)),
             ),
@@ -1046,9 +1044,9 @@ describe.skipIf(!dockerReady || !existsSync(chromiumPath))(
         {},
         {
           screens: screens.pipe(Layer.provideMerge(Layer.succeed(ScreensRepo, repo))),
-          rtc: ScreenRtcLive.pipe(
+          rtc: ScreenRtc.layer.pipe(
             Layer.provide(rtcAt(udp, "localhost")),
-            Layer.provide(ScreenVideoSourceLive.pipe(Layer.provide(deps))),
+            Layer.provide(ScreenVideoSource.layer.pipe(Layer.provide(deps))),
           ),
         },
       );

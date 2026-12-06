@@ -71,11 +71,6 @@ export interface GatewayImageStateShape {
   ) => Effect.Effect<ReadonlyArray<string>, GatewayStateError>;
 }
 
-/** Images a person pasted: saved, claimed by a turn, placed, sent and pruned. */
-export class GatewayImageState extends Context.Service<GatewayImageState, GatewayImageStateShape>()(
-  "@mend/t3-gateway/GatewayImageState",
-) {}
-
 export const makeGatewayImageState: Effect.Effect<GatewayImageStateShape, never, GatewayDatabase> =
   Effect.gen(function* () {
     const { database, run, transaction, decoded } = yield* GatewayDatabase;
@@ -251,5 +246,12 @@ export const makeGatewayImageState: Effect.Effect<GatewayImageStateShape, never,
     });
   });
 
-export const GatewayImageStateLive: Layer.Layer<GatewayImageState, never, GatewayDatabase> =
-  Layer.effect(GatewayImageState, makeGatewayImageState);
+/** Images a person pasted: saved, claimed by a turn, placed, sent and pruned. */
+export class GatewayImageState extends Context.Service<GatewayImageState, GatewayImageStateShape>()(
+  "@mend/t3-gateway/GatewayImageState",
+) {
+  static readonly layer: Layer.Layer<GatewayImageState, never, GatewayDatabase> = Layer.effect(
+    GatewayImageState,
+    makeGatewayImageState,
+  );
+}

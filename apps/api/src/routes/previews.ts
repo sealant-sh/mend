@@ -24,7 +24,7 @@ const NO_CREDENTIAL =
 const LOOPBACK =
   "Previews on this Mend server are served at *.localhost, which only the Mend machine reaches. The operator can serve them on the tailnet or a domain (mend server setup --preview-tailnet or --preview-domain).";
 
-export const PreviewsGroupLive = HttpApiBuilder.group(MendApi, "previews", (handlers) =>
+export const PreviewsHandlers = HttpApiBuilder.group(MendApi, "previews", (handlers) =>
   handlers
     .handle("project", ({ params }) =>
       Effect.gen(function* () {

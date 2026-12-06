@@ -23,7 +23,7 @@ const ownToken = Effect.gen(function* () {
   );
 });
 
-export const DopplerGroupLive = HttpApiBuilder.group(MendApi, "doppler", (handlers) =>
+export const DopplerHandlers = HttpApiBuilder.group(MendApi, "doppler", (handlers) =>
   handlers
     .handle("status", () =>
       Effect.gen(function* () {

@@ -3,7 +3,7 @@ import * as path from "node:path";
 
 import { CaptureChainsRepo } from "@mend/db";
 import { Project } from "@mend/domain/workbench";
-import { WorktreeReads, WorktreeReadsCapturedLive, WORKTREE_STAMP } from "@mend/sessions";
+import { WorktreeReads, WORKTREE_STAMP } from "@mend/sessions";
 import { makeCaptureWorld, newWorktreeId, sh, worktreeRowFor } from "@mend/sessions/testing";
 import { INDEX_TREE_REF, packIdxKeyOf, sha256Hex, WORKTREE_TREE_REF } from "@mend/store";
 import { testStore } from "@mend/store/test-store";
@@ -80,7 +80,7 @@ it.each(["feature/agent-source", "mend/wt/agent-source"])(
         });
       }).pipe(Effect.provide(world.layer)),
     );
-    const captured = WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer));
+    const captured = WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer));
     const reads = {
       readDefaultBranchFile: () => Effect.succeed({ value: null, stamp: WORKTREE_STAMP }),
       listBranches: (projectId: typeof world.project.id, id: typeof worktreeId) =>

@@ -13,7 +13,7 @@ import { ProjectAccess } from "../access.ts";
 import { membership, ownership } from "./organization.ts";
 
 const rejected = (error: ExecutorFailure) => new ExecutorRejected({ message: error.message });
-export const ExecutorGroupLive = HttpApiBuilder.group(MendApi, "executor", (handlers) =>
+export const ExecutorHandlers = HttpApiBuilder.group(MendApi, "executor", (handlers) =>
   handlers
     .handle("manage", ({ payload }) =>
       Effect.gen(function* () {

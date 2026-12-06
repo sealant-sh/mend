@@ -44,7 +44,7 @@ import {
 import { ScreenStartError } from "../screen/screen-host.ts";
 import { Screens, type ScreenCallAnswer, type ScreenRefusal } from "../screen/screens.ts";
 import { type Caller } from "./caller.ts";
-import { ProofCaptures, ProofCapturesLive } from "./proof-captures.ts";
+import { ProofCaptures } from "./proof-captures.ts";
 
 const SESSION = SessionId.make("proof-session");
 const SCREEN = ScreenId.make("proof-screen");
@@ -120,7 +120,7 @@ const fixture = (
           durationMs: ending === "time-limit" ? 60_000 : 1_500,
           ending,
         });
-  const layer = ProofCapturesLive.pipe(
+  const layer = ProofCaptures.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(ScreenRecorder, {

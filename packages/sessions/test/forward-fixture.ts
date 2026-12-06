@@ -18,7 +18,7 @@ import type { BoundedWorkspaceForward, BoundedWorkspaceForwardClose } from "@sea
 import { ForwardDialError, ForwardResetError } from "@sealant/sdk";
 import { Effect, Layer, Logger, References } from "effect";
 
-import { ForwardAdapterLive, type ForwardDialRecord } from "../src/forward.ts";
+import { ForwardAdapter, type ForwardDialRecord } from "../src/forward.ts";
 import { fakeWorkspace } from "./fake-workspace.ts";
 
 /**
@@ -251,8 +251,9 @@ export const scriptedSealant = (
   return { layer, ledger: read };
 };
 
-export const adapterLayer = (sealant: Layer.Layer<SealantPlatformServices>) =>
-  ForwardAdapterLive.pipe(Layer.provide(sealant));
+export const adapterLayer = (
+  sealant: Layer.Layer<SealantPlatformServices>,
+): Layer.Layer<ForwardAdapter> => ForwardAdapter.layer.pipe(Layer.provide(sealant));
 
 /** Every `forward.dial` record the adapter logs. */
 export const dialLog = () => {

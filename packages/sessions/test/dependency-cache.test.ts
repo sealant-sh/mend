@@ -10,15 +10,10 @@ import { buildManifest, sectionOf, snapshotDirectory, uploadObjects } from "@men
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import {
-  CaptureChannel,
-  CaptureChannelLive,
-  CaptureUploadPolicyDefault,
-  planForPlatform,
-} from "../src/capture-channel.ts";
-import { CaptureRemotesOff } from "../src/capture-remotes.ts";
-import { CaptureSourcesOff } from "../src/capture-sources.ts";
-import { CaptureGitVerifierOff } from "../src/capture-verify.ts";
+import { CaptureChannel, CaptureUploadPolicy, planForPlatform } from "../src/capture-channel.ts";
+import { CaptureRemotes } from "../src/capture-remotes.ts";
+import { CaptureSources } from "../src/capture-sources.ts";
+import { CaptureGitVerifier } from "../src/capture-verify.ts";
 import {
   bulkSectionOfCache,
   countFetchRetries,
@@ -944,13 +939,13 @@ describe("the shared dependency cache", () => {
   const memory = makeMemoryCaptureStore();
   const blobs = BlobStore.layerFs(blobRoot);
   const layer = Layer.mergeAll(
-    CaptureChannelLive.pipe(
-      Layer.provide(CaptureGitVerifierOff),
-      Layer.provide(CaptureSourcesOff),
-      Layer.provide(CaptureRemotesOff),
+    CaptureChannel.layer.pipe(
+      Layer.provide(CaptureGitVerifier.layerOff),
+      Layer.provide(CaptureSources.layerOff),
+      Layer.provide(CaptureRemotes.layerOff),
       Layer.provide(memory.layer),
       Layer.provide(blobs),
-      Layer.provide(CaptureUploadPolicyDefault),
+      Layer.provide(CaptureUploadPolicy.layerDefaults),
     ),
     blobs,
     memory.layer,

@@ -17,7 +17,7 @@ import {
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { RegistrationPolicyLive } from "./registration-policy.ts";
+import { RegistrationPolicyLayer } from "./registration-policy.ts";
 
 const NOW = new Date("2026-09-17T10:00:00.000Z");
 const acme = new Organization({
@@ -52,7 +52,7 @@ const policy = (options: {
   readonly acceptFails?: boolean;
   readonly calls?: Array<string>;
 }) =>
-  RegistrationPolicyLive.pipe(
+  RegistrationPolicyLayer.pipe(
     Layer.provide(Layer.mock(AuditEventsRepo, { record: () => Effect.void })),
     Layer.provide(
       Layer.mock(UsersRepo, {

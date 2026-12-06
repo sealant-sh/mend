@@ -126,7 +126,7 @@ const byServiceThenId = (a: PreviewNotice, b: PreviewNotice) =>
  * No access check: a thread has no caller, and the reporter applies the thread's disclosure. The
  * link's origin is `APP_URL`, as the gateway's own sign-in redirect.
  */
-export const SlackPreviewReadsLive: Layer.Layer<
+export const SlackPreviewReadsLayer: Layer.Layer<
   SlackPreviewReads,
   never,
   PreviewReads | PreviewSetupConfig | NetworkConfig

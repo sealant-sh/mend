@@ -12,14 +12,13 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import {
   CaptureChannel,
-  CaptureChannelLive,
   type CaptureRouteError,
   CaptureUploadPolicy,
   resolveCaptureUploadPolicy,
 } from "../src/capture-channel.ts";
-import { CaptureRemotesOff } from "../src/capture-remotes.ts";
-import { CaptureSourcesOff } from "../src/capture-sources.ts";
-import { CaptureGitVerifierOff } from "../src/capture-verify.ts";
+import { CaptureRemotes } from "../src/capture-remotes.ts";
+import { CaptureSources } from "../src/capture-sources.ts";
+import { CaptureGitVerifier } from "../src/capture-verify.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 
 // Review 2026-09-28 (10) #6, cross-repo decision 30: the byte quota limits new work only. Saving
@@ -32,12 +31,12 @@ afterAll(() => fs.rmSync(scratch, { recursive: true, force: true }));
 const world = (name: string) => {
   const memory = makeMemoryCaptureStore();
   const blobs = BlobStore.layerFs(path.join(scratch, name));
-  const channel = CaptureChannelLive.pipe(
+  const channel = CaptureChannel.layer.pipe(
     Layer.provide(memory.layer),
     Layer.provide(blobs),
-    Layer.provide(CaptureGitVerifierOff),
-    Layer.provide(CaptureSourcesOff),
-    Layer.provide(CaptureRemotesOff),
+    Layer.provide(CaptureGitVerifier.layerOff),
+    Layer.provide(CaptureSources.layerOff),
+    Layer.provide(CaptureRemotes.layerOff),
     Layer.provide(
       Layer.succeed(CaptureUploadPolicy, {
         ...resolveCaptureUploadPolicy({}),

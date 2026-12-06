@@ -28,14 +28,9 @@ import { Duration, Effect, Exit, Layer, Logger, Scope, Stream, Tracer } from "ef
 import * as Context from "effect/Context";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { SessionRepositoryCapturedLive } from "../src/session-repository-captured.ts";
+import { SessionRepositoryCapturedLayer } from "../src/session-repository-captured.ts";
 import { SessionRepository } from "../src/session-repository.ts";
-import {
-  type RawView,
-  WorktreeReads,
-  WorktreeReadsCapturedLive,
-  WorktreeReadsColocatedLive,
-} from "../src/worktree-reads.ts";
+import { type RawView, WorktreeReads } from "../src/worktree-reads.ts";
 import {
   makeCaptureWorld,
   newWorktreeId,
@@ -127,8 +122,8 @@ describe("raw reads of captured worktrees", () => {
   const logs: Array<string> = [];
   const spans: Array<Tracer.Span> = [];
   const layer = Layer.mergeAll(
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
-    WorktreeReadsCapturedLive.pipe(Layer.provide(counted), Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
+    WorktreeReads.layerCaptured.pipe(Layer.provide(counted), Layer.provide(world.layer)),
     world.layer,
   );
   type Services =
@@ -359,7 +354,7 @@ describe("raw reads of captured worktrees", () => {
     await read({ kind: "capture", captureId });
     const fresh = await Effect.runPromise(
       Layer.build(
-        WorktreeReadsCapturedLive.pipe(
+        WorktreeReads.layerCaptured.pipe(
           Layer.provide(counted),
           Layer.provide(Layer.succeed(RawBlobCache, Context.get(context, RawBlobCache))),
           Layer.provide(world.layer),
@@ -611,7 +606,7 @@ describe("raw reads of captured worktrees", () => {
     ).pipe(Layer.provide(world.layer));
     const stuck = await Effect.runPromise(
       Layer.build(
-        WorktreeReadsCapturedLive.pipe(
+        WorktreeReads.layerCaptured.pipe(
           Layer.provide(hanging),
           Layer.provide(counted),
           Layer.provide(world.layer),
@@ -702,7 +697,7 @@ describe("raw reads of co-located checkpoints", () => {
         git("worktree", "add", "--detach", dir, commit);
         fs.writeFileSync(path.join(dir, "image.png"), "edited current bytes");
       }
-      const layer = WorktreeReadsColocatedLive.pipe(
+      const layer = WorktreeReads.layerColocated.pipe(
         Layer.provide(
           Layer.merge(StoreServicesLayer, RawBlobCache.layer).pipe(
             Layer.provide(StoreConfig.layerFor(root)),
@@ -756,8 +751,8 @@ describe("default-branch raw reads without a worktree", () => {
     const world = makeCaptureWorld();
     try {
       for (const adapter of [
-        WorktreeReadsColocatedLive.pipe(Layer.provide(world.layer)),
-        WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
+        WorktreeReads.layerColocated.pipe(Layer.provide(world.layer)),
+        WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
       ]) {
         await Effect.runPromise(
           Effect.scoped(

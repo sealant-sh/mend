@@ -7,6 +7,107 @@ import {
 import { PullRequestWorkspaces, type PullRequestWorkspace } from "@mend/landing";
 import { Clock, Context, Effect, Layer, Schema } from "effect";
 
+const make: Effect.Effect<ProjectPullRequests["Service"], never, PullRequestWorkspaces> =
+  Effect.gen(function* () {
+    const workspaces = yield* PullRequestWorkspaces;
+    const list: ProjectPullRequests["Service"]["list"] = Effect.fnUntraced(
+      function* (userId, repository, search) {
+        return yield* workspaces
+          .within({ ownerUserId: userId, sessionId: null }, (workspace) =>
+            Effect.gen(function* () {
+              const result = yield* query(
+                workspace,
+                [
+                  "-f",
+                  `query=${LIST_QUERY}`,
+                  "-f",
+                  `search=repo:${repository} is:pr ${search.query}`,
+                  "-F",
+                  `limit=${search.limit}`,
+                  ...(search.cursor === null ? [] : ["-f", `cursor=${search.cursor}`]),
+                ],
+                ListResponse,
+              );
+              yield* Effect.forEach(result.data.search.nodes, completeRead);
+              const now = yield* Clock.currentTimeMillis;
+              return {
+                viewer: result.data.viewer.login,
+                entries: result.data.search.nodes.map((pr) => pullRequestOf(pr, now)),
+                cursor: result.data.search.pageInfo.hasNextPage
+                  ? result.data.search.pageInfo.endCursor
+                  : null,
+              };
+            }),
+          )
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag === "PullRequestReadFailed"
+                ? error
+                : new PullRequestReadFailed({ message: error.message }),
+            ),
+          );
+      },
+    );
+    const detail: ProjectPullRequests["Service"]["detail"] = Effect.fnUntraced(
+      function* (userId, repository, number) {
+        const [owner = "", name = ""] = repository.split("/");
+        return yield* workspaces
+          .within({ ownerUserId: userId, sessionId: null }, (workspace) =>
+            Effect.gen(function* () {
+              const result = yield* query(
+                workspace,
+                [
+                  "-f",
+                  `query=${DETAIL_QUERY}`,
+                  "-f",
+                  `owner=${owner}`,
+                  "-f",
+                  `name=${name}`,
+                  "-F",
+                  `number=${number}`,
+                ],
+                DetailResponse,
+              );
+              yield* completeRead(result.data.repository.pullRequest);
+              return {
+                viewer: result.data.viewer.login,
+                pullRequest: pullRequestOf(
+                  result.data.repository.pullRequest,
+                  yield* Clock.currentTimeMillis,
+                ),
+              };
+            }),
+          )
+          .pipe(
+            Effect.mapError((error) =>
+              error._tag === "PullRequestReadFailed"
+                ? error
+                : new PullRequestReadFailed({ message: error.message }),
+            ),
+          );
+      },
+    );
+    const identity: ProjectPullRequests["Service"]["identity"] = (userId) =>
+      workspaces
+        .within({ ownerUserId: userId, sessionId: null }, (workspace) =>
+          query(
+            workspace,
+            ["-f", "query=query { viewer { login } }"],
+            Schema.Struct({
+              data: Schema.Struct({ viewer: Schema.Struct({ login: Schema.String }) }),
+            }),
+          ).pipe(Effect.map((result) => ({ viewer: result.data.viewer.login }))),
+        )
+        .pipe(
+          Effect.mapError((error) =>
+            error._tag === "PullRequestReadFailed"
+              ? error
+              : new PullRequestReadFailed({ message: error.message }),
+          ),
+        );
+    return { identity, list, detail };
+  });
+
 /** GitHub reads run as the caller, without borrowing any session owner's workspace. */
 export class ProjectPullRequests extends Context.Service<
   ProjectPullRequests,
@@ -28,7 +129,11 @@ export class ProjectPullRequests extends Context.Service<
       PullRequestReadFailed
     >;
   }
->()("@mend/api/ProjectPullRequests") {}
+>()("@mend/api/ProjectPullRequests") {
+  /** Uses the existing owner-scoped workspace capability; it never invokes the host's gh. */
+  static readonly layer: Layer.Layer<ProjectPullRequests, never, PullRequestWorkspaces> =
+    Layer.effect(ProjectPullRequests, make);
+}
 
 const Actor = Schema.Struct({ login: Schema.String, avatarUrl: Schema.NullOr(Schema.String) });
 const Check = Schema.Union([
@@ -241,111 +346,3 @@ const completeRead = (pr: typeof HostPullRequest.Type) =>
         }),
       )
     : Effect.void;
-
-const make: Effect.Effect<ProjectPullRequests["Service"], never, PullRequestWorkspaces> =
-  Effect.gen(function* () {
-    const workspaces = yield* PullRequestWorkspaces;
-    const list: ProjectPullRequests["Service"]["list"] = Effect.fnUntraced(
-      function* (userId, repository, search) {
-        return yield* workspaces
-          .within({ ownerUserId: userId, sessionId: null }, (workspace) =>
-            Effect.gen(function* () {
-              const result = yield* query(
-                workspace,
-                [
-                  "-f",
-                  `query=${LIST_QUERY}`,
-                  "-f",
-                  `search=repo:${repository} is:pr ${search.query}`,
-                  "-F",
-                  `limit=${search.limit}`,
-                  ...(search.cursor === null ? [] : ["-f", `cursor=${search.cursor}`]),
-                ],
-                ListResponse,
-              );
-              yield* Effect.forEach(result.data.search.nodes, completeRead);
-              const now = yield* Clock.currentTimeMillis;
-              return {
-                viewer: result.data.viewer.login,
-                entries: result.data.search.nodes.map((pr) => pullRequestOf(pr, now)),
-                cursor: result.data.search.pageInfo.hasNextPage
-                  ? result.data.search.pageInfo.endCursor
-                  : null,
-              };
-            }),
-          )
-          .pipe(
-            Effect.mapError((error) =>
-              error._tag === "PullRequestReadFailed"
-                ? error
-                : new PullRequestReadFailed({ message: error.message }),
-            ),
-          );
-      },
-    );
-    const detail: ProjectPullRequests["Service"]["detail"] = Effect.fnUntraced(
-      function* (userId, repository, number) {
-        const [owner = "", name = ""] = repository.split("/");
-        return yield* workspaces
-          .within({ ownerUserId: userId, sessionId: null }, (workspace) =>
-            Effect.gen(function* () {
-              const result = yield* query(
-                workspace,
-                [
-                  "-f",
-                  `query=${DETAIL_QUERY}`,
-                  "-f",
-                  `owner=${owner}`,
-                  "-f",
-                  `name=${name}`,
-                  "-F",
-                  `number=${number}`,
-                ],
-                DetailResponse,
-              );
-              yield* completeRead(result.data.repository.pullRequest);
-              return {
-                viewer: result.data.viewer.login,
-                pullRequest: pullRequestOf(
-                  result.data.repository.pullRequest,
-                  yield* Clock.currentTimeMillis,
-                ),
-              };
-            }),
-          )
-          .pipe(
-            Effect.mapError((error) =>
-              error._tag === "PullRequestReadFailed"
-                ? error
-                : new PullRequestReadFailed({ message: error.message }),
-            ),
-          );
-      },
-    );
-    const identity: ProjectPullRequests["Service"]["identity"] = (userId) =>
-      workspaces
-        .within({ ownerUserId: userId, sessionId: null }, (workspace) =>
-          query(
-            workspace,
-            ["-f", "query=query { viewer { login } }"],
-            Schema.Struct({
-              data: Schema.Struct({ viewer: Schema.Struct({ login: Schema.String }) }),
-            }),
-          ).pipe(Effect.map((result) => ({ viewer: result.data.viewer.login }))),
-        )
-        .pipe(
-          Effect.mapError((error) =>
-            error._tag === "PullRequestReadFailed"
-              ? error
-              : new PullRequestReadFailed({ message: error.message }),
-          ),
-        );
-    return { identity, list, detail };
-  });
-
-/** Uses the existing owner-scoped workspace capability; it never invokes the host's gh. */
-export const ProjectPullRequestsLive: Layer.Layer<
-  ProjectPullRequests,
-  never,
-  PullRequestWorkspaces
-> = Layer.effect(ProjectPullRequests, make);

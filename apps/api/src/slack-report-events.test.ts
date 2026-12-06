@@ -5,7 +5,7 @@ import { describe, expect, it } from "vitest";
 
 import { type PreviewSetup, PreviewSetupConfig } from "./preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "./preview-gateway-settings.ts";
-import { SlackReportEventsLive } from "./slack-report-events.ts";
+import { SlackReportEventsLayer } from "./slack-report-events.ts";
 
 const event = (payload: BusSignal & { readonly kind: "event" }): BusSignal => payload;
 
@@ -22,7 +22,7 @@ const requested = (signals: ReadonlyArray<BusSignal>, count: number, setup: Prev
         const pubsub = yield* PubSub.unbounded<BusSignal>();
         const asked = yield* Queue.unbounded<SlackReportTarget>();
         yield* Layer.build(
-          SlackReportEventsLive.pipe(
+          SlackReportEventsLayer.pipe(
             Layer.provide(
               Layer.mergeAll(
                 Layer.succeed(EventBus, { subscribe: PubSub.subscribe(pubsub) }),

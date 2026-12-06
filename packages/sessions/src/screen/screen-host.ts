@@ -29,46 +29,46 @@ export class ScreenHost extends Context.Service<
       processId: SessionProcessId,
     ) => Effect.Effect<AgentTurnId | null>;
   }
->()("@mend/sessions/ScreenHost") {}
-
-export const ScreenHostLive: Layer.Layer<
-  ScreenHost,
-  never,
-  TerminalActions | SessionsRepo | ConversationTurnsRepo | SessionProcessesRepo
-> = Layer.effect(
-  ScreenHost,
-  Effect.gen(function* () {
-    const terminalActions = yield* TerminalActions;
-    const sessions = yield* SessionsRepo;
-    const processes = yield* SessionProcessesRepo;
-    const conversation = yield* ConversationTurnsRepo;
-    return {
-      ownerOf: (sessionId) =>
-        sessions.byId(sessionId).pipe(
-          Effect.map((session) => session.ownerUserId),
-          Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)),
-        ),
-      start: (sessionId) =>
-        terminalActions
-          .startScreen(sessionId)
-          .pipe(
-            Effect.mapError(
-              (error) => new ScreenStartError({ message: error.message || error._tag }),
-            ),
+>()("@mend/sessions/ScreenHost") {
+  static readonly layer: Layer.Layer<
+    ScreenHost,
+    never,
+    TerminalActions | SessionsRepo | ConversationTurnsRepo | SessionProcessesRepo
+  > = Layer.effect(
+    ScreenHost,
+    Effect.gen(function* () {
+      const terminalActions = yield* TerminalActions;
+      const sessions = yield* SessionsRepo;
+      const processes = yield* SessionProcessesRepo;
+      const conversation = yield* ConversationTurnsRepo;
+      return {
+        ownerOf: (sessionId) =>
+          sessions.byId(sessionId).pipe(
+            Effect.map((session) => session.ownerUserId),
+            Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)),
           ),
-      passwords: terminalActions.screenPasswords,
-      rekey: terminalActions.rekeyScreen,
-      ptyOf: (processId) =>
-        Effect.map(processes.byId(processId), (row) =>
-          row?.exitedAt === null ? row.sealantSessionId : null,
-        ),
-      turnOf: (sessionId, processId) =>
-        Effect.map(
-          conversation.openTurns(sessionId),
-          (turns) =>
-            turns.find((turn) => turn.processId === processId && turn.status === "running")?.id ??
-            null,
-        ),
-    };
-  }),
-);
+        start: (sessionId) =>
+          terminalActions
+            .startScreen(sessionId)
+            .pipe(
+              Effect.mapError(
+                (error) => new ScreenStartError({ message: error.message || error._tag }),
+              ),
+            ),
+        passwords: terminalActions.screenPasswords,
+        rekey: terminalActions.rekeyScreen,
+        ptyOf: (processId) =>
+          Effect.map(processes.byId(processId), (row) =>
+            row?.exitedAt === null ? row.sealantSessionId : null,
+          ),
+        turnOf: (sessionId, processId) =>
+          Effect.map(
+            conversation.openTurns(sessionId),
+            (turns) =>
+              turns.find((turn) => turn.processId === processId && turn.status === "running")?.id ??
+              null,
+          ),
+      };
+    }),
+  );
+}

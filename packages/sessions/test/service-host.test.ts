@@ -17,9 +17,8 @@ import {
   sealantPlatformMock,
 } from "@mend/sealant/test-client";
 import {
-  ForwardAdapterLive,
+  ForwardAdapter,
   ServiceHost,
-  ServiceHostLive,
   validateServiceBindAddresses,
   type ServiceStartInput,
 } from "@mend/sessions";
@@ -138,8 +137,8 @@ const observationsStubLayer = Layer.succeed(ServiceObservationsRepo, {
 });
 
 /** ServiceHost over the real forward adapter; a test provides the platform and the repositories. */
-const ServiceHostOverAdapter = ServiceHostLive.pipe(
-  Layer.provide(ForwardAdapterLive),
+const ServiceHostOverAdapter = ServiceHost.layer.pipe(
+  Layer.provide(ForwardAdapter.layer),
   Layer.provide(servicePortsConfig),
 );
 

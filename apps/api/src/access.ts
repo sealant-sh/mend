@@ -129,220 +129,226 @@ export class ProjectAccess extends Context.Service<
      */
     readonly requireOperator: (id: string) => Effect.Effect<void, NotFound, CurrentUser>;
   }
->()("@mend/api/ProjectAccess") {}
+>()("@mend/api/ProjectAccess") {
+  static readonly layer: Layer.Layer<
+    ProjectAccess,
+    never,
+    | InstanceRolesRepo
+    | ServicesRepo
+    | WorktreeChangesRepo
+    | WorktreesRepo
+    | OrganizationMembersRepo
+    | SessionsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+  > = Layer.effect(
+    ProjectAccess,
+    Effect.gen(function* () {
+      const organizations = yield* OrganizationMembersRepo;
+      const roles = yield* InstanceRolesRepo;
+      const projects = yield* ProjectsRepo;
+      const sessions = yield* SessionsRepo;
+      const worktrees = yield* WorktreesRepo;
+      const changes = yield* WorktreeChangesRepo;
+      const processes = yield* SessionProcessesRepo;
+      const services = yield* ServicesRepo;
 
-const READS: ReadonlySet<string> = new Set(["GET", "HEAD"]);
+      const viewerOf = Effect.fnUntraced(function* (actor: Actor) {
+        return viewerFrom(
+          actor.userId,
+          "organizationId" in actor
+            ? yield* organizations.membershipIn(actor.organizationId, actor.userId)
+            : yield* organizations.activeMembership(actor),
+        );
+      });
 
-export const ProjectAccessLive: Layer.Layer<
-  ProjectAccess,
-  never,
-  | InstanceRolesRepo
-  | ServicesRepo
-  | WorktreeChangesRepo
-  | WorktreesRepo
-  | OrganizationMembersRepo
-  | SessionsRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
-> = Layer.effect(
-  ProjectAccess,
-  Effect.gen(function* () {
-    const organizations = yield* OrganizationMembersRepo;
-    const roles = yield* InstanceRolesRepo;
-    const projects = yield* ProjectsRepo;
-    const sessions = yield* SessionsRepo;
-    const worktrees = yield* WorktreesRepo;
-    const changes = yield* WorktreeChangesRepo;
-    const processes = yield* SessionProcessesRepo;
-    const services = yield* ServicesRepo;
+      const viewer = Effect.fnUntraced(function* () {
+        return yield* viewerOf(signInOf(yield* CurrentUser));
+      });
 
-    const viewerOf = Effect.fnUntraced(function* (actor: Actor) {
-      return viewerFrom(
-        actor.userId,
-        "organizationId" in actor
-          ? yield* organizations.membershipIn(actor.organizationId, actor.userId)
-          : yield* organizations.activeMembership(actor),
-      );
-    });
+      /** `RemovalInProgress` when the request would change a removed project `caller` sees. */
+      const refuseRemovedWork = Effect.fnUntraced(function* (projectId: ProjectId, caller: Viewer) {
+        const request = yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest);
+        if (Option.isNone(request) || READS.has(request.value.method)) return;
+        const kept = yield* projects.removedById(projectId);
+        if (kept !== null && canSeeProject(kept.project, caller))
+          return yield* removedProjectWorkRefused(kept.state);
+      });
 
-    const viewer = Effect.fnUntraced(function* () {
-      return yield* viewerOf(signInOf(yield* CurrentUser));
-    });
-
-    /** `RemovalInProgress` when the request would change a removed project `caller` sees. */
-    const refuseRemovedWork = Effect.fnUntraced(function* (projectId: ProjectId, caller: Viewer) {
-      const request = yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest);
-      if (Option.isNone(request) || READS.has(request.value.method)) return;
-      const kept = yield* projects.removedById(projectId);
-      if (kept !== null && canSeeProject(kept.project, caller))
-        return yield* removedProjectWorkRefused(kept.state);
-    });
-
-    /** The project row when `allowed` holds for the viewer; `NotFound` for `requested` otherwise. */
-    const guarded = (
-      actor: Actor,
-      projectId: ProjectId,
-      requested: string,
-      allowed: (project: Project, viewer: Viewer) => boolean,
-    ) =>
-      Effect.gen(function* () {
-        const found = yield* viewerOf(actor);
-        if (found === null) return yield* new NotFound({ id: requested });
-        const row = yield* projects
-          .byId(projectId)
-          .pipe(
-            Effect.catchTag("ProjectNotFoundError", () =>
-              Effect.flatMap(refuseRemovedWork(projectId, found), () =>
-                Effect.fail(new NotFound({ id: requested })),
+      /** The project row when `allowed` holds for the viewer; `NotFound` for `requested` otherwise. */
+      const guarded = (
+        actor: Actor,
+        projectId: ProjectId,
+        requested: string,
+        allowed: (project: Project, viewer: Viewer) => boolean,
+      ) =>
+        Effect.gen(function* () {
+          const found = yield* viewerOf(actor);
+          if (found === null) return yield* new NotFound({ id: requested });
+          const row = yield* projects
+            .byId(projectId)
+            .pipe(
+              Effect.catchTag("ProjectNotFoundError", () =>
+                Effect.flatMap(refuseRemovedWork(projectId, found), () =>
+                  Effect.fail(new NotFound({ id: requested })),
+                ),
               ),
-            ),
-          );
-        if (!allowed(row, found)) return yield* new NotFound({ id: requested });
+            );
+          if (!allowed(row, found)) return yield* new NotFound({ id: requested });
+          return row;
+        });
+
+      const caller = Effect.gen(function* () {
+        return signInOf(yield* CurrentUser);
+      });
+
+      const projectAs = Effect.fn("ProjectAccess.projectAs")(function* (
+        actor: Actor,
+        id: ProjectId,
+      ) {
+        return yield* guarded(actor, id, id, canSeeProject);
+      });
+
+      const project = Effect.fnUntraced(function* (id: ProjectId) {
+        return yield* projectAs(yield* caller, id);
+      });
+
+      const manageProject = Effect.fn("ProjectAccess.manageProject")(function* (id: ProjectId) {
+        return yield* guarded(yield* caller, id, id, canManageProject);
+      });
+
+      const changeVisibility = Effect.fnUntraced(function* (id: ProjectId) {
+        return yield* guarded(yield* caller, id, id, canChangeVisibility);
+      });
+
+      const worktree = Effect.fn("ProjectAccess.worktree")(function* (id: WorktreeId) {
+        const row = yield* worktrees.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
+        yield* guarded(yield* caller, row.projectId, id, canSeeProject);
         return row;
       });
 
-    const caller = Effect.gen(function* () {
-      return signInOf(yield* CurrentUser);
-    });
+      const change = Effect.fn("ProjectAccess.change")(function* (id: ChangeId) {
+        const row = yield* changes.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
+        yield* guarded(yield* caller, row.projectId, id, canSeeProject);
+        return row;
+      });
 
-    const projectAs = Effect.fn("ProjectAccess.projectAs")(function* (actor: Actor, id: ProjectId) {
-      return yield* guarded(actor, id, id, canSeeProject);
-    });
-
-    const project = Effect.fnUntraced(function* (id: ProjectId) {
-      return yield* projectAs(yield* caller, id);
-    });
-
-    const manageProject = Effect.fn("ProjectAccess.manageProject")(function* (id: ProjectId) {
-      return yield* guarded(yield* caller, id, id, canManageProject);
-    });
-
-    const changeVisibility = Effect.fnUntraced(function* (id: ProjectId) {
-      return yield* guarded(yield* caller, id, id, canChangeVisibility);
-    });
-
-    const worktree = Effect.fn("ProjectAccess.worktree")(function* (id: WorktreeId) {
-      const row = yield* worktrees.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
-      yield* guarded(yield* caller, row.projectId, id, canSeeProject);
-      return row;
-    });
-
-    const change = Effect.fn("ProjectAccess.change")(function* (id: ChangeId) {
-      const row = yield* changes.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
-      yield* guarded(yield* caller, row.projectId, id, canSeeProject);
-      return row;
-    });
-
-    const sessionAs = Effect.fn("ProjectAccess.sessionAs")(function* (actor: Actor, id: SessionId) {
-      const row = yield* sessions.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
-      yield* guarded(actor, row.projectId, id, canSeeProject);
-      return row;
-    });
-
-    const sessionAsMember = Effect.fn("ProjectAccess.sessionAsMember")(function* (
-      userId: string,
-      id: SessionId,
-    ) {
-      const row = yield* sessions.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
-      const parent = yield* projects
-        .byId(row.projectId)
-        .pipe(Effect.mapError(() => new NotFound({ id })));
-      yield* guarded(
-        { userId, organizationId: parent.organizationId },
-        row.projectId,
-        id,
-        canSeeProject,
-      );
-      return row;
-    });
-
-    const session = Effect.fnUntraced(function* (id: SessionId) {
-      return yield* sessionAs(yield* caller, id);
-    });
-
-    const sessionView = Effect.fn("ProjectAccess.sessionView")(function* (id: SessionId) {
-      const actor = yield* caller;
-      const row = yield* sessions.viewById(id).pipe(Effect.mapError(() => new NotFound({ id })));
-      yield* guarded(actor, row.projectId, id, canSeeProject);
-      return row;
-    });
-
-    const process = Effect.fnUntraced(function* (id: SessionProcessId) {
-      const row = yield* processes.byId(id);
-      if (row === null) return yield* new NotFound({ id });
-      const parent = yield* session(row.sessionId).pipe(
-        Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id }))),
-      );
-      return { process: row, session: parent };
-    });
-
-    const service = Effect.fnUntraced(function* (id: ServiceId) {
-      const row = yield* services.byId(id);
-      if (row === null) return yield* new NotFound({ id });
-      const parent = yield* session(row.sessionId).pipe(
-        Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id }))),
-      );
-      return { service: row, session: parent };
-    });
-
-    const visibleProjectsOf = Effect.fn("ProjectAccess.visibleProjectsOf")(function* (
-      actor: Actor,
-    ) {
-      const found = yield* viewerOf(actor);
-      if (found === null) return [];
-      const rows = yield* projects.listForOrganization(found.organizationId);
-      return rows.filter((row) => canSeeProject(row, found));
-    });
-
-    const visibleProjects = Effect.fnUntraced(function* () {
-      return yield* visibleProjectsOf(yield* caller);
-    });
-
-    const filterByProject = Effect.fnUntraced(function* <
-      A extends { readonly projectId: ProjectId },
-    >(rows: ReadonlyArray<A>) {
-      if (rows.length === 0) return rows;
-      const visible = new Set<string>((yield* visibleProjects()).map((row) => row.id));
-      return rows.filter((row) => visible.has(row.projectId));
-    });
-
-    const requireOwner = Effect.fn("ProjectAccess.requireOwner")(function* (id: string) {
-      const found = yield* viewer();
-      if (found === null || found.role !== "owner") return yield* new NotFound({ id });
-      return found;
-    });
-
-    const requireOperator = Effect.fn("ProjectAccess.requireOperator")(function* (id: string) {
-      const current = yield* CurrentUser;
-      if (
-        accessKeyIdOf(current.credential) !== undefined ||
-        !(yield* roles.isOperator(current.user.id))
+      const sessionAs = Effect.fn("ProjectAccess.sessionAs")(function* (
+        actor: Actor,
+        id: SessionId,
       ) {
-        return yield* new NotFound({ id });
-      }
-    });
+        const row = yield* sessions.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
+        yield* guarded(actor, row.projectId, id, canSeeProject);
+        return row;
+      });
 
-    return {
-      viewer,
-      viewerOf,
-      project,
-      projectAs,
-      manageProject,
-      changeVisibility,
-      worktree,
-      change,
-      session,
-      sessionView,
-      sessionAs,
-      sessionAsMember,
-      process,
-      service,
-      visibleProjects,
-      visibleProjectsOf,
-      isOperator: roles.isOperator,
-      filterByProject,
-      requireOwner,
-      requireOperator,
-    };
-  }),
-);
+      const sessionAsMember = Effect.fn("ProjectAccess.sessionAsMember")(function* (
+        userId: string,
+        id: SessionId,
+      ) {
+        const row = yield* sessions.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
+        const parent = yield* projects
+          .byId(row.projectId)
+          .pipe(Effect.mapError(() => new NotFound({ id })));
+        yield* guarded(
+          { userId, organizationId: parent.organizationId },
+          row.projectId,
+          id,
+          canSeeProject,
+        );
+        return row;
+      });
+
+      const session = Effect.fnUntraced(function* (id: SessionId) {
+        return yield* sessionAs(yield* caller, id);
+      });
+
+      const sessionView = Effect.fn("ProjectAccess.sessionView")(function* (id: SessionId) {
+        const actor = yield* caller;
+        const row = yield* sessions.viewById(id).pipe(Effect.mapError(() => new NotFound({ id })));
+        yield* guarded(actor, row.projectId, id, canSeeProject);
+        return row;
+      });
+
+      const process = Effect.fnUntraced(function* (id: SessionProcessId) {
+        const row = yield* processes.byId(id);
+        if (row === null) return yield* new NotFound({ id });
+        const parent = yield* session(row.sessionId).pipe(
+          Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id }))),
+        );
+        return { process: row, session: parent };
+      });
+
+      const service = Effect.fnUntraced(function* (id: ServiceId) {
+        const row = yield* services.byId(id);
+        if (row === null) return yield* new NotFound({ id });
+        const parent = yield* session(row.sessionId).pipe(
+          Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id }))),
+        );
+        return { service: row, session: parent };
+      });
+
+      const visibleProjectsOf = Effect.fn("ProjectAccess.visibleProjectsOf")(function* (
+        actor: Actor,
+      ) {
+        const found = yield* viewerOf(actor);
+        if (found === null) return [];
+        const rows = yield* projects.listForOrganization(found.organizationId);
+        return rows.filter((row) => canSeeProject(row, found));
+      });
+
+      const visibleProjects = Effect.fnUntraced(function* () {
+        return yield* visibleProjectsOf(yield* caller);
+      });
+
+      const filterByProject = Effect.fnUntraced(function* <
+        A extends { readonly projectId: ProjectId },
+      >(rows: ReadonlyArray<A>) {
+        if (rows.length === 0) return rows;
+        const visible = new Set<string>((yield* visibleProjects()).map((row) => row.id));
+        return rows.filter((row) => visible.has(row.projectId));
+      });
+
+      const requireOwner = Effect.fn("ProjectAccess.requireOwner")(function* (id: string) {
+        const found = yield* viewer();
+        if (found === null || found.role !== "owner") return yield* new NotFound({ id });
+        return found;
+      });
+
+      const requireOperator = Effect.fn("ProjectAccess.requireOperator")(function* (id: string) {
+        const current = yield* CurrentUser;
+        if (
+          accessKeyIdOf(current.credential) !== undefined ||
+          !(yield* roles.isOperator(current.user.id))
+        ) {
+          return yield* new NotFound({ id });
+        }
+      });
+
+      return {
+        viewer,
+        viewerOf,
+        project,
+        projectAs,
+        manageProject,
+        changeVisibility,
+        worktree,
+        change,
+        session,
+        sessionView,
+        sessionAs,
+        sessionAsMember,
+        process,
+        service,
+        visibleProjects,
+        visibleProjectsOf,
+        isOperator: roles.isOperator,
+        filterByProject,
+        requireOwner,
+        requireOperator,
+      };
+    }),
+  );
+}
+
+const READS: ReadonlySet<string> = new Set(["GET", "HEAD"]);

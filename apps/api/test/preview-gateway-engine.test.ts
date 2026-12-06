@@ -5,7 +5,7 @@ import { PreviewId, PreviewLabel } from "@mend/domain";
 import type { Preview } from "@mend/domain/workbench";
 import { SealantPlatformError, SealantPrincipal } from "@mend/sealant";
 import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
-import { ResourceRuntimeNone, ServiceActions } from "@mend/sessions";
+import { ResourceRuntime, ServiceActions } from "@mend/sessions";
 import {
   makeMemoryCaptureStore,
   adapterLayer,
@@ -25,7 +25,7 @@ import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Layer, Schedule } from "effect";
 import { expect, it } from "vitest";
 
-import { PreviewTargetsLive } from "../src/preview-targets.ts";
+import { PreviewTargets } from "../src/preview-targets.ts";
 import { localForwards } from "./support/preview-forward.ts";
 import { APP_PORT, gatewayWorld, PREVIEWS, send } from "./support/preview-gateway-world.ts";
 
@@ -171,14 +171,14 @@ const stagePreview = (world: World, tmp: string) =>
     const gateway = yield* gatewayWorld({
       // Fresh: the engine built the forward adapter over its own platform in this memo map.
       forwards: Layer.fresh(forwards.layer),
-      targets: PreviewTargetsLive.pipe(
+      targets: PreviewTargets.layer.pipe(
         Layer.provide(previewsRepoOf(world)),
         Layer.provide(
           Layer.mergeAll(
             Layer.succeed(ServiceActions, engine.services),
             sessionRows,
             processRows,
-            ResourceRuntimeNone,
+            ResourceRuntime.layerNone,
           ),
         ),
       ),

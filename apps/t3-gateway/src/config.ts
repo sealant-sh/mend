@@ -31,7 +31,30 @@ export interface GatewayConfigShape {
 
 export class GatewayConfig extends Context.Service<GatewayConfig, GatewayConfigShape>()(
   "@mend/t3-gateway/GatewayConfig",
-) {}
+) {
+  /** `MEND_T3_GATEWAY_*` from the environment, each with its default. */
+  static readonly layer: Layer.Layer<GatewayConfig, Config.ConfigError> = Layer.effect(
+    GatewayConfig,
+    Effect.gen(function* () {
+      const mendUrl = yield* Config.URL("MEND_T3_GATEWAY_MEND_URL").pipe(
+        Config.withDefault(new URL(DEFAULT_MEND_URL)),
+      );
+      const host = yield* Config.NonEmptyString("MEND_T3_GATEWAY_HOST").pipe(
+        Config.withDefault(DEFAULT_HOST),
+      );
+      const port = yield* Config.Port("MEND_T3_GATEWAY_PORT").pipe(
+        Config.withDefault(DEFAULT_PORT),
+      );
+      const statePath = yield* Config.NonEmptyString("MEND_T3_GATEWAY_STATE_PATH").pipe(
+        Config.withDefault(yield* defaultStatePath),
+      );
+      const label = yield* Config.NonEmptyString("MEND_T3_GATEWAY_LABEL").pipe(
+        Config.withDefault(DEFAULT_LABEL),
+      );
+      return { mendUrl, host, port, statePath, label };
+    }),
+  );
+}
 
 export const DEFAULT_MEND_URL = "http://127.0.0.1:3101";
 export const DEFAULT_HOST = "127.0.0.1";
@@ -45,24 +68,3 @@ const defaultStatePath: Effect.Effect<string, Config.ConfigError> = Effect.gen(f
   );
   return join(stateHome, "mend", "t3-gateway", "state.sqlite");
 });
-
-/** `MEND_T3_GATEWAY_*` from the environment, each with its default. */
-export const GatewayConfigFromEnv: Layer.Layer<GatewayConfig, Config.ConfigError> = Layer.effect(
-  GatewayConfig,
-  Effect.gen(function* () {
-    const mendUrl = yield* Config.URL("MEND_T3_GATEWAY_MEND_URL").pipe(
-      Config.withDefault(new URL(DEFAULT_MEND_URL)),
-    );
-    const host = yield* Config.NonEmptyString("MEND_T3_GATEWAY_HOST").pipe(
-      Config.withDefault(DEFAULT_HOST),
-    );
-    const port = yield* Config.Port("MEND_T3_GATEWAY_PORT").pipe(Config.withDefault(DEFAULT_PORT));
-    const statePath = yield* Config.NonEmptyString("MEND_T3_GATEWAY_STATE_PATH").pipe(
-      Config.withDefault(yield* defaultStatePath),
-    );
-    const label = yield* Config.NonEmptyString("MEND_T3_GATEWAY_LABEL").pipe(
-      Config.withDefault(DEFAULT_LABEL),
-    );
-    return { mendUrl, host, port, statePath, label };
-  }),
-);

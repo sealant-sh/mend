@@ -22,7 +22,85 @@ export class TenancyConfig extends Context.Service<
      */
     readonly gate: Effect.Effect<ReadonlyArray<GateOutcome>>;
   }
->()("@mend/api/TenancyConfig") {}
+>()("@mend/api/TenancyConfig") {
+  /**
+   * Reads `MEND_TENANCY` (default `single` when nothing sets it; `mend server setup` and the Nix
+   * module declare `multi` on a fresh install) and refuses to build when the mode may not run against
+   * this database. Provided beneath the server and workers, so nothing serves before it passes.
+   */
+  static readonly layer: Layer.Layer<
+    TenancyConfig,
+    TenancyRefused | Config.ConfigError,
+    InstanceRolesRepo | UsersRepo | OrganizationsRepo
+  > = Layer.effect(
+    TenancyConfig,
+    Effect.gen(function* () {
+      const mode = yield* Config.schema(TenancyMode, "MEND_TENANCY").pipe(
+        Config.withDefault("single"),
+      );
+      const organizationCreation = yield* Config.schema(
+        OrganizationCreation,
+        "MEND_ORGANIZATION_CREATION",
+      ).pipe(Config.withDefault("operator" as const));
+      const serviceHosts = yield* Config.String("MEND_SERVICE_HOSTS").pipe(
+        Config.withDefault("127.0.0.1"),
+      );
+      const sourcePolicy = yield* Config.schema(
+        Schema.Literals(["operator", "tenant"]),
+        "MEND_SOURCE_POLICY",
+      ).pipe(Config.withDefault("operator" as const));
+      const transportBoundToOrigin = yield* Config.Boolean("MEND_GIT_TRANSPORT_BIND_ORIGIN").pipe(
+        Config.withDefault(true),
+      );
+      const captureRequireSizes = yield* Config.Boolean("MEND_CAPTURE_REQUIRE_SIZES").pipe(
+        Config.withDefault(false),
+      );
+      const blobStore = yield* Config.String("MEND_BLOB_STORE").pipe(Config.withDefault(""));
+      const sessionStore = yield* Config.schema(
+        Schema.Literals(["captured", "colocated"]),
+        "MEND_SESSION_STORE",
+      ).pipe(Config.withDefault("captured" as const));
+      // As apps/api/src/exposure.ts reads it; only `public` changes what the gate asks.
+      const publicExposure =
+        (yield* Config.String("MEND_EXPOSURE").pipe(Config.withDefault(""))) === "public";
+      const organizations = yield* OrganizationsRepo;
+      const roles = yield* InstanceRolesRepo;
+      const currentGate = roles.operatorCount().pipe(
+        Effect.map((operatorCount) =>
+          evaluateGate({
+            serviceHosts,
+            sourcePolicy,
+            transportBoundToOrigin,
+            captureRequireSizes,
+            blobStore,
+            sessionStore,
+            publicExposure,
+            operatorCount,
+          }),
+        ),
+      );
+      const gate = yield* currentGate;
+      const counts = {
+        organizations: yield* organizations.count(),
+        accounts: yield* (yield* UsersRepo).count(),
+      };
+      const refusal = tenancyRefusal(mode, counts, gate);
+      if (refusal !== null) return yield* new TenancyRefused({ message: refusal });
+      yield* Effect.logInfo("tenancy").pipe(
+        Effect.annotateLogs({
+          mode,
+          organizationCreation,
+          gate: gate.every((outcome) => outcome.ok) ? "passed" : "not passed",
+          failing: gate
+            .filter((outcome) => !outcome.ok)
+            .map((outcome) => outcome.id)
+            .join(","),
+        }),
+      );
+      return { mode, organizationCreation, gate: currentGate };
+    }),
+  );
+}
 
 export const OrganizationCreation = Schema.Literals(["anyone", "operator"]);
 export type OrganizationCreation = typeof OrganizationCreation.Type;
@@ -250,81 +328,3 @@ export const tenancyRefusal = (
   }
   return null;
 };
-
-/**
- * Reads `MEND_TENANCY` (default `single` when nothing sets it; `mend server setup` and the Nix
- * module declare `multi` on a fresh install) and refuses to build when the mode may not run against
- * this database. Provided beneath the server and workers, so nothing serves before it passes.
- */
-export const TenancyConfigLive: Layer.Layer<
-  TenancyConfig,
-  TenancyRefused | Config.ConfigError,
-  InstanceRolesRepo | UsersRepo | OrganizationsRepo
-> = Layer.effect(
-  TenancyConfig,
-  Effect.gen(function* () {
-    const mode = yield* Config.schema(TenancyMode, "MEND_TENANCY").pipe(
-      Config.withDefault("single"),
-    );
-    const organizationCreation = yield* Config.schema(
-      OrganizationCreation,
-      "MEND_ORGANIZATION_CREATION",
-    ).pipe(Config.withDefault("operator" as const));
-    const serviceHosts = yield* Config.String("MEND_SERVICE_HOSTS").pipe(
-      Config.withDefault("127.0.0.1"),
-    );
-    const sourcePolicy = yield* Config.schema(
-      Schema.Literals(["operator", "tenant"]),
-      "MEND_SOURCE_POLICY",
-    ).pipe(Config.withDefault("operator" as const));
-    const transportBoundToOrigin = yield* Config.Boolean("MEND_GIT_TRANSPORT_BIND_ORIGIN").pipe(
-      Config.withDefault(true),
-    );
-    const captureRequireSizes = yield* Config.Boolean("MEND_CAPTURE_REQUIRE_SIZES").pipe(
-      Config.withDefault(false),
-    );
-    const blobStore = yield* Config.String("MEND_BLOB_STORE").pipe(Config.withDefault(""));
-    const sessionStore = yield* Config.schema(
-      Schema.Literals(["captured", "colocated"]),
-      "MEND_SESSION_STORE",
-    ).pipe(Config.withDefault("captured" as const));
-    // As apps/api/src/exposure.ts reads it; only `public` changes what the gate asks.
-    const publicExposure =
-      (yield* Config.String("MEND_EXPOSURE").pipe(Config.withDefault(""))) === "public";
-    const organizations = yield* OrganizationsRepo;
-    const roles = yield* InstanceRolesRepo;
-    const currentGate = roles.operatorCount().pipe(
-      Effect.map((operatorCount) =>
-        evaluateGate({
-          serviceHosts,
-          sourcePolicy,
-          transportBoundToOrigin,
-          captureRequireSizes,
-          blobStore,
-          sessionStore,
-          publicExposure,
-          operatorCount,
-        }),
-      ),
-    );
-    const gate = yield* currentGate;
-    const counts = {
-      organizations: yield* organizations.count(),
-      accounts: yield* (yield* UsersRepo).count(),
-    };
-    const refusal = tenancyRefusal(mode, counts, gate);
-    if (refusal !== null) return yield* new TenancyRefused({ message: refusal });
-    yield* Effect.logInfo("tenancy").pipe(
-      Effect.annotateLogs({
-        mode,
-        organizationCreation,
-        gate: gate.every((outcome) => outcome.ok) ? "passed" : "not passed",
-        failing: gate
-          .filter((outcome) => !outcome.ok)
-          .map((outcome) => outcome.id)
-          .join(","),
-      }),
-    );
-    return { mode, organizationCreation, gate: currentGate };
-  }),
-);

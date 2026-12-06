@@ -24,7 +24,7 @@ export const redactingConsole = (target: Console.Console): Console.Console => ({
 });
 
 /** The server's console: `redactingConsole` over the process's own. */
-export const RedactingConsoleLive: Layer.Layer<never> = Layer.succeed(
+export const RedactingConsoleLayer: Layer.Layer<never> = Layer.succeed(
   Console.Console,
   redactingConsole(globalThis.console),
 );

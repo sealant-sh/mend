@@ -127,12 +127,6 @@ export interface GatewayThreadStateShape {
   ) => Effect.Effect<ReadonlyMap<string, string>, GatewayStateError>;
 }
 
-/** What the gateway keeps of each thread: its Mend session, turn ids, pull request links, removals, lifecycle, archive and visits. */
-export class GatewayThreadState extends Context.Service<
-  GatewayThreadState,
-  GatewayThreadStateShape
->()("@mend/t3-gateway/GatewayThreadState") {}
-
 export const makeGatewayThreadState: Effect.Effect<
   GatewayThreadStateShape,
   never,
@@ -491,5 +485,13 @@ export const makeGatewayThreadState: Effect.Effect<
   });
 });
 
-export const GatewayThreadStateLive: Layer.Layer<GatewayThreadState, never, GatewayDatabase> =
-  Layer.effect(GatewayThreadState, makeGatewayThreadState);
+/** What the gateway keeps of each thread: its Mend session, turn ids, pull request links, removals, lifecycle, archive and visits. */
+export class GatewayThreadState extends Context.Service<
+  GatewayThreadState,
+  GatewayThreadStateShape
+>()("@mend/t3-gateway/GatewayThreadState") {
+  static readonly layer: Layer.Layer<GatewayThreadState, never, GatewayDatabase> = Layer.effect(
+    GatewayThreadState,
+    makeGatewayThreadState,
+  );
+}

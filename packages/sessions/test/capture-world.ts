@@ -37,15 +37,10 @@ import {
 } from "@mend/store";
 import { Effect, Layer } from "effect";
 
-import {
-  type CaptureChannel,
-  CaptureChannelLive,
-  CaptureUploadPolicy,
-  CaptureUploadPolicyDefault,
-} from "../src/capture-channel.ts";
-import { CaptureRemotesLive } from "../src/capture-remotes.ts";
-import { type CaptureSources, CaptureSourcesLive } from "../src/capture-sources.ts";
-import { CaptureGitVerifierLive } from "../src/capture-verify.ts";
+import { CaptureChannel, CaptureUploadPolicy } from "../src/capture-channel.ts";
+import { CaptureRemotes } from "../src/capture-remotes.ts";
+import { CaptureSources } from "../src/capture-sources.ts";
+import { CaptureGitVerifier } from "../src/capture-verify.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { makeHistoryMemory } from "./session-history-memory.ts";
 
@@ -362,25 +357,25 @@ export const makeCaptureWorld = (
   // (nothing, unless a test hands `options.sources` its own repositories).
   const sources =
     options.sources ??
-    CaptureSourcesLive.pipe(
+    CaptureSources.layer.pipe(
       Layer.provide(Layer.mock(FoldersRepo, { listForProject: () => Effect.succeed([]) })),
       Layer.provide(Layer.mock(ReferencesRepo, { listForProject: () => Effect.succeed([]) })),
       Layer.provide(blobs),
     );
-  const channel = CaptureChannelLive.pipe(
-    Layer.provide(CaptureGitVerifierLive.pipe(Layer.provide(runner), Layer.provide(refs))),
+  const channel = CaptureChannel.layer.pipe(
+    Layer.provide(CaptureGitVerifier.layer.pipe(Layer.provide(runner), Layer.provide(refs))),
     Layer.provide(memory.layer),
     Layer.provide(blobs),
     Layer.provide(
       options.policy === undefined
-        ? CaptureUploadPolicyDefault
+        ? CaptureUploadPolicy.layerDefaults
         : Layer.effect(
             CaptureUploadPolicy,
             Effect.map(CaptureUploadPolicy, (defaults) => ({ ...defaults, ...options.policy })),
-          ).pipe(Layer.provide(CaptureUploadPolicyDefault)),
+          ).pipe(Layer.provide(CaptureUploadPolicy.layerDefaults)),
     ),
     Layer.provide(sources),
-    Layer.provide(CaptureRemotesLive.pipe(Layer.provide(projectsFor(project)))),
+    Layer.provide(CaptureRemotes.layer.pipe(Layer.provide(projectsFor(project)))),
   );
   const history = makeHistoryMemory();
   const layer = Layer.mergeAll(

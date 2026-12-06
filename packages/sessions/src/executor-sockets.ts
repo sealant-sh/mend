@@ -8,7 +8,7 @@ import * as path from "node:path";
 import { SessionChannelTokensRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { BlobStoreConfig, pathExists, presignedObjectOrigin } from "@mend/store";
-import { Config, Effect, Layer, Option, Schema, type Scope } from "effect";
+import { Config, Effect, Layer, Schema, type Scope } from "effect";
 import * as Context from "effect/Context";
 
 import {
@@ -366,6 +366,15 @@ export class ExecutorScopeError extends Schema.TaggedError<ExecutorScopeError>()
   { message: Schema.String },
 ) {}
 
+/** The sockets in `root`'s scopes (a test names a directory of its own). */
+export const executorSocketsAt = (
+  root: string,
+): Layer.Layer<
+  ExecutorSockets,
+  never,
+  SessionChannelRegistry | SessionChannelTokensRepo | BlobStoreConfig
+> => Layer.effect(ExecutorSockets, makeExecutorSockets(root));
+
 export class ExecutorSockets extends Context.Service<
   ExecutorSockets,
   {
@@ -380,7 +389,20 @@ export class ExecutorSockets extends Context.Service<
     /** Close the executor's sockets and remove their files. Idempotent. */
     readonly unbind: (scope: string) => Effect.Effect<void>;
   }
->()("@mend/sessions/ExecutorSockets") {}
+>()("@mend/sessions/ExecutorSockets") {
+  /** The sockets in `MEND_EXECUTOR_CONTROL_ROOT`, else where Mend's container mounts `mend-control`. */
+  static readonly layer: Layer.Layer<
+    ExecutorSockets,
+    never,
+    SessionChannelRegistry | SessionChannelTokensRepo | BlobStoreConfig
+  > = Layer.unwrap(
+    Config.String("MEND_EXECUTOR_CONTROL_ROOT").pipe(
+      Config.withDefault(EXECUTOR_CONTROL_ROOT_DEFAULT),
+      Effect.orElseSucceed(() => EXECUTOR_CONTROL_ROOT_DEFAULT),
+      Effect.map(executorSocketsAt),
+    ),
+  );
+}
 
 /**
  * The executor sockets a launch binds, or null where Mend does not serve the control root
@@ -470,7 +492,7 @@ const listen = (server: net.Server, socketPath: string): Promise<void> =>
     });
   });
 
-const makeExecutorSockets = (
+export const makeExecutorSockets = (
   root: string,
 ): Effect.Effect<
   ExecutorSockets["Service"],
@@ -804,45 +826,3 @@ const readJson = (request: http.IncomingMessage): Promise<unknown> =>
     });
     request.on("error", () => settle({}));
   });
-
-/** The sockets in `root`'s scopes (a test names a directory of its own). */
-export const executorSocketsAt = (
-  root: string,
-): Layer.Layer<
-  ExecutorSockets,
-  never,
-  SessionChannelRegistry | SessionChannelTokensRepo | BlobStoreConfig
-> => Layer.effect(ExecutorSockets, makeExecutorSockets(root));
-
-/** The sockets in `MEND_EXECUTOR_CONTROL_ROOT`, else where Mend's container mounts `mend-control`. */
-export const ExecutorSocketsLive: Layer.Layer<
-  ExecutorSockets,
-  never,
-  SessionChannelRegistry | SessionChannelTokensRepo | BlobStoreConfig
-> = Layer.unwrap(
-  Config.String("MEND_EXECUTOR_CONTROL_ROOT").pipe(
-    Config.withDefault(EXECUTOR_CONTROL_ROOT_DEFAULT),
-    Effect.orElseSucceed(() => EXECUTOR_CONTROL_ROOT_DEFAULT),
-    Effect.map(executorSocketsAt),
-  ),
-);
-
-/**
- * The executor sockets launches bind, where Mend serves the control root: the bundle names it
- * (`MEND_EXECUTOR_CONTROL_ROOT`, the `mend-control` volume Mend shares with sealant's worker).
- * Unset, launches bind none (`LaunchExecutorSockets` reads null) and reach Mend over the network.
- */
-export const LaunchExecutorSocketsFromEnv: Layer.Layer<
-  never,
-  never,
-  SessionChannelRegistry | SessionChannelTokensRepo | BlobStoreConfig
-> = Layer.unwrap(
-  Config.option(Config.String("MEND_EXECUTOR_CONTROL_ROOT")).pipe(
-    Effect.orElseSucceed(() => Option.none<string>()),
-    Effect.map((root) =>
-      Option.isNone(root) || root.value.trim() === ""
-        ? Layer.empty
-        : Layer.effect(LaunchExecutorSockets, makeExecutorSockets(root.value.trim())),
-    ),
-  ),
-);

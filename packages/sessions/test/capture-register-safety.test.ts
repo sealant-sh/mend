@@ -28,17 +28,15 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import {
   CaptureChannel,
-  CaptureChannelLive,
   MANIFEST_FEATURES,
   CaptureUploadPolicy,
-  CaptureUploadPolicyDefault,
   dispatchCaptureRoute,
   resolveCaptureUploadPolicy,
   type SessionCaptureApi,
 } from "../src/capture-channel.ts";
-import { CaptureRemotesOff } from "../src/capture-remotes.ts";
-import { CaptureSourcesOff } from "../src/capture-sources.ts";
-import { CaptureGitVerifier, CaptureGitVerifierOff } from "../src/capture-verify.ts";
+import { CaptureRemotes } from "../src/capture-remotes.ts";
+import { CaptureSources } from "../src/capture-sources.ts";
+import { CaptureGitVerifier } from "../src/capture-verify.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 
 /**
@@ -100,19 +98,19 @@ const plainTree: Readonly<Record<string, WorktreeTreeKind>> = {
 
 const worldOf = (
   manifestFormat: 1 | 2 = 2,
-  verifier: Layer.Layer<CaptureGitVerifier> = CaptureGitVerifierOff,
+  verifier: Layer.Layer<CaptureGitVerifier> = CaptureGitVerifier.layerOff,
 ) => {
   const memory = makeMemoryCaptureStore();
   const blobs = BlobStore.layerFs(freshDir("blobs"));
-  const channel = CaptureChannelLive.pipe(
+  const channel = CaptureChannel.layer.pipe(
     Layer.provide(memory.layer),
     Layer.provide(blobs),
     Layer.provide(verifier),
-    Layer.provide(CaptureSourcesOff),
-    Layer.provide(CaptureRemotesOff),
+    Layer.provide(CaptureSources.layerOff),
+    Layer.provide(CaptureRemotes.layerOff),
     Layer.provide(
       manifestFormat === 2
-        ? CaptureUploadPolicyDefault
+        ? CaptureUploadPolicy.layerDefaults
         : Layer.succeed(CaptureUploadPolicy, {
             ...resolveCaptureUploadPolicy({}),
             manifestFormat,
@@ -570,7 +568,7 @@ const registerOnce = async (
 ) => {
   const world = worldOf(
     2,
-    tree.tracked === null ? CaptureGitVerifierOff : verifierObserving(tree.tracked),
+    tree.tracked === null ? CaptureGitVerifier.layerOff : verifierObserving(tree.tracked),
   );
   const built = buildManifest({
     worktreeId: wt,
@@ -1005,7 +1003,7 @@ describe("capture.register records a completed final flush on the chain (cross-r
   it("registers the capture but seals nothing over a git section Mend did not observe verify (review 3 #18)", async () => {
     const result = await sealedRegister(
       { complete: true, epoch: 1, executor: "executor" },
-      { verifier: CaptureGitVerifierOff },
+      { verifier: CaptureGitVerifier.layerOff },
     );
     expect(result.said).toBe("ok");
     expect(result.head).toBe(result.id);

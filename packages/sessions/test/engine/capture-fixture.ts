@@ -23,6 +23,7 @@ import {
   SessionProcess,
   SessionRun,
 } from "@mend/domain/workbench";
+import type { SealantPlatformServices } from "@mend/sealant";
 import { type CaptureCompletionSeal, CaptureSeals } from "@mend/sessions";
 import {
   type CaptureKind,
@@ -445,7 +446,7 @@ export const lifecycleLayer = (
     readonly execCalls?: ReadonlyArray<string>[];
     readonly captureOps?: Parameters<typeof sealantLaunchLayer>[11];
   } = {},
-) =>
+): Layer.Layer<SealantPlatformServices> =>
   sealantLaunchLayer(
     created,
     undefined,

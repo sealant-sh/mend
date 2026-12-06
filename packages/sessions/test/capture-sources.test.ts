@@ -11,7 +11,7 @@ import { captureSourceKey, BlobStore } from "@mend/store";
 import { Effect, Layer } from "effect";
 import { afterAll, describe, expect, it } from "vitest";
 
-import { CaptureSources, CaptureSourcesLive, MAX_SOURCE_BYTES } from "../src/capture-sources.ts";
+import { CaptureSources, MAX_SOURCE_BYTES } from "../src/capture-sources.ts";
 
 const PROJECT = ProjectId.make("proj-sources");
 const WORKTREE = WorktreeId.make("wt-sources");
@@ -65,7 +65,7 @@ const published = (
       return yield* sources.forProject(PROJECT, WORKTREE, EPOCH);
     }).pipe(
       Effect.provide(
-        CaptureSourcesLive.pipe(
+        CaptureSources.layer.pipe(
           Layer.provide(Layer.mock(FoldersRepo, { listForProject: () => Effect.succeed(folders) })),
           Layer.provide(
             Layer.mock(ReferencesRepo, { listForProject: () => Effect.succeed(references) }),

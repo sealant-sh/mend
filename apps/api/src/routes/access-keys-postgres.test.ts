@@ -66,7 +66,7 @@ import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { workspaceRuntimesReportOf } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
-  ResourceStatusReadsNone,
+  ResourceStatusReads,
   WorktreeReads,
   LaunchActions,
   MaintenanceActions,
@@ -96,26 +96,26 @@ import { HttpApi, HttpApiBuilder, HttpApiEndpoint, HttpApiGroup } from "effect/h
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
-import { ProjectAccessLive } from "../access.ts";
-import { AdoptionsLive } from "../adoptions.ts";
+import { ProjectAccess } from "../access.ts";
+import { Adoptions } from "../adoptions.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { ConnectionRegistry } from "../connections.ts";
 import { errorBoundary } from "../error-boundary.ts";
 import { GithubIdentity } from "../github-identity.ts";
-import { MemberRemovalLive } from "../member-removal.ts";
-import { ProjectCreationLive } from "../project-creation.ts";
-import { RemovalFenceLive } from "../removal-refusal.ts";
+import { MemberRemoval } from "../member-removal.ts";
+import { ProjectCreation } from "../project-creation.ts";
+import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { Removal, RemovedProjects } from "../removal.ts";
-import { SessionSteering, SessionSteeringLive } from "../session-steering.ts";
+import { SessionSteering } from "../session-steering.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
-import { AccessKeysGroupLive } from "./access-keys.ts";
-import { AuthMiddlewareLive } from "./api-live.ts";
-import { DevicePairingLive } from "./devices.ts";
+import { AccessKeysHandlers } from "./access-keys.ts";
+import { AuthMiddlewareLayer } from "./api-live.ts";
+import { DevicePairingHandlers } from "./devices.ts";
 import { Gh } from "./github.ts";
-import { AccountOrganizationsGroupLive, OrganizationGroupLive } from "./organization.ts";
+import { AccountOrganizationsHandlers, OrganizationHandlers } from "./organization.ts";
 import { isUpgradeCaller, resolveUpgradeCaller } from "./upgrade-tickets.ts";
-import { ProjectsGroupLive } from "./workbench.ts";
+import { ProjectsHandlers } from "./workbench.ts";
 
 /**
  * Access keys (docs/adr/0023-access-keys.md) as an automation uses them: minted over HTTP by a
@@ -180,7 +180,7 @@ const unused = Layer.mergeAll(
   Layer.mock(MendKeys, {}),
   Layer.mock(ServiceForwardsRepo, {}),
   Layer.mock(ResourcesRepo, {}),
-  ResourceStatusReadsNone,
+  ResourceStatusReads.layerNone,
   Layer.mergeAll(
     Layer.mock(LaunchActions, {
       launchUnderWay: () => false,
@@ -232,12 +232,12 @@ const authLayer = Auth.layer.pipe(
 );
 const dependencies = Layer.mergeAll(
   Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
-  SessionSteeringLive,
-  ProjectCreationLive,
-  AdoptionsLive.pipe(Layer.provide(EventPublisher.layer)),
-  MemberRemovalLive,
+  SessionSteering.layer,
+  ProjectCreation.layer,
+  Adoptions.layer.pipe(Layer.provide(EventPublisher.layer)),
+  MemberRemoval.layer,
 ).pipe(
-  Layer.provideMerge(ProjectAccessLive),
+  Layer.provideMerge(ProjectAccess.layer),
   Layer.provideMerge(
     Layer.mergeAll(
       repos,
@@ -273,7 +273,7 @@ const testApi = HttpApi.make("mend")
   .add(accountOrganizationsGroup)
   .middleware(RemovalFence)
   .prefix("/api");
-const SteeringGroupLive = HttpApiBuilder.group(testApi, "steering", (handlers) =>
+const SteeringHandlers = HttpApiBuilder.group(testApi, "steering", (handlers) =>
   handlers.handle("steer", ({ params }) =>
     Effect.gen(function* () {
       yield* (yield* SessionSteering).session(params.id);
@@ -284,16 +284,16 @@ const api = Layer.mergeAll(
   HttpApiBuilder.layer(testApi).pipe(
     Layer.provide(
       Layer.mergeAll(
-        AccessKeysGroupLive,
-        DevicePairingLive,
-        ProjectsGroupLive,
-        SteeringGroupLive,
-        OrganizationGroupLive,
-        AccountOrganizationsGroupLive,
+        AccessKeysHandlers,
+        DevicePairingHandlers,
+        ProjectsHandlers,
+        SteeringHandlers,
+        OrganizationHandlers,
+        AccountOrganizationsHandlers,
       ),
     ),
-    Layer.provide(AuthMiddlewareLive),
-    Layer.provide(RemovalFenceLive),
+    Layer.provide(AuthMiddlewareLayer),
+    Layer.provide(RemovalFenceLayer),
   ),
   errorBoundary({ mode: "redacted" }),
 ).pipe(Layer.provide(HttpServer.layerServices));

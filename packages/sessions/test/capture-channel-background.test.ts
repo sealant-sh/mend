@@ -10,15 +10,11 @@ import { Deferred, Effect, Exit, FiberSet, Layer, Logger, LogLevel, Scope } from
 import * as Context from "effect/Context";
 import { afterAll, describe, expect, it } from "vitest";
 
-import {
-  CaptureChannel,
-  CaptureChannelLive,
-  CaptureUploadPolicyDefault,
-} from "../src/capture-channel.ts";
+import { CaptureChannel, CaptureUploadPolicy } from "../src/capture-channel.ts";
 import { makeSealJobs, type SealVerdict } from "../src/capture-channel/seal-jobs.ts";
-import { CaptureRemotesOff } from "../src/capture-remotes.ts";
-import { CaptureSourcesOff } from "../src/capture-sources.ts";
-import { CaptureGitVerifierOff } from "../src/capture-verify.ts";
+import { CaptureRemotes } from "../src/capture-remotes.ts";
+import { CaptureSources } from "../src/capture-sources.ts";
+import { CaptureGitVerifier } from "../src/capture-verify.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 
 /**
@@ -112,13 +108,13 @@ const channelWorld = (fault: ReadFault) => {
           : store.get(key),
     })),
   ).pipe(Layer.provide(BlobStore.layerFs(root)));
-  const channel = CaptureChannelLive.pipe(
+  const channel = CaptureChannel.layer.pipe(
     Layer.provide(memory.layer),
     Layer.provide(faulty),
-    Layer.provide(CaptureGitVerifierOff),
-    Layer.provide(CaptureSourcesOff),
-    Layer.provide(CaptureRemotesOff),
-    Layer.provide(CaptureUploadPolicyDefault),
+    Layer.provide(CaptureGitVerifier.layerOff),
+    Layer.provide(CaptureSources.layerOff),
+    Layer.provide(CaptureRemotes.layerOff),
+    Layer.provide(CaptureUploadPolicy.layerDefaults),
   );
   return { channel, outside: Layer.merge(memory.layer, BlobStore.layerFs(root)) };
 };

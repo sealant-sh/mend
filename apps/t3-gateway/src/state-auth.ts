@@ -36,11 +36,6 @@ export interface GatewayAuthStateShape {
   ) => Effect.Effect<void, GatewayStateError>;
 }
 
-/** The bearer sessions a client signs in with, and the environment id a client keys its saved environment by. */
-export class GatewayAuthState extends Context.Service<GatewayAuthState, GatewayAuthStateShape>()(
-  "@mend/t3-gateway/GatewayAuthState",
-) {}
-
 export const makeGatewayAuthState: Effect.Effect<GatewayAuthStateShape, never, GatewayDatabase> =
   Effect.gen(function* () {
     const { environmentId, database, run } = yield* GatewayDatabase;
@@ -113,5 +108,12 @@ export const makeGatewayAuthState: Effect.Effect<GatewayAuthStateShape, never, G
     });
   });
 
-export const GatewayAuthStateLive: Layer.Layer<GatewayAuthState, never, GatewayDatabase> =
-  Layer.effect(GatewayAuthState, makeGatewayAuthState);
+/** The bearer sessions a client signs in with, and the environment id a client keys its saved environment by. */
+export class GatewayAuthState extends Context.Service<GatewayAuthState, GatewayAuthStateShape>()(
+  "@mend/t3-gateway/GatewayAuthState",
+) {
+  static readonly layer: Layer.Layer<GatewayAuthState, never, GatewayDatabase> = Layer.effect(
+    GatewayAuthState,
+    makeGatewayAuthState,
+  );
+}

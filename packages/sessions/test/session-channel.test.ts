@@ -15,15 +15,12 @@ import { frame, makeFrameFeed } from "../src/git-transport.ts";
 import { makeScreenPasswords } from "../src/screen/passwords.ts";
 import {
   SessionChannelNetworkHost,
-  SessionChannelNetworkHostLive,
   SessionChannelRegistry,
-  SessionChannelRegistryLive,
   parseChannelCredentials,
 } from "../src/session-channel.ts";
 import {
   type AgentHookOutcome,
   SessionSocketHost,
-  SessionSocketHostLive,
   type SessionSocketApi,
 } from "../src/session-socket.ts";
 import type { WorkspaceLandOutcome } from "../src/workspace-git-hooks.ts";
@@ -144,7 +141,7 @@ const layers = (
   tokensLayer: Layer.Layer<SessionChannelTokensRepo> = SessionChannelTokensRepo.layerMemory,
   sessionStore: "colocated" | "captured" = "colocated",
 ) => {
-  const registry = SessionChannelRegistryLive;
+  const registry = SessionChannelRegistry.layer;
   const deployment = Layer.succeed(DeploymentConfig, {
     mode,
     sessionEndpoint: endpoint,
@@ -152,12 +149,12 @@ const layers = (
   });
   const store = StoreConfig.layerFor(storeRoot);
   const tokens = tokensLayer;
-  const socketHost = SessionSocketHostLive.pipe(
+  const socketHost = SessionSocketHost.layer.pipe(
     Layer.provide(store),
     Layer.provide(deployment),
     Layer.provide(registry),
   );
-  const network = SessionChannelNetworkHostLive.pipe(
+  const network = SessionChannelNetworkHost.layer.pipe(
     Layer.provide(deployment),
     Layer.provide(registry),
     Layer.provide(tokens),

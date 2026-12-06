@@ -26,7 +26,7 @@ import { GatewayAuth, type AuthenticatedBearer } from "./auth.ts";
 import { GatewayEnvironment } from "./environment.ts";
 import { authInvalid, internal } from "./http-errors.ts";
 import { Projections } from "./hub.ts";
-import { RpcScopeAuthorizationLive } from "./rpc-scopes.ts";
+import { RpcScopeAuthorizationLayer } from "./rpc-scopes.ts";
 import { GatewayRpcHandlers } from "./rpc.ts";
 import { SocketBearer } from "./socket-bearer.ts";
 import { WebSocketTickets } from "./tickets.ts";
@@ -97,10 +97,10 @@ export const hasCompatibleOrchestrationProtocol = (url: URL): boolean =>
  * Built once per socket, over the `SocketBearer` the route provides.
  */
 const SocketRpcLayer: Layer.Layer<
-  Layer.Success<typeof GatewayRpcHandlers> | Layer.Success<typeof RpcScopeAuthorizationLive>,
+  Layer.Success<typeof GatewayRpcHandlers> | Layer.Success<typeof RpcScopeAuthorizationLayer>,
   never,
   GatewayEnvironment | AssetUrls | AttachmentUploads | SocketBearer
-> = Layer.merge(GatewayRpcHandlers, RpcScopeAuthorizationLive);
+> = Layer.merge(GatewayRpcHandlers, RpcScopeAuthorizationLayer);
 
 /** t3code's answer to a client without the protocol parameter: 426 and what it needs. */
 const protocolIncompatible = () =>
@@ -113,7 +113,7 @@ const protocolIncompatible = () =>
     { status: 426 },
   );
 
-export const WebSocketRouteLive: Layer.Layer<
+export const WebSocketRouteLayer: Layer.Layer<
   never,
   never,
   | HttpRouter.HttpRouter

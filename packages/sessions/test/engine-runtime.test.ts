@@ -29,7 +29,7 @@ import { describe, expect, it } from "vitest";
 
 import { installScript } from "../src/dependency-cache.ts";
 import { DOTFILES_NOT_ON_BOAT_SHARED } from "../src/person-deliveries.ts";
-import { ResourceRuntime, ResourceRuntimeNone } from "../src/resources/runtime.ts";
+import { ResourceRuntime } from "../src/resources/runtime.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import {
   failureText,
@@ -373,7 +373,7 @@ describe("the server's session runtime choice", () => {
             const none = yield* ResourceRuntime;
             return { ...none, bindsAny: () => Effect.sync(() => bindings.present) };
           }),
-        ).pipe(Layer.provide(ResourceRuntimeNone));
+        ).pipe(Layer.provide(ResourceRuntime.layerNone));
         await withEngine(
           (world, tmp) =>
             Effect.gen(function* () {

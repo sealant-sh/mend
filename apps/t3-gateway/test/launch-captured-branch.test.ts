@@ -4,7 +4,7 @@ import * as path from "node:path";
 import { CaptureChainsRepo, StoreRefsRepo } from "@mend/db";
 import { Sha } from "@mend/domain";
 import { Worktree } from "@mend/domain/workbench";
-import { SessionRepository, SessionRepositoryCapturedLive, startFromBase } from "@mend/sessions";
+import { SessionRepository, SessionRepositoryCapturedLayer, startFromBase } from "@mend/sessions";
 import { makeCaptureWorld, newWorktreeId, sh, worktreeRowFor } from "@mend/sessions/testing";
 import { git, INDEX_TREE_REF, packIdxKeyOf, sha256Hex, WORKTREE_TREE_REF } from "@mend/store";
 import { buildManifest, uploadObjects } from "@mend/store/testing";
@@ -63,7 +63,7 @@ describe("native launch from a captured branch", () => {
           const runtime = ManagedRuntime.make(
             Layer.mergeAll(
               world.layer,
-              SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
+              SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
             ),
           );
           yield* Effect.addFinalizer(() => Effect.promise(() => runtime.dispose()));

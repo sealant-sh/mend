@@ -1,7 +1,5 @@
 import { createHash, randomBytes } from "node:crypto";
-import { IncomingMessage } from "node:http";
 
-import * as NodeStream from "@effect/platform-node/NodeStream";
 import {
   AuthOrchestrationOperateScope,
   type AttachmentCreateUploadUrlInput,
@@ -9,14 +7,13 @@ import {
   type AuthSessionId,
 } from "@mend/t3-contracts";
 import { Clock, Context, Duration, Effect, Layer, Schema, Stream } from "effect";
-import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { makeAdmission } from "./admission.ts";
 import { GatewayAuth } from "./auth.ts";
 import { Projections } from "./hub.ts";
 import { MEND_IMAGE_MAX_BYTES, newAttachmentId } from "./images.ts";
 
-const UPLOAD_PREFIX = "/api/attachments/upload";
+export const UPLOAD_PREFIX = "/api/attachments/upload";
 /** URLs are transient capabilities; a restart asks the client to mint another one. */
 export const IMAGE_UPLOAD_URL_TTL_MS = 5 * 60_000;
 const MAX_GRANTS = 1024;
@@ -27,39 +24,6 @@ export class ImageUploadRefused extends Schema.TaggedError<ImageUploadRefused>()
   "ImageUploadRefused",
   { status: Schema.Number, message: Schema.String },
 ) {}
-
-/** Owns bounded, single-use upload capabilities. Completed images belong to the person's hub. */
-export class AttachmentUploads extends Context.Service<
-  AttachmentUploads,
-  {
-    readonly issue: (
-      sessionId: AuthSessionId,
-      input: AttachmentCreateUploadUrlInput,
-    ) => Effect.Effect<AttachmentCreateUploadUrlResult, ImageUploadRefused>;
-    readonly receive: (
-      token: string,
-      contentType: string | undefined,
-      body: Stream.Stream<Uint8Array, ImageUploadRefused>,
-    ) => Effect.Effect<void, ImageUploadRefused>;
-    readonly remove: (
-      sessionId: AuthSessionId,
-      attachmentId: string,
-    ) => Effect.Effect<void, ImageUploadRefused>;
-  }
->()("@mend/t3-gateway/AttachmentUploads") {}
-
-type Grant = {
-  readonly sessionId: AuthSessionId;
-  readonly person: string;
-  readonly attachmentId: string;
-  readonly name: string;
-  readonly mimeType: string;
-  readonly sizeBytes: number;
-  readonly expiresAt: number;
-  cancelled: boolean;
-};
-
-const refused = (status: number, message: string) => new ImageUploadRefused({ status, message });
 
 const make: Effect.Effect<AttachmentUploads["Service"], never, GatewayAuth | Projections> =
   Effect.gen(function* () {
@@ -235,55 +199,38 @@ const make: Effect.Effect<AttachmentUploads["Service"], never, GatewayAuth | Pro
     return AttachmentUploads.of({ issue, receive, remove });
   });
 
-export const AttachmentUploadsLive: Layer.Layer<
+/** Owns bounded, single-use upload capabilities. Completed images belong to the person's hub. */
+export class AttachmentUploads extends Context.Service<
   AttachmentUploads,
-  never,
-  GatewayAuth | Projections
-> = Layer.effect(AttachmentUploads, make);
+  {
+    readonly issue: (
+      sessionId: AuthSessionId,
+      input: AttachmentCreateUploadUrlInput,
+    ) => Effect.Effect<AttachmentCreateUploadUrlResult, ImageUploadRefused>;
+    readonly receive: (
+      token: string,
+      contentType: string | undefined,
+      body: Stream.Stream<Uint8Array, ImageUploadRefused>,
+    ) => Effect.Effect<void, ImageUploadRefused>;
+    readonly remove: (
+      sessionId: AuthSessionId,
+      attachmentId: string,
+    ) => Effect.Effect<void, ImageUploadRefused>;
+  }
+>()("@mend/t3-gateway/AttachmentUploads") {
+  static readonly layer: Layer.Layer<AttachmentUploads, never, GatewayAuth | Projections> =
+    Layer.effect(AttachmentUploads, make);
+}
 
-/** The desktop and web clients POST raw image bytes without a bearer to the minted capability. */
-export const AttachmentUploadRouteLive: Layer.Layer<
-  never,
-  never,
-  HttpRouter.HttpRouter | AttachmentUploads
-> = Layer.unwrap(
-  Effect.gen(function* () {
-    const uploads = yield* AttachmentUploads;
-    return HttpRouter.add(
-      "POST",
-      `${UPLOAD_PREFIX}/:token`,
-      Effect.gen(function* () {
-        const request = yield* HttpServerRequest.HttpServerRequest;
-        const { token = "" } = yield* HttpRouter.params;
-        const readFailure = () =>
-          refused(400, "The image upload could not be read. Retry the upload.");
-        const source = request.source;
-        // The default Node request stream destroys its socket when a size check stops reading.
-        // Leave it open until the HTTP refusal has been sent, then close the connection.
-        const body =
-          source instanceof IncomingMessage
-            ? NodeStream.fromReadable<Uint8Array, ImageUploadRefused>({
-                evaluate: () => source,
-                closeOnDone: false,
-                chunkSize: 64 * 1024,
-                onError: readFailure,
-              })
-            : request.stream.pipe(Stream.mapError(readFailure));
-        yield* uploads.receive(token, request.headers["content-type"], body);
-        return HttpServerResponse.empty({ status: 204, headers: { "cache-control": "no-store" } });
-      }).pipe(
-        Effect.catchTag("ImageUploadRefused", (error) =>
-          Effect.succeed(
-            HttpServerResponse.jsonUnsafe(
-              { error: error.message },
-              {
-                status: error.status,
-                headers: { "cache-control": "no-store", connection: "close" },
-              },
-            ),
-          ),
-        ),
-      ),
-    );
-  }),
-);
+type Grant = {
+  readonly sessionId: AuthSessionId;
+  readonly person: string;
+  readonly attachmentId: string;
+  readonly name: string;
+  readonly mimeType: string;
+  readonly sizeBytes: number;
+  readonly expiresAt: number;
+  cancelled: boolean;
+};
+
+const refused = (status: number, message: string) => new ImageUploadRefused({ status, message });

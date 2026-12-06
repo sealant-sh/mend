@@ -58,7 +58,7 @@ const importFiles = (projectId: ProjectId, payload: AgentMemoryImport, dryRun: b
     });
   });
 
-export const AgentMemoryGroupLive = HttpApiBuilder.group(MendApi, "agentMemory", (handlers) =>
+export const AgentMemoryHandlers = HttpApiBuilder.group(MendApi, "agentMemory", (handlers) =>
   handlers
     .handle("list", ({ params }) =>
       Effect.gen(function* () {

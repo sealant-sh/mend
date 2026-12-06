@@ -14,7 +14,7 @@ import { GatewayConfig } from "../src/config.ts";
 import { gateDeviceCalls } from "../src/device-gate.ts";
 import { makeGatewayEnvironment } from "../src/environment.ts";
 import { makePersonHub } from "../src/hub.ts";
-import { MendClientsLive } from "../src/mend-clients.ts";
+import { MendClientsLayer } from "../src/mend-clients.ts";
 import type { MendProject } from "../src/mend-workbench.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
 import { inlineFindParser } from "./support/find-parser.ts";
@@ -98,7 +98,7 @@ const fixture = Effect.gen(function* () {
   );
   const live = yield* mendClient.pipe(
     Effect.provide(
-      MendClientsLive.pipe(
+      MendClientsLayer.pipe(
         Layer.provide(Layer.succeed(HttpClient.HttpClient, http)),
         Layer.provide(
           Layer.succeed(GatewayConfig, {

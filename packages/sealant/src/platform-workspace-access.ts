@@ -60,7 +60,7 @@ export interface SealantWorkspaceAccessShape {
 
 /**
  * What a workspace holds for the people in it: their logins and homes, their dotfiles, its network policy and the access sealant brokers. Every call about a workspace is made as the person who created it, for whoever may work in
- * it (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`).
+ * it (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`).
  */
 export class SealantWorkspaceAccess extends Context.Service<
   SealantWorkspaceAccess,
@@ -69,7 +69,7 @@ export class SealantWorkspaceAccess extends Context.Service<
 
 /**
  * `SealantWorkspaceAccess` as the principal in context and nothing more (principal.ts). Only the rule's own
- * layer (`SealantPlatformByWorkspaceCreator`, in `@mend/sessions`) reads it.
+ * layer (`SealantPlatformByWorkspaceCreatorLayer`, in `@mend/sessions`) reads it.
  */
 export class PrincipalSealantWorkspaceAccess extends Context.Service<
   PrincipalSealantWorkspaceAccess,

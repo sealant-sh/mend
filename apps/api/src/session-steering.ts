@@ -205,143 +205,143 @@ export class SessionSteering extends Context.Service<
       CurrentUser
     >;
   }
->()("@mend/api/SessionSteering") {}
+>()("@mend/api/SessionSteering") {
+  static readonly layer: Layer.Layer<
+    SessionSteering,
+    never,
+    | ProjectAccess
+    | ServicesRepo
+    | SessionsRepo
+    | ConversationRequestsRepo
+    | ConversationTurnsRepo
+    | ProjectsRepo
+    | SessionProcessesRepo
+  > = Layer.effect(
+    SessionSteering,
+    Effect.gen(function* () {
+      const conversationTurns = yield* ConversationTurnsRepo;
+      const conversationRequests = yield* ConversationRequestsRepo;
+      const processes = yield* SessionProcessesRepo;
+      const services = yield* ServicesRepo;
+      const access = yield* ProjectAccess;
+      const projects = yield* ProjectsRepo;
+      const sessions = yield* SessionsRepo;
 
-export const SessionSteeringLive: Layer.Layer<
-  SessionSteering,
-  never,
-  | ProjectAccess
-  | ServicesRepo
-  | SessionsRepo
-  | ConversationRequestsRepo
-  | ConversationTurnsRepo
-  | ProjectsRepo
-  | SessionProcessesRepo
-> = Layer.effect(
-  SessionSteering,
-  Effect.gen(function* () {
-    const conversationTurns = yield* ConversationTurnsRepo;
-    const conversationRequests = yield* ConversationRequestsRepo;
-    const processes = yield* SessionProcessesRepo;
-    const services = yield* ServicesRepo;
-    const access = yield* ProjectAccess;
-    const projects = yield* ProjectsRepo;
-    const sessions = yield* SessionsRepo;
-
-    const authorizeUser = Effect.fnUntraced(function* (session: Session, actor: Actor) {
-      yield* access
-        .projectAs(actor, session.projectId)
-        .pipe(Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id: session.id }))));
-      if (!canSteerSession(session, actor.userId)) return yield* refuse(session);
-      return session;
-    });
-
-    const actsIn = (actor: Actor, session: Session) =>
-      Effect.gen(function* () {
-        const project = yield* projects
-          .byId(session.projectId)
-          .pipe(Effect.mapError(() => new NotFound({ id: session.id })));
-        const viewer = yield* access.viewerOf(actor);
-        return viewer?.organizationId === project.organizationId;
+      const authorizeUser = Effect.fnUntraced(function* (session: Session, actor: Actor) {
+        yield* access
+          .projectAs(actor, session.projectId)
+          .pipe(Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id: session.id }))));
+        if (!canSteerSession(session, actor.userId)) return yield* refuse(session);
+        return session;
       });
 
-    const authorizeTerminal = Effect.fnUntraced(function* (session: Session, actor: Actor) {
-      const steered = yield* authorizeUser(session, actor).pipe(Effect.result);
-      if (steered._tag === "Success") return { session, steer: true };
-      if (session.ownerUserId !== actor.userId) return yield* steered.failure;
-      if (!(yield* actsIn(actor, session))) return yield* new NotFound({ id: session.id });
-      // Watching only: no input reaches the terminal of a project they cannot see.
-      return { session, steer: false };
-    });
-
-    const session = Effect.fnUntraced(function* (id: SessionId) {
-      const caller = yield* CurrentUser;
-      const row = yield* access.session(id);
-      if (!canSteerSession(row, caller.user.id)) return yield* refuse(row);
-      return row;
-    });
-
-    const owned = Effect.fnUntraced(function* (id: SessionId) {
-      const caller = yield* CurrentUser;
-      const row = yield* access.session(id);
-      if (row.ownerUserId === null || row.ownerUserId !== caller.user.id) {
-        return yield* new SessionNotSteerable({
-          sessionId: row.id,
-          message: "only the session owner can do this, even while control is shared",
+      const actsIn = (actor: Actor, session: Session) =>
+        Effect.gen(function* () {
+          const project = yield* projects
+            .byId(session.projectId)
+            .pipe(Effect.mapError(() => new NotFound({ id: session.id })));
+          const viewer = yield* access.viewerOf(actor);
+          return viewer?.organizationId === project.organizationId;
         });
-      }
-      return row;
-    });
 
-    /**
-     * The owner's own session, whether or not they can still see its project, while they remain
-     * a member of its organization: what they may always Stop (owner decision 2026-10-06, review
-     * 4 of mend#558). A Stop only ends and saves their own work. NotFound otherwise, as a hidden
-     * session answers.
-     */
-    const ownSessionOfMember = Effect.fnUntraced(function* (id: SessionId, caller: SignIn) {
-      const row = yield* sessions.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
-      if (row.ownerUserId !== caller.userId) return yield* new NotFound({ id });
-      if (!(yield* actsIn(caller, row).pipe(Effect.mapError(() => new NotFound({ id }))))) {
-        return yield* new NotFound({ id });
-      }
-      return row;
-    });
+      const authorizeTerminal = Effect.fnUntraced(function* (session: Session, actor: Actor) {
+        const steered = yield* authorizeUser(session, actor).pipe(Effect.result);
+        if (steered._tag === "Success") return { session, steer: true };
+        if (session.ownerUserId !== actor.userId) return yield* steered.failure;
+        if (!(yield* actsIn(actor, session))) return yield* new NotFound({ id: session.id });
+        // Watching only: no input reaches the terminal of a project they cannot see.
+        return { session, steer: false };
+      });
 
-    const stop = Effect.fnUntraced(function* (id: SessionId) {
-      const caller = yield* CurrentUser;
-      const visible = yield* access.session(id).pipe(Effect.result);
-      if (visible._tag === "Failure") {
-        if (visible.failure._tag !== "NotFound") return yield* visible.failure;
-        return yield* ownSessionOfMember(id, signInOf(caller));
-      }
-      const row = visible.success;
-      if (canSteerSession(row, caller.user.id)) return row;
-      const viewer = yield* access.viewer();
-      if (viewer !== null && viewer.role === "owner") return row;
-      return yield* refuse(row);
-    });
+      const session = Effect.fnUntraced(function* (id: SessionId) {
+        const caller = yield* CurrentUser;
+        const row = yield* access.session(id);
+        if (!canSteerSession(row, caller.user.id)) return yield* refuse(row);
+        return row;
+      });
 
-    /** A child row's session, with a hidden parent answering `NotFound` for the child's id. */
-    const through = (childId: string, sessionId: SessionId) =>
-      session(sessionId).pipe(
-        Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id: childId }))),
-      );
+      const owned = Effect.fnUntraced(function* (id: SessionId) {
+        const caller = yield* CurrentUser;
+        const row = yield* access.session(id);
+        if (row.ownerUserId === null || row.ownerUserId !== caller.user.id) {
+          return yield* new SessionNotSteerable({
+            sessionId: row.id,
+            message: "only the session owner can do this, even while control is shared",
+          });
+        }
+        return row;
+      });
 
-    const process = Effect.fnUntraced(function* (id: SessionProcessId) {
-      const row = yield* processes.byId(id);
-      if (row === null) return yield* new NotFound({ id });
-      return { process: row, session: yield* through(id, row.sessionId) };
-    });
+      /**
+       * The owner's own session, whether or not they can still see its project, while they remain
+       * a member of its organization: what they may always Stop (owner decision 2026-10-06, review
+       * 4 of mend#558). A Stop only ends and saves their own work. NotFound otherwise, as a hidden
+       * session answers.
+       */
+      const ownSessionOfMember = Effect.fnUntraced(function* (id: SessionId, caller: SignIn) {
+        const row = yield* sessions.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
+        if (row.ownerUserId !== caller.userId) return yield* new NotFound({ id });
+        if (!(yield* actsIn(caller, row).pipe(Effect.mapError(() => new NotFound({ id }))))) {
+          return yield* new NotFound({ id });
+        }
+        return row;
+      });
 
-    const service = Effect.fnUntraced(function* (id: ServiceId) {
-      const row = yield* services.byId(id);
-      if (row === null) return yield* new NotFound({ id });
-      return { service: row, session: yield* through(id, row.sessionId) };
-    });
+      const stop = Effect.fnUntraced(function* (id: SessionId) {
+        const caller = yield* CurrentUser;
+        const visible = yield* access.session(id).pipe(Effect.result);
+        if (visible._tag === "Failure") {
+          if (visible.failure._tag !== "NotFound") return yield* visible.failure;
+          return yield* ownSessionOfMember(id, signInOf(caller));
+        }
+        const row = visible.success;
+        if (canSteerSession(row, caller.user.id)) return row;
+        const viewer = yield* access.viewer();
+        if (viewer !== null && viewer.role === "owner") return row;
+        return yield* refuse(row);
+      });
 
-    const turn = Effect.fnUntraced(function* (id: AgentTurnId) {
-      const row = yield* conversationTurns.byTurnId(id);
-      if (row === null) return yield* new NotFound({ id });
-      return { turn: row, session: yield* through(id, row.sessionId) };
-    });
+      /** A child row's session, with a hidden parent answering `NotFound` for the child's id. */
+      const through = (childId: string, sessionId: SessionId) =>
+        session(sessionId).pipe(
+          Effect.catchTag("NotFound", () => Effect.fail(new NotFound({ id: childId }))),
+        );
 
-    const agentRequest = Effect.fnUntraced(function* (id: AgentRequestId) {
-      const row = yield* conversationRequests.byRequestId(id);
-      if (row === null) return yield* new NotFound({ id });
-      return { request: row, session: yield* through(id, row.sessionId) };
-    });
+      const process = Effect.fnUntraced(function* (id: SessionProcessId) {
+        const row = yield* processes.byId(id);
+        if (row === null) return yield* new NotFound({ id });
+        return { process: row, session: yield* through(id, row.sessionId) };
+      });
 
-    return {
-      authorizeUser,
-      authorizeTerminal,
-      session,
-      owned,
-      stop,
-      process,
-      service,
-      turn,
-      agentRequest,
-    };
-  }),
-);
+      const service = Effect.fnUntraced(function* (id: ServiceId) {
+        const row = yield* services.byId(id);
+        if (row === null) return yield* new NotFound({ id });
+        return { service: row, session: yield* through(id, row.sessionId) };
+      });
+
+      const turn = Effect.fnUntraced(function* (id: AgentTurnId) {
+        const row = yield* conversationTurns.byTurnId(id);
+        if (row === null) return yield* new NotFound({ id });
+        return { turn: row, session: yield* through(id, row.sessionId) };
+      });
+
+      const agentRequest = Effect.fnUntraced(function* (id: AgentRequestId) {
+        const row = yield* conversationRequests.byRequestId(id);
+        if (row === null) return yield* new NotFound({ id });
+        return { request: row, session: yield* through(id, row.sessionId) };
+      });
+
+      return {
+        authorizeUser,
+        authorizeTerminal,
+        session,
+        owned,
+        stop,
+        process,
+        service,
+        turn,
+        agentRequest,
+      };
+    }),
+  );
+}

@@ -7,7 +7,7 @@ import { ProjectAccess } from "../access.ts";
 import { refuseStartWhileRemoving } from "../removal.ts";
 
 /** Local uses ordinary project visibility; each conversation still launches as its own owner. */
-export const ProjectLocalWorktreesGroupLive = HttpApiBuilder.group(
+export const ProjectLocalWorktreesHandlers = HttpApiBuilder.group(
   MendApi,
   "projectLocalWorktrees",
   (handlers) =>

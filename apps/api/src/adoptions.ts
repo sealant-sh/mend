@@ -80,7 +80,145 @@ export class Adoptions extends Context.Service<
      */
     readonly watch: (ownerUserId: string, id: string) => Effect.Effect<WatchedAdoption | null>;
   }
->()("@mend/api/Adoptions") {}
+>()("@mend/api/Adoptions") {
+  static readonly layer: Layer.Layer<Adoptions, never, EventPublisher> = Layer.effect(
+    Adoptions,
+    Effect.gen(function* () {
+      const scope = yield* Effect.scope;
+      const publisher = yield* EventPublisher;
+      const entries = new Map<string, Entry>();
+
+      const forgetEnded = (now: number) => {
+        for (const [id, entry] of entries)
+          if (
+            entry.progress.state !== "running" &&
+            now - entry.progress.updatedAt.getTime() > KEPT_MS
+          )
+            entries.delete(id);
+      };
+
+      /** `moved` runs after each change: git's output stream calls these, outside any fiber. */
+      const reporterOf = (entry: Entry, moved: () => void): AdoptionReporter => ({
+        store: (progress) => {
+          if (progress._tag === "Checking") change(entry, { phase: "checking" });
+          else
+            change(entry, {
+              phase: "cloning",
+              git:
+                progress.git === null
+                  ? entry.progress.git
+                  : new AdoptionGitProgress({ ...progress.git }),
+            });
+          moved();
+        },
+        recording: () => {
+          change(entry, { phase: "recording" });
+          moved();
+        },
+      });
+
+      const run = <E, R>(
+        start: AdoptionStart,
+        work: (report: AdoptionReporter) => Effect.Effect<Project, E, R>,
+        failureOf: (error: E) => AdoptionFailure,
+      ): Effect.Effect<Project, E, R> =>
+        Effect.gen(function* () {
+          const now = new Date();
+          forgetEnded(now.getTime());
+          // A key another account holds is not this one's to overwrite: it runs unreported.
+          const held = entries.get(start.id);
+          if (held !== undefined && held.ownerUserId !== start.ownerUserId)
+            return yield* work({ store: () => undefined, recording: () => undefined });
+          const entry: Entry = {
+            ownerUserId: start.ownerUserId,
+            projectId: start.projectId,
+            ended: yield* Deferred.make<AdoptionEnd>(),
+            progress: new AdoptionProgress({
+              id: start.id,
+              name: start.name,
+              source: start.source,
+              state: "running",
+              phase: "preparing",
+              git: null,
+              projectId: null,
+              failure: null,
+              gitSaid: null,
+              startedAt: now,
+              updatedAt: now,
+            }),
+          };
+          entries.set(start.id, entry);
+          // Only the owner is told, and only that it moved: the client reads how far through `read`.
+          // A pointer that can't be sent leaves the dialog a step behind; it never fails the clone.
+          const announce = publisher
+            .publish({ type: "adoption", adoptionId: start.id, userId: start.ownerUserId })
+            .pipe(
+              Effect.catchCause((cause) =>
+                Effect.logWarning("adoptions: a progress pointer was not sent").pipe(
+                  Effect.annotateLogs({ adoptionId: start.id, cause: Cause.pretty(cause) }),
+                ),
+              ),
+            );
+          const moved = yield* Queue.sliding<void>(1);
+          const announcer = yield* Queue.take(moved).pipe(
+            Effect.andThen(announce),
+            Effect.andThen(Effect.sleep(PROGRESS_EVERY)),
+            Effect.forever,
+            logFailureByName("adoption: progress stopped being announced"),
+            Effect.forkIn(scope),
+          );
+          yield* announce;
+          const settle = (exit: Exit.Exit<Project, E>) =>
+            Effect.sync((): AdoptionEnd => {
+              if (Exit.isSuccess(exit)) {
+                change(entry, { state: "adopted", projectId: exit.value.id });
+                return { _tag: "Adopted", projectId: exit.value.id };
+              }
+              const error = Cause.findErrorOption(exit.cause);
+              const failed: AdoptionFailure = Option.isSome(error)
+                ? failureOf(error.value)
+                : {
+                    failure: Cause.hasInterruptsOnly(exit.cause)
+                      ? "The adoption was stopped before it finished."
+                      : "Mend could not finish the adoption. The server log has the detail.",
+                    gitSaid: null,
+                  };
+              change(entry, { state: "failed", ...failed });
+              return { _tag: "Failed", failure: failed.failure };
+            }).pipe(
+              Effect.flatMap((end) => Deferred.succeed(entry.ended, end)),
+              Effect.andThen(Fiber.interrupt(announcer)),
+              Effect.andThen(announce),
+            );
+          const report = () => void Queue.offerUnsafe(moved, undefined);
+          const fiber = yield* work(reporterOf(entry, report)).pipe(
+            Effect.onExit(settle),
+            Effect.forkIn(scope),
+          );
+          return yield* Fiber.join(fiber);
+        });
+
+      const read = (ownerUserId: string, id: string) =>
+        Effect.sync(() => {
+          const entry = entries.get(id);
+          return entry === undefined || entry.ownerUserId !== ownerUserId ? null : entry.progress;
+        });
+
+      const watch = (ownerUserId: string, id: string) =>
+        Effect.sync((): WatchedAdoption | null => {
+          const entry = entries.get(id);
+          if (entry === undefined || entry.ownerUserId !== ownerUserId) return null;
+          return {
+            progress: entry.progress,
+            projectId: entry.projectId,
+            ended: Deferred.await(entry.ended),
+          };
+        });
+
+      return { run, read, watch };
+    }),
+  );
+}
 
 /** How long an ended adoption stays readable. */
 const KEPT_MS = 15 * 60_000;
@@ -106,141 +244,3 @@ const change = (entry: Entry, fields: Partial<AdoptionProgress>) => {
     updatedAt: new Date(),
   });
 };
-
-export const AdoptionsLive: Layer.Layer<Adoptions, never, EventPublisher> = Layer.effect(
-  Adoptions,
-  Effect.gen(function* () {
-    const scope = yield* Effect.scope;
-    const publisher = yield* EventPublisher;
-    const entries = new Map<string, Entry>();
-
-    const forgetEnded = (now: number) => {
-      for (const [id, entry] of entries)
-        if (
-          entry.progress.state !== "running" &&
-          now - entry.progress.updatedAt.getTime() > KEPT_MS
-        )
-          entries.delete(id);
-    };
-
-    /** `moved` runs after each change: git's output stream calls these, outside any fiber. */
-    const reporterOf = (entry: Entry, moved: () => void): AdoptionReporter => ({
-      store: (progress) => {
-        if (progress._tag === "Checking") change(entry, { phase: "checking" });
-        else
-          change(entry, {
-            phase: "cloning",
-            git:
-              progress.git === null
-                ? entry.progress.git
-                : new AdoptionGitProgress({ ...progress.git }),
-          });
-        moved();
-      },
-      recording: () => {
-        change(entry, { phase: "recording" });
-        moved();
-      },
-    });
-
-    const run = <E, R>(
-      start: AdoptionStart,
-      work: (report: AdoptionReporter) => Effect.Effect<Project, E, R>,
-      failureOf: (error: E) => AdoptionFailure,
-    ): Effect.Effect<Project, E, R> =>
-      Effect.gen(function* () {
-        const now = new Date();
-        forgetEnded(now.getTime());
-        // A key another account holds is not this one's to overwrite: it runs unreported.
-        const held = entries.get(start.id);
-        if (held !== undefined && held.ownerUserId !== start.ownerUserId)
-          return yield* work({ store: () => undefined, recording: () => undefined });
-        const entry: Entry = {
-          ownerUserId: start.ownerUserId,
-          projectId: start.projectId,
-          ended: yield* Deferred.make<AdoptionEnd>(),
-          progress: new AdoptionProgress({
-            id: start.id,
-            name: start.name,
-            source: start.source,
-            state: "running",
-            phase: "preparing",
-            git: null,
-            projectId: null,
-            failure: null,
-            gitSaid: null,
-            startedAt: now,
-            updatedAt: now,
-          }),
-        };
-        entries.set(start.id, entry);
-        // Only the owner is told, and only that it moved: the client reads how far through `read`.
-        // A pointer that can't be sent leaves the dialog a step behind; it never fails the clone.
-        const announce = publisher
-          .publish({ type: "adoption", adoptionId: start.id, userId: start.ownerUserId })
-          .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("adoptions: a progress pointer was not sent").pipe(
-                Effect.annotateLogs({ adoptionId: start.id, cause: Cause.pretty(cause) }),
-              ),
-            ),
-          );
-        const moved = yield* Queue.sliding<void>(1);
-        const announcer = yield* Queue.take(moved).pipe(
-          Effect.andThen(announce),
-          Effect.andThen(Effect.sleep(PROGRESS_EVERY)),
-          Effect.forever,
-          logFailureByName("adoption: progress stopped being announced"),
-          Effect.forkIn(scope),
-        );
-        yield* announce;
-        const settle = (exit: Exit.Exit<Project, E>) =>
-          Effect.sync((): AdoptionEnd => {
-            if (Exit.isSuccess(exit)) {
-              change(entry, { state: "adopted", projectId: exit.value.id });
-              return { _tag: "Adopted", projectId: exit.value.id };
-            }
-            const error = Cause.findErrorOption(exit.cause);
-            const failed: AdoptionFailure = Option.isSome(error)
-              ? failureOf(error.value)
-              : {
-                  failure: Cause.hasInterruptsOnly(exit.cause)
-                    ? "The adoption was stopped before it finished."
-                    : "Mend could not finish the adoption. The server log has the detail.",
-                  gitSaid: null,
-                };
-            change(entry, { state: "failed", ...failed });
-            return { _tag: "Failed", failure: failed.failure };
-          }).pipe(
-            Effect.flatMap((end) => Deferred.succeed(entry.ended, end)),
-            Effect.andThen(Fiber.interrupt(announcer)),
-            Effect.andThen(announce),
-          );
-        const report = () => void Queue.offerUnsafe(moved, undefined);
-        const fiber = yield* work(reporterOf(entry, report)).pipe(
-          Effect.onExit(settle),
-          Effect.forkIn(scope),
-        );
-        return yield* Fiber.join(fiber);
-      });
-
-    const read = (ownerUserId: string, id: string) =>
-      Effect.sync(() => {
-        const entry = entries.get(id);
-        return entry === undefined || entry.ownerUserId !== ownerUserId ? null : entry.progress;
-      });
-
-    const watch = (ownerUserId: string, id: string) =>
-      Effect.sync((): WatchedAdoption | null => {
-        const entry = entries.get(id);
-        if (entry === undefined || entry.ownerUserId !== ownerUserId) return null;
-        return {
-          progress: entry.progress,
-          projectId: entry.projectId,
-          ended: Deferred.await(entry.ended),
-        };
-      });
-
-    return { run, read, watch };
-  }),
-);

@@ -31,9 +31,9 @@ import type * as Context from "effect/Context";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { CaptureChannel } from "../src/capture-channel.ts";
-import { SessionRepositoryCapturedLive } from "../src/session-repository-captured.ts";
+import { SessionRepositoryCapturedLayer } from "../src/session-repository-captured.ts";
 import { SessionRepository } from "../src/session-repository.ts";
-import { WorktreeReads, WorktreeReadsCapturedLive, stampLabel } from "../src/worktree-reads.ts";
+import { WorktreeReads, stampLabel } from "../src/worktree-reads.ts";
 import {
   makeCaptureWorld,
   newWorktreeId,
@@ -43,15 +43,15 @@ import {
 } from "./capture-world.ts";
 
 /**
- * `SessionRepositoryCapturedLive` (ADR-0002): the same port as the co-located adapter, served
+ * `SessionRepositoryCapturedLayer` (ADR-0002): the same port as the co-located adapter, served
  * from the bucket and the pointer store. An "executor" here is the test writing packs and
  * manifests by ADR-0015's rules and registering them through the pointer store.
  */
-describe("SessionRepositoryCapturedLive", () => {
+describe("SessionRepositoryCapturedLayer", () => {
   const world = makeCaptureWorld();
   const layer = Layer.mergeAll(
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
-    WorktreeReadsCapturedLive.pipe(Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
+    WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
     world.layer,
   );
   type Services =
@@ -654,10 +654,10 @@ describe("SessionRepositoryCapturedLive", () => {
 // e2e8 F4: a session on a SHA-256 project could not start. Capture 0 named 64-digit ids under no
 // `object_format`, and sealantd restored them into a SHA-1 repository (`git read-tree <id>: Not a
 // valid object name`); every recovery boot after was refused.
-describe("SessionRepositoryCapturedLive over a SHA-256 project", () => {
+describe("SessionRepositoryCapturedLayer over a SHA-256 project", () => {
   const world = makeCaptureWorld({ objectFormat: "sha256" });
   const layer = Layer.mergeAll(
-    SessionRepositoryCapturedLive.pipe(Layer.provide(world.layer)),
+    SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
     world.layer,
   );
   type Services = SessionRepository | CaptureChainsRepo;

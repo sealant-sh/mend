@@ -17,7 +17,7 @@ settlement); figures below are marked as it marks them: measured, cited, or esti
 Mend is code-co-located: the API and the agent's workspace see one POSIX worktree, on this machine
 (`local`) or on one RWX claim mounted into every Pod (`kubernetes`, `docs/KUBERNETES.md` "The
 invariant"; helm `store.existingClaim: mend-store`, `templates/store.yaml` `ReadWriteMany`).
-`SessionRepositoryLocalLive` serves both by resolving identities to store paths and running git
+`SessionRepository.layerLocal` serves both by resolving identities to store paths and running git
 beside the files (`packages/sessions/src/session-repository.ts` L96–153); `worktreeMount` is the
 co-location capability and answers a host path (L149–152).
 
@@ -58,9 +58,9 @@ single-statement compare-and-swap. The store's copy is never live. Every read Me
 atomic across files (ADR-0015 accepts the tear; the next capture corrects it). Amended 2026-09-13
 (decision 8): there is no co-located mode. The capture store is the only session store on every
 tier, `local` included — the bind-mounted worktree is not kept as a degenerate case. The co-located
-adapters (`SessionRepositoryLocalLive`, `WorktreeReadsColocatedLive`, `CaptureRuntimeOff`) survive
-one release behind `MEND_SESSION_STORE=colocated`, warned at start, for installs that have not
-moved; they are scheduled for removal with their tests.
+adapters (`SessionRepository.layerLocal`, `WorktreeReads.layerColocated`, `CaptureRuntime.layerOff`)
+survive one release behind `MEND_SESSION_STORE=colocated`, warned at start, for installs that have
+not moved; they are scheduled for removal with their tests.
 
 ### The key is the worktree, not the session
 
@@ -255,7 +255,7 @@ The manifest and summary travel over the channel; bulk bytes never do. Presigned
 the executor resolves (`MEND_BLOB_STORE_PUBLIC_URL`: the Docker network name of the bucket, the
 cluster Service, the R2 S3 endpoint), never `localhost`.
 
-### `SessionRepositoryCapturedLive`
+### `SessionRepositoryCapturedLayer`
 
 Same port, `packages/sessions/src/session-repository-captured.ts`, selected at the layer boundary by
 `DeploymentConfig.sessionStore` (`colocated | captured`, env `MEND_SESSION_STORE`, default
@@ -560,10 +560,10 @@ The two Mend-side ports:
 
 - **`SessionRepository`** (`packages/sessions/src/session-repository.ts`): the identity-keyed
   authority. `createWorktree` / `attachWorktree` / `resetWorktree` / `removeWorktreeForce` /
-  `checkpoint`, keyed by project, session and worktree name. `SessionRepositoryCapturedLive`
+  `checkpoint`, keyed by project, session and worktree name. `SessionRepositoryCapturedLayer`
   (`session-repository-captured.ts`) serves every strategy from the bucket and the pointer store;
-  `SessionRepositoryLocalLive` is the deprecated co-located adapter. `worktreeMount` is the explicit
-  co-location capability and answers `undefined` on the captured adapter.
+  `SessionRepository.layerLocal` is the deprecated co-located adapter. `worktreeMount` is the
+  explicit co-location capability and answers `undefined` on the captured adapter.
 - **`DeploymentConfig`** (`packages/store/src/deployment.ts`): the one deployment fact
   (`local | kubernetes`) plus the session-endpoint contract. The session channel keys its behaviour
   off the endpoint's presence, not the mode, and that stays the rule as modes grow.
@@ -635,7 +635,7 @@ documentation edit. The agent's own connected-account tokens are outside Mend's 
   chain. They are backfilled on first use: the first capture-mode launch or resume of a session in
   such a worktree registers capture 0 from the directory's current files (a final co-located
   checkpoint of it) rather than from the base, so uncommitted work is carried into the bucket; no
-  separate migrate step (`SessionRepositoryCapturedLive.attachWorktree`).
+  separate migrate step (`SessionRepositoryCapturedLayer.attachWorktree`).
 
 ## Open questions
 
@@ -685,7 +685,7 @@ Mend-side details the decision record left open, decided in this ADR:
     for the host presigned URLs name.
 12. The runner cache lives at `<MEND_STORE_ROOT>/_cache/runner/<project>/repo.git`, LRU by project;
     on Kubernetes that path is the local-path cache PVC.
-13. `SessionRepositoryCapturedLive` lives in `packages/sessions/src/session-repository-captured.ts`
+13. `SessionRepositoryCapturedLayer` lives in `packages/sessions/src/session-repository-captured.ts`
     and is selected at the layer boundary in `apps/api`.
 14. The observed recompute is a `packages/jobs` job named `summary-observe`.
 15. The dev stack's Garage service runs in single-node mode with bucket `mend` on port 3900.
