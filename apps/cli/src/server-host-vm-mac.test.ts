@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -5,10 +6,15 @@ import * as path from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
 
 import {
+  compareMacVmdVersions,
   ensureMacHostVmInstalled,
+  ensureMacVmdBundle,
+  isMacVmdVersionAtLeast,
+  MAC_VMD_ASSET_URL,
   MAC_VMD_DATA_SENTINEL,
   MAC_VMD_NETWORK,
   MAC_VMD_RELEASE_VERSION,
+  MAC_VMD_SHA256,
   macHostVmPaths,
   type MacHostVmRuntime,
   macVmdHelperFailure,
@@ -112,15 +118,48 @@ describe("macOS host-vm overlay and LaunchAgent plist", () => {
   });
 });
 
-/** Install the pinned helper release under `homeDir` as setup leaves it: artifacts plus `current`. */
-const installHelperRelease = (homeDir: string): void => {
+/** Install a helper release under `homeDir` as setup leaves it: artifacts plus `current`. */
+const installHelperRelease = (
+  homeDir: string,
+  version: string = MAC_VMD_RELEASE_VERSION,
+): string => {
   const paths = macHostVmPaths(homeDir, path.join(homeDir, ".config", "mend"), "unused0");
-  const releaseDir = path.join(paths.vmdReleasesDir, MAC_VMD_RELEASE_VERSION);
+  const releaseDir = path.join(paths.vmdReleasesDir, version);
   fs.mkdirSync(releaseDir, { recursive: true });
   for (const name of ["sealant-vmd", "sealant-vz-worker", "Image"])
     fs.writeFileSync(path.join(releaseDir, name), "bin");
+  fs.rmSync(paths.vmdCurrentLink, { force: true });
   fs.symlinkSync(releaseDir, paths.vmdCurrentLink);
+  return releaseDir;
 };
+
+describe("mac-vmd release pin and SemVer comparisons", () => {
+  it("pins a valid SemVer release version and non-empty 64-hex SHA-256 digest", () => {
+    expect(MAC_VMD_RELEASE_VERSION).toBe("0.21.0-next.247");
+    expect(compareMacVmdVersions(MAC_VMD_RELEASE_VERSION, MAC_VMD_RELEASE_VERSION)).toBe(0);
+    expect(MAC_VMD_ASSET_URL).toBe(
+      `https://github.com/sealant-sh/sealantd/releases/download/v${MAC_VMD_RELEASE_VERSION}/sealant-vmd-darwin-arm64.tar.gz`,
+    );
+    expect(MAC_VMD_SHA256).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  it("compares SemVer release and prerelease versions accurately and rejects non-SemVer", () => {
+    expect(compareMacVmdVersions("0.21.0-next.247", "0.21.0-next.247")).toBe(0);
+    expect(compareMacVmdVersions("0.21.0-next.248", "0.21.0-next.247")).toBe(1);
+    expect(compareMacVmdVersions("0.21.0-next.223", "0.21.0-next.247")).toBe(-1);
+    expect(compareMacVmdVersions("0.21.0-next.10", "0.21.0-next.9")).toBe(1);
+    expect(compareMacVmdVersions("0.21.0", "0.21.0-next.247")).toBe(1);
+    expect(compareMacVmdVersions("0.22.0", "0.21.0")).toBe(1);
+    expect(compareMacVmdVersions("dev", "0.21.0-next.247")).toBeNull();
+    expect(compareMacVmdVersions("", "0.21.0-next.247")).toBeNull();
+
+    expect(isMacVmdVersionAtLeast("0.21.0-next.247", "0.21.0-next.247")).toBe(true);
+    expect(isMacVmdVersionAtLeast("0.21.0-next.250", "0.21.0-next.247")).toBe(true);
+    expect(isMacVmdVersionAtLeast("0.21.0", "0.21.0-next.247")).toBe(true);
+    expect(isMacVmdVersionAtLeast("0.21.0-next.223", "0.21.0-next.247")).toBe(false);
+    expect(isMacVmdVersionAtLeast("dev", "0.21.0-next.247")).toBe(false);
+  });
+});
 
 describe("observeHostVm on Apple Silicon macOS", () => {
   /** An eligible Apple Silicon Mac whose self-test and isolated-gateway check pass. */
@@ -149,19 +188,17 @@ describe("observeHostVm on Apple Silicon macOS", () => {
     offline: false,
   };
 
-  it("offers docker alone on a fresh Mac with no helper to install, before running the self-test", async () => {
+  it("offers host-vm on a fresh eligible Apple Silicon Mac once the helper SHA-256 is pinned", async () => {
     const calls: Array<readonly [string, ReadonlyArray<string>]> = [];
     const result = await observeHostVm(passingMac(calls, { homeDir: makeTempDir() }), orbstack);
 
-    expect(result).toEqual({
-      _tag: "unavailable",
-      observed: expect.stringContaining(
-        `sealant-vmd ${MAC_VMD_RELEASE_VERSION}) is not published for download yet`,
-      ),
+    expect(result).toEqual({ _tag: "passed", backend: "mac-vmd" });
+    expect(hostVmChoice(result)).toEqual({
+      sessionRuntime: "host-vm",
+      sessionRuntimes: ["host-vm", "docker"],
     });
-    expect(hostVmChoice(result)).toEqual({ sessionRuntime: "docker" });
-    expect(hostVmChoiceLine(result)).toContain("offering docker runtime");
-    expect(calls.some(([, args]) => args.includes("--self-test"))).toBe(false);
+    expect(hostVmChoiceLine(result)).toContain("Apple Silicon macOS Virtualization.framework");
+    expect(calls.some(([, args]) => args.includes("--self-test"))).toBe(true);
   });
 
   it("offers host-vm when MEND_MAC_VMD_BUNDLE names a local bundle", async () => {
@@ -183,12 +220,17 @@ describe("observeHostVm on Apple Silicon macOS", () => {
     });
   });
 
-  it("finds a helper to install once the release's SHA-256 is pinned, and only then without one", () => {
+  it("finds a helper to install when pinned or when an installed release is at least the pin, and refuses otherwise", () => {
     const homeDir = makeTempDir();
     expect(macVmdHelperFailure({ homeDir }, "ab".repeat(32))).toBeNull();
     expect(macVmdHelperFailure({ homeDir }, "")).toContain("is not installed on this Mac");
+    // An older release on disk does not satisfy an unpinned download.
+    installHelperRelease(homeDir, "0.21.0-next.223");
+    expect(macVmdHelperFailure({ homeDir }, "")).toContain("is not installed on this Mac");
+    // A newer release on disk satisfies the pin without downloading.
+    installHelperRelease(homeDir, "0.21.0-next.250");
+    expect(macVmdHelperFailure({ homeDir }, "")).toBeNull();
     // A release directory `current` does not point at is not installed: setup would download it.
-    installHelperRelease(homeDir);
     fs.rmSync(macHostVmPaths(homeDir, homeDir, "unused0").vmdCurrentLink);
     expect(macVmdHelperFailure({ homeDir }, "")).not.toBeNull();
   });
@@ -370,5 +412,186 @@ describe("ensureMacHostVmInstalled, upgradeMacHostVm, status and uninstall", () 
     expect(removed).toContain(paths.vmInstallDir);
     expect(fs.existsSync(paths.vmInstallDir)).toBe(false);
     expect(fs.existsSync(path.join(siblingDir, "keep"))).toBe(true);
+  });
+
+  it("keeps an already-installed newer release on disk without downloading or downgrading", async () => {
+    const root = makeTempDir();
+    const homeDir = path.join(root, "home");
+    const configDir = path.join(root, "config");
+    const newerDir = installHelperRelease(homeDir, "0.21.0-next.250");
+    const paths = macHostVmPaths(homeDir, configDir, "inst1234abcd");
+    const calls: Array<readonly [string, ReadonlyArray<string>]> = [];
+
+    const runtime: MacHostVmRuntime = {
+      platform: "darwin",
+      arch: "arm64",
+      osRelease: "25.0.0",
+      homeDir,
+      configDir,
+      uid: 501,
+      writeLine: () => undefined,
+      randomBytes: (size) => Buffer.alloc(size, 0x11),
+      sleep: async () => undefined,
+      fetchText: async () => ({ status: 0, body: "", error: "unused" }),
+      run: async (command, args) => {
+        calls.push([command, args]);
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const result = await ensureMacVmdBundle(runtime, paths, {
+      offline: true,
+      pinnedSha256: "",
+    });
+    expect(result).toEqual({ changed: false, releaseDir: newerDir });
+    expect(calls).toEqual([]);
+    expect(fs.readlinkSync(paths.vmdCurrentLink)).toBe(newerDir);
+  });
+
+  it("keeps a healthy running sealant-vmd at >= pinned version during setup and upgrade even when current dir has an older name", async () => {
+    const root = makeTempDir();
+    const homeDir = path.join(root, "home");
+    const configDir = path.join(root, "config");
+    const paths = macHostVmPaths(homeDir, configDir, "inst1234abcd");
+    const legacyDir = installHelperRelease(homeDir, "0.21.0-next.223");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(paths.tokenPath, `${"a".repeat(64)}\n`, { mode: 0o600 });
+    fs.mkdirSync(path.dirname(paths.launchAgentPlistPath), { recursive: true });
+    fs.writeFileSync(paths.launchAgentPlistPath, renderMacVmdLaunchAgentPlist(paths, 7422));
+
+    const healthyAtPin = JSON.stringify({
+      ...JSON.parse(VMD_HEALTH),
+      version: MAC_VMD_RELEASE_VERSION,
+    });
+    const calls: Array<readonly [string, ReadonlyArray<string>]> = [];
+    const runtime: MacHostVmRuntime = {
+      platform: "darwin",
+      arch: "arm64",
+      osRelease: "25.0.0",
+      homeDir,
+      configDir,
+      uid: 501,
+      writeLine: () => undefined,
+      randomBytes: (size) => Buffer.alloc(size, 0x22),
+      sleep: async () => undefined,
+      portTaken: async () => false,
+      fetchText: async (url) => {
+        if (url.endsWith("/v1/health")) return { status: 200, body: healthyAtPin };
+        if (url.endsWith("/v1/self-test")) return { status: 200, body: VMD_SELF_TEST_PASSED };
+        return { status: 404, body: "" };
+      },
+      run: async (command, args) => {
+        calls.push([command, args]);
+        if (command === "docker" && args.some((arg) => arg.includes("wget"))) {
+          return { status: 0, stdout: healthyAtPin, stderr: "" };
+        }
+        if (command === "docker" && args.some((arg) => arg.includes("printf"))) {
+          const mount = args.find((arg) => arg.includes("target=/probe")) ?? "";
+          const source = /source=([^,]+)/.exec(mount)?.[1] ?? "";
+          const payload = args.at(-2) ?? "";
+          const name = args.at(-1) ?? "";
+          fs.writeFileSync(path.join(source, name), payload);
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const existingMac: ServerMacHostVm = {
+      installId: "inst1234abcd",
+      port: 7422,
+      imagesHostPath: paths.imagesDir,
+      dataHostPath: paths.dataDir,
+      tokenHostPath: paths.tokenPath,
+      network: MAC_VMD_NETWORK,
+    };
+
+    const mac = await ensureMacHostVmInstalled(runtime, {
+      installId: "inst1234abcd",
+      dockerContext: "orbstack",
+      helperImage: "busybox:latest",
+      offline: true,
+      existing: existingMac,
+    });
+    expect(mac.port).toBe(7422);
+    expect(calls.filter(([cmd]) => cmd === "curl" || cmd === "launchctl")).toEqual([]);
+    expect(fs.readlinkSync(paths.vmdCurrentLink)).toBe(legacyDir);
+
+    // Upgrade also keeps the healthy running helper without downloading or restarting launchd.
+    calls.length = 0;
+    await upgradeMacHostVm(runtime, existingMac, true);
+    expect(calls).toEqual([]);
+  });
+
+  it("downloads, verifies SHA-256, and upgrades when the installed helper is older than the pin", async () => {
+    const root = makeTempDir();
+    const homeDir = path.join(root, "home");
+    const configDir = path.join(root, "config");
+    const paths = macHostVmPaths(homeDir, configDir, "inst1234abcd");
+    installHelperRelease(homeDir, "0.21.0-next.223");
+    fs.mkdirSync(configDir, { recursive: true });
+    fs.writeFileSync(paths.tokenPath, `${"b".repeat(64)}\n`, { mode: 0o600 });
+
+    const archiveBytes = Buffer.from("verified-sealant-vmd-archive");
+    const archiveSha = createHash("sha256").update(archiveBytes).digest("hex");
+    const olderHealth = JSON.stringify({
+      ...JSON.parse(VMD_HEALTH),
+      version: "0.21.0-next.223",
+    });
+
+    const calls: Array<readonly [string, ReadonlyArray<string>]> = [];
+    const runtime: MacHostVmRuntime = {
+      platform: "darwin",
+      arch: "arm64",
+      osRelease: "25.0.0",
+      homeDir,
+      configDir,
+      uid: 501,
+      writeLine: () => undefined,
+      randomBytes: (size) => Buffer.alloc(size, 0x33),
+      sleep: async () => undefined,
+      fetchText: async (url) => {
+        if (url.endsWith("/v1/health")) return { status: 200, body: olderHealth };
+        return { status: 404, body: "" };
+      },
+      run: async (command, args) => {
+        calls.push([command, args]);
+        if (command === "curl") {
+          const outPath = args[args.indexOf("-o") + 1] ?? "";
+          fs.writeFileSync(outPath, archiveBytes);
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        if (command === "tar") {
+          const dest = args[args.indexOf("-C") + 1] ?? "";
+          for (const file of ["sealant-vmd", "sealant-vz-worker", "Image"]) {
+            fs.writeFileSync(path.join(dest, file), file, { mode: 0o755 });
+          }
+          return { status: 0, stdout: "", stderr: "" };
+        }
+        return { status: 0, stdout: "", stderr: "" };
+      },
+    };
+
+    const upgraded = await ensureMacVmdBundle(runtime, paths, {
+      offline: false,
+      pinnedSha256: archiveSha,
+      runningHealth: JSON.parse(olderHealth),
+    });
+    expect(upgraded.changed).toBe(true);
+    expect(upgraded.releaseDir).toBe(path.join(paths.vmdReleasesDir, MAC_VMD_RELEASE_VERSION));
+    expect(fs.readlinkSync(paths.vmdCurrentLink)).toBe(upgraded.releaseDir);
+    expect(calls.some(([cmd, args]) => cmd === "curl" && args.includes(MAC_VMD_ASSET_URL))).toBe(
+      true,
+    );
+
+    // A mismatched SHA-256 is refused and leaves no download temp file behind.
+    const mismatchRoot = makeTempDir();
+    const mismatchPaths = macHostVmPaths(mismatchRoot, mismatchRoot, "inst1234abcd");
+    await expect(
+      ensureMacVmdBundle(runtime, mismatchPaths, {
+        offline: false,
+        pinnedSha256: "0".repeat(64),
+      }),
+    ).rejects.toThrow(/SHA-256 mismatch/);
   });
 });
