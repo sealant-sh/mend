@@ -493,10 +493,13 @@ export class ProtocolTurnDispatch extends Context.Service<
                   }),
                 ),
                 // The queue's own release failing is logged, never silent; the fiber ends either way.
-                Effect.catchCause((cause) =>
-                  Cause.hasInterruptsOnly(cause)
+                Effect.catchCause((releaseCause) =>
+                  Cause.hasInterruptsOnly(releaseCause)
                     ? Effect.void
-                    : Effect.logError("protocol host: a hand-over's queue was not released", cause),
+                    : Effect.logError(
+                        "protocol host: a hand-over's queue was not released",
+                        releaseCause,
+                      ),
                 ),
               ),
             ),

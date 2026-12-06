@@ -370,6 +370,12 @@ const fsOutcome = <A>(call: () => Promise<A>): Effect.Effect<FsOutcome<A>> =>
     ),
   );
 
+/** A path in the harness home that is there and could not be read: said, and skipped. */
+const unreadable = (at: string, code: string) =>
+  Effect.logWarning("agent memory: a path in the harness home could not be read").pipe(
+    Effect.annotateLogs({ path: at, code }),
+  );
+
 /** Whether `filePath` is `prefix` or lies under it. */
 const isUnder = (filePath: string, prefix: string): boolean =>
   filePath === prefix || filePath.startsWith(`${prefix}/`);
@@ -382,16 +388,10 @@ const isUnder = (filePath: string, prefix: string): boolean =>
  * read (permissions, an I/O error, a link loop) is skipped, and so is every delivered path under a
  * directory that could not be listed: the stored memory there stays, instead of reading as deleted.
  */
-export const readAgentMemoryFromHome = Effect.fn("readAgentMemoryFromHome")(function* (
-  harnessHomePath: string,
-) {
+export const readAgentMemoryFromHome = Effect.fnUntraced(function* (harnessHomePath: string) {
   const files: Array<MemoryFile> = [];
   const skipped: Array<string> = [];
   const unlisted: Array<string> = [];
-  const unreadable = (at: string, code: string) =>
-    Effect.logWarning("agent memory: a path in the harness home could not be read").pipe(
-      Effect.annotateLogs({ path: at, code }),
-    );
 
   const walk = (relative: string): Effect.Effect<void> =>
     Effect.gen(function* () {

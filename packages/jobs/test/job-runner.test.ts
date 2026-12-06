@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import { postgresTestConfig } from "@mend/db/testing";
-import { it, layer } from "@mend/test-ci/effect-vitest";
+import { it as itEffect, layer } from "@mend/test-ci/effect-vitest";
 import {
   Cause,
   ConfigProvider,
@@ -669,7 +669,7 @@ describe.skipIf(postgres.skip)("JobRunner on pg-boss", () => {
 });
 
 describe("JobRunner start", () => {
-  it.live("fails the layer with JobRunnerStartError when the database refuses it", () =>
+  itEffect.live("fails the layer with JobRunnerStartError when the database refuses it", () =>
     Effect.gen(function* () {
       const exit = yield* Effect.exit(
         Effect.scoped(
