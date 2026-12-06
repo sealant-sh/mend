@@ -70,8 +70,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
-  type ConversationTurnsRepo,
-} from "@mend/db";
+  type ConversationTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import {
   WAITING_TURN_IN_TERMINAL,
@@ -690,6 +689,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

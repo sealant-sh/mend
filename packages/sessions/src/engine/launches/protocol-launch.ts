@@ -70,8 +70,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
-  type ConversationTurnsRepo,
-} from "@mend/db";
+  type ConversationTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
   type LaunchStart,
@@ -735,6 +734,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

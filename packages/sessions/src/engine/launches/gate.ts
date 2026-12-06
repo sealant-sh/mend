@@ -65,8 +65,7 @@ import {
   type SessionLifecycleRepo,
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionCaptureObservationsRepo,
-} from "@mend/db";
+  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import type { NetworkConfig } from "@mend/network";
 import type { PersonLayoutPlatform, SealantPlatformServices } from "@mend/sealant";
@@ -388,6 +387,7 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

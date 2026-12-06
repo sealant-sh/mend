@@ -67,8 +67,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
-  type ConversationTurnsRepo,
-} from "@mend/db";
+  type ConversationTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import type { SessionProcess, Session } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -401,7 +400,7 @@ export class ConversationHandOvers extends Context.Service<
                     const previous = agentProcess.runsAs ?? session.ownerUserId;
                     // No process takes the conversation's queue: the turns behind the waiting one,
                     // never sent, end with the stopped process, as at any stop.
-                    const dropQueue = conversations.cancelOpenForProcess(agentProcess.id);
+                    const dropQueue = conversations.cancelOpenForProcess(agentProcess.id).pipe(Effect.orDie);
                     if (previous === null) {
                       yield* dropQueue;
                     } else {
@@ -626,6 +625,7 @@ export class ConversationHandOvers extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

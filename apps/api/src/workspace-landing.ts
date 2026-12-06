@@ -56,7 +56,7 @@ export const makeWorkspaceLanding = Effect.gen(function* () {
     const refusal = workspaceLandRefusal({
       session,
       changeOwnerUserId: owner,
-      turns: yield* conversations.listTurns(session.id),
+      turns: yield* conversations.listTurns(session.id).pipe(Effect.orDie),
       requestedBy,
     });
     if (refusal !== null || owner === null) {

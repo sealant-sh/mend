@@ -4,6 +4,8 @@ import {
   SessionNotFoundError,
   SessionLifecycleRepo,
   SessionsRepo,
+  SessionRecoveryReadsRepo,
+  type StorageUnavailable,
   SessionRunsRepo,
   type SessionProcessesRepo,
   type ConversationAdmissionsRepo,
@@ -113,7 +115,7 @@ import type { ServiceHost } from "../../service-host.ts";
 import type { PreviewUrls } from "../../service-launch.ts";
 import type { SessionRepository } from "../../session-repository.ts";
 import type { SessionSocketHost } from "../../session-socket.ts";
-import { failedForStorage } from "../../storage-retry.ts";
+import { isStorageUnavailable } from "../../storage-retry.ts";
 import type { WorkspaceCaller } from "../../workspace-caller.ts";
 import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
@@ -145,11 +147,14 @@ export interface LaunchRecords {
 
 /** A launched run supervised: its record followed, its screen started beside the agent, and the launches this process runs. */
 export interface LaunchSupervisionShape {
-  /** One supervisor per run: attaching a run already supervised here starts no second one. */
+  /**
+   * One supervisor per run: attaching a run already supervised here starts no second one. Its
+   * fiber fails with `StorageUnavailable` only when storage is away as it records the run's end.
+   */
   readonly forkSupervision: (
     sessionId: SessionId,
     sealantRunId: SealantRunId,
-  ) => Effect.Effect<Option.Option<Fiber.Fiber<void>>>;
+  ) => Effect.Effect<Option.Option<Fiber.Fiber<void, StorageUnavailable>>>;
   /**
    * The session's screen runs while the session does (ADR 0020, D7): started beside each agent
    * launched on its display, between the session's launches, and never in the launch's way. A
@@ -186,12 +191,14 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | SessionReconciles
     | SessionLifecycleRepo
     | SessionsRepo
+    | SessionRecoveryReadsRepo
   > = Effect.gen(function* () {
     const scope = yield* Effect.scope;
     const sealantRuns = yield* SealantRuns;
     const protocolHost = yield* ProtocolHost;
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const sessions = yield* SessionsRepo;
+    const recoveryReads = yield* SessionRecoveryReadsRepo;
     const sessionRuns = yield* SessionRunsRepo;
     const { owned, forkSessionBackground } = yield* SessionPrincipals;
     const { launchGate } = yield* SessionGates;
@@ -236,8 +243,9 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
           }),
         ),
         Stream.runDrain,
-        // A broken stream is not a settled session — the wait below decides.
-        Effect.catch((error) =>
+        // A broken stream is not a settled session — the wait below decides. Storage away while
+        // saving the place is not the stream's failure: it goes on to the retry below.
+        Effect.catchTag("SealantPlatformError", (error) =>
           Effect.logWarning("session engine: record stream failed").pipe(
             Effect.annotateLogs({ sessionId: session.id, error: error.message }),
           ),
@@ -331,7 +339,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     /** Supervise a session's run for as long as this process lives. */
     const superviseExisting = (sessionId: SessionId, sealantRunId: SealantRunId) =>
       Effect.gen(function* () {
-        const current = yield* sessions.byId(sessionId);
+        const current = yield* recoveryReads.session(sessionId);
         if (current.settledAt !== null) return;
         const sessionRun = yield* sessionRuns.bySealantRunId(sealantRunId);
         if (sessionRun === null) {
@@ -372,9 +380,11 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
         }).pipe(asSealantUser(current.ownerUserId));
       }).pipe(
         Effect.tapError((error) =>
-          Effect.logWarning("session engine: supervision interrupted; retrying").pipe(
-            Effect.annotateLogs({ sessionId, error: error.message }),
-          ),
+          isStorageUnavailable(error)
+            ? Effect.void
+            : Effect.logWarning("session engine: supervision interrupted; retrying").pipe(
+                Effect.annotateLogs({ sessionId, error: error.message }),
+              ),
         ),
         Effect.retry({
           while: (error) => error instanceof SealantPlatformError && !runIsGone(error),
@@ -387,16 +397,14 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
         // A write storage did not take (a Postgres restart, a failover) is no end of the run: the
         // supervisor starts again from the place the record last saved once storage answers. It
         // used to fail a healthy session's run as "supervision died" (SLNT-1478).
-        Effect.sandbox,
-        Effect.tapError((cause) =>
-          failedForStorage(cause)
-            ? Effect.logWarning("session engine: supervision lost storage; following again").pipe(
-                Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
-              )
-            : Effect.void,
+        // The reads and per-entry writes it makes fail with `StorageUnavailable` for that, and
+        // only that is retried: a defect is a bug, settled below like any other end.
+        Effect.tapError((error) =>
+          Effect.logWarning("session engine: supervision lost storage; following again").pipe(
+            Effect.annotateLogs({ sessionId, operation: error.operation, cause: error.message }),
+          ),
         ),
-        Effect.retry({ while: failedForStorage, schedule: SUPERVISE_RETRY }),
-        Effect.catch(Effect.failCause),
+        Effect.retry({ while: isStorageUnavailable, schedule: SUPERVISE_RETRY }),
         // Any other end but an interrupt (a bug, a query that died) still settles the run, so it
         // never stays live; the cause goes on to the background fork's log.
         Effect.tapCause((cause) =>
@@ -490,6 +498,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | SessionReconciles
     | SessionLifecycleRepo
     | SessionsRepo
+    | SessionRecoveryReadsRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
     LaunchSupervision,
@@ -584,6 +593,7 @@ export class LaunchSupervision extends Context.Service<LaunchSupervision, Launch
     | SessionProcessObservationsRepo
     | SessionProcessesRepo
     | ProjectsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

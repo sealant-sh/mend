@@ -1032,10 +1032,10 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
         .byId(sessionId)
         .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
       if (session === null) return null;
-      const turns = yield* conversationTurns.listTurns(session.id);
+      const turns = yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie);
       const rows = yield* processes.listForSession(session.id);
       const currentAgent = currentAgentProcess(rows);
-      const pending = yield* conversationRequests.listRequests(session.id, true);
+      const pending = yield* conversationRequests.listRequests(session.id, true).pipe(Effect.orDie);
       const executorPending = (yield* executor.calls(session.id)).calls.filter(
         (call) => call.outcome === "held",
       );

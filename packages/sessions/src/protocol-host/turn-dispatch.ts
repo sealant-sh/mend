@@ -1,5 +1,10 @@
 import { AgentProtocolError, AgentSelectionRequiresReplacementError } from "@mend/agent-protocol";
-import { ConversationTurnsRepo, ConversationDispatchRepo, McpAppsRepo } from "@mend/db";
+import {
+  ConversationTurnsRepo,
+  ConversationDispatchRepo,
+  McpAppsRepo,
+  type StorageUnavailable,
+} from "@mend/db";
 import { DispatchAttemptId } from "@mend/domain";
 import { messageWithMergeBack, messageWithRestoreNotes } from "@mend/domain/workbench";
 import type { AgentTurn } from "@mend/domain/workbench";
@@ -110,6 +115,9 @@ export class ProtocolTurnDispatch extends Context.Service<
       }).pipe(
         withSealantRequestPriority("interactive"),
         Effect.onError(() => leaveNothingStuck(entry)),
+        // Storage away mid-dispatch ends this pass as it always did; what it claimed was put back
+        // or settled above, once storage answered.
+        Effect.orDie,
         Effect.ensuring(
           Effect.sync(() => {
             entry.dispatch = { _tag: "Idle" };
@@ -125,7 +133,7 @@ export class ProtocolTurnDispatch extends Context.Service<
       entry: HostedProcess,
       attempt: DispatchAttemptId,
       turn: AgentTurn,
-    ): Effect.Effect<"next" | "done"> =>
+    ): Effect.Effect<"next" | "done", StorageUnavailable> =>
       Effect.gen(function* () {
         const steering = entry.hooks.sharedControl;
         if (steering !== undefined) {

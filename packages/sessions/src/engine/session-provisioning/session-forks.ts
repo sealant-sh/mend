@@ -67,8 +67,7 @@ import {
   type ConversationProtocolStateRepo,
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
-  type ConversationTerminalTurnsRepo,
-} from "@mend/db";
+  type ConversationTerminalTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import {
   SessionId,
   WorktreeId,
@@ -314,7 +313,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
                 "boundary_unavailable",
                 "The retained native history is unavailable.",
               );
-            const turns = yield* conversationTurns.listTurns(source.id);
+            const turns = yield* conversationTurns.listTurns(source.id).pipe(Effect.orDie);
             const anchor = boundary.anchor;
             const selected =
               anchor.kind === "turn" ? turns.find((turn) => turn.id === anchor.turnId) : null;
@@ -664,6 +663,7 @@ export class SessionForks extends Context.Service<SessionForks, SessionForksShap
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

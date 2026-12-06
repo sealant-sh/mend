@@ -6,6 +6,7 @@ import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import { agentSessions, projects } from "../../schema/workbench.ts";
 import { type ExecutorAccess } from "../agent-sessions.ts";
 import { projectListed } from "../projects.ts";
@@ -93,7 +94,7 @@ export interface SessionExecutorsRepoShape {
   readonly executorAccessOf: (
     workspaceId: SealantWorkspaceId,
     askerUserId: string,
-  ) => Effect.Effect<ExecutorAccess | null>;
+  ) => Effect.Effect<ExecutorAccess | null, StorageUnavailable>;
 }
 
 /** The executors behind sessions: the workspace each launch accepted, its resource and create, who launched it, and who may reach it. */
@@ -271,8 +272,7 @@ export class SessionExecutorsRepo extends Context.Service<
           ),
         )
         .orderBy(sql`${agentSessions.executorStartedAt} DESC NULLS LAST`)
-        .limit(1)
-        .pipe(Effect.orDie);
+        .limit(1);
       if (row === undefined || row.creatorUserId === null) return null;
       return {
         creatorUserId: row.creatorUserId,
@@ -284,7 +284,7 @@ export class SessionExecutorsRepo extends Context.Service<
         creatorRole: decodeRole(row.creatorRole),
         askerRole: decodeRole(row.askerRole),
       } satisfies ExecutorAccess;
-    });
+    }, failTransientStorage("SessionExecutorsRepo.executorAccessOf"));
     return SessionExecutorsRepo.of({
       recordAcceptedWorkspace,
       recordExecutorResource,

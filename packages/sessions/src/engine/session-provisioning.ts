@@ -45,8 +45,7 @@ import type {
   SessionListsRepo,
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
-  SessionCaptureObservationsRepo,
-} from "@mend/db";
+  SessionCaptureObservationsRepo, SessionRecoveryReadsRepo } from "@mend/db";
 import {
   SessionRunsRepo,
   SessionsRepo,
@@ -483,7 +482,7 @@ export class SessionProvisioning extends Context.Service<
       workspaceId: SealantWorkspaceId,
     ) {
       const session = yield* sessions.byId(sessionId);
-      const existing = yield* sessionRuns.bySealantRunId(sealantRunId);
+      const existing = yield* sessionRuns.bySealantRunId(sealantRunId).pipe(Effect.orDie);
       if (existing === null) {
         // A run of the session still open and still live refuses this one: the session keeps
         // the run it has, and the attach changes nothing. Said in the log, never raised.
@@ -698,6 +697,7 @@ export class SessionProvisioning extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

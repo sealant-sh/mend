@@ -70,8 +70,7 @@ import {
   type SessionListsRepo,
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionCaptureObservationsRepo,
-} from "@mend/db";
+  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import type {
   ProjectId,
   WorktreeId,
@@ -444,6 +443,7 @@ export class SessionCreateActions extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

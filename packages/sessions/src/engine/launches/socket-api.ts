@@ -66,8 +66,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
   type SessionLaunchRecordsRepo,
-  type SessionCaptureObservationsRepo,
-} from "@mend/db";
+  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -380,6 +379,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

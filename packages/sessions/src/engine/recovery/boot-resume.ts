@@ -44,8 +44,7 @@ import type {
   SessionLifecycleRepo,
   SessionLaunchRecordsRepo,
   SessionCaptureObservationsRepo,
-  SessionExecutorEvidenceRepo,
-} from "@mend/db";
+  SessionExecutorEvidenceRepo, SessionRecoveryReadsRepo } from "@mend/db";
 import {
   SessionsRepo,
   SessionExecutorsRepo,
@@ -738,6 +737,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

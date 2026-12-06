@@ -236,7 +236,7 @@ const make: Effect.Effect<
       });
       if (!on) return false;
     }
-    return (yield* conversationTurns.listTurns(session.id)).length === 0;
+    return (yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie)).length === 0;
   });
 
   const createAs = Effect.fn("SessionStart.createAs")(function* (
@@ -373,7 +373,7 @@ const make: Effect.Effect<
     const openingSetup =
       session.purpose === "setup" &&
       session.startedAt === null &&
-      (yield* conversationTurns.listTurns(session.id)).length === 0;
+      (yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie)).length === 0;
     if (
       openingSetup &&
       (request.argv !== undefined || !PROMPTABLE_HARNESSES.has(session.harness))

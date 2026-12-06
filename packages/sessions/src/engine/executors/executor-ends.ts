@@ -545,7 +545,7 @@ export class ExecutorEnds extends Context.Service<ExecutorEnds, ExecutorEndsShap
     /** Say a memory-limit stop under the agent's latest turn, the one it was on when stopped. */
     const sayMemoryOnLastTurn = (agentProcess: SessionProcess, hit: MemoryLimitHit) =>
       Effect.gen(function* () {
-        const last = (yield* conversations.listTurns(agentProcess.sessionId))
+        const last = (yield* conversations.listTurns(agentProcess.sessionId).pipe(Effect.orDie))
           .filter((turn) => turn.processId === agentProcess.id && turn.startedAt !== null)
           .at(-1);
         if (last !== undefined) yield* conversations.setTurnMemoryLimit(last.id, hit);

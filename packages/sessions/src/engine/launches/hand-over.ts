@@ -66,8 +66,7 @@ import {
   type ConversationProtocolStateRepo,
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
-  type ConversationTerminalTurnsRepo,
-} from "@mend/db";
+  type ConversationTerminalTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import {
   type SessionProcess,
   canSteerSession,
@@ -426,7 +425,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
             const run =
               agentProcess.sealantRunId === null
                 ? null
-                : yield* sessionRuns.bySealantRunId(agentProcess.sealantRunId);
+                : yield* sessionRuns.bySealantRunId(agentProcess.sealantRunId).pipe(Effect.orDie);
             yield* sealTurnBoundary(currentSession, agentProcess, turn, native, {
               sealantRunId: agentProcess.sealantRunId,
               sequence: run?.lastSeenSequence ?? 0n,
@@ -593,6 +592,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

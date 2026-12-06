@@ -70,8 +70,7 @@ import {
   type SessionExecutorsRepo,
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
-  type SessionExecutorEvidenceRepo,
-} from "@mend/db";
+  type SessionExecutorEvidenceRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
 import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
 import {
@@ -272,6 +271,7 @@ export const SessionEngineLayer: Layer.Layer<
   | SessionProcessObservationsRepo
   | SessionProcessesRepo
   | ProtocolTurns
+  | SessionRecoveryReadsRepo
 > = Layer.unwrap(
   Effect.gen(function* () {
     yield* EngineLease;

@@ -6,6 +6,7 @@ import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import { notifyEvent } from "../../events.ts";
 import {
   agentRequests,
@@ -31,7 +32,7 @@ export interface SessionLifecycleRepoShape {
     status: SessionStatus,
     from: ReadonlyArray<SessionStatus>,
   ) => Effect.Effect<boolean>;
-  readonly saveLastSeenSequence: (id: SessionId, sequence: bigint) => Effect.Effect<void>;
+  readonly saveLastSeenSequence: (id: SessionId, sequence: bigint) => Effect.Effect<void, StorageUnavailable>;
   /** Live progress pointer for the Now feed and session page (plan §9.4). */
   readonly notifyProgress: (id: SessionId, sequence: bigint, line: string) => Effect.Effect<void>;
   /**
@@ -154,9 +155,8 @@ export class SessionLifecycleRepo extends Context.Service<
       yield* db
         .update(agentSessions)
         .set({ lastSeenSequence: sequence, updatedAt: yield* DateTime.nowAsDate })
-        .where(and(eq(agentSessions.id, id), lt(agentSessions.lastSeenSequence, sequence)))
-        .pipe(Effect.orDie);
-    });
+        .where(and(eq(agentSessions.id, id), lt(agentSessions.lastSeenSequence, sequence)));
+    }, failTransientStorage("SessionLifecycleRepo.saveLastSeenSequence"));
     const notifyProgress = Effect.fnUntraced(function* (
       id: SessionId,
       sequence: bigint,

@@ -47,8 +47,7 @@ import type {
   SessionLifecycleRepo,
   SessionCaptureDrainsRepo,
   SessionCaptureObservationsRepo,
-  SessionExecutorEvidenceRepo,
-} from "@mend/db";
+  SessionExecutorEvidenceRepo, SessionRecoveryReadsRepo } from "@mend/db";
 import {
   SessionListsRepo,
   SessionsRepo,
@@ -555,6 +554,7 @@ export const RecoveryBootLayer: Layer.Layer<
   | ProjectsRepo
   | SessionProcessesRepo
   | SessionProcessObservationsRepo
+  | SessionRecoveryReadsRepo
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

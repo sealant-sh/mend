@@ -65,8 +65,7 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionLaunchRecordsRepo,
-  type SessionCaptureObservationsRepo,
-} from "@mend/db";
+  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { type WorktreeId, SessionId, type SealantWorkspaceId } from "@mend/domain";
 import {
   isLiveAgentProcess,
@@ -405,6 +404,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

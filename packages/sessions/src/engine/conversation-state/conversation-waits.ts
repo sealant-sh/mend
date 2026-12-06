@@ -277,7 +277,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
         yield* protocolHost.detachForHandOver(agent.id, to === "protocol");
       } else if (agent.kind === "agent-protocol") {
         yield* protocolHost.detach(agent.id);
-        yield* conversations.cancelOpenForProcess(agent.id);
+        yield* conversations.cancelOpenForProcess(agent.id).pipe(Effect.orDie);
       }
     });
 

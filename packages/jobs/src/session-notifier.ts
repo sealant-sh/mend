@@ -324,7 +324,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
       body: string,
       ownerOnly = false,
     ) {
-      const turns = yield* conversations.listTurns(session.id);
+      const turns = yield* conversations.listTurns(session.id).pipe(Effect.orDie);
       const project = yield* projects
         .byId(session.projectId)
         .pipe(Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(null)));
@@ -456,7 +456,7 @@ export const sessionNotifier = (signals: Stream.Stream<BusSignal>) =>
       if (previous === undefined) return; // unknown baseline — record, never ring
       for (const turnId of previous) {
         if (openIds.has(turnId)) continue;
-        const ended = yield* conversations.byTurnId(AgentTurnId.make(turnId));
+        const ended = yield* conversations.byTurnId(AgentTurnId.make(turnId)).pipe(Effect.orDie);
         if (ended !== null) yield* ringForTurn(sessionId, ended);
       }
     });

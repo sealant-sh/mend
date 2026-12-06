@@ -216,7 +216,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
       const sender = agentProcess.runsAs;
       const harness = agentProcess.harness;
       if (sender === null || !isConversationHarness(harness)) return;
-      const previous = (yield* conversationTurns.listTurns(turn.sessionId))
+      const previous = (yield* conversationTurns.listTurns(turn.sessionId).pipe(Effect.orDie))
         .filter(
           (earlier) =>
             earlier.ordinal < turn.ordinal &&

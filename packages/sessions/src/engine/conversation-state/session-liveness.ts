@@ -346,7 +346,7 @@ export class SessionLiveness extends Context.Service<SessionLiveness, SessionLiv
               .filter((row) => row.providerSessionId === conversation.providerSessionId)
               .map((row) => row.id)),
       ]);
-      const turns = yield* conversations.listTurns(session.id);
+      const turns = yield* conversations.listTurns(session.id).pipe(Effect.orDie);
       if (!turns.some((turn) => turn.status === "completed" && lineage.has(turn.processId))) {
         return yield* nothingToContinue();
       }

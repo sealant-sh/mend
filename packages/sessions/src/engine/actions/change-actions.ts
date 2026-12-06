@@ -70,8 +70,7 @@ import type {
   SessionLaunchRecordsRepo,
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
-  SessionCaptureObservationsRepo,
-} from "@mend/db";
+  SessionCaptureObservationsRepo, SessionRecoveryReadsRepo } from "@mend/db";
 import type { SessionId, CheckpointId, WorktreeId } from "@mend/domain";
 import type {
   RollbackRequest,
@@ -417,6 +416,7 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

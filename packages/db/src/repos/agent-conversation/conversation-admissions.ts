@@ -15,6 +15,7 @@ import {
 import { and, eq, isNull } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 
 import { MendDB } from "../../client.ts";
 import { sessionMessages, agentTurns } from "../../schema/workbench.ts";
@@ -38,6 +39,7 @@ import {
   notifyCommittedIn,
   notifyIn,
   readMessage,
+  readMessageWaitingStorage,
   readMessageKey,
   readsStarting,
   replayUnderLock,
@@ -50,7 +52,9 @@ export interface ConversationAdmissionsRepoShape {
   readonly messageByClientId: (
     input: SendMessageInput,
   ) => Effect.Effect<SessionMessageResult | null, MessageKeyConflictError>;
-  readonly messageById: (id: SessionMessageId) => Effect.Effect<SessionMessageResult>;
+  readonly messageById: (
+    id: SessionMessageId,
+  ) => Effect.Effect<SessionMessageResult, StorageUnavailable>;
   readonly admitSteerMessage: (
     input: SendMessageInput,
     turnId: AgentTurnId,
@@ -80,7 +84,7 @@ export interface ConversationAdmissionsRepoShape {
   readonly withdrawMessageTurn: (
     id: AgentTurnId,
     processId: SessionProcessId,
-  ) => Effect.Effect<boolean>;
+  ) => Effect.Effect<boolean, StorageUnavailable>;
   /**
    * A launch's first message, recorded as the session's opening turn the moment the launch is
    * admitted (SLNT-1237): a waiting turn under the launch's correlation id, which the launch's
@@ -136,7 +140,7 @@ export class ConversationAdmissionsRepo extends Context.Service<
     const notifyCommitted = notifyCommittedIn(db, pg);
     const messageByClientId = (input: SendMessageInput) => readMessageKey(db, input);
     const messageById = (id: SessionMessageId) =>
-      readMessage(db, eq(sessionMessages.id, id)).pipe(
+      readMessageWaitingStorage(db, eq(sessionMessages.id, id)).pipe(
         Effect.flatMap((row) =>
           row === null ? Effect.die(new Error("message disappeared")) : Effect.succeed(row.result),
         ),
@@ -248,10 +252,10 @@ export class ConversationAdmissionsRepo extends Context.Service<
       id: AgentTurnId,
       processId: SessionProcessId,
     ) {
-      const withdrawn = yield* withdrawUntakenTurn(db, id, processId).pipe(Effect.orDie);
+      const withdrawn = yield* withdrawUntakenTurn(db, id, processId);
       if (withdrawn !== null) yield* notify(withdrawn.sessionId);
       return withdrawn !== null;
-    });
+    }, failTransientStorage("ConversationAdmissionsRepo.withdrawMessageTurn"));
     const queueOpeningTurn = Effect.fnUntraced(function* (
       sessionId: SessionId,
       input: string,

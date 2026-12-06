@@ -322,7 +322,7 @@ export const makeSlackRunnerThreads = (
       if (reading === null) return;
       const target =
         turn ??
-        (yield* conversationTurns.listTurns(sessionId)).reduce<AgentTurn | null>(
+        (yield* conversationTurns.listTurns(sessionId).pipe(Effect.orDie)).reduce<AgentTurn | null>(
           (newest, candidate) =>
             newest === null || candidate.ordinal > newest.ordinal ? candidate : newest,
           null,
@@ -340,7 +340,7 @@ export const makeSlackRunnerThreads = (
   const switchRefusal = (thread: SlackThreadSession) =>
     Effect.gen(function* () {
       if (isStoppedState(thread.reportedState)) return "the session is stopped";
-      const turns = yield* conversationTurns.listTurns(thread.sessionId);
+      const turns = yield* conversationTurns.listTurns(thread.sessionId).pipe(Effect.orDie);
       return switchOffered(thread.reportedState ?? "starting", turns)
         ? null
         : "the session's first turn has completed";

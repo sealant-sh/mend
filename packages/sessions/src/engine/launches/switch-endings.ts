@@ -66,8 +66,7 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionLifecycleRepo,
-} from "@mend/db";
+  type SessionLifecycleRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { type SessionProcess, isLiveAgentProcess } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -457,6 +456,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

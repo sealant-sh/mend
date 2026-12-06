@@ -44,8 +44,7 @@ import type {
   SessionLaunchRecordsRepo,
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
-  SessionListsRepo,
-} from "@mend/db";
+  SessionListsRepo, SessionRecoveryReadsRepo } from "@mend/db";
 import {
   type SessionNotFoundError,
   SessionRunsRepo,
@@ -537,6 +536,7 @@ export class WorkspaceTermination extends Context.Service<
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

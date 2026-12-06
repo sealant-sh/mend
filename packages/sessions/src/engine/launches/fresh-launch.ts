@@ -68,8 +68,7 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
-  type ConversationTurnsRepo,
-} from "@mend/db";
+  type ConversationTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { agentStartingWords, type Session } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -455,7 +454,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
                         : `protocol initialization failed: ${failureWords(cause)}`,
                     },
                     finishIfRecorded(launchedProcess, "turn-boundary"),
-                    conversations.cancelOpenForProcess(launchedProcess.id),
+                    conversations.cancelOpenForProcess(launchedProcess.id).pipe(Effect.orDie),
                   ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(true))),
                   (ended) => ended,
                 );
@@ -750,6 +749,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       // The launch's phases, then what the standby and setup phases yield of each other.

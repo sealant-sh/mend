@@ -54,6 +54,7 @@ import type {
 } from "@mend/db";
 import {
   SessionsRepo,
+  SessionRecoveryReadsRepo,
   SessionExecutorsRepo,
   SessionListsRepo,
   SessionLifecycleRepo,
@@ -163,6 +164,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionLifecycleRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionRecoveryReadsRepo
     | ConversationDispatchRepo
     | ConversationSteersRepo
     | ProjectsRepo
@@ -172,11 +174,11 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     const conversationSteers = yield* ConversationSteersRepo;
     const conversationDispatch = yield* ConversationDispatchRepo;
     const protocolHost = yield* ProtocolHost;
-    const sessions = yield* SessionsRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
     const sessionLists = yield* SessionListsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
     const processes = yield* SessionProcessesRepo;
+    const recoveryReads = yield* SessionRecoveryReadsRepo;
     const projects = yield* ProjectsRepo;
     const { capture, owned } = yield* SessionPrincipals;
     const { closeProcessPty, notStopped } = yield* ProcessExits;
@@ -256,7 +258,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
           // relaunch below, which only a typed failure reaches, and leaves the agent unhosted.
           const about = { processId: protocolProcess.id };
           const current = yield* retried(
-            Effect.suspend(() => processes.byId(protocolProcess.id)),
+            Effect.suspend(() => recoveryReads.process(protocolProcess.id)),
             "session engine: a rehydrate could not read its process · retrying",
             about,
           );
@@ -273,8 +275,8 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
           const owner =
             (yield* retried(
               Effect.suspend(() =>
-                sessions
-                  .byId(protocolProcess.sessionId)
+                recoveryReads
+                  .session(protocolProcess.sessionId)
                   .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null))),
               ),
               "session engine: a rehydrate could not read its session · retrying",
@@ -389,7 +391,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
               yield* conversationDispatch.requeueQueuedTurns(protocolProcess.id, replacement.id);
             }
           }
-          yield* conversationDispatch.cancelOpenForProcess(protocolProcess.id);
+          yield* conversationDispatch.cancelOpenForProcess(protocolProcess.id).pipe(Effect.orDie);
           if (relaunched._tag === "Failure") {
             yield* Effect.logError("session engine: protocol relaunch after rehydrate failed").pipe(
               Effect.annotateLogs({
@@ -478,6 +480,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionLifecycleRepo
     | SessionListsRepo
     | SessionsRepo
+    | SessionRecoveryReadsRepo
     | ConversationDispatchRepo
     | ConversationSteersRepo
     | ProjectsRepo
@@ -572,6 +575,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | SessionCaptureObservationsRepo
     | SessionExecutorEvidenceRepo
     | SessionsRepo
+    | SessionRecoveryReadsRepo
     | ConversationDispatchRepo
     | ConversationAdmissionsRepo
     | ConversationItemsRepo

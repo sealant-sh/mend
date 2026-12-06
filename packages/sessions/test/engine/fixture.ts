@@ -59,6 +59,7 @@ import {
   SessionRunActiveError,
   SessionRunsRepo,
   SessionsRepo,
+  SessionRecoveryReadsRepo,
   SessionListsRepo,
   SessionLaunchRecordsRepo,
   SessionLifecycleRepo,
@@ -4337,6 +4338,24 @@ const exposing = (
         }),
       ).pipe(Layer.provideMerge(layer));
 
+/** The reads that wait storage out (`SessionRecoveryReadsRepo`), over the session repos given. */
+export const sessionRecoveryReadsLayer: Layer.Layer<
+  SessionRecoveryReadsRepo,
+  never,
+  SessionsRepo | SessionProcessesRepo
+> = Layer.effect(
+  SessionRecoveryReadsRepo,
+  Effect.gen(function* () {
+    const sessions = yield* SessionsRepo;
+    const processes = yield* SessionProcessesRepo;
+    return SessionRecoveryReadsRepo.of({
+      session: (id) => sessions.byId(id),
+      process: (id) => processes.byId(id),
+      processesOf: (sessionId) => processes.listForSession(sessionId),
+    });
+  }),
+);
+
 /** Every session repo the engine reads and writes. */
 type SessionRepos =
   | SessionsRepo
@@ -4352,6 +4371,7 @@ type SessionRepos =
 export interface SessionReposWraps {
   readonly sessions?: (inner: SessionsRepo["Service"]) => SessionsRepo["Service"];
   readonly lists?: (inner: SessionListsRepo["Service"]) => SessionListsRepo["Service"];
+  readonly lifecycle?: (inner: SessionLifecycleRepo["Service"]) => SessionLifecycleRepo["Service"];
   /** `sessions` is the unwrapped sessions repo, for a case that removes a session mid-drain. */
   readonly captureDrains?: (
     inner: SessionCaptureDrainsRepo["Service"],
@@ -4372,7 +4392,10 @@ const wrappedSessions = (
           SessionListsRepo,
           Effect.map(SessionListsRepo, wraps.lists ?? ((inner) => inner)),
         ),
-        Layer.effect(SessionLifecycleRepo, SessionLifecycleRepo),
+        Layer.effect(
+          SessionLifecycleRepo,
+          Effect.map(SessionLifecycleRepo, wraps.lifecycle ?? ((inner) => inner)),
+        ),
         Layer.effect(SessionLaunchRecordsRepo, SessionLaunchRecordsRepo),
         Layer.effect(
           SessionCaptureDrainsRepo,
@@ -4767,7 +4790,7 @@ export const withPreparedEngineEffect = <B, A, E>(
         ),
       ),
       Layer.provide(settingsLayer(options.workspaceImage)),
-      Layer.provide(projectsLayer(world)),
+      Layer.provide(Layer.merge(projectsLayer(world), sessionRecoveryReadsLayer)),
       Layer.provide(
         wrappedSessions(
           options.wrapSessions,

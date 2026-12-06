@@ -70,8 +70,7 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionLaunchRecordsRepo,
   type SessionCaptureObservationsRepo,
-  type SessionExecutorEvidenceRepo,
-} from "@mend/db";
+  type SessionExecutorEvidenceRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import type { SessionId, ServiceId, SessionProcessId, AgentTurnId, PreviewId } from "@mend/domain";
 import type {
   ServiceBrowserScheme,
@@ -590,6 +589,7 @@ export class ServiceActions extends Context.Service<ServiceActions, ServiceActio
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

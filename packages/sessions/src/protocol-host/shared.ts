@@ -28,6 +28,7 @@ import {
   SessionProcessesRepo,
   SessionLaunchRecordsRepo,
   McpAppsRepo,
+  type StorageUnavailable,
 } from "@mend/db";
 import {
   DispatchAttemptId,
@@ -59,7 +60,7 @@ import {
   type SessionAttachError,
   SessionEndedError,
 } from "@sealant/sdk/effect";
-import { Cause, Deferred, Duration, Effect, Schedule, Schema, Scope } from "effect";
+import { Deferred, Duration, Effect, Schedule, Schema, Scope } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
 import type { ConversationLiveEvent } from "../engine/conversation-feed.ts";
@@ -695,18 +696,21 @@ export const providerTurnOf = (event: AgentEvent): string | null => {
   }
 };
 
-/** `retried`, given up once `live` says the process it is for is gone. */
+/**
+ * `retried`, given up once `live` says the process it is for is gone: whoever detached it
+ * settles its turns. A defect is never waited out, whether or not the process lives.
+ */
 export const untilItLands = (
-  attempt: Effect.Effect<void>,
+  attempt: Effect.Effect<void, StorageUnavailable>,
   warning: string,
   about: Readonly<Record<string, string>>,
   live: () => boolean = () => true,
 ): Effect.Effect<void> =>
   retried(
-    attempt.pipe(
-      Effect.catchCause((cause) =>
-        live() || Cause.hasInterruptsOnly(cause) ? Effect.failCause(cause) : Effect.void,
-      ),
+    Effect.catchIf(
+      attempt,
+      () => !live(),
+      () => Effect.void,
     ),
     warning,
     about,

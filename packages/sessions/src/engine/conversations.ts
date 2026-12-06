@@ -490,7 +490,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
       ).pipe(Effect.map((counts) => counts.reduce((sum, count) => sum + count, 0)));
 
     const steerTurn = Effect.fn("SessionEngine.steerTurn")(function* (input: SteerTurnInput) {
-      const turn = yield* conversationTurns.byTurnId(input.turnId);
+      const turn = yield* conversationTurns.byTurnId(input.turnId).pipe(Effect.orDie);
       if (turn === null) return yield* new AgentTurnNotFoundError({ turnId: input.turnId });
       return yield* owned(turn.sessionId)(
         Effect.gen(function* () {

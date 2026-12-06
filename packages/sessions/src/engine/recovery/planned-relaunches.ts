@@ -52,8 +52,7 @@ import type {
   ConversationProtocolStateRepo,
   ConversationRequestsRepo,
   ConversationSteersRepo,
-  ConversationTerminalTurnsRepo,
-} from "@mend/db";
+  ConversationTerminalTurnsRepo, SessionRecoveryReadsRepo } from "@mend/db";
 import {
   SessionsRepo,
   SessionLifecycleRepo,
@@ -666,6 +665,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

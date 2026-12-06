@@ -65,8 +65,7 @@ import {
   type ConversationProtocolStateRepo,
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
-  type ConversationTerminalTurnsRepo,
-} from "@mend/db";
+  type ConversationTerminalTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { type SessionProcessId, type PreviewId } from "@mend/domain";
 import { isWakeShell } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
@@ -363,6 +362,7 @@ export class IdlePreviewStops extends Context.Service<IdlePreviewStops, IdlePrev
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

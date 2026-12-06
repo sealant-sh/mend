@@ -69,8 +69,7 @@ import {
   type ConversationProtocolStateRepo,
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
-  type ConversationTerminalTurnsRepo,
-} from "@mend/db";
+  type ConversationTerminalTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { type SessionId, type SessionMessageId } from "@mend/domain";
 import {
   type Session,
@@ -482,7 +481,7 @@ export class ConversationMessages extends Context.Service<
         );
       if (admitted._tag === "Replay") return admitted.result;
       yield* deliverTerminalTurns(agent.id);
-      return yield* conversationAdmissions.messageById(admitted.result.messageId);
+      return yield* conversationAdmissions.messageById(admitted.result.messageId).pipe(Effect.orDie);
     });
 
     return ConversationMessages.of({ sendMessage, launchFollowUp });
@@ -613,6 +612,7 @@ export class ConversationMessages extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -390,7 +390,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
       }
       const change = yield* capturedChangeOf(session, turn);
       // The wait for the captures can outlast the next request: its end decides instead.
-      const since = yield* conversationTurns.listTurns(session.id);
+      const since = yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie);
       if (since.some((other) => other.ordinal > turn.ordinal)) {
         return skippedFor("a later turn decides");
       }
@@ -430,7 +430,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
 
     /** Decide every ended turn of the session nobody has decided yet. */
     const consider = Effect.fn("AutomaticLanding.consider")(function* (sessionId: SessionId) {
-      const turns = yield* conversationTurns.listTurns(sessionId);
+      const turns = yield* conversationTurns.listTurns(sessionId).pipe(Effect.orDie);
       const open = turns
         .filter(
           (turn) => ended(turn) && turn.landing === null && turn.withdrawnHistoryRevision === null,

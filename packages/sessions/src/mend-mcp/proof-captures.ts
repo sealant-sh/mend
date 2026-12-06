@@ -246,7 +246,7 @@ export class ProofCaptures extends Context.Service<
               `Waited ${SCREEN_LIMITS.batchMs / 1000} s for earlier screen_act calls; they have not finished. No screenshot was taken. Retry once they settle.`,
             );
           const source = yield* sourceOf(caller);
-          const turns = yield* conversation.listTurns(caller.sessionId);
+          const turns = yield* conversation.listTurns(caller.sessionId).pipe(Effect.orDie);
           const processId = caller.agentProcess?.id;
           const turn = turns
             .filter(

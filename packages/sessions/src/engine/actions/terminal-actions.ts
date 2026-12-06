@@ -71,8 +71,7 @@ import {
   type SessionLaunchRecordsRepo,
   type SessionLifecycleRepo,
   type SessionCaptureObservationsRepo,
-  type SessionExecutorEvidenceRepo,
-} from "@mend/db";
+  type SessionExecutorEvidenceRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type { SessionProcess, ScreenEndReason, Screen } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -391,6 +390,7 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

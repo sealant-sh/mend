@@ -71,8 +71,7 @@ import type {
   SessionExecutorsRepo,
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
-  SessionCaptureObservationsRepo,
-} from "@mend/db";
+  SessionCaptureObservationsRepo, SessionRecoveryReadsRepo } from "@mend/db";
 import type { SessionId, AgentTurnId, AgentRequestId } from "@mend/domain";
 import type {
   TurnSelection,
@@ -404,6 +403,7 @@ export class ConversationActions extends Context.Service<
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

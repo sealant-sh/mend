@@ -67,8 +67,7 @@ import {
   type SessionExecutorsRepo,
   type SessionLaunchRecordsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionCaptureObservationsRepo,
-} from "@mend/db";
+  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -668,6 +667,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

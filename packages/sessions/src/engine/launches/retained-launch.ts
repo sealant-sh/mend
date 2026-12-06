@@ -64,8 +64,7 @@ import {
   type ConversationAdmissionsRepo,
   type ConversationTerminalTurnsRepo,
   type ConversationTurnsRepo,
-  type ConversationRequestsRepo,
-} from "@mend/db";
+  type ConversationRequestsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { agentStartingWords, type Session } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -313,7 +312,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
                           : `protocol initialization failed: ${failureWords(cause)}`,
                       },
                       finishIfRecorded(agentProcess, "turn-boundary"),
-                      conversations.cancelOpenForProcess(agentProcess.id),
+                      conversations.cancelOpenForProcess(agentProcess.id).pipe(Effect.orDie),
                     ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(true))),
                     (ended) => ended,
                   );
@@ -534,6 +533,7 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -1,3 +1,4 @@
+import type { SessionRecoveryReadsRepo } from "@mend/db";
 import type { ProjectId, OrganizationId, SealantWorkspaceId } from "@mend/domain";
 import { Context, Effect, Layer } from "effect";
 
@@ -210,6 +211,7 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").SessionProcessesRepo
     | import("@mend/db").SessionProcessObservationsRepo
     | ProtocolTurns
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

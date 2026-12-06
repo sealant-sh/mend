@@ -45,8 +45,7 @@ import type {
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
   SessionLaunchRecordsRepo,
-  SessionCaptureObservationsRepo,
-} from "@mend/db";
+  SessionCaptureObservationsRepo, SessionRecoveryReadsRepo } from "@mend/db";
 import {
   SessionsRepo,
   SessionListsRepo,
@@ -454,6 +453,7 @@ export class CaptureStatusReads extends Context.Service<
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | ProjectsRepo
+    | SessionRecoveryReadsRepo
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

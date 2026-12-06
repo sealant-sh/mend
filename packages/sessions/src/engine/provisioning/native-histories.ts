@@ -383,7 +383,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
         const binding = yield* history.nativeBinding?.(session.id) ?? Effect.succeed(null);
         if (binding === null) return null;
         const position = yield* sessionRollbacks.historyPosition(session.id);
-        const turns = yield* conversations.listTurns(session.id);
+        const turns = yield* conversations.listTurns(session.id).pipe(Effect.orDie);
         if (
           turns.some(
             (turn) =>
@@ -515,7 +515,7 @@ export class NativeHistories extends Context.Service<NativeHistories, NativeHist
         // initialize acknowledges the cutoff before it creates a transcript. Never turn a
         // missing, already-used child into a new conversation.
         if (resumePath !== null || capture === null) return undefined;
-        const turns = yield* conversations.listTurns(session.id);
+        const turns = yield* conversations.listTurns(session.id).pipe(Effect.orDie);
         if (session.harness !== "claude" || turns.length > 0)
           return yield* nativeBootstrapRefused(
             "The bound native child history is unavailable. Recovery is required before another message can run.",

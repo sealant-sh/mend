@@ -128,8 +128,8 @@ export class ProtocolIdleStop extends Context.Service<
         const facts = {
           session,
           processes: rows,
-          turns: yield* conversationTurns.listTurns(session.id),
-          requests: yield* conversationRequests.listRequests(session.id, false),
+          turns: yield* conversationTurns.listTurns(session.id).pipe(Effect.orDie),
+          requests: yield* conversationRequests.listRequests(session.id, false).pipe(Effect.orDie),
           liveServices,
           tasks: isWakeShell(agent)
             ? { running: 0, lastUpdatedAt: null }
