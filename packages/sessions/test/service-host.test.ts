@@ -246,14 +246,8 @@ describe("ServiceHost", () => {
     });
     const answers: Array<"refuse" | "hang" | "open"> = ["refuse", "hang", "open"];
     // The fake says when it holds the hanging dial and when that dial's signal aborts.
-    let holdingHang: (signal: AbortSignal) => void = () => {};
-    const hangHeld = new Promise<AbortSignal>((resolve) => {
-      holdingHang = resolve;
-    });
-    let abortingHang: () => void = () => {};
-    const hangAborted = new Promise<void>((resolve) => {
-      abortingHang = resolve;
-    });
+    const hangHeld = Promise.withResolvers<AbortSignal>();
+    const hangAborted = Promise.withResolvers<void>();
     const opened: Array<ReturnType<typeof fakeForward>> = [];
     const sealant = sealantPlatformMock({
       forwardTarget: (workspaceId) =>
@@ -266,10 +260,10 @@ describe("ServiceHost", () => {
                   throw new ForwardDialError({ reason: "not-found", status: 404, message: "gone" });
                 }
                 if (answer === "hang") {
-                  holdingHang(signal);
+                  hangHeld.resolve(signal);
                   return new Promise<never>((_, reject) =>
                     signal.addEventListener("abort", () => {
-                      abortingHang();
+                      hangAborted.resolve();
                       reject(signal.reason);
                     }),
                   );
@@ -294,9 +288,9 @@ describe("ServiceHost", () => {
           expect(await closedWith(refused)).toBe("ECONNRESET");
           const leaving = connectTo();
           await once(leaving, "connect");
-          const hangSignal = await hangHeld;
+          const hangSignal = await hangHeld.promise;
           leaving.resetAndDestroy();
-          await hangAborted;
+          await hangAborted.promise;
           expect(hangSignal.aborted).toBe(true);
           const held = connectTo();
           const closing = closedWith(held);
