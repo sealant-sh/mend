@@ -191,6 +191,7 @@ const dependencies = Layer.mergeAll(
     gate: Effect.succeed(OPEN_ITEMS),
     gateWith: () => OPEN_ITEMS,
     t3Gateway: undefined,
+    trustedProxies: [],
   }),
 );
 

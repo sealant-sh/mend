@@ -101,6 +101,7 @@ import { Adoptions } from "../adoptions.ts";
 import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { ConnectionRegistry } from "../connections.ts";
 import { errorBoundary } from "../error-boundary.ts";
+import { ExposureConfig } from "../exposure.ts";
 import { GithubIdentity } from "../github-identity.ts";
 import { MemberRemoval } from "../member-removal.ts";
 import { ProjectCreation } from "../project-creation.ts";
@@ -284,7 +285,7 @@ const api = Layer.mergeAll(
     Layer.provide(
       Layer.mergeAll(
         AccessKeysHandlers,
-        DevicePairingHandlers,
+        DevicePairingHandlers.pipe(Layer.provide(ExposureConfig.layerTest)),
         ProjectsHandlers,
         SteeringHandlers,
         OrganizationHandlers,

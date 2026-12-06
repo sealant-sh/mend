@@ -1,7 +1,7 @@
 import { AuditEventsRepo, ProjectsRepo, WorktreeChangesRepo } from "@mend/db";
 import { ChangeId, type WorktreeId } from "@mend/domain";
 import { capturedServices } from "@mend/domain/captured-services";
-import { JobRunner } from "@mend/jobs";
+import { JobRunner, type JobWorkerError } from "@mend/jobs";
 import { type AdoptInput, LandingPullRequests } from "@mend/landing";
 import { WorkspaceGitHooks } from "@mend/sessions";
 import { Cause, Effect, Layer, Schema } from "effect";
@@ -37,7 +37,7 @@ const decodeJob = Schema.decodeUnknownEffect(AdoptPullRequestJob);
 
 export const PullRequestAdoptionLayer: Layer.Layer<
   never,
-  never,
+  JobWorkerError,
   | WorkspaceGitHooks
   | JobRunner
   | LandingPullRequests

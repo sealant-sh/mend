@@ -102,6 +102,30 @@ describe("delivering agent memory into a harness home", () => {
     expect(read.delivered).toEqual({ [`${ROOT}/MEMORY.md`]: stored("MEMORY.md", "v1\n").digest });
   });
 
+  it("skips, never deletes, the delivered memory under a directory it could not list", async () => {
+    const home = makeHome();
+    const index = stored("MEMORY.md", "v1\n");
+    await deliver(home, [index, stored("notes.md", "n1\n")]);
+    // The memory folder is there but cannot be listed: a link that points at itself fails with
+    // ELOOP, which (unlike a permission bit) also holds for root in CI.
+    fs.rmSync(path.join(home, ROOT), { recursive: true });
+    fs.symlinkSync(path.join(home, ROOT), path.join(home, ROOT));
+    const read = await Effect.runPromise(readAgentMemoryFromHome(home));
+    expect(read.files).toEqual([]);
+    expect(read.skipped.toSorted()).toEqual([`${ROOT}/MEMORY.md`, `${ROOT}/notes.md`]);
+    // Nothing delivered is left to read as deleted.
+    expect(withoutSkipped(read)).toEqual({});
+  });
+
+  it("reads a memory folder that is not there as empty, so what was delivered there reads as deleted", async () => {
+    const home = makeHome();
+    await deliver(home, [stored("MEMORY.md", "v1\n")]);
+    fs.rmSync(path.join(home, ROOT), { recursive: true });
+    const read = await Effect.runPromise(readAgentMemoryFromHome(home));
+    expect(read.skipped).toEqual([]);
+    expect(Object.keys(withoutSkipped(read))).toEqual([`${ROOT}/MEMORY.md`]);
+  });
+
   it("records whose memory the home holds, with nothing stored too, and the next person's over it", async () => {
     const home = makeHome();
     await deliver(home, [], "user-anna");

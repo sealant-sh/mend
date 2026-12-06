@@ -65,6 +65,7 @@ import {
 } from "@mend/domain/workbench";
 import { CaptureRuntime, ResourceRemoval, ChangeActions, MaintenanceActions } from "@mend/sessions";
 import { BlobStore, StoreRepositories, StoreWorktrees } from "@mend/store";
+import { logFailure } from "@mend/telemetry";
 import { Effect, Fiber, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -925,6 +926,10 @@ const renewingIn =
           if (!(yield* fences.renew(row, id))) return;
         }
       });
-      const renewal = yield* Effect.forkChild(Effect.interruptible(renew));
+      const renewal = yield* Effect.forkChild(
+        Effect.interruptible(
+          renew.pipe(logFailure("removal: the removal fence's renewal stopped")),
+        ),
+      );
       return yield* work.pipe(Effect.ensuring(Fiber.interrupt(renewal)));
     });

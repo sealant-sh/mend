@@ -95,7 +95,7 @@ const artifact = (
 const fixture = () => {
   const turnId = AgentTurnId.make(crypto.randomUUID());
   const queued: Array<JobSpec> = [];
-  const handlers = new Map<string, (payload: unknown) => Effect.Effect<void>>();
+  const handlers = new Map<string, (payload: unknown) => Effect.Effect<void, unknown>>();
   let enqueueFails = false;
   const queue = Layer.succeed(JobRunner, {
     enqueue: (job) =>

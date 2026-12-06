@@ -9,7 +9,7 @@ import {
   UNREPORTED_WORK_REFUSAL,
 } from "@mend/domain/workbench";
 import { forkSealantBackground, withSealantRequestPriority } from "@mend/sealant";
-import { Clock, Deferred, Effect, Fiber, Layer, Option, Scope } from "effect";
+import { Cause, Clock, Deferred, Effect, Fiber, Layer, Option, Scope } from "effect";
 import * as Context from "effect/Context";
 
 import { isHandOverNotNow } from "../engine/refusals.ts";
@@ -492,7 +492,12 @@ export class ProtocolTurnDispatch extends Context.Service<
                       );
                   }),
                 ),
-                Effect.catchCause(() => Effect.void),
+                // The queue's own release failing is logged, never silent; the fiber ends either way.
+                Effect.catchCause((cause) =>
+                  Cause.hasInterruptsOnly(cause)
+                    ? Effect.void
+                    : Effect.logError("protocol host: a hand-over's queue was not released", cause),
+                ),
               ),
             ),
           ),

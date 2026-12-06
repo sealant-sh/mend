@@ -78,9 +78,9 @@ export class AuditEventsRepo extends Context.Service<
             accessKeyId: yield* CurrentAccessKey,
           })
           .pipe(
-            Effect.catchCause((cause) =>
-              Effect.logWarning("audit: event not recorded").pipe(
-                Effect.annotateLogs({ action: event.action, cause: String(cause) }),
+            Effect.catch((error) =>
+              Effect.logWarning("audit: event not recorded", error).pipe(
+                Effect.annotateLogs({ action: event.action }),
               ),
             ),
           );

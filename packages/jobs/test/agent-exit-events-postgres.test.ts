@@ -343,7 +343,7 @@ const eventuallyEffect = <E, R>(ready: Effect.Effect<boolean, E, R>) =>
 
 /** pg-boss on the scratch database, as the server runs it. */
 const pgBossQueue = Layer.build(
-  JobRunner.pgBossLayer.pipe(
+  JobRunner.layer.pipe(
     Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: scratchUrl }))),
     Layer.orDie,
   ),

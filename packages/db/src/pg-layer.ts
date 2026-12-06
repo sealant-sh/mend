@@ -1,5 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
-import { Config, Effect, Layer, Redacted, String as Str } from "effect";
+import { DatabaseUrl } from "@mend/domain/development-defaults";
+import { Config, Effect, Layer, String as Str } from "effect";
 import type { SqlClient, SqlError } from "effect/sql";
 
 import { DEFAULT_POOL_MAX } from "./client.ts";
@@ -11,10 +12,8 @@ export const ListenGuardLayer: Layer.Layer<never, never, PgClient.PgClient> = La
 );
 
 const PgPoolLayer = PgClient.layerConfig({
-  url: Config.Redacted("DATABASE_URL").pipe(
-    // The dev-compose default; every real deployment sets DATABASE_URL.
-    Config.orElse(() => Config.succeed(Redacted.make("postgres://mend:mend@localhost:5434/mend"))),
-  ),
+  // The dev-compose database in development only; a deployment without DATABASE_URL refuses to start.
+  url: DatabaseUrl,
   applicationName: Config.succeed("mend"),
   // Mend shares its database server with Sealant, and a small hosted Postgres allows few
   // connections (alpha's allows 50 for both). An unset cap is the client's default of 10 per pool,

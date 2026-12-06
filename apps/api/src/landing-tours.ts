@@ -2,7 +2,7 @@ import { ChangePassesRepo } from "@mend/db";
 import { capturedServices } from "@mend/domain/captured-services";
 import { JobRunner, queueReviewPass } from "@mend/jobs";
 import { TourRequests } from "@mend/landing";
-import { Cause, Effect, Layer } from "effect";
+import { Effect, Layer } from "effect";
 
 /**
  * A landing that finds no tour asks for one (docs/adr/0007-landing.md, "The pull request's
@@ -21,9 +21,9 @@ export const TourRequestsLayer: Layer.Layer<TourRequests, never, JobRunner | Cha
           queueReviewPass("tour", changeId, requestedBy).pipe(
             Effect.provide(context),
             Effect.asVoid,
-            Effect.catchCause((cause) =>
-              Effect.logWarning("landing: the tour could not be queued").pipe(
-                Effect.annotateLogs({ changeId, cause: Cause.pretty(cause) }),
+            Effect.catch((error) =>
+              Effect.logWarning("landing: the tour could not be queued", error).pipe(
+                Effect.annotateLogs({ changeId }),
               ),
             ),
           ),

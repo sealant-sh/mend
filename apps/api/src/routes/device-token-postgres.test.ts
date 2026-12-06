@@ -24,6 +24,7 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
+import { ExposureConfig } from "../exposure.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
 import { DevicePairingHandlers } from "./devices.ts";
@@ -71,7 +72,7 @@ const admin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
 const api = HttpApiBuilder.layer(
   HttpApi.make("mend").add(userDevicesGroup).add(pairGroup).add(cliAuthGroup).prefix("/api"),
 ).pipe(
-  Layer.provide(DevicePairingHandlers),
+  Layer.provide(DevicePairingHandlers.pipe(Layer.provide(ExposureConfig.layerTest))),
   Layer.provide(AuthMiddlewareLayer),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(config),

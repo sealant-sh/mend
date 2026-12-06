@@ -1,6 +1,15 @@
 import { makeMendApiClient, type MendApiClient } from "@mend/api-contracts";
 import { reportCause, telemetryLayer, Tracing } from "@mend/telemetry";
-import { Cause, Effect, Exit, Layer, ManagedRuntime, Option, type Tracer } from "effect";
+import {
+  Cause,
+  type Config,
+  Effect,
+  Exit,
+  Layer,
+  ManagedRuntime,
+  Option,
+  type Tracer,
+} from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { isWebTierFailure, toTRPCError } from "./errors.ts";
@@ -24,15 +33,17 @@ const version = process.env["MEND_VERSION"]?.trim() ?? "";
  * `SENTRY_DSN` it exports the web tier's spans and reports its errors as part of Mend's server
  * (`@mend/telemetry`, the release the API names); without, it adds nothing and sends nothing.
  */
-const runtime = ManagedRuntime.make(
-  Layer.mergeAll(
-    FetchHttpClient.layer,
-    telemetryLayer({
-      name: "mend-web",
-      release: version === "" || version === "dev" ? undefined : `mend-server@${version}`,
-    }),
-  ),
+export const WebTierLayer: Layer.Layer<HttpClient.HttpClient, Config.ConfigError> = Layer.mergeAll(
+  FetchHttpClient.layer,
+  telemetryLayer({
+    name: "mend-web",
+    release: version === "" || version === "dev" ? undefined : `mend-server@${version}`,
+  }),
 );
+
+// Every call goes through `runPromise`: the layer builds on first use, and its telemetry layer
+// may build asynchronously, which `runSync` cannot wait for.
+const runtime = ManagedRuntime.make(WebTierLayer);
 
 // On a stop, the runtime goes: the exporters send what they hold (2 s at most) and their timers
 // end, so nitro's own graceful stop can let the process exit. Left running, they would hold it
@@ -96,19 +107,19 @@ export const apiClientFor = (
  * the whole contract eagerly (~4ms), and httpBatchLink puts many procedures
  * in one request. createContext makes one headers object per request (each
  * procedure's ctx is a copy carrying its own span), so the headers are the
- * key; construction is pure wiring, so runSync is safe.
+ * key. Procedures of one request share the client's pending construction.
  */
-const clients = new WeakMap<Headers, MendApiClient>();
-const clientOf = (ctx: TrpcContext): MendApiClient => {
+const clients = new WeakMap<Headers, Promise<MendApiClient>>();
+const clientOf = (ctx: TrpcContext): Promise<MendApiClient> => {
   const cached = clients.get(ctx.headers);
   if (cached !== undefined) return cached;
-  const client = runtime.runSync(apiClientFor(ctx));
+  const client = runtime.runPromise(apiClientFor(ctx));
   clients.set(ctx.headers, client);
   return client;
 };
 
 /** The runtime's tracer and clock, for the procedure spans `routers/trpc.ts` opens and ends. */
-export const runSync = <A>(effect: Effect.Effect<A>): A => runtime.runSync(effect);
+export const runPromise = <A>(effect: Effect.Effect<A>): Promise<A> => runtime.runPromise(effect);
 
 /**
  * Run one procedure body against the derived client. Failures the body did
@@ -122,7 +133,7 @@ export const run = async <A, E>(
   call: (api: MendApiClient) => Effect.Effect<A, E>,
 ): Promise<A> => {
   const span = ctx.procedure?.span;
-  const effect = call(clientOf(ctx));
+  const effect = call(await clientOf(ctx));
   const exit = await runtime.runPromiseExit(
     span === undefined ? effect : Effect.withParentSpan(effect, span),
   );
@@ -140,7 +151,7 @@ export const run = async <A, E>(
       operation: "mend.web.trpc",
       tags: ctx.procedure === undefined ? undefined : { "trpc.path": ctx.procedure.path },
     });
-    runtime.runSync(span === undefined ? report : Effect.withParentSpan(report, span));
+    await runtime.runPromise(span === undefined ? report : Effect.withParentSpan(report, span));
   }
   throw toTRPCError(error, ctx.apiUrl);
 };

@@ -6,7 +6,13 @@ import {
   type S3Client,
   S3ServiceException,
 } from "@aws-sdk/client-s3";
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
+
+/** A probe's own key was not deleted after it answered: left behind, never a failed probe. */
+class ProbeCleanupError extends Schema.TaggedError<ProbeCleanupError>()("ProbeCleanupError", {
+  key: Schema.String,
+  cause: Schema.Defect(),
+}) {}
 
 /** The HTTP status an S3 call failed with, when it was an S3 answer. */
 export const s3Status = (error: unknown): number | undefined =>
@@ -52,9 +58,10 @@ export const makeWriteOnceProbes = (client: S3Client, bucket: string) => {
       return !(yield* conditional("b"));
     }).pipe(
       Effect.ensuring(
-        Effect.tryPromise(() =>
-          client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probe })),
-        ).pipe(Effect.ignore({ log: "Warn", message: "blob store: send failed; skipped" })),
+        Effect.tryPromise({
+          try: () => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probe })),
+          catch: (cause) => new ProbeCleanupError({ key: probe, cause }),
+        }).pipe(Effect.ignore({ log: "Warn", message: "blob store: send failed; skipped" })),
       ),
       Effect.option,
     );
@@ -107,9 +114,10 @@ export const makeWriteOnceProbes = (client: S3Client, bucket: string) => {
       return true;
     }).pipe(
       Effect.ensuring(
-        Effect.tryPromise(() =>
-          client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probe })),
-        ).pipe(Effect.ignore({ log: "Warn", message: "blob store: send failed; skipped" })),
+        Effect.tryPromise({
+          try: () => client.send(new DeleteObjectCommand({ Bucket: bucket, Key: probe })),
+          catch: (cause) => new ProbeCleanupError({ key: probe, cause }),
+        }).pipe(Effect.ignore({ log: "Warn", message: "blob store: send failed; skipped" })),
       ),
       Effect.option,
     );

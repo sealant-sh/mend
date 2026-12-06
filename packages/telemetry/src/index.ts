@@ -10,7 +10,6 @@ export {
 } from "./errors.ts";
 export {
   enabledTelemetryLayer,
-  flushTelemetry,
   sampledRoots,
   type TelemetryService,
   type TelemetryTransports,

@@ -54,7 +54,7 @@ const world = (adoption: Adoption, currentChange: ChangeId | null = CHANGE) => {
   const enqueued: Array<JobSpec> = [];
   const adopts: Array<AdoptInput> = [];
   const audited: Array<NewAuditEvent> = [];
-  const workers = new Map<string, (payload: unknown) => Effect.Effect<void>>();
+  const workers = new Map<string, (payload: unknown) => Effect.Effect<void, unknown>>();
   const dependencies = Layer.mergeAll(
     WorkspaceGitHooks.layer,
     Layer.succeed(JobRunner, {
@@ -118,7 +118,7 @@ const world = (adoption: Adoption, currentChange: ChangeId | null = CHANGE) => {
       record: (entry) => Effect.sync(() => void audited.push(entry)),
     }),
   );
-  const run = <A>(effect: Effect.Effect<A, never, WorkspaceGitHooks>) =>
+  const run = <A, E>(effect: Effect.Effect<A, E, WorkspaceGitHooks>) =>
     Effect.runPromise(
       Effect.gen(function* () {
         return yield* effect;

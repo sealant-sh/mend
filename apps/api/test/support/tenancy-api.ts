@@ -1432,6 +1432,7 @@ export const createTenancyApi = async (
         gate: Effect.succeed(options.exposure?.gate ?? []),
         gateWith: () => options.exposure?.gate ?? [],
         t3Gateway: options.exposure?.t3Gateway,
+        trustedProxies: [],
       }),
       Layer.succeed(PreviewSetupConfig, {
         setup: options.previews ?? { _tag: "Off" },

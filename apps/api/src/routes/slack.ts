@@ -494,9 +494,9 @@ export const SlackHandlers = HttpApiBuilder.group(MendApi, "slack", (handlers) =
           })
           .pipe(
             Effect.as(true),
-            Effect.catchCause((cause) =>
-              Effect.logWarning("slack link: the waiting mention was not queued").pipe(
-                Effect.annotateLogs({ teamId: link.teamId, cause: String(cause) }),
+            Effect.catch((error) =>
+              Effect.logWarning("slack link: the waiting mention was not queued", error).pipe(
+                Effect.annotateLogs({ teamId: link.teamId }),
                 Effect.as(false),
               ),
             ),

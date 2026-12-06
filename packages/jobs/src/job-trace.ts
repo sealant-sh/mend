@@ -64,10 +64,10 @@ export interface JobAttempt {
  * enqueued with none (or by an older Mend), with the queue, the attempt and how long the job
  * waited. A failed attempt is reported once, with its trace, before pg-boss retries it.
  */
-export const processAttempt = (
+export const processAttempt = <E>(
   attempt: JobAttempt,
-  handler: (payload: unknown) => Effect.Effect<void>,
-): Effect.Effect<void> => {
+  handler: (payload: unknown) => Effect.Effect<void, E>,
+): Effect.Effect<void, E> => {
   const { payload, parent, link } = openEnvelope(attempt.data);
   const number = (attempt.retryCount ?? 0) + 1;
   return Effect.gen(function* () {

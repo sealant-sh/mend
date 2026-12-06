@@ -134,8 +134,10 @@ export class ProofCaptures extends Context.Service<
                   ending: video.ending,
                 });
               }).pipe(
-                Effect.catchCause(() =>
-                  Effect.logWarning("proof video could not be stored").pipe(
+                // Any end but success settles the artifact, so it never reads "recording" for
+                // good; the cause, a bug included, goes to the log.
+                Effect.catchCause((cause) =>
+                  Effect.logWarning("proof video could not be stored", cause).pipe(
                     Effect.andThen(unavailable(current, "Mend could not store the screen video")),
                   ),
                 ),
@@ -143,12 +145,18 @@ export class ProofCaptures extends Context.Service<
             }),
           );
         }).pipe(
-          Effect.catchCause(() =>
-            warn(recording.artifact.sessionId, "proof video finalization unavailable").pipe(
-              Effect.andThen(
-                unavailable(recording.artifact, "Mend could not finish the screen video"),
+          Effect.catchCause((cause) =>
+            Effect.logWarning("proof video finalization failed", cause)
+              .pipe(
+                Effect.andThen(
+                  warn(recording.artifact.sessionId, "proof video finalization unavailable"),
+                ),
+              )
+              .pipe(
+                Effect.andThen(
+                  unavailable(recording.artifact, "Mend could not finish the screen video"),
+                ),
               ),
-            ),
           ),
         );
       // A retry waits for this process's first insert before asking the screen for another frame.

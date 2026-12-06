@@ -1511,11 +1511,13 @@ export const presignedObjectOrigin = (
     },
     ...(endpoint === undefined ? {} : { endpoint }),
   });
-  return Effect.tryPromise(() =>
-    getSignedUrl(client, new GetObjectCommand({ Bucket: target.bucket, Key: "presign-probe" }), {
-      expiresIn: 60,
-    }),
-  ).pipe(
+  return Effect.tryPromise({
+    try: () =>
+      getSignedUrl(client, new GetObjectCommand({ Bucket: target.bucket, Key: "presign-probe" }), {
+        expiresIn: 60,
+      }),
+    catch: (cause) => new BlobStoreError({ operation: "presign", key: "presign-probe", cause }),
+  }).pipe(
     Effect.map((signed) => {
       const url = new URL(signed);
       const protocol = url.protocol === "https:" ? ("https" as const) : ("http" as const);

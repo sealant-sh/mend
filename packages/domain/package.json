@@ -14,7 +14,8 @@
     "./runtime-support-fixtures": "./src/runtime-support-fixtures.ts",
     "./boat-key-fixtures": "./src/workbench/boat-key-fixtures.ts",
     "./keyed-locks": "./src/keyed-locks.ts",
-    "./captured-services": "./src/captured-services.ts"
+    "./captured-services": "./src/captured-services.ts",
+    "./development-defaults": "./src/development-defaults.ts"
   },
   "scripts": {
     "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware . --no-error-on-unmatched-pattern",

@@ -133,23 +133,6 @@ export const withoutWrapperSpans = (tracer: Tracer.Tracer): Tracer.Tracer =>
     ...(tracer.context === undefined ? {} : { context: tracer.context }),
   });
 
-/** Everything that drains at shutdown, for the signal handler that cannot wait for finalizers. */
-const flushes = new Set<(timeoutMillis: number) => Promise<void>>();
-
-/**
- * Send what is buffered, for at most `timeoutMillis`, from a signal handler that cannot wait for
- * the finalizers (the t3 gateway's). A process whose scope closes drains through its finalizer.
- */
-export const flushTelemetry = async (timeoutMillis = 2_000): Promise<void> => {
-  const deadline = new Promise<void>((resolve) => {
-    setTimeout(resolve, timeoutMillis).unref();
-  });
-  await Promise.race([
-    Promise.all([...flushes].map((flush) => flush(timeoutMillis))).then(() => undefined),
-    deadline,
-  ]);
-};
-
 /**
  * The exporters' own client over a `fetch` that gives up after `EXPORT_TIMEOUT`: an export that
  * hangs would otherwise hold its batch, and the next, for as long as the collector does.
@@ -214,32 +197,16 @@ export const enabledTelemetryLayer = (
     service: service.name,
     ...(transports.sentry === undefined ? {} : { transport: transports.sentry }),
   });
-  const flushOnSignal = Layer.effectDiscard(
-    Effect.gen(function* () {
-      const flusher = yield* OtlpExporter.Flusher;
-      const context = yield* Effect.context();
-      const flush = (timeoutMillis: number) =>
-        Promise.all([
-          Effect.runPromiseWith(context)(
-            flusher.flush.pipe(Effect.timeoutOption(Duration.millis(timeoutMillis))),
-          ),
-          reporter.flush(timeoutMillis),
-        ]).then(
-          () => undefined,
-          () => undefined,
-        );
-      flushes.add(flush);
-      // The last thing a stopping process does: bounded, so a collector that does not answer
-      // cannot hold the exit.
-      yield* Effect.addFinalizer(() =>
-        Effect.promise(() => reporter.flush(Duration.toMillis(SHUTDOWN_FLUSH))).pipe(
-          Effect.timeoutOption(SHUTDOWN_FLUSH),
-          Effect.ensuring(Effect.sync(() => flushes.delete(flush))),
-        ),
-      );
-    }),
+  // The last thing a stopping process does: bounded, so a collector that does not answer cannot
+  // hold the exit. The exporters drain on their own scopes as they close (`shutdownTimeout`).
+  const flushOnClose = Layer.effectDiscard(
+    Effect.addFinalizer(() =>
+      Effect.promise(() => reporter.flush(Duration.toMillis(SHUTDOWN_FLUSH))).pipe(
+        Effect.timeoutOption(SHUTDOWN_FLUSH),
+      ),
+    ),
   );
-  return Layer.mergeAll(tracer, logger, flushOnSignal, Layer.succeed(ErrorReporter, reporter)).pipe(
+  return Layer.mergeAll(tracer, logger, flushOnClose, Layer.succeed(ErrorReporter, reporter)).pipe(
     Layer.provide(OtlpExporter.layerFlusher),
     Layer.provide(
       Layer.succeed(

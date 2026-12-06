@@ -362,59 +362,67 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
       const runId = agent.sealantRunId;
       const run = yield* sessionRuns.bySealantRunId(runId);
       const cursor = { sealantRunId: agent.sealantRunId, sequence: run?.lastSeenSequence ?? 0n };
-      yield* Effect.gen(function* () {
-        const taken = yield* takeWorktreeSnapshot(
-          worktree,
-          "turn-boundary",
-          session.id,
-          cursor,
-          true,
-        );
-        if (taken.gitHead === null) return yield* unavailable();
-        const id = TurnBoundaryId.make(`origin-${session.id}`);
-        const reviewBase = { sha: worktree.baseSha, ref: worktree.baseRef ?? worktree.baseSha };
-        const repositorySeed = yield* sessionRepo.retainHistory({
+      // Only a typed failure to take the snapshot or retain its files means the native boundary
+      // cannot be proved; a database failure or a broken invariant below propagates as itself.
+      const taken = yield* takeWorktreeSnapshot(
+        worktree,
+        "turn-boundary",
+        session.id,
+        cursor,
+        true,
+      ).pipe(Effect.catch(() => Effect.succeed(null)));
+      if (taken === null || taken.gitHead === null) return yield* unavailable();
+      const gitHead = taken.gitHead;
+      const id = TurnBoundaryId.make(`origin-${session.id}`);
+      const reviewBase = { sha: worktree.baseSha, ref: worktree.baseRef ?? worktree.baseSha };
+      const retained = yield* sessionRepo
+        .retainHistory({
           id,
           projectId: session.projectId,
           worktreeId: session.worktreeId,
           captureId: taken.captureId,
           checkpointSha: taken.checkpoint.sha,
-          gitHead: taken.gitHead,
+          gitHead,
           reviewBase,
-        });
-        const now = new Date(clock.currentTimeMillisUnsafe());
-        yield* history.observe({
-          kind: "ready",
-          boundary: {
-            id,
-            sessionId: session.id,
-            revision: session.historyRevision,
-            anchor:
-              fork === null
-                ? { kind: "threadStart" }
-                : { kind: "forkBase", sourceBoundaryId: fork.provenance.sourceBoundaryId },
-            checkpointId: taken.checkpoint.id,
-            checkpointSha: taken.checkpoint.sha,
-            nativeSeedId: fork?.provenance.sourceNativeSeedId ?? null,
-            ...(fork === null
-              ? {
-                  originProof: {
-                    processId: agent.id,
-                    beforeFirstDispatch: true,
-                    contextSnapshotId: session.contextSnapshotId,
-                  },
-                }
-              : {}),
-            selection,
-            gitHead: taken.gitHead,
-            reviewBase,
-            repositorySeed,
-            observedAt: now,
-            nativeObservedAt: now,
-            record: { runId, seq: cursor.sequence },
-          },
-        });
-      }).pipe(Effect.catchCause(() => unavailable()));
+        })
+        .pipe(
+          Effect.map((repositorySeed) => ({ repositorySeed })),
+          Effect.catch(() => Effect.succeed(null)),
+        );
+      if (retained === null) return yield* unavailable();
+      const { repositorySeed } = retained;
+      const now = new Date(clock.currentTimeMillisUnsafe());
+      yield* history.observe({
+        kind: "ready",
+        boundary: {
+          id,
+          sessionId: session.id,
+          revision: session.historyRevision,
+          anchor:
+            fork === null
+              ? { kind: "threadStart" }
+              : { kind: "forkBase", sourceBoundaryId: fork.provenance.sourceBoundaryId },
+          checkpointId: taken.checkpoint.id,
+          checkpointSha: taken.checkpoint.sha,
+          nativeSeedId: fork?.provenance.sourceNativeSeedId ?? null,
+          ...(fork === null
+            ? {
+                originProof: {
+                  processId: agent.id,
+                  beforeFirstDispatch: true,
+                  contextSnapshotId: session.contextSnapshotId,
+                },
+              }
+            : {}),
+          selection,
+          gitHead,
+          reviewBase,
+          repositorySeed,
+          observedAt: now,
+          nativeObservedAt: now,
+          record: { runId, seq: cursor.sequence },
+        },
+      });
     });
 
     const forkSelectionFor = Effect.fnUntraced(function* (

@@ -130,7 +130,17 @@ export const makeSlackRunnerTalk = (ctx: SlackRunnerContext) => {
             yield* quietly("chat.postMessage", say(token, mention, handlingFailed));
             yield* react(token, mention, reactionFor("failed"), reactionFor("starting"));
             return undefined;
-          }).pipe(Effect.catchCause(() => Effect.succeed(undefined))),
+          }).pipe(
+            // Best effort: a Slack write that fails here is logged and dropped; so is a bug in
+            // the report itself, which must not end the runner.
+            Effect.catchCause((reportCause) =>
+              Cause.hasInterruptsOnly(reportCause)
+                ? Effect.succeed(undefined)
+                : Effect.logWarning("slack runner: the failure was not reported", reportCause).pipe(
+                    Effect.as(undefined),
+                  ),
+            ),
+          ),
         ),
       );
 

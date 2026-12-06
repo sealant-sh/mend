@@ -85,7 +85,7 @@ if in_capture_mode; then
 else
   [ "${MEND_SESSION_STORE:-captured}" = captured ] || fail "no API on $API and MEND_SESSION_STORE opts into the deprecated co-located store"
   case "${MEND_BLOB_STORE:-}" in s3://*) ;; *) fail "MEND_BLOB_STORE must be an s3:// bucket for a Docker executor";; esac
-  ( cd "$ROOT" && pnpm --filter @mend/api-server exec tsx watch src/main.ts > "$LOG" 2>&1 & echo $! > "$SCRATCH/api.pid" )
+  ( cd "$ROOT" && NODE_ENV=development pnpm --filter @mend/api-server exec tsx watch src/main.ts > "$LOG" 2>&1 & echo $! > "$SCRATCH/api.pid" )
   wait_for 90 "the API on $API" in_capture_mode
   grep -q "sessionStore: 'captured'" "$LOG" || fail "the API is not in capture mode (see $LOG)"
 fi
