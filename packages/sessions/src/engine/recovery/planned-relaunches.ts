@@ -52,7 +52,9 @@ import type {
   ConversationProtocolStateRepo,
   ConversationRequestsRepo,
   ConversationSteersRepo,
-  ConversationTerminalTurnsRepo, SessionRecoveryReadsRepo } from "@mend/db";
+  ConversationTerminalTurnsRepo,
+  SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   SessionsRepo,
   SessionLifecycleRepo,
@@ -88,6 +90,7 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Duration, Exit, Clock, Context, Layer } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
@@ -132,7 +135,6 @@ import {
 import { isLaunchUnderWay } from "../refusals.ts";
 import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What PlannedRelaunches offers the rest of the engine. */
 export interface PlannedRelaunchesShape {

@@ -65,7 +65,9 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionLaunchRecordsRepo,
-  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionCaptureObservationsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { type WorktreeId, SessionId, type SealantWorkspaceId } from "@mend/domain";
 import {
   isLiveAgentProcess,
@@ -83,6 +85,7 @@ import type {
   AgentBridge,
   DotfilesStore,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Duration, Cause, Clock, Context, Layer } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -111,7 +114,6 @@ import { SessionPrincipals } from "../principals.ts";
 import { ServiceStops } from "../service-starts/service-stops.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { StopRuns } from "./stop-runs.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Between two looks at whether a Stop under way has settled. */
 const STOP_SETTLE_LOOK = Duration.millis(250);

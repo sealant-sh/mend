@@ -469,7 +469,11 @@ export class ProtocolAttachmentStreams extends Context.Service<
           Effect.tapError((error) =>
             stillHosted()
               ? Effect.logWarning("protocol host: an agent event was not saved · retrying").pipe(
-                  Effect.annotateLogs({ ...about, failure: error._tag, operation: error.operation }),
+                  Effect.annotateLogs({
+                    ...about,
+                    failure: error._tag,
+                    operation: error.operation,
+                  }),
                 )
               : Effect.void,
           ),

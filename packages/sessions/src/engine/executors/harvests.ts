@@ -50,6 +50,7 @@ import {
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { processStatePathOf, harnessHomePathOf } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Option, Context, Layer } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
@@ -78,7 +79,6 @@ import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { AgentMemoryReads } from "./agent-memory-reads.ts";
 import { CaptureHarvests } from "./capture-harvests.ts";
 import { CapturedHomes } from "./captured-homes.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What Harvests offers the rest of the engine. */
 export interface HarvestsShape {

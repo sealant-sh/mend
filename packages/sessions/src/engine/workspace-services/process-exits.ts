@@ -75,6 +75,7 @@ import {
   type MendKeys,
   type AgentBridge,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Context, Layer, Scope } from "effect";
 
 import { type AccessPolicyStore } from "../../access-policy.ts";
@@ -101,7 +102,6 @@ import { PersonHomeDeliveries } from "../provisioning/person-home-deliveries.ts"
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { notStoppedWords, refusalWordsIn, PTY_CLOSE_RETRY } from "../workspace-services.ts";
 import { TerminalTurns } from "./terminal-turns.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** A process's end: its PTY closed, its row marked exited and what its person held released; and a launch held until earlier stops have settled. */
 export interface ProcessExitsShape {

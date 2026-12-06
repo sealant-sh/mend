@@ -32,8 +32,8 @@ import {
 import { type GatewayStateServices, GatewayStateLayer } from "../../src/state-layer.ts";
 import type { GatewayStateError } from "../../src/state.ts";
 import { WebSocketTickets } from "../../src/tickets.ts";
-import { mendClient, mendClientFrom } from "./mend-clients.ts";
 import { GatewayWorkers } from "../../src/workers.ts";
+import { mendClient, mendClientFrom } from "./mend-clients.ts";
 
 /** Observes the real launch caller fiber and the refusal its live HTTP client decoded. */
 export interface LaunchObserver {

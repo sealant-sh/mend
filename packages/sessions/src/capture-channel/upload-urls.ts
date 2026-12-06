@@ -5,6 +5,7 @@ import {
   isCaptureObjectKey,
   storedObjectProblem,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Option } from "effect";
 
 import { MINTED_KEYS_REMEMBERED, sumOf } from "./channel-state.ts";
@@ -23,7 +24,6 @@ import {
   type UploadUrlsRequest,
   type UploadUrlsResponse,
 } from "./wire.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** How many keys `upload.urls` asks the bucket about at once. */
 const PRESENT_HEADS_IN_FLIGHT = 16;

@@ -35,6 +35,7 @@ import {
 import { SlackApi } from "@mend/slack/client";
 import type { SlackEnvelope } from "@mend/slack/socket";
 import { SecretCipher, StoreReads, type StoreServices } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Clock, Config, Effect, FiberSet, Layer, Option, type Fiber } from "effect";
 import * as Context from "effect/Context";
 
@@ -63,7 +64,6 @@ import {
   pickNotLinked,
   requestGone,
 } from "./slack-runner-words.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 // ─── The service ────────────────────────────────────────────────────────────
 

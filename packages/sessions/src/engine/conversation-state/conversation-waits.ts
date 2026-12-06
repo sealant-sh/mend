@@ -72,6 +72,7 @@ import {
   type MendKeys,
   type AgentBridge,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Context, Layer } from "effect";
 
 import { type AccessPolicyStore } from "../../access-policy.ts";
@@ -91,7 +92,6 @@ import { memoizedLayer } from "../memoized-layer.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import { SessionBusyError } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What a session's conversation waits on (a person's answer, a sign-in), announced as it starts, and given up when its agent switches mode. */
 export interface ConversationWaitsShape {

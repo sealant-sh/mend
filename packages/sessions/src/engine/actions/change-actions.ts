@@ -70,7 +70,9 @@ import type {
   SessionLaunchRecordsRepo,
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
-  SessionCaptureObservationsRepo, SessionRecoveryReadsRepo } from "@mend/db";
+  SessionCaptureObservationsRepo,
+  SessionRecoveryReadsRepo,
+} from "@mend/db";
 import type { SessionId, CheckpointId, WorktreeId } from "@mend/domain";
 import type {
   RollbackRequest,
@@ -86,7 +88,9 @@ import type {
   WorktreeCommitRequest,
   WorktreeCommitResult,
   CheckpointRestore,
-  WorktreePullResult, HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+  WorktreePullResult,
+  HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
@@ -203,7 +207,10 @@ export interface ChangeActionsShape {
   readonly checkpointNow: (
     sessionId: SessionId,
     trigger: CheckpointTrigger,
-  ) => Effect.Effect<Checkpoint, SessionNotFoundError | ProjectNotFoundError | GitError | HistoryAdmissionRefusedError>;
+  ) => Effect.Effect<
+    Checkpoint,
+    SessionNotFoundError | ProjectNotFoundError | GitError | HistoryAdmissionRefusedError
+  >;
   /**
    * A landing's checkpoint (docs/adr/0007-landing.md, step 1): in capture mode taken only once
    * the executor's captures caught up — a flush that registered what it holds, or a known
@@ -216,7 +223,11 @@ export interface ChangeActionsShape {
     trigger: CheckpointTrigger,
   ) => Effect.Effect<
     { readonly checkpoint: Checkpoint; readonly captureId: string | null },
-    SessionNotFoundError | ProjectNotFoundError | GitError | CapturesBehindError | HistoryAdmissionRefusedError
+    | SessionNotFoundError
+    | ProjectNotFoundError
+    | GitError
+    | CapturesBehindError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * Ask the executor holding the session's worktree to ship and register what its disk holds
@@ -241,7 +252,8 @@ export interface ChangeActionsShape {
     | ProjectNotFoundError
     | WorkspaceFileError
     | SealantPlatformError
-    | EngineRefusal | HistoryAdmissionRefusedError
+    | EngineRefusal
+    | HistoryAdmissionRefusedError
   >;
   /**
    * Capture mode: flush the session's own executor and answer what it still holds, recorded on

@@ -66,7 +66,9 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
   type SessionLaunchRecordsRepo,
-  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionCaptureObservationsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -79,6 +81,7 @@ import type {
   SourcePolicy,
   DeploymentConfig,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Context, Layer } from "effect";
 
 import type { AccessPolicies, AccessPolicyStore } from "../../access-policy.ts";
@@ -112,7 +115,6 @@ import { SessionPrincipals } from "../principals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { LaunchHooksLink } from "./hooks-link.ts";
 import { SocketClosures } from "./socket-closures.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What a session's in-workspace socket serves, as the workspace asks or as a person's token does, every closure scoped to that one session. */
 export interface SocketApisShape {

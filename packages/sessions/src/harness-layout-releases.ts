@@ -7,6 +7,7 @@
  */
 import { type LinuxIdentity, MEND_GROUP, linuxHomeOf } from "@mend/domain/workbench";
 import { type HomeLogins, type LoginProvider, type WorkspaceRef } from "@mend/sealant";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Clock, Duration, Effect } from "effect";
 
 import { CONVERSATION_HOMES } from "./conversation-home.ts";
@@ -19,7 +20,6 @@ import {
   type HarnessLayoutSteps,
   type HarnessLayoutStepsDeps,
 } from "./harness-layout-types.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 /**
  * Logins let go of: an idle person's home released, a login written again before it expires, the
  * homes an executor holds reconciled with what it should, and an executor forgotten.

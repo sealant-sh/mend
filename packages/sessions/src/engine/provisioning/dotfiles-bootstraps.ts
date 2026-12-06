@@ -23,6 +23,7 @@ import {
   type SealantPlatformServices,
 } from "@mend/sealant";
 import { type DeploymentConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Exit, Option, Duration, Fiber, Context, Layer, type Scope } from "effect";
 
 import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
@@ -47,7 +48,6 @@ import { ExecutorPickups } from "../executors/pickups.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** One more entry in a map kept as a cache: the oldest goes past a bound. */
 export const boundedSet = <V>(map: Map<string, V>, key: string, value: V) => {

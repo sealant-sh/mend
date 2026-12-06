@@ -1,8 +1,8 @@
 import type { SessionProcessId } from "@mend/domain";
 import type { Session, SessionProcess } from "@mend/domain/workbench";
 import { asSealantUser, type SealantProcessesShape } from "@mend/sealant";
-import { Effect } from "effect";
 import { catchUnlessInterrupted } from "@mend/telemetry";
+import { Effect } from "effect";
 
 /** When a session's terminals last printed, as one worker has seen it. */
 export interface TerminalOutput {

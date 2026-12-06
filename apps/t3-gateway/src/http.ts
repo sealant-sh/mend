@@ -39,8 +39,8 @@ import { authInvalid, internal, notFound, requestInvalid, scopeRequired } from "
 import { Projections } from "./hub.ts";
 import { latestLocalTurnOrdinalOf } from "./thread-projection.ts";
 import { WebSocketTickets } from "./tickets.ts";
-import { WebSocketRouteLayer } from "./ws.ts";
 import type { GatewayWorkers } from "./workers.ts";
+import { WebSocketRouteLayer } from "./ws.ts";
 
 /**
  * The HTTP half of a t3code environment, on t3code's own contract (`EnvironmentHttpApi` in the

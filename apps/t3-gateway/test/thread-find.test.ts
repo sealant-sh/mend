@@ -37,13 +37,13 @@ import { SocketBearer } from "../src/socket-bearer.ts";
 import { GatewayStateLayer } from "../src/state-layer.ts";
 import { type BearerSession } from "../src/state.ts";
 import { FIND_CACHE_LIMITS, makeThreadFinder } from "../src/thread-find.ts";
+import { GatewayWorkers } from "../src/workers.ts";
 import { assert, describe, layer, vi } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { inlineFindParser, recordingFindParser } from "./support/find-parser.ts";
 import { gatewayTestLayer, PERSON } from "./support/gateway.ts";
 import { pairAndConnect } from "./support/rpc.ts";
 import { testBearerSession } from "./support/stubs.ts";
-import { GatewayWorkers } from "../src/workers.ts";
 
 const withGateway = <A, E, R>(test: (mend: FakeMend) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {

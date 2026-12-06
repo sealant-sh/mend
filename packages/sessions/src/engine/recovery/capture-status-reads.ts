@@ -45,7 +45,9 @@ import type {
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
   SessionLaunchRecordsRepo,
-  SessionCaptureObservationsRepo, SessionRecoveryReadsRepo } from "@mend/db";
+  SessionCaptureObservationsRepo,
+  SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   SessionsRepo,
   SessionListsRepo,

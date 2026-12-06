@@ -16,6 +16,7 @@ import {
   type SealantProcessesShape,
   type WorkspaceRef,
 } from "@mend/sealant";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect } from "effect";
 import * as Semaphore from "effect/Semaphore";
 
@@ -32,7 +33,6 @@ import {
 import { type EngineRefusal, HandOverFailedError } from "./engine/refusals.ts";
 import { onAnyFailure } from "./engine/unrecorded.ts";
 import { loginRefusal, loginRefused, refusedAccountOf } from "./harness-layout-steps.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** The provider whose login a conversation home holds: the harness's own, and nothing else. */
 export const conversationProviderOf = (harness: ConversationHarness): LoginProvider =>

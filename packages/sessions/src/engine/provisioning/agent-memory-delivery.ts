@@ -30,7 +30,11 @@ import {
   type SessionsRepo,
 } from "@mend/db";
 import { type SessionId, SealantWorkspaceId } from "@mend/domain";
-import { type Project, type Session, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+import {
+  type Project,
+  type Session,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   forkSealantBackground,
@@ -41,6 +45,7 @@ import {
   SealantProcesses,
 } from "@mend/sealant";
 import { harnessHomePathOf, type DeploymentConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Context, Layer, type Scope } from "effect";
 
 import {
@@ -75,7 +80,6 @@ import { LaunchStepFailedError } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { type PersonDelivery } from "./person-in-executor.ts";
 import { WorkspaceFiles } from "./workspace-files.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What one memory delivery did, counted; a file it could not place is said by name. */
 const logAgentMemoryDelivered = (
@@ -152,7 +156,13 @@ export interface AgentMemoryDeliveryShape {
     project: Project,
     workspace: WorkspaceRef,
     as?: PersonDelivery,
-  ) => Effect.Effect<void, SealantPlatformError | WorkspaceFileError | AgentMemoryDeliveryError | HistoryAdmissionRefusedError>;
+  ) => Effect.Effect<
+    void,
+    | SealantPlatformError
+    | WorkspaceFileError
+    | AgentMemoryDeliveryError
+    | HistoryAdmissionRefusedError
+  >;
 }
 
 /** Agent memory: delivered into a workspace for its agents, and handed over from an executor before it ends. */

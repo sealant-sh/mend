@@ -67,7 +67,9 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
-  type ConversationTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type ConversationTurnsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { SessionId, type AgentTurnId } from "@mend/domain";
 import type { SessionProcess, Session, HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
@@ -87,6 +89,7 @@ import type {
   AgentBridge,
   DeploymentConfig,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Context, Layer, type Scope } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -137,7 +140,6 @@ import {
   conversationStartOf,
 } from "./launch-plan.ts";
 import { RetainedLaunches } from "./retained-launch.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** How long a hand-over to a sender that failed after its stop is not tried again (review 2, P3-3). */
 export const HAND_OVER_BACKOFF_MS = 60_000;
@@ -161,7 +163,8 @@ export interface ConversationHandOversShape {
     | EngineRefusal
     | ProjectNotFoundError
     | HarnessStateIOError
-    | HarnessStateCommandError | HistoryAdmissionRefusedError
+    | HarnessStateCommandError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * In the launch gate, start to end, its fallback included (SLNT-167): between its stop and
@@ -401,7 +404,9 @@ export class ConversationHandOvers extends Context.Service<
                     const previous = agentProcess.runsAs ?? session.ownerUserId;
                     // No process takes the conversation's queue: the turns behind the waiting one,
                     // never sent, end with the stopped process, as at any stop.
-                    const dropQueue = conversations.cancelOpenForProcess(agentProcess.id).pipe(Effect.orDie);
+                    const dropQueue = conversations
+                      .cancelOpenForProcess(agentProcess.id)
+                      .pipe(Effect.orDie);
                     if (previous === null) {
                       yield* dropQueue;
                     } else {

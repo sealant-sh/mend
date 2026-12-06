@@ -10,6 +10,7 @@ import { type Session, saveCoversUnsaved } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { type WorkspaceStopOptions, type WorkspaceRef } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Duration, Cause, Clock, Context, Layer, Scope } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
@@ -18,7 +19,6 @@ import { EVIDENCE_SETTLE_LOOK, type EvidenceFence } from "../capture.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ExecutorIdentity } from "./executor-identity.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What EvidenceFences offers the rest of the engine. */
 export interface EvidenceFencesShape {

@@ -88,7 +88,8 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     steer: AgentTurnSteer,
     entry: P | undefined,
   ): Effect.Effect<SteerTarget<P>> =>
-    turns.byTurnId(steer.turnId).pipe(Effect.orDie, 
+    turns.byTurnId(steer.turnId).pipe(
+      Effect.orDie,
       Effect.map((turn): SteerTarget<P> => {
         if (turn === null || turn.status !== "running") {
           return {

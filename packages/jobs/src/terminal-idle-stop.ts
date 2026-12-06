@@ -20,12 +20,12 @@ import {
 } from "@mend/domain/workbench";
 import { type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { IDLE_STOP_CLAIM_RETRY, protocolIdleStopMinutes } from "./protocol-idle-stop.ts";
 import { makeTerminalOutput } from "./terminal-output.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * The terminal idle stop on Boat (docs: "When Boat VMs stop"). On Boat every session is

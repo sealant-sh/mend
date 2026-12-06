@@ -68,7 +68,9 @@ import {
   type SessionLifecycleRepo,
   type SessionExecutorsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionCaptureObservationsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { SessionId, SealantWorkspaceId, type AccessPolicyId } from "@mend/domain";
 import { type Project, type WorktreeAccessPolicyPin } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";

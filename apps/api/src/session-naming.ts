@@ -9,8 +9,8 @@ import {
 } from "@mend/inference";
 import { JobRunner } from "@mend/jobs";
 import { ConversationActions } from "@mend/sessions";
-import { Cause, Effect } from "effect";
 import { catchUnlessInterrupted } from "@mend/telemetry";
+import { Cause, Effect } from "effect";
 
 /** Harnesses whose native transcript the engine can parse for the first prompt. */
 const NAMEABLE_HARNESSES: ReadonlySet<string> = new Set(["claude", "codex"]);

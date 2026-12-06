@@ -24,11 +24,11 @@ import {
 } from "@mend/domain/workbench";
 import { type SealantPlatformServices, SealantProcesses } from "@mend/sealant";
 import { ChangeActions, LaunchActions } from "@mend/sessions";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Clock, Config, Duration, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { makeTerminalOutput } from "./terminal-output.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * The idle stop (docs: "When Boat VMs stop"). A protocol agent (a Slack-started session,

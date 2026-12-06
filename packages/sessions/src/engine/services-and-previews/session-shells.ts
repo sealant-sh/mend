@@ -71,14 +71,20 @@ import {
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionLifecycleRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionLifecycleRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   type SessionId,
   SealantWorkspaceId,
   SealantRunId,
   type SessionProcessId,
 } from "@mend/domain";
-import { keyAnswers, type SessionProcess, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+import {
+  keyAnswers,
+  type SessionProcess,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
@@ -156,7 +162,8 @@ export interface SessionShellsShape {
     | SessionNotFoundError
     | SealantPlatformError
     | SessionNotLiveError
-    | EngineRefusal | HistoryAdmissionRefusedError
+    | EngineRefusal
+    | HistoryAdmissionRefusedError
   >;
   readonly wakeScreen: (
     sessionId: SessionId,
@@ -175,7 +182,8 @@ export interface SessionShellsShape {
     | LegacyBenchReadOnlyError
     | SessionNotLiveError
     | ScreenDisplaysFullError
-    | ScreenNeedsPersonError | HistoryAdmissionRefusedError
+    | ScreenNeedsPersonError
+    | HistoryAdmissionRefusedError
   >;
   readonly renameShell: (
     processId: SessionProcessId,

@@ -66,7 +66,9 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionLifecycleRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionLifecycleRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { type SessionProcess, isLiveAgentProcess } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {

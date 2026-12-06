@@ -164,10 +164,9 @@ export class WorkspaceCaller extends Context.Service<
           if (principal.kind === "none") return null;
           const creator = yield* creatorOf(workspaceId, trustUnknown);
           if (creator === null || creator === principal.userId) return null;
-          const access = yield* sessions.executorAccessOf(
-            SealantWorkspaceId.make(workspaceId),
-            principal.userId,
-          ).pipe(Effect.orDie);
+          const access = yield* sessions
+            .executorAccessOf(SealantWorkspaceId.make(workspaceId), principal.userId)
+            .pipe(Effect.orDie);
           if (access === null) return null;
           const refusal = actRefusal(access, principal.userId);
           if (refusal === null) return access.creatorUserId;
@@ -181,7 +180,8 @@ export class WorkspaceCaller extends Context.Service<
         Effect.suspend(() => {
           const known = runWorkspaces.get(runId);
           if (known !== undefined) return Effect.succeed(known);
-          return sessionRuns.bySealantRunId(SealantRunId.make(runId)).pipe(Effect.orDie, 
+          return sessionRuns.bySealantRunId(SealantRunId.make(runId)).pipe(
+            Effect.orDie,
             Effect.map((run) => {
               if (run === null) return null;
               remember(runWorkspaces, runId, run.sealantWorkspaceId);

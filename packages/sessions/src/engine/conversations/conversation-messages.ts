@@ -69,7 +69,9 @@ import {
   type ConversationProtocolStateRepo,
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
-  type ConversationTerminalTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type ConversationTerminalTurnsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { type SessionId, type SessionMessageId } from "@mend/domain";
 import {
   type Session,
@@ -82,7 +84,9 @@ import {
   isLiveProcess,
   nextTerminalLaunch,
   type AgentTurnSteer,
-  type MessageTargetAmbiguousError, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+  type MessageTargetAmbiguousError,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
@@ -192,7 +196,8 @@ export interface ConversationMessagesShape {
     | HarnessStateNotFoundError
     | HarnessStateInvalidError
     | EngineRefusal
-    | SessionLaunchSetupError | HistoryAdmissionRefusedError
+    | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
 }
 
@@ -480,7 +485,9 @@ export class ConversationMessages extends Context.Service<
         );
       if (admitted._tag === "Replay") return admitted.result;
       yield* deliverTerminalTurns(agent.id);
-      return yield* conversationAdmissions.messageById(admitted.result.messageId).pipe(Effect.orDie);
+      return yield* conversationAdmissions
+        .messageById(admitted.result.messageId)
+        .pipe(Effect.orDie);
     });
 
     return ConversationMessages.of({ sendMessage, launchFollowUp });

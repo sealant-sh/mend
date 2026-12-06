@@ -431,7 +431,10 @@ export class TurnBoundaries extends Context.Service<TurnBoundaries, TurnBoundari
     ) {
       if (selected !== undefined) return selected;
       const fork = yield* history.fork(sessionId);
-      if (fork === null || (yield* conversationTurns.listTurns(sessionId).pipe(Effect.orDie)).length > 0)
+      if (
+        fork === null ||
+        (yield* conversationTurns.listTurns(sessionId).pipe(Effect.orDie)).length > 0
+      )
         return undefined;
       return (yield* history.boundary(fork.provenance.sourceBoundaryId))?.selection;
     });

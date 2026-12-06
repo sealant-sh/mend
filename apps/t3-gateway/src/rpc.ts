@@ -94,8 +94,8 @@ import type { WorkspaceSkills } from "./skills.ts";
 import { SocketBearer } from "./socket-bearer.ts";
 import type { BearerSession, GatewayStateError } from "./state.ts";
 import { makeVcsHandlers } from "./vcs.ts";
-import { createStandaloneWorktree } from "./worktree-launch.ts";
 import type { GatewayWorkers } from "./workers.ts";
+import { createStandaloneWorktree } from "./worktree-launch.ts";
 
 /**
  * The `/ws` half of a t3code environment: every method of t3code's `WsRpcGroup` (ADR 0012, "The

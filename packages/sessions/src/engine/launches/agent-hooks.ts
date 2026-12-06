@@ -65,7 +65,9 @@ import {
   type SessionExecutorsRepo,
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
-  type SessionExecutorEvidenceRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
   type AgentHookReport,
@@ -84,6 +86,7 @@ import type {
   AgentBridge,
   DotfilesStore,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Context, Layer } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -114,7 +117,6 @@ import {
   TERMINAL_INGEST_SETTLE,
   ModeSwitches,
 } from "./mode-switch.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** An agent's hooks into Mend: its turns as a terminal agent takes them, what it waits on, and its return to the conversation after a terminal turn. */
 export interface AgentHooksShape {

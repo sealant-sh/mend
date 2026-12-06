@@ -23,6 +23,7 @@ import {
   SealantProcesses,
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import {
   Effect,
   Duration,
@@ -60,7 +61,6 @@ import {
 } from "../executors.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What ExecutorPickups offers the rest of the engine. */
 export interface ExecutorPickupsShape {

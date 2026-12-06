@@ -39,6 +39,7 @@ import {
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { BlobStore, decodeManifest, listCaptureFiles } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Option, Context, Layer, Scope } from "effect";
 
 import { mergeTextUnion } from "../../agent-memory.ts";
@@ -62,7 +63,6 @@ import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { AgentMemoryReads } from "./agent-memory-reads.ts";
 import { CapturedHomes } from "./captured-homes.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What PreReleaseMigration offers the rest of the engine. */
 export interface PreReleaseMigrationShape {

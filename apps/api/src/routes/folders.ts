@@ -13,11 +13,11 @@ import { FolderId, type OrganizationId, type ProjectId } from "@mend/domain";
 import { FOLDER_MAX_LISTED_FILES, type Folder } from "@mend/domain/workbench";
 import { MaintenanceActions } from "@mend/sessions";
 import { FolderStore, folderDirectory, StoreConfig } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Folder and mount names become directory names inside the workspace. */
 const FOLDER_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;

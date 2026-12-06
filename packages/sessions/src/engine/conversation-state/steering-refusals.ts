@@ -81,6 +81,7 @@ import {
   type MendKeys,
   type AgentBridge,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Context, Layer } from "effect";
 
 import { type AccessPolicyStore } from "../../access-policy.ts";
@@ -101,7 +102,6 @@ import { SessionPrincipals } from "../principals.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { LaunchRefusedError } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Who may steer a session's agent and why one is refused, the sign-ins steering keeps, and what a person is told after a failed turn. */
 export interface SteeringRefusalsShape {

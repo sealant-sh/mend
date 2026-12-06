@@ -66,7 +66,9 @@ import {
   type ConversationProtocolStateRepo,
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
-  type ConversationTerminalTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type ConversationTerminalTurnsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   type SessionProcess,
   canSteerSession,
@@ -87,6 +89,7 @@ import type {
   MendKeys,
   AgentBridge,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Context, Layer, type Scope } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -133,7 +136,6 @@ import { SessionAgentAccess } from "../workspace-services/session-agent-access.t
 import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
 import { ConversationHandOvers } from "./conversation-hand-overs.ts";
 import { LaunchHooksLink } from "./hooks-link.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** The protocol hooks a launch hands its agent, the control a person shares over a conversation, and a conversation's input rehydrated for a new process. */
 export interface HandOversShape {

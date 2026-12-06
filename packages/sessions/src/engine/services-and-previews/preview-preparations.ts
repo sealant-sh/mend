@@ -69,7 +69,9 @@ import {
   type ConversationProtocolStateRepo,
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
-  type ConversationTerminalTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type ConversationTerminalTurnsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { type SessionId, type PreviewId, type AgentTurnId } from "@mend/domain";
 import {
   ServiceDeclarations,

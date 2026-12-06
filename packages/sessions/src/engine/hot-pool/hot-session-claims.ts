@@ -68,7 +68,9 @@ import {
   type SessionLifecycleRepo,
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionCaptureObservationsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
   type Project,

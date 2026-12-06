@@ -70,7 +70,9 @@ import {
   type SessionListsRepo,
   type SessionCaptureDrainsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionCaptureObservationsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import type {
   ProjectId,
   WorktreeId,

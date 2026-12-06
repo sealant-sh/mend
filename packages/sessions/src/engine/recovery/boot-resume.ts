@@ -44,7 +44,9 @@ import type {
   SessionLifecycleRepo,
   SessionLaunchRecordsRepo,
   SessionCaptureObservationsRepo,
-  SessionExecutorEvidenceRepo, SessionRecoveryReadsRepo } from "@mend/db";
+  SessionExecutorEvidenceRepo,
+  SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   SessionsRepo,
   SessionExecutorsRepo,
@@ -83,6 +85,7 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Option, Cause, Schedule, Context, Layer, Scope } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
@@ -121,7 +124,6 @@ import { refusalWordsIn } from "../workspace-services.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { ServiceRecords } from "../workspace-services/service-records.ts";
 import { BootRepairs } from "./boot-repairs.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What BootResume offers the rest of the engine. */
 export interface BootResumeShape {

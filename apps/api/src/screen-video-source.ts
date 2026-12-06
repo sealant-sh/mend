@@ -3,11 +3,11 @@ import { ScreensRepo } from "@mend/db";
 import type { Screen } from "@mend/domain/workbench";
 import { asSealantUser, ForwardSessionOwner, forkSealantBackground } from "@mend/sealant";
 import { ForwardAdapter, ScreenHost } from "@mend/sessions";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Deferred, Effect, Exit, Fiber, Layer, Semaphore, type Scope } from "effect";
 import * as Context from "effect/Context";
 
 import { streamScreenVideo, type ScreenVideoFrame } from "./screen-video.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Each subscription holds the encoder forward, never the screen or a viewer budget slot. */
 export interface ScreenVideoSubscriber {

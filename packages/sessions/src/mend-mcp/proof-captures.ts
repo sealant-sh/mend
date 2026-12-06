@@ -21,6 +21,7 @@ import {
   proofLabel,
 } from "@mend/domain/workbench";
 import { BlobStore } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Context, DateTime, Effect, Fiber, Layer, Semaphore } from "effect";
 import { McpSchema } from "effect/ai";
 
@@ -34,7 +35,6 @@ import {
 } from "../screen/recorder.ts";
 import { Screens } from "../screen/screens.ts";
 import type { Caller } from "./caller.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 export class ProofCaptures extends Context.Service<
   ProofCaptures,

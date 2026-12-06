@@ -6,6 +6,7 @@ import {
   type SlackReaction,
   type ThreadImage,
 } from "@mend/slack";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Effect } from "effect";
 
 import type { SlackRunnerContext } from "./slack-runner-context.ts";
@@ -18,7 +19,6 @@ import {
   refusalWords,
   replyThreadOf,
 } from "./slack-runner-words.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What the runner says in a thread: whispers, replies, reactions and refusals. */
 export const makeSlackRunnerTalk = (ctx: SlackRunnerContext) => {

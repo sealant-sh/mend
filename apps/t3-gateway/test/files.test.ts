@@ -11,12 +11,12 @@ import * as Option from "effect/Option";
 
 import { entriesOf, listEntries, matchScore, searchEntries } from "../src/files.ts";
 import { highlightLines } from "../src/highlight.ts";
+import { GatewayWorkers } from "../src/workers.ts";
 import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";
 import { pairAndConnect } from "./support/rpc.ts";
-import { GatewayWorkers } from "../src/workers.ts";
 
 /**
  * `@`-mentions and the file tree (ADR 0012, phase 2): `projects.searchEntries` and

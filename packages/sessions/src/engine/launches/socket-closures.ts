@@ -67,7 +67,9 @@ import {
   type SessionExecutorsRepo,
   type SessionLaunchRecordsRepo,
   type SessionExecutorEvidenceRepo,
-  type SessionCaptureObservationsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionCaptureObservationsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { SessionId, SessionGitOpId } from "@mend/domain";
 import { isAgentProcessKind, agentPushedBranches } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";

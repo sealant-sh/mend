@@ -66,7 +66,9 @@ import {
   type SessionLaunchRecordsRepo,
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
-  type SessionExecutorEvidenceRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   SealantWorkspaceId,
   type SessionProcessId,
@@ -82,7 +84,9 @@ import {
   type ServiceBrowserScheme,
   type ServiceDeclarationSource,
   ServiceView,
-  type SessionProcess, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+  type SessionProcess,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type WorkspaceRef,
@@ -173,7 +177,8 @@ export interface ServiceAttemptsShape {
     | SealantPlatformError
     | EngineRefusal
     | SessionNotLiveError
-    | ServiceBindError | HistoryAdmissionRefusedError
+    | ServiceBindError
+    | HistoryAdmissionRefusedError
   >;
   readonly openServiceAttemptAsOwner: (start: {
     readonly session: Session;

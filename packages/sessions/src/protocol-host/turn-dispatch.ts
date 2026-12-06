@@ -14,6 +14,7 @@ import {
   UNREPORTED_WORK_REFUSAL,
 } from "@mend/domain/workbench";
 import { forkSealantBackground, withSealantRequestPriority } from "@mend/sealant";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Clock, Deferred, Effect, Fiber, Layer, Option, Scope } from "effect";
 import * as Context from "effect/Context";
 
@@ -35,7 +36,6 @@ import {
   untilItLands,
 } from "./shared.ts";
 import { ProtocolTurnSettles } from "./turn-settles.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** A hosted process's queued turns, claimed and sent one at a time, and its hand-over. */
 export interface ProtocolTurnDispatchShape {

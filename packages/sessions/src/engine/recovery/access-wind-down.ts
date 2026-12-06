@@ -44,7 +44,9 @@ import type {
   SessionCaptureDrainsRepo,
   SessionLaunchRecordsRepo,
   SessionCaptureObservationsRepo,
-  SessionExecutorEvidenceRepo, SessionRecoveryReadsRepo } from "@mend/db";
+  SessionExecutorEvidenceRepo,
+  SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   type ExecutorAccess,
   SessionsRepo,
@@ -356,7 +358,9 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
             .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));
           const owner = row?.ownerUserId ?? null;
           if (owner === null) continue;
-          const access = yield* sessionExecutors.executorAccessOf(workspaceId, owner).pipe(Effect.orDie);
+          const access = yield* sessionExecutors
+            .executorAccessOf(workspaceId, owner)
+            .pipe(Effect.orDie);
           if (access === null) continue;
           const verdict = accessStopReason(access, owner);
           if (verdict === null) continue;

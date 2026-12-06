@@ -4,10 +4,10 @@ import { capturedServices } from "@mend/domain/captured-services";
 import { JobRunner, type JobWorkerError } from "@mend/jobs";
 import { type AdoptInput, LandingPullRequests } from "@mend/landing";
 import { WorkspaceGitHooks } from "@mend/sessions";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Effect, Layer, Schema } from "effect";
 
 import { auditAdoption } from "./landing-state.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * Pull requests opened outside Mend (docs/adr/0007-landing.md): the agent may push its branch and

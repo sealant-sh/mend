@@ -67,7 +67,9 @@ import {
   type SessionExecutorsRepo,
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
-  type SessionExecutorEvidenceRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
   isLiveProcess,
@@ -81,7 +83,9 @@ import {
   terminalHoldOf,
   TERMINAL_HOOK_HARNESSES,
   agentProcessesOf,
-  type ProtocolHarnessUnsupportedError, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+  type ProtocolHarnessUnsupportedError,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
@@ -97,6 +101,7 @@ import {
   type AgentBridge,
   type DotfilesStore,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Duration, Cause, Clock, Context, Layer } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -148,7 +153,6 @@ import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
 import { ProtocolLaunches } from "./protocol-launch.ts";
 import { SwitchEndings, conversationEndedMeanwhile } from "./switch-endings.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * Only a report that changes the agent's wait spends from this bound: a burst of no-op reports
@@ -222,7 +226,8 @@ export interface ModeSwitchesShape {
     | HarnessStateInvalidError
     | DotfilesResolveError
     | SessionLaunchSetupError
-    | SessionNotLiveError | HistoryAdmissionRefusedError
+    | SessionNotLiveError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * Cross-mode pickup: one live agent process at a time, the provider
@@ -251,7 +256,8 @@ export interface ModeSwitchesShape {
     | HarnessStateInvalidError
     | DotfilesResolveError
     | SessionLaunchSetupError
-    | SessionNotLiveError | HistoryAdmissionRefusedError
+    | SessionNotLiveError
+    | HistoryAdmissionRefusedError
   >;
 }
 

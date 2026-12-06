@@ -21,7 +21,9 @@ import {
   SessionReferenceMount,
   SessionExtraMount,
   type SessionRepository as SessionRepositoryRow,
-  type Session, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+  type Session,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,

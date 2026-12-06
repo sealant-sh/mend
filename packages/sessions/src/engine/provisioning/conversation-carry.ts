@@ -28,7 +28,11 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
 } from "@mend/db";
-import { type Project, type Session, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+import {
+  type Project,
+  type Session,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type WorkspaceRef,
@@ -46,6 +50,7 @@ import {
   readCaptureFileBytes,
   type DeploymentConfig,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Clock, Option, Context, Layer } from "effect";
 
 import { type CaptureRuntime, type CaptureDrainPolicy } from "../../capture-runtime.ts";
@@ -87,7 +92,6 @@ import { SessionPrincipals } from "../principals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { WorkspaceFiles } from "./workspace-files.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Said when another person's session holds the same conversation (review of mend#567). */
 const PRE_RELEASE_COPY_REFUSED_WORDS =
@@ -111,7 +115,10 @@ export interface ConversationCarriesShape {
     project: Project,
     workspace: WorkspaceRef,
     as?: PersonExec,
-  ) => Effect.Effect<string[], WorkspaceFileError | SealantPlatformError | HistoryAdmissionRefusedError>;
+  ) => Effect.Effect<
+    string[],
+    WorkspaceFileError | SealantPlatformError | HistoryAdmissionRefusedError
+  >;
   /**
    * Capture mode, before a Codex starts in a worktree's home that is the launcher's (a launch,
    * or a later run in their own executor): every conversation there that is not the

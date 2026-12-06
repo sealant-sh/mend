@@ -44,7 +44,9 @@ import type {
   SessionLaunchRecordsRepo,
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
-  SessionListsRepo, SessionRecoveryReadsRepo } from "@mend/db";
+  SessionListsRepo,
+  SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   type SessionNotFoundError,
   SessionRunsRepo,

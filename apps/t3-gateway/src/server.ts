@@ -20,7 +20,6 @@ import { GatewayAuth } from "./auth.ts";
 import { GatewayConfig } from "./config.ts";
 import { GatewayEnvironment } from "./environment.ts";
 import { FindParser } from "./find-parser.ts";
-import { GatewayWorkers } from "./workers.ts";
 import { GatewayRoutesLayer } from "./http.ts";
 import { Projections } from "./hub.ts";
 import { MAX_IMAGE_BYTES_PER_MESSAGE } from "./images.ts";
@@ -28,6 +27,7 @@ import { type MendClients, MendClientsLayer } from "./mend-clients.ts";
 import { type GatewayStateServices, GatewayStateLayer } from "./state-layer.ts";
 import type { GatewayStateError } from "./state.ts";
 import { WebSocketTickets } from "./tickets.ts";
+import { GatewayWorkers } from "./workers.ts";
 
 /** Mend over fetch. Its own client, so nothing else's `HttpClient` can redirect Mend calls. */
 export const MendClientFetchLayer: Layer.Layer<MendClients, never, GatewayConfig> =

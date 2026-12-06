@@ -68,9 +68,15 @@ import {
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
   type ConversationTerminalTurnsRepo,
-  type ConversationTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type ConversationTurnsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { SessionId } from "@mend/domain";
-import { agentStartingWords, type Session, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+import {
+  agentStartingWords,
+  type Session,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
   SealantPlatformError,
@@ -203,7 +209,8 @@ export interface FreshLaunchesShape {
     | HarnessStateInvalidError
     | HarnessStateCommandError
     | DotfilesResolveError
-    | SessionLaunchSetupError | HistoryAdmissionRefusedError
+    | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * A launch, with one exit handler over every step between its executor's provision and its
@@ -225,7 +232,8 @@ export interface FreshLaunchesShape {
     | HarnessStateInvalidError
     | HarnessStateCommandError
     | DotfilesResolveError
-    | SessionLaunchSetupError | HistoryAdmissionRefusedError
+    | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
   readonly launch: (
     sessionId: SessionId,
@@ -242,7 +250,8 @@ export interface FreshLaunchesShape {
     | HarnessStateInvalidError
     | HarnessStateCommandError
     | DotfilesResolveError
-    | SessionLaunchSetupError | HistoryAdmissionRefusedError
+    | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
 }
 

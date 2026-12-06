@@ -1,10 +1,10 @@
 import { type BusSignal, EventBus } from "@mend/db";
 import { ProjectId, SessionId, WorktreeId } from "@mend/domain";
 import { SlackReports, type SlackReportTarget } from "@mend/jobs";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Effect, Layer, Stream } from "effect";
 
 import { type PreviewSetup, PreviewSetupConfig } from "./preview-config.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * What a bus signal asks the Slack reporter to look at again. With the preview gateway on, a

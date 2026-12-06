@@ -179,7 +179,9 @@ const make: Effect.Effect<
           Effect.annotateLogs({ key, cause: Cause.pretty(cause) }),
           // A refusal is the person's answer; a defect is the server's, and Sentry hears of it.
           Effect.andThen(
-            Cause.hasDies(cause) ? reportCause(cause, { operation: "mend.session.start" }) : Effect.void,
+            Cause.hasDies(cause)
+              ? reportCause(cause, { operation: "mend.session.start" })
+              : Effect.void,
           ),
         ),
       ),

@@ -19,6 +19,7 @@ import {
   withCaptureReadPass,
   type WorktreeMetaDocument,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, type Clock, Deferred, Effect, Option, Result } from "effect";
 
 import { sealStandingOf } from "../capture-seals.ts";
@@ -26,7 +27,6 @@ import { GIT_SECTION_FAILED, gitSectionUnverified } from "./scopes.ts";
 import { type SealVerdict, verdictUnavailable } from "./seal-jobs.ts";
 import type { SessionContext } from "./session-context.ts";
 import type { RegisterRequest, RegisterSealOutcome } from "./wire.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * `blobs`, each read the store fails (`BlobStoreError`: a 503, a timeout, a reset) noted in

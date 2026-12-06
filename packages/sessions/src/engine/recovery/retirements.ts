@@ -46,7 +46,9 @@ import type {
   SessionCaptureDrainsRepo,
   SessionExecutorsRepo,
   SessionExecutorEvidenceRepo,
-  SessionCaptureObservationsRepo, SessionRecoveryReadsRepo } from "@mend/db";
+  SessionCaptureObservationsRepo,
+  SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   type RetirementStopRecord,
   type ExecutorRetirementRecord,
@@ -86,6 +88,7 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import {
   Effect,
   Option,
@@ -143,7 +146,6 @@ import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { PlannedRelaunches } from "./planned-relaunches.ts";
 import { RetirementChecks } from "./retirement-checks.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What Retirements offers the rest of the engine. */
 export interface RetirementsShape {

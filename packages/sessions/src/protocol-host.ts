@@ -213,13 +213,15 @@ export class ProtocolHost extends Context.Service<ProtocolHost, ProtocolHostShap
       for (const turn of yield* conversationTurns.openTurns(entry.process.sessionId)) {
         if (turn.processId !== processId || turn.status !== "running") continue;
         if (turn.providerTurnId === null) continue;
-        const ended = yield* conversationDispatch.completeTurn(
-          turn.providerTurnId,
-          turn.sessionId,
-          "interrupted",
-          null,
-          INTERRUPTED_BY_HAND_OVER,
-        ).pipe(Effect.orDie);
+        const ended = yield* conversationDispatch
+          .completeTurn(
+            turn.providerTurnId,
+            turn.sessionId,
+            "interrupted",
+            null,
+            INTERRUPTED_BY_HAND_OVER,
+          )
+          .pipe(Effect.orDie);
         if (ended !== null) yield* entry.hooks.onTurnCompleted(ended);
       }
       yield* detach(processId);

@@ -50,6 +50,7 @@ import {
   type DotfilesStore,
   type SecretCipher,
 } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Duration, Context, Layer } from "effect";
 
 import { AGENT_MEMORY_DELIVERED } from "../../agent-memory.ts";
@@ -88,7 +89,6 @@ import { type PersonDelivery, personKeyOf } from "./person-in-executor.ts";
 import { SecretFilesDelivery } from "./secret-files-delivery.ts";
 import { SkillsDelivery } from "./skills-delivery.ts";
 import { WorkspaceFiles } from "./workspace-files.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Everything Mend delivers into one person's home in a person-layout executor, and the opencode state scrubbed from it. */
 export interface PersonHomeDeliveriesShape {

@@ -45,7 +45,9 @@ import type {
   SessionListsRepo,
   SessionCaptureDrainsRepo,
   SessionExecutorEvidenceRepo,
-  SessionCaptureObservationsRepo, SessionRecoveryReadsRepo } from "@mend/db";
+  SessionCaptureObservationsRepo,
+  SessionRecoveryReadsRepo,
+} from "@mend/db";
 import {
   SessionRunsRepo,
   SessionsRepo,
@@ -97,6 +99,7 @@ import type {
   SecretCipher,
 } from "@mend/store";
 import { GitError } from "@mend/store";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Option, Cause, Context, Layer } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../access-policy.ts";
@@ -139,7 +142,6 @@ import { PersonDeliveries } from "./provisioning/person-delivery.ts";
 import { refuseUnsupportedProject } from "./provisioning/session-repositories.ts";
 import { type ProvisionInput } from "./service.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 export const forkRefused = (reason: SessionHistoryRefusedError["reason"], message: string) =>
   new SessionHistoryRefusedError({ reason, message });

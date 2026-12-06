@@ -9,6 +9,7 @@ import {
   SPEED_MODES,
 } from "@mend/domain/workbench";
 import { type CaptureFlushKind, SealantPlatformError, type WorkspaceRef } from "@mend/sealant";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Option, Duration, Schema } from "effect";
 
 import { unreadableOutsideMemory } from "../agent-memory.ts";
@@ -16,7 +17,6 @@ import { PLAN_WAITING_PREFIX, PLAN_BLOCKED_PREFIX } from "../capture-channel.ts"
 import { LaunchCancelledError } from "./refusals.ts";
 import { type CaptureFlushObservation } from "./service.ts";
 import { DEPENDENCY_INSTALL_SKIPPED_PREFIX } from "./session-words.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 export const launchCancelled = () =>
   new LaunchCancelledError({

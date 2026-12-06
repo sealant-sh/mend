@@ -31,7 +31,9 @@ import {
   type Worktree,
   type CheckpointTrigger,
   type Checkpoint,
-  type CheckpointUnconfirmed, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+  type CheckpointUnconfirmed,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { type SealantPlatformServices } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";

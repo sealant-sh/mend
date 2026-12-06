@@ -68,9 +68,15 @@ import {
   type SessionListsRepo,
   type SessionCaptureDrainsRepo,
   type SessionCaptureObservationsRepo,
-  type SessionExecutorEvidenceRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type SessionExecutorEvidenceRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { type SessionId } from "@mend/domain";
-import { type Session, workspaceWakeLaunchId, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+import {
+  type Session,
+  workspaceWakeLaunchId,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   type SealantPlatformError,
@@ -144,7 +150,8 @@ export interface WorkspaceWakesShape {
     | HarnessStateNotFoundError
     | HarnessStateInvalidError
     | EngineRefusal
-    | SessionLaunchSetupError | HistoryAdmissionRefusedError
+    | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
   /**
    * A workspace held for its owner with no agent (`HOLD_LAUNCH`), run under the session's
@@ -168,7 +175,8 @@ export interface WorkspaceWakesShape {
     | HarnessStateNotFoundError
     | HarnessStateInvalidError
     | EngineRefusal
-    | SessionLaunchSetupError | HistoryAdmissionRefusedError
+    | SessionLaunchSetupError
+    | HistoryAdmissionRefusedError
   >;
 }
 

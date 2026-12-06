@@ -70,7 +70,9 @@ import {
   type ConversationProtocolStateRepo,
   type ConversationRequestsRepo,
   type ConversationSteersRepo,
-  type ConversationTerminalTurnsRepo, type SessionRecoveryReadsRepo } from "@mend/db";
+  type ConversationTerminalTurnsRepo,
+  type SessionRecoveryReadsRepo,
+} from "@mend/db";
 import { type SessionId, SealantWorkspaceId, type CheckpointId } from "@mend/domain";
 import {
   type Worktree,
@@ -81,7 +83,9 @@ import {
   type WorktreeCommitRequest,
   type WorktreeCommitResult,
   type CheckpointRestore,
-  type WorktreePullResult, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+  type WorktreePullResult,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
   withInteractiveSealant,
@@ -196,7 +200,8 @@ export interface WorktreeGitActionsShape {
     | WorkspaceFileError
     | SealantPlatformError
     | LaunchRefusedError
-    | LaunchStepFailedError | HistoryAdmissionRefusedError
+    | LaunchStepFailedError
+    | HistoryAdmissionRefusedError
   >;
 }
 

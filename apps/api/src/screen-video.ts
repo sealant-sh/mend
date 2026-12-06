@@ -1,9 +1,9 @@
 import { ScreenRtcUnavailable } from "@mend/api-contracts";
 import type { ForwardBytes } from "@mend/sealant";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Clock, Deferred, Effect, Fiber, type Scope } from "effect";
 
 import { ScreenH264 } from "./screen-h264.ts";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Arrival time is sampled once when a complete access unit is observed. */
 export interface ScreenVideoFrame {

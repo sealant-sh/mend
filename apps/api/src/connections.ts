@@ -1,9 +1,9 @@
 import { OrganizationMembersRepo, type TicketCredential, EventBus, type BusSignal } from "@mend/db";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Layer, Stream } from "effect";
 import * as Context from "effect/Context";
 import type * as Scope from "effect/Scope";
 import { Socket } from "effect/socket";
-import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * The long-lived connections this process holds for each account: terminals, Service tunnels,
