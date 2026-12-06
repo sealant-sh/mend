@@ -10,12 +10,19 @@ import type {
   NetworkPolicyApplied,
   RevokeAccessOptions,
 } from "@sealant/sdk";
-import { applyWorkspaceNetworkPolicyOp, revokeWorkspaceAccessOp } from "@sealant/sdk/effect";
+import {
+  applyWorkspaceDotfiles,
+  applyWorkspaceNetworkPolicyOp,
+  listWorkspaceCredentials,
+  putWorkspaceCredentials,
+  releaseWorkspaceCredentials,
+  revokeWorkspaceAccessOp,
+} from "@sealant/sdk/effect";
 import { Effect } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
-import { type PlatformCall, platformFailure, wrap } from "./platform-call.ts";
+import { type PlatformCall, platformFailure } from "./platform-call.ts";
 import { type DotfilesApplyReading } from "./platform-readings.ts";
 
 /** What a workspace holds for the people in it: their logins and homes, their dotfiles, its network policy and the access sealant brokers. */
@@ -78,31 +85,24 @@ export class PrincipalSealantWorkspaceAccess extends Context.Service<
 
 /** `SealantWorkspaceAccess` as the owner `call` acts for. Building one is a handful of closures. */
 export const makeWorkspaceAccess = (call: PlatformCall): SealantWorkspaceAccessShape => {
-  const { asOwner, onFacade } = call;
+  const { asOwner } = call;
 
-  // A person's credential homes and dotfiles are composed on the facade alone (the placement
-  // receipts, the feature checks, the apply's wait for its files): one facade per call.
+  // A person's credential homes and dotfiles run on the process's shared SDK context as the owner
+  // (`ActingOwner`), at the fiber's `RequestPriority`: the SDK composes the placement receipts,
+  // the feature check and the apply's wait for its files as Effects, so no client is built per
+  // call.
   const putCredentials = Effect.fn("SealantWorkspaceAccess.putCredentials")(
     (workspaceId: string, options: WorkspaceCredentialsPutOptions) =>
-      onFacade((sealant) =>
-        wrap(async () => (await sealant.workspaces.get(workspaceId)).credentials.put(options)),
-      ),
+      asOwner(() => putWorkspaceCredentials(workspaceId, options)),
   );
   const releaseCredentials = (workspaceId: string, home: string) =>
-    onFacade((sealant) =>
-      wrap(async () => (await sealant.workspaces.get(workspaceId)).credentials.release(home)),
-    );
+    asOwner(() => releaseWorkspaceCredentials(workspaceId, home));
   const listCredentials = (workspaceId: string) =>
-    onFacade((sealant) =>
-      wrap(async () => (await sealant.workspaces.get(workspaceId)).credentials.list()),
-    );
-  // The bootstrap ends with its run, which `waitRun` follows on the shared services: the facade
-  // is closed once every file is applied.
+    asOwner(() => listWorkspaceCredentials(workspaceId));
+  // The bootstrap ends with its run, which `waitRun` follows on the shared services.
   const applyDotfiles = Effect.fn("SealantWorkspaceAccess.applyDotfiles")(
     (workspaceId: string, options: WorkspaceDotfilesApplyOptions) =>
-      onFacade((sealant) =>
-        wrap(async () => (await sealant.workspaces.get(workspaceId)).dotfiles.apply(options)),
-      ).pipe(
+      asOwner(() => applyWorkspaceDotfiles(workspaceId, options)).pipe(
         Effect.map(
           (applied): DotfilesApplyReading => ({
             runId: applied.runId,
