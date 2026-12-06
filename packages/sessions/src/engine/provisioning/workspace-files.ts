@@ -23,6 +23,7 @@ import {
   type SessionRepository as SessionRepositoryRow,
   type Session,
   type HistoryAdmissionRefusedError,
+  WORKSPACE_REPO,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -60,7 +61,6 @@ import {
 } from "../../recipes.ts";
 import { declarationsNote } from "../../resource-tables.ts";
 import { ResourceStatusReads } from "../../resources/status-reads.ts";
-import { WORKSPACE_REPO } from "../../service-launch.ts";
 import { shellProfileApplies, loadShellProfile } from "../../shell-profile.ts";
 import {
   type WorkspaceFile,

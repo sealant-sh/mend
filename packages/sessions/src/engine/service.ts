@@ -6,11 +6,11 @@ import {
   type Session,
   type CaptureDiscardFacts,
   type Service,
+  WORKSPACE_REPO,
 } from "@mend/domain/workbench";
 import { type Duration, type Effect } from "effect";
 
 import { MEND_TOML } from "../recipes.ts";
-import { WORKSPACE_REPO } from "../service-launch.ts";
 import { type WorktreeStart } from "../session-repository.ts";
 
 export interface ProvisionInput {

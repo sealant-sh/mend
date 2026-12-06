@@ -1,6 +1,6 @@
 import { type SetupClaimRequest, type SetupRunAgain, SetupRunsRepo } from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
-import { ServiceStartSetup, type SetupDeclaration, SetupStepFailure } from "@mend/domain/workbench";
+import { ServiceStartSetup, type SetupDeclaration, SetupStepFailure, WORKSPACE_REPO } from "@mend/domain/workbench";
 import {
   type ProcessUser,
   type SealantPlatformError,
@@ -12,7 +12,6 @@ import { exitUnlessInterrupted, logFailureByName } from "@mend/telemetry";
 import { Deferred, Duration, Effect, Exit, Option, Ref, Schema } from "effect";
 
 import { digestWorktreeFile } from "./recipes.ts";
-import { WORKSPACE_REPO } from "./service-launch.ts";
 import {
   outputTailOf,
   parseSetupInputs,

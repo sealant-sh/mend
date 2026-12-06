@@ -117,6 +117,7 @@ export * from "./slack.ts";
 export * from "./shared-workspace.ts";
 export * from "./steering.ts";
 export * from "./tour.ts";
+export * from "./workspace-repo.ts";
 export * from "./worktree.ts";
 export * from "./worktree-git.ts";
 export * from "./removal.ts";
