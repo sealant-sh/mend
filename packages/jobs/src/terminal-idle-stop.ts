@@ -25,6 +25,7 @@ import * as Context from "effect/Context";
 
 import { IDLE_STOP_CLAIM_RETRY, protocolIdleStopMinutes } from "./protocol-idle-stop.ts";
 import { makeTerminalOutput } from "./terminal-output.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * The terminal idle stop on Boat (docs: "When Boat VMs stop"). On Boat every session is
@@ -175,7 +176,7 @@ export class TerminalIdleStop extends Context.Service<
             activity.get(candidate.session.id) ?? null,
             nowMs,
           ).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("terminal idle stop: a session was not read").pipe(
                 Effect.annotateLogs({ sessionId: candidate.session.id, cause: String(cause) }),
                 Effect.as(false),

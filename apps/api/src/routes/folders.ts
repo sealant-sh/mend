@@ -17,6 +17,7 @@ import { Cause, Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Folder and mount names become directory names inside the workspace. */
 const FOLDER_NAME = /^[a-z0-9][a-z0-9._-]{0,63}$/;
@@ -89,7 +90,7 @@ export const createFolderWithDirectory = (input: {
           : store
               .remove(directory)
               .pipe(
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning("folders: an unused folder directory was not removed").pipe(
                     Effect.annotateLogs({ directory, cause: Cause.pretty(cause) }),
                   ),

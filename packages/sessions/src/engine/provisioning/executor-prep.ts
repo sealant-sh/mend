@@ -39,7 +39,7 @@ import {
   SealantWorkspaces,
 } from "@mend/sealant";
 import { type DeploymentConfig } from "@mend/store";
-import { inOwnTrace } from "@mend/telemetry";
+import { catchUnlessInterrupted, inOwnTrace } from "@mend/telemetry";
 import { type WorkspaceCredentialsOptions } from "@sealant/sdk";
 import { Effect, Cause, Clock, Option, Context, Layer, type Scope } from "effect";
 
@@ -208,7 +208,7 @@ export class ExecutorPrep extends Context.Service<ExecutorPrep, ExecutorPrepShap
           }),
         );
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logInfo("session engine: harness warm-up · not finished").pipe(
             Effect.annotateLogs({ sessionId, harness, cause: Cause.pretty(cause) }),
           ),

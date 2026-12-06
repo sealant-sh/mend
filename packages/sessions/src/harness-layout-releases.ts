@@ -19,6 +19,7 @@ import {
   type HarnessLayoutSteps,
   type HarnessLayoutStepsDeps,
 } from "./harness-layout-types.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 /**
  * Logins let go of: an idle person's home released, a login written again before it expires, the
  * homes an executor holds reconciled with what it should, and an executor forgotten.
@@ -140,7 +141,7 @@ export const makeLayoutReleases = (
         );
       }
     }).pipe(
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.logWarning("session engine: the idle-login check did not finish").pipe(
           Effect.annotateLogs({ workspaceId: input.workspaceId, cause: String(cause) }),
         ),
@@ -198,7 +199,7 @@ export const makeLayoutReleases = (
         }),
       );
     }).pipe(
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.logWarning("session engine: a person's logins were not written again").pipe(
           Effect.annotateLogs({ workspaceId: input.workspace.id, cause: String(cause) }),
         ),
@@ -301,7 +302,7 @@ export const makeLayoutReleases = (
         );
       }
     }).pipe(
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.logWarning("session engine: the logins of a live executor were not reconciled").pipe(
           Effect.annotateLogs({ workspaceId: input.workspace.id, cause: String(cause) }),
         ),

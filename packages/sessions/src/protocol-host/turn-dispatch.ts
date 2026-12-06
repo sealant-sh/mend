@@ -35,6 +35,7 @@ import {
   untilItLands,
 } from "./shared.ts";
 import { ProtocolTurnSettles } from "./turn-settles.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** A hosted process's queued turns, claimed and sent one at a time, and its hand-over. */
 export interface ProtocolTurnDispatchShape {
@@ -375,6 +376,29 @@ export class ProtocolTurnDispatch extends Context.Service<
               yield* failTurnAndReport(entry, turn.id, words);
             if (hosted.get(entry.process.id) === entry) yield* dispatchNext(entry);
           });
+        /** The queue a hand-over held, given back: its waiting line cleared, the next turn sent. */
+        const releaseQueue: Effect.Effect<void> = Effect.suspend(() => {
+          if (entry.handingOverTo !== sender) return Effect.void;
+          entry.handingOverTo = null;
+          if (handingOver.get(entry.process.sessionId) === entry.process.id)
+            handingOver.delete(entry.process.sessionId);
+          return steering
+            .waiting(null)
+            .pipe(
+              Effect.andThen(
+                Effect.suspend(() =>
+                  hosted.get(entry.process.id) === entry && !entry.stopping
+                    ? dispatchNext(entry)
+                    : Effect.void,
+                ),
+              ),
+            );
+        }).pipe(
+          // The queue's own release failing is logged, never silent; the fiber ends either way.
+          catchUnlessInterrupted((releaseCause) =>
+            Effect.logError("protocol host: a hand-over's queue was not released", releaseCause),
+          ),
+        );
         yield* forkSealantBackground(
           Effect.gen(function* () {
             // Waits, then hands over; a hand-over that finds at the stop that the turn no longer
@@ -477,38 +501,13 @@ export class ProtocolTurnDispatch extends Context.Service<
             });
             yield* attempt.pipe(Effect.repeat({ until: isSettled }));
           }).pipe(
-            Effect.catchCause((cause) =>
+            // Whatever ended it, the queue goes on here: a hand-over that is gone holds no turn.
+            // A stop that interrupts it releases the queue as well, and the interrupt goes on.
+            Effect.onInterrupt(() => releaseQueue),
+            catchUnlessInterrupted((cause) =>
               Effect.logError("protocol host: a hand-over ended unexpectedly").pipe(
-                Effect.annotateLogs({ processId: entry.process.id, cause: String(cause) }),
-                // Whatever ended it, the queue goes on here: a hand-over that is gone holds no turn.
-                Effect.andThen(
-                  Effect.suspend(() => {
-                    if (entry.handingOverTo !== sender) return Effect.void;
-                    entry.handingOverTo = null;
-                    if (handingOver.get(entry.process.sessionId) === entry.process.id)
-                      handingOver.delete(entry.process.sessionId);
-                    return steering
-                      .waiting(null)
-                      .pipe(
-                        Effect.andThen(
-                          Effect.suspend(() =>
-                            hosted.get(entry.process.id) === entry && !entry.stopping
-                              ? dispatchNext(entry)
-                              : Effect.void,
-                          ),
-                        ),
-                      );
-                  }),
-                ),
-                // The queue's own release failing is logged, never silent; the fiber ends either way.
-                Effect.catchCause((releaseCause) =>
-                  Cause.hasInterruptsOnly(releaseCause)
-                    ? Effect.void
-                    : Effect.logError(
-                        "protocol host: a hand-over's queue was not released",
-                        releaseCause,
-                      ),
-                ),
+                Effect.annotateLogs({ processId: entry.process.id, cause: Cause.pretty(cause) }),
+                Effect.andThen(releaseQueue),
               ),
             ),
           ),

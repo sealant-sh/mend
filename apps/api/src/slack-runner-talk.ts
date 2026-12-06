@@ -18,6 +18,7 @@ import {
   refusalWords,
   replyThreadOf,
 } from "./slack-runner-words.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What the runner says in a thread: whispers, replies, reactions and refusals. */
 export const makeSlackRunnerTalk = (ctx: SlackRunnerContext) => {
@@ -114,7 +115,7 @@ export const makeSlackRunnerTalk = (ctx: SlackRunnerContext) => {
     (install: SealedSlackInstall, mention: SlackMention) =>
     <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A | undefined, never, R> =>
       effect.pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.gen(function* () {
             yield* Effect.logWarning("slack runner: request handling failed").pipe(
               Effect.annotateLogs({
@@ -124,7 +125,6 @@ export const makeSlackRunnerTalk = (ctx: SlackRunnerContext) => {
                 cause: Cause.pretty(cause),
               }),
             );
-            if (Cause.hasInterruptsOnly(cause)) return undefined;
             const token = yield* botTokenOf(install);
             if (token === null) return undefined;
             yield* quietly("chat.postMessage", say(token, mention, handlingFailed));
@@ -133,12 +133,10 @@ export const makeSlackRunnerTalk = (ctx: SlackRunnerContext) => {
           }).pipe(
             // Best effort: a Slack write that fails here is logged and dropped; so is a bug in
             // the report itself, which must not end the runner.
-            Effect.catchCause((reportCause) =>
-              Cause.hasInterruptsOnly(reportCause)
-                ? Effect.succeed(undefined)
-                : Effect.logWarning("slack runner: the failure was not reported", reportCause).pipe(
-                    Effect.as(undefined),
-                  ),
+            catchUnlessInterrupted((reportCause) =>
+              Effect.logWarning("slack runner: the failure was not reported", reportCause).pipe(
+                Effect.as(undefined),
+              ),
             ),
           ),
         ),

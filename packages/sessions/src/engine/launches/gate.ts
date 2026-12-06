@@ -77,7 +77,7 @@ import type {
   AgentBridge,
   DotfilesStore,
 } from "@mend/store";
-import { Effect, Fiber, Context, Layer, type Scope } from "effect";
+import { Cause, Effect, Fiber, Context, Layer, type Scope } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
 import type { CaptureRuntime, CaptureDrainPolicy } from "../../capture-runtime.ts";
@@ -188,8 +188,11 @@ export class LaunchGating extends Context.Service<LaunchGating, LaunchGatingShap
       <A, E, R>(effect: Effect.Effect<A, E, R>) =>
         effect.pipe(
           Effect.tap(() => refuseIfStoppedDuringLaunch(sessionId)),
+          // A launch that failed while a Stop came in reads as stopped; an interrupt goes on as it is.
           Effect.catchCause((cause) =>
-            Effect.andThen(refuseIfStoppedDuringLaunch(sessionId), Effect.failCause(cause)),
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.failCause(cause)
+              : Effect.andThen(refuseIfStoppedDuringLaunch(sessionId), Effect.failCause(cause)),
           ),
           Effect.ensuring(stopAfterStoppedLaunch(sessionId)),
         );

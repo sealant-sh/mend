@@ -7,6 +7,7 @@ import { WorkspaceGitHooks } from "@mend/sessions";
 import { Cause, Effect, Layer, Schema } from "effect";
 
 import { auditAdoption } from "./landing-state.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * Pull requests opened outside Mend (docs/adr/0007-landing.md): the agent may push its branch and
@@ -80,7 +81,7 @@ export const PullRequestAdoptionLayer: Layer.Layer<
               );
             }),
           ),
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning(
               "landing: the look for a pull request opened outside Mend failed",
             ).pipe(Effect.annotateLogs({ changeId, cause: Cause.pretty(cause) })),
@@ -94,7 +95,7 @@ export const PullRequestAdoptionLayer: Layer.Layer<
     yield* jobs.work(ADOPT_PULL_REQUEST_JOB, (payload) =>
       decodeJob(payload).pipe(
         Effect.flatMap((job) => adopt(job.changeId)),
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("landing: an adopt-pull-request job could not be read").pipe(
             Effect.annotateLogs({ cause: Cause.pretty(cause) }),
           ),
@@ -119,7 +120,7 @@ export const PullRequestAdoptionLayer: Layer.Layer<
                   })
                   .pipe(Effect.asVoid),
           ),
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("landing: the look after a push could not be queued").pipe(
               Effect.annotateLogs({ sessionId: event.sessionId, cause: Cause.pretty(cause) }),
             ),

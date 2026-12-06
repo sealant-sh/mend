@@ -84,7 +84,7 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
-import { inOwnTrace } from "@mend/telemetry";
+import { catchUnlessInterrupted, inOwnTrace } from "@mend/telemetry";
 import { Effect, Duration, Clock, Context, Layer, Scope } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
@@ -246,7 +246,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
         }
       }).pipe(
         Effect.timeout(CAPTURE_STATUS_TIMEOUT),
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logDebug("session engine: runtime deadline · not read").pipe(
             Effect.annotateLogs({ sessionId: session.id, workspaceId, cause: String(cause) }),
           ),
@@ -353,7 +353,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
                 inOwnTrace("mend.session.read_capture_status", {
                   attributes: { "mend.session_id": session.id },
                 }),
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning("session engine: capture status read failed").pipe(
                     Effect.annotateLogs({ sessionId: session.id, cause: String(cause) }),
                   ),

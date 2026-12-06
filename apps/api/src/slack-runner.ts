@@ -63,6 +63,7 @@ import {
   pickNotLinked,
   requestGone,
 } from "./slack-runner-words.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 // ─── The service ────────────────────────────────────────────────────────────
 
@@ -442,7 +443,7 @@ export const makeSlackRunner = (options: SlackRunnerOptions) =>
         if (envelope.type === "events_api") return yield* onEvent(install, envelope.body);
         if (envelope.type === "interactive") return yield* onInteraction(install, envelope.body);
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("slack runner: envelope handling failed").pipe(
             Effect.annotateLogs({
               organizationId,

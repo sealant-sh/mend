@@ -34,6 +34,7 @@ import {
 } from "../screen/recorder.ts";
 import { Screens } from "../screen/screens.ts";
 import type { Caller } from "./caller.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 export class ProofCaptures extends Context.Service<
   ProofCaptures,
@@ -135,8 +136,11 @@ export class ProofCaptures extends Context.Service<
                 });
               }).pipe(
                 // Any end but success settles the artifact, so it never reads "recording" for
-                // good; the cause, a bug included, goes to the log.
-                Effect.catchCause((cause) =>
+                // good; the cause, a bug included, goes to the log. An interrupt goes on after.
+                Effect.onInterrupt(() =>
+                  unavailable(current, "Mend could not store the screen video").pipe(Effect.ignore),
+                ),
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning("proof video could not be stored", cause).pipe(
                     Effect.andThen(unavailable(current, "Mend could not store the screen video")),
                   ),
@@ -145,7 +149,12 @@ export class ProofCaptures extends Context.Service<
             }),
           );
         }).pipe(
-          Effect.catchCause((cause) =>
+          Effect.onInterrupt(() =>
+            unavailable(recording.artifact, "Mend could not finish the screen video").pipe(
+              Effect.ignore,
+            ),
+          ),
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("proof video finalization failed", cause)
               .pipe(
                 Effect.andThen(
@@ -354,7 +363,7 @@ export class ProofCaptures extends Context.Service<
               recordings.set(caller.sessionId, recording);
               yield* Effect.forkIn(
                 finish(recording, recorder.onFinished(recording.id)).pipe(
-                  Effect.catchCause(() =>
+                  catchUnlessInterrupted(() =>
                     warn(caller.sessionId, "proof video finalization unavailable"),
                   ),
                 ),
@@ -442,7 +451,7 @@ export class ProofCaptures extends Context.Service<
         serially(
           caller,
           effect.pipe(
-            Effect.catchCause(() =>
+            catchUnlessInterrupted(() =>
               warn(caller.sessionId, "proof video capture unavailable").pipe(
                 Effect.as(
                   refused(

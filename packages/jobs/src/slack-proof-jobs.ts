@@ -10,7 +10,7 @@ import { capturedServices } from "@mend/domain/captured-services";
 import type { ProofArtifact } from "@mend/domain/workbench";
 import { SlackApi, SlackApiError } from "@mend/slack/client";
 import { BlobStore, SecretCipher } from "@mend/store";
-import { quietWhenIdle, survivePass } from "@mend/telemetry";
+import { catchUnlessInterrupted, quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Clock, Effect, Layer, Schedule, Schema } from "effect";
 
 import { JobRunner, type JobSpec, type JobWorkerError } from "./job-runner.ts";
@@ -56,7 +56,7 @@ export const ProofArtifactsWithSlackDeliveryLayer: Layer.Layer<
         ? Effect.void
         : enqueue(artifact).pipe(
             Effect.provideContext(context),
-            Effect.catchCause(() =>
+            catchUnlessInterrupted(() =>
               Effect.logWarning("slack proof: enqueue failed; reconciliation will retry").pipe(
                 Effect.annotateLogs({ artifactId: artifact.id }),
               ),

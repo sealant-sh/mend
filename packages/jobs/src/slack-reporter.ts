@@ -81,7 +81,7 @@ import {
 } from "@mend/slack";
 import { SlackApi, type SlackApiError, updateRefusalOf } from "@mend/slack/client";
 import { SecretCipher } from "@mend/store";
-import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
+import { catchUnlessInterrupted, logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Deferred, Effect, Layer, Queue, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -1168,7 +1168,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
         const entry = queued.get(sessionId);
         queued.delete(sessionId);
         yield* look(sessionId, entry?.recount ?? true).pipe(
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("slack reporter: session report failed").pipe(
               Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
             ),
@@ -1240,7 +1240,7 @@ export const makeSlackReporter = (options: SlackReporterOptions = {}) =>
               { discard: true },
             ),
           ),
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("slack reporter: report request failed").pipe(
               Effect.annotateLogs({ target: targetKey(target), cause: Cause.pretty(cause) }),
               Effect.andThen(

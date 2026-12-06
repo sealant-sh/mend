@@ -13,7 +13,7 @@ import {
 import { SessionsRepo, SessionStartsRepo } from "@mend/db";
 import type { Session, Worktree, HistoryAdmissionRefusedError } from "@mend/domain/workbench";
 import { LaunchActions } from "@mend/sessions";
-import { reportCause } from "@mend/telemetry";
+import { reportCause, catchUnlessInterrupted } from "@mend/telemetry";
 import { Cause, Context, DateTime, Deferred, Duration, Effect, Layer, Option } from "effect";
 
 import type { Actor } from "./access.ts";
@@ -174,18 +174,14 @@ const make: Effect.Effect<
           ),
       ),
       Effect.ensuring(Deferred.succeed(underWay, undefined)),
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.void
-          : Effect.logWarning("session start: the start failed").pipe(
-              Effect.annotateLogs({ key, cause: Cause.pretty(cause) }),
-              // A refusal is the person's answer; a defect is the server's, and Sentry hears of it.
-              Effect.andThen(
-                Cause.hasDies(cause)
-                  ? reportCause(cause, { operation: "mend.session.start" })
-                  : Effect.void,
-              ),
-            ),
+      catchUnlessInterrupted((cause) =>
+        Effect.logWarning("session start: the start failed").pipe(
+          Effect.annotateLogs({ key, cause: Cause.pretty(cause) }),
+          // A refusal is the person's answer; a defect is the server's, and Sentry hears of it.
+          Effect.andThen(
+            Cause.hasDies(cause) ? reportCause(cause, { operation: "mend.session.start" }) : Effect.void,
+          ),
+        ),
       ),
     );
     // In the engine's lifetime: the client going away interrupts only this request's wait. The

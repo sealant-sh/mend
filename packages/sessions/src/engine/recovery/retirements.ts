@@ -143,6 +143,7 @@ import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { PlannedRelaunches } from "./planned-relaunches.ts";
 import { RetirementChecks } from "./retirement-checks.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What Retirements offers the rest of the engine. */
 export interface RetirementsShape {
@@ -289,7 +290,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
       const refuse = (message: string) =>
         new WorkspaceReplaceRefusedError({ sessionId: holder.id, message });
       const checked = yield* retirementStopsFor(holder, workspaceId, true).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           unmark(
             [],
             `not replaced · what would stop could not be read (${Cause.pretty(cause)})`,
@@ -377,7 +378,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
             );
           }),
         ),
-        Effect.catchCause(() => Effect.void),
+        catchUnlessInterrupted(() => Effect.void),
       );
       // The owner's answer comes once the replacement is under way; the drain runs on.
       if (manual !== null) {
@@ -518,7 +519,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
         retirementLooks.set(workspaceId, now);
         yield* considerRetirement(session, workspaceId).pipe(
           asSealantUser(session.ownerUserId),
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning(
               "session engine: a shared executor's retirement was not looked at",
             ).pipe(Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) })),
@@ -529,7 +530,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
         const isLive = live.has(retirement.workspaceId);
         if (retirement.state === "retiring") {
           yield* recoverRetiring(retirement, isLive, atBoot).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: a retiring executor was not recovered").pipe(
                 Effect.annotateLogs({
                   workspaceId: retirement.workspaceId,

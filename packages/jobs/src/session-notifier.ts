@@ -33,7 +33,7 @@ import {
 } from "@mend/domain/workbench";
 import { mayRunIn } from "@mend/sessions";
 import { slackThreadReach } from "@mend/slack";
-import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
+import { catchUnlessInterrupted, logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Effect, Layer, Redacted, Stream } from "effect";
 
 import { notificationRecipients } from "./notification-recipients.ts";
@@ -287,7 +287,7 @@ export const latestSenderWhoSees = (
 /** One event's failure is logged and ends nothing: the next event is read as ever. */
 const logged = <E>(effect: Effect.Effect<void, E>) =>
   effect.pipe(
-    Effect.catchCause((cause) =>
+    catchUnlessInterrupted((cause) =>
       Effect.logWarning("session notifier: event handling failed").pipe(
         Effect.annotateLogs({ cause: Cause.pretty(cause) }),
       ),

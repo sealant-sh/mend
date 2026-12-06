@@ -112,6 +112,7 @@ import { SessionPrincipals } from "../principals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { LaunchHooksLink } from "./hooks-link.ts";
 import { SocketClosures } from "./socket-closures.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What a session's in-workspace socket serves, as the workspace asks or as a person's token does, every closure scoped to that one session. */
 export interface SocketApisShape {
@@ -247,7 +248,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
         ...base,
         channelFor: (grant) =>
           channelGrant(sessionId, base, grant).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session channel: a token could not be checked").pipe(
                 Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
                 Effect.as({

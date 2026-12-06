@@ -4,6 +4,7 @@ import { SlackReports, type SlackReportTarget } from "@mend/jobs";
 import { Cause, Effect, Layer, Stream } from "effect";
 
 import { type PreviewSetup, PreviewSetupConfig } from "./preview-config.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * What a bus signal asks the Slack reporter to look at again. With the preview gateway on, a
@@ -50,7 +51,7 @@ export const SlackReportEventsLayer: Layer.Layer<
         const target = slackReportTargetOf(signal, setup._tag);
         return target === null ? Effect.void : reports.request(target);
       }),
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.logWarning("slack reporter: events subscription ended").pipe(
           Effect.annotateLogs({ cause: Cause.pretty(cause) }),
         ),

@@ -79,7 +79,7 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
-import { inOwnTrace } from "@mend/telemetry";
+import { catchUnlessInterrupted, inOwnTrace } from "@mend/telemetry";
 import { Effect, Option, Duration, Clock, Context, Layer, Scope } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
@@ -233,7 +233,7 @@ export class CaptureStatusReads extends Context.Service<
         yield* forkSealantBackground(
           stop(sessionId).pipe(
             asSealantUser(session.ownerUserId),
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning(
                 "session engine: stop after the executor's final flush failed",
               ).pipe(Effect.annotateLogs({ sessionId, cause: String(cause) })),
@@ -252,7 +252,7 @@ export class CaptureStatusReads extends Context.Service<
           inOwnTrace("mend.session.read_capture_status", {
             attributes: { "mend.session_id": sessionId },
           }),
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("session engine: capture status read failed").pipe(
               Effect.annotateLogs({ sessionId, cause: String(cause) }),
             ),

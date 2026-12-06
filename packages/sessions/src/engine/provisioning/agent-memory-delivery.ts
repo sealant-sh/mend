@@ -75,6 +75,7 @@ import { LaunchStepFailedError } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { type PersonDelivery } from "./person-in-executor.ts";
 import { WorkspaceFiles } from "./workspace-files.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What one memory delivery did, counted; a file it could not place is said by name. */
 const logAgentMemoryDelivered = (
@@ -465,7 +466,7 @@ export class AgentMemoryDelivery extends Context.Service<
                     "suspend",
                   ),
             ),
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: agent memory · forced capture failed").pipe(
                 Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
               ),

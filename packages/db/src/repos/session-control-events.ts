@@ -38,9 +38,9 @@ export class SessionControlEventsRepo extends Context.Service<
           .insert(sessionControlEvents)
           .values({ id: SessionControlEventId.make(crypto.randomUUID()), ...event })
           .pipe(
-            Effect.catchCause((cause) =>
+            Effect.catch((error) =>
               Effect.logWarning("session control: event not recorded").pipe(
-                Effect.annotateLogs({ kind: event.kind, cause: String(cause) }),
+                Effect.annotateLogs({ kind: event.kind, cause: error.message }),
               ),
             ),
           );

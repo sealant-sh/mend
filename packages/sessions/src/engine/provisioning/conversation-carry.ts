@@ -87,6 +87,7 @@ import { SessionPrincipals } from "../principals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
 import { WorkspaceFiles } from "./workspace-files.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Said when another person's session holds the same conversation (review of mend#567). */
 const PRE_RELEASE_COPY_REFUSED_WORDS =
@@ -530,7 +531,7 @@ export class ConversationCarries extends Context.Service<
       },
       (effect, session) =>
         inOneReadPass(effect).pipe(
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning(
               "session engine: a conversation from before per-person homes was not copied",
             ).pipe(Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) })),

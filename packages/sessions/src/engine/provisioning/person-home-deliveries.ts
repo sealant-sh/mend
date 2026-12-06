@@ -88,6 +88,7 @@ import { type PersonDelivery, personKeyOf } from "./person-in-executor.ts";
 import { SecretFilesDelivery } from "./secret-files-delivery.ts";
 import { SkillsDelivery } from "./skills-delivery.ts";
 import { WorkspaceFiles } from "./workspace-files.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Everything Mend delivers into one person's home in a person-layout executor, and the opencode state scrubbed from it. */
 export interface PersonHomeDeliveriesShape {
@@ -459,7 +460,7 @@ export class PersonHomeDeliveries extends Context.Service<
                 : Effect.void,
               input.agent && personal && input.harness === "codex"
                 ? carryCodexConversations(session, project, workspace, as).pipe(
-                    Effect.catchCause((cause) =>
+                    catchUnlessInterrupted((cause) =>
                       Effect.logWarning(
                         "session engine: codex conversations were not carried",
                       ).pipe(

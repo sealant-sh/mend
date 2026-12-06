@@ -133,6 +133,7 @@ import { SessionAgentAccess } from "../workspace-services/session-agent-access.t
 import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
 import { ConversationHandOvers } from "./conversation-hand-overs.ts";
 import { LaunchHooksLink } from "./hooks-link.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** The protocol hooks a launch hands its agent, the control a person shares over a conversation, and a conversation's input rehydrated for a new process. */
 export interface HandOversShape {
@@ -399,7 +400,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
               isForeignReasoningRefusal(turn.error)
             ) {
               yield* sayForeignReasoning(turn, agentProcess).pipe(
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning("session engine: a refused turn's words were not set").pipe(
                     Effect.annotateLogs({ turnId: turn.id, cause: Cause.pretty(cause) }),
                   ),

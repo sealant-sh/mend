@@ -148,6 +148,7 @@ import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
 import { ProtocolLaunches } from "./protocol-launch.ts";
 import { SwitchEndings, conversationEndedMeanwhile } from "./switch-endings.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * Only a report that changes the agent's wait spends from this bound: a burst of no-op reports
@@ -381,7 +382,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
           .pipe(
             Effect.ensuring(
               reconcileSession(sessionId, { sweep: false }).pipe(
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning(
                     "session engine: the session was not reconciled after a mode switch",
                   ).pipe(Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) })),
@@ -511,7 +512,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         // History lands before the opening protocol turn, so the phone's
         // first render is already the full conversation.
         yield* backfillNativeHistory(session, sourceAgent).pipe(
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("session engine: native backfill failed").pipe(
               Effect.annotateLogs({ sessionId, cause: String(cause) }),
             ),
@@ -670,7 +671,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         detach(
           Effect.sleep(TERMINAL_RETURN_GRACE).pipe(
             Effect.andThen(returnToConversation(processId)),
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning(
                 "session engine: the session did not go back to a conversation",
               ).pipe(Effect.annotateLogs({ processId, cause: Cause.pretty(cause) })),

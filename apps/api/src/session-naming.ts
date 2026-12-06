@@ -10,6 +10,7 @@ import {
 import { JobRunner } from "@mend/jobs";
 import { ConversationActions } from "@mend/sessions";
 import { Cause, Effect } from "effect";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Harnesses whose native transcript the engine can parse for the first prompt. */
 const NAMEABLE_HARNESSES: ReadonlySet<string> = new Set(["claude", "codex"]);
@@ -152,7 +153,7 @@ export const nameOnMessage = (session: {
           trace: "link",
         });
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("auto-name enqueue on a message failed; continuing").pipe(
             Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
           ),

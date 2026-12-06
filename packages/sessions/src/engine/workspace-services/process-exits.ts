@@ -101,6 +101,7 @@ import { PersonHomeDeliveries } from "../provisioning/person-home-deliveries.ts"
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { notStoppedWords, refusalWordsIn, PTY_CLOSE_RETRY } from "../workspace-services.ts";
 import { TerminalTurns } from "./terminal-turns.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** A process's end: its PTY closed, its row marked exited and what its person held released; and a launch held until earlier stops have settled. */
 export interface ProcessExitsShape {
@@ -362,7 +363,7 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
               "after",
             );
           }).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: opencode in-app logins not removed").pipe(
                 Effect.annotateLogs({ processId, cause: Cause.pretty(cause) }),
               ),

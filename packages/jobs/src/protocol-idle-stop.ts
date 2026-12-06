@@ -28,6 +28,7 @@ import { Clock, Config, Duration, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { makeTerminalOutput } from "./terminal-output.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * The idle stop (docs: "When Boat VMs stop"). A protocol agent (a Slack-started session,
@@ -231,7 +232,7 @@ export class ProtocolIdleStop extends Context.Service<
             terminalActivity.get(session.id) ?? null,
             nowMs,
           ).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("protocol idle stop: a session was not read").pipe(
                 Effect.annotateLogs({ sessionId: session.id, cause: String(cause) }),
                 Effect.as(false),

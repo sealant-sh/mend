@@ -23,6 +23,7 @@ import {
   type UploadUrlsRequest,
   type UploadUrlsResponse,
 } from "./wire.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** How many keys `upload.urls` asks the bucket about at once. */
 const PRESENT_HEADS_IN_FLIGHT = 16;
@@ -426,7 +427,7 @@ export const makeUploadUrls = (session: SessionContext) => {
                     opened.kind === "exists" || published
                       ? Effect.void
                       : blobs.abortMultipart(plan.key, opened.uploadId).pipe(
-                          Effect.catchCause((cause) =>
+                          catchUnlessInterrupted((cause) =>
                             Effect.logWarning(
                               "capture channel: incomplete multipart upload could not be aborted",
                             ).pipe(

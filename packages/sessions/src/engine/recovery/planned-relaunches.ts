@@ -132,6 +132,7 @@ import {
 import { isLaunchUnderWay } from "../refusals.ts";
 import { PreviewPreparations } from "../services-and-previews/preview-preparations.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What PlannedRelaunches offers the rest of the engine. */
 export interface PlannedRelaunchesShape {
@@ -528,7 +529,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
         yield* sweepWorkspace(session.id);
       }).pipe(
         asSealantUser(session.ownerUserId),
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: a drain could not be taken up").pipe(
             Effect.annotateLogs({ sessionId: session.id, cause: String(cause) }),
           ),

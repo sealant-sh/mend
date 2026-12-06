@@ -101,6 +101,7 @@ import { SessionPrincipals } from "../principals.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { LaunchRefusedError } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Who may steer a session's agent and why one is refused, the sign-ins steering keeps, and what a person is told after a failed turn. */
 export interface SteeringRefusalsShape {
@@ -196,7 +197,7 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
           live: peopleLiveIn(agentProcess.sealantWorkspaceId),
         });
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: a person's logins were not written again").pipe(
             Effect.annotateLogs({ processId: agentProcess.id, cause: Cause.pretty(cause) }),
           ),

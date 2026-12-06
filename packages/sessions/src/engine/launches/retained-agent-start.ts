@@ -217,9 +217,9 @@ export class RetainedAgentStarts extends Context.Service<
                 ? personalPlaceOf(session.ownerUserId)
                 : SHARED_PLACE,
             ).pipe(
-              Effect.catchCause((cause) =>
+              Effect.catch((error) =>
                 Effect.logWarning("session engine: opencode launch snapshot not read").pipe(
-                  Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
+                  Effect.annotateLogs({ sessionId, cause: Cause.pretty(Cause.fail(error)) }),
                   Effect.as(null),
                 ),
               ),

@@ -18,6 +18,7 @@ import { EVIDENCE_SETTLE_LOOK, type EvidenceFence } from "../capture.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { ExecutorIdentity } from "./executor-identity.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What EvidenceFences offers the rest of the engine. */
 export interface EvidenceFencesShape {
@@ -130,7 +131,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
             answered: false,
             published: false,
           })),
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning(
               "session engine: capture evidence · the fence could not be written · not asked",
             ).pipe(
@@ -146,7 +147,7 @@ export class EvidenceFences extends Context.Service<EvidenceFences, EvidenceFenc
             : sessionExecutorEvidence
                 .closeEvidenceFence(fence.ticket, fence.answered ? "unpublished" : "unanswered")
                 .pipe(
-                  Effect.catchCause((cause) =>
+                  catchUnlessInterrupted((cause) =>
                     Effect.logWarning(
                       "session engine: capture evidence · the fence could not be closed · the executor's evidence stays unknown",
                     ).pipe(Effect.annotateLogs({ workspaceId, cause: Cause.pretty(cause) })),

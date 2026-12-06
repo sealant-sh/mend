@@ -111,6 +111,7 @@ import { SessionPrincipals } from "../principals.ts";
 import { ServiceStops } from "../service-starts/service-stops.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { StopRuns } from "./stop-runs.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Between two looks at whether a Stop under way has settled. */
 const STOP_SETTLE_LOOK = Duration.millis(250);
@@ -269,7 +270,7 @@ export class SessionStops extends Context.Service<SessionStops, SessionStopsShap
         stoppedDuringLaunch(sessionId)
           ? stop(sessionId).pipe(
               Effect.andThen(stopTailsSettled(sessionId)),
-              Effect.catchCause((cause) =>
+              catchUnlessInterrupted((cause) =>
                 Effect.logWarning(
                   "session engine: the stop after a stopped launch did not finish",
                 ).pipe(Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) })),

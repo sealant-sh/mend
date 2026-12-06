@@ -7,6 +7,7 @@ import { Cause, Deferred, Effect, Exit, Fiber, Layer, Semaphore, type Scope } fr
 import * as Context from "effect/Context";
 
 import { streamScreenVideo, type ScreenVideoFrame } from "./screen-video.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Each subscription holds the encoder forward, never the screen or a viewer budget slot. */
 export interface ScreenVideoSubscriber {
@@ -75,12 +76,11 @@ const make: Effect.Effect<
                   });
                 }),
               ).pipe(
-                Effect.catchCause((cause) =>
-                  Effect.gen(function* () {
-                    yield* Deferred.fail(ready, new ScreenRtcUnavailable());
-                    if (!Cause.hasInterruptsOnly(cause))
-                      yield* Effect.logWarning("screen video: encoder stream ended");
-                  }),
+                Effect.onError(() => Deferred.fail(ready, new ScreenRtcUnavailable())),
+                catchUnlessInterrupted((cause) =>
+                  Effect.logWarning("screen video: encoder stream ended").pipe(
+                    Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+                  ),
                 ),
                 Effect.ensuring(
                   Effect.sync(() => {

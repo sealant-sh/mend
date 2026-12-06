@@ -16,6 +16,7 @@ import { PLAN_WAITING_PREFIX, PLAN_BLOCKED_PREFIX } from "../capture-channel.ts"
 import { LaunchCancelledError } from "./refusals.ts";
 import { type CaptureFlushObservation } from "./service.ts";
 import { DEPENDENCY_INSTALL_SKIPPED_PREFIX } from "./session-words.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 export const launchCancelled = () =>
   new LaunchCancelledError({
@@ -285,7 +286,7 @@ export const markAnswered = (fence: { answered: boolean }) =>
 
 /** A log about evidence: its failure is its own, never the evidence's. */
 export const evidenceLog = (log: Effect.Effect<void>) =>
-  log.pipe(Effect.catchCause(() => Effect.void));
+  log.pipe(catchUnlessInterrupted(() => Effect.void));
 
 /** One ask's fence: its ticket, and how far its answer got. */
 export interface EvidenceFence {

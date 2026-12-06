@@ -71,3 +71,17 @@ export const survivePass =
     Effect.catchCause(Effect.asVoid(self), (cause) =>
       Cause.hasInterruptsOnly(cause) ? Effect.interrupt : logCause(message, context, cause),
     );
+
+/**
+ * `self`, recovered with `f` from every failure but an interrupt: for a boundary that must outlive
+ * a bug as well as an expected failure (a detached loop, a subscription, a best-effort cleanup).
+ * An interrupt is how work is stopped, never a failure to recover from: it passes through.
+ * Where `self` fails only with typed errors a caller expects, use `Effect.catch` instead, so a
+ * defect still fails the caller.
+ */
+export const catchUnlessInterrupted =
+  <E, B, E2, R2>(f: (cause: Cause.Cause<E>) => Effect.Effect<B, E2, R2>) =>
+  <A, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A | B, E2, R | R2> =>
+    Effect.catchCause(self, (cause) =>
+      Cause.hasInterruptsOnly(cause) ? Effect.interrupt : f(cause),
+    );

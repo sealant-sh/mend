@@ -26,6 +26,7 @@ import { GIT_SECTION_FAILED, gitSectionUnverified } from "./scopes.ts";
 import { type SealVerdict, verdictUnavailable } from "./seal-jobs.ts";
 import type { SessionContext } from "./session-context.ts";
 import type { RegisterRequest, RegisterSealOutcome } from "./wire.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /**
  * `blobs`, each read the store fails (`BlobStoreError`: a 503, a timeout, a reset) noted in
@@ -268,7 +269,7 @@ export const makeSealChecks = (session: SessionContext) => {
       }),
     ).pipe(
       againstStore,
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.succeed({
           problems: [],
           unavailable: [`the seal checks ended without a verdict: ${Cause.pretty(cause)}`],

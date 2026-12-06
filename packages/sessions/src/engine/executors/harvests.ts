@@ -78,6 +78,7 @@ import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { AgentMemoryReads } from "./agent-memory-reads.ts";
 import { CaptureHarvests } from "./capture-harvests.ts";
 import { CapturedHomes } from "./captured-homes.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What Harvests offers the rest of the engine. */
 export interface HarvestsShape {
@@ -503,7 +504,7 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
         Effect.tap(() =>
           sessions.byId(agentProcess.sessionId).pipe(
             Effect.flatMap((session) => readBackAgentMemory(session, agentProcess)),
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: agent memory was not read back").pipe(
                 Effect.annotateLogs({
                   sessionId: agentProcess.sessionId,

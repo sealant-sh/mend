@@ -62,6 +62,7 @@ import { SessionPrincipals } from "../principals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { AgentMemoryReads } from "./agent-memory-reads.ts";
 import { CapturedHomes } from "./captured-homes.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What PreReleaseMigration offers the rest of the engine. */
 export interface PreReleaseMigrationShape {
@@ -363,7 +364,7 @@ export class PreReleaseMigration extends Context.Service<
     /** The migration, off every launch path: forked, and a failure only said. */
     const forkMigration = (worktreeId: WorktreeId): Effect.Effect<void> =>
       migratePreReleaseMemory(worktreeId).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: the migration of a shared home did not run").pipe(
             Effect.annotateLogs({ worktreeId, cause: Cause.pretty(cause) }),
           ),

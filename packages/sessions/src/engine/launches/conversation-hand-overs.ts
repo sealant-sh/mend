@@ -137,6 +137,7 @@ import {
   conversationStartOf,
 } from "./launch-plan.ts";
 import { RetainedLaunches } from "./retained-launch.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** How long a hand-over to a sender that failed after its stop is not tried again (review 2, P3-3). */
 export const HAND_OVER_BACKOFF_MS = 60_000;
@@ -256,7 +257,7 @@ export class ConversationHandOvers extends Context.Service<
         ).pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed("already-ended")));
         if (recorded === "recorded") {
           yield* finishAgentProcess(agentProcess, "turn-boundary", false).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: a handed-over process was not finished").pipe(
                 Effect.annotateLogs({ processId: agentProcess.id, cause: Cause.pretty(cause) }),
               ),
@@ -409,7 +410,7 @@ export class ConversationHandOvers extends Context.Service<
                         stop: Effect.void,
                         replacing: null,
                       }).pipe(
-                        Effect.catchCause((cause) =>
+                        catchUnlessInterrupted((cause) =>
                           Effect.gen(function* () {
                             yield* dropQueue;
                             // Nothing runs the conversation now: the hand-over's hold ends here, so the
@@ -489,7 +490,7 @@ export class ConversationHandOvers extends Context.Service<
               // The fold held while the hand-over ran: now it reads the processes as they are, so a
               // hand-over that left no process running settles here, once.
               return reconcileSession(agentProcess.sessionId, { sweep: false }).pipe(
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning(
                     "session engine: the session was not reconciled after a hand-over",
                   ).pipe(

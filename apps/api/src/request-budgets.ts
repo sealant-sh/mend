@@ -227,6 +227,7 @@ export const requestBudgets = (input: {
         return yield* handler.pipe(
           Effect.provideService(HttpIncomingMessage.MaxBodySize, ByteSize.bytes(bodyLimit)),
           Effect.catchCause((cause) => {
+            if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
             // The pinned Node adapter has no tagged size-limit cause: it wraps this exact Error
             // in RequestParseError. HttpApi payload decoding promotes that typed error to a defect.
             // Translate only this request's sole limit error; retain interruption and other failures.

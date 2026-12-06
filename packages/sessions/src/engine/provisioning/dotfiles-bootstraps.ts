@@ -47,6 +47,7 @@ import { ExecutorPickups } from "../executors/pickups.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { SessionWords } from "../session-words.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** One more entry in a map kept as a cache: the oldest goes past a bound. */
 export const boundedSet = <V>(map: Map<string, V>, key: string, value: V) => {
@@ -325,7 +326,7 @@ export class DotfilesBootstraps extends Context.Service<
                 }),
               ),
             ),
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: a late dotfiles apply was not seen through").pipe(
                 Effect.annotateLogs({ person: as.person.name, cause: Cause.pretty(cause) }),
               ),

@@ -114,6 +114,7 @@ import {
   TERMINAL_INGEST_SETTLE,
   ModeSwitches,
 } from "./mode-switch.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** An agent's hooks into Mend: its turns as a terminal agent takes them, what it waits on, and its return to the conversation after a terminal turn. */
 export interface AgentHooksShape {
@@ -159,7 +160,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
           ? returnToConversation(processId)
           : deliverTerminalTurns(processId),
       ).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: after a terminal turn").pipe(
             Effect.annotateLogs({ processId, cause: Cause.pretty(cause) }),
           ),
@@ -196,7 +197,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
         // harness may write its last line just after the hook, so it is read again shortly.
         if (report.event === "Stop" && attempt === 0) {
           const ingest = ingestTerminalTurns(agent.id).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: terminal turns not landed").pipe(
                 Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
               ),

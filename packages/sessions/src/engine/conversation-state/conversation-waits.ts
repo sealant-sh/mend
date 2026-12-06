@@ -91,6 +91,7 @@ import { memoizedLayer } from "../memoized-layer.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import { SessionBusyError } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What a session's conversation waits on (a person's answer, a sign-in), announced as it starts, and given up when its agent switches mode. */
 export interface ConversationWaitsShape {
@@ -225,7 +226,7 @@ export class ConversationWaits extends Context.Service<ConversationWaits, Conver
         );
         yield* announceWait(sessionId);
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: the waiting line was not said").pipe(
             Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
           ),

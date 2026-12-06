@@ -40,7 +40,7 @@ import {
 import { NetworkConfig } from "@mend/network";
 import { asSealantUser, forkSealantBackground } from "@mend/sealant";
 import { WorkspaceGitHooks, WorktreeReads, ChangeActions } from "@mend/sessions";
-import { logFailureByName, quietWhenIdle } from "@mend/telemetry";
+import { catchUnlessInterrupted, logFailureByName, quietWhenIdle } from "@mend/telemetry";
 import { Cause, Clock, Duration, Effect, Layer, Result, Stream } from "effect";
 
 import { OwnerLanding } from "./owner-landing.ts";
@@ -474,7 +474,7 @@ export const makeAutomaticLanding = (options: AutomaticLandingOptions = {}) =>
     const sweep = Effect.fn("AutomaticLanding.sweep")(function* () {
       for (const session of yield* sessionLists.listActive()) {
         yield* consider(session.id).pipe(
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("automatic landing: session look failed").pipe(
               Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
             ),
@@ -504,7 +504,7 @@ export const automaticLanding = (signals: Stream.Stream<BusSignal>) =>
         }
         looking.add(sessionId);
         return lander.consider(SessionId.make(sessionId)).pipe(
-          Effect.catchCause((cause) =>
+          catchUnlessInterrupted((cause) =>
             Effect.logWarning("automatic landing: session look failed").pipe(
               Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
             ),

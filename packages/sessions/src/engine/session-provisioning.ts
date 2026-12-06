@@ -139,6 +139,7 @@ import { PersonDeliveries } from "./provisioning/person-delivery.ts";
 import { refuseUnsupportedProject } from "./provisioning/session-repositories.ts";
 import { type ProvisionInput } from "./service.ts";
 import type { SessionScopeRegistry } from "./session-scope-registry.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 export const forkRefused = (reason: SessionHistoryRefusedError["reason"], message: string) =>
   new SessionHistoryRefusedError({ reason, message });
@@ -555,7 +556,7 @@ export class SessionProvisioning extends Context.Service<
           });
         }
       }).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: logins were not reconciled at startup").pipe(
             Effect.annotateLogs({ cause: Cause.pretty(cause) }),
           ),

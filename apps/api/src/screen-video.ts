@@ -3,6 +3,7 @@ import type { ForwardBytes } from "@mend/sealant";
 import { Cause, Clock, Deferred, Effect, Fiber, type Scope } from "effect";
 
 import { ScreenH264 } from "./screen-h264.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** Arrival time is sampled once when a complete access unit is observed. */
 export interface ScreenVideoFrame {
@@ -55,14 +56,12 @@ export const streamScreenVideo = (options: {
                 }
               }),
             ).pipe(
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.void
-                  : Effect.gen(function* () {
-                      yield* Deferred.fail(ready, new ScreenRtcUnavailable());
-                      if (source.active) yield* Deferred.fail(ended, new ScreenRtcUnavailable());
-                      else yield* Effect.logWarning("screen RTC: replacement encoder unavailable");
-                    }),
+              catchUnlessInterrupted(() =>
+                Effect.gen(function* () {
+                  yield* Deferred.fail(ready, new ScreenRtcUnavailable());
+                  if (source.active) yield* Deferred.fail(ended, new ScreenRtcUnavailable());
+                  else yield* Effect.logWarning("screen RTC: replacement encoder unavailable");
+                }),
               ),
             ),
           );

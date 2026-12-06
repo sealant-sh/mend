@@ -3,7 +3,7 @@ import { EventPublisher } from "@mend/db";
 import type { ProjectId } from "@mend/domain";
 import type { Project } from "@mend/domain/workbench";
 import type { AdoptProgress } from "@mend/store";
-import { logFailureByName } from "@mend/telemetry";
+import { catchUnlessInterrupted, logFailureByName } from "@mend/telemetry";
 import {
   Cause,
   Context,
@@ -153,7 +153,7 @@ export class Adoptions extends Context.Service<
           const announce = publisher
             .publish({ type: "adoption", adoptionId: start.id, userId: start.ownerUserId })
             .pipe(
-              Effect.catchCause((cause) =>
+              catchUnlessInterrupted((cause) =>
                 Effect.logWarning("adoptions: a progress pointer was not sent").pipe(
                   Effect.annotateLogs({ adoptionId: start.id, cause: Cause.pretty(cause) }),
                 ),

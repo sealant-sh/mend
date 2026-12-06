@@ -84,7 +84,7 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
-import { inOwnTrace, quietWhenIdle, survivePass } from "@mend/telemetry";
+import { catchUnlessInterrupted, inOwnTrace, quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Effect, Duration, Cause, Schedule, Clock, Layer, Scope } from "effect";
 
 import type { AccessPolicyStore, AccessPolicies } from "../../access-policy.ts";
@@ -297,7 +297,7 @@ const boot: Effect.Effect<
     yield* rebindExecutorScopes().pipe(
       withSealantRequestPriority("normal"),
       Effect.timeoutOption(Duration.minutes(1)),
-      Effect.catchCause((cause) =>
+      catchUnlessInterrupted((cause) =>
         Effect.logWarning("session engine: executor sockets not all served again at boot").pipe(
           Effect.annotateLogs({ cause: String(cause) }),
         ),
@@ -357,7 +357,7 @@ const boot: Effect.Effect<
     // A replacement a crash or a restart left `retiring` goes back to `marked` at once.
     yield* forkSealantBackground(
       sweepRetirements(false, true).pipe(
-        Effect.catchCause((cause) =>
+        catchUnlessInterrupted((cause) =>
           Effect.logWarning("session engine: retiring executors were not recovered").pipe(
             Effect.annotateLogs({ cause: Cause.pretty(cause) }),
           ),
@@ -397,7 +397,7 @@ const boot: Effect.Effect<
             lastAccessReconcile = now;
             return reconcileAccess();
           }).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logWarning("session engine: access reconciliation failed").pipe(
                 Effect.annotateLogs({ cause: Cause.pretty(cause) }),
               ),

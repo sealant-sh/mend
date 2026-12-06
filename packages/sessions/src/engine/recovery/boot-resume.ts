@@ -121,6 +121,7 @@ import { refusalWordsIn } from "../workspace-services.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";
 import { ServiceRecords } from "../workspace-services/service-records.ts";
 import { BootRepairs } from "./boot-repairs.ts";
+import { catchUnlessInterrupted } from "@mend/telemetry";
 
 /** What BootResume offers the rest of the engine. */
 export interface BootResumeShape {
@@ -338,7 +339,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
                 : sweepWorkspace(session.id);
             yield* forkSealantBackground(
               tail.pipe(
-                Effect.catchCause((cause) =>
+                catchUnlessInterrupted((cause) =>
                   Effect.logWarning(
                     "session engine: the boot sweep of a folded session's workspace failed",
                   ).pipe(
@@ -586,7 +587,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
         enterRecovery(protocolProcess.sessionId);
         yield* forkSealantBackground(
           rehydrateProtocolProcess(protocolProcess).pipe(
-            Effect.catchCause((cause) =>
+            catchUnlessInterrupted((cause) =>
               Effect.logError("session engine: protocol rehydrate failed").pipe(
                 Effect.annotateLogs({
                   processId: protocolProcess.id,

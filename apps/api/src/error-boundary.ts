@@ -260,6 +260,8 @@ export const errorBoundary = (
           detail.mode === "verbose" ? Effect.succeed(response) : redactErrorResponse(response),
         ),
         Effect.catchCause((cause) => {
+          // An interruption is the client going away: it passes through untouched.
+          if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
           // A removal's refusal on a route outside the HttpApi contract (a socket, a preview), which
           // nothing else encodes.
           for (const reason of cause.reasons) {
