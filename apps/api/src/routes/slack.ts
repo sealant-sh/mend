@@ -499,7 +499,7 @@ export const SlackHandlers = HttpApiBuilder.group(MendApi, "slack", (handlers) =
             // is the request going away.
             Effect.catchCause((cause) =>
               Cause.hasInterruptsOnly(cause)
-                ? Effect.failCause(cause)
+                ? Effect.interrupt
                 : Effect.logWarning("slack link: the waiting mention was not queued", cause).pipe(
                     Effect.annotateLogs({ teamId: link.teamId }),
                     Effect.as(false),
