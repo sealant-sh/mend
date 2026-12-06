@@ -5,7 +5,7 @@ import { codex, Sealant } from "@sealant/sdk";
 import {
   listWorkspacesOp,
   resolveInternalConfig,
-  sealantApiClientLayer,
+  SealantApiClientLayer,
 } from "@sealant/sdk/effect";
 import { ConfigProvider, Effect, Layer, Option } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
@@ -84,7 +84,7 @@ describe("a Mend server with telemetry off", () => {
         yield* Effect.exit(Effect.tryPromise(() => facade.workspaces.list()));
       }).pipe(
         Effect.withSpan("mend.test.request"),
-        Effect.provide(sealantApiClientLayer(resolveInternalConfig({ baseUrl: sealant.baseUrl }))),
+        Effect.provide(SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: sealant.baseUrl }))),
         Effect.provide(withoutDsn),
       ),
     );
