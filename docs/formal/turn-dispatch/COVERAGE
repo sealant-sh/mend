@@ -305,7 +305,14 @@
 # expected, counts as check.sh pins.
 # 91daef702f (SLNT-1557): the same hand-over release log, its cause renamed for lint. No action
 # changes. Full tlx run at 91daef702f: every row as expected, counts as check.sh pins.
-sync 91daef702f6ea117b449e3e64ca08192467334c4
+# 1743f0e0c3 (SLNT-1559): the protocol host's storage retries (retried, untilItLands, the event and item
+# projections) retry only a typed StorageUnavailable, which putBackOwn, failOwn, completeTurn,
+# bindOwnSend, cancelOpenForProcess, failUnconfirmedTurn, withdrawMessageTurn and the reads they wait
+# on now fail with through failTransientStorage, where they retried any defect carrying a transient
+# SQL error; their SQL is unchanged. dispatchOne dies on it after its onError cleanup as before. The
+# hand-over fiber releases its queue on an interrupt too, then lets the interrupt go on. No action
+# changes. Full tlx run at 1743f0e0c3: every row as expected, counts as check.sh pins.
+sync 1743f0e0c30f1becd5bfcc801b9ce6a32ef10167
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

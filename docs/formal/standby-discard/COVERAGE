@@ -444,7 +444,15 @@
 # the bound only drops some cross-project interleavings the model already explores. AgentMemoryMarks
 # keeps its last credited reads in a bounded map (agent memory, which the model does not describe).
 # No action changes. Full tlx run at 51c07ad92c: every row as expected, counts as check.sh pins.
-sync 51c07ad92c79f6408c31cd7671028b1e89ca55ae
+# 1743f0e0c3 is the SLNT-1559 branch (Effect audit E6b-1). In the covered files: supervision retries
+# a run's following only on a typed StorageUnavailable from the reads and place saves it makes, where
+# it retried any defect that carried a transient SQL error; the launches, stops and hand-overs keep a
+# rollback's HistoryAdmissionRefusedError typed instead of raising it as a defect; best-effort and
+# background work recovers from every failure but an interrupt (catchUnlessInterrupted) where it
+# recovered from interrupts too; and the layers name SessionRecoveryReadsRepo. No statement a model
+# action stands for changed, nor its order. No action changes. Full tlx run at 1743f0e0c3: every row as
+# expected, counts as check.sh pins.
+sync 1743f0e0c30f1becd5bfcc801b9ce6a32ef10167
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
