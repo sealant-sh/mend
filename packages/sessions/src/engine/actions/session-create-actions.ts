@@ -72,6 +72,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import type {
   ProjectId,
@@ -346,6 +347,7 @@ export class SessionCreateActions extends Context.Service<
   static readonly layer: Layer.Layer<
     SessionCreateActions,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo

@@ -85,6 +85,7 @@ import type {
   DotfilesStore,
   DeploymentConfig,
 } from "@mend/store";
+import { exitUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Cause, Exit, Context, Layer } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
@@ -269,7 +270,9 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
       ) {
         ahead.fence = null;
       }
-      const reattached = yield* reattachConversation(conversation).pipe(Effect.exit);
+      // Undoing what the switch did runs whatever stopped the reattach; only an interrupt, the
+      // switch being stopped, passes through.
+      const reattached = yield* reattachConversation(conversation).pipe(exitUnlessInterrupted);
       if (Exit.isFailure(reattached)) yield* notStopped(conversation);
       return yield* new ModeSwitchFailedError({
         reason: "conversation-not-stopped",
@@ -293,6 +296,13 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
         if (stoppedDuringLaunch(session.id) || live || as === null) {
           return yield* Effect.failCause(cause);
         }
+        // The conversation was already stopped: starting it again undoes the switch whatever
+        // stopped the terminal, a bug included, which is said as an error.
+        if (Cause.hasDies(cause)) {
+          yield* Effect.logError(
+            "session engine: the terminal did not open after a mode switch",
+          ).pipe(Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }));
+        }
         const words = causeWords(cause).replace(/\.+$/, "");
         const restarted = yield* Effect.gen(function* () {
           const workspace: WorkspaceRef = { id: conversation.sealantWorkspaceId };
@@ -302,7 +312,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
             stop: Effect.void,
             replacing: null,
           });
-        }).pipe(Effect.exit);
+        }).pipe(exitUnlessInterrupted);
         if (Exit.isSuccess(restarted)) {
           return yield* new ModeSwitchFailedError({
             reason: "terminal-not-opened",
@@ -327,7 +337,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
             message: "session engine: note launch words failed; skipped",
           }),
         );
-        yield* Effect.logWarning(
+        yield* (Cause.hasDies(restarted.cause) ? Effect.logError : Effect.logWarning)(
           "session engine: the conversation could not be started again after a mode switch",
         ).pipe(
           Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(restarted.cause) }),

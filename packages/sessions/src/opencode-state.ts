@@ -3,7 +3,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { Effect } from "effect";
+import { Effect, Schema } from "effect";
 
 /**
  * opencode keeps its conversations as rows in a SQLite database (`opencode.db`, with its
@@ -160,11 +160,17 @@ export const readOpencodeLaunchSnapshot = (
     }
   });
 
+/** A launch snapshot the process state directory did not take: the file system's words. */
+export class OpencodeSnapshotError extends Schema.TaggedError<OpencodeSnapshotError>()(
+  "OpencodeSnapshotError",
+  { message: Schema.String },
+) {}
+
 /** Keep a launch snapshot in a process state directory. */
 export const writeOpencodeLaunchSnapshot = (
   stateDir: string,
   conversations: ReadonlyArray<string>,
-): Effect.Effect<void, Error> =>
+): Effect.Effect<void, OpencodeSnapshotError> =>
   Effect.tryPromise({
     try: async () => {
       await fs.mkdir(stateDir, { recursive: true });
@@ -173,7 +179,10 @@ export const writeOpencodeLaunchSnapshot = (
         JSON.stringify(conversations),
       );
     },
-    catch: (cause) => (cause instanceof Error ? cause : new Error(String(cause))),
+    catch: (cause) =>
+      new OpencodeSnapshotError({
+        message: cause instanceof Error ? cause.message : String(cause),
+      }),
   });
 
 /**

@@ -70,6 +70,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId, type AccessPolicyId } from "@mend/domain";
 import { type Project, type WorktreeAccessPolicyPin } from "@mend/domain/workbench";
@@ -600,6 +601,7 @@ export class HotWorkspaceInputs extends Context.Service<
   static readonly layer: Layer.Layer<
     HotWorkspaceInputs,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | DeploymentConfig
     | HotWorkspacesRepo

@@ -21,6 +21,7 @@ import {
   CaptureGitVerifier,
   CaptureRemotes,
   CaptureRuntime,
+  CaptureSeals,
   CaptureSources,
   CaptureUploadPolicy,
 } from "@mend/sessions";
@@ -147,6 +148,7 @@ const worldOf = (
   );
   const runtime = CaptureRuntime.layer.pipe(
     Layer.provide(channel),
+    Layer.provide(CaptureSeals.layerNone),
     Layer.provide(repoLayer),
     Layer.provide(blobs),
   );

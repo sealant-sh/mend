@@ -13,6 +13,8 @@ import {
   sha256Hex,
   BlobStore,
   RawBlobCache,
+  StoreReads,
+  StoreRepositories,
 } from "@mend/store";
 import { buildManifest, uploadObjects, writeCdcPack } from "@mend/store/testing";
 import { Effect, Layer } from "effect";
@@ -44,7 +46,15 @@ describe("WorktreeReads.pathsBeyondGit (captured)", () => {
     const memory = makeMemoryCaptureStore();
     const blobs = BlobStore.layerFs(path.join(scratch, "blobs"));
     const layer = WorktreeReads.layerCaptured.pipe(
-      Layer.provide(Layer.merge(Layer.mock(ProjectsRepo, {}), Layer.mock(WorktreesRepo, {}))),
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(ProjectsRepo, {}),
+          Layer.mock(WorktreesRepo, {}),
+          // No default-branch read here: the project's store is never asked.
+          Layer.mock(StoreRepositories, {}),
+          Layer.mock(StoreReads, {}),
+        ),
+      ),
       Layer.provide(memory.layer),
       Layer.provide(blobs),
       Layer.provide(memoryStoreRefs()),

@@ -11,6 +11,7 @@ import {
   CaptureSources,
   CaptureRuntime,
   CaptureUploadPolicy,
+  CaptureSeals,
 } from "@mend/sessions";
 import { makeMemoryCaptureStore } from "@mend/sessions/testing";
 import { BlobStore, captureKeys, packIdxKeyOf } from "@mend/store";
@@ -208,6 +209,7 @@ const makeRetentionFixture = () => {
     Layer.provide(CaptureUploadPolicy.layerDefaults),
   );
   const runtime = CaptureRuntime.layer.pipe(
+    Layer.provide(CaptureSeals.layerNone),
     Layer.provide(channel),
     Layer.provide(memory.layer),
     Layer.provide(blobs),

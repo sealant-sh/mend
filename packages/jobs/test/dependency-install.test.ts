@@ -15,6 +15,7 @@ import {
   bulkSectionOfCache,
   dependencyCachePrefix,
   readDependencyCache,
+  CaptureSeals,
 } from "@mend/sessions";
 import { makeCaptureWorld, newWorktreeId } from "@mend/sessions/testing";
 import { BlobStore, captureKeys, materialize } from "@mend/store";
@@ -30,7 +31,10 @@ import { DependencyInstaller, InstallRunError, InstallRunner } from "../src/depe
  */
 describe("dependency-install", () => {
   const world = makeCaptureWorld();
-  const runtime = CaptureRuntime.layer.pipe(Layer.provide(world.layer));
+  const runtime = CaptureRuntime.layer.pipe(
+    Layer.provide(CaptureSeals.layerNone),
+    Layer.provide(world.layer),
+  );
   const PLATFORM = "linux-x86_64-gnu";
   afterAll(() => {
     fs.rmSync(world.scratch, { recursive: true, force: true });

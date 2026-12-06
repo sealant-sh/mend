@@ -13,6 +13,7 @@ import { DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB, type MendDatabase } from "../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../errors.ts";
 import { mcpServers } from "../schema/workbench.ts";
 
 /** A save breaks a limit; the message says which, and repeats nothing submitted. */
@@ -92,8 +93,13 @@ export class McpServersRepo extends Context.Service<
   {
     /** Every server the person keeps, by name, without secrets. */
     readonly list: (userId: string) => Effect.Effect<ReadonlyArray<McpServer>>;
-    /** The launch read: the servers that are on, by name, URL and secrets sealed. */
-    readonly forLaunch: (userId: string) => Effect.Effect<ReadonlyArray<SealedMcpServer>>;
+    /**
+     * The launch read: the servers that are on, by name, URL and secrets sealed. Fails with
+     * `StorageUnavailable` when storage could not answer, so a launch goes on without them.
+     */
+    readonly forLaunch: (
+      userId: string,
+    ) => Effect.Effect<ReadonlyArray<SealedMcpServer>, StorageUnavailable>;
     /** One server as saved, for a change to build on; null when there is none by that name. */
     readonly savedOf: (userId: string, name: McpServerName) => Effect.Effect<SavedMcpServer | null>;
     /** Create the server by name, or replace the one saved under it. */
@@ -103,8 +109,14 @@ export class McpServersRepo extends Context.Service<
     ) => Effect.Effect<McpServer, McpServerInvalidError>;
     /** Whether there was a server by that name to remove. */
     readonly remove: (userId: string, name: string) => Effect.Effect<boolean>;
-    /** Store a sign-in when it is newer than the one kept, in one statement (newest wins). */
-    readonly keepSignIn: (userId: string, input: McpSignInObserved) => Effect.Effect<McpSignInKept>;
+    /**
+     * Store a sign-in when it is newer than the one kept, in one statement (newest wins). Fails
+     * with `StorageUnavailable` when storage could not take it.
+     */
+    readonly keepSignIn: (
+      userId: string,
+      input: McpSignInObserved,
+    ) => Effect.Effect<McpSignInKept, StorageUnavailable>;
     /** Drop the server's sign-in and note when; null when there is no server by that name. */
     readonly forgetSignIn: (userId: string, name: string) => Effect.Effect<McpServer | null>;
   }
@@ -115,7 +127,7 @@ export class McpServersRepo extends Context.Service<
       const db = yield* MendDB;
 
       const list = Effect.fnUntraced(function* (userId: string) {
-        return (yield* rowsOf(db, userId)).map(toServer);
+        return (yield* rowsOf(db, userId).pipe(Effect.orDie)).map(toServer);
       });
 
       const forLaunch = Effect.fnUntraced(function* (userId: string) {
@@ -128,7 +140,7 @@ export class McpServersRepo extends Context.Service<
             signIn: signInOf(row),
             signInResetAt: row.signInResetAt,
           }));
-      });
+      }, failTransientStorage("McpServersRepo.forLaunch"));
 
       const savedOf = Effect.fnUntraced(function* (userId: string, name: McpServerName) {
         const [row] = yield* db
@@ -146,7 +158,7 @@ export class McpServersRepo extends Context.Service<
           .transaction((tx) =>
             Effect.gen(function* () {
               yield* serializePersonWrites(tx, userId);
-              const existing = yield* rowsOf(tx, userId);
+              const existing = yield* rowsOf(tx, userId).pipe(Effect.orDie);
               const current = existing.find((row) => row.name === input.name);
               const fields = {
                 transport: storedOf(input),
@@ -239,19 +251,17 @@ export class McpServersRepo extends Context.Service<
               ),
             ),
           )
-          .returning({ id: mcpServers.id })
-          .pipe(Effect.orDie);
+          .returning({ id: mcpServers.id });
         if (kept.length > 0) return "kept" satisfies McpSignInKept;
         const [row] = yield* db
           .select({ resetAt: mcpServers.signInResetAt })
           .from(mcpServers)
-          .where(server)
-          .pipe(Effect.orDie);
+          .where(server);
         if (row === undefined) return "no-server" satisfies McpSignInKept;
         return row.resetAt !== null && row.resetAt > input.processStartedAt
           ? ("reset" satisfies McpSignInKept)
           : ("older" satisfies McpSignInKept);
-      });
+      }, failTransientStorage("McpServersRepo.keepSignIn"));
 
       const forgetSignIn = Effect.fnUntraced(function* (userId: string, name: string) {
         const [forgotten] = yield* db
@@ -342,7 +352,7 @@ const serializePersonWrites = (tx: Tx, userId: string) =>
 const mine = (userId: string) => and(eq(mcpServers.scope, "person"), eq(mcpServers.userId, userId));
 
 const rowsOf = (tx: Tx, userId: string) =>
-  tx.select().from(mcpServers).where(mine(userId)).orderBy(asc(mcpServers.name)).pipe(Effect.orDie);
+  tx.select().from(mcpServers).where(mine(userId)).orderBy(asc(mcpServers.name));
 
 const saveIssue = (input: McpServerSave): string | null => {
   if (input.secretNames.length > MCP_SERVER_LIMITS.secretsPerServer) {

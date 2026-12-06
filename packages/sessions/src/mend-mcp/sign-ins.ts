@@ -93,7 +93,7 @@ export type KeepSignInsAnswer =
  * wins. A process that carries no one's servers keeps nothing: in a home another person's turn
  * also uses, a sign-in cannot be said to be anyone's.
  */
-export const keepHarvestedSignIns = <E, R>(input: {
+export const keepHarvestedSignIns = <E, K, R>(input: {
   readonly person: McpPerson;
   /** The process runs as its person, in their own home; false in a home that shares one. */
   readonly ownHome: boolean;
@@ -103,8 +103,8 @@ export const keepHarvestedSignIns = <E, R>(input: {
   readonly keep: (
     accountId: string,
     observed: McpSignInObserved,
-  ) => Effect.Effect<McpSignInKept, never, R>;
-}): Effect.Effect<KeepSignInsAnswer, E, R> => {
+  ) => Effect.Effect<McpSignInKept, K, R>;
+}): Effect.Effect<KeepSignInsAnswer, E | K, R> => {
   const { person } = input;
   if (!input.ownHome) return Effect.succeed({ _tag: "Refused", why: SIGN_INS_ONLY_IN_OWN_HOME });
   if (person._tag === "Withhold") return Effect.succeed({ _tag: "Refused", why: person.why });

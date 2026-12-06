@@ -15,6 +15,7 @@ import {
   CaptureRetentionRepo,
   SessionRepositoriesRepo,
   SessionChannelTokensRepo,
+  SessionControlEventsRepo,
 } from "@mend/db";
 import {
   ProjectId,
@@ -1199,6 +1200,7 @@ describe("SessionEngine", () => {
           ResourceRuntime.layerNone,
           ResourceStatusReads.layerNone,
           Layer.mock(WorktreeReads, {}),
+          Layer.mock(SessionControlEventsRepo, {}),
         ),
       ),
     );

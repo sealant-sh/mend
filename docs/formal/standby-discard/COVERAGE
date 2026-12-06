@@ -467,7 +467,17 @@
 # helper to warnOnFailure, which answers the fallback on a typed failure only. None claims, retires,
 # drains, discards or adopts a standby, and no statement or order changed. No action changes. Full
 # tlx run at ef56e1eccd: every row as expected, counts as check.sh pins.
-sync ef56e1eccd77b7c20ce8438a09f274543442c550
+# 0f1093d134 is the SLNT-1573 branch (Effect audit E9). Its covered hunks: the hot pool, agent hooks
+# and socket API layers list SessionControlEventsRepo (the mode switch now yields it; it was an
+# optional field of TerminalTurns); executor-identity reads the capture seals from the capture
+# runtime instead of SessionPrincipals; retained agent start, retained executor prep, socket
+# closures and drainThenTerminate recover from typed failures only, so a defect now fails the work,
+# and a drain that fails either way still keeps its workspace; the mode switch's restart of the
+# conversation still runs on any failure but an interrupt, and logs a defect as an error; the
+# socket closures answer the helper with a typed refusal. None claims, retires, drains, discards or
+# adopts a standby, and no statement or order changed. No action changes. Full tlx run at
+# 0f1093d134: every row as expected, counts as check.sh pins.
+sync 0f1093d134371c5d03b0bd74529ac431779919b9
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

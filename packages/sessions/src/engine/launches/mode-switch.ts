@@ -69,6 +69,7 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionRecoveryReadsRepo,
+  SessionControlEventsRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -268,6 +269,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
   static readonly make: Effect.Effect<
     ModeSwitchesShape,
     never,
+    | SessionControlEventsRepo
     | ProtocolLaunches
     | SessionPrincipals
     | SessionGates
@@ -315,8 +317,8 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
       terminalClosedAt,
       terminalTypedAt,
       ingestTerminalTurns,
-      controlEventsRepo,
     } = yield* TerminalTurns;
+    const controlEvents = yield* SessionControlEventsRepo;
     const { reconcileSession } = yield* SessionReconciles;
     const { endAgentProcess } = yield* AgentEnds;
     const { endForSwitch, conversationNotClosed, conversationAfterNoTerminal } =
@@ -444,10 +446,10 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
             conversation.sealantWorkspaceId === session.sealantWorkspaceId,
           );
         }).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : conversationAfterNoTerminal(step, conversation, probe.providerSessionId, cause),
+          // The conversation was stopped above, so it starts again whatever stopped the terminal;
+          // an interrupt, the switch being stopped, passes through.
+          catchUnlessInterrupted((cause) =>
+            conversationAfterNoTerminal(step, conversation, probe.providerSessionId, cause),
           ),
         );
       },
@@ -652,15 +654,15 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
         }),
       );
       const owner = agent.runsAs ?? session.ownerUserId;
-      if (owner !== null && controlEventsRepo !== undefined) {
-        yield* controlEventsRepo.record({
+      if (owner !== null) {
+        yield* controlEvents.record({
           sessionId: session.id,
           actorUserId: owner,
           kind: "continued-after-terminal",
           refId: agent.id,
         });
         if (unsent === "typed")
-          yield* controlEventsRepo.record({
+          yield* controlEvents.record({
             sessionId: session.id,
             actorUserId: owner,
             kind: "terminal-unsent-left",
@@ -691,6 +693,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
   static readonly layerNoDeps: Layer.Layer<
     ModeSwitches,
     never,
+    | SessionControlEventsRepo
     | ProtocolLaunches
     | SessionPrincipals
     | SessionGates
@@ -713,6 +716,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
   static readonly layer: Layer.Layer<
     ModeSwitches,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | CaptureDrainPolicy
     | HotWorkspacesRepo

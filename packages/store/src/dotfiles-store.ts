@@ -176,7 +176,9 @@ export class DotfilesStore extends Context.Service<
           }
         }
 
-        yield* Effect.promise(() => fs.promises.mkdir(path.dirname(dir), { recursive: true }));
+        yield* fsStep("creating the dotfiles store", () =>
+          fs.promises.mkdir(path.dirname(dir), { recursive: true }),
+        );
         if (!(yield* Effect.promise(() => pathExists(dir)))) {
           yield* git(["init", "--bare", dir], config.root).pipe(
             Effect.mapError(toStoreError("initializing the dotfiles store")),
@@ -185,7 +187,9 @@ export class DotfilesStore extends Context.Service<
 
         // The scratch work tree is removed on every exit: success, failure, defect or interruption.
         return yield* Effect.acquireUseRelease(
-          Effect.promise(() => fs.promises.mkdtemp(path.join(os.tmpdir(), "mend-dotfiles-store-"))),
+          fsStep("making a scratch work tree", () =>
+            fs.promises.mkdtemp(path.join(os.tmpdir(), "mend-dotfiles-store-")),
+          ),
           (workTree) =>
             Effect.gen(function* () {
               const env = { GIT_DIR: dir, GIT_WORK_TREE: workTree };
@@ -195,7 +199,7 @@ export class DotfilesStore extends Context.Service<
                   Effect.mapError(toStoreError("materializing the current snapshot")),
                 );
               }
-              yield* Effect.promise(async () => {
+              yield* fsStep("writing the snapshot's files", async () => {
                 for (const file of decoded) {
                   const target = path.join(workTree, file.path);
                   await fs.promises.mkdir(path.dirname(target), { recursive: true });
@@ -242,13 +246,28 @@ export class DotfilesStore extends Context.Service<
 
       const clear = Effect.fnUntraced(function* (userId: string) {
         const dir = yield* repoDir(userId);
-        yield* Effect.promise(() => fs.promises.rm(dir, { recursive: true, force: true }));
+        yield* fsStep("removing the snapshot history", () =>
+          fs.promises.rm(dir, { recursive: true, force: true }),
+        );
       });
 
       return { snapshot, current, archive, clear };
     }),
   );
 }
+
+/**
+ * A file system step of the store: a refusal from the disk (`EACCES`, `ENOSPC`) is the store's
+ * typed failure, said with what it was doing, never a defect.
+ */
+const fsStep = <A>(context: string, run: () => Promise<A>): Effect.Effect<A, DotfilesStoreError> =>
+  Effect.tryPromise({
+    try: run,
+    catch: (cause) =>
+      new DotfilesStoreError({
+        message: `${context}: ${cause instanceof Error ? cause.message : String(cause)}`,
+      }),
+  });
 
 const toStoreError = (context: string) => (error: { readonly stderr?: string }) =>
   new DotfilesStoreError({

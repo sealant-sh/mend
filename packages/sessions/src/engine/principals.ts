@@ -1,10 +1,5 @@
 import { SessionsRepo, OrganizationSettingsRepo, type CaptureChainsRepo } from "@mend/db";
-import {
-  type SessionId,
-  type OrganizationId,
-  sessionRuntimeFor,
-  type WorktreeId,
-} from "@mend/domain";
+import { type SessionId, type OrganizationId, sessionRuntimeFor } from "@mend/domain";
 import { NetworkConfig, type PublicOrigin } from "@mend/network";
 import { withSealantRequestPriority, asSealantUser, forkSealantBackground } from "@mend/sealant";
 import { sessionRuntimeOfferOf, DeploymentConfig, type BlobStore } from "@mend/store";
@@ -13,7 +8,7 @@ import { Effect, Option, Context, Layer, Scope, type Fiber } from "effect";
 
 import { type CaptureChannel } from "../capture-channel.ts";
 import { CaptureRuntime } from "../capture-runtime.ts";
-import { CaptureSeals, type CaptureCompletionSeal } from "../capture-seals.ts";
+import type { CaptureSeals } from "../capture-seals.ts";
 import { type SessionSocketApi } from "../session-socket.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 
@@ -160,18 +155,10 @@ const build = Effect.gen(function* () {
 
   const capture = captureStoreOn && captureRuntime.enabled ? captureRuntime : null;
 
-  // The store's sealed record of a completed final flush (`CaptureSeals`). Nothing provided
-  // reads as no seal recorded: nothing is ever saved on a seal Mend cannot read.
-  const seals: CaptureSeals["Service"] = Option.getOrElse(
-    yield* Effect.serviceOption(CaptureSeals),
-    () => ({ sealedCompletion: () => Effect.succeed(null) }),
-  );
-
   /** Fibers in the engine's lifetime (`SessionEngine.detach`); they inherit the principal. */
   const detach = <A, E>(effect: Effect.Effect<A, E>) => forkSealantBackground(effect, scope);
   return {
     capture,
-    seals,
     mendOrigin,
     newWorktreeRuntime,
     helperStagedIn,
@@ -190,14 +177,9 @@ export interface SessionPrincipalsShape {
     readonly channel: CaptureChannel["Service"];
     readonly chains: CaptureChainsRepo["Service"];
     readonly blobs: BlobStore["Service"];
+    /** The store's sealed record of a completed final flush. */
+    readonly seals: CaptureSeals["Service"];
   } | null;
-  readonly seals: {
-    readonly sealedCompletion: (
-      worktreeId: WorktreeId,
-      executorId: string,
-      epoch?: number,
-    ) => Effect.Effect<CaptureCompletionSeal | null>;
-  };
   readonly mendOrigin: PublicOrigin;
   readonly newWorktreeRuntime: (
     organizationId: OrganizationId,

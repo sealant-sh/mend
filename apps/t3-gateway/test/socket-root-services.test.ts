@@ -28,40 +28,49 @@ const rootServices = Layer.mergeAll(
   Layer.mock(GatewayWorkers)({}),
 );
 
-describe("the services every socket shares", () => {
-  it.effect("carry the four root services and none of the route build's scope or log context", () =>
-    Effect.gen(function* () {
-      // The route's build: its own scope and log annotations, as `Layer.unwrap` runs it.
-      const build = yield* Scope.make();
-      const captured = yield* captureSocketRootServices.pipe(
-        Scope.provide(build),
-        Effect.annotateLogs({ owner: "route build" }),
-        Effect.provide(rootServices),
-      );
-      assert.isTrue(Context.getOption(captured, GatewayEnvironment)._tag === "Some");
-      assert.isTrue(Context.getOption(captured, AssetUrls)._tag === "Some");
-      assert.isTrue(Context.getOption(captured, AttachmentUploads)._tag === "Some");
-      assert.isTrue(Context.getOption(captured, GatewayWorkers)._tag === "Some");
-      assert.isTrue(Context.getOption(captured, Scope.Scope)._tag === "None");
+/** A service the route's graph holds that no socket handler reads. */
+class Unrelated extends Context.Service<Unrelated, { readonly name: string }>()(
+  "@mend/t3-gateway/test/socket-root-services/Unrelated",
+) {}
 
-      // A socket: what its RPC server acquires is released when the socket's scope closes,
-      // while the build's scope is still open, and its logs keep the socket's annotations.
-      const released: Array<string> = [];
-      const seen = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const socket = yield* Scope.Scope;
-          yield* Effect.acquireRelease(Effect.void, () =>
-            Effect.sync(() => released.push("socket")),
-          );
-          return {
-            buildScope: socket === build,
-            annotations: yield* References.CurrentLogAnnotations,
-          };
-        }).pipe(Effect.provide(captured), Effect.annotateLogs({ owner: "socket" })),
-      );
-      assert.deepStrictEqual(seen, { buildScope: false, annotations: { owner: "socket" } });
-      assert.deepStrictEqual(released, ["socket"]);
-      yield* Scope.close(build, Exit.void);
-    }),
+describe("the services every socket shares", () => {
+  it.effect(
+    "carry the four root services and none of the route build's other services, scope or log context",
+    () =>
+      Effect.gen(function* () {
+        // The route's build: its own scope and log annotations, as `Layer.unwrap` runs it.
+        const build = yield* Scope.make();
+        const captured = yield* captureSocketRootServices.pipe(
+          Scope.provide(build),
+          Effect.annotateLogs({ owner: "route build" }),
+          Effect.provide(rootServices),
+          Effect.provideService(Unrelated, { name: "route build only" }),
+        );
+        assert.isTrue(Context.getOption(captured, GatewayEnvironment)._tag === "Some");
+        assert.isTrue(Context.getOption(captured, AssetUrls)._tag === "Some");
+        assert.isTrue(Context.getOption(captured, AttachmentUploads)._tag === "Some");
+        assert.isTrue(Context.getOption(captured, GatewayWorkers)._tag === "Some");
+        assert.isTrue(Context.getOption(captured, Scope.Scope)._tag === "None");
+        assert.isTrue(Context.getOption(captured, Unrelated)._tag === "None");
+
+        // A socket: what its RPC server acquires is released when the socket's scope closes,
+        // while the build's scope is still open, and its logs keep the socket's annotations.
+        const released: Array<string> = [];
+        const seen = yield* Effect.scoped(
+          Effect.gen(function* () {
+            const socket = yield* Scope.Scope;
+            yield* Effect.acquireRelease(Effect.void, () =>
+              Effect.sync(() => released.push("socket")),
+            );
+            return {
+              buildScope: socket === build,
+              annotations: yield* References.CurrentLogAnnotations,
+            };
+          }).pipe(Effect.provide(captured), Effect.annotateLogs({ owner: "socket" })),
+        );
+        assert.deepStrictEqual(seen, { buildScope: false, annotations: { owner: "socket" } });
+        assert.deepStrictEqual(released, ["socket"]);
+        yield* Scope.close(build, Exit.void);
+      }),
   );
 });

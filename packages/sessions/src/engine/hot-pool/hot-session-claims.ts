@@ -70,6 +70,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionCaptureObservationsRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
@@ -430,6 +431,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
   static readonly layer: Layer.Layer<
     HotSessionClaims,
     never,
+    | SessionControlEventsRepo
     | HotWorkspacesRepo
     | ServicesRepo
     | ServiceForwardsRepo

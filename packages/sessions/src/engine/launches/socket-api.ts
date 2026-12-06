@@ -68,6 +68,7 @@ import {
   type SessionLaunchRecordsRepo,
   type SessionCaptureObservationsRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import { canSteerSession } from "@mend/domain/workbench";
@@ -283,6 +284,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
   static readonly layer: Layer.Layer<
     SocketApis,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserAgentLoginsRepo

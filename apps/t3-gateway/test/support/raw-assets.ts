@@ -382,7 +382,7 @@ export const withAssetHarness = <A, E, R>(
                 NodeHttpServer.layer(createServer, { host: "127.0.0.1", port: 0 }),
               ),
             ),
-          ).pipe(Effect.orDie)
+          )
         : undefined;
       const nodeOrigin =
         served === undefined

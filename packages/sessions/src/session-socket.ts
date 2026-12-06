@@ -11,7 +11,7 @@ import type {
   SessionRepository,
 } from "@mend/domain/workbench";
 import { DeploymentConfig, StoreConfig } from "@mend/store";
-import { Config, Effect, Layer } from "effect";
+import { Config, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import type { SessionCaptureApi } from "./capture-channel.ts";
@@ -81,33 +81,42 @@ const MCP_BRIDGE_ASK_FOR_MS = (MEND_MCP_TOOL_TIMEOUT_SECONDS - 10) * 1000;
  * fall back to `MEND_SESSION_ENDPOINT` when `/run/mend/mend.sock` is absent.
  */
 
+/**
+ * A request from the in-workspace helper that Mend refused: `message` is what the helper prints,
+ * answered as the request's refusal.
+ */
+export class HelperRequestRefused extends Schema.TaggedError<HelperRequestRefused>()(
+  "HelperRequestRefused",
+  { message: Schema.String },
+) {}
+
 /** What the engine serves over a session's socket — every closure pre-scoped. */
 export interface SessionSocketApi {
-  readonly doppler?: ((input: unknown) => Effect.Effect<unknown, Error>) | undefined;
-  readonly recipes: () => Effect.Effect<unknown>;
+  readonly doppler?: ((input: unknown) => Effect.Effect<unknown, HelperRequestRefused>) | undefined;
+  readonly recipes: () => Effect.Effect<unknown, HelperRequestRefused>;
   readonly listServices: () => Effect.Effect<unknown>;
-  readonly runServiceRecipe: (name: string) => Effect.Effect<unknown>;
+  readonly runServiceRecipe: (name: string) => Effect.Effect<unknown, HelperRequestRefused>;
   readonly runService: (
     argv: ReadonlyArray<string>,
     port: number,
     name: string | null,
     protocol?: "tcp" | "udp",
     browserScheme?: ServiceBrowserScheme,
-  ) => Effect.Effect<unknown>;
+  ) => Effect.Effect<unknown, HelperRequestRefused>;
   readonly addService: (
     port: number,
     name: string | null,
     protocol?: "tcp" | "udp",
     browserScheme?: ServiceBrowserScheme,
-  ) => Effect.Effect<unknown>;
-  readonly stopService: (processId: string) => Effect.Effect<unknown>;
-  readonly restartService: (processId: string) => Effect.Effect<unknown>;
+  ) => Effect.Effect<unknown, HelperRequestRefused>;
+  readonly stopService: (processId: string) => Effect.Effect<unknown, HelperRequestRefused>;
+  readonly restartService: (processId: string) => Effect.Effect<unknown, HelperRequestRefused>;
   /**
    * End the agent from inside the workspace — same semantics as the session
    * page's Stop. The caller's own shell may be in the blast radius, so the
    * route answers before the engine acts.
    */
-  readonly stopSession: () => Effect.Effect<unknown>;
+  readonly stopSession: () => Effect.Effect<unknown, HelperRequestRefused>;
   /**
    * `mend land` (docs/adr/0007-landing.md, "Surfaces"): the agent asks Mend to land the session's
    * change, because the person asked it to publish. Mend lands as the change's owner, exactly as
@@ -144,20 +153,28 @@ export interface SessionSocketApi {
    * answers the row in state `adding`; the files arrive in the engine's lifetime and the row
    * reads `ready` or `failed` with the reason, which `listRepositories` shows.
    */
-  readonly listRepositories: () => Effect.Effect<ReadonlyArray<SessionRepository>>;
-  readonly addableProjects: () => Effect.Effect<ReadonlyArray<AddableProject>>;
+  readonly listRepositories: () => Effect.Effect<
+    ReadonlyArray<SessionRepository>,
+    HelperRequestRefused
+  >;
+  readonly addableProjects: () => Effect.Effect<
+    ReadonlyArray<AddableProject>,
+    HelperRequestRefused
+  >;
   readonly addRepository: (input: {
     readonly project: string;
     readonly name: string | null;
     readonly worktree: string | null;
-  }) => Effect.Effect<SessionRepository>;
+  }) => Effect.Effect<SessionRepository, HelperRequestRefused>;
   /**
    * Resolve a workspace git transport request (docs/GIT-ACCESS.md): the
    * engine turns session → project → auth mode into the ssh argv the host
    * spawns, and records the op. Refusal (not a git command, unknown session)
    * reaches the shim as a readable message.
    */
-  readonly gitTransport: (request: GitTransportRequest) => Effect.Effect<GitTransportPlan>;
+  readonly gitTransport: (
+    request: GitTransportRequest,
+  ) => Effect.Effect<GitTransportPlan, HelperRequestRefused>;
   /** Close the recorded op: exit code, plus push ref updates when sniffed. */
   readonly gitTransportDone: (
     opId: string,
@@ -185,7 +202,9 @@ export interface SessionSocketApi {
    * mount names the session and no launch. Answers the files, or fails with why not; the ticket is
    * spent either way.
    */
-  readonly pickup?: ((ticket: string) => Effect.Effect<PickupAnswer, Error>) | undefined;
+  readonly pickup?:
+    | ((ticket: string) => Effect.Effect<PickupAnswer, HelperRequestRefused>)
+    | undefined;
   /**
    * The same, for what the network channel's token names: its launch, and its person when it is a
    * per-person token (docs/adr/0016). What an executor is served. A grant that limits a token's
@@ -193,7 +212,9 @@ export interface SessionSocketApi {
    * ticket carries its own binding, and a person's token redeems only that person's tickets.
    */
   readonly pickupAs?:
-    | ((grant: PickupGrant) => (ticket: string) => Effect.Effect<PickupAnswer, Error>)
+    | ((
+        grant: PickupGrant,
+      ) => (ticket: string) => Effect.Effect<PickupAnswer, HelperRequestRefused>)
     | undefined;
   /**
    * `mend screen-secret` (ADR 0020): the passwords of this session's screen, once per start and

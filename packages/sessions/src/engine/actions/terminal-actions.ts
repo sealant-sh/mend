@@ -73,6 +73,7 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import type { SessionId, SessionProcessId } from "@mend/domain";
 import type {
@@ -303,6 +304,7 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
   static readonly layer: Layer.Layer<
     TerminalActions,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | ServicesRepo
     | ServiceForwardsRepo

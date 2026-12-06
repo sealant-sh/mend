@@ -86,7 +86,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
     const sessionCaptureDrains = yield* SessionCaptureDrainsRepo;
     const sessions = yield* SessionsRepo;
     const sessionExecutors = yield* SessionExecutorsRepo;
-    const { capture, seals } = yield* SessionPrincipals;
+    const { capture } = yield* SessionPrincipals;
 
     /** Nothing asked and unpublished: the evidence kept is all that was received. */
     const evidenceSettled = (workspaceId: string) =>
@@ -234,7 +234,7 @@ export class ExecutorIdentity extends Context.Service<ExecutorIdentity, Executor
       // launch recorded with it: nothing to attest.
       const launch = yield* sessionExecutors.executorLaunchOf(SessionId.make(executor.executorId));
       if (launch === null || launch.workspaceId !== workspaceId) return null;
-      const seal = yield* seals.sealedCompletion(
+      const seal = yield* capture.seals.sealedCompletion(
         session.worktreeId,
         launch.launchId,
         executor.epoch,

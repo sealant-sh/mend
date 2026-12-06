@@ -1,4 +1,4 @@
-import type { SessionRecoveryReadsRepo } from "@mend/db";
+import type { SessionControlEventsRepo, SessionRecoveryReadsRepo } from "@mend/db";
 import type { ProjectId, OrganizationId, SealantWorkspaceId } from "@mend/domain";
 import { Context, Effect, Layer } from "effect";
 
@@ -112,6 +112,7 @@ export class MaintenanceActions extends Context.Service<
   static readonly layer: Layer.Layer<
     MaintenanceActions,
     never,
+    | SessionControlEventsRepo
     | import("@mend/sealant").SealantPlatformServices
     | import("@mend/store").DeploymentConfig
     | import("@mend/db").HotWorkspacesRepo

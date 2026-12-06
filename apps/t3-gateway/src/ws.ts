@@ -1,4 +1,3 @@
-import { capturedServices } from "@mend/domain/captured-services";
 import { requestOpened } from "@mend/network/http-observation";
 import {
   type EnvironmentAuthInvalidError,
@@ -9,7 +8,7 @@ import {
 } from "@mend/t3-contracts";
 import { detachTrace, logFailure } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
-import type * as Context from "effect/Context";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as HttpRouter from "effect/http/HttpRouter";
@@ -22,17 +21,17 @@ import * as RpcSerialization from "effect/rpc/RpcSerialization";
 import * as RpcServer from "effect/rpc/RpcServer";
 import * as Schedule from "effect/Schedule";
 
-import type { AssetUrls } from "./assets.ts";
-import type { AttachmentUploads } from "./attachment-uploads.ts";
+import { AssetUrls } from "./assets.ts";
+import { AttachmentUploads } from "./attachment-uploads.ts";
 import { GatewayAuth, type AuthenticatedBearer } from "./auth.ts";
-import type { GatewayEnvironment } from "./environment.ts";
+import { GatewayEnvironment } from "./environment.ts";
 import { authInvalid, internal } from "./http-errors.ts";
 import { Projections } from "./hub.ts";
 import { RpcScopeAuthorizationLayer } from "./rpc-scopes.ts";
 import { GatewayRpcHandlers } from "./rpc.ts";
 import { SocketBearer } from "./socket-bearer.ts";
 import { WebSocketTickets } from "./tickets.ts";
-import type { GatewayWorkers } from "./workers.ts";
+import { GatewayWorkers } from "./workers.ts";
 
 /**
  * `GET /ws`: t3code's RPC socket (ADR 0012, handshake step 3). The client spends a WebSocket
@@ -104,15 +103,18 @@ export type SocketRootServices =
 
 /**
  * The services every socket's handlers share, taken once when the route is built and given to
- * each socket's layer as they are (`SocketRpcLayer`). Only those four: the route's build fiber
- * also holds its scope, layer memo map, span and log annotations, and each socket's RPC server
- * runs in the socket's own (`capturedServices`).
+ * each socket's layer as they are (`SocketRpcLayer`). Exactly those four, picked by tag: the
+ * route's build fiber also holds its scope, layer memo map, span, log annotations and whatever
+ * else its graph provides, and each socket's RPC server runs in the socket's own.
  */
 export const captureSocketRootServices: Effect.Effect<
   Context.Context<SocketRootServices>,
   never,
   SocketRootServices
-> = capturedServices<SocketRootServices>();
+> = Effect.map(
+  Effect.context<SocketRootServices>(),
+  Context.pick(GatewayEnvironment, AssetUrls, AttachmentUploads, GatewayWorkers),
+);
 
 /**
  * One socket's RPC services: its person's handlers, and the scope check every call passes first.

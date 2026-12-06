@@ -12,7 +12,7 @@ import {
   type PickupTickets,
 } from "../src/pickup-tickets.ts";
 import { handleSessionRequest } from "../src/session-channel.ts";
-import type { SessionSocketApi } from "../src/session-socket.ts";
+import { HelperRequestRefused, type SessionSocketApi } from "../src/session-socket.ts";
 
 /**
  * A session channel that serves pickups and nothing else, over loopback HTTP, through the real
@@ -74,17 +74,22 @@ export const startPickupChannel = async (
       Effect.suspend(() => {
         redemptions += 1;
         if (redemptions <= (options.failFirst ?? 0)) {
-          return Effect.fail(new Error("session channel: this request could not be answered now"));
+          return Effect.fail(
+            new HelperRequestRefused({
+              message: "session channel: this request could not be answered now",
+            }),
+          );
         }
         options.beforeAnswer?.();
         const taken = tickets.take(ticket);
         if (taken.kind === "taken") return Effect.succeed(pickupAnswerOf(taken.entry.files));
         return Effect.fail(
-          new Error(
-            taken.kind === "spent"
-              ? "this pickup ticket was already redeemed, perhaps through another channel"
-              : "this pickup ticket is spent, expired or unknown",
-          ),
+          new HelperRequestRefused({
+            message:
+              taken.kind === "spent"
+                ? "this pickup ticket was already redeemed, perhaps through another channel"
+                : "this pickup ticket is spent, expired or unknown",
+          }),
         );
       }),
   };

@@ -183,9 +183,12 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     deliverSteer(steer, entry).pipe(
       Effect.onExit((exit) =>
         Exit.isFailure(exit) && !Cause.hasInterruptsOnly(exit.cause)
-          ? steers
-              .settleTurnSteer(steer.id, { _tag: "Unknown", reason: "failed" })
-              .pipe(Effect.exit, Effect.asVoid)
+          ? steers.settleTurnSteer(steer.id, { _tag: "Unknown", reason: "failed" }).pipe(
+              Effect.ignoreCause({
+                log: "Warn",
+                message: "protocol host: a steer that failed was not settled",
+              }),
+            )
           : Effect.void,
       ),
     );

@@ -1190,17 +1190,17 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     // A captured repository is built by sealantd and has no remotes until the plan names them.
     Layer.provide(CaptureRemotes.layer),
   );
-  const captureRuntime = captured
-    ? CaptureRuntime.layer.pipe(Layer.provide(captureChannel), Layer.provide(captureStore))
-    : CaptureRuntime.layerOff;
   // The store's sealed record of a completed final flush (cross-repo decision 1): with a
   // `complete: true` Mend observed itself, the only evidence the engine reads as saved — and
   // only while nothing the bucket could still replace underlies it (review 2026-09-28 (7) #8).
-  const captureSeals: Layer.Layer<
-    CaptureSeals,
-    Layer.Error<typeof captureStore>,
-    Layer.Services<typeof captureStore>
-  > = captured ? CaptureSeals.layer.pipe(Layer.provide(captureStore)) : CaptureSeals.layerNone;
+  // The capture runtime carries it; with the store off there is none to read.
+  const captureRuntime = captured
+    ? CaptureRuntime.layer.pipe(
+        Layer.provide(captureChannel),
+        Layer.provide(CaptureSeals.layer.pipe(Layer.provide(captureStore))),
+        Layer.provide(captureStore),
+      )
+    : CaptureRuntime.layerOff;
   // The authority and the reads, by store kind: a directory beside Mend, or the chain head.
   const sessionRepository = captured
     ? SessionRepositoryCapturedLayer.pipe(
@@ -1288,9 +1288,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     landing,
     HandoffStart.layer.pipe(Layer.provide(captureStore)),
     ConversationImport.layer,
-    ResourceLoads.layer.pipe(
-      Layer.provide(ResourceScopes.layer.pipe(Layer.provide(SealantEnv.layer))),
-    ),
+    ResourceLoads.layer.pipe(Layer.provide(ResourceScopesLayer)),
     // The routes write a project's resource table as the runtime does, through one writer.
     Layer.mergeAll(
       ResourceTableWrites.layer,
@@ -1344,7 +1342,6 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     worktreeReads,
     captureRuntime,
     captureStore,
-    captureSeals,
     WorkspaceGitHooks.layer,
   );
 

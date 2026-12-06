@@ -5,6 +5,7 @@ import {
   ServiceObservationsRepo,
   ServicesRepo,
   SessionProcessesRepo,
+  type PreviewReadError,
 } from "@mend/db";
 import type { ServiceId, SessionId, WorktreeId } from "@mend/domain";
 import { capturedServices } from "@mend/domain/captured-services";
@@ -51,17 +52,14 @@ export const describeWorktreePreviews = (
   worktreeId: WorktreeId,
   views: ReadonlyArray<PreviewView>,
   setup: PreviewSetup,
-): Effect.Effect<DescribedPreviews, never, PreviewReads> =>
+): Effect.Effect<DescribedPreviews, PreviewReadError, PreviewReads> =>
   Effect.gen(function* () {
     const previews = yield* PreviewsRepo;
     const previewControls = yield* PreviewControlsRepo;
     const observations = yield* ServiceObservationsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
-    // A list read: a query that failed fails the request.
-    const snapshots = yield* previews
-      .gatewaySnapshots(views.map(({ preview }) => preview.id))
-      .pipe(Effect.orDie);
+    const snapshots = yield* previews.gatewaySnapshots(views.map(({ preview }) => preview.id));
     const preparation = yield* (yield* PreviewPreparationsRepo).latestForWorktree(worktreeId);
     const described = yield* Effect.forEach(views, (view) =>
       Effect.gen(function* () {
@@ -162,12 +160,13 @@ export const SlackPreviewReadsLayer: Layer.Layer<
               return shown;
             }).pipe(
               Effect.provideContext(reads),
-              Effect.catchCause((cause) =>
-                Cause.hasInterruptsOnly(cause)
-                  ? Effect.failCause(cause)
-                  : Effect.fail(
-                      new PreviewReadUnavailable({ worktreeId, cause: Cause.pretty(cause) }),
-                    ),
+              Effect.catchTag("PreviewReadError", (error) =>
+                Effect.fail(
+                  new PreviewReadUnavailable({
+                    worktreeId,
+                    cause: Cause.pretty(Cause.fail(error)),
+                  }),
+                ),
               ),
             ),
     };

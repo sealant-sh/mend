@@ -67,6 +67,7 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
   type SessionRecoveryReadsRepo,
+  type SessionControlEventsRepo,
 } from "@mend/db";
 import { SessionProcessId, SessionId } from "@mend/domain";
 import {
@@ -254,6 +255,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
   static readonly layer: Layer.Layer<
     AgentHooks,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | SessionPagesRepo
     | CheckpointsRepo

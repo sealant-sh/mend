@@ -357,9 +357,9 @@ export class RetainedAgentStarts extends Context.Service<
         // A retained executor already has its mounts. Read its launch record, never provision
         // the project's current settings again; a joined session has no mount record of its own.
         yield* Effect.gen(function* () {
-          const holder = yield* sessionExecutors
-            .executorSessionOf(SealantWorkspaceId.make(workspace.id))
-            .pipe(Effect.orDie);
+          const holder = yield* sessionExecutors.executorSessionOf(
+            SealantWorkspaceId.make(workspace.id),
+          );
           const mounted = holder ?? session;
           const repositorySessions =
             holder === null || holder.id === sessionId ? [sessionId] : [holder.id, sessionId];
@@ -377,21 +377,19 @@ export class RetainedAgentStarts extends Context.Service<
             startAs === null
               ? null
               : { sessionId, user: startAs.user, env: inConversation?.env ?? startAs.env },
-            startAs !== null &&
-              imageHasScreen(
-                (yield* sessionExecutors
-                  .executorSessionOf(SealantWorkspaceId.make(workspace.id))
-                  .pipe(Effect.orDie))?.workspaceImage ?? session.workspaceImage,
-              ),
+            startAs !== null && imageHasScreen(holder?.workspaceImage ?? session.workspaceImage),
             session.purpose,
           );
         }).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : Effect.logWarning("session engine: the workspace note was not written").pipe(
-                  Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
-                ),
+          // The note is best effort: storage that could not say who holds the executor skips it.
+          Effect.catchTag("StorageUnavailable", (error) =>
+            Effect.logWarning("session engine: the workspace note was not written").pipe(
+              Effect.annotateLogs({
+                sessionId,
+                operation: error.operation,
+                message: error.message,
+              }),
+            ),
           ),
         );
       }

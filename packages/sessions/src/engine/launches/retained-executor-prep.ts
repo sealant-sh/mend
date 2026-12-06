@@ -370,12 +370,10 @@ export class RetainedExecutorPreparations extends Context.Service<
       // (docs/adr/0011): settle it from what the workspace holds, as a fresh launch would.
       // Never the launch's to fail on.
       yield* relinkRepositories(session, workspace).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.logWarning("session engine: repositories were not relinked").pipe(
-                Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
-              ),
+        Effect.catch((error) =>
+          Effect.logWarning("session engine: repositories were not relinked").pipe(
+            Effect.annotateLogs({ sessionId, cause: Cause.pretty(Cause.fail(error)) }),
+          ),
         ),
       );
       // With no pi live here, a pi launch runs on its owner's freshly delivered profile, on

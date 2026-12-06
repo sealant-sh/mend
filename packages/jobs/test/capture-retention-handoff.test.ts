@@ -5,6 +5,7 @@ import { CaptureChainsRepo, WorktreesRepo } from "@mend/db";
 import {
   CaptureGitVerifier,
   CaptureRuntime,
+  CaptureSeals,
   SessionRepository,
   SessionRepositoryCapturedLayer,
   WorktreeReads,
@@ -31,7 +32,12 @@ describe("CaptureRetention and a handoff awaiting capture 0", () => {
     WorktreeReads.layerCaptured.pipe(Layer.provide(world.layer)),
     CaptureGitVerifier.layer.pipe(Layer.provide(world.layer)),
     CaptureRetention.layer.pipe(
-      Layer.provide(CaptureRuntime.layer.pipe(Layer.provide(world.layer))),
+      Layer.provide(
+        CaptureRuntime.layer.pipe(
+          Layer.provide(CaptureSeals.layerNone),
+          Layer.provide(world.layer),
+        ),
+      ),
       Layer.provide(world.layer),
     ),
     world.layer,

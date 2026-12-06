@@ -17,12 +17,14 @@ import * as Context from "effect/Context";
 
 import { HARNESS_WARMUP_TIMEOUT } from "./agent-start.ts";
 import { CaptureChannel } from "./capture-channel.ts";
+import { CaptureSeals } from "./capture-seals.ts";
 
 /**
  * What the session engine needs from the capture store, as ONE optional requirement: off under
  * the co-located default (every capture-mode branch in the engine is dead code then, byte for
  * byte the old behaviour), on under `MEND_SESSION_STORE=captured` where it carries the channel
- * (routes + register hub), the pointer store (leases, chains) and the bucket (harvest reads).
+ * (routes + register hub), the pointer store (leases, chains), the bucket (harvest reads) and the
+ * store's sealed records of completed final flushes (`CaptureSeals`).
  */
 export type CaptureRuntimeShape =
   | { readonly enabled: false }
@@ -31,6 +33,7 @@ export type CaptureRuntimeShape =
       readonly channel: CaptureChannel["Service"];
       readonly chains: CaptureChainsRepo["Service"];
       readonly blobs: BlobStore["Service"];
+      readonly seals: CaptureSeals["Service"];
     };
 
 export class CaptureRuntime extends Context.Service<CaptureRuntime, CaptureRuntimeShape>()(
@@ -43,14 +46,15 @@ export class CaptureRuntime extends Context.Service<CaptureRuntime, CaptureRunti
   static readonly layer: Layer.Layer<
     CaptureRuntime,
     never,
-    CaptureChannel | BlobStore | CaptureChainsRepo
+    CaptureChannel | BlobStore | CaptureChainsRepo | CaptureSeals
   > = Layer.effect(
     CaptureRuntime,
     Effect.gen(function* () {
       const channel = yield* CaptureChannel;
       const chains = yield* CaptureChainsRepo;
       const blobs = yield* BlobStore;
-      return { enabled: true, channel, chains, blobs };
+      const seals = yield* CaptureSeals;
+      return { enabled: true, channel, chains, blobs, seals };
     }),
   );
 }

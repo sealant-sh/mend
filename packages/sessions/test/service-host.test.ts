@@ -34,6 +34,7 @@ import {
   Duration,
   Effect,
   Exit,
+  Fiber,
   Layer,
   Scope,
 } from "effect";
@@ -395,6 +396,107 @@ describe("ServiceHost", () => {
       }).pipe(Effect.provide(TestLayer)),
     );
   });
+});
+
+/**
+ * Hold every call of a socket's bind method (`listen`, `bind`) until `release`: `reached` resolves
+ * when the first one is in flight, so a test can interrupt a start mid-bind, and `bound` once that
+ * socket is listening.
+ */
+const holdBinds = (prototype: object, method: "listen" | "bind") => {
+  const original: unknown = Reflect.get(prototype, method);
+  if (typeof original !== "function") throw new Error(`no ${method} to hold`);
+  const reached = Promise.withResolvers<void>();
+  const bound = Promise.withResolvers<void>();
+  const released = Promise.withResolvers<void>();
+  Reflect.set(
+    prototype,
+    method,
+    function (this: net.Server | dgram.Socket, ...args: ReadonlyArray<unknown>) {
+      reached.resolve();
+      this.once("listening", () => bound.resolve());
+      void released.promise.then(() => Reflect.apply(original, this, args));
+      return this;
+    },
+  );
+  return {
+    reached: reached.promise,
+    bound: bound.promise,
+    release: () => released.resolve(),
+    restore: () => Reflect.set(prototype, method, original),
+  };
+};
+
+/** Whether a probe finds the port free, asking a few times while a close settles. */
+const settlesFree = async (probe: () => Promise<boolean>): Promise<boolean> => {
+  for (let attempt = 0; attempt < 20; attempt++) {
+    if (await probe()) return true;
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+  return false;
+};
+
+const tcpRefused = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = net.connect(port, "127.0.0.1");
+    socket.once("error", () => resolve(true));
+    socket.once("connect", () => {
+      socket.destroy();
+      resolve(false);
+    });
+  });
+
+const udpFree = (port: number) =>
+  new Promise<boolean>((resolve) => {
+    const socket = dgram.createSocket("udp4");
+    socket.once("error", () => {
+      socket.close();
+      resolve(false);
+    });
+    socket.bind(port, "127.0.0.1", () => socket.close(() => resolve(true)));
+  });
+
+describe("ServiceHost start interrupted mid-bind", () => {
+  it.each([
+    ["tcp", net.Server.prototype, "listen", tcpRefused],
+    ["udp", dgram.Socket.prototype, "bind", udpFree],
+  ] as const)(
+    "leaves no %s socket bound once the bind finishes",
+    async (protocol, prototype, method, isFree) => {
+      const binds = holdBinds(prototype, method);
+      const port = servicePorts.min;
+      try {
+        await Effect.runPromise(
+          Effect.gen(function* () {
+            const host = yield* ServiceHost;
+            const starting = yield* host
+              .start({
+                serviceId: SERVICE_ID,
+                forwardId: FORWARD_ID,
+                workspaceId: WORKSPACE_ID,
+                workspacePort: 3000,
+                protocol,
+                ownerUserId: null,
+                bindAddresses: ["127.0.0.1"],
+                preferredHostPort: port,
+              })
+              .pipe(Effect.forkChild);
+            yield* Effect.promise(() => binds.reached);
+            const interrupting = yield* Fiber.interrupt(starting).pipe(
+              Effect.forkChild({ startImmediately: true }),
+            );
+            binds.release();
+            yield* Fiber.join(interrupting);
+            yield* Effect.promise(() => binds.bound);
+            expect(yield* Effect.promise(() => settlesFree(() => isFree(port)))).toBe(true);
+          }).pipe(Effect.provide(TestLayer)),
+        );
+      } finally {
+        binds.release();
+        binds.restore();
+      }
+    },
+  );
 });
 
 // Each candidate is released independently; iterator startup observes attachment

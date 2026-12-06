@@ -17,6 +17,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
   type SessionListsRepo,
+  type StorageUnavailable,
 } from "@mend/db";
 import {
   type Session,
@@ -101,7 +102,7 @@ export interface PersonalMcpDeliveryShape {
   readonly keepMcpSignIn: (
     accountId: string,
     observed: McpSignInObserved,
-  ) => Effect.Effect<McpSignInKept>;
+  ) => Effect.Effect<McpSignInKept, StorageUnavailable | SecretCipherError>;
   /**
    * pi's profile with the person's own MCP servers merged into its `mcp.json` (docs/adr/0024),
    * written with the rest of the profile: pi reads MCP servers only through an MCP extension
@@ -199,7 +200,7 @@ export class PersonalMcpDelivery extends Context.Service<
           ...observed,
           serverUrl: saved.transport.url,
         });
-      }).pipe(Effect.orDie);
+      });
 
     /**
      * Claude's put-back for the delivered servers (`claudeSignInsFileOf`): their kept sign-ins,
@@ -335,18 +336,16 @@ export class PersonalMcpDelivery extends Context.Service<
         return { mcp: delivered, words };
       }).pipe(
         // Named by what failed, never by a value: a decrypt or a write names paths at most.
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.interrupt
-            : Effect.logWarning("session engine: MCP servers not delivered").pipe(
-                Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
-                Effect.andThen(
-                  noPersonalMcp(
-                    "not delivered",
-                    personalMcpWithheldWords("they could not be read or written"),
-                  ),
-                ),
+        Effect.catch((error) =>
+          Effect.logWarning("session engine: MCP servers not delivered").pipe(
+            Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(Cause.fail(error)) }),
+            Effect.andThen(
+              noPersonalMcp(
+                "not delivered",
+                personalMcpWithheldWords("they could not be read or written"),
               ),
+            ),
+          ),
         ),
       );
     };
@@ -378,13 +377,11 @@ export class PersonalMcpDelivery extends Context.Service<
           files: [...plan.files.filter((file) => file.path !== at), { path: at, bytes }],
         };
       }).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.interrupt
-            : Effect.logWarning("session engine: MCP servers not merged into pi's profile").pipe(
-                Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-                Effect.as(plan),
-              ),
+        Effect.catch((error) =>
+          Effect.logWarning("session engine: MCP servers not merged into pi's profile").pipe(
+            Effect.annotateLogs({ cause: Cause.pretty(Cause.fail(error)) }),
+            Effect.as(plan),
+          ),
         ),
       );
 

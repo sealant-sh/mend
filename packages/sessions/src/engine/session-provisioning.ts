@@ -47,6 +47,7 @@ import type {
   SessionExecutorEvidenceRepo,
   SessionCaptureObservationsRepo,
   SessionRecoveryReadsRepo,
+  SessionControlEventsRepo,
 } from "@mend/db";
 import {
   SessionRunsRepo,
@@ -603,6 +604,7 @@ export class SessionProvisioning extends Context.Service<
   static readonly layer: Layer.Layer<
     SessionProvisioning,
     never,
+    | SessionControlEventsRepo
     | SealantPlatformServices
     | SessionRunsRepo
     | WorktreesRepo

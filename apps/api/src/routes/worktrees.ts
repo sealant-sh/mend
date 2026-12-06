@@ -651,7 +651,12 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
             ),
           );
         const { setup } = yield* PreviewSetupConfig;
-        const { previews, unprepared } = yield* describeWorktreePreviews(worktree.id, views, setup);
+        // A list read: a query that failed fails the request.
+        const { previews, unprepared } = yield* describeWorktreePreviews(
+          worktree.id,
+          views,
+          setup,
+        ).pipe(Effect.orDie);
         const now = new Date(yield* Clock.currentTimeMillis);
         const described = previews.map(({ view, facts, open, boundTo }) => ({
           ...view,

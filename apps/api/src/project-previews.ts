@@ -169,8 +169,10 @@ const make: Effect.Effect<
     const described =
       target === null || view === null
         ? null
-        : ((yield* describeWorktreePreviews(target.id, [view], setup).pipe(
+        : // A read for the page: a query that failed fails the request.
+          ((yield* describeWorktreePreviews(target.id, [view], setup).pipe(
             Effect.provideContext(readContext),
+            Effect.orDie,
           )).previews[0] ?? null);
     const status =
       config._tag === "Failure"

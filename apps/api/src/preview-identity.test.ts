@@ -12,6 +12,7 @@ import {
   UpgradeTicketsRepo,
   type BusSignal,
   EventBus,
+  StorageUnavailable,
 } from "@mend/db";
 import { OrganizationId, PreviewId, PreviewLabel, ProjectId, WorktreeId } from "@mend/domain";
 import { canSeeProject, type Preview, type Viewer } from "@mend/domain/workbench";
@@ -107,6 +108,8 @@ const makeWorld = () => {
   const pool = new Map<PreviewId, number>();
   const reusedPorts = new Set<number>();
   const touchCalls: Array<ReadonlyArray<PreviewId>> = [];
+  /** While set, every stamp fails as storage would when it is down, and writes nothing. */
+  const touchOutage = { down: false };
   /** Previews whose port went unused past the renewal age. */
   const unusedPorts = new Set<PreviewId>();
   const renewals: Array<readonly [port: number, id: PreviewId]> = [];
@@ -250,9 +253,17 @@ const makeWorld = () => {
         return "Renewed";
       }),
     touchTailnetPorts: (ids) =>
-      Effect.sync(() => {
-        touchCalls.push(ids);
-      }),
+      touchOutage.down
+        ? Effect.fail(
+            new StorageUnavailable({
+              operation: "PreviewTailnetPortsRepo.touchTailnetPorts",
+              message: "storage is down",
+              cause: null,
+            }),
+          )
+        : Effect.sync(() => {
+            touchCalls.push(ids);
+          }),
     tailnetPortReused: (port, id) =>
       Effect.sync(() => pool.get(id) === port && reusedPorts.has(port)),
   };
@@ -286,6 +297,7 @@ const makeWorld = () => {
     pool,
     reusedPorts,
     touchCalls,
+    touchOutage,
     unusedPorts,
     renewals,
     reclaim,
@@ -1055,6 +1067,33 @@ describe("preview identity: tailnet ports", () => {
         expect(world.touchCalls.length, "a close just after a pass stamped it adds no write").toBe(
           3,
         );
+      }),
+    ),
+  );
+
+  it.effect("a pass whose stamp storage refused leaves the close to stamp the port", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const world = makeWorld();
+        const { identity } = yield* identityIn(world, () => tailnet);
+        const { origin } = yield* identity.issueTicket({ previewId: PREVIEW, opener });
+        const grant = yield* world.grantsRepo.create({
+          subject: opener,
+          previewId: PREVIEW,
+          origin,
+        });
+        const stream = yield* openStream();
+        const held = yield* Effect.forkChild(identity.withViewer({ origin, grant }, stream.write));
+        yield* Deferred.await(stream.started);
+        world.touchOutage.down = true;
+        yield* TestClock.adjust("50 seconds");
+        expect(world.touchCalls.flat(), "the pass wrote nothing").toEqual([]);
+        world.touchOutage.down = false;
+        yield* Fiber.interrupt(held);
+        yield* Effect.yieldNow;
+        expect(world.touchCalls.flat(), "the close is the port's only recorded use").toEqual([
+          PREVIEW,
+        ]);
       }),
     ),
   );

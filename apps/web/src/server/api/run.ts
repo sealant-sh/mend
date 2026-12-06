@@ -1,15 +1,6 @@
 import { makeMendApiClient, type MendApiClient } from "@mend/api-contracts";
 import { reportCause, telemetryLayer, Tracing } from "@mend/telemetry";
-import {
-  Cause,
-  type Config,
-  Effect,
-  Exit,
-  Layer,
-  ManagedRuntime,
-  Option,
-  type Tracer,
-} from "effect";
+import { Cause, Config, Effect, Exit, Layer, ManagedRuntime, Option, type Tracer } from "effect";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
 import { isWebTierFailure, toTRPCError } from "./errors.ts";
@@ -26,8 +17,6 @@ export interface TrpcContext {
   readonly procedure?: { readonly span: Tracer.Span; readonly path: string };
 }
 
-const version = process.env["MEND_VERSION"]?.trim() ?? "";
-
 /**
  * One fetch-backed runtime for every request; clients are per-request wiring only. With
  * `SENTRY_DSN` it exports the web tier's spans and reports its errors as part of Mend's server
@@ -35,10 +24,15 @@ const version = process.env["MEND_VERSION"]?.trim() ?? "";
  */
 export const WebTierLayer: Layer.Layer<HttpClient.HttpClient, Config.ConfigError> = Layer.mergeAll(
   FetchHttpClient.layer,
-  telemetryLayer({
-    name: "mend-web",
-    release: version === "" || version === "dev" ? undefined : `mend-server@${version}`,
-  }),
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const version = (yield* Config.String("MEND_VERSION").pipe(Config.withDefault(""))).trim();
+      return telemetryLayer({
+        name: "mend-web",
+        release: version === "" || version === "dev" ? undefined : `mend-server@${version}`,
+      });
+    }),
+  ),
 );
 
 // Every call goes through `runPromise`: the layer builds on first use, and its telemetry layer

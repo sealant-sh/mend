@@ -380,7 +380,15 @@ export const makePreparations = (
           retired.done,
           new ThreadCommandRefused({ reason, authorization: false }),
         );
-        if (retired.fiber !== null) yield* Effect.forkIn(Fiber.interrupt(retired.fiber), hubScope);
+        if (retired.fiber !== null)
+          yield* Effect.forkIn(
+            Fiber.interrupt(retired.fiber).pipe(
+              logFailure("t3 gateway: a retired steer's worker was not stopped", {
+                clientSteerId: claim.clientSteerId,
+              }),
+            ),
+            hubScope,
+          );
       }
       if (claims.length > 0) yield* keepUntilKept(sessionId);
     });

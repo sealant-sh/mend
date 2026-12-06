@@ -15,9 +15,8 @@ import {
 import { PreviewId } from "@mend/domain";
 import { canSeeProject, type Preview, type Viewer } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
-import { quietWhenIdle, survivePass } from "@mend/telemetry";
+import { logFailure, quietWhenIdle, survivePass } from "@mend/telemetry";
 import {
-  Cause,
   Clock,
   Config,
   Duration,
@@ -270,12 +269,17 @@ export class PreviewIdentity extends Context.Service<
           routed.mode === "tailnet-https" ? yield* assignedPort(preview.id, routed.ports) : null;
         const origin = previewOriginOf(routed, { label: preview.label, tailnetPort });
         if (origin === null) return yield* new PreviewUnavailable({ operation: "address" });
-        const minted = yield* tickets.mint({
-          userId: request.opener.userId,
-          credential: request.opener.credential,
-          target: "preview",
-          scope: previewTicketScope({ previewId: preview.id, origin }),
-        });
+        const minted = yield* tickets
+          .mint({
+            userId: request.opener.userId,
+            credential: request.opener.credential,
+            target: "preview",
+            scope: previewTicketScope({ previewId: preview.id, origin }),
+          })
+          .pipe(
+            // Its project was removed since the read above: so was the preview.
+            Effect.catchTag("RemovedProjectError", () => new PreviewNotFound()),
+          );
         return { origin, ticket: Redacted.make(minted.ticket) };
       });
 
@@ -376,19 +380,18 @@ export class PreviewIdentity extends Context.Service<
       // Each pass stamps every preview with a connection open; a close stamps its own preview
       // unless this process stamped it within the last pass, so short requests cost no write each.
       const lastStamped = new Map<PreviewId, number>();
+      // A stamp counts once storage has it: an unwritten one leaves the next close to write.
       const stampUsed = (ids: ReadonlyArray<PreviewId>) =>
         Effect.gen(function* () {
           if (config.routing?.mode !== "tailnet-https" || ids.length === 0) return;
           const now = yield* Clock.currentTimeMillis;
-          for (const id of ids) lastStamped.set(id, now);
           yield* previewTailnetPorts.touchTailnetPorts(ids);
+          for (const id of ids) lastStamped.set(id, now);
         }).pipe(
-          Effect.catchCause((cause) =>
-            Cause.hasInterruptsOnly(cause)
-              ? Effect.failCause(cause)
-              : Effect.logWarning("preview: a port's last use could not be stamped").pipe(
-                  Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-                ),
+          Effect.catchTag("StorageUnavailable", (error) =>
+            Effect.logWarning("preview: a port's last use could not be stamped").pipe(
+              Effect.annotateLogs({ operation: error.operation, message: error.message }),
+            ),
           ),
         );
       const stampOpen = Effect.suspend(() => {
@@ -433,7 +436,14 @@ export class PreviewIdentity extends Context.Service<
             .pipe(
               Effect.ensuring(
                 Effect.suspend(() =>
-                  opened === null ? Effect.void : forkSealantBackground(stampClosed(opened), scope),
+                  opened === null
+                    ? Effect.void
+                    : forkSealantBackground(
+                        stampClosed(opened).pipe(
+                          logFailure("preview: a closed connection's port could not be stamped"),
+                        ),
+                        scope,
+                      ),
                 ),
               ),
             );
@@ -441,6 +451,7 @@ export class PreviewIdentity extends Context.Service<
 
       // A pass that stamps nothing leaves no trace (SLNT-1404).
       yield* stampOpen.pipe(
+        survivePass("preview: the ports in use could not be stamped; the next pass tries again"),
         Effect.delay(timing.sweepEvery),
         Effect.forever,
         quietWhenIdle,

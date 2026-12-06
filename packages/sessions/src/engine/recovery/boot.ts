@@ -49,6 +49,7 @@ import type {
   SessionCaptureObservationsRepo,
   SessionExecutorEvidenceRepo,
   SessionRecoveryReadsRepo,
+  SessionControlEventsRepo,
 } from "@mend/db";
 import {
   SessionListsRepo,
@@ -457,6 +458,7 @@ const boot: Effect.Effect<
 export const RecoveryBootLayer: Layer.Layer<
   never,
   never,
+  | SessionControlEventsRepo
   | SessionScopeRegistry
   | DeploymentConfig
   | OrganizationSettingsRepo
