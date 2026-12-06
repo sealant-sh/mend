@@ -74,6 +74,7 @@ import {
   RemovalFencedError,
   RemovalFenceId,
   RemovalFencesRepo,
+  RemovedProjectError,
   RemovedProjectRefused,
   SessionAdmissionId,
   SetupRunsRepo,
@@ -699,7 +700,11 @@ export const createTenancyApi = async (
         return owners.some(
           (session) => session !== undefined && world.retainedProjects.has(session.projectId),
         )
-          ? Effect.die(new RemovedProjectRefused("the ticket's project was removed"))
+          ? Effect.fail(
+              new RemovedProjectError({
+                cause: new RemovedProjectRefused("the ticket's project was removed"),
+              }),
+            )
           : Effect.void;
       }),
     ),

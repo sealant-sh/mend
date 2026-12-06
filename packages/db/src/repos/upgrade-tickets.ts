@@ -226,12 +226,13 @@ export class UpgradeTicketsRepo extends Context.Service<
  * `clock` for mint and consume. `clock` supplies the time when omitted: standalone callers get host
  * time, and `UpgradeTicketsRepo.layerMemory` injects the Effect Clock it was built under. Credential
  * validity is supplied by `revoked`: credentials stand unless that test registry marks them revoked.
- * `admit` runs before each mint, as migration 0167's trigger does: it dies for a removed project.
+ * `admit` runs before each mint, as migration 0167's trigger does: it fails with
+ * `RemovedProjectError` for a removed project, as `mint` does.
  */
 export const makeUpgradeTicketsMemory = (
   clock: () => number = Date.now,
   revoked: ReadonlySet<string> = new Set(),
-  admit: (scope: string) => Effect.Effect<void> = () => Effect.void,
+  admit: (scope: string) => Effect.Effect<void, RemovedProjectError> = () => Effect.void,
 ): UpgradeTicketsRepo["Service"] => {
   const rows = new Map<
     string,

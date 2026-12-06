@@ -85,7 +85,8 @@ import type {
   DotfilesStore,
   DeploymentConfig,
 } from "@mend/store";
-import { Effect, Cause, Context, Layer, Result } from "effect";
+import { exitUnlessInterrupted } from "@mend/telemetry";
+import { Effect, Cause, Exit, Context, Layer } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
 import type { CaptureRuntime, CaptureDrainPolicy } from "../../capture-runtime.ts";
@@ -148,15 +149,11 @@ export interface SwitchEndingsShape {
     args_0: SwitchStep,
     conversation: SessionProcess,
   ) => Effect.Effect<never, ModeSwitchFailedError | LaunchCancelledError>;
-  /**
-   * The terminal failed to open with `error`, a failure the opening expected: start the
-   * conversation again. An interrupt or a defect never reaches here; it fails the switch as it is.
-   */
   readonly conversationAfterNoTerminal: <E>(
     { session, continuation }: SwitchStep,
     conversation: SessionProcess,
     providerSessionId: string,
-    error: E,
+    cause: Cause.Cause<E>,
   ) => Effect.Effect<never, ModeSwitchFailedError | E>;
 }
 
@@ -273,11 +270,13 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
       ) {
         ahead.fence = null;
       }
-      const reattached = yield* reattachConversation(conversation).pipe(Effect.result);
-      if (Result.isFailure(reattached)) yield* notStopped(conversation);
+      // Undoing what the switch did runs whatever stopped the reattach; only an interrupt, the
+      // switch being stopped, passes through.
+      const reattached = yield* reattachConversation(conversation).pipe(exitUnlessInterrupted);
+      if (Exit.isFailure(reattached)) yield* notStopped(conversation);
       return yield* new ModeSwitchFailedError({
         reason: "conversation-not-stopped",
-        message: Result.isFailure(reattached)
+        message: Exit.isFailure(reattached)
           ? "The conversation's process could not be stopped, so no terminal was opened · stop the session and resume it"
           : conversation.runsAs === null
             ? "The conversation's process could not be stopped, so no terminal was opened · its open turns were cancelled · the conversation goes on"
@@ -289,15 +288,22 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
       { session, continuation }: SwitchStep,
       conversation: SessionProcess,
       providerSessionId: string,
-      error: E,
+      cause: Cause.Cause<E>,
     ) =>
       Effect.gen(function* () {
         const as = conversation.runsAs ?? session.ownerUserId;
         const live = (yield* processes.listForSession(session.id)).some(isLiveAgentProcess);
         if (stoppedDuringLaunch(session.id) || live || as === null) {
-          return yield* Effect.fail(error);
+          return yield* Effect.failCause(cause);
         }
-        const words = causeWords(Cause.fail(error)).replace(/\.+$/, "");
+        // The conversation was already stopped: starting it again undoes the switch whatever
+        // stopped the terminal, a bug included, which is said as an error.
+        if (Cause.hasDies(cause)) {
+          yield* Effect.logError(
+            "session engine: the terminal did not open after a mode switch",
+          ).pipe(Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }));
+        }
+        const words = causeWords(cause).replace(/\.+$/, "");
         const restarted = yield* Effect.gen(function* () {
           const workspace: WorkspaceRef = { id: conversation.sealantWorkspaceId };
           const next = yield* conversationStartOf(session, conversation, providerSessionId);
@@ -306,12 +312,12 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
             stop: Effect.void,
             replacing: null,
           });
-        }).pipe(Effect.result);
-        if (Result.isSuccess(restarted)) {
+        }).pipe(exitUnlessInterrupted);
+        if (Exit.isSuccess(restarted)) {
           return yield* new ModeSwitchFailedError({
             reason: "terminal-not-opened",
             message: `The terminal did not open (${words}) · the conversation goes on`,
-            cause: error,
+            cause: Cause.squash(cause),
           });
         }
         yield* endOwnership.release(continuation);
@@ -321,7 +327,7 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
             message: "session engine: reconcile session failed; skipped",
           }),
         );
-        const again = causeWords(Cause.fail(restarted.failure)).replace(/\.+$/, "");
+        const again = causeWords(restarted.cause).replace(/\.+$/, "");
         yield* noteLaunchWords(
           session.id,
           `stopped · the terminal did not open (${words}), and the conversation could not be started again: ${again}. Resume the session to continue.`,
@@ -331,18 +337,15 @@ export class SwitchEndings extends Context.Service<SwitchEndings, SwitchEndingsS
             message: "session engine: note launch words failed; skipped",
           }),
         );
-        yield* Effect.logWarning(
+        yield* (Cause.hasDies(restarted.cause) ? Effect.logError : Effect.logWarning)(
           "session engine: the conversation could not be started again after a mode switch",
         ).pipe(
-          Effect.annotateLogs({
-            sessionId: session.id,
-            cause: Cause.pretty(Cause.fail(restarted.failure)),
-          }),
+          Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(restarted.cause) }),
         );
         return yield* new ModeSwitchFailedError({
           reason: "terminal-not-opened",
           message: `The terminal did not open (${words}), and the conversation could not be started again (${again}) · resume the session to continue`,
-          cause: error,
+          cause: Cause.squash(cause),
         });
       });
 

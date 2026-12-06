@@ -72,7 +72,10 @@ export interface PreviewsRepoShape {
    * stays absent until a reader that may allocate (`ensureForWorktree`) gives it one. Empty for a
    * worktree that is gone.
    */
-  readonly readForWorktree: (id: WorktreeId) => Effect.Effect<ReadonlyArray<PreviewView>>;
+  /** A worktree's previews; a query that failed is `PreviewReadError`, never an empty list. */
+  readonly readForWorktree: (
+    id: WorktreeId,
+  ) => Effect.Effect<ReadonlyArray<PreviewView>, PreviewReadError>;
   /** The kept preview of `serviceName` in the worktree, allocated now if it has none. */
   readonly ensureNamed: (
     id: WorktreeId,
@@ -166,7 +169,7 @@ export class PreviewsRepo extends Context.Service<PreviewsRepo, PreviewsRepoShap
         function* (id: WorktreeId) {
           return (yield* snapshot((tx) => readPreviews(tx, id))).views;
         },
-        Effect.catchTags({ ...queryErrorsDie, WorktreeNotFoundError: () => Effect.succeed([]) }),
+        Effect.catchTags({ ...queryErrorsFail, WorktreeNotFoundError: () => Effect.succeed([]) }),
       );
       const ensureNamed = Effect.fnUntraced(function* (id: WorktreeId, serviceName: string) {
         const kept = () =>

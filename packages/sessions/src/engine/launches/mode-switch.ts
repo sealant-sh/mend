@@ -446,10 +446,10 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
             conversation.sealantWorkspaceId === session.sealantWorkspaceId,
           );
         }).pipe(
-          // Only a failure the opening expected starts the conversation again; a defect is a bug
-          // to see, and an interrupt is the switch being stopped.
-          Effect.catch((error) =>
-            conversationAfterNoTerminal(step, conversation, probe.providerSessionId, error),
+          // The conversation was stopped above, so it starts again whatever stopped the terminal;
+          // an interrupt, the switch being stopped, passes through.
+          catchUnlessInterrupted((cause) =>
+            conversationAfterNoTerminal(step, conversation, probe.providerSessionId, cause),
           ),
         );
       },

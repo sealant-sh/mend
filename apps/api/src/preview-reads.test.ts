@@ -6,6 +6,7 @@ import {
   ServiceObservationsRepo,
   ServicesRepo,
   SessionProcessesRepo,
+  PreviewReadError,
 } from "@mend/db";
 import {
   PreviewId,
@@ -70,7 +71,9 @@ describe("Slack's read of a worktree's previews", () => {
   });
 
   it("says the read failed, never that there are no previews", async () => {
-    const result = await read(ON, { readForWorktree: () => Effect.die("connection refused") });
+    const result = await read(ON, {
+      readForWorktree: () => Effect.fail(new PreviewReadError({ cause: "connection refused" })),
+    });
     expect(result).toMatchObject({
       _tag: "Failure",
       failure: { _tag: "PreviewReadUnavailable", worktreeId: WORKTREE },
