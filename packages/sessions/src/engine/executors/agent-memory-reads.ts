@@ -1,3 +1,5 @@
+import { createHash } from "node:crypto";
+
 import type {
   OrganizationSettingsRepo,
   HotWorkspacesRepo,
@@ -399,12 +401,16 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
     ) {
       if (read.files.length === 0 && Object.keys(read.delivered).length === 0) return null;
       const key = `${userId}\u0000${projectId}\u0000${sessionId}`;
-      const fingerprint = JSON.stringify([
-        read.files.map((file) => [file.path, agentMemoryDigest(file)]),
-        read.delivered,
-        read.skipped,
-      ]);
-      if (lastCredited.get(key) === fingerprint) {
+      const fingerprint = createHash("sha256")
+        .update(
+          JSON.stringify([
+            read.files.map((file) => [file.path, agentMemoryDigest(file)]),
+            read.delivered,
+            read.skipped,
+          ]),
+        )
+        .digest("hex");
+      if (lastCredited.isLast(key, fingerprint)) {
         return { saved: [], merged: [], deleted: [], skipped: [] };
       }
       const report = yield* agentMemory.readBack({
@@ -431,7 +437,7 @@ export class AgentMemoryReads extends Context.Service<AgentMemoryReads, AgentMem
           }),
         );
       }
-      lastCredited.set(key, fingerprint);
+      lastCredited.note(key, fingerprint);
       return report;
     });
 

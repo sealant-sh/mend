@@ -7,7 +7,7 @@ import {
   type HostUserNamespaces,
   hostUserNamespacesOf,
 } from "@mend/domain/workbench";
-import { addressKindOf, isTrustedHop, NetworkConfig, trustedProxyCidrs } from "@mend/network";
+import { addressKindOf, isTrustedHop, NetworkConfig } from "@mend/network";
 import { WorkspaceHostUserNamespaces } from "@mend/sessions";
 import { DeploymentConfig, sessionRuntimeOfferOf } from "@mend/store";
 import { Config, Effect, Layer, Option } from "effect";
@@ -220,7 +220,7 @@ export const MachineHandlers = HttpApiBuilder.group(MendApi, "machine", (handler
       const exposure = yield* ExposureConfig;
       const network = yield* NetworkConfig;
       const request = yield* HttpServerRequest.HttpServerRequest;
-      const trusted = yield* trustedProxyCidrs.pipe(Effect.orDie);
+      const trusted = exposure.trustedProxies;
       const viaProxy = arrivedThroughAnEdge(
         Option.getOrUndefined(request.remoteAddress),
         request.headers["x-forwarded-for"],

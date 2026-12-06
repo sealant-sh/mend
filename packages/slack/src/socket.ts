@@ -83,10 +83,13 @@ export const makeSlackSocket = (
             envelopeId: event.envelope_id,
             body: event.body,
             retryAttempt: event.retry_num ?? null,
-            ack: Effect.tryPromise(() => event.ack({})).pipe(
-              Effect.catchCause((cause) =>
-                Effect.logWarning("slack socket: ack not sent").pipe(
-                  Effect.annotateLogs({ envelopeId: event.envelope_id, cause: String(cause) }),
+            ack: Effect.tryPromise({
+              try: () => event.ack({}),
+              catch: (cause) => slackApiError("socket.ack", cause),
+            }).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("slack socket: ack not sent", error).pipe(
+                  Effect.annotateLogs({ envelopeId: event.envelope_id }),
                 ),
               ),
             ),
@@ -102,7 +105,10 @@ export const makeSlackSocket = (
           if (connected) Queue.endUnsafe(queue);
         });
         yield* Effect.addFinalizer(() =>
-          Effect.tryPromise(() => client.disconnect()).pipe(
+          Effect.tryPromise({
+            try: () => client.disconnect(),
+            catch: (cause) => slackApiError("socket.disconnect", cause),
+          }).pipe(
             Effect.timeout("5 seconds"),
             Effect.ignore({ log: "Debug", message: "socket: disconnect failed; skipped" }),
           ),

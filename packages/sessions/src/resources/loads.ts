@@ -26,7 +26,7 @@ import {
   type Viewer,
 } from "@mend/domain/workbench";
 import { ResourceScopes, type ResourceScope } from "@mend/sealant";
-import { logFailureByName } from "@mend/telemetry";
+import { logFailure, logFailureByName } from "@mend/telemetry";
 import { Effect, Fiber, Layer, Redacted, Schema, Stream } from "effect";
 import * as Context from "effect/Context";
 
@@ -368,7 +368,10 @@ export class ResourceLoads extends Context.Service<
                     yield* rows.progress(row.id, Number(size.trim()) || 0);
                     yield* Effect.sleep("1 second");
                   }
-                }).pipe(Effect.forkChild);
+                }).pipe(
+                  logFailure("resources: a load's progress reads stopped", { loadId: row.id }),
+                  Effect.forkChild,
+                );
                 yield* exec(
                   scope,
                   row,

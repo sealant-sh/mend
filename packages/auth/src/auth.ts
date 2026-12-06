@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 
+import { DatabaseUrl, withDevelopmentDefault } from "@mend/domain/development-defaults";
 import {
   INVITATION_HEADER,
   NetworkConfig,
@@ -265,11 +266,7 @@ export class Auth extends Context.Service<
     Layer.effect(
       Auth,
       Effect.gen(function* () {
-        const databaseUrl = yield* Config.Redacted("DATABASE_URL").pipe(
-          Config.orElse(() =>
-            Config.succeed(Redacted.make("postgres://mend:mend@localhost:5434/mend")),
-          ),
-        );
+        const databaseUrl = yield* DatabaseUrl;
         const secret = yield* authSecret;
         // Better Auth otherwise reads this ambient variable in addition to its
         // options, which would create a second, unvalidated origin allowlist.
@@ -556,6 +553,10 @@ const decodeAccessKeyRow = Schema.decodeUnknownOption(
 /** How long a handed-over reset link works. */
 export const PASSWORD_RESET_TTL_MS = 24 * 60 * 60 * 1000;
 
-export const authSecret = Config.Redacted("BETTER_AUTH_SECRET").pipe(
-  Config.orElse(() => Config.succeed(Redacted.make("mend-dev-secret-do-not-deploy"))),
-);
+/**
+ * The secret sign-in sessions and page-view tokens are signed with. Required outside development:
+ * a deployment that forgot it refuses to start rather than sign with a value anyone can read here.
+ */
+export const authSecret: Config.Config<Redacted.Redacted> = Config.Redacted(
+  "BETTER_AUTH_SECRET",
+).pipe(withDevelopmentDefault(Redacted.make("mend-dev-secret-do-not-deploy")));

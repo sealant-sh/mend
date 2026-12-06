@@ -13,7 +13,7 @@ import { BlobStore, SecretCipher } from "@mend/store";
 import { quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Clock, Effect, Layer, Schedule, Schema } from "effect";
 
-import { JobRunner, type JobSpec } from "./job-runner.ts";
+import { JobRunner, type JobSpec, type JobWorkerError } from "./job-runner.ts";
 import { deliverProofToSlack } from "./slack-proof-delivery.ts";
 
 /** Durable payload; workers reload current disclosure and delivery progress on every attempt. */
@@ -171,21 +171,24 @@ type DeliveryServices =
   | SlackApi;
 
 /** The worker owns registration and a scoped scan at boot and every thirty seconds. */
-export const SlackProofWorkerLayer: Layer.Layer<never, never, DeliveryServices | JobRunner> =
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      const jobs = yield* JobRunner;
-      const context = yield* capturedServices<DeliveryServices | JobRunner>();
-      yield* jobs.work(JOB_NAME, (payload) =>
-        runSlackProof(payload).pipe(Effect.provideContext(context), Effect.orDie),
-      );
-      yield* reconcileSlackProof().pipe(
-        Effect.provideContext(context),
-        survivePass("slack proof: reconciliation failed"),
-        Effect.repeat(Schedule.spaced("30 seconds")),
-        // A pass that delivers nothing leaves no trace (SLNT-1404).
-        quietWhenIdle,
-        Effect.forkScoped,
-      );
-    }),
-  );
+export const SlackProofWorkerLayer: Layer.Layer<
+  never,
+  JobWorkerError,
+  DeliveryServices | JobRunner
+> = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const jobs = yield* JobRunner;
+    const context = yield* capturedServices<DeliveryServices | JobRunner>();
+    yield* jobs.work(JOB_NAME, (payload) =>
+      runSlackProof(payload).pipe(Effect.provideContext(context)),
+    );
+    yield* reconcileSlackProof().pipe(
+      Effect.provideContext(context),
+      survivePass("slack proof: reconciliation failed"),
+      Effect.repeat(Schedule.spaced("30 seconds")),
+      // A pass that delivers nothing leaves no trace (SLNT-1404).
+      quietWhenIdle,
+      Effect.forkScoped,
+    );
+  }),
+);

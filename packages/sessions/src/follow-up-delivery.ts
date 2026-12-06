@@ -17,6 +17,7 @@ import {
   noReviewFollowUpLine,
   takesReviewFollowUp,
 } from "@mend/domain/workbench";
+import { logFailure } from "@mend/telemetry";
 import { Clock, Duration, Effect, Layer, Option, Result, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -393,7 +394,16 @@ export class FollowUpDelivery extends Context.Service<
             });
             const launched = yield* Effect.scoped(
               Effect.gen(function* () {
-                yield* heartbeat.pipe(Effect.interruptible, Effect.forkScoped);
+                // A heartbeat that dies (a bug, a failure the renew does not type) stops renewing
+                // the claim while the launch goes on: say so as an error, never silently, since
+                // another delivery may take the follow-up once the lease runs out.
+                yield* heartbeat.pipe(
+                  logFailure("follow-up delivery: the lease heartbeat died", {
+                    followUpId: decision.followUp.id,
+                  }),
+                  Effect.interruptible,
+                  Effect.forkScoped,
+                );
                 return yield* launcher
                   .launch(input.sessionId, instruction, decision.correlationId, input.author)
                   .pipe(Effect.result);

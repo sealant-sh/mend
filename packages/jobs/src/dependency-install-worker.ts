@@ -1,14 +1,14 @@
 import { Effect, Layer, Schema } from "effect";
 
 import { DependencyInstallJob, DependencyInstaller } from "./dependency-install.ts";
-import { JobRunner } from "./job-runner.ts";
+import { JobRunner, type JobWorkerError } from "./job-runner.ts";
 
 const decodeJob = Schema.decodeUnknownEffect(DependencyInstallJob);
 
-/** Register the worker; the handler dies into pg-boss retry like every other job. */
+/** Register the worker; a failed handler fails the job into pg-boss retry like every other job. */
 export const DependencyInstallWorkerLayer: Layer.Layer<
   never,
-  never,
+  JobWorkerError,
   JobRunner | DependencyInstaller
 > = Layer.effectDiscard(
   Effect.gen(function* () {
@@ -18,7 +18,6 @@ export const DependencyInstallWorkerLayer: Layer.Layer<
       decodeJob(payload).pipe(
         Effect.flatMap((job) => installer.install(job)),
         Effect.asVoid,
-        Effect.orDie,
       ),
     );
   }),

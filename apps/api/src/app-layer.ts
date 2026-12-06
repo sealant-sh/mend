@@ -167,6 +167,8 @@ import {
   ExpoPushSenderLayer,
   Dispatcher,
   JobRunner,
+  type JobRunnerStartError,
+  type JobWorkerError,
   ProofArtifactsWithSlackDeliveryLayer,
   SlackProofWorkerLayer,
   ProtocolIdleStopScheduleLayer,
@@ -294,7 +296,7 @@ import {
   SourcePolicy,
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
-import { Cause, Config, Effect, Layer, Option, Schema } from "effect";
+import { Config, Effect, Layer, Option, Schema } from "effect";
 import { HttpServerResponse, FetchHttpClient, HttpRouter, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
@@ -710,9 +712,18 @@ const AuthRoutes = HttpRouter.use((router) =>
 );
 
 // ─── HTTP: the API contract + auth + data planes on one port ───────────────
+/**
+ * The port the API listens on: 0 to 65535, 0 asking the system for a free one. A malformed PORT
+ * refuses to start; only an unset one takes 3101.
+ */
+export const ServerPort: Config.Config<number> = Config.schema(
+  Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 })),
+  "PORT",
+).pipe(Config.withDefault(3101));
+
 const ServerLayer = Layer.unwrap(
   Effect.gen(function* () {
-    const port = yield* Config.Int("PORT").pipe(Config.orElse(() => Config.succeed(3101)));
+    const port = yield* ServerPort;
     const network = yield* NetworkConfig;
     const budgets = yield* Budgets;
     const trustedProxies = yield* trustedProxyCidrs;
@@ -790,7 +801,7 @@ const decodeComposeTourJob = Schema.decodeUnknownEffect(ComposeTourJob);
 const decodeSuggestChangeJob = Schema.decodeUnknownEffect(SuggestChangeJob);
 const decodeNameSessionJob = Schema.decodeUnknownEffect(NameSessionJob);
 
-/** The inference job workers: a failed handler dies into the engine's retry. */
+/** The inference job workers: a failed handler, typed or not, fails into the engine's retry. */
 const InferenceWorkersLayer = Layer.effectDiscard(
   Effect.gen(function* () {
     const jobs = yield* JobRunner;
@@ -824,7 +835,6 @@ const InferenceWorkersLayer = Layer.effectDiscard(
       (payload) =>
         decodeReadChangeJob(payload).pipe(
           Effect.flatMap((job) => recorded("read", job, reader.read(job))),
-          Effect.orDie,
         ),
       REVIEW_PASS_WORK,
     );
@@ -844,9 +854,9 @@ const InferenceWorkersLayer = Layer.effectDiscard(
               )
             : Effect.void,
         ),
-        Effect.catchCause((cause) =>
-          Effect.logWarning("landing: the pull request did not gain its tour").pipe(
-            Effect.annotateLogs({ changeId, cause: Cause.pretty(cause) }),
+        Effect.catch((error) =>
+          Effect.logWarning("landing: the pull request did not gain its tour", error).pipe(
+            Effect.annotateLogs({ changeId }),
           ),
         ),
         Effect.asVoid,
@@ -860,7 +870,6 @@ const InferenceWorkersLayer = Layer.effectDiscard(
               Effect.andThen(describeAfterTour(job.changeId)),
             ),
           ),
-          Effect.orDie,
         ),
       REVIEW_PASS_WORK,
     );
@@ -869,27 +878,17 @@ const InferenceWorkersLayer = Layer.effectDiscard(
       (payload) =>
         decodeSuggestChangeJob(payload).pipe(
           Effect.flatMap((job) => recorded("suggest", job, suggester.suggest(job))),
-          Effect.orDie,
         ),
       REVIEW_PASS_WORK,
     );
     yield* jobs.work("brief", (payload) =>
-      decodeCompileBriefJob(payload).pipe(
-        Effect.flatMap((job) => compiler.compile(job)),
-        Effect.orDie,
-      ),
+      decodeCompileBriefJob(payload).pipe(Effect.flatMap((job) => compiler.compile(job))),
     );
     yield* jobs.work("failure-brief", (payload) =>
-      decodeSummarizeFailureJob(payload).pipe(
-        Effect.flatMap((job) => summarizer.summarize(job)),
-        Effect.orDie,
-      ),
+      decodeSummarizeFailureJob(payload).pipe(Effect.flatMap((job) => summarizer.summarize(job))),
     );
     yield* jobs.work("route-comment", (payload) =>
-      decodeRouteCommentJob(payload).pipe(
-        Effect.flatMap((job) => router.route(job)),
-        Effect.orDie,
-      ),
+      decodeRouteCommentJob(payload).pipe(Effect.flatMap((job) => router.route(job))),
     );
     // Session auto-naming (`session-naming.ts`): a job with the prompt inline (a composed start)
     // names at once; one without reads the first message from Mend's record, else polls the
@@ -913,7 +912,6 @@ const InferenceWorkersLayer = Layer.effectDiscard(
       decodeNameSessionJob(payload).pipe(
         Effect.flatMap((job) => asSessionOwner(job.sessionId)(nameSession(job))),
         Effect.provideContext(naming),
-        Effect.orDie,
       ),
     );
   }),
@@ -1157,7 +1155,9 @@ export type AppError =
   | ExecutorIdentityFailure
   | PushSendError
   | SessionNotFoundError
-  | EngineLeaseHeldError;
+  | EngineLeaseHeldError
+  | JobRunnerStartError
+  | JobWorkerError;
 
 /**
  * The whole process for one mode over one store kind. The layers that differ by store kind are
@@ -1355,7 +1355,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       // The job queue, shared by the API (enqueue on comment) and the workers (one instance),
       // and over it the proof artifacts that queue their Slack delivery.
       Layer.provide(ProofArtifactsWithSlackDeliveryLayer),
-      Layer.provide(JobRunner.pgBossLayer),
+      Layer.provide(JobRunner.layer),
       // Follow-up delivery owns persistence → process acceptance → correlation.
       Layer.provide(FollowUpDeliveryLayer),
       // The session engine and the store serve both the API handlers and the worker; the resource

@@ -346,65 +346,139 @@ export const withoutSkipped = (read: AgentMemoryRead): Readonly<Record<string, s
     Object.entries(read.delivered).filter(([filePath]) => !read.skipped.includes(filePath)),
   );
 
+/** What one filesystem call found: the value, a path that is not there, or one it could not read. */
+type FsOutcome<A> =
+  | { readonly _tag: "found"; readonly value: A }
+  | { readonly _tag: "missing" }
+  | { readonly _tag: "unreadable"; readonly code: string };
+
+/** Only a path that is not there (or runs through a file) counts as absent. */
+const MISSING_CODES: ReadonlySet<string> = new Set(["ENOENT", "ENOTDIR"]);
+
+const errorCode = (cause: unknown): string =>
+  typeof cause === "object" && cause !== null && "code" in cause && typeof cause.code === "string"
+    ? cause.code
+    : "unknown";
+
+const fsOutcome = <A>(call: () => Promise<A>): Effect.Effect<FsOutcome<A>> =>
+  Effect.tryPromise({ try: call, catch: errorCode }).pipe(
+    Effect.map((value): FsOutcome<A> => ({ _tag: "found", value })),
+    Effect.catch((code) =>
+      Effect.succeed<FsOutcome<A>>(
+        MISSING_CODES.has(code) ? { _tag: "missing" } : { _tag: "unreadable", code },
+      ),
+    ),
+  );
+
+/** A path in the harness home that is there and could not be read: said, and skipped. */
+const unreadable = (at: string, code: string) =>
+  Effect.logWarning("agent memory: a path in the harness home could not be read").pipe(
+    Effect.annotateLogs({ path: at, code }),
+  );
+
+/** Whether `filePath` is `prefix` or lies under it. */
+const isUnder = (filePath: string, prefix: string): boolean =>
+  filePath === prefix || filePath.startsWith(`${prefix}/`);
+
 /**
  * The memory in a harness home on this machine, and what was delivered there: the co-located
  * read-back. Links are not read; anything over the per-file limit is skipped.
+ *
+ * Only a path that is not there reads as gone. A directory or file that is there but cannot be
+ * read (permissions, an I/O error, a link loop) is skipped, and so is every delivered path under a
+ * directory that could not be listed: the stored memory there stays, instead of reading as deleted.
  */
-export const readAgentMemoryFromHome = (harnessHomePath: string): Effect.Effect<AgentMemoryRead> =>
-  Effect.flatMap(Effect.context(), (context) =>
-    Effect.promise(async () => {
-      const files: Array<MemoryFile> = [];
-      const skipped: Array<string> = [];
-      const walk = async (relative: string): Promise<void> => {
-        let entries;
-        try {
-          entries = await fs.readdir(path.join(harnessHomePath, relative), { withFileTypes: true });
-        } catch {
-          return;
-        }
-        for (const entry of entries) {
-          const at = path.posix.join(relative, entry.name);
-          if (entry.isDirectory()) await walk(at);
-          else if (entry.isFile()) {
-            const abs = path.join(harnessHomePath, at);
-            const stat = await fs.stat(abs);
-            if (stat.size > agentMemoryMaxFileBytes(at)) {
-              skipped.push(at);
-              continue;
-            }
-            files.push(asMemoryFile(at, await fs.readFile(abs)));
-          }
-        }
-      };
-      for (const { root } of AGENT_MEMORY_ROOTS) await walk(root);
-      const delivered = parseAgentMemoryDelivered(
-        await fs.readFile(path.join(harnessHomePath, AGENT_MEMORY_DELIVERED), "utf8").then(
-          (raw) => raw,
-          () => null,
-        ),
+export const readAgentMemoryFromHome = Effect.fnUntraced(function* (harnessHomePath: string) {
+  const files: Array<MemoryFile> = [];
+  const skipped: Array<string> = [];
+  const unlisted: Array<string> = [];
+
+  const walk = (relative: string): Effect.Effect<void> =>
+    Effect.gen(function* () {
+      const listed = yield* fsOutcome(() =>
+        fs.readdir(path.join(harnessHomePath, relative), { withFileTypes: true }),
       );
-      for (const { path: file } of AGENT_MEMORY_FILES) {
-        const abs = path.join(harnessHomePath, file);
-        const stat = await fs.lstat(abs).catch(() => null);
-        if (stat === null || !stat.isFile()) continue;
-        if (stat.size > agentMemoryMaxFileBytes(file)) {
-          skipped.push(file);
-          continue;
-        }
-        // A SQLite file is read with its write-ahead log and stored as one consolidated file.
-        const wal = await fs.readFile(`${abs}-wal`).catch(() => null);
-        const consolidated = await Effect.runPromiseWith(context)(
-          codexDatabaseAsRead(await fs.readFile(abs), wal, delivered[file] ?? null),
-        );
-        if (consolidated === null || consolidated.byteLength > agentMemoryMaxFileBytes(file)) {
-          skipped.push(file);
-          continue;
-        }
-        files.push(asMemoryFile(file, consolidated));
+      if (listed._tag === "missing") return;
+      if (listed._tag === "unreadable") {
+        unlisted.push(relative);
+        return yield* unreadable(relative, listed.code);
       }
-      return { delivered, files, skipped };
-    }),
+      for (const entry of listed.value) {
+        const at = path.posix.join(relative, entry.name);
+        if (entry.isDirectory()) {
+          yield* walk(at);
+          continue;
+        }
+        if (!entry.isFile()) continue;
+        const abs = path.join(harnessHomePath, at);
+        const stat = yield* fsOutcome(() => fs.stat(abs));
+        if (stat._tag === "missing") continue;
+        if (stat._tag === "unreadable") {
+          skipped.push(at);
+          yield* unreadable(at, stat.code);
+          continue;
+        }
+        if (stat.value.size > agentMemoryMaxFileBytes(at)) {
+          skipped.push(at);
+          continue;
+        }
+        const bytes = yield* fsOutcome(() => fs.readFile(abs));
+        if (bytes._tag === "missing") continue;
+        if (bytes._tag === "unreadable") {
+          skipped.push(at);
+          yield* unreadable(at, bytes.code);
+          continue;
+        }
+        files.push(asMemoryFile(at, bytes.value));
+      }
+    });
+
+  for (const { root } of AGENT_MEMORY_ROOTS) yield* walk(root);
+  const record = yield* fsOutcome(() =>
+    fs.readFile(path.join(harnessHomePath, AGENT_MEMORY_DELIVERED), "utf8"),
   );
+  const delivered = parseAgentMemoryDelivered(record._tag === "found" ? record.value : null);
+  for (const filePath of Object.keys(delivered)) {
+    if (unlisted.some((prefix) => isUnder(filePath, prefix))) skipped.push(filePath);
+  }
+
+  for (const { path: file } of AGENT_MEMORY_FILES) {
+    const abs = path.join(harnessHomePath, file);
+    const stat = yield* fsOutcome(() => fs.lstat(abs));
+    if (stat._tag === "missing") continue;
+    if (stat._tag === "unreadable") {
+      skipped.push(file);
+      yield* unreadable(file, stat.code);
+      continue;
+    }
+    if (!stat.value.isFile()) continue;
+    if (stat.value.size > agentMemoryMaxFileBytes(file)) {
+      skipped.push(file);
+      continue;
+    }
+    // A SQLite file is read with its write-ahead log and stored as one consolidated file.
+    const db = yield* fsOutcome(() => fs.readFile(abs));
+    const wal = yield* fsOutcome(() => fs.readFile(`${abs}-wal`));
+    if (db._tag === "missing") continue;
+    if (db._tag === "unreadable" || wal._tag === "unreadable") {
+      skipped.push(file);
+      yield* unreadable(file, db._tag === "unreadable" ? db.code : "wal");
+      continue;
+    }
+    const consolidated = yield* codexDatabaseAsRead(
+      db.value,
+      wal._tag === "found" ? wal.value : null,
+      delivered[file] ?? null,
+    );
+    if (consolidated === null || consolidated.byteLength > agentMemoryMaxFileBytes(file)) {
+      skipped.push(file);
+      continue;
+    }
+    files.push(asMemoryFile(file, consolidated));
+  }
+  const read: AgentMemoryRead = { delivered, files, skipped };
+  return read;
+});
 
 /**
  * Three versions of a text file merged as `git merge-file --union` does: both sides' changes, with

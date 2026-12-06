@@ -22,6 +22,7 @@ import {
   SealantProcesses,
 } from "@mend/sealant";
 import { WorkspaceCaller, TerminalActions } from "@mend/sessions";
+import { logFailure } from "@mend/telemetry";
 import { Clock, Duration, Effect, Option, Stream } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
@@ -457,6 +458,7 @@ export const TtyRoutes = HttpRouter.use((router) =>
               touch.pipe(
                 Effect.delay(Duration.millis(TERMINAL_CLIENT_TOUCH_EVERY_MS)),
                 Effect.forever,
+                logFailure("terminal: the terminal-activity stamps stopped", { sessionId }),
               ),
             );
             let touchedForTypingAt = Number.NEGATIVE_INFINITY;
@@ -465,7 +467,10 @@ export const TtyRoutes = HttpRouter.use((router) =>
               const now = yield* Clock.currentTimeMillis;
               if (now - touchedForTypingAt < TERMINAL_TYPING_TOUCH_EVERY_MS) return;
               touchedForTypingAt = now;
-              yield* Effect.forkIn(touch, scope);
+              yield* Effect.forkIn(
+                touch.pipe(logFailure("terminal: a typing stamp failed", { sessionId })),
+                scope,
+              );
             });
             const keystrokeClear =
               agentProcessId === null
@@ -498,7 +503,9 @@ export const TtyRoutes = HttpRouter.use((router) =>
                 message: "tty: the terminal's closing frames were not sent",
               }),
             );
-            yield* Effect.forkScoped(pumpOutput);
+            yield* Effect.forkScoped(
+              pumpOutput.pipe(logFailure("tty: the terminal's output pump died", { sessionId })),
+            );
 
             // Input in the order it was typed; a key for a session that ended is dropped.
             yield* forEachFrame(socket, (data) => {

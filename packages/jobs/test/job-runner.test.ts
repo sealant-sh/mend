@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import { postgresTestConfig } from "@mend/db/testing";
-import { layer } from "@mend/test-ci/effect-vitest";
+import { it as itEffect, layer } from "@mend/test-ci/effect-vitest";
 import {
   Cause,
   ConfigProvider,
@@ -12,6 +12,7 @@ import {
   Layer,
   Option,
   Redacted,
+  Schema,
   Scope,
 } from "effect";
 import { SqlClient } from "effect/sql";
@@ -19,6 +20,8 @@ import { PgBoss } from "pg-boss";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { type Enqueued, JobRunner, type JobSpec } from "../src/job-runner.ts";
+
+class ProbeFailure extends Schema.TaggedError<ProbeFailure>()("ProbeFailure", {}) {}
 
 /**
  * Runs in a throwaway PostgreSQL database. See postgresTestConfig for local opt-out.
@@ -48,7 +51,7 @@ const makeJobs = (databaseUrl = scratchUrl): Effect.Effect<Jobs> =>
   Effect.gen(function* () {
     const scope = yield* Scope.make();
     const context = yield* Layer.buildWithMemoMap(
-      JobRunner.pgBossLayer.pipe(
+      JobRunner.layer.pipe(
         Layer.provide(
           ConfigProvider.layer(ConfigProvider.fromUnknown({ DATABASE_URL: databaseUrl })),
         ),
@@ -527,6 +530,40 @@ describe.skipIf(postgres.skip)("JobRunner on pg-boss", () => {
     );
 
     it.effect(
+      "hands a handler's typed failure back to pg-boss, which runs the job again",
+      () =>
+        Effect.gen(function* () {
+          const attempts: Array<number> = [];
+          yield* onFirst(
+            Effect.gen(function* () {
+              const runner = yield* JobRunner;
+              yield* runner.work("typed-failure-probe", () =>
+                Effect.gen(function* () {
+                  attempts.push(attempts.length + 1);
+                  if (attempts.length === 1) return yield* new ProbeFailure();
+                }),
+              );
+            }),
+          );
+          yield* onFirst(
+            Effect.flatMap(JobRunner, (runner) =>
+              runner.enqueue({
+                name: "typed-failure-probe",
+                payload: {},
+                retryLimit: 1,
+                retryDelaySeconds: 1,
+              }),
+            ),
+          );
+          yield* until(
+            Effect.sync(() => attempts.length === 2),
+            "the failed job to run again",
+          );
+        }),
+      30_000,
+    );
+
+    it.effect(
       "runs each attempt in a span of the trace that queued the job, and hands the handler its payload",
       () =>
         Effect.gen(function* () {
@@ -629,4 +666,31 @@ describe.skipIf(postgres.skip)("JobRunner on pg-boss", () => {
       30_000,
     );
   });
+});
+
+describe("JobRunner start", () => {
+  itEffect.live("fails the layer with JobRunnerStartError when the database refuses it", () =>
+    Effect.gen(function* () {
+      const exit = yield* Effect.exit(
+        Effect.scoped(
+          Layer.build(
+            JobRunner.layer.pipe(
+              Layer.provide(
+                ConfigProvider.layer(
+                  ConfigProvider.fromUnknown({
+                    DATABASE_URL: "postgres://mend:mend@127.0.0.1:1/none",
+                  }),
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+      expect(Exit.isFailure(exit)).toBe(true);
+      if (Exit.isFailure(exit)) {
+        const failure = Cause.findErrorOption(exit.cause);
+        expect(Option.isSome(failure) && failure.value._tag).toBe("JobRunnerStartError");
+      }
+    }),
+  );
 });

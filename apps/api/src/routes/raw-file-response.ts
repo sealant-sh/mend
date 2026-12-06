@@ -10,6 +10,7 @@ import {
 } from "@mend/api-contracts";
 import { stampLabel, type RawFileObservation } from "@mend/sessions";
 import type { RawReadError } from "@mend/store";
+import { logFailure } from "@mend/telemetry";
 import { Clock, Context, Duration, Effect, Stream, type Scope } from "effect";
 import { HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -99,12 +100,10 @@ export const rawFileResponse = (
     if (request.method === "HEAD") return HttpServerResponse.empty({ status, headers });
     const stall = Duration.toMillis(yield* RawReadStallLimit);
     let taken = yield* Clock.currentTimeMillis;
-    yield* Effect.forkScoped(
-      Effect.gen(function* () {
-        while ((yield* Clock.currentTimeMillis) - taken < stall) yield* Effect.sleep(stall / 4);
-        reset();
-      }),
-    );
+    yield* Effect.gen(function* () {
+      while ((yield* Clock.currentTimeMillis) - taken < stall) yield* Effect.sleep(stall / 4);
+      reset();
+    }).pipe(logFailure("raw file: the read's stall watch failed"), Effect.forkScoped);
     return HttpServerResponse.stream(
       file.read(offset, length).pipe(
         Stream.tap(() =>

@@ -358,7 +358,10 @@ export class ResourceRuntime extends Context.Service<
                 convergeOne(client, definition, binding).pipe(
                   Effect.tap((view) => Effect.sync(() => answered.set(definition.spec.name, view))),
                 ),
-              { concurrency: "unbounded", discard: true },
+              // Each start is a sealant request that waits for the resource to answer; four at once
+              // keeps a project with many resources from flooding sealant, and a launch past the
+              // bound already reads the rest as still starting.
+              { concurrency: 4, discard: true },
             );
           }).pipe(
             Effect.catch((error: SealantPlatformError) =>

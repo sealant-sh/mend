@@ -18,6 +18,11 @@ if (existsSync(envFile)) {
   }
 }
 
+// The server takes its development defaults (the dev database, a dev sign-in secret) only when
+// NODE_ENV says development; anywhere else a missing DATABASE_URL or BETTER_AUTH_SECRET refuses to
+// start (`@mend/domain/development-defaults`).
+process.env.NODE_ENV ??= "development";
+
 // Without a Sealant target the server boots fine but every session launch
 // dies against the SDK's localhost:8080 default — say so before it happens.
 if (!process.env.SEALANT_BASE_URL) {

@@ -195,7 +195,13 @@ describe("the live Socket Mode connection (over @slack/socket-mode)", () => {
         }).pipe(Effect.timeout("3 seconds")),
       );
       expect(warnings).toEqual([
-        { message: ["slack socket: ack not sent"], envelopeId: "rejected-ack" },
+        {
+          message: [
+            "slack socket: ack not sent",
+            expect.objectContaining({ _tag: "SlackApiError", method: "socket.ack" }),
+          ],
+          envelopeId: "rejected-ack",
+        },
       ]);
       expect(peer.received).toEqual([]);
       expect(peer.open()).toBe(0);

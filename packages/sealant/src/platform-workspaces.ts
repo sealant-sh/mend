@@ -1,4 +1,4 @@
-import { untraced } from "@mend/telemetry";
+import { logFailure, untraced } from "@mend/telemetry";
 import type {
   WorkspaceBind,
   WorkspaceBindOptions,
@@ -198,7 +198,13 @@ export const makeWorkspaces = (call: PlatformCall): SealantWorkspacesShape => {
           if (watch === undefined) return Effect.as(waitReady, created);
           return Effect.gen(function* () {
             const watcher = yield* Effect.forkChild(
-              watch(workspace.id).pipe(withSealantRequestPriority("normal"), untraced),
+              watch(workspace.id).pipe(
+                withSealantRequestPriority("normal"),
+                untraced,
+                logFailure("sealant: a workspace's provisioning watch failed", {
+                  workspaceId: workspace.id,
+                }),
+              ),
             );
             yield* waitReady.pipe(Effect.ensuring(Fiber.interrupt(watcher)));
             return created;

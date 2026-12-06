@@ -6,7 +6,7 @@ import {
 } from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
 import { SLACK_LINKED_MENTION_JOB, SlackLinkedMentionJob } from "@mend/domain/workbench";
-import { JobRunner } from "@mend/jobs";
+import { JobRunner, type JobWorkerError } from "@mend/jobs";
 import { SLACK_TOKEN_REFUSALS } from "@mend/slack/client";
 import { SlackSocket } from "@mend/slack/socket";
 import { SecretCipher } from "@mend/store";
@@ -147,16 +147,19 @@ const decodeLinkedMention = Schema.decodeUnknownEffect(SlackLinkedMentionJob);
  * The mention that waited for its author to link (the confirm route enqueues it, once per code).
  * A payload that does not decode is a defect, and the job, like a claimed event, is not retried.
  */
-export const SlackLinkedMentionWorkerLayer: Layer.Layer<never, never, JobRunner | SlackRunner> =
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      const jobs = yield* JobRunner;
-      const runner = yield* SlackRunner;
-      yield* jobs.work(SLACK_LINKED_MENTION_JOB, (payload) =>
-        decodeLinkedMention(payload).pipe(Effect.flatMap(runner.runLinked), Effect.orDie),
-      );
-    }),
-  );
+export const SlackLinkedMentionWorkerLayer: Layer.Layer<
+  never,
+  JobWorkerError,
+  JobRunner | SlackRunner
+> = Layer.effectDiscard(
+  Effect.gen(function* () {
+    const jobs = yield* JobRunner;
+    const runner = yield* SlackRunner;
+    yield* jobs.work(SLACK_LINKED_MENTION_JOB, (payload) =>
+      decodeLinkedMention(payload).pipe(Effect.flatMap(runner.runLinked)),
+    );
+  }),
+);
 
 /** The worker's Slack sockets, the reconcile loop and the claim sweep. */
 export const SlackSocketsLayer: Layer.Layer<

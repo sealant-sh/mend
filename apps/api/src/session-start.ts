@@ -462,10 +462,9 @@ const make: Effect.Effect<
         trace: "link",
       });
     }).pipe(
-      Effect.catchCause((cause) =>
-        Effect.annotateLogs(Effect.logWarning("auto-name enqueue failed; continuing"), {
+      Effect.catch((error) =>
+        Effect.annotateLogs(Effect.logWarning("auto-name enqueue failed; continuing", error), {
           sessionId: session.id,
-          cause: String(cause),
         }),
       ),
       Effect.asVoid,

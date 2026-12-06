@@ -22,6 +22,7 @@ import { SessionId, ViewerConnectionId } from "@mend/domain";
 import { SCREEN_LIMITS, type ScreenLogBody, screenHolderOf } from "@mend/domain/workbench";
 import { requestOpened } from "@mend/network/http-observation";
 import { type ScreenControlAnswer, Screens, type ViewerBytes, type WatchEnd } from "@mend/sessions";
+import { logFailure } from "@mend/telemetry";
 import { type Cause, Duration, Effect, Queue, Semaphore } from "effect";
 import { HttpRouter, type HttpServerRequest, HttpServerResponse } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
@@ -294,6 +295,7 @@ export const makeScreenSocketRoutes = (timing: ScreenSocketTiming) =>
                     message: "screens: the viewer's input stream ended with an error",
                   }),
                   Effect.ensuring(Queue.end(inbound)),
+                  logFailure("screens: the viewer's input stream died"),
                 ),
               );
               const bytes: ViewerBytes = {

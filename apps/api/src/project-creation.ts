@@ -222,11 +222,12 @@ export const sweepUnsettledRepositories = Effect.fn("mend.project.sweep_unsettle
       const { storePath } = repository;
       const row = yield* projects.storeClaimed(storePath).pipe(
         Effect.map((claimed) => (claimed ? ("registered" as const) : ("absent" as const))),
-        Effect.catchCause((cause) =>
+        Effect.catch((error) =>
           Effect.as(
-            Effect.logWarning("project creation: an unsettled repository's row was not read").pipe(
-              Effect.annotateLogs({ storePath, cause: String(cause) }),
-            ),
+            Effect.logWarning(
+              "project creation: an unsettled repository's row was not read",
+              error,
+            ).pipe(Effect.annotateLogs({ storePath })),
             "unknown" as const,
           ),
         ),

@@ -10,6 +10,7 @@ import { ServiceId } from "@mend/domain";
 import { requestOpened } from "@mend/network/http-observation";
 import { asSealantUser, withSealantRequestPriority, type ForwardIssueReason } from "@mend/sealant";
 import { ForwardAdapter, portTarget, ServiceHost } from "@mend/sessions";
+import { logFailure } from "@mend/telemetry";
 import { type Cause, Effect, Option, Queue, Semaphore } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
@@ -231,6 +232,8 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
                   Effect.sync(() => lifetime.abort()).pipe(Effect.andThen(Queue.end(inbound))),
                 ),
                 Effect.ignore({ log: "Warn", message: "service tunnel: pull failed; skipped" }),
+                // `ignore` leaves a defect; it ends the pull, and the log says why.
+                logFailure("service tunnel: the client-to-workspace pull died"),
               ),
             );
 
@@ -278,6 +281,7 @@ export const ServiceTunnelRoutes = HttpRouter.use((router) =>
                   log: "Debug",
                   message: "service tunnel: the workspace-to-client copy ended with an error",
                 }),
+                logFailure("service tunnel: the workspace-to-client copy died"),
               ),
             );
 

@@ -1,6 +1,7 @@
 import { IncomingMessage } from "node:http";
 
 import * as NodeHttpServerRequest from "@effect/platform-node/NodeHttpServerRequest";
+import { logFailure } from "@mend/telemetry";
 import { Cause, Clock, Duration, Effect, Layer, Redacted, Stream } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
@@ -35,12 +36,10 @@ export const AssetRouteLayer: Layer.Layer<never, never, HttpRouter.HttpRouter | 
             NodeHttpServerRequest.toServerResponse(request).destroy();
         };
         let taken = yield* Clock.currentTimeMillis;
-        yield* Effect.forkScoped(
-          Effect.gen(function* () {
-            while ((yield* Clock.currentTimeMillis) - taken < stall) yield* Effect.sleep(stall / 4);
-            reset();
-          }),
-        );
+        yield* Effect.gen(function* () {
+          while ((yield* Clock.currentTimeMillis) - taken < stall) yield* Effect.sleep(stall / 4);
+          reset();
+        }).pipe(logFailure("t3 gateway: an asset's stall watch failed"), Effect.forkScoped);
         return HttpServerResponse.stream(
           asset.body.pipe(
             Stream.tap(() =>
@@ -53,8 +52,16 @@ export const AssetRouteLayer: Layer.Layer<never, never, HttpRouter.HttpRouter | 
           { status: asset.status, headers: asset.headers },
         );
       }).pipe(
+        // Outside, every failure reads as the same opaque 404; a defect is a bug, so it is logged
+        // first. A typed failure (no such asset, upstream refused) is the 404 it reads as.
         Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed(notFound()),
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Cause.hasDies(cause)
+              ? Effect.logError("t3 gateway: an asset request died", cause).pipe(
+                  Effect.as(notFound()),
+                )
+              : Effect.succeed(notFound()),
         ),
       );
       return HttpRouter.add("GET", `${ASSET_ROUTE_PREFIX}/*`, handler);

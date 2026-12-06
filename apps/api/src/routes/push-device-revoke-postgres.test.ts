@@ -25,6 +25,7 @@ import { SqlClient } from "effect/sql";
 import type { SqlError } from "effect/sql/SqlError";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
+import { ExposureConfig } from "../exposure.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer, DevicesHandlers } from "./api-live.ts";
 import { DevicePairingHandlers } from "./devices.ts";
@@ -80,7 +81,7 @@ const query = <A>(statement: (sql: SqlClient.SqlClient) => Effect.Effect<A, SqlE
 const api = HttpApiBuilder.layer(
   HttpApi.make("mend").add(userDevicesGroup).add(pairGroup).add(devicesGroup).prefix("/api"),
 ).pipe(
-  Layer.provide(DevicePairingHandlers),
+  Layer.provide(DevicePairingHandlers.pipe(Layer.provide(ExposureConfig.layerTest))),
   Layer.provide(DevicesHandlers),
   Layer.provide(AuthMiddlewareLayer),
   Layer.provide(HttpServer.layerServices),

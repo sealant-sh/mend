@@ -253,9 +253,7 @@ const sweep = (parent: string, own: string, owner: Awaited<ReturnType<typeof raw
         kept++;
         continue;
       }
-      yield* Effect.tryPromise(() =>
-        fs.promises.rm(join(parent, name), { recursive: true, force: true }),
-      );
+      yield* io(() => fs.promises.rm(join(parent, name), { recursive: true, force: true }));
       yield* io(() => fs.promises.rm(join(parent, `${name}.sock`), { force: true }));
     }
     if (kept > 0)

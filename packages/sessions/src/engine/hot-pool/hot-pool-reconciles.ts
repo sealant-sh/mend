@@ -470,8 +470,11 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
           leavingBoatAccounts.set(boatAccountId, leaving);
           held.add(boatAccountId);
           const found = yield* organizationProjects;
+          // One pass per project, each reading the database and asking sealant about its pool:
+          // eight at once keeps an organization with many projects inside the database pool and
+          // sealant's request budget, and still drains well within the key change's wait.
           yield* Effect.forEach(found, (project) => settledHotReconcile(project.id), {
-            concurrency: "unbounded",
+            concurrency: 8,
             discard: true,
           }).pipe(Effect.timeoutOption(within));
           // Read from the pool itself, not from passes: one still waiting behind an earlier

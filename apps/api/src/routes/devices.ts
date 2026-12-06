@@ -32,13 +32,14 @@ import {
   clientAddressOf,
   inCidr,
   NetworkConfig,
-  trustedProxyCidrs,
   type PublicNetwork,
   type PublicOrigin,
 } from "@mend/network";
 import { Clock, Effect, Layer, Option } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
+
+import { ExposureConfig } from "../exposure.ts";
 
 /**
  * Device pairing: the operator mints a code on a machine they are signed in on,
@@ -230,11 +231,12 @@ export const configuredOriginForRequest = (
 const devicePairingGroups = Effect.gen(function* () {
   const devices = yield* DevicesRepo;
   const network = yield* NetworkConfig;
+  // Read once at start (`ExposureConfig`), not per request.
+  const trusted = (yield* ExposureConfig).trustedProxies;
 
   /** Who this unauthenticated request is, for rate-limiting purposes. */
   const requestAddress = Effect.gen(function* () {
     const request = yield* HttpServerRequest.HttpServerRequest;
-    const trusted = yield* trustedProxyCidrs.pipe(Effect.orDie);
     return claimAddress(
       Option.getOrUndefined(request.remoteAddress),
       request.headers["x-forwarded-for"],
@@ -329,7 +331,6 @@ const devicePairingGroups = Effect.gen(function* () {
     handlers.handle("claim", ({ payload }) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
-        const trusted = yield* trustedProxyCidrs.pipe(Effect.orDie);
         const address = claimAddress(
           Option.getOrUndefined(request.remoteAddress),
           request.headers["x-forwarded-for"],

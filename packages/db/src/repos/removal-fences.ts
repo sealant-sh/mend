@@ -1,6 +1,7 @@
 import { PgClient } from "@effect/sql-pg";
 import { type ProjectId, SessionId, type WorktreeId } from "@mend/domain";
 import { HistoryAdmissionRefusedError, type StoppedRemoval } from "@mend/domain/workbench";
+import { logFailure } from "@mend/telemetry";
 import { Effect, Fiber, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -592,6 +593,8 @@ export const whileAdmittedOrRefused = <A, E, R>(
               Effect.sleep(REMOVAL_FENCE_RENEW_EVERY).pipe(
                 Effect.andThen(fences.renewAdmission(id)),
               ),
+            ).pipe(
+              logFailure("removal fence: an admission's renewal stopped", { admissionId: id }),
             ),
           ),
         );

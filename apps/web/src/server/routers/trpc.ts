@@ -6,7 +6,7 @@ import superjson from "superjson";
 
 import { ApiRefusal } from "../api/errors.ts";
 import type { TrpcContext } from "../api/index.ts";
-import { runSync } from "../api/run.ts";
+import { runPromise } from "../api/run.ts";
 
 /**
  * tRPC init for the web tier. superjson carries the contract's Type side to
@@ -41,7 +41,7 @@ export const router = t.router;
  */
 const traced = t.middleware(async ({ ctx, path, type, next }) => {
   const parent = callerSpanOf(HttpHeaders.fromInput(ctx.headers));
-  const span = runSync(
+  const span = await runPromise(
     Effect.makeSpan(`mend.web.${path}`, {
       kind: "server",
       ...(parent === undefined ? {} : { parent }),
@@ -49,7 +49,10 @@ const traced = t.middleware(async ({ ctx, path, type, next }) => {
     }),
   );
   const result = await next({ ctx: { ...ctx, procedure: { span, path } } });
-  span.end(runSync(Clock.currentTimeNanos), result.ok ? Exit.void : Exit.fail(result.error));
+  span.end(
+    await runPromise(Clock.currentTimeNanos),
+    result.ok ? Exit.void : Exit.fail(result.error),
+  );
   return result;
 });
 

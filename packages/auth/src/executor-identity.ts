@@ -2,6 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createServer } from "node:https";
 import { isIP } from "node:net";
 
+import { DatabaseUrl } from "@mend/domain/development-defaults";
 import { SecretCipher } from "@mend/store";
 import { fromNodeHeaders } from "better-auth/node";
 import { Config, Context, Effect, FiberSet, Layer, Redacted, Schema } from "effect";
@@ -47,9 +48,7 @@ export class ExecutorIdentity extends Context.Service<
       ExecutorIdentity,
       Effect.gen(function* () {
         const cipher = yield* SecretCipher;
-        const databaseUrl = yield* Config.Redacted("DATABASE_URL").pipe(
-          Config.withDefault(Redacted.make("postgres://mend:mend@localhost:5434/mend")),
-        );
+        const databaseUrl = yield* DatabaseUrl;
         const host = yield* Config.String("MEND_EXECUTOR_CALLBACK_HOST").pipe(
           Config.withDefault(""),
         );

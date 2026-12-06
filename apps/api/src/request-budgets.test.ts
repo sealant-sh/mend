@@ -23,6 +23,7 @@ import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { afterEach, describe, expect } from "vitest";
 
 import { DEFAULT_BUDGET_LIMITS, makeBudgets, type BudgetLimits } from "./budgets.ts";
+import { ExposureConfig } from "./exposure.ts";
 import { apiMiddleware } from "./http-middleware.ts";
 import { RemovalFenceLayer } from "./removal-refusal.ts";
 import {
@@ -361,7 +362,7 @@ describe("bodies are bounded before they are decoded", () => {
         const routes = HttpApiBuilder.layer(
           HttpApi.make("mend").add(cliAuthGroup).prefix("/api"),
         ).pipe(
-          Layer.provide(DevicePairingHandlers),
+          Layer.provide(DevicePairingHandlers.pipe(Layer.provide(ExposureConfig.layerTest))),
           // DevicePairingHandlers also assembles protected endpoints; this unauthenticated route never
           // uses their middleware. Any unexpected protected request is refused.
           Layer.provide(Layer.succeed(AuthMiddleware, () => Effect.fail(new Unauthorized()))),

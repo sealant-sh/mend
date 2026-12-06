@@ -1,5 +1,5 @@
 import { PgClient } from "@effect/sql-pg";
-import { Effect, Layer, PubSub, Ref, Schedule, Schema, Stream } from "effect";
+import { Cause, Effect, Layer, PubSub, Ref, Schedule, Schema, Stream } from "effect";
 import * as Context from "effect/Context";
 import type * as Scope from "effect/Scope";
 
@@ -109,10 +109,11 @@ export const makeEventBus = <E, R>(
         yield* pumpEvents(publish, payloads);
       }),
     ).pipe(
-      Effect.catchCause((cause) =>
-        Effect.logWarning("the events listen connection ended; reconnecting").pipe(
-          Effect.annotateLogs({ cause: String(cause) }),
-        ),
+      // The reconnect loop is a supervision boundary: any failure of the connection is logged
+      // whole and the loop reconnects; an interrupt is the process stopping, and stops it.
+      Effect.catchCauseIf(
+        (cause) => !Cause.hasInterruptsOnly(cause),
+        (cause) => Effect.logWarning("the events listen connection ended; reconnecting", cause),
       ),
       Effect.andThen(
         Effect.gen(function* () {

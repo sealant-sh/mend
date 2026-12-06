@@ -18,7 +18,7 @@ import type {
   SealantFeatures,
   WorkspaceProcessUserCapability,
 } from "@sealant/sdk";
-import { Clock, Duration, Effect, Layer, Option } from "effect";
+import { Cache, Clock, Duration, Effect, Equal, Exit, Hash, Layer, Option } from "effect";
 
 import { SealantClients, type SealantPlatformServices } from "./client.ts";
 import { SealantPlatformError } from "./errors.ts";
@@ -177,6 +177,48 @@ export const heldHomeOf = (
 const IMAGE_ANSWER_MS = 24 * 60 * 60_000;
 const UNKNOWN_IMAGE_ANSWER_MS = 10 * 60_000;
 const IMAGE_ANSWERS = 512;
+/** How many accounts' person bindings are kept; one evicted is asked again, which sealant answers the same. */
+const PERSON_BINDINGS = 4096;
+
+/** An image question, the same question for one owner and one image key whatever its options. */
+class ImageQuestion implements Equal.Equal {
+  readonly ownerUserId: string;
+  readonly imageKey: string;
+  readonly options: CreateOptions;
+  constructor(ownerUserId: string, imageKey: string, options: CreateOptions) {
+    this.ownerUserId = ownerUserId;
+    this.imageKey = imageKey;
+    this.options = options;
+  }
+  [Equal.symbol](that: Equal.Equal): boolean {
+    return (
+      that instanceof ImageQuestion &&
+      that.ownerUserId === this.ownerUserId &&
+      that.imageKey === this.imageKey
+    );
+  }
+  [Hash.symbol](): number {
+    return Hash.string(`${this.ownerUserId}\u0000${this.imageKey}`);
+  }
+}
+
+/** An account's person binding, the same question for one account whatever its uid and home. */
+class PersonBindingQuestion implements Equal.Equal {
+  readonly accountId: string;
+  readonly uid: number;
+  readonly home: string;
+  constructor(accountId: string, uid: number, home: string) {
+    this.accountId = accountId;
+    this.uid = uid;
+    this.home = home;
+  }
+  [Equal.symbol](that: Equal.Equal): boolean {
+    return that instanceof PersonBindingQuestion && that.accountId === this.accountId;
+  }
+  [Hash.symbol](): number {
+    return Hash.string(this.accountId);
+  }
+}
 
 /** How long the control plane's answer about itself is kept: an upgrade is seen within it. */
 const CONTROL_PLANE_ANSWER_MS = 5 * 60_000;
@@ -244,10 +286,30 @@ export const PersonLayoutPlatformLayer: Layer.Layer<
     const sealantRuns = yield* SealantRuns;
     /**
      * sealant's answer per image key, kept (sealant: "call `inspectImage` only for a key you have not
-     * seen"): at most one call per image while the answer lasts, and Mend's own record of what
-     * a prepare found wins over it from the first launch on (decision 1).
+     * seen"): at most one call per image while the answer lasts, concurrent asks for one image
+     * share that call, and Mend's own record of what a prepare found wins over it from the first
+     * launch on (decision 1). An unknown answer is asked again sooner than a known one.
      */
-    const answers = new Map<string, { readonly report: ImageLayoutReport; readonly at: number }>();
+    const answers = yield* Cache.makeWith(
+      (question: ImageQuestion) =>
+        clients.inspectImage(question.ownerUserId, question.options).pipe(
+          Effect.map(imageLayoutReportOf),
+          // Unknown, never a refusal: the launch runs shared and its prepare records the answer.
+          Effect.catch((error) =>
+            Effect.logWarning("person layout: the image's capability was not read").pipe(
+              Effect.annotateLogs({ message: error.message }),
+              Effect.as(UNKNOWN_IMAGE_REPORT),
+            ),
+          ),
+        ),
+      {
+        capacity: IMAGE_ANSWERS,
+        timeToLive: (exit) =>
+          Exit.isSuccess(exit) && exit.value.person !== null
+            ? IMAGE_ANSWER_MS
+            : UNKNOWN_IMAGE_ANSWER_MS,
+      },
+    );
 
     const imageReport = Effect.fnUntraced(function* (input: {
       readonly ownerUserId: string;
@@ -266,36 +328,57 @@ export const PersonLayoutPlatformLayer: Layer.Layer<
         Effect.option,
       );
       if (Option.isNone(imageKey)) return UNKNOWN_IMAGE_REPORT;
-      const key = `${input.ownerUserId}\u0000${imageKey.value}`;
-      const now = yield* Clock.currentTimeMillis;
-      const known = answers.get(key);
-      if (
-        known !== undefined &&
-        now - known.at < (known.report.person === null ? UNKNOWN_IMAGE_ANSWER_MS : IMAGE_ANSWER_MS)
-      ) {
-        return known.report;
-      }
-      const report = yield* clients.inspectImage(input.ownerUserId, options).pipe(
-        Effect.map(imageLayoutReportOf),
-        // Unknown, never a refusal: the launch runs shared and its prepare records the answer.
-        Effect.catch((error) =>
-          Effect.logWarning("person layout: the image's capability was not read").pipe(
-            Effect.annotateLogs({ message: error.message }),
-            Effect.as(UNKNOWN_IMAGE_REPORT),
-          ),
-        ),
+      return yield* Cache.get(
+        answers,
+        new ImageQuestion(input.ownerUserId, imageKey.value, options),
       );
-      answers.delete(key);
-      if (answers.size >= IMAGE_ANSWERS) {
-        const oldest = answers.keys().next();
-        if (oldest.done !== true) answers.delete(oldest.value);
-      }
-      answers.set(key, { report, at: now });
-      return report;
     });
 
-    /** Each account's person binding as sealant answered it: kept once made, a refusal a while. */
-    const bindings = new Map<string, { readonly bound: boolean; readonly until: number }>();
+    /**
+     * Each account's person binding as sealant answered it: kept once made, a refusal a while, an
+     * unanswered ask not at all. Concurrent asks for one account share one call.
+     */
+    const bindings = yield* Cache.makeWith(
+      (person: PersonBindingQuestion) =>
+        clients
+          .bindPerson(person.accountId, {
+            id: person.accountId,
+            uid: person.uid,
+            home: person.home,
+          })
+          .pipe(
+            Effect.timeoutOrElse({
+              duration: SSH_USER_CALL_TIMEOUT,
+              orElse: () => Effect.succeed("unanswered" as const),
+            }),
+            Effect.catch((error) =>
+              Effect.logWarning("person layout: the person binding was not made").pipe(
+                Effect.annotateLogs({ accountId: person.accountId, message: error.message }),
+                Effect.as("unanswered" as const),
+              ),
+            ),
+            Effect.tap((bound) =>
+              bound === "refused"
+                ? // sealant holds another binding for them, or their uid is another user's: an
+                  // operator must look (docs/adr/0016). Asked again in a while, never overwritten.
+                  Effect.logWarning(
+                    "person layout: sealant refused the person binding: Remote-SSH stays root",
+                  ).pipe(Effect.annotateLogs({ accountId: person.accountId }))
+                : Effect.void,
+            ),
+          ),
+      {
+        capacity: PERSON_BINDINGS,
+        timeToLive: (exit) =>
+          Exit.isFailure(exit)
+            ? Duration.zero
+            : exit.value === "bound"
+              ? Duration.infinity
+              : exit.value === "refused"
+                ? BINDING_REFUSED_MS
+                : Duration.zero,
+      },
+    );
 
     let controlPlane: {
       readonly obstacle: string | null;
@@ -344,42 +427,11 @@ export const PersonLayoutPlatformLayer: Layer.Layer<
           const answer = yield* controlPlaneAnswer;
           if (answer.sshUser !== true) return "not-taken" as const;
           if (answer.personBinding !== true) return "unbound" as const;
-          const now = yield* Clock.currentTimeMillis;
-          const known = bindings.get(person.accountId);
-          if (known !== undefined && (known.bound || now < known.until)) {
-            return known.bound ? ("yes" as const) : ("unbound" as const);
-          }
-          const bound = yield* clients
-            .bindPerson(person.accountId, {
-              id: person.accountId,
-              uid: person.uid,
-              home: person.home,
-            })
-            .pipe(
-              Effect.timeoutOrElse({
-                duration: SSH_USER_CALL_TIMEOUT,
-                orElse: () => Effect.succeed("unanswered" as const),
-              }),
-              Effect.catch((error) =>
-                Effect.logWarning("person layout: the person binding was not made").pipe(
-                  Effect.annotateLogs({ accountId: person.accountId, message: error.message }),
-                  Effect.as("unanswered" as const),
-                ),
-              ),
-            );
-          if (bound === "bound") {
-            bindings.set(person.accountId, { bound: true, until: Number.POSITIVE_INFINITY });
-            return "yes" as const;
-          }
-          if (bound === "refused") {
-            // sealant holds another binding for them, or their uid is another user's: an operator
-            // must look (docs/adr/0016). Asked again in a while, never overwritten.
-            yield* Effect.logWarning(
-              "person layout: sealant refused the person binding: Remote-SSH stays root",
-            ).pipe(Effect.annotateLogs({ accountId: person.accountId }));
-            bindings.set(person.accountId, { bound: false, until: now + BINDING_REFUSED_MS });
-          }
-          return "unbound" as const;
+          const bound = yield* Cache.get(
+            bindings,
+            new PersonBindingQuestion(person.accountId, person.uid, person.home),
+          );
+          return bound === "bound" ? ("yes" as const) : ("unbound" as const);
         }).pipe(Effect.withSpan("PersonLayoutPlatform.sshAsOwnerFor")),
       // `workspace.sshAsRoot` (sealant#348), only where sealant said it takes a user.
       sshAsRoot: (workspace) =>

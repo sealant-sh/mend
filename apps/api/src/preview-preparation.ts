@@ -22,9 +22,8 @@ import {
 } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
 import { WorktreeReads, ChangeActions, ServiceActions } from "@mend/sessions";
-import { logFailureByName, quietWhenIdle, survivePass } from "@mend/telemetry";
+import { logFailure, logFailureByName, quietWhenIdle, survivePass } from "@mend/telemetry";
 import {
-  Cause,
   Clock,
   Deferred,
   Duration,
@@ -224,12 +223,10 @@ export const makePreviewPreparation = (options: PreviewPreparationOptions = {}) 
         if (turn === undefined) continue;
         const claim = yield* preparations.claim(turnId, leaseMs);
         if (claim === null) continue;
+        // One turn's failure, or a bug it hit, is logged and the next turn is still decided; an
+        // interrupt stops the look.
         yield* prepare(session, turn, claim).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("preview preparation: the turn was not decided").pipe(
-              Effect.annotateLogs({ sessionId, turnId, cause: Cause.pretty(cause) }),
-            ),
-          ),
+          survivePass("preview preparation: the turn was not decided", { sessionId, turnId }),
         );
       }
     });
@@ -258,11 +255,7 @@ export const previewPreparation = (
         }
         looking.add(sessionId);
         return preparer.consider(SessionId.make(sessionId)).pipe(
-          Effect.catchCause((cause) =>
-            Effect.logWarning("preview preparation: session look failed").pipe(
-              Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
-            ),
-          ),
+          survivePass("preview preparation: session look failed", { sessionId }),
           Effect.ensuring(
             Effect.suspend(() => {
               looking.delete(sessionId);
@@ -289,18 +282,11 @@ export const previewPreparation = (
           Effect.flatMap((event) =>
             event.type === "agent-conversation" ? look(event.sessionId) : Effect.void,
           ),
-          Effect.catchCause((cause) =>
-            Effect.logWarning("preview preparation: event handling failed").pipe(
-              Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-            ),
-          ),
+          survivePass("preview preparation: event handling failed"),
         ),
       ),
-      Effect.catchCause((cause) =>
-        Effect.logWarning("preview preparation: listen stream ended").pipe(
-          Effect.annotateLogs({ cause: Cause.pretty(cause) }),
-        ),
-      ),
+      // Stopping the server interrupts the listen; only a stream that failed is worth a line.
+      logFailure("preview preparation: listen stream ended"),
       Effect.forkScoped,
     );
   });

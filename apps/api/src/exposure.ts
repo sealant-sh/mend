@@ -96,8 +96,22 @@ export class ExposureConfig extends Context.Service<
     readonly gateWith: (tenancyGate: ReadonlyArray<GateOutcome>) => ReadonlyArray<ExposureOutcome>;
     /** The t3code gateway as configured, when it is enabled: what `/api/machine` reports. */
     readonly t3Gateway: T3GatewayFacts | undefined;
+    /**
+     * `MEND_TRUSTED_PROXIES` as read at start: the hops whose `x-forwarded-for` entries a request's
+     * client address is read through.
+     */
+    readonly trustedProxies: ReadonlyArray<string>;
   }
 >()("@mend/api/ExposureConfig") {
+  /** A loopback server with nothing open, no gateway and no trusted proxies: for route tests. */
+  static readonly layerTest: Layer.Layer<ExposureConfig> = Layer.succeed(ExposureConfig, {
+    exposure: "loopback",
+    gate: Effect.succeed([]),
+    gateWith: () => [],
+    t3Gateway: undefined,
+    trustedProxies: [],
+  });
+
   static readonly layer: Layer.Layer<
     ExposureConfig,
     ExposureRefused | Config.ConfigError,
@@ -216,6 +230,7 @@ export class ExposureConfig extends Context.Service<
         t3Gateway: t3Gateway
           ? { url: t3GatewayUrl ?? null, published: t3GatewayPublished ?? null }
           : undefined,
+        trustedProxies: posture.trustedProxies,
       };
     }),
   );

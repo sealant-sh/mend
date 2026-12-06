@@ -1,5 +1,5 @@
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
-import { Context, Effect, Exit, Scope } from "effect";
+import { Context, Effect, Exit, References, Scope } from "effect";
 
 import { capturedServices } from "./captured-services.ts";
 
@@ -26,6 +26,26 @@ describe("capturedServices", () => {
       // `Effect.context` would carry `capturing` in, and the release would wait for it to close.
       expect(released).toEqual(["work"]);
       yield* Scope.close(capturing, Exit.void);
+    }),
+  );
+
+  it.effect("leaves the caller's parent span and log annotations in place", () =>
+    Effect.gen(function* () {
+      const captured = yield* capturedServices<Greeting>().pipe(
+        Effect.provideService(Greeting, { text: "hello" }),
+        Effect.annotateLogs({ owner: "capturer" }),
+        Effect.withSpan("capturer"),
+      );
+      const seen = yield* Effect.gen(function* () {
+        const span = yield* Effect.currentSpan;
+        const annotations = yield* References.CurrentLogAnnotations;
+        return { span: span.name, annotations, text: (yield* Greeting).text };
+      }).pipe(
+        Effect.provideContext(captured),
+        Effect.annotateLogs({ owner: "caller" }),
+        Effect.withSpan("caller"),
+      );
+      expect(seen).toEqual({ span: "caller", annotations: { owner: "caller" }, text: "hello" });
     }),
   );
 });

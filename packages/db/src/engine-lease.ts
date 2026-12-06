@@ -1,5 +1,7 @@
 import { PgClient, PgConnection } from "@effect/sql-pg";
+import { logFailure } from "@mend/telemetry";
 import {
+  Cause,
   Config,
   Context,
   Duration,
@@ -41,6 +43,9 @@ const HELD_MESSAGE =
 
 const LOST_MESSAGE =
   "This Mend server lost its database's engine lock, and another server's engine holds it now. This server stops so that only one engine runs its sessions.";
+
+const WATCH_FAILED_MESSAGE =
+  "This Mend server could no longer check that it holds its database's engine lock. It stops, as if the lock were lost, so that two engines never run the same sessions.";
 
 /**
  * What the process does once it has lost the lock to another engine: it must stop, since that
@@ -182,13 +187,28 @@ const make: Effect.Effect<
     return "held" as const;
   });
 
-  yield* Effect.sleep(heartbeat).pipe(
+  // Watches the lock until it is lost. A watch that breaks (a bug, a failure no retry covers) can
+  // no longer say whether this server holds the lock, so it fails safe as if the lock were lost:
+  // a quiet dead watch would let a second engine take the database while this one ran on.
+  const watch = Effect.sleep(heartbeat).pipe(
     Effect.andThen(check),
     Effect.repeat({ while: (state) => state === "held" }),
-    Effect.flatMap(() => {
-      const error = new EngineLeaseLostError({ message: LOST_MESSAGE });
-      return Effect.logError(`engine lease: ${LOST_MESSAGE}`).pipe(Effect.andThen(onLost(error)));
-    }),
+    Effect.as(LOST_MESSAGE),
+    Effect.catchCauseIf(
+      (cause) => !Cause.hasInterruptsOnly(cause),
+      (cause) =>
+        Effect.logError("engine lease: the lock's watch failed", cause).pipe(
+          Effect.as(WATCH_FAILED_MESSAGE),
+        ),
+    ),
+  );
+  yield* watch.pipe(
+    Effect.flatMap((message) =>
+      Effect.logError(`engine lease: ${message}`).pipe(
+        Effect.andThen(onLost(new EngineLeaseLostError({ message }))),
+      ),
+    ),
+    logFailure("engine lease: stopping after the lock was lost failed"),
     Effect.forkScoped,
   );
   return EngineLease.of({ key: ENGINE_LEASE_KEY });
