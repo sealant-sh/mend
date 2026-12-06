@@ -6,10 +6,11 @@ import { DEFAULT_MESSAGE_SETTINGS, DEFAULT_SETTLE_SETTINGS } from "@mend/domain/
 import { AgentLogins, DEFAULT_AGENT_LOGINS } from "@mend/domain/workbench";
 import { SealantClients } from "@mend/sealant";
 import { SecretCipher } from "@mend/store";
-import { Effect, Layer, ManagedRuntime, Option } from "effect";
+import { it } from "@mend/test-ci/effect-vitest";
+import { Effect, Layer, Option } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { describe, expect, it } from "vitest";
+import { describe, expect } from "vitest";
 
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AccountsHandlers, AuthMiddlewareLayer } from "./api-live.ts";
@@ -83,72 +84,63 @@ const world = () => {
         }),
     }),
   );
-  const call = async (
-    as: string,
-    method: "GET" | "PUT",
-    body?: unknown,
-  ): Promise<{ readonly status: number; readonly body: unknown }> => {
+  const call = Effect.fn(function* (as: string, method: "GET" | "PUT", body?: unknown) {
     const apiLayer = HttpApiBuilder.layer(AccountsApi).pipe(
       Layer.provide(AccountsHandlers),
       Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),
     );
-    const runtime = ManagedRuntime.make(dependencies);
+    const context = yield* Layer.build(dependencies);
     const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
-    try {
-      const context = await runtime.runPromise(
-        Effect.context<
-          | SealantClients
-          | UserEvents
-          | UserAgentLoginsRepo
-          | MessageSettingsRepo
-          | SettleSettingsRepo
-          | GithubLoginsRepo
-          | SecretCipher
-        >(),
-      );
-      const response = await handler(
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const response = yield* Effect.promise(() =>
+      handler(
         new Request("http://api.internal/api/me/agent-logins", {
           method,
           headers: { authorization: `Bearer ${as}`, "content-type": "application/json" },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         }),
         context,
-      );
-      const text = await response.text();
-      return { status: response.status, body: text === "" ? null : JSON.parse(text) };
-    } finally {
-      await dispose();
-      await runtime.dispose();
-    }
-  };
+      ),
+    );
+    const text = yield* Effect.promise(() => response.text());
+    return { status: response.status, body: text === "" ? null : JSON.parse(text) };
+  });
   return { saved, changed, call };
 };
 
 describe("/api/me/agent-logins", () => {
-  it("answers every login before anything is saved", async () => {
-    const { call } = world();
-    const read = await call("anna", "GET");
-    expect(read.status).toBe(200);
-    expect(read.body).toEqual({ selectedOnly: false });
-  });
+  it.effect("answers every login before anything is saved", () =>
+    Effect.gen(function* () {
+      const { call } = world();
+      const read = yield* call("anna", "GET");
+      expect(read.status).toBe(200);
+      expect(read.body).toEqual({ selectedOnly: false });
+    }),
+  );
 
-  it("saves the setting for the signed-in account only, and tells its screens", async () => {
-    const { saved, changed, call } = world();
-    const written = await call("anna", "PUT", { selectedOnly: true });
-    expect(written.status).toBe(200);
-    expect(written.body).toEqual({ selectedOnly: true });
-    expect([...saved.keys()]).toEqual(["anna"]);
-    expect(changed).toEqual(["anna:accounts"]);
-    expect((await call("anna", "GET")).body).toEqual({ selectedOnly: true });
-    expect((await call("ben", "GET")).body).toEqual({ selectedOnly: false });
-  });
+  it.effect("saves the setting for the signed-in account only, and tells its screens", () =>
+    Effect.gen(function* () {
+      const { saved, changed, call } = world();
+      const written = yield* call("anna", "PUT", { selectedOnly: true });
+      expect(written.status).toBe(200);
+      expect(written.body).toEqual({ selectedOnly: true });
+      expect([...saved.keys()]).toEqual(["anna"]);
+      expect(changed).toEqual(["anna:accounts"]);
+      expect((yield* call("anna", "GET")).body).toEqual({ selectedOnly: true });
+      expect((yield* call("ben", "GET")).body).toEqual({ selectedOnly: false });
+    }),
+  );
 
-  it("refuses a setting without its value and a caller who is not signed in, and saves nothing", async () => {
-    const { saved, call } = world();
-    expect((await call("anna", "PUT", {})).status).toBe(400);
-    expect((await call("nobody", "PUT", { selectedOnly: true })).status).toBe(401);
-    expect(saved.size).toBe(0);
-  });
+  it.effect(
+    "refuses a setting without its value and a caller who is not signed in, and saves nothing",
+    () =>
+      Effect.gen(function* () {
+        const { saved, call } = world();
+        expect((yield* call("anna", "PUT", {})).status).toBe(400);
+        expect((yield* call("nobody", "PUT", { selectedOnly: true })).status).toBe(401);
+        expect(saved.size).toBe(0);
+      }),
+  );
 });

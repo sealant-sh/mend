@@ -25,10 +25,11 @@ import { JobEnqueueError, JobRunner, type JobSpec } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { makeFakeSlack, SlackApiError, type FakeSlackWorkspace } from "@mend/slack/client";
 import { SecretCipher, SecretCipherError } from "@mend/store";
-import { Effect, Layer, ManagedRuntime, Option, Redacted, Schema } from "effect";
+import { it, layer } from "@mend/test-ci/effect-vitest";
+import { Effect, Layer, Option, Redacted, Schema } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { afterAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, beforeEach, describe, expect } from "vitest";
 
 import { makeProject } from "../../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "../access.ts";
@@ -364,29 +365,31 @@ const apiLayer = HttpApiBuilder.layer(api).pipe(
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),
 );
-const runtime = ManagedRuntime.make(dependencies);
-const context = await runtime.runPromise(Effect.context<Layer.Success<typeof dependencies>>());
 const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
 
-const call = (
+const call = Effect.fn(function* (
   user: string | null,
   method: string,
   path: string,
   body?: unknown,
   headers: Record<string, string> = {},
-) => {
+) {
+  const context = yield* Effect.context<Layer.Success<typeof dependencies>>();
+
   const sent = new Headers(headers);
   if (user !== null) sent.set("authorization", `Bearer ${user}`);
   if (body !== undefined) sent.set("content-type", "application/json");
-  return handler(
-    new Request(`http://api.internal${path}`, {
-      method,
-      headers: sent,
-      ...(body === undefined ? {} : { body: JSON.stringify(body) }),
-    }),
-    context,
+  return yield* Effect.promise(() =>
+    handler(
+      new Request(`http://api.internal${path}`, {
+        method,
+        headers: sent,
+        ...(body === undefined ? {} : { body: JSON.stringify(body) }),
+      }),
+      context,
+    ),
   );
-};
+});
 
 const connect = (appToken = "xapp-acme", botToken = "xoxb-acme", as = "alice") =>
   call(
@@ -417,7 +420,6 @@ const mintCode = (code: string, slackUserId = "U-carol") =>
 
 afterAll(async () => {
   await dispose();
-  await runtime.dispose();
 });
 
 beforeEach(() => {
@@ -433,448 +435,559 @@ beforeEach(() => {
   sealSequence = 0;
 });
 
-describe("the organization's Slack app (docs/adr/0006)", () => {
-  it("is its owners' alone: a member or an outsider gets 404 and nothing moves", async () => {
-    const attempts = [
-      ["GET", "/api/organization/slack"],
-      ["PUT", "/api/organization/slack", { appToken: "xapp-acme", botToken: "xoxb-acme" }],
-      ["DELETE", "/api/organization/slack"],
-      ["GET", "/api/organization/slack/manifest"],
-      ["GET", "/api/organization/slack/links"],
-    ] as const;
-    for (const user of ["carol", "dave"]) {
-      for (const [method, path, body] of attempts) {
-        const response = await call(user, method, path, body);
-        expect(response.status).toBe(404);
-        await expect(response.json()).resolves.toMatchObject({ id: "slack" });
-      }
-    }
-    expect({ installs: installs.size, audited, slack: slack.calls }).toEqual({
-      installs: 0,
-      audited: [],
-      slack: [],
-    });
-  });
-
-  it("reports missing files:write on connect and checks scopes again when an owner reads the app", async () => {
-    const legacy = await connect("xapp-legacy", "xoxb-legacy");
-    expect(legacy.status).toBe(200);
-    await expect(legacy.json()).resolves.toMatchObject({
-      grantedScopes: ["chat:write", "files:read"],
-    });
-    const viewed = await call("alice", "GET", "/api/organization/slack");
-    expect(viewed.status).toBe(200);
-    await expect(viewed.json()).resolves.toMatchObject({
-      app: { grantedScopes: ["chat:write", "files:read"] },
-    });
-    await connect();
-    const replaced = await call("alice", "GET", "/api/organization/slack");
-    await expect(replaced.json()).resolves.toMatchObject({
-      app: { grantedScopes: expect.arrayContaining(["files:write"]) },
-    });
-  });
-
-  it("checks both tokens with Slack, seals them, and records the origin the owner used", async () => {
-    const response = await connect();
-    expect(response.status).toBe(200);
-    const text = await response.text();
-    expect(JSON.parse(text)).toMatchObject({
-      teamId: "T-acme",
-      teamName: "Acme HQ",
-      appId: "A-acme",
-      botUserId: "U-bot",
-      webOrigin: "https://phone.acme.test",
-      installedByName: "alice",
-      settings: { defaultHarness: "claude", showAgentMessages: true, showDiffs: false },
-    });
-    // Neither token, nor its sealed form, ever comes back.
-    expect(text).not.toContain("xoxb");
-    expect(text).not.toContain("xapp");
-    expect(text).not.toContain("sealed");
-    const stored = installs.get(acme.id);
-    if (stored === undefined) throw new Error("Expected the install to be saved.");
-    const identities = await runtime.runPromise(
+layer(dependencies)("Slack routes", (it) => {
+  describe("the organization's Slack app (docs/adr/0006)", () => {
+    it.effect("is its owners' alone: a member or an outsider gets 404 and nothing moves", () =>
       Effect.gen(function* () {
-        const cipher = yield* SecretCipher;
-        return {
-          appMatches: (yield* cipher.decrypt(stored.sealedAppToken)) === acmeSlack.appToken,
-          botMatches: (yield* cipher.decrypt(stored.sealedBotToken)) === acmeSlack.botToken,
-        };
+        const attempts = [
+          ["GET", "/api/organization/slack"],
+          ["PUT", "/api/organization/slack", { appToken: "xapp-acme", botToken: "xoxb-acme" }],
+          ["DELETE", "/api/organization/slack"],
+          ["GET", "/api/organization/slack/manifest"],
+          ["GET", "/api/organization/slack/links"],
+        ] as const;
+        for (const user of ["carol", "dave"]) {
+          for (const [method, path, body] of attempts) {
+            const response = yield* call(user, method, path, body);
+            expect(response.status).toBe(404);
+            yield* Effect.promise(() =>
+              expect(response.json()).resolves.toMatchObject({ id: "slack" }),
+            );
+          }
+        }
+        expect({ installs: installs.size, audited, slack: slack.calls }).toEqual({
+          installs: 0,
+          audited: [],
+          slack: [],
+        });
       }),
     );
-    expect(identities).toEqual({ appMatches: true, botMatches: true });
-    expect(stored.sealedAppToken).not.toBe(stored.sealedBotToken);
-    expect(audited.map((event) => [event.action, event.subjectType, event.subjectId])).toEqual([
-      ["slack.installed", "slack", "T-acme"],
-    ]);
-  });
 
-  it("never records an origin the configuration does not list", async () => {
-    const response = await call(
-      "alice",
-      "PUT",
-      "/api/organization/slack",
-      { appToken: "xapp-acme", botToken: "xoxb-acme" },
-      { origin: "https://evil.example" },
+    it.effect(
+      "reports missing files:write on connect and checks scopes again when an owner reads the app",
+      () =>
+        Effect.gen(function* () {
+          const legacy = yield* connect("xapp-legacy", "xoxb-legacy");
+          expect(legacy.status).toBe(200);
+          yield* Effect.promise(() =>
+            expect(legacy.json()).resolves.toMatchObject({
+              grantedScopes: ["chat:write", "files:read"],
+            }),
+          );
+          const viewed = yield* call("alice", "GET", "/api/organization/slack");
+          expect(viewed.status).toBe(200);
+          yield* Effect.promise(() =>
+            expect(viewed.json()).resolves.toMatchObject({
+              app: { grantedScopes: ["chat:write", "files:read"] },
+            }),
+          );
+          yield* connect();
+          const replaced = yield* call("alice", "GET", "/api/organization/slack");
+          yield* Effect.promise(() =>
+            expect(replaced.json()).resolves.toMatchObject({
+              app: { grantedScopes: expect.arrayContaining(["files:write"]) },
+            }),
+          );
+        }),
     );
-    expect(response.status).toBe(200);
-    expect(installs.get(acme.id)?.webOrigin).toBe("https://mend.acme.test");
+
+    it.effect(
+      "checks both tokens with Slack, seals them, and records the origin the owner used",
+      () =>
+        Effect.gen(function* () {
+          const response = yield* connect();
+          expect(response.status).toBe(200);
+          const text = yield* Effect.promise(() => response.text());
+          expect(JSON.parse(text)).toMatchObject({
+            teamId: "T-acme",
+            teamName: "Acme HQ",
+            appId: "A-acme",
+            botUserId: "U-bot",
+            webOrigin: "https://phone.acme.test",
+            installedByName: "alice",
+            settings: { defaultHarness: "claude", showAgentMessages: true, showDiffs: false },
+          });
+          // Neither token, nor its sealed form, ever comes back.
+          expect(text).not.toContain("xoxb");
+          expect(text).not.toContain("xapp");
+          expect(text).not.toContain("sealed");
+          const stored = installs.get(acme.id);
+          if (stored === undefined) throw new Error("Expected the install to be saved.");
+          const identities = yield* Effect.gen(function* () {
+            const cipher = yield* SecretCipher;
+            return {
+              appMatches: (yield* cipher.decrypt(stored.sealedAppToken)) === acmeSlack.appToken,
+              botMatches: (yield* cipher.decrypt(stored.sealedBotToken)) === acmeSlack.botToken,
+            };
+          });
+          expect(identities).toEqual({ appMatches: true, botMatches: true });
+          expect(stored.sealedAppToken).not.toBe(stored.sealedBotToken);
+          expect(
+            audited.map((event) => [event.action, event.subjectType, event.subjectId]),
+          ).toEqual([["slack.installed", "slack", "T-acme"]]);
+        }),
+    );
+
+    it.effect("never records an origin the configuration does not list", () =>
+      Effect.gen(function* () {
+        const response = yield* call(
+          "alice",
+          "PUT",
+          "/api/organization/slack",
+          { appToken: "xapp-acme", botToken: "xoxb-acme" },
+          { origin: "https://evil.example" },
+        );
+        expect(response.status).toBe(200);
+        expect(installs.get(acme.id)?.webOrigin).toBe("https://mend.acme.test");
+      }),
+    );
+
+    it.effect("refuses tokens of the wrong kind before asking Slack, and says which", () =>
+      Effect.gen(function* () {
+        const swapped = yield* connect("xoxb-acme", "xapp-acme");
+        expect(swapped.status).toBe(422);
+        yield* Effect.promise(() =>
+          expect(swapped.json()).resolves.toMatchObject({
+            _tag: "SlackRejected",
+            message: expect.stringContaining("xapp-"),
+          }),
+        );
+        expect(tokenProblem("xapp-1", "xoxp-1")).toContain("xoxb-");
+        expect(tokenProblem("xapp-1", "xoxb-1")).toBeNull();
+      }),
+    );
+
+    it.effect("refuses a token Slack refuses, and two tokens of different apps", () =>
+      Effect.gen(function* () {
+        const refused = yield* connect("xapp-acme", "xoxb-revoked");
+        expect(refused.status).toBe(422);
+        yield* Effect.promise(() =>
+          expect(refused.json()).resolves.toMatchObject({
+            message: "Slack refused the bot token (invalid_auth).",
+          }),
+        );
+        const mixed = yield* connect("xapp-other", "xoxb-acme");
+        expect(mixed.status).toBe(422);
+        yield* Effect.promise(() =>
+          expect(mixed.json()).resolves.toMatchObject({
+            message: expect.stringContaining("different Slack apps"),
+          }),
+        );
+        expect(installs.size).toBe(0);
+        expect(audited).toEqual([]);
+      }),
+    );
+
+    it.effect("tells a Slack that did not answer apart from a refusal", () =>
+      Effect.sync(() => {
+        const failure = slackFailure("bot token");
+        expect(
+          failure(new SlackApiError({ method: "auth.test", code: "http_503", message: "down" }))
+            ._tag,
+        ).toBe("SlackUnavailable");
+        expect(
+          failure(new SlackApiError({ method: "auth.test", code: "missing_scope", message: "" }))
+            .message,
+        ).toBe("Slack answered missing_scope for the bot token.");
+      }),
+    );
+
+    it.effect("records a replacement, and refuses a workspace another organization holds", () =>
+      Effect.gen(function* () {
+        yield* connect();
+        const again = yield* connect();
+        expect(again.status).toBe(200);
+        const taken = yield* connect("xapp-acme", "xoxb-acme", "gus");
+        expect(taken.status).toBe(422);
+        yield* Effect.promise(() =>
+          expect(taken.json()).resolves.toMatchObject({
+            message: expect.stringContaining("another organization"),
+          }),
+        );
+        expect(audited.map((event) => [event.action, event.data])).toEqual([
+          ["slack.installed", { teamName: "Acme HQ" }],
+          ["slack.replaced", { teamName: "Acme HQ", previousTeamId: "T-acme", linksKept: true }],
+        ]);
+      }),
+    );
+
+    it.effect(
+      "changes the display settings, records only what changed, and refuses an unknown harness",
+      () =>
+        Effect.gen(function* () {
+          yield* connect();
+          const settings = {
+            defaultHarness: "codex",
+            showAgentMessages: true,
+            showDiffs: true,
+            externalChannels: false,
+            landAutomatically: true,
+          };
+          const patched = yield* call("alice", "PATCH", "/api/organization/slack/settings", {
+            settings,
+          });
+          expect(patched.status).toBe(200);
+          yield* Effect.promise(() => expect(patched.json()).resolves.toMatchObject({ settings }));
+          const unknown = yield* call("alice", "PATCH", "/api/organization/slack/settings", {
+            settings: { ...settings, defaultHarness: "shell" },
+          });
+          expect(unknown.status).toBe(422);
+          const unchanged = yield* call("alice", "PATCH", "/api/organization/slack/settings", {
+            settings,
+          });
+          expect(unchanged.status).toBe(200);
+          expect(audited.slice(1).map((event) => [event.action, event.data])).toEqual([
+            ["slack.settings_changed", { defaultHarness: "codex", showDiffs: true }],
+          ]);
+          expect(
+            changedSettings(settings, {
+              ...settings,
+              externalChannels: true,
+              showAgentMessages: false,
+            }),
+          ).toEqual({ showAgentMessages: false, externalChannels: true });
+          expect(changedSettings(settings, { ...settings, landAutomatically: false })).toEqual({
+            landAutomatically: false,
+          });
+        }),
+    );
+
+    it.effect("hands an owner the manifest to paste, with no URL in it", () =>
+      Effect.gen(function* () {
+        const response = yield* call("alice", "GET", "/api/organization/slack/manifest");
+        expect(response.status).toBe(200);
+        const body: { manifest: string; appTokenScope: string } = yield* Effect.promise(() =>
+          response.json(),
+        );
+        expect(body.appTokenScope).toBe("connections:write");
+        expect(body.manifest).toContain("app_mentions:read");
+        expect(body.manifest).not.toMatch(/https?:\/\//);
+      }),
+    );
+
+    it.effect("removes the app with its links, and says so in the audit log", () =>
+      Effect.gen(function* () {
+        yield* connect();
+        const removed = yield* call("alice", "DELETE", "/api/organization/slack");
+        expect(removed.status).toBe(204);
+        expect(installs.size).toBe(0);
+        const again = yield* call("alice", "DELETE", "/api/organization/slack");
+        expect(again.status).toBe(404);
+        expect(audited.map((event) => event.action)).toEqual(["slack.installed", "slack.removed"]);
+      }),
+    );
   });
 
-  it("refuses tokens of the wrong kind before asking Slack, and says which", async () => {
-    const swapped = await connect("xoxb-acme", "xapp-acme");
-    expect(swapped.status).toBe(422);
-    await expect(swapped.json()).resolves.toMatchObject({
-      _tag: "SlackRejected",
-      message: expect.stringContaining("xapp-"),
-    });
-    expect(tokenProblem("xapp-1", "xoxp-1")).toContain("xoxb-");
-    expect(tokenProblem("xapp-1", "xoxb-1")).toBeNull();
-  });
+  describe("linking a Slack user to a Mend account (docs/adr/0006)", () => {
+    it.effect(
+      "decrypts the pending code's own install when two Slack workspaces are connected",
+      () =>
+        Effect.gen(function* () {
+          expect((yield* connect()).status).toBe(200);
+          expect((yield* connect(globexSlack.appToken, globexSlack.botToken, "gus")).status).toBe(
+            200,
+          );
+          mintCode("msl_acme");
+          mintCode("msl_globex");
+          const pending = codes.get("msl_globex");
+          if (pending === undefined) throw new Error("Expected a pending code fixture.");
+          codes.set("msl_globex", {
+            ...pending,
+            teamId: globexSlack.teamId,
+            request: { ...mention, text: "<@U-globex-bot> review this workspace's change" },
+          });
+          const acmeInstall = installs.get(acme.id);
+          const globexInstall = installs.get(globex.id);
+          if (acmeInstall === undefined || globexInstall === undefined)
+            throw new Error("Expected both install fixtures.");
 
-  it("refuses a token Slack refuses, and two tokens of different apps", async () => {
-    const refused = await connect("xapp-acme", "xoxb-revoked");
-    expect(refused.status).toBe(422);
-    await expect(refused.json()).resolves.toMatchObject({
-      message: "Slack refused the bot token (invalid_auth).",
-    });
-    const mixed = await connect("xapp-other", "xoxb-acme");
-    expect(mixed.status).toBe(422);
-    await expect(mixed.json()).resolves.toMatchObject({
-      message: expect.stringContaining("different Slack apps"),
-    });
-    expect(installs.size).toBe(0);
-    expect(audited).toEqual([]);
-  });
+          const acmePreview = yield* call("carol", "POST", "/api/slack/link/preview", {
+            code: "msl_acme",
+          });
+          expect(acmePreview.status).toBe(200);
+          expect(yield* Effect.promise(() => acmePreview.json())).toMatchObject({
+            teamId: acmeSlack.teamId,
+            slackUserId: "U-carol",
+            slackUserName: "Carol",
+            slackRealName: "Carol Danvers",
+          });
+          const globexPreview = yield* call("gus", "POST", "/api/slack/link/preview", {
+            code: "msl_globex",
+          });
+          expect(globexPreview.status).toBe(200);
+          const body = yield* Effect.promise(() => globexPreview.text());
+          expect(JSON.parse(body)).toMatchObject({
+            teamId: globexSlack.teamId,
+            slackUserId: "U-carol",
+            slackUserName: "Globex Carol",
+            slackRealName: "Carol from Globex",
+          });
+          expect(body).not.toMatch(/xapp-|xoxb-|sealed-fixture-/);
+          expect(decrypted).toEqual([acmeInstall.sealedBotToken, globexInstall.sealedBotToken]);
+        }),
+    );
 
-  it("tells a Slack that did not answer apart from a refusal", () => {
-    const failure = slackFailure("bot token");
-    expect(
-      failure(new SlackApiError({ method: "auth.test", code: "http_503", message: "down" }))._tag,
-    ).toBe("SlackUnavailable");
-    expect(
-      failure(new SlackApiError({ method: "auth.test", code: "missing_scope", message: "" }))
-        .message,
-    ).toBe("Slack answered missing_scope for the bot token.");
-  });
+    it.effect("shows who in which workspace is asking, and what runs once linked", () =>
+      Effect.gen(function* () {
+        yield* connect();
+        mintCode("msl_one");
+        const response = yield* call("carol", "POST", "/api/slack/link/preview", {
+          code: "msl_one",
+        });
+        expect(response.status).toBe(200);
+        yield* Effect.promise(() =>
+          expect(response.json()).resolves.toMatchObject({
+            teamName: "Acme HQ",
+            slackUserId: "U-carol",
+            slackUserName: "Carol",
+            slackRealName: "Carol Danvers",
+            requestText: "@mend fix the flaky login test & add a retry",
+            replacesSlackUserId: null,
+          }),
+        );
+      }),
+    );
 
-  it("records a replacement, and refuses a workspace another organization holds", async () => {
-    await connect();
-    const again = await connect();
-    expect(again.status).toBe(200);
-    const taken = await connect("xapp-acme", "xoxb-acme", "gus");
-    expect(taken.status).toBe(422);
-    await expect(taken.json()).resolves.toMatchObject({
-      message: expect.stringContaining("another organization"),
-    });
-    expect(audited.map((event) => [event.action, event.data])).toEqual([
-      ["slack.installed", { teamName: "Acme HQ" }],
-      ["slack.replaced", { teamName: "Acme HQ", previousTeamId: "T-acme", linksKept: true }],
-    ]);
-  });
+    it.effect("does not show or accept a code to anyone outside the install's organization", () =>
+      Effect.gen(function* () {
+        yield* connect();
+        mintCode("msl_one");
+        for (const user of ["gus", "dave"]) {
+          const preview = yield* call(user, "POST", "/api/slack/link/preview", { code: "msl_one" });
+          const confirm = yield* call(user, "POST", "/api/slack/link/confirm", { code: "msl_one" });
+          expect([preview.status, confirm.status]).toEqual([404, 404]);
+        }
+        expect({ spent: codes.get("msl_one")?.spent, links, enqueued }).toEqual({
+          spent: false,
+          links: [],
+          enqueued: [],
+        });
+      }),
+    );
 
-  it("changes the display settings, records only what changed, and refuses an unknown harness", async () => {
-    await connect();
-    const settings = {
-      defaultHarness: "codex",
-      showAgentMessages: true,
-      showDiffs: true,
-      externalChannels: false,
-      landAutomatically: true,
-    };
-    const patched = await call("alice", "PATCH", "/api/organization/slack/settings", { settings });
-    expect(patched.status).toBe(200);
-    await expect(patched.json()).resolves.toMatchObject({ settings });
-    const unknown = await call("alice", "PATCH", "/api/organization/slack/settings", {
-      settings: { ...settings, defaultHarness: "shell" },
-    });
-    expect(unknown.status).toBe(422);
-    const unchanged = await call("alice", "PATCH", "/api/organization/slack/settings", {
-      settings,
-    });
-    expect(unchanged.status).toBe(200);
-    expect(audited.slice(1).map((event) => [event.action, event.data])).toEqual([
-      ["slack.settings_changed", { defaultHarness: "codex", showDiffs: true }],
-    ]);
-    expect(
-      changedSettings(settings, { ...settings, externalChannels: true, showAgentMessages: false }),
-    ).toEqual({ showAgentMessages: false, externalChannels: true });
-    expect(changedSettings(settings, { ...settings, landAutomatically: false })).toEqual({
-      landAutomatically: false,
-    });
-  });
-
-  it("hands an owner the manifest to paste, with no URL in it", async () => {
-    const response = await call("alice", "GET", "/api/organization/slack/manifest");
-    expect(response.status).toBe(200);
-    const body: { manifest: string; appTokenScope: string } = await response.json();
-    expect(body.appTokenScope).toBe("connections:write");
-    expect(body.manifest).toContain("app_mentions:read");
-    expect(body.manifest).not.toMatch(/https?:\/\//);
-  });
-
-  it("removes the app with its links, and says so in the audit log", async () => {
-    await connect();
-    const removed = await call("alice", "DELETE", "/api/organization/slack");
-    expect(removed.status).toBe(204);
-    expect(installs.size).toBe(0);
-    const again = await call("alice", "DELETE", "/api/organization/slack");
-    expect(again.status).toBe(404);
-    expect(audited.map((event) => event.action)).toEqual(["slack.installed", "slack.removed"]);
-  });
-});
-
-describe("linking a Slack user to a Mend account (docs/adr/0006)", () => {
-  it("decrypts the pending code's own install when two Slack workspaces are connected", async () => {
-    expect((await connect()).status).toBe(200);
-    expect((await connect(globexSlack.appToken, globexSlack.botToken, "gus")).status).toBe(200);
-    mintCode("msl_acme");
-    mintCode("msl_globex");
-    const pending = codes.get("msl_globex");
-    if (pending === undefined) throw new Error("Expected a pending code fixture.");
-    codes.set("msl_globex", {
-      ...pending,
-      teamId: globexSlack.teamId,
-      request: { ...mention, text: "<@U-globex-bot> review this workspace's change" },
-    });
-    const acmeInstall = installs.get(acme.id);
-    const globexInstall = installs.get(globex.id);
-    if (acmeInstall === undefined || globexInstall === undefined)
-      throw new Error("Expected both install fixtures.");
-
-    const acmePreview = await call("carol", "POST", "/api/slack/link/preview", {
-      code: "msl_acme",
-    });
-    expect(acmePreview.status).toBe(200);
-    expect(await acmePreview.json()).toMatchObject({
-      teamId: acmeSlack.teamId,
-      slackUserId: "U-carol",
-      slackUserName: "Carol",
-      slackRealName: "Carol Danvers",
-    });
-    const globexPreview = await call("gus", "POST", "/api/slack/link/preview", {
-      code: "msl_globex",
-    });
-    expect(globexPreview.status).toBe(200);
-    const body = await globexPreview.text();
-    expect(JSON.parse(body)).toMatchObject({
-      teamId: globexSlack.teamId,
-      slackUserId: "U-carol",
-      slackUserName: "Globex Carol",
-      slackRealName: "Carol from Globex",
-    });
-    expect(body).not.toMatch(/xapp-|xoxb-|sealed-fixture-/);
-    expect(decrypted).toEqual([acmeInstall.sealedBotToken, globexInstall.sealedBotToken]);
-  });
-
-  it("shows who in which workspace is asking, and what runs once linked", async () => {
-    await connect();
-    mintCode("msl_one");
-    const response = await call("carol", "POST", "/api/slack/link/preview", { code: "msl_one" });
-    expect(response.status).toBe(200);
-    await expect(response.json()).resolves.toMatchObject({
-      teamName: "Acme HQ",
-      slackUserId: "U-carol",
-      slackUserName: "Carol",
-      slackRealName: "Carol Danvers",
-      requestText: "@mend fix the flaky login test & add a retry",
-      replacesSlackUserId: null,
-    });
-  });
-
-  it("does not show or accept a code to anyone outside the install's organization", async () => {
-    await connect();
-    mintCode("msl_one");
-    for (const user of ["gus", "dave"]) {
-      const preview = await call(user, "POST", "/api/slack/link/preview", { code: "msl_one" });
-      const confirm = await call(user, "POST", "/api/slack/link/confirm", { code: "msl_one" });
-      expect([preview.status, confirm.status]).toEqual([404, 404]);
-    }
-    expect({ spent: codes.get("msl_one")?.spent, links, enqueued }).toEqual({
-      spent: false,
-      links: [],
-      enqueued: [],
-    });
-  });
-
-  it("links once, then hands the waiting mention to the runner", async () => {
-    await connect();
-    mintCode("msl_one");
-    const confirmed = await call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
-    expect(confirmed.status).toBe(200);
-    await expect(confirmed.json()).resolves.toMatchObject({
-      link: { teamId: "T-acme", slackUserId: "U-carol", userId: "carol", userName: "carol" },
-      requestQueued: true,
-    });
-    const job: SlackLinkedMentionJob = {
-      organizationId: acme.id,
-      teamId: "T-acme",
-      slackUserId: "U-carol",
-      userId: "carol",
-      request: mention,
-      linkedAt: NOW.toISOString(),
-    };
-    expect(enqueued).toEqual([
-      {
-        name: "slack-linked-mention",
-        payload: job,
-        idempotencyKey: "slack-linked-mention:T-acme:C-eng:1726999999.000100",
-        retryLimit: 0,
-      },
-    ]);
-    const spent = await call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
-    expect(spent.status).toBe(404);
-    expect(audited.slice(1).map((event) => [event.action, event.subjectId, event.data])).toEqual([
-      ["slack.link_created", "carol", { teamId: "T-acme", slackUserId: "U-carol" }],
-    ]);
-  });
-
-  for (const outcome of ["typed-failure", "defect", "duplicate"] as const) {
-    it(`keeps the linked account and consumed code after ${outcome} enqueue`, async () => {
-      await connect();
-      mintCode("msl_one");
-      enqueueOutcome = outcome;
-      const confirmed = await call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
-      expect(confirmed.status).toBe(200);
-      // JobRunner's null result means an existing live job absorbed the request.
-      const queued = outcome === "duplicate";
-      expect(await confirmed.json()).toMatchObject({
-        link: { teamId: "T-acme", slackUserId: "U-carol", userId: "carol", userName: "carol" },
-        requestQueued: queued,
-      });
-      expect(codes.get("msl_one")?.spent).toBe(true);
-      expect(links).toEqual([
-        {
+    it.effect("links once, then hands the waiting mention to the runner", () =>
+      Effect.gen(function* () {
+        yield* connect();
+        mintCode("msl_one");
+        const confirmed = yield* call("carol", "POST", "/api/slack/link/confirm", {
+          code: "msl_one",
+        });
+        expect(confirmed.status).toBe(200);
+        yield* Effect.promise(() =>
+          expect(confirmed.json()).resolves.toMatchObject({
+            link: { teamId: "T-acme", slackUserId: "U-carol", userId: "carol", userName: "carol" },
+            requestQueued: true,
+          }),
+        );
+        const job: SlackLinkedMentionJob = {
           organizationId: acme.id,
           teamId: "T-acme",
           slackUserId: "U-carol",
           userId: "carol",
-          createdAt: NOW,
-        },
-      ]);
-      expect(enqueued).toHaveLength(1);
-      expect(audited.slice(1)).toEqual([
-        {
-          organizationId: acme.id,
-          actorUserId: "carol",
-          action: "slack.link_created",
-          subjectType: "member",
+          request: mention,
+          linkedAt: NOW.toISOString(),
+        };
+        expect(enqueued).toEqual([
+          {
+            name: "slack-linked-mention",
+            payload: job,
+            idempotencyKey: "slack-linked-mention:T-acme:C-eng:1726999999.000100",
+            retryLimit: 0,
+          },
+        ]);
+        const spent = yield* call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
+        expect(spent.status).toBe(404);
+        expect(
+          audited.slice(1).map((event) => [event.action, event.subjectId, event.data]),
+        ).toEqual([["slack.link_created", "carol", { teamId: "T-acme", slackUserId: "U-carol" }]]);
+      }),
+    );
+
+    for (const outcome of ["typed-failure", "defect", "duplicate"] as const) {
+      it.effect(`keeps the linked account and consumed code after ${outcome} enqueue`, () =>
+        Effect.gen(function* () {
+          yield* connect();
+          mintCode("msl_one");
+          enqueueOutcome = outcome;
+          const confirmed = yield* call("carol", "POST", "/api/slack/link/confirm", {
+            code: "msl_one",
+          });
+          expect(confirmed.status).toBe(200);
+          // JobRunner's null result means an existing live job absorbed the request.
+          const queued = outcome === "duplicate";
+          expect(yield* Effect.promise(() => confirmed.json())).toMatchObject({
+            link: { teamId: "T-acme", slackUserId: "U-carol", userId: "carol", userName: "carol" },
+            requestQueued: queued,
+          });
+          expect(codes.get("msl_one")?.spent).toBe(true);
+          expect(links).toEqual([
+            {
+              organizationId: acme.id,
+              teamId: "T-acme",
+              slackUserId: "U-carol",
+              userId: "carol",
+              createdAt: NOW,
+            },
+          ]);
+          expect(enqueued).toHaveLength(1);
+          expect(audited.slice(1)).toEqual([
+            {
+              organizationId: acme.id,
+              actorUserId: "carol",
+              action: "slack.link_created",
+              subjectType: "member",
+              subjectId: "carol",
+              data: { teamId: "T-acme", slackUserId: "U-carol" },
+            },
+          ]);
+          const duplicate = yield* call("carol", "POST", "/api/slack/link/confirm", {
+            code: "msl_one",
+          });
+          expect(duplicate.status).toBe(404);
+          expect(enqueued).toHaveLength(1);
+          expect(links).toHaveLength(1);
+          expect(audited).toHaveLength(2);
+          const me = yield* call("carol", "GET", "/api/slack/me");
+          expect(me.status).toBe(200);
+          expect(yield* Effect.promise(() => me.json())).toMatchObject({
+            link: { slackUserId: "U-carol" },
+          });
+        }),
+      );
+    }
+
+    it.effect("says when confirming replaces the Slack user this account was linked to", () =>
+      Effect.gen(function* () {
+        yield* connect();
+        mintCode("msl_one", "U-carol-old");
+        yield* call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
+        mintCode("msl_two");
+        const preview = yield* call("carol", "POST", "/api/slack/link/preview", {
+          code: "msl_two",
+        });
+        yield* Effect.promise(() =>
+          expect(preview.json()).resolves.toMatchObject({ replacesSlackUserId: "U-carol-old" }),
+        );
+        yield* call("carol", "POST", "/api/slack/link/confirm", { code: "msl_two" });
+        expect(links.map((link) => link.slackUserId)).toEqual(["U-carol"]);
+        expect(audited.at(-1)?.data).toEqual({
+          teamId: "T-acme",
+          slackUserId: "U-carol",
+          replacedSlackUserId: "U-carol-old",
+        });
+      }),
+    );
+
+    it.effect(
+      "records another account's link to the Slack user as removed when a code replaces it",
+      () =>
+        Effect.gen(function* () {
+          yield* connect();
+          links.push({
+            organizationId: acme.id,
+            teamId: "T-acme",
+            slackUserId: "U-carol",
+            userId: "alice",
+            createdAt: NOW,
+          });
+          mintCode("msl_one");
+          const confirmed = yield* call("carol", "POST", "/api/slack/link/confirm", {
+            code: "msl_one",
+          });
+          expect(confirmed.status).toBe(200);
+          expect(links.map((link) => [link.slackUserId, link.userId])).toEqual([
+            ["U-carol", "carol"],
+          ]);
+          expect(
+            audited.slice(-2).map((event) => [event.action, event.actorUserId, event.subjectId]),
+          ).toEqual([
+            ["slack.link_removed", "carol", "alice"],
+            ["slack.link_created", "carol", "carol"],
+          ]);
+          expect(audited.at(-2)?.data).toEqual({ teamId: "T-acme", slackUserId: "U-carol" });
+          expect(audited.at(-1)?.data).toEqual({ teamId: "T-acme", slackUserId: "U-carol" });
+        }),
+    );
+
+    it.effect("shows a person their link and default, and lets them unlink", () =>
+      Effect.gen(function* () {
+        yield* connect();
+        mintCode("msl_one");
+        yield* call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
+        const me = yield* call("carol", "GET", "/api/slack/me");
+        yield* Effect.promise(() =>
+          expect(me.json()).resolves.toMatchObject({
+            workspace: { teamId: "T-acme", teamName: "Acme HQ" },
+            link: { slackUserId: "U-carol" },
+            defaultProjectId: null,
+          }),
+        );
+        const unlinked = yield* call("carol", "DELETE", "/api/slack/me/link");
+        expect(unlinked.status).toBe(204);
+        const again = yield* call("carol", "DELETE", "/api/slack/me/link");
+        expect(again.status).toBe(404);
+        expect(audited.at(-1)).toMatchObject({
+          action: "slack.link_removed",
           subjectId: "carol",
-          data: { teamId: "T-acme", slackUserId: "U-carol" },
-        },
-      ]);
-      const duplicate = await call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
-      expect(duplicate.status).toBe(404);
-      expect(enqueued).toHaveLength(1);
-      expect(links).toHaveLength(1);
-      expect(audited).toHaveLength(2);
-      const me = await call("carol", "GET", "/api/slack/me");
-      expect(me.status).toBe(200);
-      expect(await me.json()).toMatchObject({ link: { slackUserId: "U-carol" } });
-    });
-  }
+          actorUserId: "carol",
+        });
+      }),
+    );
 
-  it("says when confirming replaces the Slack user this account was linked to", async () => {
-    await connect();
-    mintCode("msl_one", "U-carol-old");
-    await call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
-    mintCode("msl_two");
-    const preview = await call("carol", "POST", "/api/slack/link/preview", { code: "msl_two" });
-    await expect(preview.json()).resolves.toMatchObject({ replacesSlackUserId: "U-carol-old" });
-    await call("carol", "POST", "/api/slack/link/confirm", { code: "msl_two" });
-    expect(links.map((link) => link.slackUserId)).toEqual(["U-carol"]);
-    expect(audited.at(-1)?.data).toEqual({
-      teamId: "T-acme",
-      slackUserId: "U-carol",
-      replacedSlackUserId: "U-carol-old",
-    });
-  });
+    it.effect("sets a default project only from the projects the person can see", () =>
+      Effect.gen(function* () {
+        const hidden = yield* call("carol", "PUT", "/api/slack/me/default-project", {
+          projectId: "p-private",
+        });
+        expect(hidden.status).toBe(404);
+        yield* Effect.promise(() =>
+          expect(hidden.json()).resolves.toMatchObject({ id: "p-private" }),
+        );
+        expect(personalDefaults.size).toBe(0);
+        const set = yield* call("carol", "PUT", "/api/slack/me/default-project", {
+          projectId: "p-shared",
+        });
+        expect(set.status).toBe(200);
+        yield* Effect.promise(() =>
+          expect(set.json()).resolves.toMatchObject({ defaultProjectId: "p-shared" }),
+        );
+        const cleared = yield* call("carol", "PUT", "/api/slack/me/default-project", {
+          projectId: null,
+        });
+        expect(cleared.status).toBe(200);
+        yield* Effect.promise(() =>
+          expect(cleared.json()).resolves.toMatchObject({
+            workspace: null,
+            link: null,
+            defaultProjectId: null,
+          }),
+        );
+      }),
+    );
 
-  it("records another account's link to the Slack user as removed when a code replaces it", async () => {
-    await connect();
-    links.push({
-      organizationId: acme.id,
-      teamId: "T-acme",
-      slackUserId: "U-carol",
-      userId: "alice",
-      createdAt: NOW,
-    });
-    mintCode("msl_one");
-    const confirmed = await call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
-    expect(confirmed.status).toBe(200);
-    expect(links.map((link) => [link.slackUserId, link.userId])).toEqual([["U-carol", "carol"]]);
-    expect(
-      audited.slice(-2).map((event) => [event.action, event.actorUserId, event.subjectId]),
-    ).toEqual([
-      ["slack.link_removed", "carol", "alice"],
-      ["slack.link_created", "carol", "carol"],
-    ]);
-    expect(audited.at(-2)?.data).toEqual({ teamId: "T-acme", slackUserId: "U-carol" });
-    expect(audited.at(-1)?.data).toEqual({ teamId: "T-acme", slackUserId: "U-carol" });
-  });
-
-  it("shows a person their link and default, and lets them unlink", async () => {
-    await connect();
-    mintCode("msl_one");
-    await call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
-    const me = await call("carol", "GET", "/api/slack/me");
-    await expect(me.json()).resolves.toMatchObject({
-      workspace: { teamId: "T-acme", teamName: "Acme HQ" },
-      link: { slackUserId: "U-carol" },
-      defaultProjectId: null,
-    });
-    const unlinked = await call("carol", "DELETE", "/api/slack/me/link");
-    expect(unlinked.status).toBe(204);
-    const again = await call("carol", "DELETE", "/api/slack/me/link");
-    expect(again.status).toBe(404);
-    expect(audited.at(-1)).toMatchObject({
-      action: "slack.link_removed",
-      subjectId: "carol",
-      actorUserId: "carol",
-    });
-  });
-
-  it("sets a default project only from the projects the person can see", async () => {
-    const hidden = await call("carol", "PUT", "/api/slack/me/default-project", {
-      projectId: "p-private",
-    });
-    expect(hidden.status).toBe(404);
-    await expect(hidden.json()).resolves.toMatchObject({ id: "p-private" });
-    expect(personalDefaults.size).toBe(0);
-    const set = await call("carol", "PUT", "/api/slack/me/default-project", {
-      projectId: "p-shared",
-    });
-    expect(set.status).toBe(200);
-    await expect(set.json()).resolves.toMatchObject({ defaultProjectId: "p-shared" });
-    const cleared = await call("carol", "PUT", "/api/slack/me/default-project", {
-      projectId: null,
-    });
-    expect(cleared.status).toBe(200);
-    await expect(cleared.json()).resolves.toMatchObject({
-      workspace: null,
-      link: null,
-      defaultProjectId: null,
-    });
-  });
-
-  it("lets an owner see and remove anyone's link in the organization", async () => {
-    await connect();
-    mintCode("msl_one");
-    await call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
-    const listed = await call("alice", "GET", "/api/organization/slack/links");
-    await expect(listed.json()).resolves.toMatchObject([
-      { slackUserId: "U-carol", userName: "carol" },
-    ]);
-    const byMember = await call("carol", "DELETE", "/api/organization/slack/links/U-carol");
-    expect(byMember.status).toBe(404);
-    const removed = await call("alice", "DELETE", "/api/organization/slack/links/U-carol");
-    expect(removed.status).toBe(204);
-    const unknown = await call("alice", "DELETE", "/api/organization/slack/links/U-carol");
-    expect(unknown.status).toBe(404);
-    expect(audited.at(-1)).toMatchObject({
-      action: "slack.link_removed",
-      subjectId: "carol",
-      actorUserId: "alice",
-    });
+    it.effect("lets an owner see and remove anyone's link in the organization", () =>
+      Effect.gen(function* () {
+        yield* connect();
+        mintCode("msl_one");
+        yield* call("carol", "POST", "/api/slack/link/confirm", { code: "msl_one" });
+        const listed = yield* call("alice", "GET", "/api/organization/slack/links");
+        yield* Effect.promise(() =>
+          expect(listed.json()).resolves.toMatchObject([
+            { slackUserId: "U-carol", userName: "carol" },
+          ]),
+        );
+        const byMember = yield* call("carol", "DELETE", "/api/organization/slack/links/U-carol");
+        expect(byMember.status).toBe(404);
+        const removed = yield* call("alice", "DELETE", "/api/organization/slack/links/U-carol");
+        expect(removed.status).toBe(204);
+        const unknown = yield* call("alice", "DELETE", "/api/organization/slack/links/U-carol");
+        expect(unknown.status).toBe(404);
+        expect(audited.at(-1)).toMatchObject({
+          action: "slack.link_removed",
+          subjectId: "carol",
+          actorUserId: "alice",
+        });
+      }),
+    );
   });
 });
