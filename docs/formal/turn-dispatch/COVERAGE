@@ -321,7 +321,12 @@
 # passed over any cause. The notification runs after the change committed and writes no turn,
 # claim or binding. No action changes. Full tlx run at ef56e1eccd: every row as expected, counts as
 # check.sh pins.
-sync ef56e1eccd77b7c20ce8438a09f274543442c550
+# 6e832405f3 (SLNT-1577): turns.ts only logs more. A message turn whose dispatch failed after
+# another dispatch took it logs that failure before it answers the turn as it stands, and the
+# not-dispatched log of a message names a defect's frames beside its name, never its message. No
+# claim, binding, withdrawal or completion moved. No action changes. Full tlx run at 6e832405f3:
+# every row as expected, counts as check.sh pins.
+sync 6e832405f391692f341a88be843dda6d11c10f39
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

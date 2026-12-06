@@ -477,7 +477,14 @@
 # socket closures answer the helper with a typed refusal. None claims, retires, drains, discards or
 # adopts a standby, and no statement or order changed. No action changes. Full tlx run at
 # 0f1093d134: every row as expected, counts as check.sh pins.
-sync 0f1093d134371c5d03b0bd74529ac431779919b9
+# 6e832405f3 is the SLNT-1577 branch (Effect audit E11a). Its covered hunks only log: the awaited
+# deferred capture work (deferred-work.ts) logs its failure before the fork, since its join gives
+# up at the drain's limit; a workspace replacement that does not finish (retirements.ts) is logged
+# with its cause by survivePass where catchUnlessInterrupted passed over it silently, its row's
+# reason unchanged. None claims, retires, drains, discards or adopts a standby, and no statement or
+# order changed. No action changes. Full tlx run at 6e832405f3: every row as expected, counts as
+# check.sh pins.
+sync 6e832405f391692f341a88be843dda6d11c10f39
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
