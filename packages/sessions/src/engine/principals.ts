@@ -1,10 +1,5 @@
 import { SessionsRepo, OrganizationSettingsRepo, type CaptureChainsRepo } from "@mend/db";
-import {
-  type SessionId,
-  type OrganizationId,
-  sessionRuntimeFor,
-  type WorktreeId,
-} from "@mend/domain";
+import { type SessionId, type OrganizationId, sessionRuntimeFor } from "@mend/domain";
 import { NetworkConfig, type PublicOrigin } from "@mend/network";
 import { withSealantRequestPriority, asSealantUser, forkSealantBackground } from "@mend/sealant";
 import { sessionRuntimeOfferOf, DeploymentConfig, type BlobStore } from "@mend/store";

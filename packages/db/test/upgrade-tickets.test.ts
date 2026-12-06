@@ -8,6 +8,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
+import type { RemovedProjectError } from "../src/repos/removal-fences.ts";
 import {
   hashUpgradeTicket,
   isUpgradeTicket,
@@ -29,7 +30,9 @@ interface TicketFixture {
 }
 
 const ticketContract = (
-  runFixture: (work: (fixture: TicketFixture) => Effect.Effect<void>) => Promise<void>,
+  runFixture: (
+    work: (fixture: TicketFixture) => Effect.Effect<void, RemovedProjectError>,
+  ) => Promise<void>,
 ) => {
   // These are product lifetimes, independent of the implementation's constants.
   for (const duration of [
@@ -237,7 +240,9 @@ const ticketContract = (
       ));
 };
 
-const runMemoryContract = (work: (fixture: TicketFixture) => Effect.Effect<void>) => {
+const runMemoryContract = (
+  work: (fixture: TicketFixture) => Effect.Effect<void, RemovedProjectError>,
+) => {
   const revoked = new Set<string>();
   return Effect.runPromise(
     work({
@@ -328,7 +333,9 @@ const run = <A, E>(
 const ORDERED = Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b));
 let scratchCreated = false;
 
-const runPostgresContract = (work: (fixture: TicketFixture) => Effect.Effect<void>) =>
+const runPostgresContract = (
+  work: (fixture: TicketFixture) => Effect.Effect<void, RemovedProjectError>,
+) =>
   run(
     Effect.gen(function* () {
       const sql = yield* SqlClient.SqlClient;

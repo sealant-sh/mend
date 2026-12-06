@@ -442,16 +442,14 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
           const owner = actor ?? session.ownerUserId;
           const keyPath =
             mode === "mend-key"
-              ? (yield* mendKeys
-                  .ensure(owner)
-                  .pipe(
-                    Effect.mapError(
-                      (error) =>
-                        new HelperRequestRefused({
-                          message: `could not create the Mend key: ${error.stderr}`,
-                        }),
-                    ),
-                  )).privateKeyPath
+              ? (yield* mendKeys.ensure(owner).pipe(
+                  Effect.mapError(
+                    (error) =>
+                      new HelperRequestRefused({
+                        message: `could not create the Mend key: ${error.stderr}`,
+                      }),
+                  ),
+                )).privateKeyPath
               : null;
           // Bridge mode signs on another machine: require the signer NOW —
           // an honest fast refusal in the workspace terminal beats an ssh
