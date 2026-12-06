@@ -17,7 +17,7 @@ import {
   ThreadId,
   WS_METHODS,
 } from "@mend/t3-contracts";
-import { Effect, Layer, ManagedRuntime, Schema } from "effect";
+import { Effect, Layer, Schema } from "effect";
 
 import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
@@ -60,65 +60,65 @@ describe("native launch from a captured branch", () => {
           const origin = path.join(world.scratch, "origin.git");
           sh(world.scratch, ["clone", "--bare", world.storePath, origin]);
           sh(world.storePath, ["remote", "set-url", "origin", origin]);
-          const runtime = ManagedRuntime.make(
+          const context = yield* Layer.build(
             Layer.mergeAll(
               world.layer,
               SessionRepositoryCapturedLayer.pipe(Layer.provide(world.layer)),
             ),
           );
-          yield* Effect.addFinalizer(() => Effect.promise(() => runtime.dispose()));
-          yield* Effect.promise(() =>
-            runtime.runPromise(
-              Effect.gen(function* () {
-                const captures = yield* CaptureChainsRepo;
-                yield* captures.init(sourceId);
-                const lease = yield* captures.claim(sourceId, "source");
-                const built = buildManifest({
-                  worktreeId: sourceId,
-                  n: 0,
-                  parent: null,
-                  epoch: lease.epoch,
-                  seq: 1,
-                  kind: "checkpoint",
-                  git: {
-                    packs: [key],
-                    head: `refs/heads/${BRANCH}`,
-                    refs: {
-                      [`refs/heads/${BRANCH}`]: head,
-                      [WORKTREE_TREE_REF]: tree,
-                      [INDEX_TREE_REF]: tree,
-                    },
-                    fsck: "verified",
+          // The fake Mend's HTTP handlers are plain Node callbacks: they run on this context.
+          const runInWorld = Effect.runPromiseWith(context);
+          yield* Effect.provideContext(
+            Effect.gen(function* () {
+              const captures = yield* CaptureChainsRepo;
+              yield* captures.init(sourceId);
+              const lease = yield* captures.claim(sourceId, "source");
+              const built = buildManifest({
+                worktreeId: sourceId,
+                n: 0,
+                parent: null,
+                epoch: lease.epoch,
+                seq: 1,
+                kind: "checkpoint",
+                git: {
+                  packs: [key],
+                  head: `refs/heads/${BRANCH}`,
+                  refs: {
+                    [`refs/heads/${BRANCH}`]: head,
+                    [WORKTREE_TREE_REF]: tree,
+                    [INDEX_TREE_REF]: tree,
                   },
-                });
-                yield* uploadObjects(
-                  new Map([
-                    [key, pack],
-                    [packIdxKeyOf(key), idx],
-                    [built.key, built.bytes],
-                  ]),
-                );
-                yield* captures.register({
-                  worktreeId: sourceId,
-                  id: built.id,
-                  n: 0,
-                  parent: null,
-                  epoch: lease.epoch,
-                  seq: 1n,
-                  kind: "checkpoint",
-                  manifestKey: built.key,
-                  sections: built.manifest.sections,
-                  gitFsck: "verified",
-                });
-                // Stale retained refs must not override the source's newest saved tip.
-                yield* (yield* StoreRefsRepo).set(
-                  world.project.id,
-                  `refs/heads/${BRANCH}`,
-                  Sha.make(world.baseSha),
-                  null,
-                );
-              }),
-            ),
+                  fsck: "verified",
+                },
+              });
+              yield* uploadObjects(
+                new Map([
+                  [key, pack],
+                  [packIdxKeyOf(key), idx],
+                  [built.key, built.bytes],
+                ]),
+              );
+              yield* captures.register({
+                worktreeId: sourceId,
+                id: built.id,
+                n: 0,
+                parent: null,
+                epoch: lease.epoch,
+                seq: 1n,
+                kind: "checkpoint",
+                manifestKey: built.key,
+                sections: built.manifest.sections,
+                gitFsck: "verified",
+              });
+              // Stale retained refs must not override the source's newest saved tip.
+              yield* (yield* StoreRefsRepo).set(
+                world.project.id,
+                `refs/heads/${BRANCH}`,
+                Sha.make(world.baseSha),
+                null,
+              );
+            }),
+            context,
           );
           assert.strictEqual(sh(world.storePath, ["branch", "--list", BRANCH]), "");
           const mend = yield* startFakeMend;
@@ -138,7 +138,7 @@ describe("native launch from a captured branch", () => {
               request.method === "POST" &&
               request.url === `/api/projects/${world.project.id}/refresh`
             ) {
-              return runtime.runPromise(git(["fetch", "origin"], world.storePath)).then(() => {
+              return runInWorld(git(["fetch", "origin"], world.storePath)).then(() => {
                 refreshes++;
                 return route(request, response, body, accepted);
               });
@@ -151,7 +151,7 @@ describe("native launch from a captured branch", () => {
               return body().then(async (payload) => {
                 const input = Schema.decodeUnknownSync(creationInput)(payload);
                 const id = newWorktreeId();
-                const result = await runtime.runPromise(
+                const result = await runInWorld(
                   Effect.gen(function* () {
                     const repo = yield* SessionRepository;
                     const made = yield* repo.createWorktree(
