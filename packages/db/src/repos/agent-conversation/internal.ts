@@ -34,6 +34,7 @@ import { and, eq, gte, inArray, lte, isNotNull, isNull, max, or, sql, type SQL }
 import { Cause, DateTime, Effect, Schema } from "effect";
 
 import { type MendDatabase } from "../../client.ts";
+import { failTransientStorage } from "../../errors.ts";
 import {
   worktrees,
   sessionMessages,
@@ -56,7 +57,6 @@ import {
   notifyAgentConversation,
   toTurn,
 } from "../agent-conversation.ts";
-import { failTransientStorage } from "../../errors.ts";
 
 /** A process claim never takes the shared worktree lock after its process lock. */
 export const lockAgentProcess = (tx: Pick<MendDatabase, "execute">, processId: SessionProcessId) =>
@@ -395,10 +395,7 @@ export const withdrawUntakenTurn = Effect.fnUntraced(function* (
   return turn ?? null;
 });
 
-const readMessageRow = Effect.fnUntraced(function* (
-  tx: Pick<MendDatabase, "select">,
-  where: SQL,
-) {
+const readMessageRow = Effect.fnUntraced(function* (tx: Pick<MendDatabase, "select">, where: SQL) {
   const [row] = yield* tx
     .select()
     .from(sessionMessages)

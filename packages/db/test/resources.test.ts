@@ -12,6 +12,7 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
+import { ResourceOwnDatabasesRepo } from "../src/repos/resource-own-databases.ts";
 import { ResourcesRepo } from "../src/repos/resources.ts";
 import { WorktreesRepo } from "../src/repos/worktrees.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -26,22 +27,29 @@ const scratchUrl = (() => {
 })();
 const adminLayer = PgClient.layer({ url: Redacted.make(ADMIN_URL) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(scratchUrl) });
-const repoLayer = Layer.merge(ResourcesRepo.layer, WorktreesRepo.layer).pipe(
-  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
-);
+const repoLayer = Layer.mergeAll(
+  ResourcesRepo.layer,
+  ResourceOwnDatabasesRepo.layer,
+  WorktreesRepo.layer,
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))));
 
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 const run = <A, E>(
-  effect: Effect.Effect<A, E, ResourcesRepo | WorktreesRepo | SqlClient.SqlClient>,
+  effect: Effect.Effect<
+    A,
+    E,
+    ResourcesRepo | ResourceOwnDatabasesRepo | WorktreesRepo | SqlClient.SqlClient
+  >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(repoLayer), Effect.scoped));
-const using = <A, E>(use: (repo: ResourcesRepo["Service"]) => Effect.Effect<A, E>) =>
+/** The resources repo and its own databases' repo, read together as one. */
+type Repos = ResourcesRepo["Service"] & ResourceOwnDatabasesRepo["Service"];
+const using = <A, E>(use: (repo: Repos) => Effect.Effect<A, E>) =>
   Effect.gen(function* () {
-    return yield* use(yield* ResourcesRepo);
+    return yield* use({ ...(yield* ResourcesRepo), ...(yield* ResourceOwnDatabasesRepo) });
   });
-const withRepo = <A, E>(use: (repo: ResourcesRepo["Service"]) => Effect.Effect<A, E>) =>
-  run(using(use));
-const failureOf = <A, E>(use: (repo: ResourcesRepo["Service"]) => Effect.Effect<A, E>) =>
+const withRepo = <A, E>(use: (repo: Repos) => Effect.Effect<A, E>) => run(using(use));
+const failureOf = <A, E>(use: (repo: Repos) => Effect.Effect<A, E>) =>
   run(using(use).pipe(Effect.result)).then((outcome) =>
     Result.isFailure(outcome) ? outcome.failure : "accepted",
   );

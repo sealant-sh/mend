@@ -15,9 +15,9 @@ import {
 import { and, eq, isNull } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
-import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import { sessionMessages, agentTurns } from "../../schema/workbench.ts";
 import {
   AgentTurnNotFoundError,

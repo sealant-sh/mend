@@ -215,7 +215,9 @@ export const observeLandings = Effect.fn("observeLandings")(function* (input: {
   const gitOps = yield* SessionGitOpsRepo;
   const ops = yield* Effect.forEach(sessions, (session) => gitOps.listForSession(session.id));
   const conversations = yield* ConversationTurnsRepo;
-  const turns = yield* Effect.forEach(sessions, (session) => conversations.listTurns(session.id).pipe(Effect.orDie));
+  const turns = yield* Effect.forEach(sessions, (session) =>
+    conversations.listTurns(session.id).pipe(Effect.orDie),
+  );
 
   // Newest push first, as the branch choice reads them; a push that failed moved nothing.
   const pushes = ops

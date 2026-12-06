@@ -288,7 +288,9 @@ export const makeConversationImport = Effect.gen(function* () {
     Effect.gen(function* () {
       const session = yield* sessionOrNull(sessionId);
       if (session === null) return yield* new NotFound({ id: project.id });
-      const turns = (yield* conversations.listTurns(sessionId).pipe(Effect.orDie)).filter((turn) => turn.imported);
+      const turns = (yield* conversations.listTurns(sessionId).pipe(Effect.orDie)).filter(
+        (turn) => turn.imported,
+      );
       return new ConversationImported({
         session,
         replayed: true,

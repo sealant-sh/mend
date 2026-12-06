@@ -71,12 +71,17 @@ export class SessionRunsRepo extends Context.Service<
      * the session is unsettled answers `SessionRunActiveError` naming it, never a defect.
      */
     readonly create: (input: NewSessionRun) => Effect.Effect<SessionRun, SessionRunActiveError>;
-    readonly bySealantRunId: (id: SealantRunId) => Effect.Effect<SessionRun | null, StorageUnavailable>;
+    readonly bySealantRunId: (
+      id: SealantRunId,
+    ) => Effect.Effect<SessionRun | null, StorageUnavailable>;
     readonly listForSession: (sessionId: SessionId) => Effect.Effect<ReadonlyArray<SessionRun>>;
     readonly latestForSession: (sessionId: SessionId) => Effect.Effect<SessionRun | null>;
     readonly activeForSession: (sessionId: SessionId) => Effect.Effect<SessionRun | null>;
     readonly listActive: () => Effect.Effect<ReadonlyArray<SessionRun>>;
-    readonly saveLastSeenSequence: (id: SealantRunId, sequence: bigint) => Effect.Effect<void, StorageUnavailable>;
+    readonly saveLastSeenSequence: (
+      id: SealantRunId,
+      sequence: bigint,
+    ) => Effect.Effect<void, StorageUnavailable>;
     /** First settle wins: a run already settled keeps its words. */
     readonly settle: (
       id: SealantRunId,

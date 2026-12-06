@@ -108,9 +108,7 @@ const hostAndTurns = Effect.all({ host: ProtocolHost, turns: ProtocolTurns }).pi
  * (`failTransientStorage`): what the host retries until it lands.
  */
 const storageAway = (message: string): Effect.Effect<never, StorageUnavailable> =>
-  Effect.fail(
-    new StorageUnavailable({ operation: "test", message, cause: new Error(message) }),
-  );
+  Effect.fail(new StorageUnavailable({ operation: "test", message, cause: new Error(message) }));
 
 /**
  * A query that died because storage went away, from a repo method that turns its SQL errors

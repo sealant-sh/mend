@@ -4,9 +4,9 @@ import { AgentRequest } from "@mend/domain/workbench";
 import { and, asc, eq, inArray, sql } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
-import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import { agentRequests } from "../../schema/workbench.ts";
 import {
   AgentRequestAlreadyResolvedError,

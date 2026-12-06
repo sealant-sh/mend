@@ -39,7 +39,9 @@ import {
   type HarnessLayout,
   type Session,
   type SessionOrigin,
-  type Worktree, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+  type Worktree,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { JobRunner } from "@mend/jobs";
 import {
   Expected,

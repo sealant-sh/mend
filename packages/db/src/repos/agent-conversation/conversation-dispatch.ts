@@ -18,9 +18,9 @@ import {
 import { and, asc, eq, inArray, isNull, or, sql } from "drizzle-orm";
 import { DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
-import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import {
   agentItems,
   agentRequests,
@@ -253,33 +253,32 @@ export class ConversationDispatchRepo extends Context.Service<
       payer: TurnPayer,
       replacing: string | null = null,
     ) {
-      const bound = yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockAgentProcess(tx, claim.processId);
-            if ((yield* historyAdmission(tx, claim.sessionId))[0]?.fence != null) return null;
-            const [row] = yield* tx
-              .update(agentTurns)
-              .set({
-                providerTurnId,
-                billedUserId: payer.userId,
-                billedAccountId: payer.accountId,
-                billedAccountName: payer.accountName,
-              })
-              .where(
-                and(
-                  heldBy(claim),
-                  isNull(agentTurns.withdrawnHistoryRevision),
-                  or(
-                    eq(agentTurns.providerTurnId, providerTurnId),
-                    and(eq(agentTurns.status, "running"), unsentOrBoundTo(replacing)),
-                  ),
+      const bound = yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockAgentProcess(tx, claim.processId);
+          if ((yield* historyAdmission(tx, claim.sessionId))[0]?.fence != null) return null;
+          const [row] = yield* tx
+            .update(agentTurns)
+            .set({
+              providerTurnId,
+              billedUserId: payer.userId,
+              billedAccountId: payer.accountId,
+              billedAccountName: payer.accountName,
+            })
+            .where(
+              and(
+                heldBy(claim),
+                isNull(agentTurns.withdrawnHistoryRevision),
+                or(
+                  eq(agentTurns.providerTurnId, providerTurnId),
+                  and(eq(agentTurns.status, "running"), unsentOrBoundTo(replacing)),
                 ),
-              )
-              .returning();
-            return row === undefined ? null : toTurn(row);
-          }),
-        );
+              ),
+            )
+            .returning();
+          return row === undefined ? null : toTurn(row);
+        }),
+      );
       if (bound !== null) yield* notifyCommitted(bound.sessionId);
       return bound;
     }, failTransientStorage("ConversationDispatchRepo.bindOwnSend"));
@@ -439,36 +438,35 @@ export class ConversationDispatchRepo extends Context.Service<
         .limit(1);
       if (first === undefined) return null;
       const sessionId = first.sessionId;
-      yield* db
-        .transaction((tx) =>
-          Effect.gen(function* () {
-            yield* lockAgentConversation(tx, sessionId);
-            const running = yield* tx
-              .select({ id: agentItems.id })
-              .from(agentItems)
-              .where(
-                and(
-                  eq(agentItems.processId, processId),
-                  eq(agentItems.kind, "task"),
-                  eq(agentItems.status, "in-progress"),
-                ),
-              )
-              .orderBy(asc(agentItems.seq));
-            let seq = yield* nextAgentItemSeq(tx, sessionId);
-            const now = yield* DateTime.nowAsDate;
-            for (const task of running) {
-              yield* tx
-                .update(agentItems)
-                .set({
-                  seq: seq++,
-                  status: "completed",
-                  data: sql`jsonb_set(${agentItems.data}, '{status}', '"stopped"')`,
-                  updatedAt: now,
-                })
-                .where(eq(agentItems.id, task.id));
-            }
-          }),
-        );
+      yield* db.transaction((tx) =>
+        Effect.gen(function* () {
+          yield* lockAgentConversation(tx, sessionId);
+          const running = yield* tx
+            .select({ id: agentItems.id })
+            .from(agentItems)
+            .where(
+              and(
+                eq(agentItems.processId, processId),
+                eq(agentItems.kind, "task"),
+                eq(agentItems.status, "in-progress"),
+              ),
+            )
+            .orderBy(asc(agentItems.seq));
+          let seq = yield* nextAgentItemSeq(tx, sessionId);
+          const now = yield* DateTime.nowAsDate;
+          for (const task of running) {
+            yield* tx
+              .update(agentItems)
+              .set({
+                seq: seq++,
+                status: "completed",
+                data: sql`jsonb_set(${agentItems.data}, '{status}', '"stopped"')`,
+                updatedAt: now,
+              })
+              .where(eq(agentItems.id, task.id));
+          }
+        }),
+      );
       return sessionId;
     }, failTransientStorage("ConversationDispatchRepo.stopTasksOf"));
     const cancelOpenForProcess = Effect.fnUntraced(function* (processId: SessionProcessId) {

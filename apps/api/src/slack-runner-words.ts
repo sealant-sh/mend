@@ -16,7 +16,9 @@ import {
   type RequestIntentReading,
   type Session,
   type SessionProcess,
-  type SlackProjectSource, type HistoryAdmissionRefusedError } from "@mend/domain/workbench";
+  type SlackProjectSource,
+  type HistoryAdmissionRefusedError,
+} from "@mend/domain/workbench";
 import { PASTED_IMAGE_TYPES } from "@mend/sessions";
 import {
   escapeSlack,

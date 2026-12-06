@@ -5,6 +5,7 @@ import {
   ProjectReposLayer,
   ResourceArchivesRepo,
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   MendDB,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
@@ -127,6 +128,7 @@ const scope: ResourceScope = {
 const scopes = Layer.succeed(ResourceScopes, { of: () => Effect.succeed(scope) });
 const repos = Layer.mergeAll(
   ResourcesRepo.layer,
+  ResourceOwnDatabasesRepo.layer,
   ProjectReposLayer,
   ResourceArchivesRepo.layer,
 ).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(pg))));
@@ -150,6 +152,7 @@ const seed = () =>
     const sql = yield* SqlClient.SqlClient;
     yield* sql`TRUNCATE resource_archives, resource_kept_volumes, resource_definitions CASCADE`;
     const repo = yield* ResourcesRepo;
+    const ownDatabases = yield* ResourceOwnDatabasesRepo;
     const definitions = [];
     for (const name of ["db", "other"]) {
       const spec = presetDefinition({
@@ -166,7 +169,7 @@ const seed = () =>
         ImageDigest.make(`sha256:${"a".repeat(64)}`),
         "alice",
       );
-      yield* repo.recordOwnDatabase(WORKTREE, definition.id, "empty");
+      yield* ownDatabases.recordOwnDatabase(WORKTREE, definition.id, "empty");
       definitions.push(definition);
     }
     return definitions;
@@ -227,7 +230,7 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
             .filter((call) => call.argv[2]?.includes("pg_restore"))
             .map((call) => (call.argv[2]?.includes("pg_dump") ? "save" : "drop"));
           expect(phases).toEqual(["save", "save", "drop", "drop"]);
-          const rows = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+          const rows = yield* Effect.flatMap(ResourceOwnDatabasesRepo, (repo) =>
             repo.ownDatabaseRemovals(WORKTREE),
           );
           expect(
@@ -255,12 +258,12 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
             "dump or dump check failed",
           );
           expect(dropped.size).toBe(0);
-          const before = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+          const before = yield* Effect.flatMap(ResourceOwnDatabasesRepo, (repo) =>
             repo.ownDatabaseRemovals(WORKTREE),
           );
           failCheck = "";
           expect(Result.isSuccess(yield* remove())).toBe(true);
-          const after = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+          const after = yield* Effect.flatMap(ResourceOwnDatabasesRepo, (repo) =>
             repo.ownDatabaseRemovals(WORKTREE),
           );
           expect(after.map((row) => row.dumpName)).toEqual(before.map((row) => row.dumpName));
@@ -288,14 +291,15 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
           const at = new Date();
           yield* Effect.gen(function* () {
             const repo = yield* ResourcesRepo;
+            const ownDatabases = yield* ResourceOwnDatabasesRepo;
             for (const definition of definitions) {
-              yield* repo.reserveRemovalDump(
+              yield* ownDatabases.reserveRemovalDump(
                 WORKTREE,
                 definition.id,
                 `${OWN}-removed-20261101T120000Z.dump`,
                 at,
               );
-              yield* repo.checkRemovalDump(WORKTREE, definition.id, at);
+              yield* ownDatabases.checkRemovalDump(WORKTREE, definition.id, at);
               yield* scope.up(
                 definition.id,
                 resourceInstanceSpec({
@@ -315,7 +319,7 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
           ).toBe(true);
           expect(calls).toEqual([]);
           expect(dropped.size).toBe(0);
-          const rows = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+          const rows = yield* Effect.flatMap(ResourceOwnDatabasesRepo, (repo) =>
             repo.ownDatabaseRemovals(WORKTREE),
           );
           expect(rows.every((row) => row.removedAt !== null)).toBe(true);
@@ -329,8 +333,9 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
           const definitions = yield* seed();
           yield* Effect.gen(function* () {
             const repo = yield* ResourcesRepo;
+            const ownDatabases = yield* ResourceOwnDatabasesRepo;
             for (const definition of definitions) {
-              yield* repo.reserveRemovalDump(
+              yield* ownDatabases.reserveRemovalDump(
                 WORKTREE,
                 definition.id,
                 `${OWN}-removed-20261101T120000Z.dump`,
@@ -341,7 +346,7 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
           });
           expect(Result.isFailure(yield* remove())).toBe(true);
           expect(calls).toEqual([]);
-          const rows = yield* Effect.flatMap(ResourcesRepo, (repo) =>
+          const rows = yield* Effect.flatMap(ResourceOwnDatabasesRepo, (repo) =>
             repo.ownDatabaseRemovals(WORKTREE),
           );
           expect(rows.every((row) => row.removedAt === null)).toBe(true);
@@ -403,6 +408,7 @@ describe.skipIf(postgres.skip)("resource preservation before removal", () => {
           const sql = yield* SqlClient.SqlClient;
           yield* sql`TRUNCATE resource_archives, resource_kept_volumes, resource_definitions CASCADE`;
           const repo = yield* ResourcesRepo;
+          const ownDatabases = yield* ResourceOwnDatabasesRepo;
           const spec = presetDefinition({
             name: ResourceName.make("cache"),
             preset: "redis",

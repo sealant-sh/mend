@@ -32,7 +32,10 @@ export interface SessionLifecycleRepoShape {
     status: SessionStatus,
     from: ReadonlyArray<SessionStatus>,
   ) => Effect.Effect<boolean>;
-  readonly saveLastSeenSequence: (id: SessionId, sequence: bigint) => Effect.Effect<void, StorageUnavailable>;
+  readonly saveLastSeenSequence: (
+    id: SessionId,
+    sequence: bigint,
+  ) => Effect.Effect<void, StorageUnavailable>;
   /** Live progress pointer for the Now feed and session page (plan §9.4). */
   readonly notifyProgress: (id: SessionId, sequence: bigint, line: string) => Effect.Effect<void>;
   /**

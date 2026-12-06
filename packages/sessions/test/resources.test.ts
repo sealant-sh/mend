@@ -8,6 +8,7 @@ import {
   ProjectsRepo,
   ProjectReposLayer,
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   ResourceLoadsRepo,
   SessionsRepo,
   SessionLifecycleRepo,
@@ -238,6 +239,7 @@ const dbLayer = MendDB.layer.pipe(
 );
 const repos = Layer.mergeAll(
   ResourcesRepo.layer,
+  ResourceOwnDatabasesRepo.layer,
   ResourceArchivesRepo.layer,
   ServicesRepo.layer,
   SessionProcessReposLayer,
@@ -352,7 +354,7 @@ const fromSession = (...argv: ReadonlyArray<string>) =>
   );
 
 const ownRows = (worktreeId: WorktreeId) =>
-  Effect.flatMap(ResourcesRepo, (repo) => repo.ownDatabaseRemovals(worktreeId));
+  Effect.flatMap(ResourceOwnDatabasesRepo, (repo) => repo.ownDatabaseRemovals(worktreeId));
 
 describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
   let db: StoredResourceInstance;
@@ -431,6 +433,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
       yield* sql`TRUNCATE resource_definitions CASCADE`;
       yield* sql`UPDATE agent_sessions SET sealant_workspace_id = NULL WHERE id = ${SESSION}`;
       const repo = yield* ResourcesRepo;
+      const ownDatabases = yield* ResourceOwnDatabasesRepo;
       for (const [name, preset, version] of [
         ["db", "postgres", "17"],
         ["cache", "redis", "8"],
@@ -489,8 +492,9 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
             yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha)
         VALUES (${other}, ${PROJECT}, 'status-other', 'status-other', 'mend/status-other', 'abc')`;
             const repo = yield* ResourcesRepo;
+            const ownDatabases = yield* ResourceOwnDatabasesRepo;
             yield* repo.setSelection(PROJECT, WORKTREE, db.id, "worktree", "u-tom");
-            yield* repo.recordOwnDatabase(WORKTREE, db.id, "copied");
+            yield* ownDatabases.recordOwnDatabase(WORKTREE, db.id, "copied");
             yield* repo.setSelection(PROJECT, other, db.id, "off", "u-tom");
             yield* repo.remember(PROJECT, cache.id, WORKTREE, cache.spec, DIGEST, "u-tom");
             yield* repo.setSelection(PROJECT, WORKTREE, cache.id, "worktree", "u-tom");
@@ -589,6 +593,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
               const sql = yield* SqlClient.SqlClient;
               yield* sql`UPDATE agent_sessions SET sealant_workspace_id = 'ws-1' WHERE id = ${SESSION}`;
               const repo = yield* ResourcesRepo;
+              const ownDatabases = yield* ResourceOwnDatabasesRepo;
               db = yield* repo.remember(
                 PROJECT,
                 db.id,
@@ -1031,7 +1036,7 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
         yield* sql`INSERT INTO worktrees (id, project_id, name, directory, branch, base_sha)
         VALUES (${OTHER_WORKTREE}, ${PROJECT}, 'archive-b', 'archive-b', 'mend/archive-b', 'abc')
         ON CONFLICT (id) DO NOTHING`;
-        yield* (yield* ResourcesRepo).recordOwnDatabase(OTHER_WORKTREE, db.id, "empty");
+        yield* (yield* ResourceOwnDatabasesRepo).recordOwnDatabase(OTHER_WORKTREE, db.id, "empty");
       });
       sealant.calls.length = 0;
       sealant.commands.length = 0;
@@ -1155,20 +1160,21 @@ describe.skipIf(postgres.skip)("a project's resources, run and reached", () => {
         yield* start();
         expect((yield* archiveDb()).statusLine).toBe("@db · project · archived · volumes kept");
         expect(sealant.calls.filter((call) => call.startsWith("exec "))).toEqual([]);
-        yield* Effect.flatMap(ResourcesRepo, (repo) =>
+        yield* Effect.flatMap(ResourceOwnDatabasesRepo, (repo) =>
           repo.recordOwnDatabase(WORKTREE, db.id, "empty"),
         );
         yield* Effect.gen(function* () {
           const repo = yield* ResourcesRepo;
+          const ownDatabases = yield* ResourceOwnDatabasesRepo;
           const at = new Date();
-          yield* repo.reserveRemovalDump(
+          yield* ownDatabases.reserveRemovalDump(
             WORKTREE,
             db.id,
             `${OWN}-removed-20261101T120000Z.dump`,
             at,
           );
-          yield* repo.checkRemovalDump(WORKTREE, db.id, at);
-          yield* repo.removeOwnDatabase(WORKTREE, db.id, at);
+          yield* ownDatabases.checkRemovalDump(WORKTREE, db.id, at);
+          yield* ownDatabases.removeOwnDatabase(WORKTREE, db.id, at);
         });
         // Re-remember the server to exercise the already-removed inventory on a new archive.
         yield* Effect.flatMap(ResourcesRepo, (repo) =>

@@ -23,7 +23,9 @@ export interface SessionRecoveryReadsRepoShape {
     id: SessionId,
   ) => Effect.Effect<Session, SessionNotFoundError | StorageUnavailable>;
   /** The process row, or null when there is none. */
-  readonly process: (id: SessionProcessId) => Effect.Effect<SessionProcess | null, StorageUnavailable>;
+  readonly process: (
+    id: SessionProcessId,
+  ) => Effect.Effect<SessionProcess | null, StorageUnavailable>;
   /** Every process of the session, oldest first, as `SessionProcessesRepo.listForSession`. */
   readonly processesOf: (
     sessionId: SessionId,
@@ -37,18 +39,16 @@ export class SessionRecoveryReadsRepo extends Context.Service<
   static readonly make: Effect.Effect<SessionRecoveryReadsRepoShape, never, MendDB> = Effect.gen(
     function* () {
       const db = yield* MendDB;
-      const session = Effect.fnUntraced(
-        function* (id: SessionId) {
-          const [row] = yield* db
-            .select()
-            .from(agentSessions)
-            .where(eq(agentSessions.id, id))
-            .limit(1)
-            .pipe(failTransientStorage("SessionRecoveryReadsRepo.session"));
-          if (row === undefined) return yield* new SessionNotFoundError({ sessionId: id });
-          return toSession(row);
-        },
-      );
+      const session = Effect.fnUntraced(function* (id: SessionId) {
+        const [row] = yield* db
+          .select()
+          .from(agentSessions)
+          .where(eq(agentSessions.id, id))
+          .limit(1)
+          .pipe(failTransientStorage("SessionRecoveryReadsRepo.session"));
+        if (row === undefined) return yield* new SessionNotFoundError({ sessionId: id });
+        return toSession(row);
+      });
       const process = Effect.fnUntraced(function* (id: SessionProcessId) {
         const [row] = yield* db
           .select()

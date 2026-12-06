@@ -5,6 +5,7 @@ import {
   ProjectReposLayer,
   RemovalFencesRepo,
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   MendDB,
   ResourceArchivesRepo,
 } from "@mend/db";
@@ -165,6 +166,7 @@ const scratchDatabase = Effect.fn(function* () {
   };
   const repos = Layer.mergeAll(
     ResourcesRepo.layer,
+    ResourceOwnDatabasesRepo.layer,
     ProjectReposLayer,
     RemovalFencesRepo.layer,
     ResourceArchivesRepo.layer,
@@ -238,8 +240,9 @@ describe.skipIf(postgres.skip)("two purges of one removed project, in Postgres",
       Effect.gen(function* () {
         const database = yield* scratchDatabase();
         const { served } = database;
-        const { resources, preservation } = yield* Effect.all({
+        const { resources, ownDatabases, preservation } = yield* Effect.all({
           resources: ResourcesRepo,
+          ownDatabases: ResourceOwnDatabasesRepo,
           preservation: ResourceRemoval,
         }).pipe(Effect.provideContext(served));
         yield* Effect.gen(function* () {
@@ -260,15 +263,15 @@ describe.skipIf(postgres.skip)("two purges of one removed project, in Postgres",
             ImageDigest.make(`sha256:${"a".repeat(64)}`),
             "alice",
           );
-          yield* resources.recordOwnDatabase(worktree, row.id, "empty");
+          yield* ownDatabases.recordOwnDatabase(worktree, row.id, "empty");
           const at = new Date("2026-11-01T12:00:00Z");
-          yield* resources.reserveRemovalDump(
+          yield* ownDatabases.reserveRemovalDump(
             worktree,
             row.id,
             `${ownDatabaseName(worktree)}-removed-20261101T120000Z.dump`,
             at,
           );
-          yield* resources.checkRemovalDump(worktree, row.id, at);
+          yield* ownDatabases.checkRemovalDump(worktree, row.id, at);
           yield* resources.removeInstance(row.id, null);
         }).pipe(Effect.provideContext(served));
         const opened = yield* Effect.promise(() =>
@@ -293,7 +296,7 @@ describe.skipIf(postgres.skip)("two purges of one removed project, in Postgres",
           resourceStatusLines: [expect.stringContaining("saved when @db was archived")],
         });
         expect(
-          (yield* resources.ownDatabaseRemovals(worktree).pipe(Effect.provideContext(served)))[0]
+          (yield* ownDatabases.ownDatabaseRemovals(worktree).pipe(Effect.provideContext(served)))[0]
             ?.removedAt,
         ).toBeInstanceOf(Date);
         expect(

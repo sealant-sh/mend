@@ -60,6 +60,7 @@ import {
   type ProjectSettingsRepo,
   ResourceArchivesRepo,
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   ResourceLoadsRepo,
   PreviewPreparationsRepo,
   PreviewsRepo,
@@ -606,6 +607,7 @@ export const createTenancyApi = async (
       readonly resourceTableWrites?: Layer.PartialEffectful<ResourceTableWrites["Service"]>;
       readonly resourceStatus?: ResourceStatusReads["Service"]["forWorktree"];
       readonly resources?: Layer.PartialEffectful<ResourcesRepo["Service"]>;
+      readonly resourceOwnDatabases?: Layer.PartialEffectful<ResourceOwnDatabasesRepo["Service"]>;
       readonly links?: Layer.PartialEffectful<ProjectLinksRepo["Service"]>;
       /** In place of the in-memory removal marks: Postgres's (`removal-postgres.ts`), or a part. */
       readonly removalFences?: Partial<RemovalFencesRepo["Service"]>;
@@ -1037,7 +1039,6 @@ export const createTenancyApi = async (
         "resources",
         {
           listWithChoices: () => Effect.succeed([]),
-          ownDatabases: () => Effect.succeed(new Map()),
           bindingRows: (_, worktreeId) =>
             Effect.succeed({
               worktreeId,
@@ -1049,6 +1050,15 @@ export const createTenancyApi = async (
             }),
           listForWorktrees: () => Effect.succeed(new Map()),
           ...options.implement?.resources,
+        },
+        calls,
+      ),
+      recording(
+        ResourceOwnDatabasesRepo,
+        "resourceOwnDatabases",
+        {
+          ownDatabases: () => Effect.succeed(new Map()),
+          ...options.implement?.resourceOwnDatabases,
         },
         calls,
       ),

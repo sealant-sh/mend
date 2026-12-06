@@ -10,6 +10,7 @@ import {
   migrations,
   ResourceLoadsRepo,
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   type StoredResourceLoad,
   MendDB,
 } from "../src/index.ts";
@@ -21,9 +22,11 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${name}`;
 const pg = PgClient.layer({ url: Redacted.make(url.toString()) });
 const infra = MendDB.layer.pipe(Layer.provideMerge(pg));
-const repos = Layer.merge(ResourceLoadsRepo.layer, ResourcesRepo.layer).pipe(
-  Layer.provideMerge(infra),
-);
+const repos = Layer.mergeAll(
+  ResourceLoadsRepo.layer,
+  ResourcesRepo.layer,
+  ResourceOwnDatabasesRepo.layer,
+).pipe(Layer.provideMerge(infra));
 const admin = (query: string) =>
   Effect.runPromise(
     Effect.flatMap(SqlClient.SqlClient, (sql) => sql.unsafe(query)).pipe(

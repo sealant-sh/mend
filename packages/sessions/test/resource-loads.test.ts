@@ -3,6 +3,7 @@ import {
   ProjectsRepo,
   ResourceLoadsRepo,
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   SessionsRepo,
   type StoredResourceInstance,
   type StoredResourceLoad,
@@ -144,6 +145,7 @@ const world = Effect.fn(function* (
       listForProject: () => Effect.succeed([def]),
       listWithChoices: () => Effect.succeed([{ definition: def, choice: "worktree" }]),
     }),
+    Layer.mock(ResourceOwnDatabasesRepo, {}),
     Layer.succeed(ResourceScopes, { of: () => Effect.succeed(scope) }),
     Layer.mock(ResourceRuntime, {
       start: () => Effect.succeed({ instance: { kind: "running" }, observedAt: clock.now }),

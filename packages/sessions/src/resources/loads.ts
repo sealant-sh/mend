@@ -3,6 +3,7 @@ import {
   ProjectsRepo,
   ResourceLoadsRepo,
   ResourcesRepo,
+  ResourceOwnDatabasesRepo,
   SessionsRepo,
   type StoredResourceInstance,
   type StoredResourceLoad,
@@ -100,6 +101,7 @@ export class ResourceLoads extends Context.Service<
     Effect.gen(function* () {
       const rows = yield* ResourceLoadsRepo;
       const definitions = yield* ResourcesRepo;
+      const ownDatabases = yield* ResourceOwnDatabasesRepo;
       const scopes = yield* ResourceScopes;
       const runtime = yield* ResourceRuntime;
       const worktrees = yield* WorktreesRepo;
@@ -196,7 +198,7 @@ export class ResourceLoads extends Context.Service<
             saving.worktreeId !== null &&
             saving.database !== SHARED_DATABASE
           ) {
-            yield* definitions.recordOwnDatabase(saving.worktreeId, saving.definitionId, "loaded");
+            yield* ownDatabases.recordOwnDatabase(saving.worktreeId, saving.definitionId, "loaded");
           }
           yield* next(saving, "done");
         });
@@ -530,6 +532,7 @@ const answer = (
 type Needs =
   | ResourceLoadsRepo
   | ResourcesRepo
+  | ResourceOwnDatabasesRepo
   | ResourceScopes
   | ResourceRuntime
   | WorktreesRepo

@@ -3664,7 +3664,9 @@ export const SessionsHandlers = HttpApiBuilder.group(MendApi, "sessions", (handl
       Effect.gen(function* () {
         const conversation = yield* ConversationRequestsRepo;
         yield* (yield* ProjectAccess).session(params.id);
-        return yield* conversation.listRequests(params.id, query.pending === "1").pipe(Effect.orDie);
+        return yield* conversation
+          .listRequests(params.id, query.pending === "1")
+          .pipe(Effect.orDie);
       }),
     )
     .handle("respondAgentRequest", ({ params, payload }) =>
