@@ -10,7 +10,7 @@ import { holdsWorkspace, isWakeShell } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import { forkSealantAwaited, forkSealantBackground } from "@mend/sealant";
 import { DeploymentConfig } from "@mend/store";
-import { catchUnlessInterrupted, inOwnTrace } from "@mend/telemetry";
+import { catchUnlessInterrupted, inOwnTrace, logFailure } from "@mend/telemetry";
 import { Effect, Duration, Cause, Deferred, Fiber, Exit, Context, Layer, Scope } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
@@ -255,7 +255,13 @@ export class DeferredWork extends Context.Service<DeferredWork, DeferredWorkShap
       Effect.uninterruptible(
         // Awaited: the caller's own work, in its trace; left alone: a trace of its own.
         wait
-          ? forkSealantAwaited(runDeferred(workspaceId, reading, null), scope)
+          ? forkSealantAwaited(
+              // Its join gives up at the drain's limit; a failure after that is logged here.
+              runDeferred(workspaceId, reading, null).pipe(
+                logFailure("session engine: deferred capture work failed", { workspaceId }),
+              ),
+              scope,
+            )
           : forkSealantBackground(
               runDeferred(workspaceId, reading, null).pipe(
                 inOwnTrace("mend.session.flush_deferred", {

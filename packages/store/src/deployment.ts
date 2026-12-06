@@ -88,30 +88,35 @@ export class DeploymentConfig extends Context.Service<
    * The deployment variables, read through the current `ConfigProvider`, and the CA bundles they
    * name, read once at startup without blocking. Malformed values stop the server (they always have).
    */
-  static readonly layer: Layer.Layer<DeploymentConfig, Config.ConfigError> = Layer.effect(
-    DeploymentConfig,
-    Effect.gen(function* () {
-      const env = yield* envRecordConfig(DEPLOYMENT_ENV_KEYS);
-      const caFiles = new Map(
-        yield* Effect.forEach(
-          [env.MEND_SESSION_ENDPOINT_CA_FILE, env.MEND_BLOB_STORE_CA_FILE].filter(
-            (file) => file !== undefined && file.trim() !== "",
+  static readonly layer: Layer.Layer<DeploymentConfig, Config.ConfigError | DeploymentConfigError> =
+    Layer.effect(
+      DeploymentConfig,
+      Effect.gen(function* () {
+        const env = yield* envRecordConfig(DEPLOYMENT_ENV_KEYS);
+        const caFiles = new Map(
+          yield* Effect.forEach(
+            [env.MEND_SESSION_ENDPOINT_CA_FILE, env.MEND_BLOB_STORE_CA_FILE].filter(
+              (file) => file !== undefined && file.trim() !== "",
+            ),
+            readCaFile,
+            { concurrency: "unbounded" },
           ),
-          readCaFile,
-          { concurrency: "unbounded" },
-        ),
-      );
-      return {
-        ...resolveDeploymentConfig(env),
-        executorTransport: resolveExecutorTransport(env, (file) => {
-          const read = caFiles.get(file);
-          if (read === undefined) throw new Error(`${file} was not read`);
-          if ("error" in read) throw read.error;
-          return read.text;
-        }),
-      };
-    }),
-  );
+        );
+        // The resolvers are pure and throw `DeploymentConfigError`; here it fails the layer, typed.
+        return yield* Effect.try({
+          try: () => ({
+            ...resolveDeploymentConfig(env),
+            executorTransport: resolveExecutorTransport(env, (file) => {
+              const read = caFiles.get(file);
+              if (read === undefined) throw new Error(`${file} was not read`);
+              if ("error" in read) throw read.error;
+              return read.text;
+            }),
+          }),
+          catch: asDeploymentConfigError,
+        });
+      }),
+    );
 
   static readonly layerLocal: Layer.Layer<DeploymentConfig> = Layer.succeed(DeploymentConfig, {
     mode: "local",
@@ -127,9 +132,18 @@ export class DeploymentConfig extends Context.Service<
   });
 }
 
-export class DeploymentConfigError extends Error {
-  override readonly name = "DeploymentConfigError";
-}
+/** The deployment variables contradict each other, or name a CA file Mend cannot use. */
+export class DeploymentConfigError extends Schema.TaggedError<DeploymentConfigError>()(
+  "DeploymentConfigError",
+  { message: Schema.String },
+) {}
+
+const asDeploymentConfigError = (cause: unknown): DeploymentConfigError =>
+  cause instanceof DeploymentConfigError
+    ? cause
+    : new DeploymentConfigError({
+        message: cause instanceof Error ? cause.message : String(cause),
+      });
 
 export interface DeploymentEnvLike {
   readonly MEND_SESSION_RUNTIME?: string | undefined;
@@ -155,9 +169,9 @@ export const resolveExecutorTransport = (
 ): ExecutorTransport => {
   const network = env.MEND_EXECUTOR_NETWORK?.trim();
   if (network !== undefined && network !== "" && network !== "private") {
-    throw new DeploymentConfigError(
-      `MEND_EXECUTOR_NETWORK must be "private" or unset, got "${network}".`,
-    );
+    throw new DeploymentConfigError({
+      message: `MEND_EXECUTOR_NETWORK must be "private" or unset, got "${network}".`,
+    });
   }
   const pem = (variable: "MEND_SESSION_ENDPOINT_CA_FILE" | "MEND_BLOB_STORE_CA_FILE") => {
     const file = env[variable]?.trim();
@@ -166,12 +180,14 @@ export const resolveExecutorTransport = (
     try {
       content = readFile(file);
     } catch (cause) {
-      throw new DeploymentConfigError(
-        `${variable} names ${file}, which could not be read: ${cause instanceof Error ? cause.message : String(cause)}`,
-      );
+      throw new DeploymentConfigError({
+        message: `${variable} names ${file}, which could not be read: ${cause instanceof Error ? cause.message : String(cause)}`,
+      });
     }
     if (!content.includes("-----BEGIN CERTIFICATE-----")) {
-      throw new DeploymentConfigError(`${variable} names ${file}, which holds no PEM certificate.`);
+      throw new DeploymentConfigError({
+        message: `${variable} names ${file}, which holds no PEM certificate.`,
+      });
     }
     return content;
   };
@@ -197,7 +213,9 @@ export const resolveSessionRuntimes = (
 ): SessionRuntimeOffer | null => {
   const rawDefault = env.MEND_SESSION_RUNTIME?.trim() || null;
   if (rawDefault !== null && !isSessionRuntime(rawDefault))
-    throw new DeploymentConfigError('MEND_SESSION_RUNTIME must be "docker", "host-vm" or "boat".');
+    throw new DeploymentConfigError({
+      message: 'MEND_SESSION_RUNTIME must be "docker", "host-vm" or "boat".',
+    });
   const rawList = env.MEND_SESSION_RUNTIMES?.trim() || null;
   if (rawList === null) {
     if (rawDefault !== null)
@@ -209,18 +227,20 @@ export const resolveSessionRuntimes = (
   const offered: Array<SessionRuntime> = [];
   for (const entry of rawList.split(",").map((part) => part.trim())) {
     if (!isSessionRuntime(entry))
-      throw new DeploymentConfigError(
-        `MEND_SESSION_RUNTIMES must list one or more of "docker", "host-vm" and "boat", separated by commas, got "${rawList}".`,
-      );
+      throw new DeploymentConfigError({
+        message: `MEND_SESSION_RUNTIMES must list one or more of "docker", "host-vm" and "boat", separated by commas, got "${rawList}".`,
+      });
     if (!offered.includes(entry)) offered.push(entry);
   }
   const [first, ...rest] = offered;
   if (first === undefined)
-    throw new DeploymentConfigError("MEND_SESSION_RUNTIMES must list at least one runtime.");
+    throw new DeploymentConfigError({
+      message: "MEND_SESSION_RUNTIMES must list at least one runtime.",
+    });
   if (rawDefault !== null && !offered.includes(rawDefault))
-    throw new DeploymentConfigError(
-      `MEND_SESSION_RUNTIME is "${rawDefault}", which MEND_SESSION_RUNTIMES (${offered.join(", ")}) does not offer.`,
-    );
+    throw new DeploymentConfigError({
+      message: `MEND_SESSION_RUNTIME is "${rawDefault}", which MEND_SESSION_RUNTIMES (${offered.join(", ")}) does not offer.`,
+    });
   return new SessionRuntimeOffer({ offered: [first, ...rest], default: rawDefault ?? first });
 };
 
@@ -254,9 +274,9 @@ export const resolveDeploymentConfig = (
       : rawMode === "kubernetes"
         ? "kubernetes"
         : (() => {
-            throw new DeploymentConfigError(
-              `MEND_DEPLOYMENT_MODE must be "local" or "kubernetes", got "${rawMode}".`,
-            );
+            throw new DeploymentConfigError({
+              message: `MEND_DEPLOYMENT_MODE must be "local" or "kubernetes", got "${rawMode}".`,
+            });
           })();
   const sessionRuntimes = resolveSessionRuntimes(env, mode);
   const rawStore = env.MEND_SESSION_STORE?.trim();
@@ -266,9 +286,9 @@ export const resolveDeploymentConfig = (
       : rawStore === "colocated"
         ? "colocated"
         : (() => {
-            throw new DeploymentConfigError(
-              `MEND_SESSION_STORE must be "colocated" or "captured", got "${rawStore}".`,
-            );
+            throw new DeploymentConfigError({
+              message: `MEND_SESSION_STORE must be "colocated" or "captured", got "${rawStore}".`,
+            });
           })();
   const listen = env.MEND_SESSION_ENDPOINT_LISTEN?.trim();
   const url = env.MEND_SESSION_ENDPOINT_URL?.trim();
@@ -280,35 +300,41 @@ export const resolveDeploymentConfig = (
   }
   const match = LISTEN.exec(listen);
   if (match === null || Number(match[2]) < 1 || Number(match[2]) > 65535) {
-    throw new DeploymentConfigError(
-      `MEND_SESSION_ENDPOINT_LISTEN must be host:port, got "${listen}".`,
-    );
+    throw new DeploymentConfigError({
+      message: `MEND_SESSION_ENDPOINT_LISTEN must be host:port, got "${listen}".`,
+    });
   }
   if (url === undefined || url === "") {
-    throw new DeploymentConfigError(
-      "MEND_SESSION_ENDPOINT_URL (the address workspaces use to reach the session channel) must be set with MEND_SESSION_ENDPOINT_LISTEN.",
-    );
+    throw new DeploymentConfigError({
+      message:
+        "MEND_SESSION_ENDPOINT_URL (the address workspaces use to reach the session channel) must be set with MEND_SESSION_ENDPOINT_LISTEN.",
+    });
   }
   let parsedUrl: URL;
   try {
     parsedUrl = new URL(url);
   } catch {
-    throw new DeploymentConfigError(`MEND_SESSION_ENDPOINT_URL is not a URL: "${url}".`);
+    throw new DeploymentConfigError({
+      message: `MEND_SESSION_ENDPOINT_URL is not a URL: "${url}".`,
+    });
   }
   if (parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") {
-    throw new DeploymentConfigError("MEND_SESSION_ENDPOINT_URL must be http:// or https://.");
+    throw new DeploymentConfigError({
+      message: "MEND_SESSION_ENDPOINT_URL must be http:// or https://.",
+    });
   }
   const certPath = env.MEND_SESSION_ENDPOINT_TLS_CERT?.trim();
   const keyPath = env.MEND_SESSION_ENDPOINT_TLS_KEY?.trim();
   if ((certPath === undefined) !== (keyPath === undefined)) {
-    throw new DeploymentConfigError(
-      "MEND_SESSION_ENDPOINT_TLS_CERT and MEND_SESSION_ENDPOINT_TLS_KEY must be set together.",
-    );
+    throw new DeploymentConfigError({
+      message:
+        "MEND_SESSION_ENDPOINT_TLS_CERT and MEND_SESSION_ENDPOINT_TLS_KEY must be set together.",
+    });
   }
   if (certPath !== undefined && parsedUrl.protocol !== "https:") {
-    throw new DeploymentConfigError(
-      "MEND_SESSION_ENDPOINT_URL must be https:// when TLS is configured.",
-    );
+    throw new DeploymentConfigError({
+      message: "MEND_SESSION_ENDPOINT_URL must be https:// when TLS is configured.",
+    });
   }
   return {
     mode,

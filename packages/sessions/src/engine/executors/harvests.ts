@@ -50,8 +50,7 @@ import {
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { processStatePathOf, harnessHomePathOf } from "@mend/store";
-import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Effect, Cause, Clock, Option, Context, Layer } from "effect";
+import { Effect, Clock, Option, Context, Layer } from "effect";
 
 import type { CaptureRuntime } from "../../capture-runtime.ts";
 import { CaptureDrainPolicy } from "../../capture-runtime.ts";
@@ -504,11 +503,14 @@ export class Harvests extends Context.Service<Harvests, HarvestsShape>()(
         Effect.tap(() =>
           sessions.byId(agentProcess.sessionId).pipe(
             Effect.flatMap((session) => readBackAgentMemory(session, agentProcess)),
-            catchUnlessInterrupted((cause) =>
+            // The read-back's typed failures (no session or project, a capture not readable or
+            // still pending) are said and the settle goes on; a defect is a bug, not survived.
+            Effect.catch((error) =>
               Effect.logWarning("session engine: agent memory was not read back").pipe(
                 Effect.annotateLogs({
                   sessionId: agentProcess.sessionId,
-                  cause: Cause.pretty(cause),
+                  failure: error._tag,
+                  cause: String(error),
                 }),
               ),
             ),

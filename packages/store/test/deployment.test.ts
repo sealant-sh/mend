@@ -1,6 +1,31 @@
+import { Cause, ConfigProvider, Effect, Exit, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
-import { resolveDeploymentConfig, resolveExecutorTransport } from "../src/deployment.ts";
+import {
+  DeploymentConfig,
+  resolveDeploymentConfig,
+  resolveExecutorTransport,
+} from "../src/deployment.ts";
+
+/** The deployment layer built over `env`: its error, when it fails, and whether a defect did. */
+const buildDeployment = async (env: Record<string, string>) => {
+  const exit = await Effect.runPromiseExit(
+    Effect.asVoid(Effect.service(DeploymentConfig)).pipe(
+      Effect.provide(
+        DeploymentConfig.layer.pipe(
+          Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))),
+        ),
+      ),
+    ),
+  );
+  if (!Exit.isFailure(exit)) return { failed: false, died: false, error: undefined };
+  const error = Cause.findErrorOption(exit.cause);
+  return {
+    failed: true,
+    died: Cause.hasDies(exit.cause),
+    error: error._tag === "Some" ? error.value : undefined,
+  };
+};
 
 describe("resolveDeploymentConfig", () => {
   it("offers the one runtime a server set up before organizations chose names, and refuses unknown choices", () => {
@@ -190,5 +215,29 @@ describe("resolveDeploymentConfig", () => {
     expect(() =>
       resolveExecutorTransport({ MEND_BLOB_STORE_CA_FILE: "/ca/empty.pem" }, read),
     ).toThrow(/no PEM certificate/);
+  });
+});
+
+describe("DeploymentConfig.layer", () => {
+  it("fails with a typed error, never a defect, on a contradictory configuration", async () => {
+    const built = await buildDeployment({ MEND_DEPLOYMENT_MODE: "cloud" });
+    expect(built.failed).toBe(true);
+    expect(built.died).toBe(false);
+    expect(built.error?._tag).toBe("DeploymentConfigError");
+    expect(built.error?.message).toMatch(/MEND_DEPLOYMENT_MODE/);
+  });
+
+  it("fails with a typed error, never a defect, when a CA file cannot be read", async () => {
+    const built = await buildDeployment({
+      MEND_SESSION_ENDPOINT_CA_FILE: `/nonexistent-mend-ca-${process.pid}.pem`,
+    });
+    expect(built.failed).toBe(true);
+    expect(built.died).toBe(false);
+    expect(built.error?._tag).toBe("DeploymentConfigError");
+    expect(built.error?.message).toMatch(/could not be read/);
+  });
+
+  it("builds from an empty environment", async () => {
+    expect(await buildDeployment({})).toEqual({ failed: false, died: false, error: undefined });
   });
 });

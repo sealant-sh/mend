@@ -11,7 +11,7 @@ import {
   type PickupFile,
   type PickupTickets,
 } from "../src/pickup-tickets.ts";
-import { handleSessionRequest } from "../src/session-channel.ts";
+import { handleSessionRequest, warnOnFailure } from "../src/session-channel.ts";
 import { HelperRequestRefused, type SessionSocketApi } from "../src/session-socket.ts";
 
 /**
@@ -99,7 +99,12 @@ export const startPickupChannel = async (
       request,
       response,
       { mcp: () => undefined, resources: () => undefined },
-      { runPromise: Effect.runPromise },
+      {
+        runPromise: Effect.runPromise,
+        runDetached: (effect, message) => {
+          Effect.runFork(effect.pipe(warnOnFailure(message)));
+        },
+      },
     );
   });
   await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));

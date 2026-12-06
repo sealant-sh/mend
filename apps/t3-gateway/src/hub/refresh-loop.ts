@@ -251,7 +251,12 @@ export const makeRefreshLoop = (
         failures = endedAt - startedAt > HEALTHY_STREAM_MS ? 0 : failures + 1;
         yield* Effect.sleep(Math.min(RECONNECT_MAX_MS, RECONNECT_BASE_MS * 2 ** failures));
       }
-    }).pipe(Effect.forkScoped);
+    }).pipe(
+      // The reconnect's own reads (the full read, the logins) sit outside the pass above: a
+      // failure there ends the loop, and is logged before the fork swallows it.
+      logFailure("t3 gateway stopped following Mend's event stream"),
+      Effect.forkScoped,
+    );
     const deviceChecks = yield* requestRefresh("devices").pipe(
       Effect.delay(DEVICE_CHECK_INTERVAL),
       survivePass("t3 gateway could not ask for its device check"),

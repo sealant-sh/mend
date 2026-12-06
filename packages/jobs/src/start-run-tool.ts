@@ -1,7 +1,7 @@
 import { InferenceToolError, StartRun } from "@mend/inference";
 import { Effect, Layer } from "effect";
 
-import { RunStarter } from "./dispatcher.ts";
+import { RunStarter } from "./run-starter.ts";
 
 /**
  * The `start_run` tool's live layer — beside the run machinery it drives.

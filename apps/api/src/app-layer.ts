@@ -175,8 +175,8 @@ import {
   ProtocolIdleStopScheduleLayer,
   TerminalIdleStopScheduleLayer,
   ReviewPrepLayer,
-  runStarterLayer,
   SessionNotifierLayer,
+  RunStarter,
   startRunToolLayer,
   SummaryObserveWorkerLayer,
   type PushSendError,
@@ -280,6 +280,7 @@ import {
   AgentBridge,
   BlobStore,
   DeploymentConfig,
+  DeploymentConfigError,
   DotfilesStore,
   FolderStore,
   MendKeys,
@@ -293,6 +294,7 @@ import {
   StoreServicesLayer,
   type StoreServices,
   BlobStoreConfig,
+  BlobStoreConfigError,
   MendKeysConfig,
   SourcePolicy,
 } from "@mend/store";
@@ -383,16 +385,17 @@ const REVIEW_PASS_WORK = { localConcurrency: 3 } as const;
 // ─── Data: Postgres, migrated before anything reads it ─────────────────────
 // A Boat server's instance settings start on an environment Boat runs, and only an x86_64 one
 // starts with the agent's screen on (`builtInSettingsFor`).
-const BuiltInSettingsLayer: Layer.Layer<never, Config.ConfigError> = Layer.effect(
-  BuiltInSettings,
-  Effect.gen(function* () {
-    const deployment = yield* DeploymentConfig;
-    return builtInSettingsFor(
-      sessionRuntimeOfferOf(deployment)?.default ?? null,
-      serverImageArchitecture,
-    );
-  }),
-).pipe(Layer.provide(DeploymentConfig.layer));
+const BuiltInSettingsLayer: Layer.Layer<never, Config.ConfigError | DeploymentConfigError> =
+  Layer.effect(
+    BuiltInSettings,
+    Effect.gen(function* () {
+      const deployment = yield* DeploymentConfig;
+      return builtInSettingsFor(
+        sessionRuntimeOfferOf(deployment)?.default ?? null,
+        serverImageArchitecture,
+      );
+    }),
+  ).pipe(Layer.provide(DeploymentConfig.layer));
 
 /** Every repository, over the database below them (`DatabaseLayer`). */
 const RepositoriesLayer = Layer.mergeAll(
@@ -507,7 +510,7 @@ const RepositoriesLayer = Layer.mergeAll(
  */
 const DatabaseLayer: Layer.Layer<
   MendDB | PgClient.PgClient | SqlClient.SqlClient,
-  Config.ConfigError | SqlError.SqlError | Migrator.MigrationError
+  Config.ConfigError | DeploymentConfigError | SqlError.SqlError | Migrator.MigrationError
 > = Layer.mergeAll(PgLayer, MendDB.layer.pipe(Layer.provide(PgLayer))).pipe(
   // Migration 0230 copies the server's built-in image, which depends on its runtime.
   Layer.provide(MigratorLayer.pipe(Layer.provide(BuiltInSettingsLayer), Layer.provide(PgLayer))),
@@ -664,7 +667,7 @@ const CaptureStoreLayer: Layer.Layer<
   | CaptureUploadAuthorityRepo
   | CaptureRetentionRepo
   | StoreRefsRepo,
-  Config.ConfigError,
+  Config.ConfigError | BlobStoreConfigError,
   StoreServices | StoreConfig | MendDB | PgClient.PgClient
 > = Layer.mergeAll(
   BlobStoreLayer,
@@ -1012,7 +1015,7 @@ const WorkerLayer = Layer.mergeAll(
   Layer.provide(startRunToolLayer),
   // Inference runs on the user's Sealant-connected subscriptions — Mend ships no model keys.
   Layer.provide(sealantProviderLayer),
-  Layer.provide(runStarterLayer),
+  Layer.provide(RunStarter.layer),
 );
 
 // ─── The platform beneath every mode ───────────────────────────────────────
@@ -1151,6 +1154,8 @@ export const MendModeConfig: Config.Config<MendMode> = Config.schema(
  */
 export type AppError =
   | Config.ConfigError
+  | DeploymentConfigError
+  | BlobStoreConfigError
   | SqlError.SqlError
   | Migrator.MigrationError
   | TenancyRefused

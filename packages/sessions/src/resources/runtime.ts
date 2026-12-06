@@ -30,6 +30,7 @@ import {
   type SealantPlatformError,
   unsupportedRuntimeOf,
 } from "@mend/sealant";
+import { logFailure } from "@mend/telemetry";
 import { Config, Duration, Effect, Fiber, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
 
@@ -376,7 +377,11 @@ export class ResourceRuntime extends Context.Service<
               }),
             ),
           );
-          const fiber = yield* Effect.forkIn(converge, scope);
+          // The join may give up first; whatever the convergence then hits is logged, not lost.
+          const fiber = yield* Effect.forkIn(
+            converge.pipe(logFailure("resources: a launch's convergence failed")),
+            scope,
+          );
           yield* Fiber.join(fiber).pipe(Effect.timeoutOption(waitFor));
           const runViews = bound.flatMap(({ definition }): ReadonlyArray<ResourceStatusView> => {
             const view = answered.get(definition.spec.name);
@@ -417,7 +422,10 @@ export class ResourceRuntime extends Context.Service<
 
         const bounded = (work: Effect.Effect<InstanceObserved>) =>
           Effect.gen(function* () {
-            const fiber = yield* Effect.forkIn(work, scope);
+            const fiber = yield* Effect.forkIn(
+              work.pipe(logFailure("resources: an instance observation failed")),
+              scope,
+            );
             const answer = yield* Fiber.join(fiber).pipe(Effect.timeoutOption(waitFor));
             return Option.getOrElse(answer, () => ({
               instance: { kind: "starting" } satisfies ResourceInstanceObservation,

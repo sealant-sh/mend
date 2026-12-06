@@ -9,8 +9,7 @@ import {
 } from "@mend/inference";
 import { JobRunner } from "@mend/jobs";
 import { ConversationActions } from "@mend/sessions";
-import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Cause, Effect } from "effect";
+import { Effect } from "effect";
 
 /** Harnesses whose native transcript the engine can parse for the first prompt. */
 const NAMEABLE_HARNESSES: ReadonlySet<string> = new Set(["claude", "codex"]);
@@ -153,9 +152,10 @@ export const nameOnMessage = (session: {
           trace: "link",
         });
       }).pipe(
-        catchUnlessInterrupted((cause) =>
+        // Only the queue's typed refusal is survived here; a defect is a bug and fails the send.
+        Effect.catch((error) =>
           Effect.logWarning("auto-name enqueue on a message failed; continuing").pipe(
-            Effect.annotateLogs({ sessionId: session.id, cause: Cause.pretty(cause) }),
+            Effect.annotateLogs({ sessionId: session.id, cause: String(error.cause) }),
           ),
         ),
       );

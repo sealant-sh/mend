@@ -228,7 +228,7 @@ export const WebSocketRouteLayer: Layer.Layer<
             clientAppVersion:
               url.value.searchParams.get(CLIENT_APP_VERSION_QUERY_PARAM)?.trim() || undefined,
           }),
-          Effect.provide(rootServices),
+          Effect.provideContext(rootServices),
           // It runs for the socket's life; one that fails or dies leaves every call unanswered,
           // so how is logged, with its whole cause. The socket closing interrupts it: silent.
           logFailure("t3 gateway's RPC server for a socket stopped", {

@@ -88,7 +88,7 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
-import { catchUnlessInterrupted } from "@mend/telemetry";
+import { catchUnlessInterrupted, survivePass } from "@mend/telemetry";
 import {
   Effect,
   Option,
@@ -380,7 +380,8 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
             );
           }),
         ),
-        catchUnlessInterrupted(() => Effect.void),
+        // The row keeps why for the owner; the log keeps the whole cause for whoever debugs it.
+        survivePass("session engine: a workspace replacement did not finish", { workspaceId }),
       );
       // The owner's answer comes once the replacement is under way; the drain runs on.
       if (manual !== null) {

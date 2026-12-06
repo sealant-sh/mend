@@ -1,6 +1,6 @@
 import * as path from "node:path";
 
-import { type Config, Effect, Layer } from "effect";
+import { type Config, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { makeFsBlobStore } from "./blob-store-fs.ts";
@@ -57,19 +57,28 @@ export class BlobStoreConfig extends Context.Service<
   ): Layer.Layer<BlobStoreConfig> => Layer.succeed(BlobStoreConfig, { target, publicUrl });
 
   /** `MEND_BLOB_STORE*` and the store root, read through the current `ConfigProvider`. */
-  static readonly layer: Layer.Layer<BlobStoreConfig, Config.ConfigError> = Layer.effect(
-    BlobStoreConfig,
-    Effect.gen(function* () {
-      const env = yield* envRecordConfig(["MEND_BLOB_STORE", "MEND_BLOB_STORE_PUBLIC_URL"]);
-      const storeRoot = yield* storeRootConfig;
-      return resolveBlobStoreConfig({ ...env, MEND_STORE_ROOT: storeRoot });
-    }),
-  );
+  static readonly layer: Layer.Layer<BlobStoreConfig, Config.ConfigError | BlobStoreConfigError> =
+    Layer.effect(
+      BlobStoreConfig,
+      Effect.gen(function* () {
+        const env = yield* envRecordConfig(["MEND_BLOB_STORE", "MEND_BLOB_STORE_PUBLIC_URL"]);
+        const storeRoot = yield* storeRootConfig;
+        return yield* Effect.try({
+          try: () => resolveBlobStoreConfig({ ...env, MEND_STORE_ROOT: storeRoot }),
+          catch: (cause) =>
+            cause instanceof BlobStoreConfigError
+              ? cause
+              : new BlobStoreConfigError({ message: String(cause) }),
+        });
+      }),
+    );
 }
 
-export class BlobStoreConfigError extends Error {
-  override readonly name = "BlobStoreConfigError";
-}
+/** `MEND_BLOB_STORE*` names no store Mend can open: the server does not start. */
+export class BlobStoreConfigError extends Schema.TaggedError<BlobStoreConfigError>()(
+  "BlobStoreConfigError",
+  { message: Schema.String },
+) {}
 
 export interface BlobStoreEnvLike {
   readonly MEND_BLOB_STORE?: string | undefined;
@@ -98,16 +107,20 @@ export const resolveBlobStoreConfig = (
     try {
       parsed = new URL(publicUrl);
     } catch {
-      throw new BlobStoreConfigError(`MEND_BLOB_STORE_PUBLIC_URL is not a URL: "${publicUrl}".`);
+      throw new BlobStoreConfigError({
+        message: `MEND_BLOB_STORE_PUBLIC_URL is not a URL: "${publicUrl}".`,
+      });
     }
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-      throw new BlobStoreConfigError("MEND_BLOB_STORE_PUBLIC_URL must be http:// or https://.");
+      throw new BlobStoreConfigError({
+        message: "MEND_BLOB_STORE_PUBLIC_URL must be http:// or https://.",
+      });
     }
   }
   if (raw === undefined || raw === "") {
     const storeRoot = env.MEND_STORE_ROOT;
     if (storeRoot === undefined || storeRoot === "") {
-      throw new BlobStoreConfigError("A directory blob store needs the store root.");
+      throw new BlobStoreConfigError({ message: "A directory blob store needs the store root." });
     }
     return {
       target: { kind: "dir", root: path.join(storeRoot, "_blobs") },
@@ -118,15 +131,15 @@ export const resolveBlobStoreConfig = (
   try {
     url = new URL(raw);
   } catch {
-    throw new BlobStoreConfigError(`MEND_BLOB_STORE is not a URL: "${raw}".`);
+    throw new BlobStoreConfigError({ message: `MEND_BLOB_STORE is not a URL: "${raw}".` });
   }
   if (url.protocol === "dir:") {
     // `dir:///abs/path` parses with an empty host; `dir://relative` would put the first segment
     // in the host, which is never what anyone meant.
     if (url.host !== "" || !url.pathname.startsWith("/")) {
-      throw new BlobStoreConfigError(
-        `MEND_BLOB_STORE must be dir:///absolute/path for a directory store, got "${raw}".`,
-      );
+      throw new BlobStoreConfigError({
+        message: `MEND_BLOB_STORE must be dir:///absolute/path for a directory store, got "${raw}".`,
+      });
     }
     return {
       target: { kind: "dir", root: decodeURIComponent(url.pathname) },
@@ -135,7 +148,8 @@ export const resolveBlobStoreConfig = (
   }
   if (url.protocol === "s3:") {
     const bucket = url.host;
-    if (bucket === "") throw new BlobStoreConfigError("MEND_BLOB_STORE s3:// needs a bucket.");
+    if (bucket === "")
+      throw new BlobStoreConfigError({ message: "MEND_BLOB_STORE s3:// needs a bucket." });
     const endpoint = url.searchParams.get("endpoint") ?? undefined;
     const region = url.searchParams.get("region") ?? "us-east-1";
     const fps = url.searchParams.get("forcePathStyle");
@@ -145,5 +159,7 @@ export const resolveBlobStoreConfig = (
       publicUrl,
     };
   }
-  throw new BlobStoreConfigError(`MEND_BLOB_STORE must be dir:// or s3://, got "${raw}".`);
+  throw new BlobStoreConfigError({
+    message: `MEND_BLOB_STORE must be dir:// or s3://, got "${raw}".`,
+  });
 };

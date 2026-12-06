@@ -6,6 +6,7 @@ import type * as net from "node:net";
 
 import { SessionChannelTokensRepo } from "@mend/db";
 import { SessionId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   AgentHookReport,
   PAGE_REQUEST_MAX_BYTES,
@@ -145,14 +146,41 @@ export class SessionChannelRegistry extends Context.Service<
  */
 export interface ChannelRuntime {
   readonly runPromise: <A, E>(effect: Effect.Effect<A, E>) => Promise<A>;
+  /**
+   * Runs an effect nobody waits for. A failure, a defect included, is logged as a warning under
+   * `message` and goes no further: there is no promise to reject, so nothing can end the Mend
+   * process with an unhandled rejection. The listener shutting down interrupts it silently.
+   */
+  readonly runDetached: (effect: Effect.Effect<unknown, unknown>, message: string) => void;
 }
+
+/** Logs a failure's whole cause as a warning; an interruption alone is not a failure. */
+export const warnOnFailure =
+  (message: string) =>
+  <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<void, never, R> =>
+    effect.pipe(
+      Effect.asVoid,
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logWarning(message, cause),
+      ),
+    );
 
 /** A listener's `ChannelRuntime`, built in its layer: the layer's services and its scope. */
 export const makeChannelRuntime: Effect.Effect<ChannelRuntime, never, Scope.Scope> = Effect.gen(
   function* () {
     const fibers = yield* FiberSet.make();
-    const runPromise = yield* FiberSet.runtimePromise(fibers)();
-    return { runPromise: (effect) => runPromise(effect) };
+    // The layer's services only: its scope, build span and log annotations stay behind, so a
+    // request's spans and logs are its own, not children of the listener's construction.
+    const services = yield* capturedServices<never>();
+    const withServices = Effect.updateContext<never, never>(() => services);
+    const runPromise = yield* withServices(FiberSet.runtimePromise(fibers)<never>());
+    const runFork = yield* withServices(FiberSet.runtime(fibers)<never>());
+    return {
+      runPromise: (effect) => runPromise(effect),
+      runDetached: (effect, message) => {
+        runFork(effect.pipe(warnOnFailure(message)));
+      },
+    };
   },
 );
 
@@ -381,12 +409,12 @@ export const handleSessionRequest = async (
   const url = new URL(request.url ?? "/", "http://mend.sock");
   const route = `${request.method} ${url.pathname}`;
   // Every effect of the request, in the listener's runtime and under the request's span.
-  const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
-    runtime.runPromise(
-      effect.pipe(
-        Effect.withSpan("SessionChannel.request", { attributes: { "mend.channel.route": route } }),
-      ),
+  const inRequestSpan = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
+    effect.pipe(
+      Effect.withSpan("SessionChannel.request", { attributes: { "mend.channel.route": route } }),
     );
+  const run = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
+    runtime.runPromise(inRequestSpan(effect));
   try {
     if (url.pathname === MEND_MCP_PATH) {
       return await relayMcp(run, api, registry.mcp(), request, response);
@@ -396,10 +424,13 @@ export const handleSessionRequest = async (
       // megabytes, so these read a larger body than the helper's tiny requests. Arrival is
       // logged before the body is read, so a hung executor call is visible as "received"
       // without its "capture route" completion line.
-      void run(
-        Effect.logInfo("session channel: capture route received").pipe(
-          Effect.annotateLogs({ route }),
+      runtime.runDetached(
+        inRequestSpan(
+          Effect.logInfo("session channel: capture route received").pipe(
+            Effect.annotateLogs({ route }),
+          ),
         ),
+        "session channel: could not log a capture route's arrival",
       );
       const body = await readBody(request, MAX_CAPTURE_BODY_BYTES);
       return await runtime.runPromise(
@@ -627,11 +658,11 @@ export const handleSessionRequest = async (
       // Answer before acting: the stop closes this workspace's PTYs, so
       // awaiting completion races the response against the caller's teardown.
       respond(202, { status: "stopping" });
-      void run(
-        Effect.ignore(api.stopSession(), {
-          log: "Warn",
-          message: "session channel: stop session failed; skipped",
-        }),
+      // Detached: a defect in the stop (an `orDie`'d store call) is logged, never a rejected
+      // promise nobody holds, which would end the Mend process.
+      runtime.runDetached(
+        inRequestSpan(api.stopSession()),
+        "session channel: stop session failed; skipped",
       );
       return;
     }
@@ -651,12 +682,13 @@ export const handleSessionRequest = async (
  * took the API down with every session on it).
  */
 const unanswered = (runtime: ChannelRuntime, cause: unknown) =>
-  void runtime.runPromise(
+  runtime.runDetached(
     Effect.logWarning("session channel: a request could not be answered · 503").pipe(
       Effect.annotateLogs({
         cause: cause instanceof Error ? cause.message : String(cause),
       }),
     ),
+    "session channel: could not log an unanswered request",
   );
 
 export const refuseConnect = (socket: net.Socket, status: string, message: string): void => {
@@ -748,11 +780,11 @@ export const handleGitConnect = async (
       );
       socket.end();
     }
-    void runtime
-      .runPromise(
-        api.gitTransportDone(plan.opId, code, sniffer === null ? null : sniffer.updates()),
-      )
-      .catch(() => {});
+    // The op log's completion: a failure is logged, never thrown into the socket's callback.
+    runtime.runDetached(
+      api.gitTransportDone(plan.opId, code, sniffer === null ? null : sniffer.updates()),
+      "session channel: could not record a git transport's end; skipped",
+    );
   });
   const feed = makeFrameFeed((type, payload) => {
     if (type === "i") {

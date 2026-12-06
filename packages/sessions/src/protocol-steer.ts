@@ -82,6 +82,17 @@ export const failureName = (cause: Cause.Cause<unknown>): string => {
   return "unknown";
 };
 
+/**
+ * What a log says of a failed dispatch: its name always, and a defect's whole cause too, since a
+ * defect is a bug whose stack is the only way to find it. A typed failure keeps to its name.
+ */
+export const failureDetail = (
+  cause: Cause.Cause<unknown>,
+): { readonly failure: string; readonly cause?: string } =>
+  Cause.hasDies(cause)
+    ? { failure: failureName(cause), cause: Cause.pretty(cause) }
+    : { failure: failureName(cause) };
+
 export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeringHost<P, E>) => {
   const { admissions, steers, turns } = host;
 

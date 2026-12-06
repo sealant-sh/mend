@@ -1,31 +1,9 @@
 import { IssuesRepo, SettingsRepo } from "@mend/db";
-import type { ChangeId, Issue, RunId } from "@mend/domain";
 import { detachTrace, quietWhenIdle, survivePass } from "@mend/telemetry";
-import { Config, Duration, Effect, Layer, Option, Schedule, Schema } from "effect";
+import { Config, Duration, Effect, Layer, Option, Schedule } from "effect";
 import * as Context from "effect/Context";
 
-/** A routed run could not start — the message is written for the review thread. */
-export class RunStartError extends Schema.TaggedError<RunStartError>()("RunStartError", {
-  message: Schema.String,
-}) {}
-
-/**
- * Starts harness runs: the dispatcher hands it the top of the queue (initial
- * runs), and comment routing hands it review actions (follow-up and
- * verification runs on a change's existing branch and workspace).
- */
-export class RunStarter extends Context.Service<
-  RunStarter,
-  {
-    readonly start: (issue: Issue) => Effect.Effect<void>;
-    /** The `start_run` tool's engine — runs on the change's existing workspace. */
-    readonly startOnChange: (
-      change: ChangeId,
-      instruction: string,
-      kind: "follow-up" | "verification",
-    ) => Effect.Effect<RunId, RunStartError>;
-  }
->()("@mend/jobs/RunStarter") {}
+import { RunStarter } from "./run-starter.ts";
 
 /** What one dispatch pass observed and did — returned so tests can assert it. */
 export interface DispatchTick {

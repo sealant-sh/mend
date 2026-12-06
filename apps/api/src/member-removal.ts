@@ -188,15 +188,17 @@ export class MemberRemoval extends Context.Service<
                           Effect.as<SshKeyRevocationOutcome>({ removed: 0, outstanding: null }),
                         ),
                     }),
-                    Effect.catchCauseIf(
-                      (cause) => !Cause.hasInterrupts(cause),
-                      (cause) =>
-                        Effect.logWarning(
-                          "member removal: the first SSH key revocation attempt failed",
-                        ).pipe(
-                          Effect.annotateLogs({ userId: input.userId, cause: String(cause) }),
-                          Effect.as({ removed: 0, outstanding: null }),
-                        ),
+                    // `attempt` has no typed failure: what it cannot archive it reports as
+                    // outstanding. A defect is a bug, logged in full; the removal has committed and
+                    // the sweep owns the row, so the answer still says the keys are owed.
+                    Effect.catchDefect((defect) =>
+                      Effect.logError(
+                        "member removal: the first SSH key revocation attempt died",
+                        Cause.die(defect),
+                      ).pipe(
+                        Effect.annotateLogs({ userId: input.userId }),
+                        Effect.as<SshKeyRevocationOutcome>({ removed: 0, outstanding: null }),
+                      ),
                     ),
                   );
                 if (sshKeys.outstanding !== 0) {
@@ -223,13 +225,25 @@ export class MemberRemoval extends Context.Service<
   );
 }
 
-const bestEffort = (operation: string) => (effect: Effect.Effect<void>) =>
-  effect.pipe(
-    Effect.catchCauseIf(
-      (cause) => !Cause.hasInterrupts(cause),
-      (cause) =>
+/**
+ * A delivery after the revocation committed. Its typed failure is logged and the next delivery
+ * still runs. The SQL-backed repos below die on a database error rather than fail typed, so a
+ * defect is caught here too, and only here: the removal is already durable, and turning it into
+ * an error would send the owner to remove someone who is already gone. A defect is logged at
+ * error level with its whole cause; an interruption passes through.
+ */
+const bestEffort =
+  (operation: string) =>
+  <E>(effect: Effect.Effect<void, E>): Effect.Effect<void> =>
+    effect.pipe(
+      Effect.catch((error) =>
         Effect.logWarning("member removal: postcommit delivery failed").pipe(
-          Effect.annotateLogs({ operation, cause: String(cause) }),
+          Effect.annotateLogs({ operation, cause: String(error) }),
         ),
-    ),
-  );
+      ),
+      Effect.catchDefect((defect) =>
+        Effect.logError("member removal: postcommit delivery died", Cause.die(defect)).pipe(
+          Effect.annotateLogs({ operation }),
+        ),
+      ),
+    );
