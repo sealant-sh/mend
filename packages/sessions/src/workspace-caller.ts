@@ -1,4 +1,9 @@
-import { type ExecutorAccess, SessionRunsRepo, SessionExecutorsRepo } from "@mend/db";
+import {
+  type ExecutorAccess,
+  SessionRunsRepo,
+  SessionExecutorsRepo,
+  type StorageUnavailable,
+} from "@mend/db";
 import { SealantRunId, SealantWorkspaceId } from "@mend/domain";
 import { canSeeProject, type OrganizationRole, type ProjectTenancy } from "@mend/domain/workbench";
 import {
@@ -63,11 +68,11 @@ export class WorkspaceCaller extends Context.Service<
     /** Run `self`, which observes or ends something of `workspaceId`, under the rule. */
     readonly observe: (
       workspaceId: string,
-    ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SealantPlatformError, R>;
     /** `observe` for a stream about something of `workspaceId`: a session's output as it is written. */
     readonly observeStream: (
       workspaceId: string,
-    ) => <A, E, R>(self: Stream.Stream<A, E, R>) => Stream.Stream<A, E, R>;
+    ) => <A, E, R>(self: Stream.Stream<A, E, R>) => Stream.Stream<A, E | SealantPlatformError, R>;
     /** Run `self`, which acts in `workspaceId`, under the rule: refused without standing. */
     readonly act: (
       workspaceId: string,
@@ -75,11 +80,11 @@ export class WorkspaceCaller extends Context.Service<
     /** `observe` for a run, placed in its workspace by the session run that names it. */
     readonly observeRun: (
       runId: string,
-    ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E, R>;
+    ) => <A, E, R>(self: Effect.Effect<A, E, R>) => Effect.Effect<A, E | SealantPlatformError, R>;
     /** The same for a stream about a run. */
     readonly observeRunStream: (
       runId: string,
-    ) => <A, E, R>(self: Stream.Stream<A, E, R>) => Stream.Stream<A, E, R>;
+    ) => <A, E, R>(self: Stream.Stream<A, E, R>) => Stream.Stream<A, E | SealantPlatformError, R>;
     /**
      * Succeeds when the principal in context may act in `workspaceId` (the act rule, with nothing
      * run): what a caller checks before input reaches a process that already exists, such as a
@@ -87,7 +92,7 @@ export class WorkspaceCaller extends Context.Service<
      */
     readonly mayAct: (workspaceId: string) => Effect.Effect<void, SealantPlatformError>;
     /** The Mend user Mend recorded as `workspaceId`'s creator; null when none is recorded. */
-    readonly creatorOf: (workspaceId: string) => Effect.Effect<string | null>;
+    readonly creatorOf: (workspaceId: string) => Effect.Effect<string | null, SealantPlatformError>;
     /**
      * Mend just recorded `userId` as the creator of `workspaceId` (an accepted create or a
      * claimed standby): an earlier "none on record" no longer stands (mend#558 review 2, P2-2).
@@ -119,7 +124,10 @@ export class WorkspaceCaller extends Context.Service<
       const runWorkspaces = new Map<string, string>();
 
       /** `trustUnknown` false: an act never rests on a cached "none on record" (review 2, P2-2). */
-      const creatorOf = (workspaceId: string, trustUnknown = true): Effect.Effect<string | null> =>
+      const creatorOf = (
+        workspaceId: string,
+        trustUnknown = true,
+      ): Effect.Effect<string | null, SealantPlatformError> =>
         Effect.suspend(() => {
           const known = creators.get(workspaceId);
           if (known !== undefined) return Effect.succeed(known);
@@ -132,6 +140,7 @@ export class WorkspaceCaller extends Context.Service<
             return Effect.succeed(null);
           }
           return sessions.executorSessionOf(SealantWorkspaceId.make(workspaceId)).pipe(
+            Effect.mapError(storageRefusal),
             Effect.map((session) => {
               const userId = session?.ownerUserId ?? null;
               if (userId === null) {
@@ -146,7 +155,7 @@ export class WorkspaceCaller extends Context.Service<
         });
 
       /** Observing and ending: the creator, for any named person. */
-      const observer = (workspaceId: string): Effect.Effect<string | null> =>
+      const observer = (workspaceId: string): Effect.Effect<string | null, SealantPlatformError> =>
         Effect.gen(function* () {
           const principal = yield* SealantPrincipal;
           if (principal.kind === "none") return null;
@@ -166,7 +175,7 @@ export class WorkspaceCaller extends Context.Service<
           if (creator === null || creator === principal.userId) return null;
           const access = yield* sessions
             .executorAccessOf(SealantWorkspaceId.make(workspaceId), principal.userId)
-            .pipe(Effect.orDie);
+            .pipe(Effect.mapError(storageRefusal));
           if (access === null) return null;
           const refusal = actRefusal(access, principal.userId);
           if (refusal === null) return access.creatorUserId;
@@ -176,12 +185,12 @@ export class WorkspaceCaller extends Context.Service<
           return yield* refusal;
         });
 
-      const runWorkspace = (runId: string): Effect.Effect<string | null> =>
+      const runWorkspace = (runId: string): Effect.Effect<string | null, SealantPlatformError> =>
         Effect.suspend(() => {
           const known = runWorkspaces.get(runId);
           if (known !== undefined) return Effect.succeed(known);
           return sessionRuns.bySealantRunId(SealantRunId.make(runId)).pipe(
-            Effect.orDie,
+            Effect.mapError(storageRefusal),
             Effect.map((run) => {
               if (run === null) return null;
               remember(runWorkspaces, runId, run.sealantWorkspaceId);
@@ -235,6 +244,19 @@ export class WorkspaceCaller extends Context.Service<
   );
 }
 
+/**
+ * Mend's own storage did not answer who a call runs as: the call is not made, and fails as the
+ * platform failing would, retryable (503), so a caller that waits out an outage of the platform
+ * (run supervision) waits this one out too.
+ */
+const storageRefusal = (error: StorageUnavailable): SealantPlatformError =>
+  new SealantPlatformError({
+    code: "storage_unavailable",
+    status: 503,
+    message: `Mend's storage did not answer who this call runs as (${error.operation})`,
+    cause: error,
+  });
+
 /** How long "no creator on record" is believed before it is asked again. */
 const UNKNOWN_CREATOR_MS = 10_000;
 /** Past this many entries a cache starts over: bounded for a long-lived server. */
@@ -250,8 +272,8 @@ const as =
 
 /** `as` for a stream, the lender read once when it opens. */
 const asLentStream =
-  (lender: Effect.Effect<string | null>) =>
-  <A, E, R>(self: Stream.Stream<A, E, R>): Stream.Stream<A, E, R> =>
+  (lender: Effect.Effect<string | null, SealantPlatformError>) =>
+  <A, E, R>(self: Stream.Stream<A, E, R>): Stream.Stream<A, E | SealantPlatformError, R> =>
     Stream.unwrap(
       Effect.map(lender, (userId) =>
         userId === null
@@ -261,8 +283,8 @@ const asLentStream =
     );
 
 const asLent =
-  (lender: Effect.Effect<string | null>) =>
-  <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+  (lender: Effect.Effect<string | null, SealantPlatformError>) =>
+  <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A, E | SealantPlatformError, R> =>
     Effect.flatMap(lender, (userId) => as(userId)(self));
 
 /** Whether `userId`, with `role` in the project's organization, may work in its executors. */

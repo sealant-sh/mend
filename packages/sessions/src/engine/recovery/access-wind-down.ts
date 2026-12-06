@@ -245,7 +245,7 @@ export class AccessWindDown extends Context.Service<AccessWindDown, AccessWindDo
           });
         const theirs = new Set<SealantWorkspaceId>();
         for (const workspaceId of new Set(live.map((process) => process.sealantWorkspaceId))) {
-          const creator = yield* sessionExecutors.executorSessionOf(workspaceId);
+          const creator = yield* sessionExecutors.executorSessionOf(workspaceId).pipe(Effect.orDie);
           if (creator?.ownerUserId === userId && (yield* inOrganization(creator))) {
             theirs.add(workspaceId);
           }

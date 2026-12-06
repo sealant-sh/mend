@@ -360,8 +360,9 @@ export class PersonHomeDeliveries extends Context.Service<
           if ((records.get("first-done") ?? null) === null) {
             const image =
               session.workspaceImage ??
-              (yield* sessionExecutors.executorSessionOf(SealantWorkspaceId.make(workspace.id)))
-                ?.workspaceImage ??
+              (yield* sessionExecutors
+                .executorSessionOf(SealantWorkspaceId.make(workspace.id))
+                .pipe(Effect.orDie))?.workspaceImage ??
               project.workspaceImage;
             const dotfiles = yield* applyPersonDotfiles(
               session,

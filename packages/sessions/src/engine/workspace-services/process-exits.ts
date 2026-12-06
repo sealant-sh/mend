@@ -231,7 +231,8 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
         // recorded creator, or anyone outside capture mode, where a session's workspace is its
         // own. With no creator recorded it says nothing (review 2 of mend#558, P3-4).
         const goneMeansClosed =
-          capture === null || (yield* workspaceCaller.creatorOf(workspaceId)) !== null;
+          capture === null ||
+          (yield* workspaceCaller.creatorOf(workspaceId).pipe(Effect.orDie)) !== null;
         return yield* closePty(workspaceId, ptyId, goneMeansClosed);
       });
 
@@ -315,9 +316,10 @@ export class ProcessExits extends Context.Service<ProcessExits, ProcessExitsShap
                   .pipe(Effect.as<WorkspaceRef>({ id: process.sealantWorkspaceId })),
               ),
               live: peopleLiveIn(process.sealantWorkspaceId),
-              launcher: sessionExecutors
-                .executorSessionOf(process.sealantWorkspaceId)
-                .pipe(Effect.map((creator) => creator?.ownerUserId ?? null)),
+              launcher: sessionExecutors.executorSessionOf(process.sealantWorkspaceId).pipe(
+                Effect.orDie,
+                Effect.map((creator) => creator?.ownerUserId ?? null),
+              ),
             });
           }).pipe(forkSealantBackground(scope), Effect.asVoid)
         : Effect.void;

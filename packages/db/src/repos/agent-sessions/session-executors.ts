@@ -75,7 +75,9 @@ export interface SessionExecutorsRepoShape {
    * standby before its claim, the co-located store. Whose platform identity a call about the
    * workspace runs as (`@mend/sessions` `WorkspaceCaller`).
    */
-  readonly executorSessionOf: (workspaceId: SealantWorkspaceId) => Effect.Effect<Session | null>;
+  readonly executorSessionOf: (
+    workspaceId: SealantWorkspaceId,
+  ) => Effect.Effect<Session | null, StorageUnavailable>;
   /**
    * Who launched each of these executors, by `executorSessionOf`'s rule, in one read: the owner
    * of the session whose own launch made it. The API fills `Session.workspaceLauncherUserId` with
@@ -217,10 +219,9 @@ export class SessionExecutorsRepo extends Context.Service<
           ),
         )
         .orderBy(sql`${agentSessions.executorStartedAt} DESC NULLS LAST`)
-        .limit(1)
-        .pipe(Effect.orDie);
+        .limit(1);
       return row === undefined ? null : toSession(row);
-    });
+    }, failTransientStorage("SessionExecutorsRepo.executorSessionOf"));
     const launchersOf = Effect.fnUntraced(function* (
       workspaceIds: ReadonlyArray<SealantWorkspaceId>,
     ) {

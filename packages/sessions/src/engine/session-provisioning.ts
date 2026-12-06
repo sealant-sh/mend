@@ -518,7 +518,7 @@ export class SessionProvisioning extends Context.Service<
           (yield* processes.listLive()).map((process) => process.sealantWorkspaceId),
         );
         for (const workspaceId of workspaceIds) {
-          const creator = yield* sessionExecutors.executorSessionOf(workspaceId);
+          const creator = yield* sessionExecutors.executorSessionOf(workspaceId).pipe(Effect.orDie);
           if (creator === null || creator.ownerUserId === null) continue;
           const launch = yield* sessionExecutors.executorLaunchOf(creator.id);
           if (launch === null || launch.workspaceId !== workspaceId) continue;
