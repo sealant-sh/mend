@@ -460,7 +460,14 @@
 # HotWorkspacesRepo's service id to its full path (@mend/db/repos/HotWorkspacesRepo), a runtime key
 # no action stands for; no statement or order changed. No action changes. Full tlx run at
 # 9d9792b1b6: every row as expected, counts as check.sh pins.
-sync 9d9792b1b69105dfb12ee20fa9206c2731022610
+# ef56e1eccd is the SLNT-1571 branch (Effect audit E8). Its covered hunks: evidence-fences.ts's
+# fencedObservation now skips the ask and logs only when opening or closing the fence fails with a
+# typed StorageUnavailable (the repo classifies it with failTransientStorage), and lets a defect
+# fail the ask; fresh-agent-start.ts and fresh-workspace-setup.ts rename their best-effort steps'
+# helper to warnOnFailure, which answers the fallback on a typed failure only. None claims, retires,
+# drains, discards or adopts a standby, and no statement or order changed. No action changes. Full
+# tlx run at ef56e1eccd: every row as expected, counts as check.sh pins.
+sync ef56e1eccd77b7c20ce8438a09f274543442c550
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
