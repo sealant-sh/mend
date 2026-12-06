@@ -2,6 +2,7 @@ import { Effect, Tracer } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { quietIdlePasses, quietWhenIdle } from "./quiet-passes.ts";
+import { detachTrace } from "./trace-shape.ts";
 
 /** A tracer that keeps the name of every span that ended, as an exporter would see it. */
 const recording = () => {
@@ -64,6 +65,23 @@ describe("a timer's pass", () => {
   it("changes nothing outside a timer's loop", async () => {
     const { sent, tracer } = recording();
     await Effect.runPromise(pass(query("select 1")).pipe(Effect.withTracer(tracer)));
+    expect(sent).toEqual(["sql.execute", "mend.session.reap", "mend.session.capture_reaper"]);
+  });
+
+  it("stays quiet when applied inside detached background work", async () => {
+    const { sent, tracer } = recording();
+    await Effect.runPromise(
+      pass(query("select 1")).pipe(quietWhenIdle, detachTrace, Effect.withTracer(tracer)),
+    );
+    expect(sent).toEqual([]);
+
+    await Effect.runPromise(
+      pass(query("update hot_workspaces set status = $1")).pipe(
+        quietWhenIdle,
+        detachTrace,
+        Effect.withTracer(tracer),
+      ),
+    );
     expect(sent).toEqual(["sql.execute", "mend.session.reap", "mend.session.capture_reaper"]);
   });
 });

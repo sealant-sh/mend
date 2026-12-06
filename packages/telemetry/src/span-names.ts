@@ -727,7 +727,6 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   // job
   "JobRunner.enqueue": ["mend.job.enqueue", "enqueue job"],
   "mend.job.process": ["mend.job.process", "process queued job"],
-  "JobRunner.work": ["mend.job.register_worker", "register queue worker"],
   // run
   "Dispatcher.tick": ["mend.run.poll_queued_issues", "poll queued issues"],
   "RunStarter.resume": ["mend.run.resume", "resume unsettled issue runs"],
