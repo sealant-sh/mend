@@ -84,7 +84,11 @@ describe("a Mend server with telemetry off", () => {
         yield* Effect.exit(Effect.tryPromise(() => facade.workspaces.list()));
       }).pipe(
         Effect.withSpan("mend.test.request"),
-        Effect.provide(SealantApiClientLayer.layerFromInternalConfig(resolveInternalConfig({ baseUrl: sealant.baseUrl }))),
+        Effect.provide(
+          SealantApiClientLayer.layerFromInternalConfig(
+            resolveInternalConfig({ baseUrl: sealant.baseUrl }),
+          ),
+        ),
         Effect.provide(withoutDsn),
       ),
     );
