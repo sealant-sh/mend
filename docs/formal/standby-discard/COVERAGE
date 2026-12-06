@@ -484,7 +484,12 @@
 # reason unchanged. None claims, retires, drains, discards or adopts a standby, and no statement or
 # order changed. No action changes. Full tlx run at 6e832405f3: every row as expected, counts as
 # check.sh pins.
-sync 6e832405f391692f341a88be843dda6d11c10f39
+# 6c50ab323c is the SLNT-1590 branch (Sentry idle trace polish). Its only covered hunk wraps
+# reconcileHotPoolOnce in quietWhenIdle inside hot-pool-reconciles.ts's background loop (tracing
+# only). No hot-pool, claim, retire, drain, discard, stop or session-process statement or order
+# changed. No action changes. Full tlx run at 6c50ab323c: every row as expected (`code` 129,386,795
+# states, 254 s on four workers).
+sync 6c50ab323c272a91742513f5ad6b94fc9fda5558
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
