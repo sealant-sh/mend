@@ -29,9 +29,12 @@ const configLayer: Layer.Layer<SealantConfig, never, SealantEnv> = Layer.unwrap(
  * call is for. A call names its owner with the SDK's `ActingOwner` reference and its urgency with
  * `RequestPriority`, both per fiber, so no client is built per user. Fetch and Node's global
  * `WebSocket` (which sends the attach socket's key as a header, never in the URL) are the
- * transports.
+ * transports. `SealantConfig` stays in the output: the SDK's composed operations (credential
+ * homes, dotfiles) read it beside the client, and `SealantClients` yields it into the shared
+ * context they run on.
  */
-export const SealantSdkLayer: Layer.Layer<SealantServices, never, SealantEnv> =
+export const SealantSdkLayer: Layer.Layer<SealantServices | SealantConfig, never, SealantEnv> =
   SealantLayerNoInfra.pipe(
-    Layer.provide([configLayer, FetchHttpClient.layer, WebSocketConstructorLayer]),
+    Layer.provideMerge(configLayer),
+    Layer.provide([FetchHttpClient.layer, WebSocketConstructorLayer]),
   );

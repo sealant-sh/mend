@@ -2,7 +2,14 @@ import { reportStrayCall } from "@mend/telemetry";
 import type { SealantFeatures } from "@sealant/sdk";
 import { Sealant, SealantApiError, SealantBoatError, SealantError } from "@sealant/sdk";
 import type { SealantConfig } from "@sealant/sdk";
-import { ActingOwner, Runs, SealantApiClient, Sessions, Workspaces } from "@sealant/sdk/effect";
+import {
+  ActingOwner,
+  Runs,
+  SealantApiClient,
+  type SealantConfig as SdkConfig,
+  Sessions,
+  Workspaces,
+} from "@sealant/sdk/effect";
 import { Effect, Option, Predicate, Redacted, Schema, SchemaAST, type Scope } from "effect";
 import * as Context from "effect/Context";
 
@@ -37,8 +44,11 @@ const strayCallContext = (): undefined => {
   return undefined;
 };
 
-/** The SDK's Effect services the adapter calls: one instance for the process, shared by every user. */
-export type SdkServices = SealantApiClient | Workspaces | Runs | Sessions;
+/**
+ * The SDK's Effect services the adapter calls, and the config its composed operations read: one
+ * instance for the process, shared by every user.
+ */
+export type SdkServices = SealantApiClient | SdkConfig | Workspaces | Runs | Sessions;
 
 /**
  * A facade acting as `ownerUserId`, at the fiber's priority (`facadeRequestPriority`), for one call:
