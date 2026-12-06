@@ -39,7 +39,7 @@ import {
 } from "@mend/slack";
 import { SLACK_TOKEN_REFUSALS, SlackApi, type SlackApiError } from "@mend/slack/client";
 import { SecretCipher } from "@mend/store";
-import { Effect } from "effect";
+import { Cause, Effect } from "effect";
 import { HttpServerRequest } from "effect/http";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -494,11 +494,16 @@ export const SlackHandlers = HttpApiBuilder.group(MendApi, "slack", (handlers) =
           })
           .pipe(
             Effect.as(true),
-            Effect.catch((error) =>
-              Effect.logWarning("slack link: the waiting mention was not queued", error).pipe(
-                Effect.annotateLogs({ teamId: link.teamId }),
-                Effect.as(false),
-              ),
+            // The link is already made and its code spent: whatever kept the mention from the
+            // queue, a bug included, is logged and the confirmation still answers. An interrupt
+            // is the request going away.
+            Effect.catchCause((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.failCause(cause)
+                : Effect.logWarning("slack link: the waiting mention was not queued", cause).pipe(
+                    Effect.annotateLogs({ teamId: link.teamId }),
+                    Effect.as(false),
+                  ),
             ),
           );
         return new SlackLinkConfirmed({ link: yield* linkView(link), requestQueued: queued });

@@ -712,8 +712,14 @@ const AuthRoutes = HttpRouter.use((router) =>
 );
 
 // ─── HTTP: the API contract + auth + data planes on one port ───────────────
-/** The port the API listens on. A malformed PORT refuses to start; only an unset one takes 3101. */
-export const ServerPort: Config.Config<number> = Config.Port("PORT").pipe(Config.withDefault(3101));
+/**
+ * The port the API listens on: 0 to 65535, 0 asking the system for a free one. A malformed PORT
+ * refuses to start; only an unset one takes 3101.
+ */
+export const ServerPort: Config.Config<number> = Config.schema(
+  Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 65535 })),
+  "PORT",
+).pipe(Config.withDefault(3101));
 
 const ServerLayer = Layer.unwrap(
   Effect.gen(function* () {

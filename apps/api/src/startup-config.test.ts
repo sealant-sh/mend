@@ -26,6 +26,8 @@ describe("start-up config", () => {
       expect(yield* failure(ServerPort, { PORT: "three-one-oh-one" })).toContain("PORT");
       expect(yield* failure(ServerPort, { PORT: "70000" })).toContain("PORT");
       expect(yield* ServerPort.parse(ConfigProvider.fromUnknown({}))).toBe(3101);
+      // 0 asks the system for a free port, as the root's build test does.
+      expect(yield* ServerPort.parse(ConfigProvider.fromUnknown({ PORT: "0" }))).toBe(0);
     }),
   );
 });
