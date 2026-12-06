@@ -24,9 +24,10 @@ import {
   takeFirst,
   untilAborted,
 } from "@mend/sessions/testing";
-import { Effect, Layer, ManagedRuntime } from "effect";
+import { it } from "@mend/test-ci/effect-vitest";
+import { Effect, Layer } from "effect";
 import { HttpRouter } from "effect/http";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect } from "vitest";
 
 import { createTenancyWorld, ids } from "../../test/support/tenancy-harness.ts";
 import { ProjectAccess } from "../access.ts";
@@ -58,8 +59,8 @@ afterEach(async () => {
   for (const dispose of disposers.splice(0)) await dispose();
 });
 
-const startTunnel = async (script: DialScript) => {
-  const world = await createTenancyWorld();
+const startTunnel = Effect.fn(function* (script: DialScript) {
+  const world = yield* Effect.promise(() => createTenancyWorld());
   const tickets = makeUpgradeTicketsMemory();
   const sealant = scriptedSealant(async (destination, signal) => {
     // The dial's target was read, as every request of the dial goes, at the person's priority.
@@ -99,16 +100,14 @@ const startTunnel = async (script: DialScript) => {
     Layer.provideMerge(dependencies),
   );
   const server = createServer();
-  const runtime = ManagedRuntime.make(
-    HttpRouter.serve(ServiceTunnelRoutes.pipe(Layer.provide(authorization)), {
-      disableLogger: true,
-      disableListenLog: true,
-    }).pipe(
-      Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })),
-      Layer.provideMerge(host),
-    ),
+  const serving = HttpRouter.serve(ServiceTunnelRoutes.pipe(Layer.provide(authorization)), {
+    disableLogger: true,
+    disableListenLog: true,
+  }).pipe(
+    Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })),
+    Layer.provideMerge(host),
   );
-  await runtime.runPromise(Effect.void);
+  const served = yield* Layer.build(serving);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("no API address");
 
@@ -133,13 +132,12 @@ const startTunnel = async (script: DialScript) => {
     onClosed: (code, reason) => closes.push({ code, reason }),
   });
   local.listen(0, "127.0.0.1");
-  await once(local, "listening");
+  yield* Effect.promise(() => once(local, "listening"));
   const localAddress = local.address();
   if (localAddress === null || typeof localAddress === "string") throw new Error("no local port");
 
   disposers.push(async () => {
     local.close();
-    await runtime.dispose();
   });
   return {
     localPort: localAddress.port,
@@ -149,9 +147,9 @@ const startTunnel = async (script: DialScript) => {
     cliSockets,
     closes,
     serviceHost: (act: (host: ServiceHost["Service"]) => Effect.Effect<void>) =>
-      runtime.runPromise(ServiceHost.use(act)),
+      Effect.flatMap(ServiceHost, act).pipe(Effect.provideContext(served)),
   };
-};
+});
 
 /** Reads every byte until the client's FIN, then answers with it in odd-sized pieces and a digest. */
 const answerAfterFin = async (side: FakeWorkspaceSide) => {
@@ -218,183 +216,246 @@ const answerThenHold = () => {
 };
 
 describe("the Service tunnel, byte for byte", () => {
-  it("resets the local connection with the reason when the Service stops, though its process then ends cleanly", async () => {
-    const { script, workspace } = answerThenHold();
-    const { localPort, closes, serviceHost } = await startTunnel(script);
-    const local = await holdOpen(localPort);
-    local.client.write("hello");
-    await until(() => local.received() === "before-stop", "the answer before the stop");
-    await serviceHost((host) => host.stop(SERVICE));
-    await (await workspace).end();
-    expect(await local.closed).toEqual({ received: "before-stop", error: "ECONNRESET" });
-    expect(closes).toEqual([{ code: 4410, reason: "service-stopping" }]);
-  });
+  it.live(
+    "resets the local connection with the reason when the Service stops, though its process then ends cleanly",
+    () =>
+      Effect.gen(function* () {
+        const { script, workspace } = answerThenHold();
+        const { localPort, closes, serviceHost } = yield* startTunnel(script);
+        const local = yield* Effect.promise(() => holdOpen(localPort));
+        local.client.write("hello");
+        yield* Effect.promise(() =>
+          until(() => local.received() === "before-stop", "the answer before the stop"),
+        );
+        yield* serviceHost((host) => host.stop(SERVICE));
+        yield* Effect.promise(() => workspace.then((value) => value.end()));
+        expect(yield* Effect.promise(() => local.closed)).toEqual({
+          received: "before-stop",
+          error: "ECONNRESET",
+        });
+        expect(closes).toEqual([{ code: 4410, reason: "service-stopping" }]);
+      }),
+  );
 
-  it("resets the local connection with the reason when the Service restarts", async () => {
-    const { script, workspace } = answerThenHold();
-    const { localPort, closes, serviceHost } = await startTunnel(script);
-    const local = await holdOpen(localPort);
-    local.client.write("hello");
-    await until(() => local.received() === "before-stop", "the answer before the restart");
-    await serviceHost((host) => host.sever(SERVICE, "service-restarting"));
-    await (await workspace).end();
-    expect(await local.closed).toEqual({ received: "before-stop", error: "ECONNRESET" });
-    expect(closes).toEqual([{ code: 4410, reason: "service-restarting" }]);
-  });
+  it.live("resets the local connection with the reason when the Service restarts", () =>
+    Effect.gen(function* () {
+      const { script, workspace } = answerThenHold();
+      const { localPort, closes, serviceHost } = yield* startTunnel(script);
+      const local = yield* Effect.promise(() => holdOpen(localPort));
+      local.client.write("hello");
+      yield* Effect.promise(() =>
+        until(() => local.received() === "before-stop", "the answer before the restart"),
+      );
+      yield* serviceHost((host) => host.sever(SERVICE, "service-restarting"));
+      yield* Effect.promise(() => workspace.then((value) => value.end()));
+      expect(yield* Effect.promise(() => local.closed)).toEqual({
+        received: "before-stop",
+        error: "ECONNRESET",
+      });
+      expect(closes).toEqual([{ code: 4410, reason: "service-restarting" }]);
+    }),
+  );
 
-  it("carries 1 MiB to the workspace and its answer back, with the client's FIN in between", async () => {
-    const { localPort } = await startTunnel(async () => fakeForward(answerAfterFin).forward);
-    const payload = Buffer.alloc(1 << 20);
-    for (let i = 0; i < payload.length; i++) payload[i] = (i * 131 + (i >> 9)) & 0xff;
-    const { received, error } = await exchange(localPort, payload, [1, 4096, 65_537, 333, 200_000]);
-    expect(error).toBeNull();
-    expect(received.length).toBe(payload.length + 72);
-    expect(received.subarray(0, payload.length).equals(payload)).toBe(true);
-    expect(received.subarray(payload.length).toString()).toBe(
-      `\ndigest ${createHash("sha256").update(payload).digest("hex")}`,
-    );
-  });
+  it.live(
+    "carries 1 MiB to the workspace and its answer back, with the client's FIN in between",
+    () =>
+      Effect.gen(function* () {
+        const { localPort } = yield* startTunnel(async () => fakeForward(answerAfterFin).forward);
+        const payload = Buffer.alloc(1 << 20);
+        for (let i = 0; i < payload.length; i++) payload[i] = (i * 131 + (i >> 9)) & 0xff;
+        const { received, error } = yield* Effect.promise(() =>
+          exchange(localPort, payload, [1, 4096, 65_537, 333, 200_000]),
+        );
+        expect(error).toBeNull();
+        expect(received.length).toBe(payload.length + 72);
+        expect(received.subarray(0, payload.length).equals(payload)).toBe(true);
+        expect(received.subarray(payload.length).toString()).toBe(
+          `\ndigest ${createHash("sha256").update(payload).digest("hex")}`,
+        );
+      }),
+  );
 
-  it("resets the local connection when the workspace resets mid-answer", async () => {
-    const { localPort } = await startTunnel(
-      async () =>
-        fakeForward(async (side) => {
-          await side.send(Buffer.from("partial answer"));
-          await sleep(30);
-          side.reset("target-error");
-        }).forward,
-    );
-    const { received, error } = await exchange(
-      localPort,
-      Buffer.from("GET / HTTP/1.1\r\n\r\n"),
-      [64],
-    );
-    expect(received.toString()).toBe("partial answer");
-    expect(error).toBe("ECONNRESET");
-  });
+  it.live("resets the local connection when the workspace resets mid-answer", () =>
+    Effect.gen(function* () {
+      const { localPort } = yield* startTunnel(
+        async () =>
+          fakeForward(async (side) => {
+            await side.send(Buffer.from("partial answer"));
+            await sleep(30);
+            side.reset("target-error");
+          }).forward,
+      );
+      const { received, error } = yield* Effect.promise(() =>
+        exchange(localPort, Buffer.from("GET / HTTP/1.1\r\n\r\n"), [64]),
+      );
+      expect(received.toString()).toBe("partial answer");
+      expect(error).toBe("ECONNRESET");
+    }),
+  );
 
-  it("closes with the refusal's code and name when the dial is refused, and the CLI hears both", async () => {
-    const { tunnelUrl, localPort, closes } = await startTunnel(async () => {
-      throw refusal("not-found", 404);
-    });
-    const ws = new WebSocket(await tunnelUrl());
-    const [event] = await once(ws, "close");
-    expect({ code: event.code, reason: event.reason }).toEqual({ code: 4404, reason: "not-found" });
-    const { error } = await exchange(localPort, Buffer.from("hello"), [5]);
-    expect(error).toBe("ECONNRESET");
-    expect(closes).toEqual([{ code: 4404, reason: "not-found" }]);
-  });
+  it.live(
+    "closes with the refusal's code and name when the dial is refused, and the CLI hears both",
+    () =>
+      Effect.gen(function* () {
+        const { tunnelUrl, localPort, closes } = yield* startTunnel(async () => {
+          throw refusal("not-found", 404);
+        });
+        const ws = new WebSocket(yield* Effect.promise(() => tunnelUrl()));
+        const [event] = yield* Effect.promise(() => once(ws, "close"));
+        expect({ code: event.code, reason: event.reason }).toEqual({
+          code: 4404,
+          reason: "not-found",
+        });
+        const { error } = yield* Effect.promise(() =>
+          exchange(localPort, Buffer.from("hello"), [5]),
+        );
+        expect(error).toBe("ECONNRESET");
+        expect(closes).toEqual([{ code: 4404, reason: "not-found" }]);
+      }),
+  );
 
-  it("delivers the answer of a workspace that ends during the client's upload, then a clean end", async () => {
-    const body = Buffer.alloc(1 << 20, "x");
-    const answer = Buffer.concat([
-      Buffer.from(`HTTP/1.1 413 Payload Too Large\r\nContent-Length: ${body.length}\r\n\r\n`),
-      body,
-    ]);
-    const { localPort } = await startTunnel(
-      async () =>
-        fakeForward(async (side) => {
-          await takeFirst(side);
-          await sleep(20);
-          for (let offset = 0; offset < answer.length; offset += 16 * 1024) {
-            void side.send(answer.subarray(offset, offset + 16 * 1024));
-          }
-          await side.end();
-        }).forward,
-    );
-    const { received, error } = await exchange(localPort, Buffer.alloc(4 << 20, 9), [65_536]);
-    expect(received.equals(answer)).toBe(true);
-    expect(error).toBeNull();
-  });
+  it.live(
+    "delivers the answer of a workspace that ends during the client's upload, then a clean end",
+    () =>
+      Effect.gen(function* () {
+        const body = Buffer.alloc(1 << 20, "x");
+        const answer = Buffer.concat([
+          Buffer.from(`HTTP/1.1 413 Payload Too Large\r\nContent-Length: ${body.length}\r\n\r\n`),
+          body,
+        ]);
+        const { localPort } = yield* startTunnel(
+          async () =>
+            fakeForward(async (side) => {
+              await takeFirst(side);
+              await sleep(20);
+              for (let offset = 0; offset < answer.length; offset += 16 * 1024) {
+                void side.send(answer.subarray(offset, offset + 16 * 1024));
+              }
+              await side.end();
+            }).forward,
+        );
+        const { received, error } = yield* Effect.promise(() =>
+          exchange(localPort, Buffer.alloc(4 << 20, 9), [65_536]),
+        );
+        expect(received.equals(answer)).toBe(true);
+        expect(error).toBeNull();
+      }),
+  );
 
-  it("resets the local connection after the answer when the workspace ends without taking what came before the client's FIN", async () => {
-    const { localPort } = await startTunnel(
-      async () =>
-        fakeForward(async (side) => {
-          void side.send(Buffer.from("answer"));
-          await sleep(50);
-          await side.end();
-        }).forward,
-    );
-    const { received, error } = await exchange(localPort, Buffer.from("hello"), [5]);
-    expect(received.toString()).toBe("answer");
-    expect(error).toBe("ECONNRESET");
-  });
+  it.live(
+    "resets the local connection after the answer when the workspace ends without taking what came before the client's FIN",
+    () =>
+      Effect.gen(function* () {
+        const { localPort } = yield* startTunnel(
+          async () =>
+            fakeForward(async (side) => {
+              void side.send(Buffer.from("answer"));
+              await sleep(50);
+              await side.end();
+            }).forward,
+        );
+        const { received, error } = yield* Effect.promise(() =>
+          exchange(localPort, Buffer.from("hello"), [5]),
+        );
+        expect(received.toString()).toBe("answer");
+        expect(error).toBe("ECONNRESET");
+      }),
+  );
 
-  it("gives the dial up when the client closes after frames the dial holds back", async () => {
-    let dialSignal: AbortSignal | null = null;
-    const { tunnelUrl } = await startTunnel(async (_destination, signal) => {
-      dialSignal = signal;
-      return untilAborted(signal);
-    });
-    const ws = new WebSocket(await tunnelUrl());
-    await once(ws, "open");
-    await until(() => dialSignal !== null, "the dial");
-    for (let i = 0; i < 4; i++) {
-      ws.send(new Uint8Array(1024).fill(i));
-      await sleep(15);
-    }
-    ws.close();
-    await until(() => dialSignal?.aborted === true, "the dial to be given up");
-  });
+  it.live("gives the dial up when the client closes after frames the dial holds back", () =>
+    Effect.gen(function* () {
+      let dialSignal: AbortSignal | null = null;
+      const { tunnelUrl } = yield* startTunnel(async (_destination, signal) => {
+        dialSignal = signal;
+        return untilAborted(signal);
+      });
+      const ws = new WebSocket(yield* Effect.promise(() => tunnelUrl()));
+      yield* Effect.promise(() => once(ws, "open"));
+      yield* Effect.promise(() => until(() => dialSignal !== null, "the dial"));
+      for (let i = 0; i < 4; i++) {
+        ws.send(new Uint8Array(1024).fill(i));
+        yield* Effect.promise(() => sleep(15));
+      }
+      ws.close();
+      yield* Effect.promise(() =>
+        until(() => dialSignal?.aborted === true, "the dial to be given up"),
+      );
+    }),
+  );
 
-  it("resets the forward when the client closes while the workspace takes none of its upload", async () => {
-    let forward: FakeForward | null = null;
-    const { tunnelUrl } = await startTunnel(async () => {
-      forward = fakeForward(() => new Promise(() => undefined));
-      return forward.forward;
-    });
-    const ws = new WebSocket(await tunnelUrl());
-    await once(ws, "open");
-    await until(() => forward !== null, "the forward");
-    for (let i = 0; i < 4; i++) {
-      ws.send(new Uint8Array(1024).fill(i));
-      await sleep(15);
-    }
-    ws.close();
-    await until(() => forward?.closedByClient() === true, "the forward to be reset");
-  });
+  it.live(
+    "resets the forward when the client closes while the workspace takes none of its upload",
+    () =>
+      Effect.gen(function* () {
+        let forward: FakeForward | null = null;
+        const { tunnelUrl } = yield* startTunnel(async () => {
+          forward = fakeForward(() => new Promise(() => undefined));
+          return forward.forward;
+        });
+        const ws = new WebSocket(yield* Effect.promise(() => tunnelUrl()));
+        yield* Effect.promise(() => once(ws, "open"));
+        yield* Effect.promise(() => until(() => forward !== null, "the forward"));
+        for (let i = 0; i < 4; i++) {
+          ws.send(new Uint8Array(1024).fill(i));
+          yield* Effect.promise(() => sleep(15));
+        }
+        ws.close();
+        yield* Effect.promise(() =>
+          until(() => forward?.closedByClient() === true, "the forward to be reset"),
+        );
+      }),
+  );
 
-  it("holds the local client back while the workspace takes nothing, instead of buffering its upload", async () => {
-    const workspace = Promise.withResolvers<FakeWorkspaceSide>();
-    const { localPort, cliSockets } = await startTunnel(
-      async () =>
-        fakeForward((side) => {
-          workspace.resolve(side);
-          return new Promise(() => undefined);
-        }).forward,
-    );
-    const client = net.connect(localPort, "127.0.0.1");
-    client.on("error", () => undefined);
-    await once(client, "connect");
-    const upload = 64 << 20;
-    client.write(Buffer.alloc(upload, 3));
-    await until(() => cliSockets.length === 1, "the CLI's side of the connection");
-    const cli = cliSockets[0];
-    if (cli === undefined) throw new Error("no CLI socket");
-    let last = -1;
-    while (cli.bytesRead !== last) {
-      last = cli.bytesRead;
-      await sleep(150);
-    }
-    expect(cli.isPaused()).toBe(true);
-    expect(cli.bytesRead).toBeLessThan(upload / 2);
-    client.resetAndDestroy();
-    (await workspace.promise).reset("runtime-lost");
-  });
+  it.live(
+    "holds the local client back while the workspace takes nothing, instead of buffering its upload",
+    () =>
+      Effect.gen(function* () {
+        const workspace = Promise.withResolvers<FakeWorkspaceSide>();
+        const { localPort, cliSockets } = yield* startTunnel(
+          async () =>
+            fakeForward((side) => {
+              workspace.resolve(side);
+              return new Promise(() => undefined);
+            }).forward,
+        );
+        const client = net.connect(localPort, "127.0.0.1");
+        client.on("error", () => undefined);
+        yield* Effect.promise(() => once(client, "connect"));
+        const upload = 64 << 20;
+        client.write(Buffer.alloc(upload, 3));
+        yield* Effect.promise(() =>
+          until(() => cliSockets.length === 1, "the CLI's side of the connection"),
+        );
+        const cli = cliSockets[0];
+        if (cli === undefined) throw new Error("no CLI socket");
+        let last = -1;
+        while (cli.bytesRead !== last) {
+          last = cli.bytesRead;
+          yield* Effect.promise(() => sleep(150));
+        }
+        expect(cli.isPaused()).toBe(true);
+        expect(cli.bytesRead).toBeLessThan(upload / 2);
+        client.resetAndDestroy();
+        (yield* Effect.promise(() => workspace.promise)).reset("runtime-lost");
+      }),
+  );
 
-  it("gives the dial up when the local client resets during it", async () => {
-    let dialSignal: AbortSignal | null = null;
-    const { localPort } = await startTunnel(async (_destination, signal) => {
-      dialSignal = signal;
-      return untilAborted(signal);
-    });
-    const client = net.connect(localPort, "127.0.0.1");
-    client.on("error", () => undefined);
-    await once(client, "connect");
-    client.write("waiting");
-    await until(() => dialSignal !== null, "the dial");
-    client.resetAndDestroy();
-    await until(() => dialSignal?.aborted === true, "the dial to be given up");
-  });
+  it.live("gives the dial up when the local client resets during it", () =>
+    Effect.gen(function* () {
+      let dialSignal: AbortSignal | null = null;
+      const { localPort } = yield* startTunnel(async (_destination, signal) => {
+        dialSignal = signal;
+        return untilAborted(signal);
+      });
+      const client = net.connect(localPort, "127.0.0.1");
+      client.on("error", () => undefined);
+      yield* Effect.promise(() => once(client, "connect"));
+      client.write("waiting");
+      yield* Effect.promise(() => until(() => dialSignal !== null, "the dial"));
+      client.resetAndDestroy();
+      yield* Effect.promise(() =>
+        until(() => dialSignal?.aborted === true, "the dial to be given up"),
+      );
+    }),
+  );
 });
