@@ -14,10 +14,11 @@ import {
 } from "@mend/domain/workbench";
 import { SealantClients, SealantPlatformError } from "@mend/sealant";
 import { SecretCipher } from "@mend/store";
-import { Effect, Layer, ManagedRuntime, Option } from "effect";
+import { it } from "@mend/test-ci/effect-vitest";
+import { Effect, Layer, Option } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
-import { describe, expect, it } from "vitest";
+import { describe, expect } from "vitest";
 
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AccountsHandlers, AuthMiddlewareLayer } from "./api-live.ts";
@@ -123,123 +124,126 @@ const world = (options: {
       set: (_, value) => Effect.succeed(value),
     }),
   );
-  const call = async (method: "GET" | "POST", path: string, body?: unknown) => {
+  const call = Effect.fn(function* (method: "GET" | "POST", path: string, body?: unknown) {
     const apiLayer = HttpApiBuilder.layer(AccountsApi).pipe(
       Layer.provide(AccountsHandlers),
       Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),
     );
-    const runtime = ManagedRuntime.make(dependencies);
+    const context = yield* Layer.build(dependencies);
     const { handler, dispose } = HttpRouter.toWebHandler(apiLayer, { disableLogger: true });
-    try {
-      const context = await runtime.runPromise(
-        Effect.context<
-          | SealantClients
-          | UserEvents
-          | UserAgentLoginsRepo
-          | MessageSettingsRepo
-          | SettleSettingsRepo
-          | GithubLoginsRepo
-          | SecretCipher
-        >(),
-      );
-      const response = await handler(
+    yield* Effect.addFinalizer(() => Effect.promise(dispose));
+    const response = yield* Effect.promise(() =>
+      handler(
         new Request(`http://api.internal/api${path}`, {
           method,
           headers: { authorization: "Bearer anna", "content-type": "application/json" },
           ...(body === undefined ? {} : { body: JSON.stringify(body) }),
         }),
         context,
-      );
-      const text = await response.text();
-      const parsed: unknown = text === "" ? null : JSON.parse(text);
-      return { status: response.status, body: parsed };
-    } finally {
-      await dispose();
-      await runtime.dispose();
-    }
-  };
+      ),
+    );
+    const text = yield* Effect.promise(() => response.text());
+    const parsed: unknown = text === "" ? null : JSON.parse(text);
+    return { status: response.status, body: parsed };
+  });
   return { connects, call };
 };
 
 const keysOn = Effect.succeed({ connectedAccountLoginClass: true, connectedAccountApiKeys: true });
 
 describe("/api/me/sealant with API keys", () => {
-  it("says whether the platform takes a key, and answers no when it cannot be asked", async () => {
-    expect((await world({ features: keysOn }).call("GET", "/me/sealant")).body).toMatchObject({
-      apiKeys: true,
-      accounts: [{ login: { kind: "api-key", suffix: "a1b2" } }],
-    });
-    const unknown = world({
-      features: Effect.fail(
-        new SealantPlatformError({ code: "x", status: null, message: "down", cause: null }),
-      ),
-    });
-    expect((await unknown.call("GET", "/me/sealant")).body).toMatchObject({ apiKeys: false });
-  });
+  it.effect("says whether the platform takes a key, and answers no when it cannot be asked", () =>
+    Effect.gen(function* () {
+      expect((yield* world({ features: keysOn }).call("GET", "/me/sealant")).body).toMatchObject({
+        apiKeys: true,
+        accounts: [{ login: { kind: "api-key", suffix: "a1b2" } }],
+      });
+      const unknown = world({
+        features: Effect.fail(
+          new SealantPlatformError({ code: "x", status: null, message: "down", cause: null }),
+        ),
+      });
+      expect((yield* unknown.call("GET", "/me/sealant")).body).toMatchObject({ apiKeys: false });
+    }),
+  );
 
-  it("passes the class and the default choice through to the platform", async () => {
-    const { connects, call } = world({ features: keysOn });
-    const answer = await call("POST", "/me/sealant/accounts", {
-      provider: "claude",
-      secret: "sk-ant-api03-fake",
-      login: "api-key",
-      makeDefault: true,
-    });
-    expect(answer.status).toBe(200);
-    expect(connects).toEqual([
-      expect.objectContaining({ secret: "sk-ant-api03-fake", login: "api-key", makeDefault: true }),
-    ]);
-  });
+  it.effect("passes the class and the default choice through to the platform", () =>
+    Effect.gen(function* () {
+      const { connects, call } = world({ features: keysOn });
+      const answer = yield* call("POST", "/me/sealant/accounts", {
+        provider: "claude",
+        secret: "sk-ant-api03-fake",
+        login: "api-key",
+        makeDefault: true,
+      });
+      expect(answer.status).toBe(200);
+      expect(connects).toEqual([
+        expect.objectContaining({
+          secret: "sk-ant-api03-fake",
+          login: "api-key",
+          makeDefault: true,
+        }),
+      ]);
+    }),
+  );
 
-  it("passes a key the Console creates today through unchanged, for the platform to judge", async () => {
-    const { connects, call } = world({ features: keysOn });
-    const answer = await call("POST", "/me/sealant/accounts", {
-      provider: "claude",
-      secret: "sk-ant-usr-fake-0000-a1b2",
-      login: "api-key",
-    });
-    expect(answer.status).toBe(200);
-    expect(connects).toEqual([
-      expect.objectContaining({ secret: "sk-ant-usr-fake-0000-a1b2", login: "api-key" }),
-    ]);
-  });
-
-  it("refuses a key with a line break before the platform sees it", async () => {
-    const { connects, call } = world({ features: keysOn });
-    const answer = await call("POST", "/me/sealant/accounts", {
-      provider: "codex",
-      secret: "sk-proj-fake\nsecond-line",
-      login: "api-key",
-    });
-    expect(answer.status).toBe(400);
-    expect(connects).toEqual([]);
-  });
-
-  it("hands the platform's refusal to the person in its own words", async () => {
-    const { call } = world({
-      features: keysOn,
-      refusal: new SealantPlatformError({
-        code: "connected-account-login-mismatch",
-        status: 400,
-        message:
-          "That is not an Anthropic API key. Create one in the Anthropic Console, under API keys, and paste it whole.",
-        cause: null,
+  it.effect(
+    "passes a key the Console creates today through unchanged, for the platform to judge",
+    () =>
+      Effect.gen(function* () {
+        const { connects, call } = world({ features: keysOn });
+        const answer = yield* call("POST", "/me/sealant/accounts", {
+          provider: "claude",
+          secret: "sk-ant-usr-fake-0000-a1b2",
+          login: "api-key",
+        });
+        expect(answer.status).toBe(200);
+        expect(connects).toEqual([
+          expect.objectContaining({ secret: "sk-ant-usr-fake-0000-a1b2", login: "api-key" }),
+        ]);
       }),
-    });
-    const answer = await call("POST", "/me/sealant/accounts", {
-      provider: "claude",
-      secret: "not-a-key",
-      login: "api-key",
-    });
-    expect(answer).toEqual({
-      status: 400,
-      body: {
-        _tag: "AccountRejected",
-        message:
-          "That is not an Anthropic API key. Create one in the Anthropic Console, under API keys, and paste it whole.",
-      },
-    });
-  });
+  );
+
+  it.effect("refuses a key with a line break before the platform sees it", () =>
+    Effect.gen(function* () {
+      const { connects, call } = world({ features: keysOn });
+      const answer = yield* call("POST", "/me/sealant/accounts", {
+        provider: "codex",
+        secret: "sk-proj-fake\nsecond-line",
+        login: "api-key",
+      });
+      expect(answer.status).toBe(400);
+      expect(connects).toEqual([]);
+    }),
+  );
+
+  it.effect("hands the platform's refusal to the person in its own words", () =>
+    Effect.gen(function* () {
+      const { call } = world({
+        features: keysOn,
+        refusal: new SealantPlatformError({
+          code: "connected-account-login-mismatch",
+          status: 400,
+          message:
+            "That is not an Anthropic API key. Create one in the Anthropic Console, under API keys, and paste it whole.",
+          cause: null,
+        }),
+      });
+      const answer = yield* call("POST", "/me/sealant/accounts", {
+        provider: "claude",
+        secret: "not-a-key",
+        login: "api-key",
+      });
+      expect(answer).toEqual({
+        status: 400,
+        body: {
+          _tag: "AccountRejected",
+          message:
+            "That is not an Anthropic API key. Create one in the Anthropic Console, under API keys, and paste it whole.",
+        },
+      });
+    }),
+  );
 });

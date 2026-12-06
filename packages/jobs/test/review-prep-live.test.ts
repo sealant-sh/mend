@@ -34,7 +34,7 @@ import { describe, expect, it } from "vitest";
 
 import { type Enqueued, JobRunner, type JobSpec } from "../src/job-runner.ts";
 import { reviewPrep } from "../src/review-prep.ts";
-import { makeBusSignals } from "./bus-signals.ts";
+import { type BusSignals, makeBusSignals } from "./bus-signals.ts";
 
 const PROJECT = ProjectId.make("review-project");
 const WORKTREE = WorktreeId.make("review-worktree");
@@ -141,7 +141,6 @@ const agentRow = (kind: "agent-pty" | "service", live: boolean) =>
     updatedAt: NOW,
   });
 
-type Events = Effect.Success<typeof makeBusSignals>;
 interface Options {
   readonly baseline?: "running" | "completed" | "unknown";
   readonly captured?: boolean;
@@ -160,7 +159,7 @@ interface Options {
 const unused = (): never => {
   throw new Error("unused review-prep fixture capability");
 };
-const makeWorld = (events: Events, options: Options) => {
+const makeWorld = (events: BusSignals, options: Options) => {
   let session = sessionRow(options.baseline === "completed" ? "completed" : "running");
   if (options.noOwner) session = new Session({ ...session, ownerUserId: null });
   let processes: ReadonlyArray<SessionProcess> = [];

@@ -3425,6 +3425,7 @@ describeSeals(
         Effect.runPromise(
           Effect.scoped(
             Effect.gen(function* () {
+              // Fresh: the restarted Mend builds its own channel, not the one the world holds.
               const channel = yield* Layer.build(Layer.fresh(world.channel));
               return yield* use(
                 Context.get(channel, CaptureChannel).apiFor({

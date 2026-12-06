@@ -142,12 +142,20 @@ interface SignalRecord {
   readonly handled: Deferred.Deferred<void>;
 }
 const decodeEvent = Schema.decodeUnknownOption(Schema.fromJsonString(MendPointer));
+interface Events {
+  readonly records: Queue.Queue<SignalRecord>;
+  readonly ready: Deferred.Deferred<void>;
+  readonly closed: Deferred.Deferred<void>;
+  readonly stream: Stream.Stream<BusSignal>;
+  readonly publish: (payload: string) => Effect.Effect<void, Cause.TimeoutError>;
+  readonly resync: Effect.Effect<void, Cause.TimeoutError>;
+}
 /**
  * The worker's subscription to the events bus, one signal per pull: the next pull acknowledges
  * the one before, so `publish` and `resync` return once the worker has handled theirs. A payload
  * the bus could not decode never reaches a subscriber, so it is dropped here as the bus drops it.
  */
-const makeEvents = Effect.gen(function* () {
+const makeEvents: Effect.Effect<Events> = Effect.gen(function* () {
   const records = yield* Queue.unbounded<SignalRecord>();
   const ready = yield* Deferred.make<void>();
   const closed = yield* Deferred.make<void>();
@@ -183,7 +191,6 @@ const makeEvents = Effect.gen(function* () {
     resync: offer({ kind: "resync", seq: 0, reason: "listen-resumed" }),
   };
 });
-type Events = Effect.Success<typeof makeEvents>;
 const makeWorld = Effect.fn(function* (events: Events, startup: boolean) {
   const a = makeSlot("a");
   const b = makeSlot("b");

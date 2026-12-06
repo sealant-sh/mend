@@ -362,6 +362,7 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
           >,
         ) =>
           effect.pipe(
+            // Without a local memo map, provide reuses the outer repo built on the real MendDB.
             Effect.provide(AgentConversationReposLayer, { local: true }),
             Effect.provideService(PgClient.PgClient, noNotify),
           );
@@ -412,6 +413,7 @@ describe.skipIf(postgres.skip)("message admission and settings against current m
         const settled = yield* Effect.flatMap(ConversationDispatchRepo, (conversations) =>
           conversations.failUnconfirmedTurn(turn.id),
         ).pipe(
+          // Without a local memo map, provide reuses the outer repo built on the real MendDB.
           Effect.provide(AgentConversationReposLayer, { local: true }),
           Effect.provideService(PgClient.PgClient, noNotify),
         );

@@ -399,6 +399,7 @@ it("each cache keeps its own directory: a second one shares no file and closes w
       yield* read(tree);
       yield* Effect.scoped(
         Effect.gen(function* () {
+          // Fresh: a second cache of its own, the way a second process would build one.
           const second = yield* Layer.build(Layer.fresh(cacheLayer()));
           expect(
             yield* Effect.scoped(openOnly(tree, "one.bin")).pipe(Effect.provide(second)),
@@ -452,6 +453,7 @@ it("removes at start what a crashed process left on this kernel, and keeps a liv
       yield* read(tree);
       yield* Effect.scoped(
         Effect.gen(function* () {
+          // Fresh: a second cache of its own, the way a second process would build one.
           yield* Layer.build(Layer.fresh(cacheLayer()));
           yield* Effect.promise(() =>
             until(() => !fs.existsSync(crashed) && !fs.existsSync(earlierBoot)),
