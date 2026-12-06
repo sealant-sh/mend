@@ -458,7 +458,7 @@ export interface RemovalWait {
   readonly every: Duration.Duration;
 }
 export const BoatKeyRemovalWait: Context.Reference<RemovalWait> = Context.Reference<RemovalWait>(
-  "@mend/api/routes/BoatKeyRemovalWait",
+  "@mend/api-server/routes/BoatKeyRemovalWait",
   {
     defaultValue: () => ({ within: Duration.seconds(45), every: Duration.seconds(3) }),
   },

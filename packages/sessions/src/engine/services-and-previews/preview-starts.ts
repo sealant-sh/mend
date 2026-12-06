@@ -93,6 +93,7 @@ import {
   type MendKeys,
   type AgentBridge,
 } from "@mend/store";
+import { logFailure } from "@mend/telemetry";
 import { Effect, Option, Deferred, Duration, Scope, Clock, Context, Layer } from "effect";
 
 import { type AccessPolicyStore, type AccessPolicies } from "../../access-policy.ts";
@@ -561,6 +562,8 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
               Effect.andThen(Deferred.done(started, exit)),
             ),
           ),
+          // The caller may have stopped waiting; a late failure is still seen.
+          logFailure("session engine: preview start failed", { key }),
           Effect.forkIn(scope),
         );
       }

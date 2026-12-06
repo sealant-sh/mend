@@ -536,6 +536,7 @@ export const automaticLanding = (signals: Stream.Stream<BusSignal>) =>
             ? look(signal.event.sessionId)
             : Effect.void,
       ),
+      logFailureByName("automatic landing: the signal stream failed"),
       Effect.forkScoped,
     );
   });

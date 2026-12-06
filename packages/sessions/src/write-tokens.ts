@@ -21,8 +21,8 @@
  * `maxPending` (the oldest lapse first, and lapse regardless). Nothing here logs a token.
  */
 
-import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Cause, Duration, Effect } from "effect";
+import type { StorageUnavailable } from "@mend/db";
+import { Duration, Effect } from "effect";
 
 export interface WriteTokens {
   /** A write's ticket (by its key) opens. */
@@ -42,8 +42,11 @@ export interface WriteTokens {
 }
 
 export const makeWriteTokens = (deps: {
-  /** Revokes exactly this token (`SessionChannelTokensRepo.revokeToken`). */
-  readonly revoke: (token: string) => Effect.Effect<void>;
+  /**
+   * Revokes exactly this token (`SessionChannelTokensRepo.revokeToken`). Storage briefly
+   * unreachable fails typed and is tried again; any other failure is a defect and fails the write.
+   */
+  readonly revoke: (token: string) => Effect.Effect<void, StorageUnavailable>;
   /** Starts the sweep of what could not be revoked, outliving the write that asked. */
   readonly fork: (effect: Effect.Effect<void>) => Effect.Effect<void>;
   /** How long the store accepts a write's token after it is issued (`WRITE_TOKEN_TTL_MS`). */
@@ -72,16 +75,16 @@ export const makeWriteTokens = (deps: {
   let sweeping = false;
 
   /**
-   * One try; a failure reads as not revoked, and is logged: the store's revoke has no typed
-   * failure, so whatever stopped it is a defect someone should see. An interrupt is the owner
-   * stopping, and passes through.
+   * One try; storage briefly unreachable reads as not revoked, and is logged. A defect is a bug,
+   * not a reason to try again, and an interrupt is the owner stopping: both pass through.
    */
   const tryRevoke = (token: string) =>
     deps.revoke(token).pipe(
       Effect.as(true),
-      catchUnlessInterrupted((cause) =>
+      Effect.catchTag("StorageUnavailable", (error) =>
         Effect.logWarning("write tokens: a revocation failed · tried again later", {
-          cause: Cause.pretty(cause),
+          operation: error.operation,
+          cause: error.message,
         }).pipe(Effect.as(false)),
       ),
     );

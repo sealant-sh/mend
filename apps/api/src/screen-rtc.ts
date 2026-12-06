@@ -255,7 +255,7 @@ export class ScreenRtc extends Context.Service<
       offer: string,
     ) => Effect.Effect<ScreenRtcAnswer, RtcError>;
   }
->()("@mend/api/ScreenRtc") {
+>()("@mend/api-server/ScreenRtc") {
   /** RTP subscribers share ScreenVideoSource; one public UDP socket serves every peer. */
   static readonly layer: Layer.Layer<ScreenRtc, Config.ConfigError, Dependencies | NetworkConfig> =
     Layer.effect(ScreenRtc, make);

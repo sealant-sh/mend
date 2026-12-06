@@ -49,7 +49,7 @@ import {
 export class PreviewConfig extends Context.Service<
   PreviewConfig,
   { readonly appUrl: string; readonly routing: PreviewRouting | null }
->()("@mend/api/PreviewConfig") {}
+>()("@mend/api-server/PreviewConfig") {}
 
 type KeptPreview = Extract<Preview, { readonly state: "kept" }>;
 
@@ -134,7 +134,7 @@ export class PreviewIdentity extends Context.Service<
       Exclude<R, Scope.Scope>
     >;
   }
->()("@mend/api/PreviewIdentity") {
+>()("@mend/api-server/PreviewIdentity") {
   static readonly layer: Layer.Layer<
     PreviewIdentity,
     Config.ConfigError,

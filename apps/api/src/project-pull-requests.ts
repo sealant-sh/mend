@@ -129,7 +129,7 @@ export class ProjectPullRequests extends Context.Service<
       PullRequestReadFailed
     >;
   }
->()("@mend/api/ProjectPullRequests") {
+>()("@mend/api-server/ProjectPullRequests") {
   /** Uses the existing owner-scoped workspace capability; it never invokes the host's gh. */
   static readonly layer: Layer.Layer<ProjectPullRequests, never, PullRequestWorkspaces> =
     Layer.effect(ProjectPullRequests, make);

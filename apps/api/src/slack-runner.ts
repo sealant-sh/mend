@@ -111,7 +111,7 @@ export class SlackRunner extends Context.Service<
     /** Until every envelope handed off so far is done: for tests and shutdown. */
     readonly idle: Effect.Effect<void>;
   }
->()("@mend/api/SlackRunner") {
+>()("@mend/api-server/SlackRunner") {
   static readonly layer: Layer.Layer<SlackRunner, Config.ConfigError, SlackRunnerRequirements> =
     Layer.effect(
       SlackRunner,

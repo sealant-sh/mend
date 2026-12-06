@@ -3701,30 +3701,34 @@ describe.each(["turn", "message"] as const)("ProtocolHost through %s", (via) => 
     }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
   });
 
-  it.effect("settles a delivery that dies as Unknown, never leaving it Sending", () => {
-    const world = makeConversationWorld();
-    const ended = world.seed("ended");
-    world.turns.set(ended.id, new AgentTurn({ ...ended, status: "completed", endedAt: now() }));
-    world.admission.beforeSteerQueue = Effect.die("database went away");
-    const peer = makePipe([]);
-    return Effect.gen(function* () {
-      const host = yield* hostAndTurns;
-      yield* attachCodex(host, peer.pipe);
-      const attempt = yield* sendSteer(host, {
-        turnId: ended.id,
-        sender: "user-1",
-        input: "lost in delivery",
-      }).pipe(Effect.exit);
-      expect(attempt._tag).toBe(via === "turn" ? "Failure" : "Success");
-      const steers = (yield* world.steerStore.turns.listConversationTurns(sessionId)).flatMap(
-        (row) => row.steers,
-      );
-      expect(steers.map((row) => [row.input, row.delivery])).toEqual([
-        ["lost in delivery", { _tag: "Unknown", reason: "failed" }],
-      ]);
-      yield* host.detach(processId);
-    }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
-  });
+  it.effect(
+    "settles a delivery that dies as Unknown, never leaving it Sending, and fails the send",
+    () => {
+      const world = makeConversationWorld();
+      const ended = world.seed("ended");
+      world.turns.set(ended.id, new AgentTurn({ ...ended, status: "completed", endedAt: now() }));
+      world.admission.beforeSteerQueue = Effect.die("database went away");
+      const peer = makePipe([]);
+      return Effect.gen(function* () {
+        const host = yield* hostAndTurns;
+        yield* attachCodex(host, peer.pipe);
+        const attempt = yield* sendSteer(host, {
+          turnId: ended.id,
+          sender: "user-1",
+          input: "lost in delivery",
+        }).pipe(Effect.exit);
+        // A defect is a bug, not storage away: a message's send fails on it as a steer's does.
+        expect(attempt._tag).toBe("Failure");
+        const steers = (yield* world.steerStore.turns.listConversationTurns(sessionId)).flatMap(
+          (row) => row.steers,
+        );
+        expect(steers.map((row) => [row.input, row.delivery])).toEqual([
+          ["lost in delivery", { _tag: "Unknown", reason: "failed" }],
+        ]);
+        yield* host.detach(processId);
+      }).pipe(Effect.scoped, Effect.provide(hostLayer(world.layer)));
+    },
+  );
 
   it.effect("refuses a reused steer key that names another turn or other words", () => {
     const world = makeConversationWorld();

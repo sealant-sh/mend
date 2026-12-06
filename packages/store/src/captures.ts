@@ -6,6 +6,7 @@ import { Readable } from "node:stream";
 import { pipeline as pipelinePromise } from "node:stream/promises";
 import * as zlib from "node:zlib";
 
+import { capturedServices } from "@mend/domain/captured-services";
 import { Clock, Effect, Exit, Result, Schema, Semaphore } from "effect";
 import * as Context from "effect/Context";
 
@@ -2062,8 +2063,9 @@ export const readCaptureFile = (
       });
     }
     const source = yield* passChunkSource(section);
-    // The stream pulls each chunk with the reader's context: its logger, tracer and clock.
-    const runPromise = Effect.runPromiseWith(yield* Effect.context());
+    // The stream pulls each chunk with the reader's services: its logger, tracer and clock, never
+    // its scope, which may close before the stream is read.
+    const runPromise = Effect.runPromiseWith(yield* capturedServices<never>());
     const chunks = [...(holder.chunks ?? [])];
     let at = 0;
     let read = 0;

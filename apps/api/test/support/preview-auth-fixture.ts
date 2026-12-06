@@ -13,6 +13,8 @@ import {
   type PreviewControlsRepo,
   type PreviewTailnetPortsRepo,
   PreviewReposLayer,
+  type ProjectSettingsRepo,
+  type ProjectsRepo,
   previewTicketScope,
   ProjectReposLayer,
   ServicesRepo,
@@ -128,7 +130,26 @@ export const databaseLayer: Layer.Layer<
   MendDB | PgClient.PgClient | SqlClient.SqlClient,
   SqlError.SqlError
 > = MendDB.layer.pipe(Layer.provideMerge(pg));
-export const repos = Layer.mergeAll(
+/** The repos the preview routes and identity read, over the test database. */
+type FixtureRepos =
+  | DevicesRepo
+  | EventBus
+  | MemberRevocationsRepo
+  | MendDB
+  | PgClient.PgClient
+  | PreviewControlsRepo
+  | PreviewGrantsRepo
+  | PreviewPreparationsRepo
+  | PreviewTailnetPortsRepo
+  | PreviewsRepo
+  | ProjectAccess
+  | ProjectSettingsRepo
+  | ProjectsRepo
+  | ServicesRepo
+  | SqlClient.SqlClient
+  | UpgradeTicketsRepo
+  | UserEvents;
+export const repos: Layer.Layer<FixtureRepos, SqlError.SqlError> = Layer.mergeAll(
   UpgradeTicketsRepo.layer,
   PreviewGrantsRepo.layer,
   PreviewReposLayer.pipe(Layer.provide(NodeCrypto.layer)),
@@ -171,9 +192,20 @@ export const previewSetup = Layer.succeed(PreviewSetupConfig, {
     gateway: { bind: "127.0.0.1", port: 443, ...PREVIEW_GATEWAY_DEFAULTS },
   },
 });
-export const previewsApi = HttpApiBuilder.layer(
-  HttpApi.make("mend").add(previewsGroup).prefix("/api"),
-).pipe(
+export const previewsApi: Layer.Layer<
+  never,
+  never,
+  | Auth
+  | HttpRouter.HttpRouter
+  | HttpRouter.Request<"Requires", PreviewControlsRepo>
+  | HttpRouter.Request<"Requires", PreviewIdentity>
+  | HttpRouter.Request<"Requires", PreviewPreparationsRepo>
+  | HttpRouter.Request<"Requires", PreviewSetupConfig>
+  | HttpRouter.Request<"Requires", PreviewsRepo>
+  | HttpRouter.Request<"Requires", ProjectAccess>
+  | HttpRouter.Request<"Requires", ProjectPreviews>
+  | HttpRouter.Request<"Requires", ServicesRepo>
+> = HttpApiBuilder.layer(HttpApi.make("mend").add(previewsGroup).prefix("/api")).pipe(
   Layer.provide(PreviewsHandlers),
   Layer.provide(AuthMiddlewareLayer),
   Layer.provide(HttpServer.layerServices),

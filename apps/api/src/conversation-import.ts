@@ -530,7 +530,7 @@ export class ConversationImport extends Context.Service<
       body: Uint8Array,
     ) => Effect.Effect<ConversationImported, ImportError>;
   }
->()("@mend/api/ConversationImport") {
+>()("@mend/api-server/ConversationImport") {
   static readonly layer: Layer.Layer<ConversationImport, never, ConversationImportRequirements> =
     Layer.effect(ConversationImport, makeConversationImport);
 }

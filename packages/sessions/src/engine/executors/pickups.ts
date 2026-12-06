@@ -12,6 +12,7 @@ import {
   UserGitAuthorRepo,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import { type Session, type LinuxIdentity, linuxHomeOf } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -138,8 +139,9 @@ export class ExecutorPickups extends Context.Service<ExecutorPickups, ExecutorPi
     // P1-1), so an exec that writes a secret carries a single-use ticket instead and redeems it
     // over the session channel (`pickup-tickets.ts`). Held in memory, by this process, which
     // also serves the channel of every session it launches.
-    // A ticket's expiry is forked with this service's context: its logger, tracer and clock.
-    const runSync = Effect.runSyncWith(yield* Effect.context());
+    // A ticket's expiry is forked with this service's logger, tracer and clock, never its build's
+    // scope, span or log annotations.
+    const runSync = Effect.runSyncWith(yield* capturedServices<never>());
     const pickups = makePickupTickets({
       now: () => clock.currentTimeMillisUnsafe(),
       schedule: (run, ms) => {

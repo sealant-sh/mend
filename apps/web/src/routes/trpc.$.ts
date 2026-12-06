@@ -1,7 +1,7 @@
 import { loadPublicNetwork } from "@mend/network";
 import { createFileRoute } from "@tanstack/react-router";
-import { Effect } from "effect";
 
+import { runPromise } from "../server/api/run.ts";
 import { createTrpcHandler } from "../server/trpc-handler.ts";
 
 /**
@@ -12,8 +12,9 @@ import { createTrpcHandler } from "../server/trpc-handler.ts";
  */
 let configuredHandler: Promise<ReturnType<typeof createTrpcHandler>> | undefined;
 const handler = async ({ request }: { readonly request: Request }) => {
-  // Parse once at the server route boundary, not during a client/build import.
-  configuredHandler ??= Effect.runPromise(loadPublicNetwork).then((network) =>
+  // Parse once at the server route boundary, not during a client/build import, on the web tier's
+  // one runtime.
+  configuredHandler ??= runPromise(loadPublicNetwork).then((network) =>
     createTrpcHandler({
       network,
       apiUrl: new URL(process.env["MEND_API_URL"] ?? "http://localhost:3101").origin,

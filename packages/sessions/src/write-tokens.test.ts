@@ -1,4 +1,5 @@
-import { Duration, Effect } from "effect";
+import { StorageUnavailable } from "@mend/db";
+import { Cause, Duration, Effect, Exit } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { makeWriteTokens } from "./write-tokens.ts";
@@ -14,7 +15,13 @@ const tracker = (options: { readonly fails?: number; readonly maxPending?: numbe
       Effect.suspend(() => {
         if (fails > 0) {
           fails--;
-          return Effect.die("the store is down");
+          return Effect.fail(
+            new StorageUnavailable({
+              operation: "revokeToken",
+              message: "the store is down",
+              cause: null,
+            }),
+          );
         }
         revoked.push(token);
         return Effect.void;
@@ -89,6 +96,27 @@ describe("one-off write tokens (mend#615 reviews 2 and 3)", () => {
     t.tokens.mintFailed("a");
     expect(t.tokens.open()).toBe(0);
     expect(t.revoked).toEqual([]);
+  });
+
+  it("fails the write's end on a revocation that died, and neither retries nor keeps it", async () => {
+    let tries = 0;
+    const tokens = makeWriteTokens({
+      revoke: () =>
+        Effect.suspend(() => {
+          tries += 1;
+          return Effect.die(new Error("a bug in the revoke"));
+        }),
+      fork: () => Effect.void,
+      ttl: Duration.minutes(15),
+      backoff: Duration.millis(1),
+    });
+    tokens.track("a");
+    tokens.beginMint("a");
+    await Effect.runPromise(tokens.minted("a", "token-a"));
+    const exit = await Effect.runPromiseExit(tokens.end("a"));
+    expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
+    expect(tries).toBe(1);
+    expect(tokens.unrevoked()).toBe(0);
   });
 
   it("retries a failed revocation, then sweeps it until the store answers", async () => {

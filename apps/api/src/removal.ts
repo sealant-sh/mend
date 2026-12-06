@@ -8,6 +8,7 @@ import {
   PurgeNotConfirmed,
   ProjectPurgeIncomplete,
   RemovalForbidden,
+  RemovalInProgress,
   RemovalRefused,
   RemovalReport,
   RemovedProjectsDisk,
@@ -19,7 +20,6 @@ import {
   type RemovalFenceId,
   ProjectsRepo,
   REMOVAL_FENCE_RENEW_EVERY,
-  RemovalFenced,
   RemovalFencesRepo,
   ServiceForwardsRepo,
   ServicesRepo,
@@ -60,6 +60,7 @@ import {
   type Worktree,
   type WorktreeFacts,
   type WorktreeHolds,
+  REMOVAL_START_REFUSED,
   worktreeRefusalWords,
   worktreeRemovalRight,
 } from "@mend/domain/workbench";
@@ -106,7 +107,7 @@ export interface RemovalShape {
  * It never stops a session or a Service on the caller's behalf. Running it again after a refusal,
  * a crash or a second request ends with the row gone or the same refusal.
  */
-export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api/Removal") {
+export class Removal extends Context.Service<Removal, RemovalShape>()("@mend/api-server/Removal") {
   static readonly layer: Layer.Layer<
     Removal,
     never,
@@ -514,7 +515,7 @@ export interface RemovedProjectsShape {
  * restore, and a purge that deletes what a removal kept.
  */
 export class RemovedProjects extends Context.Service<RemovedProjects, RemovedProjectsShape>()(
-  "@mend/api/RemovedProjects",
+  "@mend/api-server/RemovedProjects",
 ) {
   static readonly layer: Layer.Layer<
     RemovedProjects,
@@ -828,17 +829,16 @@ export class RemovedProjects extends Context.Service<RemovedProjects, RemovedPro
 
 /**
  * A session start in a worktree or project a removal has marked, refused before the route does
- * anything the start's own rows would come after (a new worktree's directory). It dies as the
- * database's refusal would, so the error boundary answers both alike.
+ * anything the start's own rows would come after (a new worktree's directory). The refusal is
+ * typed, in the words the database's own refusal reads as, so the route answers 409 and a caller
+ * with no HTTP boundary (Slack) branches on it.
  */
 export const refuseStartWhileRemoving = Effect.fnUntraced(function* (place: {
   readonly projectId: ProjectId;
   readonly worktreeId: WorktreeId | null;
 }) {
   if (!(yield* (yield* RemovalFencesRepo).admitsStart(place))) {
-    return yield* Effect.die(
-      new RemovalFenced(`project ${place.projectId} or its worktree is being removed`),
-    );
+    return yield* new RemovalInProgress({ message: REMOVAL_START_REFUSED });
   }
 });
 

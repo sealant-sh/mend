@@ -55,7 +55,7 @@ export class ScreenWatch extends Context.Service<
       sessionId: SessionId,
     ) => Effect.Effect<boolean>;
   }
->()("@mend/api/ScreenWatch") {
+>()("@mend/api-server/ScreenWatch") {
   /** The recheck's timing, `MEND_SCREEN_RECHECK_*`: {@link SCREEN_RECHECK_TIMING} unless set. */
   static readonly layer: Layer.Layer<
     ScreenWatch,

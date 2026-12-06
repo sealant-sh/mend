@@ -42,7 +42,7 @@ export class BoatKeyFullChecks extends Context.Service<
     /** When the check of the account this server is running started; null when none is. */
     readonly runningSince: (sealantBoatAccountId: string) => Effect.Effect<Date | null>;
   }
->()("@mend/api/BoatKeyFullChecks") {
+>()("@mend/api-server/BoatKeyFullChecks") {
   static readonly layer: Layer.Layer<BoatKeyFullChecks, never, SealantClients | EventPublisher> =
     Layer.effect(
       BoatKeyFullChecks,
@@ -112,6 +112,6 @@ export class BoatKeyFullChecks extends Context.Service<
 
 /** How long a request waits for a full check's answer before answering it as running. */
 export const FullCheckAnswerWait = Context.Reference<Duration.Input>(
-  "@mend/api/FullCheckAnswerWait",
+  "@mend/api-server/FullCheckAnswerWait",
   { defaultValue: () => Duration.seconds(3) },
 );

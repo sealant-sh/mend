@@ -35,7 +35,7 @@ export const NO_GITHUB_IDENTITY =
 export class GithubIdentity extends Context.Service<
   GithubIdentity,
   { readonly forCaller: () => Effect.Effect<GithubAuthority, never, CurrentUser> }
->()("@mend/api/GithubIdentity") {
+>()("@mend/api-server/GithubIdentity") {
   static readonly layer: Layer.Layer<
     GithubIdentity,
     never,

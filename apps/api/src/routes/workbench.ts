@@ -4736,7 +4736,7 @@ const toFailure = (error: { readonly stderr: string }) =>
  * minutes. A reference so a test can shorten it.
  */
 export const CheckpointRequestLimit: Context.Reference<Duration.Duration> =
-  Context.Reference<Duration.Duration>("@mend/api/routes/CheckpointRequestLimit", {
+  Context.Reference<Duration.Duration>("@mend/api-server/routes/CheckpointRequestLimit", {
     defaultValue: () => Duration.seconds(90),
   });
 

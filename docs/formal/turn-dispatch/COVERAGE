@@ -315,7 +315,13 @@
 # baca8c62ee (SLNT-1559): no covered file changed since 1743f0e0c3; the run's supervision and the
 # platform's caller reads outside this model now wait storage out as well. Full tlx run at baca8c62ee:
 # every row as expected, counts as check.sh pins.
-sync baca8c62ee0b9f56b9de62d70a115196175a29b5
+# ef56e1eccd (SLNT-1571): agent-conversation.ts's notifyAgentConversation is now
+# tryNotifyAgentConversation, typed StorageUnavailable, with notifyAgentConversation its orDie'd
+# form for writes; internal.ts's notifyCommittedIn passes over only that typed failure where it
+# passed over any cause. The notification runs after the change committed and writes no turn,
+# claim or binding. No action changes. Full tlx run at ef56e1eccd: every row as expected, counts as
+# check.sh pins.
+sync ef56e1eccd77b7c20ce8438a09f274543442c550
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

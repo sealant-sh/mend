@@ -43,7 +43,7 @@ import { removalInProgressOf } from "./removal-refusal.ts";
 export class ErrorDetail extends Context.Service<
   ErrorDetail,
   { readonly mode: "redacted" | "verbose" }
->()("@mend/api/ErrorDetail") {
+>()("@mend/api-server/ErrorDetail") {
   static readonly layer: Layer.Layer<ErrorDetail, Config.ConfigError> = Layer.effect(
     ErrorDetail,
     Effect.gen(function* () {

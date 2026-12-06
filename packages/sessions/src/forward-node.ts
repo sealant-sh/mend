@@ -2,6 +2,7 @@ import * as http from "node:http";
 import type * as net from "node:net";
 import { Duplex } from "node:stream";
 
+import { capturedServices } from "@mend/domain/captured-services";
 import {
   callerSealantRequestPriority,
   type ForwardBytes,
@@ -270,7 +271,8 @@ const unfinishedDial = (exit: Exit.Exit<void>): Error =>
 export const forwardSockets: Effect.Effect<ForwardSocketConnect, never, ForwardAdapter> =
   Effect.gen(function* () {
     const adapter = yield* ForwardAdapter;
-    const context = yield* Effect.context();
+    // The dialler's services, never its scope, span or log annotations: each socket's fiber has its own.
+    const context = yield* capturedServices<never>();
     const fork = Effect.runForkWith(context);
     const run = Effect.runPromiseWith(context);
     return (target, options) => {

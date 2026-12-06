@@ -244,7 +244,7 @@ export class Budgets extends Context.Service<
      */
     readonly previewStartSlot: (userId: string) => Effect.Effect<boolean, never, Scope.Scope>;
   }
->()("@mend/api/Budgets") {
+>()("@mend/api-server/Budgets") {
   static readonly layer: Layer.Layer<Budgets, Config.ConfigError> = Layer.effect(
     Budgets,
     Effect.gen(function* () {

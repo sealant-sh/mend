@@ -32,12 +32,7 @@ import { LaunchSteps } from "../provisioning/launch-steps.ts";
 import { NativeHistories } from "../provisioning/native-histories.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
-import {
-  failureWords,
-  onFailureOrDefect,
-  untilRecorded,
-  warnUnlessInterrupted,
-} from "../unrecorded.ts";
+import { failureWords, onFailureOrDefect, untilRecorded, warnOnFailure } from "../unrecorded.ts";
 import { ProcessExits } from "../workspace-services/process-exits.ts";
 import {
   type FreshLaunchContext,
@@ -163,11 +158,7 @@ export class FreshAgentStarts extends Context.Service<FreshAgentStarts, FreshAge
                 ? personalPlaceOf(session.ownerUserId)
                 : SHARED_PLACE,
             ).pipe(
-              warnUnlessInterrupted(
-                "session engine: opencode launch snapshot not read",
-                sessionId,
-                null,
-              ),
+              warnOnFailure("session engine: opencode launch snapshot not read", sessionId, null),
             )
           : null;
       const personal =

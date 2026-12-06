@@ -22,7 +22,7 @@ export class TenancyConfig extends Context.Service<
      */
     readonly gate: Effect.Effect<ReadonlyArray<GateOutcome>>;
   }
->()("@mend/api/TenancyConfig") {
+>()("@mend/api-server/TenancyConfig") {
   /**
    * Reads `MEND_TENANCY` (default `single` when nothing sets it; `mend server setup` and the Nix
    * module declare `multi` on a fresh install) and refuses to build when the mode may not run against

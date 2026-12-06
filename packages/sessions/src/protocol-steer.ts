@@ -4,6 +4,7 @@ import {
   type ConversationAdmissionsRepo,
   type ConversationSteersRepo,
   type ConversationTurnsRepo,
+  type StorageUnavailable,
 } from "@mend/db";
 import type { AgentTurnId, SessionProcessId } from "@mend/domain";
 import { selectionMatches, type TurnSelection } from "@mend/domain/workbench";
@@ -87,9 +88,8 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
   const steerTarget = (
     steer: AgentTurnSteer,
     entry: P | undefined,
-  ): Effect.Effect<SteerTarget<P>> =>
+  ): Effect.Effect<SteerTarget<P>, StorageUnavailable> =>
     turns.byTurnId(steer.turnId).pipe(
-      Effect.orDie,
       Effect.map((turn): SteerTarget<P> => {
         if (turn === null || turn.status !== "running") {
           return {
@@ -114,7 +114,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     steer: AgentTurnSteer,
     entry: P,
   ) {
-    let turn = yield* turns.byTurnId(steer.turnId).pipe(Effect.orDie);
+    let turn = yield* turns.byTurnId(steer.turnId);
     for (
       let attempt = 0;
       turn?.status === "running" && turn.providerTurnId === null && attempt < 60;
@@ -122,7 +122,7 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
     ) {
       if (entry.stopping || host.hosted(entry.process.id) !== entry) break;
       yield* Effect.sleep("50 millis");
-      turn = yield* turns.byTurnId(steer.turnId).pipe(Effect.orDie);
+      turn = yield* turns.byTurnId(steer.turnId);
     }
     const target = yield* steerTarget(steer, entry);
     if (target._tag === "Carry") return yield* host.carryToNextTurn(steer, target.reason);
@@ -199,13 +199,13 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
       const admitted = yield* admissions.admitSteerMessage(input, turnId);
       if (admitted._tag === "Replay") return admitted.result;
       const { steer, messageId } = admitted.result;
+      // Storage briefly unreachable leaves the steer settled `failed`, and the message stands. A
+      // defect is a bug and fails the send.
       yield* deliverNewSteer(steer, entry).pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause)
-            ? Effect.failCause(cause)
-            : Effect.logError("protocol host: a message's steer delivery failed").pipe(
-                Effect.annotateLogs({ steerId: steer.id, failure: failureName(cause) }),
-              ),
+        Effect.catchTag("StorageUnavailable", (error) =>
+          Effect.logError("protocol host: a message's steer delivery failed").pipe(
+            Effect.annotateLogs({ steerId: steer.id, failure: error._tag }),
+          ),
         ),
       );
       return yield* admissions.messageById(messageId).pipe(Effect.orDie);
@@ -260,7 +260,9 @@ export const makeTurnSteering = <P extends SteerableProcess, E>(host: TurnSteeri
         ...(input.selection === undefined ? {} : { selection: input.selection }),
       });
       if (!admitted.created) return yield* firstReceiptOrConflict(admitted.steer);
-      return yield* deliverNewSteer(admitted.steer, entry);
+      // Its sender waits on the steer itself: storage that did not answer fails the request, and
+      // nothing here carries on past it.
+      return yield* deliverNewSteer(admitted.steer, entry).pipe(Effect.orDie);
     });
     const fiber = yield* Effect.forkIn(
       entry === undefined ? attempt : entry.steerPermit.withPermit(attempt),

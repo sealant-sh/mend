@@ -122,7 +122,7 @@ export const makePreviewPools = (forwardCeiling: number) =>
     const runForwarding = Effect.runPromiseWith(forwarding);
     // An idle pool's timeout runs on the gateway's clock, in its scope: a shutdown ends it.
     const scope = yield* Scope.Scope;
-    const runSync = Effect.runSyncWith(yield* Effect.context());
+    const runSync = Effect.runSyncWith(yield* capturedServices<never>());
     const entries = new Map<PreviewId, Entry>();
     let openForwards = 0;
 
@@ -343,7 +343,14 @@ export const makePreviewPools = (forwardCeiling: number) =>
           ),
           ({ entry, pool }) =>
             asSealantUser(pool.viewerId)(caller.mayAct(pool.generation.attempt.workspaceId)).pipe(
-              Effect.catch(() => Effect.sync(() => closePool(entry, pool))),
+              // A refusal closes the pool, and so does a defect, which still fails the recheck. An
+              // interruption alone is the recheck stopping, not a reason to drop a good pool.
+              Effect.onError((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.void
+                  : Effect.sync(() => closePool(entry, pool)),
+              ),
+              Effect.catch(() => Effect.void),
             ),
           { concurrency: 4, discard: true },
         ),

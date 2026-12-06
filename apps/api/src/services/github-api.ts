@@ -55,7 +55,7 @@ export class GithubApi extends Context.Service<
       words: string,
     ) => Effect.Effect<ReadonlyArray<GhRepoView>, GithubApiFailure>;
   }
->()("@mend/api/services/GithubApi") {
+>()("@mend/api-server/services/GithubApi") {
   /**
    * GitHub's API at `MEND_GITHUB_API_URL`, `https://api.github.com` unless it says otherwise: a
    * stand-in in tests, GitHub Enterprise, or GitHub itself.

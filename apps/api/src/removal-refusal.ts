@@ -12,7 +12,7 @@ import {
   REMOVAL_START_REFUSED,
   REMOVAL_START_REFUSED_STOPPED,
 } from "@mend/domain/workbench";
-import { Cause, Effect, Layer } from "effect";
+import { type Cause, Layer } from "effect";
 
 /**
  * A request that would change a removed project the caller can still see, refused by
@@ -25,11 +25,11 @@ export const removedProjectWorkRefused = (state: RetainedProject["state"]): Remo
   });
 
 /**
- * New work a removal's mark refused in the database (migration 0166's triggers, or
- * `refuseStartWhileRemoving`), as the person reads it; null for any other failure. The fence is
- * a failed query, and a failed query is a defect, so it is read from the cause: the API's error
- * boundary answers every route with it, and `refusedWhileRemoving` types it for `SessionStart`,
- * whose Slack caller has no boundary.
+ * New work a removal's mark refused in the database (migration 0166's triggers, or an admission
+ * `whileAdmitted` refused), as the person reads it; null for any other failure. The triggers
+ * guard every write, so their refusal is a failed query, and a failed query is a defect: only the
+ * API's error boundary reads it, at the process edge, to answer 409 in place of a 500. A route
+ * that checks first (`refuseStartWhileRemoving`) refuses typed and never gets here.
  */
 export const removalInProgressOf = (cause: Cause.Cause<unknown>): RemovalInProgress | null =>
   isRemovalFenced(cause)
@@ -41,18 +41,6 @@ export const removalInProgressOf = (cause: Cause.Cause<unknown>): RemovalInProgr
             : REMOVAL_START_REFUSED,
       })
     : null;
-
-/** A start whose refusal by a removal's mark its caller reads as `RemovalInProgress`. */
-export const refusedWhileRemoving = <A, E, R>(
-  start: Effect.Effect<A, E, R>,
-): Effect.Effect<A, E | RemovalInProgress, R> =>
-  start.pipe(
-    Effect.catchCause((cause): Effect.Effect<never, E | RemovalInProgress> => {
-      if (Cause.hasInterruptsOnly(cause)) return Effect.failCause(cause);
-      const refusal = removalInProgressOf(cause);
-      return refusal === null ? Effect.failCause(cause) : Effect.fail(refusal);
-    }),
-  );
 
 /**
  * The contract's `RemovalFence`: it only declares `RemovalInProgress` on every endpoint, so it runs

@@ -6,7 +6,7 @@ import type { CreateOptions } from "@sealant/sdk";
 import { Cause, Deferred, Effect, Exit, Layer } from "effect";
 import { describe, expect } from "vitest";
 
-import { warnUnlessInterrupted } from "../src/engine/unrecorded.ts";
+import { warnOnFailure } from "../src/engine/unrecorded.ts";
 import { provisionIn } from "./engine/capture-fixture.ts";
 import { sealantLaunchLayer, setup, withPreparedEngineEffect } from "./engine/fixture.ts";
 
@@ -147,22 +147,28 @@ describe("a fresh launch that ends after its executor was provisioned", () => {
 });
 
 describe("a best-effort launch step", () => {
-  it.effect("answers its fallback for a failure or a defect", () =>
+  it.effect("answers its fallback for a typed failure", () =>
     Effect.gen(function* () {
       const failed = yield* Effect.fail("unreachable").pipe(
-        warnUnlessInterrupted("step failed", "session-1", "fallback"),
+        warnOnFailure("step failed", "session-1", "fallback"),
       );
-      const died = yield* Effect.die(new Error("bug")).pipe(
-        warnUnlessInterrupted("step died", "session-1", "fallback"),
+      expect(failed).toBe("fallback");
+    }),
+  );
+
+  it.effect("passes a defect on instead of answering its fallback", () =>
+    Effect.gen(function* () {
+      const exit = yield* Effect.exit(
+        Effect.die(new Error("bug")).pipe(warnOnFailure("step died", "session-1", "fallback")),
       );
-      expect([failed, died]).toEqual(["fallback", "fallback"]);
+      expect(Exit.isFailure(exit) && Cause.hasDies(exit.cause)).toBe(true);
     }),
   );
 
   it.effect("passes an interruption on instead of answering its fallback", () =>
     Effect.gen(function* () {
       const exit = yield* Effect.exit(
-        Effect.interrupt.pipe(warnUnlessInterrupted("step interrupted", "session-1", "fallback")),
+        Effect.interrupt.pipe(warnOnFailure("step interrupted", "session-1", "fallback")),
       );
       expect(Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause)).toBe(true);
     }),

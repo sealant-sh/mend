@@ -19,8 +19,7 @@ import {
   withCaptureReadPass,
   type WorktreeMetaDocument,
 } from "@mend/store";
-import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Cause, type Clock, Deferred, Effect, Option, Result } from "effect";
+import { type Clock, Deferred, Effect, Option, Result } from "effect";
 
 import { sealStandingOf } from "../capture-seals.ts";
 import { GIT_SECTION_FAILED, gitSectionUnverified } from "./scopes.ts";
@@ -268,13 +267,9 @@ export const makeSealChecks = (session: SessionContext) => {
         return yield* sealChecks(manifest, chunked, metaDocument, restoreTree, annotations);
       }),
     ).pipe(
+      // A read the store failed concludes nothing (`againstStore`). A defect is a bug: it passes
+      // to the seal job, which logs it and settles the job `unavailable` (`seal-jobs.ts`).
       againstStore,
-      catchUnlessInterrupted((cause) =>
-        Effect.succeed({
-          problems: [],
-          unavailable: [`the seal checks ended without a verdict: ${Cause.pretty(cause)}`],
-        }),
-      ),
     );
 
   /**

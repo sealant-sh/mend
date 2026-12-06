@@ -39,7 +39,7 @@ export class OwnerLanding extends Context.Service<
       input: OwnerLandingInput,
     ) => Effect.Effect<LandingReport, LandingNotStartedError>;
   }
->()("@mend/api/OwnerLanding") {
+>()("@mend/api-server/OwnerLanding") {
   static readonly layer: Layer.Layer<
     OwnerLanding,
     never,

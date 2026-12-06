@@ -19,7 +19,7 @@ export const SSH_KEY_REVOCATION_LEASE = Duration.minutes(2);
  * A reference so a test can shorten it.
  */
 export const SshKeyFirstAttemptLimit: Context.Reference<Duration.Duration> =
-  Context.Reference<Duration.Duration>("@mend/api/SshKeyFirstAttemptLimit", {
+  Context.Reference<Duration.Duration>("@mend/api-server/SshKeyFirstAttemptLimit", {
     defaultValue: () => Duration.seconds(15),
   });
 /** How often the worker looks for due revocations. */
@@ -46,7 +46,7 @@ export class SshKeyRevoker extends Context.Service<
       ReadonlyArray<{ readonly userId: string; readonly outcome: SshKeyRevocationOutcome }>
     >;
   }
->()("@mend/api/SshKeyRevoker") {
+>()("@mend/api-server/SshKeyRevoker") {
   static readonly layer: Layer.Layer<
     SshKeyRevoker,
     never,
