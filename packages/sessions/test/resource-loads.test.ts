@@ -18,8 +18,9 @@ import {
   type Viewer,
 } from "@mend/domain/workbench";
 import { ResourceScopes, type ResourceScope } from "@mend/sealant";
-import { Effect, Fiber, Layer, Logger, ManagedRuntime, Redacted, Stream } from "effect";
-import { describe, expect, it } from "vitest";
+import { it } from "@mend/test-ci/effect-vitest";
+import { Effect, Fiber, Layer, Logger, Redacted, Stream } from "effect";
+import { describe, expect } from "vitest";
 
 import { loadNames } from "../src/resources/load-ops.ts";
 import { ResourceLoads } from "../src/resources/loads.ts";
@@ -52,13 +53,13 @@ const project = {
 const viewer: Viewer = { userId: "alice", organizationId: project.organizationId, role: "member" };
 const clock = { now: new Date("2026-11-01T14:02:00Z"), timeZone: "UTC" };
 
-const world = (
+const world = Effect.fn(function* (
   options: {
     readonly failRestore?: boolean;
     readonly restart?: StoredResourceLoad;
     readonly names?: ReadonlyArray<string>;
   } = {},
-) => {
+) {
   const rows = new Map<ResourceLoadId, StoredResourceLoad>(
     options.restart === undefined ? [] : [[options.restart.id, options.restart]],
   );
@@ -152,7 +153,7 @@ const world = (
     Layer.mock(ProjectsRepo, {}),
     Layer.mock(OrganizationMembersRepo, {}),
   );
-  const runtime = ManagedRuntime.make(
+  const served = yield* Layer.build(
     ResourceLoads.layer.pipe(
       Layer.provide(deps),
       Layer.provide(
@@ -168,14 +169,24 @@ const world = (
     }
     throw new Error("load did not end");
   };
-  return { runtime, rows, calls, phases, logs, untilDone };
-};
+  return {
+    run: <A, E>(effect: Effect.Effect<A, E, ResourceLoads>) =>
+      effect.pipe(Effect.provideContext(served)),
+    fork: <A, E>(effect: Effect.Effect<A, E, ResourceLoads>) =>
+      Effect.forkChild(effect.pipe(Effect.provideContext(served))),
+    rows,
+    calls,
+    phases,
+    logs,
+    untilDone,
+  };
+});
 
 describe("the load pipeline through ResourceLoads and a scope client", () => {
-  it("streams, restores, installs, then saves checked previous data", async () => {
-    const w = world();
-    try {
-      const row = await w.runtime.runPromise(
+  it.live("streams, restores, installs, then saves checked previous data", () =>
+    Effect.gen(function* () {
+      const w = yield* world();
+      const row = yield* w.run(
         Effect.flatMap(ResourceLoads, (loads) =>
           loads.begin(
             project,
@@ -190,7 +201,7 @@ describe("the load pipeline through ResourceLoads and a scope client", () => {
           ),
         ),
       );
-      await w.runtime.runPromise(
+      yield* w.run(
         Effect.flatMap(ResourceLoads, (loads) =>
           loads.feed(
             project,
@@ -201,25 +212,23 @@ describe("the load pipeline through ResourceLoads and a scope client", () => {
           ),
         ),
       );
-      const done = await w.untilDone(row.id);
+      const done = yield* Effect.promise(() => w.untilDone(row.id));
       expect(w.phases).toEqual(["receiving", "restoring", "installing", "saving", "done"]);
       expect(done.savedPath).toMatch(/\/mend\/dumps\/app-.*\.dump/);
       expect(w.calls.find((c) => c.argv[2]?.includes("cat >"))?.stdin).toBe("select 1;");
       expect(w.calls.findIndex((c) => c.argv[2]?.includes('target="$1"'))).toBeLessThan(
         w.calls.findIndex((c) => c.argv[2]?.includes('prev="$1"')),
       );
-      const observed = await w.runtime.runPromise(
+      const observed = yield* w.run(
         Effect.flatMap(ResourceLoads, (loads) => loads.read(project, viewer, row.id, clock)),
       );
       expect(observed.statusLine).toContain("previous data saved as a dump");
-    } finally {
-      await w.runtime.dispose();
-    }
-  });
-  it("drops only the temporary database after a restore failure", async () => {
-    const w = world({ failRestore: true });
-    try {
-      const row = await w.runtime.runPromise(
+    }),
+  );
+  it.live("drops only the temporary database after a restore failure", () =>
+    Effect.gen(function* () {
+      const w = yield* world({ failRestore: true });
+      const row = yield* w.run(
         Effect.flatMap(ResourceLoads, (loads) =>
           loads.begin(
             project,
@@ -234,25 +243,23 @@ describe("the load pipeline through ResourceLoads and a scope client", () => {
           ),
         ),
       );
-      await w.runtime.runPromise(
+      yield* w.run(
         Effect.flatMap(ResourceLoads, (loads) =>
           loads.feed(project, viewer, row.id, Stream.make(new Uint8Array([1])), clock),
         ),
       );
-      expect((await w.untilDone(row.id)).phase).toBe("failed");
+      expect((yield* Effect.promise(() => w.untilDone(row.id))).phase).toBe("failed");
       expect(w.calls.some((c) => c.argv[2]?.includes('target="$1"'))).toBe(false);
       const last = w.calls.at(-1);
       expect(last?.argv[2]).toContain("with (force)");
       expect(last?.argv[4]).toContain("__load_");
-    } finally {
-      await w.runtime.dispose();
-    }
-  });
-  it("pull credentials occur only on stdin, never in rows, argv, errors or replies", async () => {
-    const w = world();
-    const secret = "pipeline-password-private";
-    try {
-      const row = await w.runtime.runPromise(
+    }),
+  );
+  it.live("pull credentials occur only on stdin, never in rows, argv, errors or replies", () =>
+    Effect.gen(function* () {
+      const w = yield* world();
+      const secret = "pipeline-password-private";
+      const row = yield* w.run(
         Effect.flatMap(ResourceLoads, (loads) =>
           loads.begin(
             project,
@@ -270,11 +277,11 @@ describe("the load pipeline through ResourceLoads and a scope client", () => {
           ),
         ),
       );
-      await w.untilDone(row.id);
+      yield* Effect.promise(() => w.untilDone(row.id));
       expect(w.calls.find((c) => c.argv[2]?.includes("read -r PGPASSWORD"))?.stdin).toBe(
         `${secret}\n`,
       );
-      const response = await w.runtime.runPromise(
+      const response = yield* w.run(
         Effect.flatMap(ResourceLoads, (loads) => loads.read(project, viewer, row.id, clock)),
       );
       expect(JSON.stringify([...w.rows.values()])).not.toContain(secret);
@@ -283,15 +290,13 @@ describe("the load pipeline through ResourceLoads and a scope client", () => {
       expect(w.logs.join("\n")).not.toContain(secret);
       expect(response.statusLine).toContain("staging/app");
       expect(response.statusLine).not.toContain("alice");
-    } finally {
-      await w.runtime.dispose();
-    }
-  });
+    }),
+  );
 
-  it("releases an upload's target when its request is interrupted", async () => {
-    const w = world();
-    try {
-      const row = await w.runtime.runPromise(
+  it.live("releases an upload's target when its request is interrupted", () =>
+    Effect.gen(function* () {
+      const w = yield* world();
+      const row = yield* w.run(
         Effect.flatMap(ResourceLoads, (loads) =>
           loads.begin(
             project,
@@ -306,7 +311,7 @@ describe("the load pipeline through ResourceLoads and a scope client", () => {
           ),
         ),
       );
-      const request = w.runtime.runFork(
+      const request = yield* w.fork(
         Effect.flatMap(ResourceLoads, (loads) =>
           loads.feed(
             project,
@@ -318,19 +323,45 @@ describe("the load pipeline through ResourceLoads and a scope client", () => {
         ),
       );
       for (let attempt = 0; attempt < 100 && w.rows.get(row.id)?.bytesDone === 0; attempt++)
-        await new Promise((resolve) => setTimeout(resolve, 5));
-      await w.runtime.runPromise(Fiber.interrupt(request));
+        yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 5)));
+      yield* w.run(Fiber.interrupt(request));
       expect(w.rows.get(row.id)?.phase).toBe("failed");
       expect(w.calls.some((c) => c.argv[2]?.includes('target="$1"'))).toBe(false);
-    } finally {
-      await w.runtime.dispose();
-    }
-  });
-  it.each(["receiving", "pulling", "restoring"] as const)(
+    }),
+  );
+  it.live.each(["receiving", "pulling", "restoring"] as const)(
     "a restart before install discards an interrupted %s attempt",
-    async (phase) => {
+    (phase) =>
+      Effect.gen(function* () {
+        const row: StoredResourceLoad = {
+          id: ResourceLoadId.make("11111111-1111-1111-1111-111111111111"),
+          projectId,
+          definitionId: def.id,
+          worktreeId: null,
+          instanceKey: def.id,
+          database: "app",
+          target: "shared",
+          label: "staging/app",
+          startedBy: "alice",
+          phase,
+          bytesDone: 4,
+          bytesTotal: null,
+          savedPath: null,
+          savedAt: null,
+          message: null,
+          createdAt: clock.now,
+        };
+        const w = yield* world({ restart: row, names: ["app", loadNames("app", row.id).temp] });
+        yield* w.run(Effect.flatMap(ResourceLoads, (loads) => loads.recover));
+        expect(w.rows.get(row.id)?.phase).toBe("failed");
+        expect(w.calls.at(-1)?.argv[2]).toContain("with (force)");
+        expect(w.calls.some((c) => c.argv[2]?.includes('target="$1"'))).toBe(false);
+      }),
+  );
+  it.live("a restart after installation saves the retained previous database", () =>
+    Effect.gen(function* () {
       const row: StoredResourceLoad = {
-        id: ResourceLoadId.make("11111111-1111-1111-1111-111111111111"),
+        id: ResourceLoadId.make("22222222-2222-2222-2222-222222222222"),
         projectId,
         definitionId: def.id,
         worktreeId: null,
@@ -339,52 +370,19 @@ describe("the load pipeline through ResourceLoads and a scope client", () => {
         target: "shared",
         label: "staging/app",
         startedBy: "alice",
-        phase,
+        phase: "saving",
         bytesDone: 4,
         bytesTotal: null,
-        savedPath: null,
-        savedAt: null,
+        savedPath: "/mend/dumps/app-recovery.dump",
+        savedAt: clock.now,
         message: null,
         createdAt: clock.now,
       };
-      const w = world({ restart: row, names: ["app", loadNames("app", row.id).temp] });
-      try {
-        await w.runtime.runPromise(Effect.flatMap(ResourceLoads, (loads) => loads.recover));
-        expect(w.rows.get(row.id)?.phase).toBe("failed");
-        expect(w.calls.at(-1)?.argv[2]).toContain("with (force)");
-        expect(w.calls.some((c) => c.argv[2]?.includes('target="$1"'))).toBe(false);
-      } finally {
-        await w.runtime.dispose();
-      }
-    },
-  );
-  it("a restart after installation saves the retained previous database", async () => {
-    const row: StoredResourceLoad = {
-      id: ResourceLoadId.make("22222222-2222-2222-2222-222222222222"),
-      projectId,
-      definitionId: def.id,
-      worktreeId: null,
-      instanceKey: def.id,
-      database: "app",
-      target: "shared",
-      label: "staging/app",
-      startedBy: "alice",
-      phase: "saving",
-      bytesDone: 4,
-      bytesTotal: null,
-      savedPath: "/mend/dumps/app-recovery.dump",
-      savedAt: clock.now,
-      message: null,
-      createdAt: clock.now,
-    };
-    const w = world({ restart: row, names: ["app", loadNames("app", row.id).prev] });
-    try {
-      await w.runtime.runPromise(Effect.flatMap(ResourceLoads, (loads) => loads.recover));
+      const w = yield* world({ restart: row, names: ["app", loadNames("app", row.id).prev] });
+      yield* w.run(Effect.flatMap(ResourceLoads, (loads) => loads.recover));
       expect(w.rows.get(row.id)?.phase).toBe("done");
       expect(w.calls.find((c) => c.argv[2]?.includes('prev="$1"'))?.argv).toContain(row.savedPath);
       expect(w.calls.some((c) => c.argv[2]?.includes('tmp="$1"'))).toBe(false);
-    } finally {
-      await w.runtime.dispose();
-    }
-  });
+    }),
+  );
 });
