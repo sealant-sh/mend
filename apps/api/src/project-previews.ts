@@ -345,7 +345,7 @@ export class ProjectPreviews extends Context.Service<
       userId: string,
     ) => Effect.Effect<ProjectPreviewView, ProjectPreviewRefused>;
   }
->()("@mend/api/ProjectPreviews") {
+>()("@mend/api-server/ProjectPreviews") {
   /** The API supplies its existing engine, read services and shared Local-worktree service once. */
   static readonly layer: Layer.Layer<
     ProjectPreviews,

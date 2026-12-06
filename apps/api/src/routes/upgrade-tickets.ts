@@ -138,7 +138,7 @@ interface TerminalAddress {
 export class TerminalProjects extends Context.Service<
   TerminalProjects,
   { readonly listed: (address: TerminalAddress) => Effect.Effect<boolean> }
->()("@mend/api/routes/TerminalProjects") {
+>()("@mend/api-server/routes/TerminalProjects") {
   static readonly layer: Layer.Layer<
     TerminalProjects,
     never,
@@ -242,7 +242,7 @@ export const UpgradeTicketExchangeHandlers = HttpApiBuilder.group(
 export class UrlBearers extends Context.Service<
   UrlBearers,
   { readonly mode: "accept" | "refuse" }
->()("@mend/api/routes/UrlBearers") {
+>()("@mend/api-server/routes/UrlBearers") {
   static readonly layer: Layer.Layer<UrlBearers, Config.ConfigError> = Layer.effect(
     UrlBearers,
     Effect.gen(function* () {

@@ -205,7 +205,7 @@ export class SessionSteering extends Context.Service<
       CurrentUser
     >;
   }
->()("@mend/api/SessionSteering") {
+>()("@mend/api-server/SessionSteering") {
   static readonly layer: Layer.Layer<
     SessionSteering,
     never,

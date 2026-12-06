@@ -311,7 +311,7 @@ export const loadPreviewSetup: Effect.Effect<
 export class PreviewSetupConfig extends Context.Service<
   PreviewSetupConfig,
   { readonly setup: PreviewSetup }
->()("@mend/api/PreviewSetupConfig") {
+>()("@mend/api-server/PreviewSetupConfig") {
   static readonly layer: Layer.Layer<
     PreviewSetupConfig,
     PreviewConfigRefused | Config.ConfigError,

@@ -33,7 +33,7 @@ export interface PreviewGatewaySettings {
 export class PreviewGatewayOptions extends Context.Service<
   PreviewGatewayOptions,
   PreviewGatewaySettings
->()("@mend/api/PreviewGatewayOptions") {}
+>()("@mend/api-server/PreviewGatewayOptions") {}
 
 export const PREVIEW_GATEWAY_DEFAULTS = {
   idleMs: 1_800_000,

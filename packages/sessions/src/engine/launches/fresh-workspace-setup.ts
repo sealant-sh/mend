@@ -34,7 +34,7 @@ import { SkillsDelivery } from "../provisioning/skills-delivery.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { SECRET_FILES_SUMMARY_PREFIX, SessionWords } from "../session-words.ts";
 import type { SessionWordsShape } from "../session-words.ts";
-import { failureWords, onFailureOrDefect, warnUnlessInterrupted } from "../unrecorded.ts";
+import { failureWords, onFailureOrDefect, warnOnFailure } from "../unrecorded.ts";
 import { ColdExecutors } from "./cold-executors.ts";
 import {
   type ClaimedPerson,
@@ -335,11 +335,7 @@ export class FreshWorkspaceSetups extends Context.Service<
         );
         const carried = yield* carryCodexConversations(session, project, workspace).pipe(
           timeLaunchStep(sessionId, "codex-conversations"),
-          warnUnlessInterrupted(
-            "session engine: codex conversations were not carried",
-            sessionId,
-            [],
-          ),
+          warnOnFailure("session engine: codex conversations were not carried", sessionId, []),
         );
         codexMemoryOn = yield* withholdCodexThreads(session, workspace, shapedArgv, carried).pipe(
           timeLaunchStep(sessionId, "codex-thread-isolation"),
@@ -374,13 +370,8 @@ export class FreshWorkspaceSetups extends Context.Service<
       const noRepositories: ReadonlyArray<SessionRepositoryRow> = [];
       const repositories = yield* relinkRepositories(session, workspace).pipe(
         timeLaunchStep(sessionId, "repository-links"),
-        // Every cause but the launch's own interruption: a platform error, a store that did not
-        // answer, a defect. None of them is the launch's to fail on.
-        warnUnlessInterrupted(
-          "session engine: repositories were not relinked",
-          sessionId,
-          noRepositories,
-        ),
+        // A platform error or a store that did not answer is not the launch's to fail on.
+        warnOnFailure("session engine: repositories were not relinked", sessionId, noRepositories),
       );
       // Prepare resources before the note observes them, including tables first adopted on launch.
       const resourceEnv = yield* resourceEnvOf(session, workspace, ownerUserId, true).pipe(

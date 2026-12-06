@@ -2477,7 +2477,7 @@ const serviceAttemptsIn = (world: World, service: Service) =>
       process.kind === "service",
   );
 
-export const previewsRepoOf = (world: World) => {
+export const previewsRepoOf = (world: World): Layer.Layer<PreviewControlsRepo | PreviewsRepo> => {
   const activity = world.previewActivity;
   const targetsOf = (worktreeId: string): ReadonlyArray<PreviewTarget> => {
     const sessionIds = new Set(
@@ -4181,7 +4181,9 @@ export const setupSibling = (tmp: string, world: World, name: string, fixtureOri
 };
 
 /** Drains in tests: polls every few milliseconds, a stall only when a test shortens the window. */
-export const testDrainPolicy = (overrides: Partial<CaptureDrainPolicyShape> = {}) =>
+export const testDrainPolicy = (
+  overrides: Partial<CaptureDrainPolicyShape> = {},
+): Layer.Layer<CaptureDrainPolicy> =>
   Layer.succeed(CaptureDrainPolicy, {
     stallSeconds: 600,
     pollInterval: Duration.millis(10),

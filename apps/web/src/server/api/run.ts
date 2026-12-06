@@ -118,8 +118,13 @@ const clientOf = (ctx: TrpcContext): Promise<MendApiClient> => {
   return client;
 };
 
-/** The runtime's tracer and clock, for the procedure spans `routers/trpc.ts` opens and ends. */
-export const runPromise = <A>(effect: Effect.Effect<A>): Promise<A> => runtime.runPromise(effect);
+/**
+ * The web tier's runtime for its own work outside a procedure: the tracer and clock for the
+ * procedure spans `routers/trpc.ts` opens and ends, and the server route's one read of its
+ * network config.
+ */
+export const runPromise = <A, E>(effect: Effect.Effect<A, E>): Promise<A> =>
+  runtime.runPromise(effect);
 
 /**
  * Run one procedure body against the derived client. Failures the body did

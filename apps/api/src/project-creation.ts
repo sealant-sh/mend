@@ -183,7 +183,7 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
 
 /** Owns name allocation and repository publication for both source-free entrypoints. */
 export class ProjectCreation extends Context.Service<ProjectCreation, ProjectCreationShape>()(
-  "@mend/api/ProjectCreation",
+  "@mend/api-server/ProjectCreation",
 ) {
   static readonly layer: Layer.Layer<ProjectCreation, never, ProjectCreationRequirements> =
     Layer.effect(ProjectCreation, make);

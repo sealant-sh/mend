@@ -43,7 +43,7 @@ export class MemberRemoval extends Context.Service<
       input: RemoveMemberInput,
     ) => Effect.Effect<MemberRemovalOutcome, MemberNotFoundError | LastOwnerError>;
   }
->()("@mend/api/MemberRemoval") {
+>()("@mend/api-server/MemberRemoval") {
   static readonly layer: Layer.Layer<
     MemberRemoval,
     never,

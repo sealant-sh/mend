@@ -5,6 +5,7 @@ import { Clock, DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../errors.ts";
 import { sessionChannelTokens } from "../schema/workbench.ts";
 
 /**
@@ -121,9 +122,10 @@ export class SessionChannelTokensRepo extends Context.Service<
     /**
      * Revoke exactly this token, whoever's it is: a one-off write's own person token (a pasted
      * image, mend#615 review), whose end must leave every other token of that person, a concurrent
-     * write's included, as it was. Idempotent.
+     * write's included, as it was. Idempotent. Storage that is briefly unreachable fails typed,
+     * for a caller that tries again; any other failure is a defect.
      */
-    readonly revokeToken: (token: string) => Effect.Effect<void>;
+    readonly revokeToken: (token: string) => Effect.Effect<void, StorageUnavailable>;
   }
 >()("@mend/db/repos/SessionChannelTokensRepo") {
   static readonly layer: Layer.Layer<SessionChannelTokensRepo, never, MendDB> = Layer.effect(
@@ -283,7 +285,7 @@ export class SessionChannelTokensRepo extends Context.Service<
               isNull(sessionChannelTokens.revokedAt),
             ),
           )
-          .pipe(Effect.orDie);
+          .pipe(failTransientStorage("revokeToken"));
       });
 
       return {

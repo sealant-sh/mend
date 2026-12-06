@@ -29,7 +29,7 @@ export class MachineBoatReport extends Context.Service<
      */
     readonly checkServerKey: () => Effect.Effect<ServerBoatKey, BoatUnavailable>;
   }
->()("@mend/api/MachineBoatReport") {
+>()("@mend/api-server/MachineBoatReport") {
   static readonly layer: Layer.Layer<
     MachineBoatReport,
     never,

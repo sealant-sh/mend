@@ -61,7 +61,7 @@ export class PreviewTargets extends Context.Service<
       claim: Effect.Effect<void, PreviewStartDeclined, Scope.Scope>,
     ) => Effect.Effect<SessionProcessId, PreviewStartFailed | PreviewStartDeclined>;
   }
->()("@mend/api/PreviewTargets") {
+>()("@mend/api-server/PreviewTargets") {
   static readonly layer: Layer.Layer<
     PreviewTargets,
     never,

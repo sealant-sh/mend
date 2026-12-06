@@ -86,7 +86,7 @@ export class ConnectionRegistry extends Context.Service<
       ownerUserId: string | null,
     ) => Effect.Effect<number>;
   }
->()("@mend/api/ConnectionRegistry") {
+>()("@mend/api-server/ConnectionRegistry") {
   /**
    * Every process closes on the removed account's `access` event, so a socket held by another
    * replica closes too. After a lost listen connection the event may be gone, so a resync

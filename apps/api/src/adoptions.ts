@@ -80,7 +80,7 @@ export class Adoptions extends Context.Service<
      */
     readonly watch: (ownerUserId: string, id: string) => Effect.Effect<WatchedAdoption | null>;
   }
->()("@mend/api/Adoptions") {
+>()("@mend/api-server/Adoptions") {
   static readonly layer: Layer.Layer<Adoptions, never, EventPublisher> = Layer.effect(
     Adoptions,
     Effect.gen(function* () {

@@ -4,6 +4,7 @@ import {
   type HarnessLayoutsMemoryState,
   OrganizationMembersRepo,
   SessionChannelTokensRepo,
+  StorageUnavailable,
   WRITE_TOKEN_TTL_MS,
   harnessLayoutReposMemory,
   makeHarnessLayoutsMemoryState,
@@ -2908,7 +2909,15 @@ describe("homeForWrite", () => {
       let revokeFails = options.revokeFails ?? 0;
       const writeTokens = makeWriteTokens({
         revoke: (token) =>
-          revokeFails-- > 0 ? Effect.die("the store is down") : tokens.revokeToken(token),
+          revokeFails-- > 0
+            ? Effect.fail(
+                new StorageUnavailable({
+                  operation: "revokeToken",
+                  message: "the store is down",
+                  cause: null,
+                }),
+              )
+            : tokens.revokeToken(token),
         fork: (effect) => Effect.sync(() => void forks.push(effect)),
         ttl: Duration.millis(WRITE_TOKEN_TTL_MS),
         backoff: Duration.millis(1),

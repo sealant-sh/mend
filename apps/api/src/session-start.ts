@@ -60,7 +60,6 @@ import { Budgets, budgetMessage } from "./budgets.ts";
 import { engineFailureAsStoreFailure } from "./engine-failure.ts";
 import { PreviewSetupConfig } from "./preview-config.ts";
 import { fixedProjectPreviewOrigin } from "./preview-urls.ts";
-import { refusedWhileRemoving } from "./removal-refusal.ts";
 import { refuseStartWhileRemoving } from "./removal.ts";
 import { budgetExceeded, requireSessionRoom } from "./session-budgets.ts";
 
@@ -314,7 +313,6 @@ const make: Effect.Effect<
             }),
           ),
         ),
-        refusedWhileRemoving,
       );
   });
 
@@ -684,7 +682,7 @@ export class SessionStart extends Context.Service<
       input: StartSessionInput,
     ) => Effect.Effect<Session, CreateError | LaunchError>;
   }
->()("@mend/api/SessionStart") {
+>()("@mend/api-server/SessionStart") {
   static readonly layer: Layer.Layer<
     SessionStart,
     never,

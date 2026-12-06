@@ -125,7 +125,7 @@ export class ScreenVideoSource extends Context.Service<
       subscriber: ScreenVideoSubscriber,
     ) => Effect.Effect<void, ScreenRtcUnavailable, Scope.Scope>;
   }
->()("@mend/api/ScreenVideoSource") {
+>()("@mend/api-server/ScreenVideoSource") {
   /** Only the API process builds this layer; all consumers share this exact layer object. */
   static readonly layer: Layer.Layer<
     ScreenVideoSource,

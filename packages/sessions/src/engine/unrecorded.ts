@@ -82,18 +82,17 @@ export const untilRecorded = <A, E, R, E2, R2>(
   });
 
 /**
- * A best-effort launch step: a failure or a defect is logged and answered with `fallback`, never
- * the launch's to fail on. An interruption is the launch's own (a shutdown, a scope closing) and
- * passes on, so the launch's exit handler still sees it as one.
+ * A best-effort launch step: a typed failure (the platform refusing an exec, storage briefly
+ * unreachable) is logged and answered with `fallback`, never the launch's to fail on. A defect is
+ * a bug, not a reason to carry on, and an interruption is the launch's own (a shutdown, a scope
+ * closing): both pass on, so the launch's exit handler sees them as they are.
  */
-export const warnUnlessInterrupted =
+export const warnOnFailure =
   <B>(message: string, sessionId: string, fallback: B) =>
   <A, E, R>(self: Effect.Effect<A, E, R>): Effect.Effect<A | B, never, R> =>
-    Effect.catchCause(self, (cause) =>
-      Cause.hasInterruptsOnly(cause)
-        ? Effect.interrupt
-        : Effect.logWarning(message).pipe(
-            Effect.annotateLogs({ sessionId, cause: Cause.pretty(cause) }),
-            Effect.as(fallback),
-          ),
+    Effect.catch(self, (error) =>
+      Effect.logWarning(message).pipe(
+        Effect.annotateLogs({ sessionId, cause: Cause.pretty(Cause.fail(error)) }),
+        Effect.as(fallback),
+      ),
     );

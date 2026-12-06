@@ -328,7 +328,7 @@ export class QueuedSessions extends Context.Service<
       id: QueuedSessionId,
     ) => Effect.Effect<void, ProjectRefusal | QueuedSessionMovedOn>;
   }
->()("@mend/api/QueuedSessions") {
+>()("@mend/api-server/QueuedSessions") {
   /** The API process's queued sessions, swept once as it starts. */
   static readonly layer: Layer.Layer<
     QueuedSessions,

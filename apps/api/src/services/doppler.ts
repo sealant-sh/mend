@@ -15,7 +15,7 @@ export class DopplerApi extends Context.Service<
       project: string,
     ) => Effect.Effect<typeof DopplerConfigs.Type, DopplerUnavailable>;
   }
->()("@mend/api/services/DopplerApi") {
+>()("@mend/api-server/services/DopplerApi") {
   static readonly layer: Layer.Layer<DopplerApi> = Layer.succeed(DopplerApi, {
     projects: (token) =>
       get(token, "projects?per_page=100").pipe(

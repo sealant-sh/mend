@@ -129,7 +129,7 @@ export class ProjectAccess extends Context.Service<
      */
     readonly requireOperator: (id: string) => Effect.Effect<void, NotFound, CurrentUser>;
   }
->()("@mend/api/ProjectAccess") {
+>()("@mend/api-server/ProjectAccess") {
   static readonly layer: Layer.Layer<
     ProjectAccess,
     never,

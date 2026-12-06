@@ -608,7 +608,7 @@ export class Gh extends Context.Service<
     /** Open, closed, and merged pull requests of one `owner/name`, most recently updated first. */
     readonly pullRequests: (repo: string) => Effect.Effect<ReadonlyArray<PullRequestView>, GhError>;
   }
->()("@mend/api/routes/Gh") {
+>()("@mend/api-server/routes/Gh") {
   /**
    * The live Gh: the real CLI on this machine. A separate constant — embedding
    * it in the class definition loses the provided-service type (`Layer<never>`).

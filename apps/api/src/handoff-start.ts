@@ -465,7 +465,7 @@ export class HandoffStart extends Context.Service<
       bytes: Uint8Array,
     ) => Effect.Effect<HandoffReceived, HandoffError>;
   }
->()("@mend/api/HandoffStart") {
+>()("@mend/api-server/HandoffStart") {
   static readonly layer: Layer.Layer<HandoffStart, never, HandoffStartRequirements> = Layer.effect(
     HandoffStart,
     makeHandoffStart,

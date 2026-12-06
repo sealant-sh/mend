@@ -27,7 +27,8 @@ import { and, asc, eq, inArray, isNull, max, sql } from "drizzle-orm";
 import { DateTime, Effect, Schema } from "effect";
 
 import { type MendDatabase } from "../client.ts";
-import { notifyEvent } from "../events.ts";
+import { failTransientStorage } from "../errors.ts";
+import { tryNotifyEvent } from "../events.ts";
 import {
   agentItems,
   agentRequests,
@@ -411,7 +412,12 @@ export const landHistoryTurns = Effect.fnUntraced(function* (
   return count;
 });
 
-export const notifyAgentConversation = Effect.fnUntraced(function* (
+/**
+ * Tells the session's feeds its conversation changed. Storage briefly unreachable fails typed,
+ * for a caller whose change is already committed (`notifyCommittedIn`); any other failure is a
+ * defect.
+ */
+export const tryNotifyAgentConversation = Effect.fnUntraced(function* (
   db: Pick<MendDatabase, "select">,
   pg: PgClient.PgClient,
   sessionId: SessionId,
@@ -420,14 +426,20 @@ export const notifyAgentConversation = Effect.fnUntraced(function* (
     .select({ projectId: agentSessions.projectId })
     .from(agentSessions)
     .where(eq(agentSessions.id, sessionId))
-    .limit(1)
-    .pipe(Effect.orDie);
-  yield* notifyEvent(pg, {
+    .limit(1);
+  yield* tryNotifyEvent(pg, {
     type: "agent-conversation",
     sessionId,
     projectId: row?.projectId ?? "",
   });
-});
+}, failTransientStorage("notifyAgentConversation"));
+
+/** `tryNotifyAgentConversation` inside a write: any failure fails the write as a defect. */
+export const notifyAgentConversation = (
+  db: Pick<MendDatabase, "select">,
+  pg: PgClient.PgClient,
+  sessionId: SessionId,
+): Effect.Effect<void> => tryNotifyAgentConversation(db, pg, sessionId).pipe(Effect.orDie);
 
 /** Cancel queued turns and their open requests in the caller's transaction, without events. */
 export const cancelOpenTurnRows = Effect.fnUntraced(function* (

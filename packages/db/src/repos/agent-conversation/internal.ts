@@ -31,7 +31,7 @@ import {
 } from "@mend/domain/workbench";
 import { currentTraceCarrier } from "@mend/telemetry";
 import { and, eq, gte, inArray, lte, isNotNull, isNull, max, or, sql, type SQL } from "drizzle-orm";
-import { Cause, DateTime, Effect, Schema } from "effect";
+import { DateTime, Effect, Schema } from "effect";
 
 import { type MendDatabase } from "../../client.ts";
 import { failTransientStorage } from "../../errors.ts";
@@ -55,6 +55,7 @@ import {
   type TurnMessage,
   lockAgentConversation,
   notifyAgentConversation,
+  tryNotifyAgentConversation,
   toTurn,
 } from "../agent-conversation.ts";
 
@@ -521,21 +522,20 @@ export const insertHarnessTurn = Effect.fnUntraced(function* (
 export const notifyIn = (db: MendDatabase, pg: PgClient.PgClient) => (sessionId: SessionId) =>
   notifyAgentConversation(db, pg, sessionId);
 
-/** A change already committed is its caller's to act on, whether or not feeds heard of it. */
-export const notifyCommittedIn = (db: MendDatabase, pg: PgClient.PgClient) => {
-  const notify = notifyIn(db, pg);
-  const notifyCommitted = (sessionId: SessionId) =>
-    notify(sessionId).pipe(
-      Effect.catchCause((cause) =>
-        Cause.hasInterruptsOnly(cause)
-          ? Effect.failCause(cause)
-          : Effect.logWarning("conversation: a committed change's notification failed").pipe(
-              Effect.annotateLogs({ sessionId }),
-            ),
+/**
+ * A change already committed is its caller's to act on, whether or not feeds heard of it: storage
+ * briefly unreachable is logged and passed over. A defect is a bug, and fails the caller.
+ */
+export const notifyCommittedIn =
+  (db: MendDatabase, pg: PgClient.PgClient) =>
+  (sessionId: SessionId): Effect.Effect<void> =>
+    tryNotifyAgentConversation(db, pg, sessionId).pipe(
+      Effect.catchTag("StorageUnavailable", () =>
+        Effect.logWarning("conversation: a committed change's notification failed").pipe(
+          Effect.annotateLogs({ sessionId }),
+        ),
       ),
     );
-  return notifyCommitted;
-};
 
 export const byTurnIdIn = (db: MendDatabase) =>
   Effect.fnUntraced(function* (id: AgentTurnId) {

@@ -4,6 +4,7 @@ import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
+import { failTransientStorage, type StorageUnavailable } from "../../errors.ts";
 import {
   agentSessions,
   executorCaptureEvidence,
@@ -40,18 +41,22 @@ export interface SessionExecutorEvidenceRepoShape {
   ) => Effect.Effect<ExecutorCaptureEvidence | null>;
   /**
    * An answer is about to be asked of the executor in `workspaceId` (0088, review 2026-09-28
-   * (7) #3): its fence, durable before the ask. Answers the ticket.
+   * (7) #3): its fence, durable before the ask. Answers the ticket. Storage that is briefly
+   * unreachable fails typed, for a caller that asks nothing then; any other failure is a defect.
    */
-  readonly openEvidenceFence: (workspaceId: string, holder: string) => Effect.Effect<number>;
+  readonly openEvidenceFence: (
+    workspaceId: string,
+    holder: string,
+  ) => Effect.Effect<number, StorageUnavailable>;
   /**
    * The ask came back without publishing: `unanswered` (nothing arrived) deletes the fence;
    * `unpublished` (an answer arrived and its publication failed) keeps it until an answer
-   * asked after it is published.
+   * asked after it is published. Storage that is briefly unreachable fails typed, as above.
    */
   readonly closeEvidenceFence: (
     ticket: number,
     outcome: "unanswered" | "unpublished",
-  ) => Effect.Effect<void>;
+  ) => Effect.Effect<void, StorageUnavailable>;
   /** Whether any answer of the executor in `workspaceId` is asked and not yet published. */
   readonly evidenceFenced: (workspaceId: string) => Effect.Effect<boolean>;
   /**
@@ -128,7 +133,7 @@ export class SessionExecutorEvidenceRepo extends Context.Service<
         .insert(executorEvidenceFences)
         .values({ workspaceId, holder })
         .returning({ ticket: executorEvidenceFences.ticket })
-        .pipe(Effect.orDie);
+        .pipe(failTransientStorage("openEvidenceFence"));
       if (row === undefined)
         return yield* Effect.die(new Error("evidence fence insert returned no row"));
       return row.ticket;
@@ -141,14 +146,14 @@ export class SessionExecutorEvidenceRepo extends Context.Service<
         yield* db
           .delete(executorEvidenceFences)
           .where(eq(executorEvidenceFences.ticket, ticket))
-          .pipe(Effect.orDie);
+          .pipe(failTransientStorage("closeEvidenceFence"));
         return;
       }
       yield* db
         .update(executorEvidenceFences)
         .set({ unpublished: true })
         .where(eq(executorEvidenceFences.ticket, ticket))
-        .pipe(Effect.orDie);
+        .pipe(failTransientStorage("closeEvidenceFence"));
     });
     const evidenceFenced = Effect.fnUntraced(function* (workspaceId: string) {
       const rows = yield* db

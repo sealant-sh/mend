@@ -239,7 +239,7 @@ export class SessionStarts extends Context.Service<
     ) => Effect.Effect<Session, StartRefused | HistoryAdmissionRefusedError>;
     readonly read: (actor: Actor, key: string) => Effect.Effect<SessionStartRead>;
   }
->()("@mend/api/SessionStarts") {
+>()("@mend/api-server/SessionStarts") {
   static readonly layer: Layer.Layer<
     SessionStarts,
     never,

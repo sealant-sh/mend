@@ -102,7 +102,7 @@ export class ExposureConfig extends Context.Service<
      */
     readonly trustedProxies: ReadonlyArray<string>;
   }
->()("@mend/api/ExposureConfig") {
+>()("@mend/api-server/ExposureConfig") {
   /** A loopback server with nothing open, no gateway and no trusted proxies: for route tests. */
   static readonly layerTest: Layer.Layer<ExposureConfig> = Layer.succeed(ExposureConfig, {
     exposure: "loopback",

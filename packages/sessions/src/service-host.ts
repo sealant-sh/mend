@@ -4,6 +4,7 @@ import * as os from "node:os";
 
 import { ServiceForwardsRepo, ServiceObservationsRepo } from "@mend/db";
 import type { SealantWorkspaceId, ServiceForwardId, ServiceId } from "@mend/domain";
+import { capturedServices } from "@mend/domain/captured-services";
 import type { ServiceObservationSource } from "@mend/domain/workbench";
 import {
   asSealantUser,
@@ -133,8 +134,9 @@ export class ServiceHost extends Context.Service<
       const observations = yield* ServiceObservationsRepo;
       const clock = yield* Clock.Clock;
       const scope = yield* Scope.Scope;
-      // The sockets' callbacks run their effects with this layer's logger, tracer and clock.
-      const runPromise = Effect.runPromiseWith(yield* Effect.context());
+      // The sockets' callbacks run their effects with this layer's logger, tracer and clock, never
+      // its build's scope, span or log annotations.
+      const runPromise = Effect.runPromiseWith(yield* capturedServices<never>());
       const active = new Map<ServiceId, ActiveService>();
       const held = new Map<ServiceId, Set<(reason: ServiceSeverReason) => Effect.Effect<void>>>();
 
