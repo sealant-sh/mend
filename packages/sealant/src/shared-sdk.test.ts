@@ -2,7 +2,7 @@ import * as http from "node:http";
 import type { AddressInfo } from "node:net";
 
 import { it } from "@mend/test-ci/effect-vitest";
-import { codex } from "@sealant/sdk";
+import { codex, SealantApiError } from "@sealant/sdk";
 import { Effect, Layer, Option } from "effect";
 import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 
@@ -116,6 +116,14 @@ beforeAll(async () => {
           typeof payload === "object" && payload !== null && "idempotencyKey" in payload
             ? String(payload.idempotencyKey)
             : "";
+        if (key === "key-login-refused") {
+          return answer(409, {
+            _tag: "WorkspaceConflictError",
+            code: "connected-account-invalid",
+            provider: "codex",
+            message: "The codex connected account needs reconnecting.",
+          });
+        }
         return answer(202, {
           ...workspaceWire("ws-new", owner, "queued"),
           ...(key === "key-replayed" ? { replayed: true } : {}),
@@ -324,6 +332,28 @@ describe("one shared SDK layer for every person", () => {
       expect(new Set(sent(reads))).toEqual(
         new Set(["su-maria interactive GET /v1/workspaces/ws-new"]),
       );
+    }).pipe(Effect.provide(platform())),
+  );
+
+  it.live("keeps a refused create's code and the login it refused, as the facade gave them", () =>
+    Effect.gen(function* () {
+      const sealantWorkspaces = yield* PrincipalSealantWorkspaces;
+      // What a launch's create ladder reads (`refusedAccountOf`): the reason and the provider.
+      const refused = yield* Effect.flip(
+        sealantWorkspaces
+          .createWorkspace(
+            { repository: "https://example.test/org/repo.git", harness: codex() },
+            { idempotencyKey: "key-login-refused" },
+          )
+          .pipe(asSealantUser("maria")),
+      );
+      expect(refused).toMatchObject({
+        code: "connected-account-invalid",
+        status: 409,
+        provider: "codex",
+        message: "The codex connected account needs reconnecting.",
+      });
+      expect(refused.cause).toBeInstanceOf(SealantApiError);
     }).pipe(Effect.provide(platform())),
   );
 

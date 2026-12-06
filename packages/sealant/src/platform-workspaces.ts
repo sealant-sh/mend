@@ -25,7 +25,12 @@ import { Duration, Effect, Fiber } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
-import { type PlatformCall, toPlatformError, imageBuildFailure } from "./platform-call.ts";
+import {
+  facadeFailureOf,
+  type PlatformCall,
+  toPlatformError,
+  imageBuildFailure,
+} from "./platform-call.ts";
 import {
   type WorkspaceStopOptions,
   type WorkspaceStopAnswer,
@@ -292,7 +297,7 @@ export const makeWorkspaces = (call: PlatformCall): SealantWorkspacesShape => {
         );
         yield* waitReady.pipe(Effect.ensuring(Fiber.interrupt(watcher)));
         return created;
-      }),
+      }).pipe(Effect.mapError(facadeFailureOf)),
     ).pipe(Effect.mapError(imageBuildFailure));
   });
   const findWorkspaceByKey = Effect.fn("SealantWorkspaces.findWorkspaceByKey")((key: string) =>
@@ -337,7 +342,9 @@ export const makeWorkspaces = (call: PlatformCall): SealantWorkspacesShape => {
   // as given: the completion attestation whole, `sealedAt` included.
   const stopWorkspace = Effect.fn("SealantWorkspaces.stopWorkspace")(
     (workspaceId: string, options?: WorkspaceStopOptions) =>
-      asOwner(() => stopSdkWorkspace(workspaceId, options)).pipe(Effect.map(workspaceStopAnswerOf)),
+      asOwner(() =>
+        stopSdkWorkspace(workspaceId, options).pipe(Effect.mapError(facadeFailureOf)),
+      ).pipe(Effect.map(workspaceStopAnswerOf)),
   );
   const runtimeResourceId = (workspaceId: string, launchId?: string) =>
     details(workspaceId).pipe(Effect.map((read) => runtimeResourceIdOf(read, launchId)));

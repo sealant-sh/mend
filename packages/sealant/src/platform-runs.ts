@@ -14,7 +14,13 @@ import { Duration, Effect, Scope, Stream } from "effect";
 import * as Context from "effect/Context";
 
 import { SealantPlatformError } from "./errors.ts";
-import { type PlatformCall, toPlatformError, wrap, facadeFor } from "./platform-call.ts";
+import {
+  facadeFailureOf,
+  type PlatformCall,
+  toPlatformError,
+  wrap,
+  facadeFor,
+} from "./platform-call.ts";
 import {
   type RunChangesReading,
   runChangesOf,
@@ -186,7 +192,7 @@ export const makeRuns = (call: PlatformCall): SealantRunsShape => {
       record.timeline(options?.from === undefined ? {} : { from: options.from }),
     );
   const recordCommands = Effect.fn("SealantRuns.recordCommands")((runId: string) =>
-    asOwner(() => runRecordCommands(runId)),
+    asOwner(() => runRecordCommands(runId).pipe(Effect.mapError(facadeFailureOf))),
   );
   const recordAudit = Effect.fn("SealantRuns.recordAudit")((runId: string) =>
     asOwner(() =>
@@ -197,7 +203,7 @@ export const makeRuns = (call: PlatformCall): SealantRunsShape => {
           loss: runRecordLoss(runId),
         },
         { concurrency: "unbounded" },
-      ),
+      ).pipe(Effect.mapError(facadeFailureOf)),
     ),
   );
   // The wire takes "pty" (verified: 150KB+ served for a live PTY run) beside stdout and stderr.
