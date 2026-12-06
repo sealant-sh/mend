@@ -13,6 +13,13 @@ git show "$(git rev-list -n1 HEAD -- MEND-AGENT-WORKBENCH-PLAN.md)^:MEND-AGENT-W
 
 ## Decided
 
+- **2026-12-07: other tools drive a Mend session through `mend acp`, and the session never runs on
+  the person's machine.** Yiannis: "The session does not take place on the users machine. Ever. It
+  always takes place in a mend session. They drive it from their tool." (SLNT-1591). bb, Paseo and
+  Zed start `mend acp`, which speaks the Agent Client Protocol and copies the session's files, one
+  way, into the folder the tool shows; bb and Paseo get a Mend tab, and pi an extension. t3code
+  keeps its gateway. Details: [ADR 0029](adr/0029-mend-acp-and-editor-integrations.md).
+
 - **2026-11-21: the new web app replaces the old one, and the old one is deleted.** Yiannis, after
   the whole-app pass on the preview server (SLNT-1189): "Ok when you are done with everything do the
   ui cutoff, remove the old ui etc". Every image, the CLI's server bundle, the Helm chart, previews,
