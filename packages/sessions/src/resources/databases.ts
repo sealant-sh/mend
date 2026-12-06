@@ -292,7 +292,4 @@ export class ResourceDatabases extends Context.Service<ResourceDatabases, Resour
     Layer.effect(ResourceDatabases, makeResourceDatabases);
 }
 
-type DatabasesNeeds =
-  | ResourceOwnDatabasesRepo
-  | ResourceArchivesRepo
-  | ResourceScopes;
+type DatabasesNeeds = ResourceOwnDatabasesRepo | ResourceArchivesRepo | ResourceScopes;
