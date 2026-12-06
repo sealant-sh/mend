@@ -299,7 +299,11 @@
 # AcpNotSent, AcpMaybeSent) are Schema.TaggedError instead of Data.TaggedError, with the same tags
 # and fields; every send, its certainty and the error each path raises are as before. No action
 # changes. Full tlx run at 2cbd25b954: every row as expected, counts as check.sh pins.
-sync 2cbd25b9545a88ebd93af59ea6cdc9c45c86d6ca
+# 51c07ad92c (SLNT-1557): turn-dispatch.ts's hand-over fiber, once its queue release fails, logs the
+# failure (an interrupt alone stays silent) where it swallowed it; the release itself, its order and
+# what it writes are as before. No action changes. Full tlx run at 51c07ad92c: every row as
+# expected, counts as check.sh pins.
+sync 51c07ad92c79f6408c31cd7671028b1e89ca55ae
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

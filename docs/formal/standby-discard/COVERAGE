@@ -438,7 +438,13 @@
 # the same `Layer.effect` over the same `make`, and moves the class below `make`; no route, register
 # or standby path changed. No action changes. Full tlx run at ccda5b0cfa: every row as expected,
 # counts as check.sh pins.
-sync ccda5b0cfa3f05db7b52910a8b148e4f9b525f96
+# 51c07ad92c is the SLNT-1557 branch (Effect audit E6a). In the covered files: changingBoatKey's
+# drain runs settledHotReconcile for at most eight projects at once instead of all at once; each
+# project's pass is still serialized by scheduleHotReconcile and reaches the same statements, so
+# the bound only drops some cross-project interleavings the model already explores. AgentMemoryMarks
+# keeps its last credited reads in a bounded map (agent memory, which the model does not describe).
+# No action changes. Full tlx run at 51c07ad92c: every row as expected, counts as check.sh pins.
+sync 51c07ad92c79f6408c31cd7671028b1e89ca55ae
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
