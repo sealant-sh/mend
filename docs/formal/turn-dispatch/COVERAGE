@@ -303,7 +303,9 @@
 # failure (an interrupt alone stays silent) where it swallowed it; the release itself, its order and
 # what it writes are as before. No action changes. Full tlx run at 51c07ad92c: every row as
 # expected, counts as check.sh pins.
-sync 51c07ad92c79f6408c31cd7671028b1e89ca55ae
+# 91daef702f (SLNT-1557): the same hand-over release log, its cause renamed for lint. No action
+# changes. Full tlx run at 91daef702f: every row as expected, counts as check.sh pins.
+sync 91daef702f6ea117b449e3e64ca08192467334c4
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
