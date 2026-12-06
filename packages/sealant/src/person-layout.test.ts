@@ -23,7 +23,6 @@ import {
   CONTROL_PLANE_UNREADABLE,
   controlPlaneObstacleOf,
   runsSshAsUser,
-  PersonLayoutPlatformLayer,
   imageLayoutReportOf,
 } from "./person-layout-live.ts";
 import {
@@ -113,7 +112,7 @@ const handleClient = sealantPlatformLayer({
 
 /** The live platform over `clients`, reaching workspaces through `handleClient`. */
 const liveOver = (clients: Layer.Layer<SealantClients>): Layer.Layer<PersonLayoutPlatform> =>
-  PersonLayoutPlatformLayer.pipe(Layer.provide(Layer.merge(clients, handleClient)));
+  PersonLayoutPlatform.layer.pipe(Layer.provide(Layer.merge(clients, handleClient)));
 
 /** A workspace whose credentials and dotfiles APIs record what they were asked. */
 const workspaceRecording = (

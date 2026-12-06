@@ -1098,7 +1098,7 @@ describe("SessionEngine", () => {
       Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))),
     );
     // One engine over the fake database, alone by construction.
-    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.unshared)).pipe(
+    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.layerUnshared)).pipe(
       Layer.provide(
         Layer.mergeAll(
           AccessPoliciesStandardLayer,

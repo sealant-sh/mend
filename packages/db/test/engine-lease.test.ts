@@ -215,7 +215,7 @@ describe.skipIf(postgres.skip)("one session engine per database", () => {
 
   it("is nothing to take for a process alone by construction", async () => {
     const key = await Effect.runPromise(
-      Effect.map(EngineLease, (lease) => lease.key).pipe(Effect.provide(EngineLease.unshared)),
+      Effect.map(EngineLease, (lease) => lease.key).pipe(Effect.provide(EngineLease.layerUnshared)),
     );
     expect(key).toBe(ENGINE_LEASE_KEY);
   });

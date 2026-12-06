@@ -17,8 +17,12 @@ import {
   NESTING_LIMIT,
 } from "../src/find-parser.ts";
 import { highlightLines } from "../src/highlight.ts";
-import { GATEWAY_WORKER_LIMIT, startGatewayWorker } from "../src/workers.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
+import { GATEWAY_WORKER_LIMIT, GatewayWorkers } from "../src/workers.ts";
+import { assert, layer } from "./support/effect-vitest.ts";
+
+/** A worker started under the gateway's cap, as find and highlighting start theirs. */
+const startGatewayWorker = (create: () => Worker) =>
+  Effect.flatMap(GatewayWorkers, (workers) => workers.start(create));
 
 const waitingWorker = () =>
   new Worker('require("node:worker_threads").parentPort.on("message", () => {});', {
@@ -204,8 +208,10 @@ const crashPooledFindWorker = Effect.gen(function* () {
   return parser;
 });
 
-describe("gateway worker capacity", () => {
-  it.live("preserves every permit when acquisition is canceled at scheduler boundaries", () =>
+// One cap for every test here, as the gateway has one per process: each test leaves every permit
+// free for the next (`assertCapacityFree`).
+layer(GatewayWorkers.layer, { excludeTestServices: true })("gateway worker capacity", (it) => {
+  it.effect("preserves every permit when acquisition is canceled at scheduler boundaries", () =>
     Effect.gen(function* () {
       for (const { ops, ticks } of [
         { ops: 9, ticks: 1 },
@@ -228,7 +234,7 @@ describe("gateway worker capacity", () => {
     }),
   );
 
-  it.live(
+  it.effect(
     "bounds live isolates, includes the highlight queue in its budget, and returns capacity only once after termination",
     () =>
       Effect.gen(function* () {
@@ -256,7 +262,7 @@ describe("gateway worker capacity", () => {
       }).pipe(Effect.scoped),
   );
 
-  it.live(
+  it.effect(
     "counts a pooled find worker while idle and shares the remaining capacity with highlights",
     () =>
       Effect.gen(function* () {
@@ -288,14 +294,14 @@ describe("gateway worker capacity", () => {
       }).pipe(Effect.provide(FindParser.layer), Effect.scoped),
   );
 
-  it.live("returns the permit of a pooled find worker that exits while idle", () =>
+  it.effect("returns the permit of a pooled find worker that exits while idle", () =>
     Effect.gen(function* () {
       yield* crashPooledFindWorker;
       yield* assertCapacityFree;
     }).pipe(Effect.provide(FindParser.layer), Effect.scoped),
   );
 
-  it.live("parses on a fresh worker after the pooled find worker exits while idle", () =>
+  it.effect("parses on a fresh worker after the pooled find worker exits while idle", () =>
     Effect.gen(function* () {
       const parser = yield* crashPooledFindWorker;
       assert.deepStrictEqual(
@@ -305,7 +311,7 @@ describe("gateway worker capacity", () => {
     }).pipe(Effect.provide(FindParser.layer), Effect.scoped, Effect.andThen(assertCapacityFree)),
   );
 
-  it.live(
+  it.effect(
     "reads a message as written when its find worker exits mid-parse, and returns the permit",
     () =>
       Effect.gen(function* () {
@@ -322,7 +328,7 @@ describe("gateway worker capacity", () => {
       }).pipe(Effect.provide(FindParser.layer), Effect.scoped),
   );
 
-  it.live(
+  it.effect(
     "reads a message as written when its find worker crashes with an error, and returns the permit once",
     () =>
       Effect.gen(function* () {
@@ -351,7 +357,7 @@ describe("gateway worker capacity", () => {
       ),
   );
 
-  it.live("reads a message nested deeper than its limit as written, and starts no worker", () =>
+  it.effect("reads a message nested deeper than its limit as written, and starts no worker", () =>
     Effect.gen(function* () {
       const started = yield* startedWorkers;
       const parser = yield* FindParser;
@@ -372,7 +378,7 @@ describe("gateway worker capacity", () => {
     ),
   );
 
-  it.live(
+  it.effect(
     "answers every parse whose worker is terminated before its acquisition finishes",
     () =>
       Effect.gen(function* () {
@@ -382,7 +388,7 @@ describe("gateway worker capacity", () => {
     30_000,
   );
 
-  it.live(
+  it.effect(
     "never pools a worker terminated after its answer, before it is put back",
     () =>
       Effect.gen(function* () {
@@ -392,7 +398,7 @@ describe("gateway worker capacity", () => {
     30_000,
   );
 
-  it.live("reads an in-flight message as written when the find layer closes", () =>
+  it.effect("reads an in-flight message as written when the find layer closes", () =>
     Effect.gen(function* () {
       const scope = yield* Scope.make();
       const parser = Context.get(
@@ -413,7 +419,7 @@ describe("gateway worker capacity", () => {
     }),
   );
 
-  it.live("returns a permit when a worker constructor fails", () =>
+  it.effect("returns a permit when a worker constructor fails", () =>
     Effect.gen(function* () {
       for (let i = 0; i < GATEWAY_WORKER_LIMIT; i += 1) {
         const exit = yield* Effect.exit(

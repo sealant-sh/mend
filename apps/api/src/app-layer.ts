@@ -202,7 +202,7 @@ import { previewFrameAncestors, trustedProxyCidrs, NetworkConfig } from "@mend/n
 import { serveObserved } from "@mend/network/http-observation";
 import {
   asSealantUser,
-  PersonLayoutPlatformLayer,
+  PersonLayoutPlatform,
   type SealantClients,
   SealantEnv,
   SealantFromEnvLayer,
@@ -1100,7 +1100,7 @@ const DeploymentLayer = Layer.mergeAll(
   SourcePolicy.layer,
   DotfilesCloner.layer,
   HarnessLayoutConfig.layer,
-  PersonLayoutPlatformLayer,
+  PersonLayoutPlatform.layer,
 );
 
 /**

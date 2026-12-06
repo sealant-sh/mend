@@ -43,6 +43,7 @@ import { inlineFindParser, recordingFindParser } from "./support/find-parser.ts"
 import { gatewayTestLayer, PERSON } from "./support/gateway.ts";
 import { pairAndConnect } from "./support/rpc.ts";
 import { testBearerSession } from "./support/stubs.ts";
+import { GatewayWorkers } from "../src/workers.ts";
 
 const withGateway = <A, E, R>(test: (mend: FakeMend) => Effect.Effect<A, E, R>) =>
   Effect.gen(function* () {
@@ -184,7 +185,9 @@ const sessionOf = (claim: FakeMend["claims"][number]): BearerSession => ({
   mendDeviceId: claim.deviceId,
 });
 
-layer(FindParser.layer, { excludeTestServices: true })("find in threads", (it) => {
+layer(FindParser.layer.pipe(Layer.provideMerge(GatewayWorkers.layer)), {
+  excludeTestServices: true,
+})("find in threads", (it) => {
   describe("find in a thread", () => {
     it.effect(
       "is advertised to clients from v0.1.1 on, progressive included, and to no other",

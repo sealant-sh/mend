@@ -20,6 +20,7 @@ import { GatewayAuth } from "./auth.ts";
 import { GatewayConfig } from "./config.ts";
 import { GatewayEnvironment } from "./environment.ts";
 import { FindParser } from "./find-parser.ts";
+import { GatewayWorkers } from "./workers.ts";
 import { GatewayRoutesLayer } from "./http.ts";
 import { Projections } from "./hub.ts";
 import { MAX_IMAGE_BYTES_PER_MESSAGE } from "./images.ts";
@@ -71,7 +72,7 @@ export const GatewayAppLayer: Layer.Layer<never, GatewayStateError, GatewayServe
 
 /**
  * What the listener and the process give the routes: the router and the HTTP platform the asset
- * routes serve files with, find's parser, and the config.
+ * routes serve files with, find's parser, the process's worker cap, and the config.
  */
 type GatewayServerServices =
   | HttpRouter.HttpRouter
@@ -80,6 +81,7 @@ type GatewayServerServices =
   | FileSystem.FileSystem
   | Path.Path
   | FindParser
+  | GatewayWorkers
   | GatewayConfig;
 
 /** What the root's own tiers give the routes. */
@@ -109,6 +111,8 @@ export const GatewayServerLayer: Layer.Layer<never, GatewayStateError | ServeErr
       const config = yield* GatewayConfig;
       return serveObserved(GatewayAppLayer).pipe(
         Layer.provide(FindParser.layer),
+        // One cap on worker isolates for the whole process: find's and highlighting's alike.
+        Layer.provide(GatewayWorkers.layer),
         Layer.provide(gatewayHttpServerLayer(config.host, config.port)),
       );
     }),

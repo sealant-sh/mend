@@ -4739,7 +4739,7 @@ export const withPreparedEngineEffect = <B, A, E>(
           });
     const preferences = options.messageSettings ?? new Map<string, MessageSettings>();
     // One engine over the fake database, alone by construction.
-    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.unshared)).pipe(
+    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.layerUnshared)).pipe(
       Layer.provide(
         Layer.mock(RemovalFencesRepo, {
           admit: (sessionId) =>

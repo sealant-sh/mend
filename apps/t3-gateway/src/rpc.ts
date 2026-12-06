@@ -95,6 +95,7 @@ import { SocketBearer } from "./socket-bearer.ts";
 import type { BearerSession, GatewayStateError } from "./state.ts";
 import { makeVcsHandlers } from "./vcs.ts";
 import { createStandaloneWorktree } from "./worktree-launch.ts";
+import type { GatewayWorkers } from "./workers.ts";
 
 /**
  * The `/ws` half of a t3code environment: every method of t3code's `WsRpcGroup` (ADR 0012, "The
@@ -1565,7 +1566,7 @@ export type GatewayRpcHandlers = ReturnType<typeof gatewayRpcHandlers>;
 export const GatewayRpcHandlers: Layer.Layer<
   Rpc.ToHandler<WsRpc>,
   never,
-  GatewayEnvironment | AssetUrls | AttachmentUploads | SocketBearer
+  GatewayEnvironment | AssetUrls | AttachmentUploads | GatewayWorkers | SocketBearer
 > = WsRpcGroup.toLayer(
   Effect.gen(function* () {
     const { session, hub, clientAppVersion } = yield* SocketBearer;

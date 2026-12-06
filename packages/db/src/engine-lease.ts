@@ -240,7 +240,7 @@ export class EngineLease extends Context.Service<
     PgClient.PgClient | EngineLeaseLost
   > = Layer.effect(this, make);
 
-  static readonly unshared: Layer.Layer<EngineLease> = Layer.succeed(
+  static readonly layerUnshared: Layer.Layer<EngineLease> = Layer.succeed(
     EngineLease,
     EngineLease.of({ key: ENGINE_LEASE_KEY }),
   );
