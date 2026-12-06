@@ -40,13 +40,13 @@ import {
   type Xvnc,
 } from "@mend/sessions/testing";
 import { BlobStore } from "@mend/store";
+import { it } from "@mend/test-ci/effect-vitest";
 import {
   type Config,
   ConfigProvider,
   Deferred,
   Effect,
   Layer,
-  ManagedRuntime,
   PubSub,
   Redacted,
   Schema,
@@ -56,7 +56,7 @@ import { HttpRouter } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { build } from "esbuild";
 import { chromium, type Browser } from "playwright-core";
-import { afterAll, afterEach, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, describe, expect } from "vitest";
 
 import {
   CAROL_SESSION_IN_SHARED_A,
@@ -135,8 +135,11 @@ interface ServerOptions {
 }
 
 /** The socket route and the screens routes over the two-organization world, sharing one watch. */
-const startServer = async (limits: Partial<BudgetLimits> = {}, options: ServerOptions = {}) => {
-  const world = await createTenancyWorld();
+const startServer = Effect.fn(function* (
+  limits: Partial<BudgetLimits> = {},
+  options: ServerOptions = {},
+) {
+  const world = yield* Effect.promise(() => createTenancyWorld());
   const revoked = new Set<string>();
   const memory = makeUpgradeTicketsMemory(Date.now, revoked);
   const arrived = Effect.runSync(Deferred.make<void>());
@@ -248,17 +251,18 @@ const startServer = async (limits: Partial<BudgetLimits> = {}, options: ServerOp
     Layer.provide(RemovalFenceLayer),
   );
   const server = createServer();
-  const runtime = ManagedRuntime.make(
-    HttpRouter.serve(Layer.merge(api, makeScreenSocketRoutes({ pingEvery: "100 millis" })), {
+  const serving = HttpRouter.serve(
+    Layer.merge(api, makeScreenSocketRoutes({ pingEvery: "100 millis" })),
+    {
       disableLogger: true,
       disableListenLog: true,
-    }).pipe(
-      Layer.provide(rtc),
-      Layer.provideMerge(shared),
-      Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })),
-    ),
+    },
+  ).pipe(
+    Layer.provide(rtc),
+    Layer.provideMerge(shared),
+    Layer.provide(NodeHttpServer.layer(() => server, { port: 0, host: "127.0.0.1" })),
   );
-  await runtime.runPromise(Effect.void);
+  const served = yield* Layer.build(serving);
   const address = server.address();
   if (address === null || typeof address === "string") throw new Error("no address");
   const origin = `127.0.0.1:${address.port}`;
@@ -393,7 +397,7 @@ const startServer = async (limits: Partial<BudgetLimits> = {}, options: ServerOp
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
     });
 
-  return {
+  const harness = {
     world,
     origin: `http://${origin}`,
     ticketFor,
@@ -411,26 +415,18 @@ const startServer = async (limits: Partial<BudgetLimits> = {}, options: ServerOp
     pathOf,
     post,
     publish: (signal: BusSignal) => Effect.runPromise(PubSub.publish(pubsub, signal)),
-    registry: () => runtime.runPromise(Effect.service(ConnectionRegistry)),
+    registry: () => Effect.service(ConnectionRegistry).pipe(Effect.provideContext(served)),
     close: async () => {
       for (const lease of leases.values()) clearTimeout(lease);
       for (const client of clients) client.close();
       for (const socket of sockets) socket.destroy();
-      await runtime.dispose();
       await world.dispose();
     },
   };
-};
-
-let current: Awaited<ReturnType<typeof startServer>> | null = null;
-afterEach(async () => {
-  await current?.close();
-  current = null;
+  yield* Effect.addFinalizer(() => Effect.promise(() => harness.close()));
+  return harness;
 });
-const start = async (limits?: Partial<BudgetLimits>, options?: ServerOptions) => {
-  current = await startServer(limits, options);
-  return current;
-};
+const start = startServer;
 
 const event = (shape: Extract<BusSignal, { kind: "event" }>["event"]): BusSignal => ({
   kind: "event",
@@ -440,195 +436,253 @@ const event = (shape: Extract<BusSignal, { kind: "event" }>["event"]): BusSignal
 });
 
 describe("the screen socket", () => {
-  it("opens once per screen ticket: its first frame names the connection, then RFB follows", async () => {
-    const server = await start();
-    const carol = await server.watch("carol");
-    expect(carol.connection).toMatch(/^vc_[A-Za-z0-9_-]{22}$/);
-    expect(JSON.parse(String(carol.frames[0]))).toEqual({
-      type: "connection",
-      connection: carol.connection,
-    });
-    expect(Buffer.from(carol.frames[1] ?? "").toString("latin1")).toBe(GREETING);
-    const alice = await server.watch("alice");
-    expect(server.watched).toEqual([
-      { connection: carol.connection, mayTakeInput: true },
-      { connection: alice.connection, mayTakeInput: false },
-    ]);
-    expect((await server.upgrade(server.pathOf(carol.ticket))).status).toBe(401);
-  });
+  it.live(
+    "opens once per screen ticket: its first frame names the connection, then RFB follows",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* start();
+        const carol = yield* Effect.promise(() => server.watch("carol"));
+        expect(carol.connection).toMatch(/^vc_[A-Za-z0-9_-]{22}$/);
+        expect(JSON.parse(String(carol.frames[0]))).toEqual({
+          type: "connection",
+          connection: carol.connection,
+        });
+        expect(Buffer.from(carol.frames[1] ?? "").toString("latin1")).toBe(GREETING);
+        const alice = yield* Effect.promise(() => server.watch("alice"));
+        expect(server.watched).toEqual([
+          { connection: carol.connection, mayTakeInput: true },
+          { connection: alice.connection, mayTakeInput: false },
+        ]);
+        expect(
+          (yield* Effect.promise(() => server.upgrade(server.pathOf(carol.ticket)))).status,
+        ).toBe(401);
+      }),
+  );
 
-  it("refuses an account that cannot see the session, the session's owner included", async () => {
-    const server = await start();
-    expect((await server.upgradeAs("bob")).status).toBe(404);
-    const carol = await server.watch("carol");
-    server.world.setVisibility("shared-a", "private");
-    expect((await server.upgradeAs("carol")).status).toBe(404);
-    expect((await server.post("carol", "/take", { connection: carol.connection })).status).toBe(
-      404,
-    );
-    expect((await server.post("carol", "/hand-back", {})).status).toBe(404);
-    expect((await server.post("carol", "")).status).toBe(404);
-    expect(server.taken).toEqual([]);
-  });
+  it.live("refuses an account that cannot see the session, the session's owner included", () =>
+    Effect.gen(function* () {
+      const server = yield* start();
+      expect((yield* Effect.promise(() => server.upgradeAs("bob"))).status).toBe(404);
+      const carol = yield* Effect.promise(() => server.watch("carol"));
+      server.world.setVisibility("shared-a", "private");
+      expect((yield* Effect.promise(() => server.upgradeAs("carol"))).status).toBe(404);
+      expect(
+        (yield* Effect.promise(() =>
+          server.post("carol", "/take", { connection: carol.connection }),
+        )).status,
+      ).toBe(404);
+      expect((yield* Effect.promise(() => server.post("carol", "/hand-back", {}))).status).toBe(
+        404,
+      );
+      expect((yield* Effect.promise(() => server.post("carol", ""))).status).toBe(404);
+      expect(server.taken).toEqual([]);
+    }),
+  );
 
-  it("lets only the owner take over, and only on an open viewer of their own", async () => {
-    const server = await start();
-    const alice = await server.watch("alice");
-    const carol = await server.watch("carol");
-    const answer = async (user: HarnessUser, path: string, body?: unknown) => {
-      const response = await server.post(user, path, body);
+  it.live("lets only the owner take over, and only on an open viewer of their own", () =>
+    Effect.gen(function* () {
+      const server = yield* start();
+      const alice = yield* Effect.promise(() => server.watch("alice"));
+      const carol = yield* Effect.promise(() => server.watch("carol"));
+      const answer = async (user: HarnessUser, path: string, body?: unknown) => {
+        const response = await server.post(user, path, body);
+        expect(response.status).toBe(200);
+        return response.json();
+      };
+      expect(
+        yield* Effect.promise(() => answer("alice", "/take", { connection: alice.connection })),
+      ).toEqual({
+        _tag: "Refused",
+        why: "owner-only",
+      });
+      expect(yield* Effect.promise(() => answer("alice", "/hand-back", {}))).toEqual({
+        _tag: "Refused",
+        why: "owner-only",
+      });
+      expect(
+        yield* Effect.promise(() => answer("carol", "/take", { connection: alice.connection })),
+      ).toEqual({
+        _tag: "NotWatching",
+      });
+      expect(
+        yield* Effect.promise(() => answer("carol", "/take", { connection: "vc_never-opened" })),
+      ).toEqual({
+        _tag: "NotWatching",
+      });
+      expect(server.taken).toEqual([]);
+      expect(
+        yield* Effect.promise(() => answer("carol", "/take", { connection: carol.connection })),
+      ).toEqual({
+        _tag: "Changed",
+        holder: { _tag: "Person", userId: "carol", connection: carol.connection, taking: false },
+      });
+      expect(server.taken).toEqual([carol.connection]);
+      carol.client.close();
+      yield* Effect.promise(() =>
+        until(
+          () => server.lapses.some(({ connection }) => connection === carol.connection),
+          "the closed viewer lapsed",
+        ),
+      );
+      expect(server.lapses).toEqual([{ connection: carol.connection, reason: "disconnected" }]);
+      expect(
+        yield* Effect.promise(() => answer("carol", "/take", { connection: carol.connection })),
+      ).toEqual({
+        _tag: "NotWatching",
+      });
+    }),
+  );
+
+  it.live("reads the screen for anyone who can see the session", () =>
+    Effect.gen(function* () {
+      const server = yield* start();
+      const response = yield* Effect.promise(() => server.post("alice", ""));
       expect(response.status).toBe(200);
-      return response.json();
-    };
-    expect(await answer("alice", "/take", { connection: alice.connection })).toEqual({
-      _tag: "Refused",
-      why: "owner-only",
-    });
-    expect(await answer("alice", "/hand-back", {})).toEqual({ _tag: "Refused", why: "owner-only" });
-    expect(await answer("carol", "/take", { connection: alice.connection })).toEqual({
-      _tag: "NotWatching",
-    });
-    expect(await answer("carol", "/take", { connection: "vc_never-opened" })).toEqual({
-      _tag: "NotWatching",
-    });
-    expect(server.taken).toEqual([]);
-    expect(await answer("carol", "/take", { connection: carol.connection })).toEqual({
-      _tag: "Changed",
-      holder: { _tag: "Person", userId: "carol", connection: carol.connection, taking: false },
-    });
-    expect(server.taken).toEqual([carol.connection]);
-    carol.client.close();
-    await until(
-      () => server.lapses.some(({ connection }) => connection === carol.connection),
-      "the closed viewer lapsed",
-    );
-    expect(server.lapses).toEqual([{ connection: carol.connection, reason: "disconnected" }]);
-    expect(await answer("carol", "/take", { connection: carol.connection })).toEqual({
-      _tag: "NotWatching",
-    });
-  });
+      expect(yield* Effect.promise(() => response.json())).toEqual({
+        _tag: "Screen",
+        display: 12,
+        processId: null,
+        width: 1280,
+        height: 800,
+        life: { _tag: "Live", degraded: null, browserSandboxOff: false },
+        holder: { _tag: "Agent", awaiting: true },
+        since: "2026-10-30T10:00:00.000Z",
+        ownerUserId: "carol",
+      });
+      expect((yield* Effect.promise(() => server.post("bob", ""))).status).toBe(404);
+    }),
+  );
 
-  it("reads the screen for anyone who can see the session", async () => {
-    const server = await start();
-    const response = await server.post("alice", "");
-    expect(response.status).toBe(200);
-    expect(await response.json()).toEqual({
-      _tag: "Screen",
-      display: 12,
-      processId: null,
-      width: 1280,
-      height: 800,
-      life: { _tag: "Live", degraded: null, browserSandboxOff: false },
-      holder: { _tag: "Agent", awaiting: true },
-      since: "2026-10-30T10:00:00.000Z",
-      ownerUserId: "carol",
-    });
-    expect((await server.post("bob", "")).status).toBe(404);
-  });
+  it.live("refuses the next viewer past an account's budget or a screen's, and stops none", () =>
+    Effect.gen(function* () {
+      const server = yield* start({ accountScreenViewers: 2, screenViewers: 3 });
+      const open = [
+        yield* Effect.promise(() => server.watch("carol")),
+        yield* Effect.promise(() => server.watch("carol")),
+      ];
+      const overAccount = yield* Effect.promise(() => server.upgradeAs("carol"));
+      expect(overAccount.status).toBe(429);
+      expect(overAccount.body).toContain("2 open screen viewers for one account");
+      open.push(yield* Effect.promise(() => server.watch("alice")));
+      const overScreen = yield* Effect.promise(() => server.upgradeAs("alice"));
+      expect(overScreen.status).toBe(429);
+      expect(overScreen.body).toContain("3 open viewers of one screen");
+      expect(open.map(({ client }) => client.readyState)).toEqual([1, 1, 1]);
+      expect(server.watched).toHaveLength(3);
+    }),
+  );
 
-  it("refuses the next viewer past an account's budget or a screen's, and stops none", async () => {
-    const server = await start({ accountScreenViewers: 2, screenViewers: 3 });
-    const open = [await server.watch("carol"), await server.watch("carol")];
-    const overAccount = await server.upgradeAs("carol");
-    expect(overAccount.status).toBe(429);
-    expect(overAccount.body).toContain("2 open screen viewers for one account");
-    open.push(await server.watch("alice"));
-    const overScreen = await server.upgradeAs("alice");
-    expect(overScreen.status).toBe(429);
-    expect(overScreen.body).toContain("3 open viewers of one screen");
-    expect(open.map(({ client }) => client.readyState)).toEqual([1, 1, 1]);
-    expect(server.watched).toHaveLength(3);
-  });
+  it.live("answers a session the caller cannot see as a missing one, however full its screen", () =>
+    Effect.gen(function* () {
+      const server = yield* start({ screenViewers: 1 });
+      yield* Effect.promise(() => server.watch("carol"));
+      expect(
+        (yield* Effect.promise(() => server.upgradeAs("alice"))).status,
+        "the screen is full",
+      ).toBe(429);
+      const hidden = yield* Effect.promise(() => server.upgradeAs("bob"));
+      const missing = "s-missing";
+      const ticket = yield* Effect.promise(() => server.ticketFor("bob", "session:bob", missing));
+      const absent = yield* Effect.promise(() => server.upgrade(server.pathOf(ticket, missing)));
+      expect(hidden).toEqual({ status: 404, body: "unknown session" });
+      expect(absent).toEqual(hidden);
+    }),
+  );
 
-  it("answers a session the caller cannot see as a missing one, however full its screen", async () => {
-    const server = await start({ screenViewers: 1 });
-    await server.watch("carol");
-    expect((await server.upgradeAs("alice")).status, "the screen is full").toBe(429);
-    const hidden = await server.upgradeAs("bob");
-    const missing = "s-missing";
-    const absent = await server.upgrade(
-      server.pathOf(await server.ticketFor("bob", "session:bob", missing), missing),
-    );
-    expect(hidden).toEqual({ status: 404, body: "unknown session" });
-    expect(absent).toEqual(hidden);
-  });
-
-  it("lets exactly an account's budget of simultaneous viewers through", async () => {
-    const arriving = 32;
-    const server = await start({}, { together: arriving });
-    const tickets = await Promise.all(
-      Array.from({ length: arriving }, () => server.ticketFor("carol", "session:carol")),
-    );
-    const answers = await Promise.all(
-      tickets.map((ticket) => server.upgrade(server.pathOf(ticket))),
-    );
-    const statuses = answers.map(({ status }) => status);
-    expect(statuses.filter((status) => status === 101)).toHaveLength(8);
-    expect(statuses.filter((status) => status === 429)).toHaveLength(arriving - 8);
-    expect(
-      await Effect.runPromise(
-        Effect.flatMap(Effect.promise(server.registry), (registry) =>
+  it.live("lets exactly an account's budget of simultaneous viewers through", () =>
+    Effect.gen(function* () {
+      const arriving = 32;
+      const server = yield* start({}, { together: arriving });
+      const tickets = yield* Effect.promise(() =>
+        Promise.all(
+          Array.from({ length: arriving }, () => server.ticketFor("carol", "session:carol")),
+        ),
+      );
+      const answers = yield* Effect.promise(() =>
+        Promise.all(tickets.map((ticket) => server.upgrade(server.pathOf(ticket)))),
+      );
+      const statuses = answers.map(({ status }) => status);
+      expect(statuses.filter((status) => status === 101)).toHaveLength(8);
+      expect(statuses.filter((status) => status === 429)).toHaveLength(arriving - 8);
+      expect(
+        yield* Effect.flatMap(server.registry(), (registry) =>
           registry.countOnSession(SESSION, "screen"),
         ),
-      ),
-    ).toBe(8);
-  });
+      ).toBe(8);
+    }),
+  );
 
-  it("lets exactly a screen's budget of simultaneous viewers through, across accounts", async () => {
-    const each = 16;
-    const server = await start({ accountScreenViewers: 12 }, { together: 2 * each });
-    const tickets = await Promise.all(
-      (["carol", "alice"] as const).flatMap((user) =>
-        Array.from({ length: each }, () =>
-          server.ticketFor(user, `session:${user}`).then((ticket) => ({ user, ticket })),
+  it.live("lets exactly a screen's budget of simultaneous viewers through, across accounts", () =>
+    Effect.gen(function* () {
+      const each = 16;
+      const server = yield* start({ accountScreenViewers: 12 }, { together: 2 * each });
+      const tickets = yield* Effect.promise(() =>
+        Promise.all(
+          (["carol", "alice"] as const).flatMap((user) =>
+            Array.from({ length: each }, () =>
+              server.ticketFor(user, `session:${user}`).then((ticket) => ({ user, ticket })),
+            ),
+          ),
         ),
-      ),
-    );
-    const answers = await Promise.all(
-      tickets.map(async ({ user, ticket }) => ({
-        user,
-        status: (await server.upgrade(server.pathOf(ticket))).status,
-      })),
-    );
-    const opened = answers.filter(({ status }) => status === 101);
-    expect(opened).toHaveLength(16);
-    for (const user of ["carol", "alice"]) {
-      expect(opened.filter((answer) => answer.user === user).length).toBeLessThanOrEqual(12);
-    }
-    expect(answers.filter(({ status }) => status === 429)).toHaveLength(2 * each - 16);
-  });
+      );
+      const answers = yield* Effect.promise(() =>
+        Promise.all(
+          tickets.map(async ({ user, ticket }) => ({
+            user,
+            status: (await server.upgrade(server.pathOf(ticket))).status,
+          })),
+        ),
+      );
+      const opened = answers.filter(({ status }) => status === 101);
+      expect(opened).toHaveLength(16);
+      for (const user of ["carol", "alice"]) {
+        expect(opened.filter((answer) => answer.user === user).length).toBeLessThanOrEqual(12);
+      }
+      expect(answers.filter(({ status }) => status === 429)).toHaveLength(2 * each - 16);
+    }),
+  );
 
-  it("closes a viewer whose project turns private, and leaves one who still sees it", async () => {
-    const server = await start();
-    const carol = await server.watch("carol");
-    const alice = await server.watch("alice");
-    server.world.setVisibility("shared-a", "private");
-    await server.publish(event({ type: "project", projectId: ids("shared-a").project }));
-    await until(() => carol.closed.code !== 0, "carol's viewer closed");
-    expect(carol.closed).toEqual({ code: 1008, reason: "access revoked" });
-    expect(server.lapses).toEqual([{ connection: carol.connection, reason: "revoked" }]);
-    expect(alice.client.readyState).toBe(1);
-  });
+  it.live("closes a viewer whose project turns private, and leaves one who still sees it", () =>
+    Effect.gen(function* () {
+      const server = yield* start();
+      const carol = yield* Effect.promise(() => server.watch("carol"));
+      const alice = yield* Effect.promise(() => server.watch("alice"));
+      server.world.setVisibility("shared-a", "private");
+      yield* Effect.promise(() =>
+        server.publish(event({ type: "project", projectId: ids("shared-a").project })),
+      );
+      yield* Effect.promise(() => until(() => carol.closed.code !== 0, "carol's viewer closed"));
+      expect(carol.closed).toEqual({ code: 1008, reason: "access revoked" });
+      expect(server.lapses).toEqual([{ connection: carol.connection, reason: "revoked" }]);
+      expect(alice.client.readyState).toBe(1);
+    }),
+  );
 
-  it("closes a viewer whose device is revoked", async () => {
-    const server = await start();
-    const phone = await server.watch("carol", "device:carol-phone");
-    const laptop = await server.watch("carol");
-    server.revoked.add("device:carol-phone");
-    await server.publish(event({ type: "user", userId: "carol", facet: "devices" }));
-    await until(() => phone.closed.code !== 0, "the phone's viewer closed");
-    expect(phone.closed).toEqual({ code: 1008, reason: "access revoked" });
-    expect(laptop.client.readyState).toBe(1);
-  });
+  it.live("closes a viewer whose device is revoked", () =>
+    Effect.gen(function* () {
+      const server = yield* start();
+      const phone = yield* Effect.promise(() => server.watch("carol", "device:carol-phone"));
+      const laptop = yield* Effect.promise(() => server.watch("carol"));
+      server.revoked.add("device:carol-phone");
+      yield* Effect.promise(() =>
+        server.publish(event({ type: "user", userId: "carol", facet: "devices" })),
+      );
+      yield* Effect.promise(() =>
+        until(() => phone.closed.code !== 0, "the phone's viewer closed"),
+      );
+      expect(phone.closed).toEqual({ code: 1008, reason: "access revoked" });
+      expect(laptop.client.readyState).toBe(1);
+    }),
+  );
 
-  it("keeps watchers connected when shared control turns off", async () => {
-    const server = await start();
-    const alice = await server.watch("alice");
-    const registry = await server.registry();
-    const terminalClosed = { closed: false };
-    const scope = Effect.runSync(Scope.make());
-    await Effect.runPromise(
-      registry
+  it.live("keeps watchers connected when shared control turns off", () =>
+    Effect.gen(function* () {
+      const server = yield* start();
+      const alice = yield* Effect.promise(() => server.watch("alice"));
+      const registry = yield* server.registry();
+      const terminalClosed = { closed: false };
+      const scope = Effect.runSync(Scope.make());
+      yield* registry
         .register(
           { userId: "alice", credential: "session:alice", organizationId: "org-A" },
           Effect.sync(() => {
@@ -637,55 +691,81 @@ describe("the screen socket", () => {
           SESSION,
           "terminal",
         )
-        .pipe(Scope.provide(scope)),
-    );
-    await server.publish(
-      event({
-        type: "shared-control-off",
-        sessionId: SESSION,
-        projectId: ids("shared-a").project,
-        ownerUserId: "carol",
+        .pipe(Scope.provide(scope));
+      yield* Effect.promise(() =>
+        server.publish(
+          event({
+            type: "shared-control-off",
+            sessionId: SESSION,
+            projectId: ids("shared-a").project,
+            ownerUserId: "carol",
+          }),
+        ),
+      );
+      yield* Effect.promise(() => until(() => terminalClosed.closed, "alice's terminal closed"));
+      expect(alice.client.readyState).toBe(1);
+      expect(alice.closed.code).toBe(0);
+    }),
+  );
+
+  it.live(
+    "keeps the lease of a holder whose client answers, and lapses and closes one that is silent",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* start();
+        const carol = yield* Effect.promise(() => server.watch("carol"));
+        yield* Effect.promise(() =>
+          until(
+            () => server.heartbeats.filter((each) => each === carol.connection).length >= 3,
+            "the answering client's lease was renewed",
+          ),
+        );
+        expect(carol.client.readyState).toBe(1);
+        const silent = yield* Effect.promise(() => server.silent("carol"));
+        yield* Effect.promise(() =>
+          until(() => silent.closeCode() !== null, "the silent client was closed"),
+        );
+        expect(silent.closeCode()).toBe(4408);
+        expect(server.lapses).toEqual([
+          { connection: expect.stringMatching(/^vc_/), reason: "disconnected" },
+        ]);
+        expect(server.lapses[0]?.connection).not.toBe(carol.connection);
       }),
-    );
-    await until(() => terminalClosed.closed, "alice's terminal closed");
-    expect(alice.client.readyState).toBe(1);
-    expect(alice.closed.code).toBe(0);
-  });
+  );
 
-  it("keeps the lease of a holder whose client answers, and lapses and closes one that is silent", async () => {
-    const server = await start();
-    const carol = await server.watch("carol");
-    await until(
-      () => server.heartbeats.filter((each) => each === carol.connection).length >= 3,
-      "the answering client's lease was renewed",
-    );
-    expect(carol.client.readyState).toBe(1);
-    const silent = await server.silent("carol");
-    await until(() => silent.closeCode() !== null, "the silent client was closed");
-    expect(silent.closeCode()).toBe(4408);
-    expect(server.lapses).toEqual([
-      { connection: expect.stringMatching(/^vc_/), reason: "disconnected" },
-    ]);
-    expect(server.lapses[0]?.connection).not.toBe(carol.connection);
-  });
-
-  it("lapses a silent holder as disconnected before its lease of two pings could", async () => {
-    const server = await start({}, { leaseMs: 200 });
-    const silent = await server.silent("carol");
-    await until(() => silent.connection() !== null, "the silent client's hello");
-    const connection = silent.connection() ?? "";
-    expect(await (await server.post("carol", "/take", { connection })).json()).toMatchObject({
-      _tag: "Changed",
-    });
-    await until(() => silent.closeCode() !== null, "the silent holder was closed");
-    expect(silent.closeCode()).toBe(4408);
-    await until(() => server.lapses.length > 0, "the holder lapsed");
-    expect(server.lapses[0]).toEqual({ connection, reason: "disconnected" });
-  });
+  it.live("lapses a silent holder as disconnected before its lease of two pings could", () =>
+    Effect.gen(function* () {
+      const server = yield* start({}, { leaseMs: 200 });
+      const silent = yield* Effect.promise(() => server.silent("carol"));
+      yield* Effect.promise(() =>
+        until(() => silent.connection() !== null, "the silent client's hello"),
+      );
+      const connection = silent.connection() ?? "";
+      expect(
+        yield* Effect.promise(() => server.post("carol", "/take", { connection })).pipe(
+          Effect.flatMap((response) => Effect.promise(() => response.json())),
+        ),
+      ).toMatchObject({
+        _tag: "Changed",
+      });
+      yield* Effect.promise(() =>
+        until(() => silent.closeCode() !== null, "the silent holder was closed"),
+      );
+      expect(silent.closeCode()).toBe(4408);
+      yield* Effect.promise(() => until(() => server.lapses.length > 0, "the holder lapsed"));
+      expect(server.lapses[0]).toEqual({ connection, reason: "disconnected" });
+    }),
+  );
 });
 
 /** RFB over a watcher's socket after its hello frame, as noVNC speaks it. */
-const rfbOf = (viewer: Awaited<ReturnType<Awaited<ReturnType<typeof startServer>>["watch"]>>) => {
+/** A watcher's socket and what it has heard. */
+interface Viewer {
+  readonly client: WebSocket;
+  readonly frames: ReadonlyArray<string | Uint8Array>;
+  readonly closed: { readonly code: number; readonly reason: string };
+}
+const rfbOf = (viewer: Viewer) => {
   let next = 1;
   let buffered = Buffer.alloc(0);
   const take = async (count: number) => {
@@ -811,74 +891,105 @@ describe.skipIf(!dockerReady)(
       );
     };
 
-    it("shows every watcher the screen, moves nothing for a watcher's input, and the owner's only while they hold it", async () => {
-      const server = await start({}, { screens: await realScreens() });
-      const alice = await server.watch("alice");
-      const carol = await server.watch("carol");
-      const watcher = rfbOf(alice);
-      const owner = rfbOf(carol);
-      await watcher.hello();
-      await owner.hello();
-      // Booting over the live screen opens its hand, which first puts the pointer at 0,0.
-      await until(() => pointer() === "0,0", "the hand's boot reset the pointer");
-      x("xsetroot -solid '#3366cc'; xdotool mousemove 100 100");
-      expect(await watcher.colourAt({ x: 10, y: 10 })).toEqual([0x33, 0x66, 0xcc]);
-      expect(await owner.colourAt({ x: 10, y: 10 })).toEqual([0x33, 0x66, 0xcc]);
+    it.live(
+      "shows every watcher the screen, moves nothing for a watcher's input, and the owner's only while they hold it",
+      () =>
+        Effect.gen(function* () {
+          const server = yield* start({}, { screens: yield* Effect.promise(() => realScreens()) });
+          const alice = yield* Effect.promise(() => server.watch("alice"));
+          const carol = yield* Effect.promise(() => server.watch("carol"));
+          const watcher = rfbOf(alice);
+          const owner = rfbOf(carol);
+          yield* Effect.promise(() => watcher.hello());
+          yield* Effect.promise(() => owner.hello());
+          // Booting over the live screen opens its hand, which first puts the pointer at 0,0.
+          yield* Effect.promise(() =>
+            until(() => pointer() === "0,0", "the hand's boot reset the pointer"),
+          );
+          x("xsetroot -solid '#3366cc'; xdotool mousemove 100 100");
+          expect(yield* Effect.promise(() => watcher.colourAt({ x: 10, y: 10 }))).toEqual([
+            0x33, 0x66, 0xcc,
+          ]);
+          expect(yield* Effect.promise(() => owner.colourAt({ x: 10, y: 10 }))).toEqual([
+            0x33, 0x66, 0xcc,
+          ]);
 
-      watcher.pointer(250, 250);
-      owner.pointer(300, 300);
-      await watcher.colourAt({ x: 10, y: 10 });
-      await owner.colourAt({ x: 10, y: 10 });
-      expect(pointer(), "no one holds the input yet").toBe("100,100");
+          watcher.pointer(250, 250);
+          owner.pointer(300, 300);
+          yield* Effect.promise(() => watcher.colourAt({ x: 10, y: 10 }));
+          yield* Effect.promise(() => owner.colourAt({ x: 10, y: 10 }));
+          expect(pointer(), "no one holds the input yet").toBe("100,100");
 
-      const took = await server.post("carol", "/take", { connection: carol.connection });
-      expect(await took.json()).toMatchObject({
-        _tag: "Changed",
-        holder: { _tag: "Person", userId: "carol" },
-      });
-      owner.pointer(400, 300);
-      await until(() => pointer() === "400,300", "the holder's pointer moved");
-      watcher.pointer(250, 250);
-      await watcher.colourAt({ x: 10, y: 10 });
-      await owner.colourAt({ x: 10, y: 10 });
-      expect(pointer(), "a watcher moves nothing while the owner holds it").toBe("400,300");
+          const took = yield* Effect.promise(() =>
+            server.post("carol", "/take", { connection: carol.connection }),
+          );
+          expect(yield* Effect.promise(() => took.json())).toMatchObject({
+            _tag: "Changed",
+            holder: { _tag: "Person", userId: "carol" },
+          });
+          owner.pointer(400, 300);
+          yield* Effect.promise(() =>
+            until(() => pointer() === "400,300", "the holder's pointer moved"),
+          );
+          watcher.pointer(250, 250);
+          yield* Effect.promise(() => watcher.colourAt({ x: 10, y: 10 }));
+          yield* Effect.promise(() => owner.colourAt({ x: 10, y: 10 }));
+          expect(pointer(), "a watcher moves nothing while the owner holds it").toBe("400,300");
 
-      const handed = await server.post("carol", "/hand-back", {});
-      expect(await handed.json()).toMatchObject({ _tag: "Changed" });
-      owner.pointer(500, 500);
-      await owner.colourAt({ x: 10, y: 10 });
-      expect(pointer(), "the owner moves nothing once handed back").toBe("400,300");
-      expect([alice.closed.code, carol.closed.code]).toEqual([0, 0]);
-    }, 120_000);
+          const handed = yield* Effect.promise(() => server.post("carol", "/hand-back", {}));
+          expect(yield* Effect.promise(() => handed.json())).toMatchObject({ _tag: "Changed" });
+          owner.pointer(500, 500);
+          yield* Effect.promise(() => owner.colourAt({ x: 10, y: 10 }));
+          expect(pointer(), "the owner moves nothing once handed back").toBe("400,300");
+          expect([alice.closed.code, carol.closed.code]).toEqual([0, 0]);
+        }),
+      120_000,
+    );
   },
 );
 
 describe("screen RTC admission", () => {
-  it("answers an unseen session exactly like a missing one before the viewer budget", async () => {
-    const server = await start({ screenViewers: 1 });
-    await server.watch("alice");
-    const unseen = await server.post("bob", "/rtc", { offer: "unused" });
-    const absent = await fetch(`${server.origin}/api/sessions/absent/screen/rtc`, {
-      method: "POST",
-      headers: { authorization: "Bearer bob", "content-type": "application/json" },
-      body: JSON.stringify({ offer: "unused" }),
-    });
-    expect([unseen.status, absent.status]).toEqual([404, 404]);
-    expect(await unseen.json()).toMatchObject({ _tag: "NotFound" });
-    expect(await absent.json()).toMatchObject({ _tag: "NotFound" });
-  });
+  it.live("answers an unseen session exactly like a missing one before the viewer budget", () =>
+    Effect.gen(function* () {
+      const server = yield* start({ screenViewers: 1 });
+      yield* Effect.promise(() => server.watch("alice"));
+      const unseen = yield* Effect.promise(() => server.post("bob", "/rtc", { offer: "unused" }));
+      const absent = yield* Effect.promise(() =>
+        fetch(`${server.origin}/api/sessions/absent/screen/rtc`, {
+          method: "POST",
+          headers: { authorization: "Bearer bob", "content-type": "application/json" },
+          body: JSON.stringify({ offer: "unused" }),
+        }),
+      );
+      expect([unseen.status, absent.status]).toEqual([404, 404]);
+      expect(yield* Effect.promise(() => unseen.json())).toMatchObject({ _tag: "NotFound" });
+      expect(yield* Effect.promise(() => absent.json())).toMatchObject({ _tag: "NotFound" });
+    }),
+  );
 
-  it("shares both screen-viewer ceilings with socket viewers before negotiating or dialling", async () => {
-    const server = await start({ accountScreenViewers: 1, screenViewers: 1 });
-    await server.watch("alice");
-    const account = await server.post("alice", "/rtc", { offer: "unused" });
-    expect(account.status).toBe(429);
-    expect(await account.json()).toMatchObject({ budget: "accountScreenViewers" });
-    const screen = await server.post("carol", "/rtc", { offer: "unused" });
-    expect(screen.status).toBe(429);
-    expect(await screen.json()).toMatchObject({ budget: "screenViewers" });
-    expect(server.watched).toHaveLength(1);
-  });
+  it.live(
+    "shares both screen-viewer ceilings with socket viewers before negotiating or dialling",
+    () =>
+      Effect.gen(function* () {
+        const server = yield* start({ accountScreenViewers: 1, screenViewers: 1 });
+        yield* Effect.promise(() => server.watch("alice"));
+        const account = yield* Effect.promise(() =>
+          server.post("alice", "/rtc", { offer: "unused" }),
+        );
+        expect(account.status).toBe(429);
+        expect(yield* Effect.promise(() => account.json())).toMatchObject({
+          budget: "accountScreenViewers",
+        });
+        const screen = yield* Effect.promise(() =>
+          server.post("carol", "/rtc", { offer: "unused" }),
+        );
+        expect(screen.status).toBe(429);
+        expect(yield* Effect.promise(() => screen.json())).toMatchObject({
+          budget: "screenViewers",
+        });
+        expect(server.watched).toHaveLength(1);
+      }),
+  );
 });
 
 const rtcInput = (page: import("playwright-core").Page, pixelX: number, pixelY: number) =>
@@ -966,451 +1077,522 @@ describe.skipIf(!dockerReady || !existsSync(chromiumPath))(
       rmSync(blobs, { recursive: true, force: true });
     });
 
-    it("decodes 1280x800 at 30fps, shares one upstream/UDP port, and only the holder moves Xvnc", async () => {
-      const repo = makeScreensMemory();
-      const screen = await Effect.runPromise(
-        repo.reserve({ sessionId: SESSION, workspaceId: SealantWorkspaceId.make("rtc-workspace") }),
-      );
-      await Effect.runPromise(
-        repo.setLife(screen.id, {
-          life: { _tag: "Live", degraded: null, browserSandboxOff: false },
-          processId: SessionProcessId.make("rtc-process"),
-        }),
-      );
-      const host = Layer.mock(ScreenHost, {
-        ownerOf: () => Effect.succeed("carol"),
-        passwords: () =>
-          Effect.succeed({ full: Redacted.make("handpass"), viewOnly: Redacted.make("handpass") }),
-        rekey: () => Effect.succeed(true),
-        ptyOf: () => Effect.succeed("rtc-pty"),
-        turnOf: () => Effect.succeed(null),
-      });
-      let videoDials = 0;
-      let videoCloses = 0;
-      const videoPorts: Array<number> = [];
-      const forwards = Layer.mock(ForwardAdapter, {
-        open: (target, options) =>
-          Effect.gen(function* () {
-            expect(options.purpose).toBe("screen");
-            expect(target.binding).toEqual({ kind: "session", session: "rtc-pty" });
-            const encoder = target.port >= 7900;
-            if (encoder) {
-              videoDials++;
-              videoPorts.push(target.port - screen.display);
-            }
-            const pipe = yield* Effect.acquireRelease(
-              Effect.promise(() =>
-                connect(
-                  encoder ? (encoderPorts.get(target.port - screen.display) ?? 0) : xvnc.port,
+    it.live(
+      "decodes 1280x800 at 30fps, shares one upstream/UDP port, and only the holder moves Xvnc",
+      () =>
+        Effect.gen(function* () {
+          const repo = makeScreensMemory();
+          const screen = yield* repo.reserve({
+            sessionId: SESSION,
+            workspaceId: SealantWorkspaceId.make("rtc-workspace"),
+          });
+          yield* repo.setLife(screen.id, {
+            life: { _tag: "Live", degraded: null, browserSandboxOff: false },
+            processId: SessionProcessId.make("rtc-process"),
+          });
+          const host = Layer.mock(ScreenHost, {
+            ownerOf: () => Effect.succeed("carol"),
+            passwords: () =>
+              Effect.succeed({
+                full: Redacted.make("handpass"),
+                viewOnly: Redacted.make("handpass"),
+              }),
+            rekey: () => Effect.succeed(true),
+            ptyOf: () => Effect.succeed("rtc-pty"),
+            turnOf: () => Effect.succeed(null),
+          });
+          let videoDials = 0;
+          let videoCloses = 0;
+          const videoPorts: Array<number> = [];
+          const forwards = Layer.mock(ForwardAdapter, {
+            open: (target, options) =>
+              Effect.gen(function* () {
+                expect(options.purpose).toBe("screen");
+                expect(target.binding).toEqual({ kind: "session", session: "rtc-pty" });
+                const encoder = target.port >= 7900;
+                if (encoder) {
+                  videoDials++;
+                  videoPorts.push(target.port - screen.display);
+                }
+                const pipe = yield* Effect.acquireRelease(
+                  Effect.promise(() =>
+                    connect(
+                      encoder ? (encoderPorts.get(target.port - screen.display) ?? 0) : xvnc.port,
+                    ),
+                  ),
+                  (opened) =>
+                    Effect.sync(() => {
+                      opened.cut();
+                      if (encoder) videoCloses++;
+                    }),
+                );
+                return {
+                  bytes: pipe.bytes,
+                  record: {
+                    kind: "ready",
+                    dialId: "rtc-test",
+                    purpose: "screen",
+                    workspaceId: target.workspaceId,
+                    port: target.port,
+                    requested: target.binding,
+                    lookupMs: 0,
+                    attempts: [],
+                    totalMs: 0,
+                    arrival: { route: "loopback", proof: target.binding },
+                  },
+                };
+              }),
+          });
+          const deps = Layer.mergeAll(host, forwards, Layer.succeed(ScreensRepo, repo));
+          const screens = Screens.layer.pipe(
+            Layer.provide(deps),
+            Layer.provide(BlobStore.layerFs(blobs)),
+            Layer.provide(
+              ScreenWorkers.layer.pipe(
+                Layer.provide(
+                  Layer.succeed(
+                    ScreenWorkerModule,
+                    new URL("../screen-worker.ts", import.meta.url),
+                  ),
                 ),
               ),
-              (opened) =>
-                Effect.sync(() => {
-                  opened.cut();
-                  if (encoder) videoCloses++;
-                }),
-            );
-            return {
-              bytes: pipe.bytes,
-              record: {
-                kind: "ready",
-                dialId: "rtc-test",
-                purpose: "screen",
-                workspaceId: target.workspaceId,
-                port: target.port,
-                requested: target.binding,
-                lookupMs: 0,
-                attempts: [],
-                totalMs: 0,
-                arrival: { route: "loopback", proof: target.binding },
-              },
-            };
-          }),
-      });
-      const deps = Layer.mergeAll(host, forwards, Layer.succeed(ScreensRepo, repo));
-      const screens = Screens.layer.pipe(
-        Layer.provide(deps),
-        Layer.provide(BlobStore.layerFs(blobs)),
-        Layer.provide(
-          ScreenWorkers.layer.pipe(
-            Layer.provide(
-              Layer.succeed(ScreenWorkerModule, new URL("../screen-worker.ts", import.meta.url)),
             ),
-          ),
-        ),
-      );
-      const udp = await freeUdpPort();
-      const server = await start(
-        {},
-        {
-          screens: screens.pipe(Layer.provideMerge(Layer.succeed(ScreensRepo, repo))),
-          rtc: ScreenRtc.layer.pipe(
-            Layer.provide(rtcAt(udp, "localhost")),
-            Layer.provide(ScreenVideoSource.layer.pipe(Layer.provide(deps))),
-          ),
-        },
-      );
-      const ownerContext = await browser.newContext({
-        extraHTTPHeaders: { authorization: "Bearer carol" },
-      });
-      const watcherContext = await browser.newContext({
-        extraHTTPHeaders: { authorization: "Bearer alice" },
-      });
-      const owner = await ownerContext.newPage();
-      const watcher = await watcherContext.newPage();
-      const open = async (page: import("playwright-core").Page) => {
-        await page.goto(`${server.origin}/api/sessions/${SESSION}/screen`);
-        return page.evaluate(async (session) => {
-          document.body.innerHTML =
-            '<video autoplay muted playsinline width="1280" height="800"></video>';
-          const video = document.querySelector("video");
-          if (video === null) throw new Error("missing video");
-          const peer = new RTCPeerConnection({ iceServers: [] });
-          const track = peer.addTransceiver("video", { direction: "recvonly" });
-          track.setCodecPreferences(
-            RTCRtpReceiver.getCapabilities("video")?.codecs.filter(
-              (codec) => codec.mimeType === "video/H264",
-            ) ?? [],
           );
-          const channel = peer.createDataChannel("input");
-          peer.ontrack = (received) => {
-            video.srcObject = new MediaStream([received.track]);
-            void video.play();
-          };
-          await peer.setLocalDescription(await peer.createOffer());
-          if (peer.iceGatheringState !== "complete")
-            await new Promise<void>((resolve) =>
-              peer.addEventListener("icegatheringstatechange", () => {
-                if (peer.iceGatheringState === "complete") resolve();
-              }),
-            );
-          const response = await fetch(`/api/sessions/${session}/screen/rtc`, {
-            method: "POST",
-            headers: { "content-type": "application/json" },
-            body: JSON.stringify({ offer: peer.localDescription?.sdp }),
-          });
-          const result: unknown = await response.json();
-          if (
-            !response.ok ||
-            result === null ||
-            typeof result !== "object" ||
-            !("answer" in result) ||
-            typeof result.answer !== "string" ||
-            !("connection" in result)
-          )
-            throw new Error(JSON.stringify(result));
-          await peer.setRemoteDescription({ type: "answer", sdp: result.answer });
-          const timer = setInterval(() => {
-            if (channel.readyState === "open") channel.send("ping");
-          }, 2500);
-          // DOM event handlers let the test drive the real channel without exposing peer internals.
-          document.addEventListener("rtc-input", (message) => {
-            if (message instanceof CustomEvent) channel.send(JSON.stringify(message.detail));
-          });
-          document.addEventListener("rtc-close", () => {
-            clearInterval(timer);
-            peer.close();
-          });
-          return { connection: String(result.connection), answer: result.answer };
-        }, SESSION);
-      };
-      try {
-        await owner.goto(`${server.origin}/api/sessions/${SESSION}/screen`);
-        await owner.addScriptTag({ content: clientScript });
-        const ownerResponse = owner.waitForResponse((response) =>
-          response.url().endsWith("/screen/rtc"),
-        );
-        const ownerConnection = await owner.evaluate(
-          (session) =>
-            new Promise<string>((resolve, reject) => {
+          const udp = yield* Effect.promise(() => freeUdpPort());
+          const server = yield* start(
+            {},
+            {
+              screens: screens.pipe(Layer.provideMerge(Layer.succeed(ScreensRepo, repo))),
+              rtc: ScreenRtc.layer.pipe(
+                Layer.provide(rtcAt(udp, "localhost")),
+                Layer.provide(ScreenVideoSource.layer.pipe(Layer.provide(deps))),
+              ),
+            },
+          );
+          const ownerContext = yield* Effect.promise(() =>
+            browser.newContext({
+              extraHTTPHeaders: { authorization: "Bearer carol" },
+            }),
+          );
+          const watcherContext = yield* Effect.promise(() =>
+            browser.newContext({
+              extraHTTPHeaders: { authorization: "Bearer alice" },
+            }),
+          );
+          const owner = yield* Effect.promise(() => ownerContext.newPage());
+          const watcher = yield* Effect.promise(() => watcherContext.newPage());
+          const open = async (page: import("playwright-core").Page) => {
+            await page.goto(`${server.origin}/api/sessions/${SESSION}/screen`);
+            return page.evaluate(async (session) => {
               document.body.innerHTML =
                 '<video autoplay muted playsinline width="1280" height="800"></video>';
               const video = document.querySelector("video");
-              if (video === null) {
-                reject(new Error("missing video"));
-                return;
-              }
-              const view = window.ScreenRtcClient.openScreenRtc(video, session, {
-                watching: resolve,
-                fallback: () => reject(new Error("RTC client fell back")),
-              });
-              document.addEventListener("rtc-held", (message) => {
-                if (message instanceof CustomEvent) view.setHeld(message.detail === true);
-              });
-              document.addEventListener("rtc-input", (message) => {
-                if (!(message instanceof CustomEvent)) return;
-                const detail: unknown = message.detail;
-                if (
-                  detail === null ||
-                  typeof detail !== "object" ||
-                  !("x" in detail) ||
-                  !("y" in detail) ||
-                  typeof detail.x !== "number" ||
-                  typeof detail.y !== "number"
-                )
-                  return;
-                const rect = video.getBoundingClientRect();
-                video.dispatchEvent(
-                  new PointerEvent("pointermove", {
-                    clientX: rect.left + detail.x,
-                    clientY: rect.top + detail.y,
+              if (video === null) throw new Error("missing video");
+              const peer = new RTCPeerConnection({ iceServers: [] });
+              const track = peer.addTransceiver("video", { direction: "recvonly" });
+              track.setCodecPreferences(
+                RTCRtpReceiver.getCapabilities("video")?.codecs.filter(
+                  (codec) => codec.mimeType === "video/H264",
+                ) ?? [],
+              );
+              const channel = peer.createDataChannel("input");
+              peer.ontrack = (received) => {
+                video.srcObject = new MediaStream([received.track]);
+                void video.play();
+              };
+              await peer.setLocalDescription(await peer.createOffer());
+              if (peer.iceGatheringState !== "complete")
+                await new Promise<void>((resolve) =>
+                  peer.addEventListener("icegatheringstatechange", () => {
+                    if (peer.iceGatheringState === "complete") resolve();
                   }),
                 );
+              const response = await fetch(`/api/sessions/${session}/screen/rtc`, {
+                method: "POST",
+                headers: { "content-type": "application/json" },
+                body: JSON.stringify({ offer: peer.localDescription?.sdp }),
               });
-              document.addEventListener("rtc-close", view.close);
-            }),
-          SESSION,
-        );
-        const carol = Schema.decodeUnknownSync(ScreenRtcAnswer)(await (await ownerResponse).json());
-        expect(ownerConnection).toBe(carol.connection);
-        const alice = await open(watcher);
-        for (const answer of [carol.answer, alice.answer]) {
-          const candidates = answer.split("\n").filter((line) => line.startsWith("a=candidate:"));
-          expect(candidates.length).toBeGreaterThan(0);
-          expect(
-            candidates.every((candidate) => candidate.includes(` 127.0.0.1 ${udp} typ host`)),
-          ).toBe(true);
-        }
-        for (const page of [owner, watcher])
-          await page.waitForFunction(() => document.querySelector("video")?.videoWidth === 1280, {
-            timeout: 15_000,
-          });
-        const frames = await owner.evaluate(async () => {
-          const video = document.querySelector("video");
-          if (video === null) throw new Error("missing video");
-          const before = video.getVideoPlaybackQuality().totalVideoFrames;
-          await new Promise((resolve) => setTimeout(resolve, 2000));
-          return video.getVideoPlaybackQuality().totalVideoFrames - before;
-        });
-        expect(frames).toBeGreaterThanOrEqual(20);
-        expect(videoDials).toBe(1);
-        const registry = await server.registry();
-        expect(await Effect.runPromise(registry.countOnSession(SESSION, "screen"))).toBe(2);
-        const pointer = () =>
-          xvnc
-            .x("xdotool getmouselocation")
-            .match(/x:(\d+) y:(\d+)/)
-            ?.slice(1)
-            .join(",");
-        xvnc.x("xdotool mousemove 100 100");
-        await rtcInput(owner, 300, 300);
-        await rtcInput(watcher, 250, 250);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(pointer()).toBe("100,100");
-        // Measure actual decoded-frame gaps across both switches for both existing viewers.
-        for (const page of [owner, watcher])
-          await page.evaluate(() => {
-            const video = document.querySelector("video");
-            if (video === null) throw new Error("missing video");
-            const canvas = document.createElement("canvas");
-            canvas.width = 1280;
-            canvas.height = 800;
-            const context = canvas.getContext("2d");
-            if (context === null) throw new Error("missing canvas context");
-            let previous = performance.now();
-            video.dataset.maxGap = "0";
-            video.dataset.frames = "0";
-            const decoded = (now: number) => {
-              video.dataset.maxGap = String(Math.max(Number(video.dataset.maxGap), now - previous));
-              video.dataset.frames = String(Number(video.dataset.frames) + 1);
-              previous = now;
-              if (video.dataset.handBackFrames !== undefined) {
-                context.drawImage(video, 0, 0);
-                const rgb = Array.from(context.getImageData(10, 10, 1, 1).data).slice(0, 3);
-                video.dataset.handBackFrames += `${rgb.join(",")};`;
-              }
-              video.requestVideoFrameCallback(decoded);
-            };
-            video.requestVideoFrameCallback(decoded);
-          });
-        const decodedAfterSwitch = async () => {
-          for (const page of [owner, watcher]) {
-            const before = await page.evaluate(() =>
-              Number(document.querySelector("video")?.dataset.frames),
+              const result: unknown = await response.json();
+              if (
+                !response.ok ||
+                result === null ||
+                typeof result !== "object" ||
+                !("answer" in result) ||
+                typeof result.answer !== "string" ||
+                !("connection" in result)
+              )
+                throw new Error(JSON.stringify(result));
+              await peer.setRemoteDescription({ type: "answer", sdp: result.answer });
+              const timer = setInterval(() => {
+                if (channel.readyState === "open") channel.send("ping");
+              }, 2500);
+              // DOM event handlers let the test drive the real channel without exposing peer internals.
+              document.addEventListener("rtc-input", (message) => {
+                if (message instanceof CustomEvent) channel.send(JSON.stringify(message.detail));
+              });
+              document.addEventListener("rtc-close", () => {
+                clearInterval(timer);
+                peer.close();
+              });
+              return { connection: String(result.connection), answer: result.answer };
+            }, SESSION);
+          };
+          try {
+            yield* Effect.promise(() =>
+              owner.goto(`${server.origin}/api/sessions/${SESSION}/screen`),
             );
-            await page.waitForFunction(
-              (count) => Number(document.querySelector("video")?.dataset.frames) >= count + 5,
-              before,
+            yield* Effect.promise(() => owner.addScriptTag({ content: clientScript }));
+            const ownerResponse = owner.waitForResponse((response) =>
+              response.url().endsWith("/screen/rtc"),
             );
-            expect(
-              await page.evaluate(() => Number(document.querySelector("video")?.dataset.maxGap)),
-            ).toBeLessThan(1000);
-          }
-        };
-        const paint = async (colour: string, expected: Array<number>) => {
-          xvnc.x(`xsetroot -solid '${colour}'`);
-          for (const page of [owner, watcher])
-            await page.waitForFunction(
-              (rgbExpected) => {
-                const video = document.querySelector("video");
-                if (video === null) return false;
-                const canvas = document.createElement("canvas");
-                canvas.width = 1280;
-                canvas.height = 800;
-                const context = canvas.getContext("2d");
-                if (context === null) return false;
-                context.drawImage(video, 0, 0);
-                const rgb = context.getImageData(10, 10, 1, 1).data;
-                return rgbExpected.every((value, i) => Math.abs(value - (rgb[i] ?? 0)) < 25);
-              },
-              expected,
-              { polling: 10, timeout: 5000 },
+            const ownerConnection = yield* Effect.promise(() =>
+              owner.evaluate(
+                (session) =>
+                  new Promise<string>((resolve, reject) => {
+                    document.body.innerHTML =
+                      '<video autoplay muted playsinline width="1280" height="800"></video>';
+                    const video = document.querySelector("video");
+                    if (video === null) {
+                      reject(new Error("missing video"));
+                      return;
+                    }
+                    const view = window.ScreenRtcClient.openScreenRtc(video, session, {
+                      watching: resolve,
+                      fallback: () => reject(new Error("RTC client fell back")),
+                    });
+                    document.addEventListener("rtc-held", (message) => {
+                      if (message instanceof CustomEvent) view.setHeld(message.detail === true);
+                    });
+                    document.addEventListener("rtc-input", (message) => {
+                      if (!(message instanceof CustomEvent)) return;
+                      const detail: unknown = message.detail;
+                      if (
+                        detail === null ||
+                        typeof detail !== "object" ||
+                        !("x" in detail) ||
+                        !("y" in detail) ||
+                        typeof detail.x !== "number" ||
+                        typeof detail.y !== "number"
+                      )
+                        return;
+                      const rect = video.getBoundingClientRect();
+                      video.dispatchEvent(
+                        new PointerEvent("pointermove", {
+                          clientX: rect.left + detail.x,
+                          clientY: rect.top + detail.y,
+                        }),
+                      );
+                    });
+                    document.addEventListener("rtc-close", view.close);
+                  }),
+                SESSION,
+              ),
             );
-        };
-        await paint("#e02030", [224, 32, 48]);
-        const took = await server.post("carol", "/take", { connection: carol.connection });
-        expect(await took.json()).toMatchObject({
-          _tag: "Changed",
-          holder: { _tag: "Person", connection: carol.connection },
-        });
-        await owner.evaluate(() =>
-          document.dispatchEvent(new CustomEvent("rtc-held", { detail: true })),
-        );
-        await rtcInput(owner, 400, 300);
-        await until(() => pointer() === "400,300", "holder moved the Xvnc pointer");
-        await rtcInput(watcher, 250, 250);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(pointer()).toBe("400,300");
-        expect(
-          await (await server.post("alice", "/take", { connection: alice.connection })).json(),
-        ).toMatchObject({ _tag: "Refused", why: "owner-only" });
-        await until(
-          () => videoDials === 2 && videoCloses === 1,
-          "no-pointer encoder replaced the pointer encoder",
-        );
-        await decodedAfterSwitch();
-        // Let the disconnected pointer listener restart while the screen is still red.
-        await new Promise((resolve) => setTimeout(resolve, 500));
-        await paint("#20d040", [32, 208, 64]);
-        for (const page of [owner, watcher])
-          await page.evaluate(() => {
-            const video = document.querySelector("video");
-            if (video === null) throw new Error("missing video");
-            video.dataset.handBackFrames = "";
-          });
-        await server.post("carol", "/hand-back", {});
-        await owner.evaluate(() =>
-          document.dispatchEvent(new CustomEvent("rtc-held", { detail: false })),
-        );
-        await rtcInput(owner, 500, 500);
-        await new Promise((resolve) => setTimeout(resolve, 100));
-        expect(pointer()).toBe("400,300");
-        await until(
-          () => videoDials === 3 && videoCloses === 2,
-          "pointer encoder returned after hand back",
-        );
-        await decodedAfterSwitch();
-        for (const page of [owner, watcher]) {
-          const samples = await page.evaluate(() =>
-            (document.querySelector("video")?.dataset.handBackFrames ?? "")
-              .split(";")
-              .filter(Boolean)
-              .map((rgb) => rgb.split(",").map(Number)),
-          );
-          expect(samples.length).toBeGreaterThanOrEqual(5);
-          expect(
-            samples.filter((rgb) =>
-              [224, 32, 48].every((value, i) => Math.abs(value - (rgb[i] ?? 0)) < 25),
-            ),
-            "no decoded frame after hand back may show the pre-take-over red screen",
-          ).toEqual([]);
-        }
-        expect(videoPorts).toEqual([7900, 8100, 7900]);
-        const latencies: Array<number> = [];
-        for (const colour of ["#e02030", "#20d040", "#3050e0"]) {
-          const started = performance.now();
-          xvnc.x(`xsetroot -solid '${colour}'`);
-          const expected = [1, 3, 5].map((offset) =>
-            Number.parseInt(colour.slice(offset, offset + 2), 16),
-          );
-          await owner.waitForFunction(
-            (rgbExpected) => {
-              const video = document.querySelector("video");
-              if (video === null) return false;
-              const canvas = document.createElement("canvas");
-              canvas.width = 1280;
-              canvas.height = 800;
-              const context = canvas.getContext("2d");
-              if (context === null) return false;
-              context.drawImage(video, 0, 0);
-              const rgb = context.getImageData(10, 10, 1, 1).data;
-              return rgbExpected.every((value, i) => Math.abs(value - (rgb[i] ?? 0)) < 25);
-            },
-            expected,
-            { polling: 10, timeout: 5000 },
-          );
-          latencies.push(Math.round(performance.now() - started));
-        }
-        console.log(
-          JSON.stringify({
-            screenRtc: {
-              width: 1280,
-              framesIn2s: frames,
-              fps: frames / 2,
-              latencyMs: latencies,
-              udp,
-              upstreams: videoDials,
-            },
-          }),
-        );
-        await owner.evaluate(() => document.dispatchEvent(new Event("rtc-close")));
-        await ownerContext.close();
-        expect(videoCloses, "watcher still holds the upstream").toBe(2);
-        // A visibility loss closes the remaining RTC viewer through the same access recheck.
-        server.revoked.add("session:alice");
-        await server.publish(event({ type: "user", userId: "alice", facet: "access" }));
-        await until(() => videoCloses === 3, "last RTC viewer released the encoder", 15_000);
-        await expect
-          .poll(() => Effect.runPromise(registry.countOnSession(SESSION, "screen")))
-          .toBe(0);
-      } finally {
-        await ownerContext.close();
-        await watcherContext.close();
-      }
-    }, 55_000);
-    it("falls back when RTC is unavailable, or has not connected within five seconds", async () => {
-      for (const unavailable of [true, false]) {
-        const page = await browser.newPage();
-        try {
-          await page.route("http://127.0.0.1/**", async (route) => {
-            if (route.request().url().endsWith("/screen/rtc")) {
-              if (unavailable)
-                await route.fulfill({
-                  status: 503,
-                  contentType: "application/json",
-                  body: '{"_tag":"ScreenRtcUnavailable"}',
-                });
-              return;
+            const carol = Schema.decodeUnknownSync(ScreenRtcAnswer)(
+              yield* Effect.promise(() => ownerResponse).pipe(
+                Effect.flatMap((response) => Effect.promise(() => response.json())),
+              ),
+            );
+            expect(ownerConnection).toBe(carol.connection);
+            const alice = yield* Effect.promise(() => open(watcher));
+            for (const answer of [carol.answer, alice.answer]) {
+              const candidates = answer
+                .split("\n")
+                .filter((line) => line.startsWith("a=candidate:"));
+              expect(candidates.length).toBeGreaterThan(0);
+              expect(
+                candidates.every((candidate) => candidate.includes(` 127.0.0.1 ${udp} typ host`)),
+              ).toBe(true);
             }
-            await route.fulfill({
-              contentType: "text/html",
-              body: "<video muted autoplay playsinline></video>",
-            });
-          });
-          await page.goto("http://127.0.0.1/");
-          await page.addScriptTag({ content: clientScript });
-          const elapsed = await page.evaluate(
-            () =>
-              new Promise<number>((resolve, reject) => {
+            for (const page of [owner, watcher])
+              yield* Effect.promise(() =>
+                page.waitForFunction(() => document.querySelector("video")?.videoWidth === 1280, {
+                  timeout: 15_000,
+                }),
+              );
+            const frames = yield* Effect.promise(() =>
+              owner.evaluate(async () => {
                 const video = document.querySelector("video");
-                if (video === null) {
-                  reject(new Error("missing video"));
-                  return;
-                }
-                const began = performance.now();
-                window.ScreenRtcClient.openScreenRtc(video, "screen-test", {
-                  watching: () => reject(new Error("unexpected video")),
-                  fallback: () => resolve(performance.now() - began),
-                });
+                if (video === null) throw new Error("missing video");
+                const before = video.getVideoPlaybackQuality().totalVideoFrames;
+                await new Promise((resolve) => setTimeout(resolve, 2000));
+                return video.getVideoPlaybackQuality().totalVideoFrames - before;
               }),
-          );
-          if (unavailable) expect(elapsed).toBeLessThan(5000);
-          else expect(elapsed).toBeGreaterThanOrEqual(4900);
-          expect(elapsed).toBeLessThan(6500);
-        } finally {
-          await page.close();
-        }
-      }
-    }, 20_000);
+            );
+            expect(frames).toBeGreaterThanOrEqual(20);
+            expect(videoDials).toBe(1);
+            const registry = yield* server.registry();
+            expect(yield* registry.countOnSession(SESSION, "screen")).toBe(2);
+            const pointer = () =>
+              xvnc
+                .x("xdotool getmouselocation")
+                .match(/x:(\d+) y:(\d+)/)
+                ?.slice(1)
+                .join(",");
+            xvnc.x("xdotool mousemove 100 100");
+            yield* Effect.promise(() => rtcInput(owner, 300, 300));
+            yield* Effect.promise(() => rtcInput(watcher, 250, 250));
+            yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 100)));
+            expect(pointer()).toBe("100,100");
+            // Measure actual decoded-frame gaps across both switches for both existing viewers.
+            for (const page of [owner, watcher])
+              yield* Effect.promise(() =>
+                page.evaluate(() => {
+                  const video = document.querySelector("video");
+                  if (video === null) throw new Error("missing video");
+                  const canvas = document.createElement("canvas");
+                  canvas.width = 1280;
+                  canvas.height = 800;
+                  const context = canvas.getContext("2d");
+                  if (context === null) throw new Error("missing canvas context");
+                  let previous = performance.now();
+                  video.dataset.maxGap = "0";
+                  video.dataset.frames = "0";
+                  const decoded = (now: number) => {
+                    video.dataset.maxGap = String(
+                      Math.max(Number(video.dataset.maxGap), now - previous),
+                    );
+                    video.dataset.frames = String(Number(video.dataset.frames) + 1);
+                    previous = now;
+                    if (video.dataset.handBackFrames !== undefined) {
+                      context.drawImage(video, 0, 0);
+                      const rgb = Array.from(context.getImageData(10, 10, 1, 1).data).slice(0, 3);
+                      video.dataset.handBackFrames += `${rgb.join(",")};`;
+                    }
+                    video.requestVideoFrameCallback(decoded);
+                  };
+                  video.requestVideoFrameCallback(decoded);
+                }),
+              );
+            const decodedAfterSwitch = async () => {
+              for (const page of [owner, watcher]) {
+                const before = await page.evaluate(() =>
+                  Number(document.querySelector("video")?.dataset.frames),
+                );
+                await page.waitForFunction(
+                  (count) => Number(document.querySelector("video")?.dataset.frames) >= count + 5,
+                  before,
+                );
+                expect(
+                  await page.evaluate(() =>
+                    Number(document.querySelector("video")?.dataset.maxGap),
+                  ),
+                ).toBeLessThan(1000);
+              }
+            };
+            const paint = async (colour: string, expected: Array<number>) => {
+              xvnc.x(`xsetroot -solid '${colour}'`);
+              for (const page of [owner, watcher])
+                await page.waitForFunction(
+                  (rgbExpected) => {
+                    const video = document.querySelector("video");
+                    if (video === null) return false;
+                    const canvas = document.createElement("canvas");
+                    canvas.width = 1280;
+                    canvas.height = 800;
+                    const context = canvas.getContext("2d");
+                    if (context === null) return false;
+                    context.drawImage(video, 0, 0);
+                    const rgb = context.getImageData(10, 10, 1, 1).data;
+                    return rgbExpected.every((value, i) => Math.abs(value - (rgb[i] ?? 0)) < 25);
+                  },
+                  expected,
+                  { polling: 10, timeout: 5000 },
+                );
+            };
+            yield* Effect.promise(() => paint("#e02030", [224, 32, 48]));
+            const took = yield* Effect.promise(() =>
+              server.post("carol", "/take", { connection: carol.connection }),
+            );
+            expect(yield* Effect.promise(() => took.json())).toMatchObject({
+              _tag: "Changed",
+              holder: { _tag: "Person", connection: carol.connection },
+            });
+            yield* Effect.promise(() =>
+              owner.evaluate(() =>
+                document.dispatchEvent(new CustomEvent("rtc-held", { detail: true })),
+              ),
+            );
+            yield* Effect.promise(() => rtcInput(owner, 400, 300));
+            yield* Effect.promise(() =>
+              until(() => pointer() === "400,300", "holder moved the Xvnc pointer"),
+            );
+            yield* Effect.promise(() => rtcInput(watcher, 250, 250));
+            yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 100)));
+            expect(pointer()).toBe("400,300");
+            expect(
+              yield* Effect.promise(() =>
+                server.post("alice", "/take", { connection: alice.connection }),
+              ).pipe(Effect.flatMap((response) => Effect.promise(() => response.json()))),
+            ).toMatchObject({ _tag: "Refused", why: "owner-only" });
+            yield* Effect.promise(() =>
+              until(
+                () => videoDials === 2 && videoCloses === 1,
+                "no-pointer encoder replaced the pointer encoder",
+              ),
+            );
+            yield* Effect.promise(() => decodedAfterSwitch());
+            // Let the disconnected pointer listener restart while the screen is still red.
+            yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 500)));
+            yield* Effect.promise(() => paint("#20d040", [32, 208, 64]));
+            for (const page of [owner, watcher])
+              yield* Effect.promise(() =>
+                page.evaluate(() => {
+                  const video = document.querySelector("video");
+                  if (video === null) throw new Error("missing video");
+                  video.dataset.handBackFrames = "";
+                }),
+              );
+            yield* Effect.promise(() => server.post("carol", "/hand-back", {}));
+            yield* Effect.promise(() =>
+              owner.evaluate(() =>
+                document.dispatchEvent(new CustomEvent("rtc-held", { detail: false })),
+              ),
+            );
+            yield* Effect.promise(() => rtcInput(owner, 500, 500));
+            yield* Effect.promise(() => new Promise((resolve) => setTimeout(resolve, 100)));
+            expect(pointer()).toBe("400,300");
+            yield* Effect.promise(() =>
+              until(
+                () => videoDials === 3 && videoCloses === 2,
+                "pointer encoder returned after hand back",
+              ),
+            );
+            yield* Effect.promise(() => decodedAfterSwitch());
+            for (const page of [owner, watcher]) {
+              const samples = yield* Effect.promise(() =>
+                page.evaluate(() =>
+                  (document.querySelector("video")?.dataset.handBackFrames ?? "")
+                    .split(";")
+                    .filter(Boolean)
+                    .map((rgb) => rgb.split(",").map(Number)),
+                ),
+              );
+              expect(samples.length).toBeGreaterThanOrEqual(5);
+              expect(
+                samples.filter((rgb) =>
+                  [224, 32, 48].every((value, i) => Math.abs(value - (rgb[i] ?? 0)) < 25),
+                ),
+                "no decoded frame after hand back may show the pre-take-over red screen",
+              ).toEqual([]);
+            }
+            expect(videoPorts).toEqual([7900, 8100, 7900]);
+            const latencies: Array<number> = [];
+            for (const colour of ["#e02030", "#20d040", "#3050e0"]) {
+              const started = performance.now();
+              xvnc.x(`xsetroot -solid '${colour}'`);
+              const expected = [1, 3, 5].map((offset) =>
+                Number.parseInt(colour.slice(offset, offset + 2), 16),
+              );
+              yield* Effect.promise(() =>
+                owner.waitForFunction(
+                  (rgbExpected) => {
+                    const video = document.querySelector("video");
+                    if (video === null) return false;
+                    const canvas = document.createElement("canvas");
+                    canvas.width = 1280;
+                    canvas.height = 800;
+                    const context = canvas.getContext("2d");
+                    if (context === null) return false;
+                    context.drawImage(video, 0, 0);
+                    const rgb = context.getImageData(10, 10, 1, 1).data;
+                    return rgbExpected.every((value, i) => Math.abs(value - (rgb[i] ?? 0)) < 25);
+                  },
+                  expected,
+                  { polling: 10, timeout: 5000 },
+                ),
+              );
+              latencies.push(Math.round(performance.now() - started));
+            }
+            console.log(
+              JSON.stringify({
+                screenRtc: {
+                  width: 1280,
+                  framesIn2s: frames,
+                  fps: frames / 2,
+                  latencyMs: latencies,
+                  udp,
+                  upstreams: videoDials,
+                },
+              }),
+            );
+            yield* Effect.promise(() =>
+              owner.evaluate(() => document.dispatchEvent(new Event("rtc-close"))),
+            );
+            yield* Effect.promise(() => ownerContext.close());
+            expect(videoCloses, "watcher still holds the upstream").toBe(2);
+            // A visibility loss closes the remaining RTC viewer through the same access recheck.
+            server.revoked.add("session:alice");
+            yield* Effect.promise(() =>
+              server.publish(event({ type: "user", userId: "alice", facet: "access" })),
+            );
+            yield* Effect.promise(() =>
+              until(() => videoCloses === 3, "last RTC viewer released the encoder", 15_000),
+            );
+            yield* Effect.promise(() =>
+              expect
+                .poll(() => Effect.runPromise(registry.countOnSession(SESSION, "screen")))
+                .toBe(0),
+            );
+          } finally {
+            yield* Effect.promise(() => ownerContext.close());
+            yield* Effect.promise(() => watcherContext.close());
+          }
+        }),
+      55_000,
+    );
+    it.live(
+      "falls back when RTC is unavailable, or has not connected within five seconds",
+      () =>
+        Effect.gen(function* () {
+          for (const unavailable of [true, false]) {
+            const page = yield* Effect.promise(() => browser.newPage());
+            try {
+              yield* Effect.promise(() =>
+                page.route("http://127.0.0.1/**", async (route) => {
+                  if (route.request().url().endsWith("/screen/rtc")) {
+                    if (unavailable)
+                      await route.fulfill({
+                        status: 503,
+                        contentType: "application/json",
+                        body: '{"_tag":"ScreenRtcUnavailable"}',
+                      });
+                    return;
+                  }
+                  await route.fulfill({
+                    contentType: "text/html",
+                    body: "<video muted autoplay playsinline></video>",
+                  });
+                }),
+              );
+              yield* Effect.promise(() => page.goto("http://127.0.0.1/"));
+              yield* Effect.promise(() => page.addScriptTag({ content: clientScript }));
+              const elapsed = yield* Effect.promise(() =>
+                page.evaluate(
+                  () =>
+                    new Promise<number>((resolve, reject) => {
+                      const video = document.querySelector("video");
+                      if (video === null) {
+                        reject(new Error("missing video"));
+                        return;
+                      }
+                      const began = performance.now();
+                      window.ScreenRtcClient.openScreenRtc(video, "screen-test", {
+                        watching: () => reject(new Error("unexpected video")),
+                        fallback: () => resolve(performance.now() - began),
+                      });
+                    }),
+                ),
+              );
+              if (unavailable) expect(elapsed).toBeLessThan(5000);
+              else expect(elapsed).toBeGreaterThanOrEqual(4900);
+              expect(elapsed).toBeLessThan(6500);
+            } finally {
+              yield* Effect.promise(() => page.close());
+            }
+          }
+        }),
+      20_000,
+    );
   },
 );
