@@ -110,49 +110,53 @@ describe("AcpWire", () => {
     }),
   );
 
-  it.effect("answers a line without jsonrpc 2.0, and an answer carrying both result and error", () =>
-    Effect.gen(function* () {
-      const written = yield* Ref.make("");
-      const encoder = new TextEncoder();
-      const outcome = yield* Effect.gen(function* () {
-        const wire = yield* AcpWire;
-        const asking = yield* wire.request("session/request_permission", {}).pipe(Effect.forkChild);
-        yield* Effect.yieldNow;
-        const messages = yield* Stream.runCollect(wire.inbound);
-        return { messages, answer: yield* Fiber.join(asking) };
-      }).pipe(
-        Effect.provide(
-          wireOver(
-            [
-              encoder.encode(
-                [
-                  '{"id":9,"method":"initialize"}',
-                  '{"jsonrpc":"1.0","id":10,"method":"initialize"}',
-                  '{"jsonrpc":"2.0","id":"mend-1","result":"first","error":{"code":-1,"message":"no"}}',
-                  '{"jsonrpc":"2.0","id":"mend-1","result":"second"}',
-                  "",
-                ].join("\n"),
-              ),
-            ],
-            written,
+  it.effect(
+    "answers a line without jsonrpc 2.0, and an answer carrying both result and error",
+    () =>
+      Effect.gen(function* () {
+        const written = yield* Ref.make("");
+        const encoder = new TextEncoder();
+        const outcome = yield* Effect.gen(function* () {
+          const wire = yield* AcpWire;
+          const asking = yield* wire
+            .request("session/request_permission", {})
+            .pipe(Effect.forkChild);
+          yield* Effect.yieldNow;
+          const messages = yield* Stream.runCollect(wire.inbound);
+          return { messages, answer: yield* Fiber.join(asking) };
+        }).pipe(
+          Effect.provide(
+            wireOver(
+              [
+                encoder.encode(
+                  [
+                    '{"id":9,"method":"initialize"}',
+                    '{"jsonrpc":"1.0","id":10,"method":"initialize"}',
+                    '{"jsonrpc":"2.0","id":"mend-1","result":"first","error":{"code":-1,"message":"no"}}',
+                    '{"jsonrpc":"2.0","id":"mend-1","result":"second"}',
+                    "",
+                  ].join("\n"),
+                ),
+              ],
+              written,
+            ),
           ),
-        ),
-      );
-      // Neither request reached the agent, and the ambiguous answer settled nothing.
-      expect(outcome.messages).toEqual([]);
-      expect(outcome.answer).toBe("second");
-      expect(
-        (yield* Ref.get(written))
-          .trim()
-          .split("\n")
-          .map((line) => JSON.parse(line))
-          .filter((message) => "error" in message),
-      ).toEqual([
-        { jsonrpc: "2.0", id: 9, error: { code: -32600, message: "Invalid request" } },
-        { jsonrpc: "2.0", id: 10, error: { code: -32600, message: "Invalid request" } },
-        { jsonrpc: "2.0", id: "mend-1", error: { code: -32600, message: "Invalid request" } },
-      ]);
-    }),
+        );
+        // Neither request reached the agent, and the ambiguous answer settled nothing.
+        expect(outcome.messages).toEqual([]);
+        expect(outcome.answer).toBe("second");
+        expect(
+          (yield* Ref.get(written))
+            .trim()
+            .split("\n")
+            .map((line) => JSON.parse(line))
+            .filter((message) => "error" in message),
+        ).toEqual([
+          { jsonrpc: "2.0", id: 9, error: { code: -32600, message: "Invalid request" } },
+          { jsonrpc: "2.0", id: 10, error: { code: -32600, message: "Invalid request" } },
+          { jsonrpc: "2.0", id: "mend-1", error: { code: -32600, message: "Invalid request" } },
+        ]);
+      }),
   );
 
   it.effect("answers a line over the size cap, and reads the request after it", () =>

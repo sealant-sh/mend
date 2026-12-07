@@ -10,13 +10,25 @@ import {
   AcpLogin,
   AcpSettings,
   type AcpSettingsShape,
+  CheckoutCapture,
   LoginUnreadable,
   type MendLogin,
   Registry,
   type RegistryRow,
 } from "@mend/acp";
-import { Cause, Effect, Exit, Layer, Logger, Redacted, type Runtime } from "effect";
-import { FetchHttpClient } from "effect/http";
+import {
+  Cause,
+  Effect,
+  Exit,
+  type FileSystem,
+  Layer,
+  Logger,
+  type Path,
+  Redacted,
+  type Runtime,
+} from "effect";
+import { FetchHttpClient, type HttpClient } from "effect/http";
+import type * as Stdio from "effect/Stdio";
 
 import { redactCredentials, shellWord } from "./shared.ts";
 
@@ -101,7 +113,7 @@ export interface AcpBoundary {
   readonly version: string;
 }
 
-const loginOf = (boundary: AcpBoundary): Layer.Layer<AcpLogin> =>
+export const loginOf = (boundary: AcpBoundary): Layer.Layer<AcpLogin> =>
   Layer.succeed(
     AcpLogin,
     AcpLogin.of({
@@ -118,6 +130,48 @@ const loginOf = (boundary: AcpBoundary): Layer.Layer<AcpLogin> =>
       }),
     }),
   );
+
+/** What the `mend acp` process runs on: stdio, HTTP, the file system. */
+export type AcpPlatform = Stdio.Stdio | HttpClient.HttpClient | FileSystem.FileSystem | Path.Path;
+
+/**
+ * The whole `mend acp` process as one layer: the agent with every service it uses, its logs on
+ * stderr so nothing but ACP reaches stdout. The CLI supplies the Node platform, a test its own.
+ */
+export const acpProcessLayer = (input: {
+  readonly settings: AcpSettingsShape;
+  readonly login: Layer.Layer<AcpLogin>;
+  readonly capture: Layer.Layer<CheckoutCapture>;
+  readonly platform: Layer.Layer<AcpPlatform>;
+}): Layer.Layer<AcpAgent> =>
+  AcpAgent.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        Layer.succeed(AcpSettings, input.settings),
+        input.login,
+        input.capture,
+        input.platform,
+      ),
+    ),
+    Layer.provide(Layer.succeed(Logger.LogToStderr, true)),
+  );
+
+/**
+ * The folder is copied in a child `mend acp capture-checkout`, started the way this process was:
+ * git runs under spawnSync, and here it would stop this process reading the tool's messages.
+ */
+const captureOf = (): Layer.Layer<CheckoutCapture> => {
+  const entry = process.argv[1];
+  return entry === undefined
+    ? CheckoutCapture.layerInProcess
+    : CheckoutCapture.layerChild([
+        process.execPath,
+        ...process.execArgv,
+        entry,
+        "acp",
+        "capture-checkout",
+      ]);
+};
 
 /**
  * `mend acp` exits 0 when the tool closes stdin or stops it with a signal: neither is a failure,
@@ -147,19 +201,17 @@ const serve = (
     stateDirectory: acpStateDirectory(),
     version: boundary.version,
   };
-  const MainLayer = AcpAgent.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.succeed(AcpSettings, settings),
-        loginOf(boundary),
-        NodeStdio.layer,
-        FetchHttpClient.layer,
-        NodeFileSystem.layer,
-        NodePath.layer,
-      ),
+  const MainLayer = acpProcessLayer({
+    settings,
+    login: loginOf(boundary),
+    capture: captureOf(),
+    platform: Layer.mergeAll(
+      NodeStdio.layer,
+      FetchHttpClient.layer,
+      NodeFileSystem.layer,
+      NodePath.layer,
     ),
-    Layer.provideMerge(Layer.succeed(Logger.LogToStderr, true)),
-  );
+  });
   const program = Effect.gen(function* () {
     const agent = yield* AcpAgent;
     yield* agent.run;
@@ -168,10 +220,13 @@ const serve = (
       Cause.hasInterruptsOnly(cause) ? Effect.void : Effect.logError("mend acp stopped", cause),
     ),
   );
-  NodeRuntime.runMain(program.pipe(Effect.provide(MainLayer)), {
-    disableErrorReporting: true,
-    teardown: acpTeardown,
-  });
+  NodeRuntime.runMain(
+    program.pipe(Effect.provide(MainLayer), Effect.provideService(Logger.LogToStderr, true)),
+    {
+      disableErrorReporting: true,
+      teardown: acpTeardown,
+    },
+  );
 };
 
 const sessionLine = (row: RegistryRow): string =>

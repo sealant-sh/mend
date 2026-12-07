@@ -14,6 +14,7 @@ import type { Stdio } from "effect/Stdio";
 
 import type { SessionBridge } from "./bridge.ts";
 import { Bridges } from "./bridges.ts";
+import type { CheckoutCapture } from "./capture.ts";
 import { MendApi } from "./mend-api.ts";
 import {
   ACP_PROTOCOL_VERSION,
@@ -242,12 +243,18 @@ export class AcpAgent extends Context.Service<
 
   /**
    * The agent with every service of `mend acp` provided: what the CLI runs. Stdio, HTTP, the file
-   * system, the login and the settings are the CLI's to supply.
+   * system, the login, the settings and the checkout capture are the CLI's to supply.
    */
   static readonly layer: Layer.Layer<
     AcpAgent,
     never,
-    AcpLogin | AcpSettings | Stdio | HttpClient.HttpClient | FileSystem.FileSystem | Path.Path
+    | AcpLogin
+    | AcpSettings
+    | Stdio
+    | HttpClient.HttpClient
+    | FileSystem.FileSystem
+    | Path.Path
+    | CheckoutCapture
   > = AcpAgent.layerNoDeps.pipe(
     Layer.provide(Layer.mergeAll(Bridges.layer, MendApi.layer, AcpWire.layer)),
   );

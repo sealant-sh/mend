@@ -146,7 +146,8 @@ export const incomingOf = (line: string): Incoming => {
   if (id !== null && hasResult !== hasError) {
     if (hasResult) return { _tag: "Response", id, result: envelope.result, error: null };
     const error = decodeRpcError(envelope.error);
-    if (error._tag === "Some") return { _tag: "Response", id, result: undefined, error: error.value };
+    if (error._tag === "Some")
+      return { _tag: "Response", id, result: undefined, error: error.value };
   }
   return { _tag: "Malformed", id, code: RpcCode.invalidRequest };
 };

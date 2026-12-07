@@ -16,8 +16,9 @@ import {
   type AgentTurnStatus,
   HarnessModel,
   HarnessModelCatalog,
+  type TurnSelection,
 } from "@mend/domain/workbench";
-import { Context, Effect, Layer, PubSub, Ref, Stream } from "effect";
+import { Context, Deferred, Effect, Layer, PubSub, Ref, Stream } from "effect";
 
 import {
   type ConversationLaunch,
@@ -25,6 +26,7 @@ import {
   type MendApiShape,
   MendAuthRequired,
   MendRefused,
+  MendUnreachable,
   type SessionFacts,
   type TurnFacts,
 } from "../../src/mend-api.ts";
@@ -55,6 +57,10 @@ interface State {
   seq: number;
   /** How long an interrupt takes to be accepted. */
   interruptDelay: number;
+  /** Sends Mend takes but whose answer is lost on the way back. */
+  lostAnswers: number;
+  /** Held until a test opens it: the handoff in flight. */
+  handoffGate: Deferred.Deferred<void> | null;
 }
 
 const PROCESS = SessionProcessId.make("process-1");
@@ -70,8 +76,17 @@ export interface MendMemoryControl {
   /** A turn someone else sent (the phone), recorded as Mend would. */
   readonly addTurn: (
     sessionId: string,
-    turn: { readonly id: string; readonly input: string; readonly status: AgentTurnStatus },
+    turn: {
+      readonly id: string;
+      readonly input: string;
+      readonly status: AgentTurnStatus;
+      readonly selection?: TurnSelection | null;
+    },
   ) => Effect.Effect<void>;
+  /** The next `count` sends are taken, but their answers never arrive. */
+  readonly loseAnswers: (count: number) => Effect.Effect<void>;
+  /** Hold every handoff until `gate` opens; null lets them through. */
+  readonly holdHandoffs: (gate: Deferred.Deferred<void> | null) => Effect.Effect<void>;
   readonly setTurn: (
     turnId: string,
     status: AgentTurnStatus,
@@ -150,6 +165,8 @@ const makeMemory = Effect.gen(function* () {
     calls: [],
     seq: 0,
     interruptDelay: 0,
+    lostAnswers: 0,
+    handoffGate: null,
   });
   const events = yield* PubSub.unbounded<{
     readonly sessionId: string;
@@ -180,6 +197,7 @@ const makeMemory = Effect.gen(function* () {
         status: turn.status,
         error: null,
         createdAt: new Date(AT.getTime() + list.length * 60_000),
+        selection: turn.selection ?? null,
       });
     });
 
@@ -304,6 +322,8 @@ const makeMemory = Effect.gen(function* () {
         });
       }),
     setInterruptDelay: (millis) => update((current) => void (current.interruptDelay = millis)),
+    loseAnswers: (count) => update((current) => void (current.lostAnswers = count)),
+    holdHandoffs: (gate) => update((current) => void (current.handoffGate = gate)),
     emit,
   };
 
@@ -329,6 +349,8 @@ const makeMemory = Effect.gen(function* () {
     handOff: (projectId, harness) =>
       Effect.gen(function* () {
         yield* signedIn;
+        const gate = (yield* read).handoffGate;
+        if (gate !== null) yield* Deferred.await(gate);
         yield* record({ _tag: "handOff", projectId, harness });
         handoffs += 1;
         const session: SessionFacts = {
@@ -339,6 +361,7 @@ const makeMemory = Effect.gen(function* () {
           mode: null,
           label: null,
           updatedAt: AT,
+          launchPermission: null,
         };
         yield* control.addSession(session);
         return {
@@ -354,7 +377,11 @@ const makeMemory = Effect.gen(function* () {
         yield* update((current) => {
           const session = current.sessions.get(sessionId);
           if (session !== undefined)
-            current.sessions.set(sessionId, { ...session, mode: "conversation" });
+            current.sessions.set(sessionId, {
+              ...session,
+              mode: "conversation",
+              launchPermission: launch.permissionMode ?? "bypass",
+            });
         });
       }),
     session: (sessionId) =>
@@ -374,12 +401,29 @@ const makeMemory = Effect.gen(function* () {
           interactionMode: message.selection?.interactionMode,
           permissionMode: message.selection?.permissionMode,
         });
+        // Keyed as Mend keys it: the same message id is the same turn, sent once.
         const id = `turn-${message.clientMessageId ?? "x"}`;
-        yield* addTurn(sessionId, { id, input: message.input, status: "queued" });
+        const known = turnsOf(yield* read, sessionId).some((candidate) => candidate.id === id);
+        if (!known) {
+          yield* addTurn(sessionId, {
+            id,
+            input: message.input,
+            status: "queued",
+            selection: message.selection ?? null,
+          });
+        }
         const current = yield* read;
         const turn = turnsOf(current, sessionId).find((candidate) => candidate.id === id);
         if (turn === undefined) return yield* Effect.die("turn not recorded");
-        yield* PubSub.publish(sent, turn);
+        if (!known) yield* PubSub.publish(sent, turn);
+        if (current.lostAnswers > 0) {
+          current.lostAnswers -= 1;
+          return yield* new MendUnreachable({
+            operation: "message",
+            message: "Mend did not answer",
+            cause: null,
+          });
+        }
         return turn;
       }),
     interruptTurn: (turnId) =>

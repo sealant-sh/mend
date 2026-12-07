@@ -5,7 +5,8 @@
   "description": "mend acp: a Mend session as an Agent Client Protocol agent, over stdin and stdout",
   "type": "module",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./capture": "./src/capture.ts"
   },
   "scripts": {
     "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware . --no-error-on-unmatched-pattern",

@@ -16,9 +16,12 @@ import type {
   ConversationTurn,
   HarnessModelCatalog,
   Project,
+  PermissionMode,
   Session,
   SessionMessageResult,
+  SessionProcess,
 } from "@mend/domain/workbench";
+import { lastPermissionMode } from "@mend/domain/workbench";
 import {
   Context,
   Duration,
@@ -70,6 +73,11 @@ export interface SessionFacts {
   readonly mode: "conversation" | "terminal" | null;
   readonly label: string | null;
   readonly updatedAt: Date;
+  /**
+   * The permission mode the session's newest agent launched with; null when no agent says, or
+   * when read from a list that carries no processes.
+   */
+  readonly launchPermission: PermissionMode | null;
 }
 
 /** What a handoff made. */
@@ -84,10 +92,13 @@ export interface HandoffFacts {
 /** What `mend acp` reads of a turn. */
 export type TurnFacts = Pick<
   ConversationTurn,
-  "id" | "ordinal" | "origin" | "input" | "status" | "error" | "createdAt"
+  "id" | "ordinal" | "origin" | "input" | "status" | "error" | "createdAt" | "selection"
 >;
 
-const sessionFactsOf = (session: Session): SessionFacts => ({
+const sessionFactsOf = (
+  session: Session,
+  processes: ReadonlyArray<SessionProcess> = [],
+): SessionFacts => ({
   id: session.id,
   worktreeId: session.worktreeId,
   baseSha: session.baseSha,
@@ -95,6 +106,7 @@ const sessionFactsOf = (session: Session): SessionFacts => ({
   mode: session.mode ?? null,
   label: session.label,
   updatedAt: session.updatedAt,
+  launchPermission: lastPermissionMode(processes) ?? null,
 });
 
 /** What a launch in conversation mode takes beside the session: no prompt, see `Bridges`. */
@@ -328,7 +340,7 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
       projectSessions: (projectId) =>
         call("project detail", (client) =>
           client.projects.detail({ params: { id: projectId }, query: {} }),
-        ).pipe(Effect.map((detail) => detail.sessions.map(sessionFactsOf))),
+        ).pipe(Effect.map((detail) => detail.sessions.map((session) => sessionFactsOf(session)))),
       handoffTerms: (projectId) =>
         call("handoff terms", (client) => client.handoffs.terms({ params: { id: projectId } })),
       handOff: (projectId, harness, bundle) =>
@@ -365,7 +377,7 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
       session: (sessionId) =>
         call("session", (client) =>
           client.sessions.detail({ params: { id: sessionId }, query: { resources: "omit" } }),
-        ).pipe(Effect.map((detail) => sessionFactsOf(detail.session))),
+        ).pipe(Effect.map((detail) => sessionFactsOf(detail.session, detail.processes))),
       sendTurn: (sessionId, message) =>
         call("message", (client) =>
           client.sessions.sendMessage({ params: { id: sessionId }, payload: message }),

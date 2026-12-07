@@ -6726,6 +6726,12 @@ const main = async () => {
   }
   if (command === "help") return helpCommand(rest);
   // ACP on stdin and stdout: dispatched before anything else here can write to stdout.
+  if (command === "acp" && rest[0] === "capture-checkout") {
+    // The child a running `mend acp` copies the folder in: never a command a person types.
+    const { acpCaptureCommand } = await import("./acp-capture.ts");
+    process.exitCode = await acpCaptureCommand();
+    return;
+  }
   if (command === "acp") {
     // Loaded only here: the rest of the CLI never pays for Effect's platform modules.
     const { acpCommand } = await import("./acp-command.ts");

@@ -10,3 +10,9 @@ export {
   LoginUnreadable,
   type MendLogin,
 } from "./settings.ts";
+export {
+  CaptureRefused,
+  CheckoutCapture,
+  captureChildMain,
+  type CapturedBundle,
+} from "./capture.ts";

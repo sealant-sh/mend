@@ -4,6 +4,7 @@ import {
   Clock,
   Context,
   Effect,
+  Exit,
   type FileSystem,
   Layer,
   Option,
@@ -23,6 +24,7 @@ import {
   rpcOf,
   type SessionBridge,
 } from "./bridge.ts";
+import type { CheckoutCapture } from "./capture.ts";
 import { DEFAULT_CHOICE } from "./choice.ts";
 import { FolderHandoff } from "./folder.ts";
 import { MendApi } from "./mend-api.ts";
@@ -78,10 +80,10 @@ const make: Effect.Effect<
       return all.find((catalog) => catalog.harness === harness);
     });
 
-  const bridgeFor = (localId: string, cwd: string, harness: string, createdAt: string) =>
+  /** A bridge in a scope of its own, so one that never attached goes without a trace. */
+  const build = (localId: string, cwd: string, harness: string, createdAt: string) =>
     Effect.gen(function* () {
-      const held = bridges.get(localId);
-      if (held !== undefined) return held;
+      const own = yield* Scope.fork(scope);
       const bridge = yield* makeBridge(
         {
           wire,
@@ -96,7 +98,35 @@ const make: Effect.Effect<
           now: Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toISOString())),
         },
         { localId, cwd, harness, choice: DEFAULT_CHOICE, createdAt },
-      ).pipe(Effect.provideService(Scope.Scope, scope));
+      ).pipe(Effect.provideService(Scope.Scope, own));
+      return { bridge, own };
+    });
+
+  /**
+   * The bridge for `localId`, attached by `attach`. A new one joins the map only once attached:
+   * a load that failed leaves nothing a later prompt could find.
+   */
+  const attachedBridge = (
+    localId: string,
+    cwd: string,
+    harness: string,
+    createdAt: string,
+    attach: (bridge: SessionBridge) => Effect.Effect<void, RpcFailure>,
+  ) =>
+    Effect.gen(function* () {
+      const held = bridges.get(localId);
+      if (held !== undefined) {
+        yield* attach(held);
+        return held;
+      }
+      const { bridge, own } = yield* build(localId, cwd, harness, createdAt);
+      yield* attach(bridge).pipe(Effect.onError(() => Scope.close(own, Exit.void)));
+      // Another load of the same session attached first: keep that one.
+      const raced = bridges.get(localId);
+      if (raced !== undefined) {
+        yield* Scope.close(own, Exit.void);
+        return raced;
+      }
       bridges.set(localId, bridge);
       return bridge;
     });
@@ -113,17 +143,16 @@ const make: Effect.Effect<
       const row = rowOfThread(rows, { server: yield* server, cwd, threadId });
       if (row !== undefined && row.sessionId !== null) {
         // The thread already has a Mend session in this folder: never hand it off twice.
-        const bridge = yield* bridgeFor(row.localId, cwd, row.harness, row.createdAt);
-        yield* bridge.attach(SessionId.make(row.sessionId), "joined", false);
-        return bridge;
+        const sessionId = SessionId.make(row.sessionId);
+        return yield* attachedBridge(row.localId, cwd, row.harness, row.createdAt, (bridge) =>
+          bridge.attach(sessionId, "joined", false),
+        );
       }
     }
-    return yield* bridgeFor(
-      `${LOCAL_PREFIX}${crypto.randomUUID()}`,
-      cwd,
-      settings.harness,
-      createdAt,
-    );
+    const localId = `${LOCAL_PREFIX}${crypto.randomUUID()}`;
+    const { bridge } = yield* build(localId, cwd, settings.harness, createdAt);
+    bridges.set(localId, bridge);
+    return bridge;
   });
 
   const open = Effect.fn("Bridges.open")(function* (
@@ -138,14 +167,13 @@ const make: Effect.Effect<
       return yield* unknownSession(sessionId);
     const mendSession =
       Option.isSome(row) && row.value.sessionId !== null ? row.value.sessionId : sessionId;
-    const bridge = yield* bridgeFor(
+    return yield* attachedBridge(
       sessionId,
       cwd,
       Option.isSome(row) ? row.value.harness : settings.harness,
       Option.isSome(row) ? row.value.createdAt : yield* nowIso,
+      (bridge) => bridge.attach(SessionId.make(mendSession), how, how === "loaded"),
     );
-    yield* bridge.attach(SessionId.make(mendSession), how, how === "loaded");
-    return bridge;
   });
 
   const get = (sessionId: string) =>
@@ -230,11 +258,20 @@ export class Bridges extends Context.Service<
     AcpLogin | AcpSettings | AcpWire | MendApi | FolderHandoff | Registry
   > = Layer.effect(Bridges, make);
 
-  /** Its own services provided; the CLI supplies stdio, HTTP, the file system and the login. */
+  /**
+   * Its own services provided; the CLI supplies stdio, HTTP, the file system, the login and the
+   * checkout capture.
+   */
   static readonly layer: Layer.Layer<
     Bridges,
     never,
-    AcpLogin | AcpSettings | Stdio | HttpClient.HttpClient | FileSystem.FileSystem | Path.Path
+    | AcpLogin
+    | AcpSettings
+    | Stdio
+    | HttpClient.HttpClient
+    | FileSystem.FileSystem
+    | Path.Path
+    | CheckoutCapture
   > = Bridges.layerNoDeps.pipe(
     Layer.provide(
       Layer.mergeAll(FolderHandoff.layer, Registry.layer, MendApi.layer, AcpWire.layer),

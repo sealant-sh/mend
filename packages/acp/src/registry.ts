@@ -78,11 +78,16 @@ const make: Effect.Effect<
   const put = Effect.fn("Registry.put")(function* (row: RegistryRow) {
     const file = yield* fileOf(row.localId);
     // Rows name this machine's sessions and folders: only their owner reads them.
-    yield* fs.makeDirectory(directory, { recursive: true, mode: PRIVATE_DIRECTORY }).pipe(
-      Effect.andThen(fs.chmod(directory, PRIVATE_DIRECTORY)),
-      Effect.mapError(failed("create its folder")),
+    yield* fs
+      .makeDirectory(directory, { recursive: true, mode: PRIVATE_DIRECTORY })
+      .pipe(
+        Effect.andThen(fs.chmod(directory, PRIVATE_DIRECTORY)),
+        Effect.mapError(failed("create its folder")),
+      );
+    const temporary = paths.join(
+      directory,
+      `.${row.localId}.${process.pid}.${crypto.randomUUID()}.tmp`,
     );
-    const temporary = paths.join(directory, `.${row.localId}.${process.pid}.${crypto.randomUUID()}.tmp`);
     // `wx`: a temporary file is this writer's alone, never one another writer left.
     yield* fs
       .writeFileString(

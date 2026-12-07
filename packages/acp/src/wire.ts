@@ -62,12 +62,17 @@ const make: Effect.Effect<AcpWire["Service"], never, Stdio | Scope.Scope> = Effe
       Effect.tapCause((cause) =>
         Cause.hasInterruptsOnly(cause)
           ? Effect.void
-          : Effect.logError("mend acp could not write to stdout · closing the connection", cause).pipe(
+          : Effect.logError(
+              "mend acp could not write to stdout · closing the connection",
+              cause,
+            ).pipe(
               Effect.andThen(
                 Effect.suspend(() => {
                   writing = false;
                   // Nothing reads the queue now: a send waiting on it ends with it.
-                  return Queue.shutdown(lines).pipe(Effect.andThen(Deferred.succeed(broken, undefined)));
+                  return Queue.shutdown(lines).pipe(
+                    Effect.andThen(Deferred.succeed(broken, undefined)),
+                  );
                 }),
               ),
             ),
@@ -86,7 +91,9 @@ const make: Effect.Effect<AcpWire["Service"], never, Stdio | Scope.Scope> = Effe
     const send = (message: Readonly<Record<string, unknown>>): Effect.Effect<void> =>
       Effect.suspend(() =>
         writing
-          ? Queue.offer(lines, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`).pipe(Effect.asVoid)
+          ? Queue.offer(lines, `${JSON.stringify({ jsonrpc: "2.0", ...message })}\n`).pipe(
+              Effect.asVoid,
+            )
           : Effect.void,
       );
 

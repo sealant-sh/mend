@@ -7,6 +7,7 @@ import {
   type EffortLevel,
   type HarnessModelCatalog,
   isSelectableHarness,
+  type PermissionMode,
   type TurnSelection,
 } from "@mend/domain/workbench";
 
@@ -137,3 +138,27 @@ export const selectionOf = (harness: string, choice: Choice): TurnSelection | nu
         permissionMode: choice.approvals,
       }
     : null;
+
+/**
+ * The choice a session reopened in a tool starts with: the model, thinking and permission mode
+ * its newest turn ran with, so a reload never turns "Ask before acting" off behind the person's
+ * back. A turn that predates per-turn permission ran with its agent's launch mode. The mode is
+ * not carried over: a plan is asked for, turn by turn.
+ */
+export const choiceOfSession = (
+  turns: ReadonlyArray<{ readonly ordinal: number; readonly selection: TurnSelection | null }>,
+  launchPermission: PermissionMode | null,
+): Choice => {
+  const newest = turns
+    .filter((turn) => turn.selection !== null)
+    .reduce<{ readonly ordinal: number; readonly selection: TurnSelection | null } | undefined>(
+      (latest, turn) => (latest === undefined || turn.ordinal > latest.ordinal ? turn : latest),
+      undefined,
+    )?.selection;
+  return {
+    model: newest?.model ?? null,
+    effort: newest?.effort ?? null,
+    mode: "default",
+    approvals: newest?.permissionMode ?? launchPermission ?? DEFAULT_CHOICE.approvals,
+  };
+};

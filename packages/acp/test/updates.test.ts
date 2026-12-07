@@ -23,6 +23,14 @@ describe("toFolder", () => {
     );
     expect(toFolder("/tmp/scratch.txt", "/home/a/app")).toBe("/tmp/scratch.txt");
   });
+
+  it("leaves a path that climbs out of the working directory as written", () => {
+    expect(toFolder("/workspace/repo/../../etc/passwd", "/home/a/app")).toBe(
+      "/workspace/repo/../../etc/passwd",
+    );
+    expect(toFolder("../secrets.env", "/home/a/app")).toBe("../secrets.env");
+    expect(toFolder("src/../b.ts", "/home/a/app")).toBe("/home/a/app/b.ts");
+  });
 });
 
 describe("itemView", () => {

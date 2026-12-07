@@ -6,7 +6,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { SessionId } from "@mend/domain";
-import { Effect, Fiber, Layer, Schema, Stream } from "effect";
+import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
 import { AcpAgent } from "../src/agent.ts";
@@ -36,7 +36,7 @@ const FolderFake: Layer.Layer<FolderHandoff, never, MendApi> = Layer.effect(
                 ? Effect.die("the memory Mend has one project")
                 : Effect.succeed({
                     checkout: {
-                      top: cwd,
+                      top: cwd.startsWith(`${FOLDER}/`) ? FOLDER : cwd,
                       gitDir: `${cwd}/.git`,
                       commonDir: `${cwd}/.git`,
                       originUrl: null,
@@ -48,6 +48,8 @@ const FolderFake: Layer.Layer<FolderHandoff, never, MendApi> = Layer.effect(
         mend
           .handOff(folder.project.id, harness, new Uint8Array())
           .pipe(Effect.map((received) => ({ ...received, leftOut: [] }))),
+      // `/home/a/app/web` is a subfolder of the checkout at `/home/a/app`.
+      rootOf: (cwd) => Effect.succeed(cwd.startsWith(`${FOLDER}/`) ? FOLDER : cwd),
     });
   }),
 );
@@ -518,6 +520,7 @@ describe("mend acp", () => {
         mode: "conversation",
         label: "From the phone",
         updatedAt: new Date("2026-12-07T09:00:00.000Z"),
+        launchPermission: null,
       });
       yield* mend.addTurn(sessionId, { id: "t1", input: "First ask", status: "completed" });
       yield* mend.addTurn(sessionId, { id: "t2", input: "Second ask", status: "completed" });
@@ -583,6 +586,7 @@ describe("mend acp", () => {
         mode: "conversation",
         label: null,
         updatedAt: new Date(),
+        launchPermission: null,
       });
       yield* mend.addTurn(sessionId, { id: "old", input: "Old ask", status: "completed" });
       yield* mend.putItem(sessionId, {
@@ -649,6 +653,7 @@ describe("mend acp", () => {
         mode: "conversation",
         label: "Phone work",
         updatedAt: new Date("2026-12-07T08:00:00.000Z"),
+        launchPermission: null,
       });
       yield* mend.addSession({
         id: SessionId.make("term"),
@@ -658,6 +663,7 @@ describe("mend acp", () => {
         mode: "terminal",
         label: null,
         updatedAt: new Date(),
+        launchPermission: null,
       });
       const byFolder = yield* client.request("session/list", { cwd: FOLDER });
       expect(resultOf(byFolder.answer)["sessions"]).toEqual([
@@ -738,5 +744,262 @@ describe("mend acp", () => {
         yield* client.close;
         yield* Fiber.join(running);
       }).pipe(Effect.provide(Plain)),
+  );
+  it.effect(
+    "keeps a reopened session's model and Ask before acting until the person changes them",
+    () =>
+      Effect.gen(function* () {
+        const client = yield* TestClient;
+        const mend = yield* MendMemory;
+        const agent = yield* AcpAgent;
+        yield* agent.run.pipe(Effect.forkScoped);
+        yield* client.request("initialize", { protocolVersion: 1 });
+        const sessionId = "asks-first";
+        yield* mend.addSession({
+          id: SessionId.make(sessionId),
+          worktreeId: null,
+          baseSha: "0".repeat(40),
+          harness: "codex",
+          mode: "conversation",
+          label: null,
+          updatedAt: new Date(),
+          launchPermission: "ask",
+        });
+        yield* mend.addTurn(sessionId, {
+          id: "t1",
+          input: "Careful now",
+          status: "completed",
+          selection: {
+            harness: "codex",
+            model: "gpt-6.1-sol",
+            effort: "high",
+            interactionMode: "default",
+            permissionMode: "ask",
+          },
+        });
+        const { answer } = yield* client.request("session/load", {
+          sessionId,
+          cwd: FOLDER,
+          mcpServers: [],
+        });
+        expect(resultOf(answer)["configOptions"]).toEqual(
+          expect.arrayContaining([
+            expect.objectContaining({ id: "approvals", currentValue: "ask" }),
+            expect.objectContaining({ id: "model", currentValue: "gpt-6.1-sol" }),
+            expect.objectContaining({ id: "thought_level", currentValue: "high" }),
+          ]),
+        );
+        const prompting = yield* client
+          .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go on" }] })
+          .pipe(Effect.forkScoped);
+        const turn = yield* mend.nextTurn;
+        yield* mend.setTurn(turn.id, "completed");
+        yield* Fiber.join(prompting);
+        expect((yield* mend.calls).find((call) => call._tag === "sendTurn")).toMatchObject({
+          input: "Go on",
+          permissionMode: "ask",
+        });
+      }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect(
+    "stops a start cancelled during the handoff before the agent, and runs the next prompt after it",
+    () =>
+      Effect.gen(function* () {
+        const client = yield* TestClient;
+        const mend = yield* MendMemory;
+        const sessionId = yield* opened;
+        const gate = yield* Deferred.make<void>();
+        yield* mend.holdHandoffs(gate);
+        const firstId = yield* client.start("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: "First" }],
+        });
+        yield* client.until((message) =>
+          JSON.stringify(message).includes("Copying this folder's branch"),
+        );
+        yield* client.send({ method: "session/cancel", params: { sessionId } });
+        const { message: first } = yield* client.until((message) => message["id"] === firstId);
+        expect(resultOf(first)).toEqual({ stopReason: "cancelled" });
+        // Sent while the cancelled start still hands off: it waits, and never hands off again.
+        const secondId = yield* client.start("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: "Second" }],
+        });
+        yield* Effect.yieldNow;
+        expect((yield* mend.calls).map((call) => call._tag)).toEqual([]);
+        yield* Deferred.succeed(gate, undefined);
+        const turn = yield* mend.nextTurn;
+        yield* mend.setTurn(turn.id, "completed");
+        const { message: second } = yield* client.until((message) => message["id"] === secondId);
+        expect(resultOf(second)).toEqual({ stopReason: "end_turn" });
+        const calls = yield* mend.calls;
+        expect(calls.map((call) => call._tag)).toEqual(["handOff", "launch", "sendTurn"]);
+        expect(calls.find((call) => call._tag === "sendTurn")).toMatchObject({ input: "Second" });
+      }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("replays the whole conversation on every load", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const agent = yield* AcpAgent;
+      yield* agent.run.pipe(Effect.forkScoped);
+      yield* client.request("initialize", { protocolVersion: 1 });
+      const sessionId = "loaded-twice";
+      yield* mend.addSession({
+        id: SessionId.make(sessionId),
+        worktreeId: null,
+        baseSha: "0".repeat(40),
+        harness: "codex",
+        mode: "conversation",
+        label: null,
+        updatedAt: new Date(),
+        launchPermission: null,
+      });
+      yield* mend.addTurn(sessionId, { id: "t1", input: "Ask", status: "completed" });
+      yield* mend.putItem(sessionId, {
+        id: "m1",
+        turnId: "t1",
+        kind: "assistant-message",
+        status: "completed",
+        text: "Answer",
+        stream: false,
+      });
+      const load = { sessionId, cwd: FOLDER, mcpServers: [] };
+      const first = yield* client.request("session/load", load);
+      const second = yield* client.request("session/load", load);
+      const shape = (before: ReadonlyArray<Written>) =>
+        updatesIn(before).map((update) => [update["sessionUpdate"], chunkText(update["content"])]);
+      expect(shape(first.before)).toEqual([
+        ["user_message_chunk", "Ask"],
+        ["agent_message_chunk", "Answer"],
+      ]);
+      expect(shape(second.before)).toEqual(shape(first.before));
+    }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("keeps no session a failed load named", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const agent = yield* AcpAgent;
+      yield* agent.run.pipe(Effect.forkScoped);
+      yield* client.request("initialize", { protocolVersion: 1 });
+      const load = yield* client.request("session/load", {
+        sessionId: "no-such-session",
+        cwd: FOLDER,
+        mcpServers: [],
+      });
+      expect(errorOf(load.answer).code).toBe(-32002);
+      const prompt = yield* client.request("session/prompt", {
+        sessionId: "no-such-session",
+        prompt: [{ type: "text", text: "Go" }],
+      });
+      expect(errorOf(prompt.answer).code).toBe(-32002);
+    }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("keeps a question the tool dismissed open in Mend, and says where to answer it", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const sessionId = yield* opened;
+      const promptId = yield* client.start("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "Go" }],
+      });
+      const turn = yield* mend.nextTurn;
+      yield* mend.ask(turn.sessionId, {
+        id: "req-4",
+        turnId: turn.id,
+        kind: "user-input",
+        questions: [
+          {
+            id: "q1",
+            header: null,
+            question: "Which database?",
+            multiSelect: false,
+            options: [
+              { label: "Postgres", description: null },
+              { label: "SQLite", description: null },
+            ],
+          },
+        ],
+      });
+      const { message: asked } = yield* client.until(
+        (message) => message["method"] === "session/request_permission",
+      );
+      yield* client.send({ id: asked["id"], result: { outcome: { outcome: "cancelled" } } });
+      const { message: told } = yield* client.until(
+        (message) => updatesIn([message])[0]?.["sessionUpdate"] === "agent_message_chunk",
+      );
+      expect(chunkText(updatesIn([told])[0]?.["content"])).toContain(
+        `The agent is still asking: Which database?. Answer it in Mend: http://mend.test/sessions/${turn.sessionId}`,
+      );
+      // Answered in Mend later, the tool's call for it closes.
+      yield* mend.answerElsewhere(turn.sessionId, "req-4");
+      yield* client.until(
+        (message) =>
+          updatesIn([message])[0]?.["toolCallId"] === "request:req-4" &&
+          updatesIn([message])[0]?.["status"] === "completed",
+      );
+      yield* mend.setTurn(turn.id, "completed");
+      yield* client.until((message) => message["id"] === promptId);
+      expect((yield* mend.calls).filter((call) => call._tag === "respond")).toEqual([]);
+    }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("puts an edit at its place in the checkout when the tool opened a subfolder", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const agent = yield* AcpAgent;
+      yield* agent.run.pipe(Effect.forkScoped);
+      yield* client.request("initialize", { protocolVersion: 1 });
+      const created = yield* client.request("session/new", {
+        cwd: `${FOLDER}/web`,
+        mcpServers: [],
+      });
+      const sessionId = String(resultOf(created.answer)["sessionId"]);
+      const prompting = yield* client
+        .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Edit" }] })
+        .pipe(Effect.forkScoped);
+      const turn = yield* mend.nextTurn;
+      yield* mend.putItem(turn.sessionId, {
+        turnId: turn.id,
+        id: "edit",
+        kind: "file-change",
+        status: "completed",
+        data: {
+          type: "fileChange",
+          changes: [{ path: "/workspace/repo/src/a.ts", kind: { type: "update" }, diff: "" }],
+        },
+      });
+      yield* mend.setTurn(turn.id, "completed");
+      const { before } = yield* Fiber.join(prompting);
+      expect(updatesIn(before).find((update) => update["toolCallId"] === "edit")).toMatchObject({
+        locations: [{ path: `${FOLDER}/src/a.ts` }],
+      });
+    }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("sends a prompt again under the same key when Mend took it but did not answer", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const sessionId = yield* opened;
+      yield* mend.loseAnswers(1);
+      const prompting = yield* client
+        .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Once" }] })
+        .pipe(Effect.forkScoped);
+      const turn = yield* mend.nextTurn;
+      yield* TestClock.adjust("1 second");
+      yield* mend.setTurn(turn.id, "completed");
+      const { answer } = yield* Fiber.join(prompting);
+      expect(resultOf(answer)).toEqual({ stopReason: "end_turn" });
+      const sent = (yield* mend.calls).filter((call) => call._tag === "sendTurn");
+      expect(sent).toHaveLength(2);
+      expect(new Set(sent.map((call) => call.clientMessageId)).size).toBe(1);
+    }).pipe(Effect.provide(Plain)),
   );
 });

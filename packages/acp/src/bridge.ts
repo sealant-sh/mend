@@ -17,10 +17,16 @@ import {
 } from "effect";
 
 import { makeApprovals } from "./approvals.ts";
-import { type Choice, configOptionsOf, selectionOf, withConfigValue } from "./choice.ts";
+import {
+  type Choice,
+  choiceOfSession,
+  configOptionsOf,
+  selectionOf,
+  withConfigValue,
+} from "./choice.ts";
 import { makeConversationView } from "./conversation-view.ts";
 import type { FolderHandoff } from "./folder.ts";
-import type { MendApi, MendError } from "./mend-api.ts";
+import type { MendApi, MendError, TurnFacts } from "./mend-api.ts";
 import { promptTextOf } from "./prompt-text.ts";
 import {
   type ConfigOption,
@@ -35,6 +41,7 @@ import {
 } from "./protocol.ts";
 import type { Registry, RegistryRow } from "./registry.ts";
 import type { AcpSettingsShape } from "./settings.ts";
+import { makeStartTool, type StartHolder } from "./start-tool.ts";
 import type { AcpWire } from "./wire.ts";
 
 /** What a turn that failed answers its prompt with: Mend's words for the failure. */
@@ -117,16 +124,19 @@ export interface SessionBridge {
 }
 
 /** A prompt in flight. */
-interface Active {
+interface Active extends StartHolder {
   turnId: AgentTurnId | null;
   cancelRequested: boolean;
-  startToolOpen: boolean;
+  /** Minted once for the prompt: every send of it, retries included, is the same turn to Mend. */
+  readonly clientMessageId: string;
   readonly cancelled: Deferred.Deferred<void>;
   readonly done: Deferred.Deferred<StopReason, RpcFailure>;
 }
 
 /** How long a cancel waits for Mend to take the interrupt: bb kills the agent 4 s after a stop. */
 const INTERRUPT_WITHIN = Duration.millis(2_500);
+/** How many times a prompt is sent again when Mend did not answer: the same key each time. */
+const SEND_RETRIES = 2;
 /** How often a prompt reads its turn when the stream says nothing. */
 const TURN_POLL = Duration.seconds(5);
 /** Items per page of the change feed (`ITEM_PAGE_SIZE` of `@mend/agent-conversation`). */
@@ -149,6 +159,23 @@ export const rpcOf = (
   }
 };
 
+/** Every item of a session, a page of the change feed at a time. */
+const readItems = (
+  mend: MendApi["Service"],
+  sessionId: SessionId,
+): Effect.Effect<ReadonlyArray<AgentItem>, MendError> =>
+  Effect.gen(function* () {
+    const items = new Map<string, AgentItem>();
+    let after = 0;
+    for (;;) {
+      const page = yield* mend.items(sessionId, after, ITEM_PAGE);
+      for (const item of page) items.set(item.id, item);
+      const next = page.reduce((latest, item) => Math.max(latest, item.seq), after);
+      if (page.length < ITEM_PAGE || next <= after) return [...items.values()];
+      after = next;
+    }
+  });
+
 export const makeBridge = (
   deps: BridgeDeps,
   init: {
@@ -168,9 +195,27 @@ export const makeBridge = (
     let attached: Attached | null = null;
     let choice = init.choice;
     let active: Active | null = null;
+    // False once a start stopped between the handoff and the agent: the next prompt launches it.
+    let launched = true;
+    // The latest prompt's way to Mend: settled once its turn is sent, or it stopped short.
+    let dispatching: Deferred.Deferred<void> | null = null;
     let following = false;
     let sessionUrl = "";
+    // The checkout's top: the session's working directory mirrors it, whatever subfolder `cwd` is.
+    let root: string | null = null;
     let view = makeConversationView({ folder: cwd, sessionUrl });
+
+    const rootOfCwd = Effect.suspend(() =>
+      root !== null
+        ? Effect.succeed(root)
+        : folder.rootOf(cwd).pipe(
+            Effect.tap((top) =>
+              Effect.sync(() => {
+                root = top;
+              }),
+            ),
+          ),
+    );
 
     const send = (update: SessionUpdate) =>
       wire.notify("session/update", { sessionId: localId, update });
@@ -222,26 +267,17 @@ export const makeBridge = (
         ),
       );
 
-    const readItems = (sessionId: SessionId): Effect.Effect<ReadonlyArray<AgentItem>, MendError> =>
-      Effect.gen(function* () {
-        const items = new Map<string, AgentItem>();
-        let after = 0;
-        for (;;) {
-          const page = yield* mend.items(sessionId, after, ITEM_PAGE);
-          for (const item of page) items.set(item.id, item);
-          const next = page.reduce((latest, item) => Math.max(latest, item.seq), after);
-          if (page.length < ITEM_PAGE || next <= after) return [...items.values()];
-          after = next;
-        }
-      });
-
     // ─── Following the conversation ───────────────────────────────────────────
 
     /** Bring the tool level with everything Mend holds; `ask` asks the pending approvals too. */
-    const reconcile = (session: Attached, emit: boolean, ask: boolean) =>
+    const reconcile = (
+      session: Attached,
+      emit: boolean,
+      ask: boolean,
+    ): Effect.Effect<ReadonlyArray<TurnFacts>, MendError> =>
       Effect.gen(function* () {
         const [turns, items] = yield* Effect.all(
-          [mend.turns(session.sessionId), readItems(session.sessionId)],
+          [mend.turns(session.sessionId), readItems(mend, session.sessionId)],
           {
             concurrency: "unbounded",
           },
@@ -251,6 +287,7 @@ export const makeBridge = (
           const requests = yield* mend.requests(session.sessionId);
           yield* Effect.forEach(requests, askFor, { discard: true });
         }
+        return turns;
       });
 
     const onEvent = (session: Attached, event: ConversationEvent) =>
@@ -332,36 +369,13 @@ export const makeBridge = (
 
     // ─── A prompt ──────────────────────────────────────────────────────────────
 
-    const startTool = `mend-start:${localId}`;
-    const startLines: Array<string> = [];
-    const startStep = (line: string) =>
-      Effect.suspend(() => {
-        startLines.push(line);
-        return send({
-          sessionUpdate: "tool_call_update",
-          toolCallId: startTool,
-          content: [{ type: "content", content: { type: "text", text: startLines.join("\n") } }],
-        });
-      });
-
-    const closeStartTool = (prompt: Active, status: "completed" | "failed", line: string) =>
-      Effect.suspend(() => {
-        if (!prompt.startToolOpen) return Effect.void;
-        prompt.startToolOpen = false;
-        startLines.push(line);
-        return send({
-          sessionUpdate: "tool_call_update",
-          toolCallId: startTool,
-          status,
-          content: [{ type: "content", content: { type: "text", text: startLines.join("\n") } }],
-        });
-      });
+    const startTool = makeStartTool(localId, send);
 
     const attachTo = (session: Attached, how: Attachment, leftOut: ReadonlyArray<LeftOut> = []) =>
       Effect.gen(function* () {
         attached = session;
         sessionUrl = yield* mend.sessionUrl(session.sessionId).pipe(Effect.orElseSucceed(() => ""));
-        view = makeConversationView({ folder: cwd, sessionUrl });
+        view = makeConversationView({ folder: yield* rootOfCwd, sessionUrl });
         yield* remember(session);
         yield* deps.signal({
           _tag: "Attached",
@@ -374,37 +388,53 @@ export const makeBridge = (
         });
       });
 
-    /** Send the prompt as its own turn, never a steer, keyed so a retry cannot send it twice. */
+    /**
+     * Send the prompt as its own turn, never a steer. Its key is the prompt's own, so a send Mend
+     * took but never answered, sent again, is the same turn.
+     */
     const sendTurn = (session: Attached, prompt: Active, text: string) =>
       Effect.gen(function* () {
         const selection = selectionOf(session.harness, choice);
-        const turn = yield* mend.sendTurn(
-          session.sessionId,
-          new SendSessionMessageRequest({
-            input: MessageInput.make(text),
-            clientMessageId: yield* deps.newId,
-            queue: true,
-            resume: true,
-            ...(selection === null ? {} : { selection }),
-          }),
-        );
+        const turn = yield* mend
+          .sendTurn(
+            session.sessionId,
+            new SendSessionMessageRequest({
+              input: MessageInput.make(text),
+              clientMessageId: prompt.clientMessageId,
+              queue: true,
+              resume: true,
+              ...(selection === null ? {} : { selection }),
+            }),
+          )
+          .pipe(
+            Effect.retry({
+              times: SEND_RETRIES,
+              schedule: Schedule.spaced("1 second"),
+              while: (error) => error._tag === "MendUnreachable",
+            }),
+          );
         prompt.turnId = turn.id;
         view.ownTurn(turn.id);
         return turn.id;
       });
 
-    /** The first prompt: the folder handed off, held, the agent started, then the turn. */
-    const startSession = (prompt: Active, text: string) =>
+    /** A start the person stopped: what it made stays, and the next prompt carries on from it. */
+    const stoppedShort = (prompt: Active) =>
+      startTool
+        .close(
+          prompt,
+          "completed",
+          attached === null
+            ? "Stopped before anything was copied"
+            : "Stopped before the agent started · the session holds your handoff, and your next prompt starts it",
+        )
+        .pipe(Effect.as(null));
+
+    /** The folder handed off and held with no agent: the first prompt's session. */
+    const handOff = (prompt: Active) =>
       Effect.gen(function* () {
-        prompt.startToolOpen = true;
-        yield* send({
-          sessionUpdate: "tool_call",
-          toolCallId: startTool,
-          title: "Starting the Mend session",
-          kind: "other",
-          status: "in_progress",
-        });
-        yield* startStep("Copying this folder's branch, with its uncommitted files, to Mend");
+        yield* startTool.open(prompt);
+        yield* startTool.step("Copying this folder's branch, with its uncommitted files, to Mend");
         const where = yield* folder.projectOf(cwd);
         const handed = yield* folder.handOff(where, init.harness).pipe(Effect.uninterruptible);
         const session: Attached = {
@@ -412,10 +442,17 @@ export const makeBridge = (
           worktreeId: handed.worktreeId,
           harness: init.harness,
         };
+        launched = false;
         yield* attachTo(session, "started", handed.leftOut);
-        yield* startStep(
+        yield* startTool.step(
           `${handed.replayed ? "Already handed off" : "Handed off"} as ${handed.worktreeName} into ${where.project.name} · your checkout is unchanged`,
         );
+      });
+
+    /** The session's agent started, with the choice the person made. */
+    const launch = (prompt: Active, session: Attached) =>
+      Effect.gen(function* () {
+        yield* startTool.open(prompt);
         yield* mend
           .launchConversation(session.sessionId, {
             model: choice.model,
@@ -428,10 +465,30 @@ export const makeBridge = (
               refused.tag === "SessionAgentLive" ? Effect.void : Effect.fail(refused),
             ),
           );
-        yield* startStep(`Starting ${session.harness} in the session's workspace · ${sessionUrl}`);
+        launched = true;
+        yield* startTool.step(
+          `Starting ${session.harness} in the session's workspace · ${sessionUrl}`,
+        );
+      });
+
+    /**
+     * The prompt's way to a turn in Mend: the handoff and the agent's start first when the session
+     * needs them. A cancel stops it at the next step, never after a step that changes Mend began:
+     * before the handoff, before the launch, and before the turn is sent. Null when it stopped.
+     */
+    const dispatch = (prompt: Active, text: string) =>
+      Effect.gen(function* () {
+        if (prompt.cancelRequested) return null;
+        if (attached === null) yield* handOff(prompt);
+        const session = attached;
+        if (session === null)
+          return yield* new RpcFailure({ code: RpcCode.internalError, message: "No session" });
+        if (prompt.cancelRequested) return yield* stoppedShort(prompt);
+        if (!launched) yield* launch(prompt, session);
         yield* ensureFollowing(session);
+        if (prompt.cancelRequested) return yield* stoppedShort(prompt);
         return yield* sendTurn(session, prompt, text);
-      }).pipe(Effect.tapError((error) => closeStartTool(prompt, "failed", error.message)));
+      }).pipe(Effect.tapError((error) => startTool.close(prompt, "failed", error.message)));
 
     /** Read the turn until it ends; the stream's word reads it at once, a quiet one every 5 s. */
     const waitTurn = (session: Attached, prompt: Active, turnId: AgentTurnId) =>
@@ -442,25 +499,31 @@ export const makeBridge = (
             const turns = yield* mend.turns(session.sessionId);
             const turn = turns.find((candidate) => candidate.id === turnId);
             if (turn !== undefined && turn.status !== "queued")
-              yield* closeStartTool(prompt, "completed", "The agent is working on your prompt");
+              yield* startTool.close(prompt, "completed", "The agent is working on your prompt");
             if (turn !== undefined && TERMINAL.has(turn.status)) return turn;
             yield* Effect.race(PubSub.take(heard), Effect.sleep(TURN_POLL));
           }
         }),
       );
 
-    const runTurn = (prompt: Active, text: string) =>
+    const runTurn = (
+      prompt: Active,
+      text: string,
+      previous: Deferred.Deferred<void> | null,
+      dispatched: Deferred.Deferred<void>,
+    ) =>
       Effect.gen(function* () {
-        const session = attached;
-        const turnId =
-          session === null
-            ? yield* startSession(prompt, text)
-            : yield* sendTurn(session, prompt, text);
+        // A prompt sent after a cancelled one waits for that one to reach Mend or stop short:
+        // two prompts never hand off, launch or send at once.
+        if (previous !== null) yield* Deferred.await(previous);
+        const turnId = yield* dispatch(prompt, text).pipe(
+          Effect.ensuring(Deferred.succeed(dispatched, undefined)),
+        );
+        if (turnId === null) return "cancelled" as const;
         const current = attached;
         if (current === null)
           return yield* new RpcFailure({ code: RpcCode.internalError, message: "No session" });
-        yield* ensureFollowing(current);
-        // A cancel that came before the turn had an id interrupts it now.
+        // A cancel that came while the turn was being sent interrupts it now.
         if (prompt.cancelRequested) {
           yield* mend.interruptTurn(turnId).pipe(Effect.ignore);
           return "cancelled" as const;
@@ -503,18 +566,22 @@ export const makeBridge = (
           code: RpcCode.invalidRequest,
           message: "A prompt is already running in this session",
         });
-      const text = promptTextOf(blocks, cwd);
+      const text = promptTextOf(blocks, yield* rootOfCwd);
       if ("refused" in text) return yield* invalidParams(text.refused);
       const current: Active = {
         turnId: null,
         cancelRequested: false,
         startToolOpen: false,
+        clientMessageId: yield* deps.newId,
         cancelled: yield* Deferred.make<void>(),
         done: yield* Deferred.make<StopReason, RpcFailure>(),
       };
       active = current;
+      const previous = dispatching;
+      const dispatched = yield* Deferred.make<void>();
+      dispatching = dispatched;
       // The turn runs in the bridge's scope: a cancel answers at once and never waits on it.
-      yield* background("running a turn", runTurn(current, text.text));
+      yield* background("running a turn", runTurn(current, text.text, previous, dispatched));
       return yield* Effect.raceFirst(
         Deferred.await(current.done),
         Deferred.await(current.cancelled).pipe(Effect.andThen(cancelFlow(current))),
@@ -581,10 +648,24 @@ export const makeBridge = (
         worktreeId: session.worktreeId,
         harness: session.harness,
       };
-      if (attached === null || attached.sessionId !== target.sessionId)
+      const fresh = attached === null || attached.sessionId !== target.sessionId;
+      if (fresh) {
         yield* attachTo(target, how);
+        launched = true;
+      }
       // Replayed, or taken as the tool has it, before the answer: the stream follows from here.
-      yield* lock.withPermit(reconcile(target, replay, false)).pipe(Effect.mapError(rpcOf));
+      yield* lock
+        .withPermit(
+          Effect.gen(function* () {
+            // Each load replays the whole conversation: a view of its own, never one that has
+            // already sent it.
+            if (replay) view = makeConversationView({ folder: yield* rootOfCwd, sessionUrl });
+            const turns = yield* reconcile(target, replay, false);
+            // A session reopened keeps what its turns ran with, "Ask before acting" above all.
+            if (fresh) choice = choiceOfSession(turns, session.launchPermission);
+          }),
+        )
+        .pipe(Effect.mapError(rpcOf));
       yield* ensureFollowing(target);
     });
 

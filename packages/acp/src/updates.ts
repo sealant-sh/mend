@@ -76,15 +76,24 @@ const textAt = (value: unknown, ...keys: ReadonlyArray<string>): string | null =
   return Predicate.isString(found) ? found : null;
 };
 
+/** `relative` under `root`, or null when it climbs out of it. */
+const under = (root: string, relative: string): string | null => {
+  const joined = path.join(root, relative);
+  const back = path.relative(root, joined);
+  return back === ".." || back.startsWith(`..${path.sep}`) || path.isAbsolute(back) ? null : joined;
+};
+
 /**
- * A path the session's agent wrote, as the same file under the tool's folder: one inside the
- * session's working directory, or relative to it, moves; any other absolute path stays as it is.
+ * A path the session's agent wrote, as the same file in the person's checkout. `root` is the
+ * checkout's top, which the session's working directory mirrors, whatever subfolder the tool
+ * opened. One inside the working directory, or relative to it, moves; one that climbs out of it,
+ * and any other absolute path, stays as written.
  */
-export const toFolder = (written: string, folder: string): string => {
-  if (written === WORKSPACE_REPO) return folder;
+export const toFolder = (written: string, root: string): string => {
+  if (written === WORKSPACE_REPO) return root;
   if (written.startsWith(`${WORKSPACE_REPO}/`))
-    return path.join(folder, written.slice(WORKSPACE_REPO.length + 1));
-  return path.isAbsolute(written) ? written : path.join(folder, written);
+    return under(root, written.slice(WORKSPACE_REPO.length + 1)) ?? written;
+  return path.isAbsolute(written) ? written : (under(root, written) ?? written);
 };
 
 const statusOf = (status: string): ToolStatus => {

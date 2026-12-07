@@ -6,6 +6,7 @@ import * as path from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Effect, Layer } from "effect";
 
+import { CheckoutCapture } from "../src/capture.ts";
 import { FolderHandoff } from "../src/folder.ts";
 import { AcpSettings } from "../src/settings.ts";
 import { layerMendMemory } from "./support/mend-memory.ts";
@@ -23,7 +24,9 @@ const Settings: Layer.Layer<AcpSettings> = Layer.succeed(
   }),
 );
 
-const Folder = FolderHandoff.layerNoDeps.pipe(Layer.provide(Layer.merge(layerMendMemory, Settings)));
+const Folder = FolderHandoff.layerNoDeps.pipe(
+  Layer.provide(Layer.mergeAll(layerMendMemory, Settings, CheckoutCapture.layerInProcess)),
+);
 
 /** A git checkout whose origin carries a token, removed with the test. */
 const checkoutWithToken = Effect.acquireRelease(

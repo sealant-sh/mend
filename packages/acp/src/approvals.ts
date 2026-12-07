@@ -157,14 +157,26 @@ export const makeApprovals = (context: ApprovalsContext): Approvals => {
           const outcome = yield* Schema.decodeUnknownEffect(PermissionOutcome)(raw);
           // Someone answered it in Mend first: the tool's late answer goes nowhere.
           if (entry.resolved) return;
-          entry.resolved = true;
           const answer: RespondAgentRequest | null =
             outcome.outcome.outcome === "selected"
               ? answerOf(request, outcome.outcome.optionId)
               : singleChoice
                 ? null
                 : { decision: "cancel" };
-          if (answer === null) return;
+          if (answer === null) {
+            // A question has no "no answer" in Mend: it stays open there, and the turn waits on
+            // it, so the person learns where to answer it rather than watching a stuck turn.
+            const asking = singleChoice ? question.question : (request.title ?? "a question");
+            return yield* send({
+              sessionUpdate: "agent_message_chunk",
+              content: {
+                type: "text",
+                text: `\n\nThe agent is still asking: ${asking}. Answer it in Mend: ${context.sessionUrl()}\n`,
+              },
+              messageId: `request:${request.id}`,
+            });
+          }
+          entry.resolved = true;
           yield* mend
             .respond(AgentRequestId.make(request.id), answer)
             .pipe(
