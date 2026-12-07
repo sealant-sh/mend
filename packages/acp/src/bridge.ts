@@ -233,7 +233,7 @@ export const makeBridge = (
     const nudges = yield* PubSub.unbounded<void>();
     let attached: Attached | null = null;
     // `--approvals` decides Ask before acting for every turn: the tool's own setting is the one.
-    const pin = deps.settings.approvals;
+    const pin = deps.settings.approvals ?? null;
     let choice = withApprovalsPin(init.choice, pin);
     let active: Active | null = null;
     // False once a start stopped between the handoff and the agent: the next prompt launches it.

@@ -64,7 +64,7 @@ const LoginFake: Layer.Layer<AcpLogin> = Layer.succeed(
 const settingsLayer = (
   threadId: string | null,
   bb = false,
-  approvals: AcpSettingsShape["approvals"] = null,
+  approvals?: AcpSettingsShape["approvals"],
 ): Layer.Layer<AcpSettings> =>
   Layer.effect(
     AcpSettings,
@@ -80,7 +80,7 @@ const settingsLayer = (
           mirror: true,
           threadId,
           bb,
-          approvals,
+          ...(approvals === undefined ? {} : { approvals }),
           stateDirectory,
           version: "0.0.0-test",
         }),

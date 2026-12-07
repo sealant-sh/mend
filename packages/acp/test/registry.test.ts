@@ -24,7 +24,6 @@ const stateDirectory = Layer.effect(
         mirror: true,
         threadId: null,
         bb: false,
-        approvals: null,
         stateDirectory: directory,
         version: "test",
       }),

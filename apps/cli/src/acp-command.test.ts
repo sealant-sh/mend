@@ -67,7 +67,6 @@ describe("acpProcessLayer", () => {
             mirror: true,
             threadId: null,
             bb: false,
-            approvals: null,
             stateDirectory: "/nonexistent/mend-acp-state",
             version: "0.0.0-test",
           },

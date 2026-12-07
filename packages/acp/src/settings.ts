@@ -41,9 +41,9 @@ export interface AcpSettingsShape {
   /**
    * `--approvals`: Ask before acting for every turn, set by the tool's own permission setting (bb
    * starts `--approvals ask` under Accept Edits). The option is then not offered, and a reopened
-   * session takes it over what its turns ran with. Null leaves it to the option.
+   * session takes it over what its turns ran with. Absent, the option decides.
    */
-  readonly approvals: Choice["approvals"] | null;
+  readonly approvals?: Choice["approvals"];
   /** Where the registry lives: `$XDG_STATE_HOME/mend/acp`. */
   readonly stateDirectory: string;
   /** This `mend`'s version, for `initialize`'s `agentInfo`. */

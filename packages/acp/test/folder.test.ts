@@ -21,7 +21,6 @@ const Settings: Layer.Layer<AcpSettings> = Layer.succeed(
     mirror: true,
     threadId: null,
     bb: false,
-    approvals: null,
     stateDirectory: os.tmpdir(),
     version: "test",
   }),

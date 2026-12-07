@@ -284,7 +284,7 @@ const serve = (
     mirror: options.mirror,
     threadId: toolThreadOf(),
     bb: options.client === "bb" || (process.env["BB_THREAD_ID"] ?? "") !== "",
-    approvals: options.approvals,
+    ...(options.approvals === null ? {} : { approvals: options.approvals }),
     stateDirectory: acpStateDirectory(),
     version: boundary.version,
   };
