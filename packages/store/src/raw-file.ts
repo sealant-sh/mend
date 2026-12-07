@@ -15,6 +15,17 @@ export class RawReadError extends Schema.TaggedError<RawReadError>()("RawReadErr
 const ObjectId = Schema.String.check(Schema.isPattern(/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/));
 const ImmutableTreeSchema = ObjectId.pipe(Schema.brand("RawImmutableTree"));
 /** A full immutable Git object ID, never a branch or revision expression. */
+/**
+ * A path a raw read serves: relative, at most 4096 bytes, with no empty, `.`, `..` or `.git`
+ * segment, no backslash and no NUL. Anything else is refused as missing.
+ */
+export const rawReadablePath = (path: string): boolean =>
+  path.length > 0 &&
+  Buffer.byteLength(path) <= 4096 &&
+  !path.includes("\\") &&
+  !path.includes("\0") &&
+  path.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part !== ".git");
+
 export type ImmutableTree = typeof ImmutableTreeSchema.Type;
 export const parseImmutableTree = (value: string): Effect.Effect<ImmutableTree, RawReadError> =>
   Schema.decodeUnknownEffect(ImmutableTreeSchema)(value).pipe(

@@ -85,3 +85,4 @@ export {
   type RawTreeSource,
 } from "./raw-file.ts";
 export { RawBlobCache } from "./raw-blob-cache.ts";
+export * from "./tree-changes.ts";

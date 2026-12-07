@@ -335,6 +335,12 @@ export const makeMemoryCaptureStore = (
           .toSorted((a, b) => a.n - b.n),
       ),
     captureById: (captureId) => Effect.sync(() => captures.get(captureId) ?? null),
+    firstCapture: (worktreeId) =>
+      Effect.sync(
+        () =>
+          [...captures.values()].find((row) => row.worktreeId === worktreeId && row.n === 0) ??
+          null,
+      ),
     listChains: () =>
       Effect.sync(() =>
         [...chains.entries()].map(([worktreeId, chain]) => ({

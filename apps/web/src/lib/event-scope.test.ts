@@ -238,7 +238,9 @@ describe("what the pointers that replaced polls read again", () => {
 /**
  * The types a workbench read never follows, each read elsewhere or nowhere: `user` and
  * `sign-in-organization` by the stream's own switch, `session-progress` by the pages that show
- * live lines, `opened` by the stream, and the retired queue's pointers by nothing.
+ * live lines, `opened` by the stream, the retired queue's pointers by nothing, and
+ * `worktree-capture` by a client that keeps a copy of a session's files (`mend acp`, ADR 0029):
+ * the change the web shows moves with `session-change`.
  */
 const READ_ELSEWHERE = new Set([
   "user",
@@ -250,6 +252,7 @@ const READ_ELSEWHERE = new Set([
   "run-progress",
   "brief",
   "brief-comment",
+  "worktree-capture",
 ]);
 
 describe("every pointer the contract carries", () => {

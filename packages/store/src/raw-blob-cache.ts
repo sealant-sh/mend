@@ -22,6 +22,7 @@ import {
   type OpenRawFile,
   type RawBlobTarget,
   type RawTreeSource,
+  rawReadablePath,
 } from "./raw-file.ts";
 import { StoreConfig } from "./store.ts";
 
@@ -39,16 +40,10 @@ const io = <A>(body: () => Promise<A>) =>
   Effect.tryPromise({ try: body, catch: () => new RawReadError({ reason: "io" }) });
 const isErrno = (error: unknown, code: string) =>
   error instanceof Error && "code" in error && error.code === code;
-const validPath = (path: string) =>
-  path.length > 0 &&
-  Buffer.byteLength(path) <= 4096 &&
-  !path.includes("\\") &&
-  !path.includes("\0") &&
-  path.split("/").every((part) => part !== "" && part !== "." && part !== ".." && part !== ".git");
 const contained = (target: RawBlobTarget) =>
-  validPath(target.path) &&
+  rawReadablePath(target.path) &&
   (target.within === "" ||
-    (validPath(target.within) && target.path.startsWith(`${target.within}/`)));
+    (rawReadablePath(target.within) && target.path.startsWith(`${target.within}/`)));
 const deadline =
   (millis: number) =>
   <A, R>(effect: Effect.Effect<A, RawReadError, R>) =>

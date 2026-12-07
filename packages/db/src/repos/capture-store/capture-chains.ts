@@ -1,10 +1,11 @@
 import { PgClient } from "@effect/sql-pg";
 import type { WorktreeId } from "@mend/domain";
-import { asc, eq, sql as drizzleSql } from "drizzle-orm";
+import { and, asc, eq, sql as drizzleSql } from "drizzle-orm";
 import { Effect, Layer, Option } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
+import { tryNotifyEvent } from "../../events.ts";
 import {
   type CaptureRow,
   captures,
@@ -87,6 +88,8 @@ export interface CaptureChainsRepoShape {
   /** Every registered capture of the worktree, oldest first. */
   readonly listChain: (worktreeId: WorktreeId) => Effect.Effect<ReadonlyArray<CaptureRow>>;
   readonly captureById: (captureId: string) => Effect.Effect<CaptureRow | null>;
+  /** The worktree's first capture, capture 0: what it started from. Null before it registers. */
+  readonly firstCapture: (worktreeId: WorktreeId) => Effect.Effect<CaptureRow | null>;
   /** Every chain (retention walks them all; liveness is chain rows, never bucket listings). */
   readonly listChains: () => Effect.Effect<
     ReadonlyArray<{
@@ -251,7 +254,10 @@ export class CaptureChainsRepo extends Context.Service<CaptureChainsRepo, Captur
             Effect.gen(function* () {
               yield* sql`
               SELECT 1 FROM worktree_leases WHERE worktree_id = ${capture.worktreeId} FOR SHARE`;
-              return yield* sql<{ readonly id: string }>`
+              const registered = yield* sql<{
+                readonly id: string;
+                readonly projectId: string | null;
+              }>`
         WITH expected AS (
           SELECT e.worktree_id, e.guard
             FROM jsonb_to_recordset(${JSON.stringify(
@@ -314,7 +320,20 @@ export class CaptureChainsRepo extends Context.Service<CaptureChainsRepo, Captur
                ${capture.manifestKey}, ${JSON.stringify(capture.sections)}::jsonb,
                ${capture.gitFsck}
           FROM ch
-        RETURNING id`;
+        RETURNING id,
+                  (SELECT project_id FROM worktrees WHERE id = ${capture.worktreeId}) AS project_id`;
+              // The capture is the chain's head now. Sent on this transaction's connection, so
+              // PostgreSQL delivers it at COMMIT, once the head is durable, and never on rollback.
+              // A lost-ack retry or a refused CAS returns no row and moves nothing: no pointer.
+              const projectId = registered[0]?.projectId ?? null;
+              if (projectId !== null) {
+                yield* tryNotifyEvent(sql, {
+                  type: "worktree-capture",
+                  worktreeId: capture.worktreeId,
+                  projectId,
+                });
+              }
+              return registered;
             }),
           )
           .pipe(Effect.orDie);
@@ -425,6 +444,15 @@ export class CaptureChainsRepo extends Context.Service<CaptureChainsRepo, Captur
           .pipe(Effect.orDie);
         return row ?? null;
       });
+      const firstCapture = Effect.fnUntraced(function* (worktreeId: WorktreeId) {
+        const [row] = yield* db
+          .select()
+          .from(captures)
+          .where(and(eq(captures.worktreeId, worktreeId), eq(captures.n, 0)))
+          .limit(1)
+          .pipe(Effect.orDie);
+        return row ?? null;
+      });
       const listChains = Effect.fnUntraced(function* () {
         const rows = yield* db
           .select({
@@ -457,6 +485,7 @@ export class CaptureChainsRepo extends Context.Service<CaptureChainsRepo, Captur
         headOf,
         listChain,
         captureById,
+        firstCapture,
         listChains,
       });
     });

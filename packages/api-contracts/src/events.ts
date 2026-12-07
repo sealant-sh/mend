@@ -72,6 +72,13 @@ export const MendPointer = Schema.Union([
     projectId: Schema.String,
   }),
   Schema.Struct({
+    // A capture became the head of the worktree's capture chain: its files as the latest capture
+    // holds them moved. One per head move; `GET /worktrees/:id/changed-files` lists what differs.
+    type: Schema.Literal("worktree-capture"),
+    worktreeId: Schema.String,
+    projectId: Schema.String,
+  }),
+  Schema.Struct({
     type: Schema.Literal("session-change"),
     changeId: Schema.String,
     worktreeId: Schema.String,

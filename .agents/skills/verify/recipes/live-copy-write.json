@@ -1,0 +1,17 @@
+[
+  {
+    "name": "01-write",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "verify-fixture",
+      "--worktree",
+      "live-copy",
+      "--",
+      "sh",
+      "-c",
+      "sleep 60; printf 'wrote at %s\\n' \"$(date +%s%3N)\"; printf 'two\\n' > TWO.md; chmod +x ONE.md; ln -s ONE.md LINK.md; rm README.md; sleep 30"
+    ]
+  }
+]

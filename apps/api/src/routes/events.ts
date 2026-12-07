@@ -43,6 +43,7 @@ export const audienceOf = (event: MendPointer): EventAudience => {
     case "session-process":
     case "agent-conversation":
     case "worktree":
+    case "worktree-capture":
     case "session-change":
     case "review-comment":
     case "shared-control-off":

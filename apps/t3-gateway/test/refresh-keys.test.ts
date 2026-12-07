@@ -23,6 +23,7 @@ const MOVES_NOTHING_SHOWN = new Set([
   "adoption",
   "queued-session",
   "boat-key",
+  "worktree-capture",
   // The stream's own frame, which `onPointer` handles before any refresh key.
   "opened",
 ]);

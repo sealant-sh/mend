@@ -270,13 +270,23 @@ export const gitCommitOf = (ref: string, cwd: string): Effect.Effect<string | nu
 
 /**
  * Run git with args in cwd; resolve with stdout as bytes, untouched — for output that names paths
- * (`ls-tree -z`), which are bytes and need not be UTF-8.
+ * (`ls-tree -z`), which are bytes and need not be UTF-8, or carries file contents
+ * (`cat-file --batch`). `stdin` is written to git, then closed, as `git()` does.
  */
 export const gitBytes = (
   args: ReadonlyArray<string>,
   cwd: string,
+  stdin?: string | Uint8Array,
 ): Effect.Effect<Buffer, GitError> =>
   callbackWithChildEnvironment<Buffer, GitError>((resume, environment) => {
+    let exited: Result.Result<Buffer, GitError> | undefined;
+    let fed: NodeJS.ErrnoException | null | undefined = stdin === undefined ? null : undefined;
+    const settle = () => {
+      if (exited === undefined || fed === undefined) return;
+      if (Result.isFailure(exited)) resume(Effect.fail(exited.failure));
+      else if (fed !== null) resume(Effect.fail(stdinFailure(args, cwd, fed)));
+      else resume(Effect.succeed(exited.success));
+    };
     const child = execFile(
       "git",
       [...args],
@@ -287,23 +297,28 @@ export const gitBytes = (
         encoding: "buffer",
       },
       (error, stdout, stderr) => {
-        if (error === null) {
-          resume(Effect.succeed(stdout));
-          return;
-        }
-        resume(
-          Effect.fail(
-            gitError({
-              args: [...args],
-              cwd,
-              exitCode: typeof error.code === "number" ? error.code : null,
-              stderr: (stderr.length > 0 ? stderr.toString("utf8") : error.message).trim(),
-              ...endedBy(error),
-            }),
-          ),
-        );
+        exited =
+          error === null
+            ? Result.succeed(stdout)
+            : Result.fail(
+                gitError({
+                  args: [...args],
+                  cwd,
+                  exitCode: typeof error.code === "number" ? error.code : null,
+                  stderr: (stderr.length > 0 ? stderr.toString("utf8") : error.message).trim(),
+                  ...endedBy(error),
+                }),
+              );
+        settle();
       },
     );
+    if (stdin !== undefined && child.stdin !== null) {
+      finished(child.stdin, (error) => {
+        fed = error ?? null;
+        settle();
+      });
+      child.stdin.end(stdin);
+    }
     return Effect.sync(() => child.kill());
   });
 

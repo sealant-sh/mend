@@ -982,6 +982,13 @@ const CASES: ReadonlyArray<AccessCase> = [
     "worktree",
     "GET",
     "/api/worktrees",
+    "/changed-files?from=start",
+  )("worktrees.changedFiles"),
+  child(
+    "project-read",
+    "worktree",
+    "GET",
+    "/api/worktrees",
     "/raw?path=README.md",
   )("worktrees.raw"),
   child(
@@ -1568,6 +1575,8 @@ const ADMITTED: Readonly<
   // Chain listing masks diff generation.
   "worktrees.diff": { status: 500, calls: ["checkpoints.listForWorktree"] },
   "worktrees.contents": { status: 500, calls: ["reads.readFile"] },
+  // The reads layer lists the files; this world has none.
+  "worktrees.changedFiles": { status: 500, calls: ["reads.filesChangedSince"] },
   // The reads layer decides a raw read (the captured layer refuses it); this world has none.
   "worktrees.raw": { status: 500, calls: ["reads.openRawFile"] },
   "worktrees.rawHead": { status: 500, calls: ["reads.openRawFile"], body: "" },
