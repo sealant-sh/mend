@@ -48,6 +48,8 @@ export type EmbedOutcome =
   | { readonly _tag: "Link"; readonly url: string; readonly expiresAt: string }
   /** The thread has no Mend session yet: its first prompt starts one. */
   | { readonly _tag: "NoSession" }
+  /** The link pointed at another server than the one the CLI is signed in to: not passed on. */
+  | { readonly _tag: "OtherServer" }
   | CliTrouble;
 
 export type SessionOutcome =
@@ -107,10 +109,6 @@ export const runMend =
 
 /** The CLI's documented exit code for "not ready" (`mend embed`: the thread has no session yet). */
 const NOT_READY = 4;
-
-/** Shown when the server the link points at is not the one the `mend` CLI is signed in to. */
-export const WRONG_ORIGIN =
-  "Mend answered with a link to another server than the one this machine's mend CLI is signed in to, so it was not opened.";
 
 const parseJson = (text: string): unknown => {
   try {
@@ -227,8 +225,7 @@ export const embedLink = async (
   const answer = EmbedAnswer.safeParse(parseJson(result.stdout.trim()));
   if (answer.success) {
     if (!("data" in answer.data)) return failureOf(answer.data.error);
-    if (httpOriginOf(answer.data.data.url) !== session.mendOrigin)
-      return { _tag: "Failed", message: WRONG_ORIGIN };
+    if (httpOriginOf(answer.data.data.url) !== session.mendOrigin) return { _tag: "OtherServer" };
     return { _tag: "Link", url: answer.data.data.url, expiresAt: answer.data.data.expiresAt };
   }
   if (result.code === NOT_READY) return { _tag: "NoSession" };

@@ -68,20 +68,28 @@ describe("viewOfLink", () => {
     });
   });
 
-  it("never frames a link to another https server, whatever the link says", () => {
+  it("never frames a link to another https server, and offers Open in Mend at the CLI's address", () => {
     const view = viewOfLink(
       { _tag: "Link", url: "https://attacker.example/embed/e1#mel_k", expiresAt: "x" },
       target,
       page,
     );
-    expect(view._tag).toBe("Trouble");
+    expect(view).toEqual({ _tag: "Outside", target, reason: "other-server" });
     expect(JSON.stringify(view)).not.toContain("attacker.example");
+  });
+
+  it("offers Open in Mend at the CLI's address when the host refused a link to another server", () => {
+    expect(viewOfLink({ _tag: "OtherServer" }, target, page)).toEqual({
+      _tag: "Outside",
+      target,
+      reason: "other-server",
+    });
   });
 
   it("never frames a link that is not http(s)", () => {
     expect(
-      viewOfLink({ _tag: "Link", url: "javascript:alert(1)", expiresAt: "x" }, target, page)._tag,
-    ).toBe("Trouble");
+      viewOfLink({ _tag: "Link", url: "javascript:alert(1)", expiresAt: "x" }, target, page),
+    ).toEqual({ _tag: "Outside", target, reason: "other-server" });
   });
 
   it("opens outside when the link itself would be mixed content", () => {

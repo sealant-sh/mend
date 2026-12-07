@@ -65,9 +65,11 @@ that says nothing within 20 seconds turns into "Open in Mend"; a view that ends 
 and one that ends within a minute of opening waits for you.
 
 The link is framed only when its origin is the origin of the server the `mend` CLI is signed in to
-(the session's registry row): a link anywhere else shows a fixed message, sets no frame and is not
-logged. What `mend` prints is never shown or logged raw: the tab shows an envelope's
-`error.message`, Mend's own words, or a fixed sentence of the plugin's.
+(the session's registry row): a link anywhere else is not framed or logged, and the tab offers "Open
+in Mend" at the CLI's address instead. So the tab needs `mend` signed in through the same address
+the web app is served at; a CLI that holds the web origin the server states at sign-in is SLNT-1620.
+What `mend` prints is never shown or logged raw: the tab shows an envelope's `error.message`, Mend's
+own words, or a fixed sentence of the plugin's.
 
 ## bb APIs it rests on
 

@@ -34,6 +34,7 @@ const noSession = z.object({ _tag: z.literal("NoSession") }).strict();
 export const embedOutcome = z.discriminatedUnion("_tag", [
   z.object({ _tag: z.literal("Link"), url: z.string(), expiresAt: z.string() }).strict(),
   noSession,
+  z.object({ _tag: z.literal("OtherServer") }).strict(),
   ...trouble,
 ]);
 

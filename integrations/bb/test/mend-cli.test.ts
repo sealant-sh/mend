@@ -4,7 +4,7 @@ import * as path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { embedLink, runMend, sessionPage, WRONG_ORIGIN } from "../src/mend-cli.ts";
+import { embedLink, runMend, sessionPage } from "../src/mend-cli.ts";
 import { type FakeMend, fakeMend } from "./fake-mend.ts";
 
 const ORIGIN = "http://127.0.0.1:38886";
@@ -74,7 +74,7 @@ describe("embedLink", () => {
   it("refuses a link to another https server than the one the CLI is signed in to", async () => {
     const mend = withFake(cli([row({})], done("https://attacker.example/embed/e1#mel_k")));
     const outcome = await embedLink(mend, { threadId: "t", frameOrigin: ORIGIN });
-    expect(outcome).toEqual({ _tag: "Failed", message: WRONG_ORIGIN });
+    expect(outcome).toEqual({ _tag: "OtherServer" });
     expect(JSON.stringify(outcome)).not.toContain("attacker.example");
   });
 

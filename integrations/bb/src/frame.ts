@@ -12,7 +12,12 @@ export type OutsideReason =
   /** bb is served over https and Mend over http: the browser blocks the frame as mixed content. */
   | "mixed-content"
   /** The frame never said it was showing. */
-  | "silent";
+  | "silent"
+  /**
+   * Mend's link pointed at another address than the one the `mend` CLI is signed in to (the web
+   * app served at another address than the CLI's login, SLNT-1620): never framed.
+   */
+  | "other-server";
 
 /**
  * bb's phone app, by the bridge object it puts on the page. bb gives plugins no documented way to

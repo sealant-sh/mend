@@ -148,6 +148,12 @@ function MendTab({ threadId }: ExperimentalThreadTabProps): ReactNode {
       return (
         <Note>
           <p>{OUTSIDE_WORDS[view.reason]}</p>
+          {view.reason === "other-server" ? (
+            <p className="text-muted-foreground">
+              Open in Mend opens it at {view.target.mendOrigin}, the address this machine's mend CLI
+              is signed in to.
+            </p>
+          ) : null}
           <Actions>
             <Button onClick={openOutside(view.target.sessionUrl)}>Open in Mend</Button>
             {view.reason === "silent" ? (
@@ -202,6 +208,8 @@ const OUTSIDE_WORDS: Readonly<Record<OutsideReason, string>> = {
   "mixed-content":
     "bb is served over https and this Mend server over http, so the browser won't show Mend's page here.",
   silent: "Mend's page did not open here.",
+  "other-server":
+    "Mend's web app answered from another address than the one this machine's mend CLI is signed in to, so its page is not shown here.",
 };
 
 function TroubleNote({

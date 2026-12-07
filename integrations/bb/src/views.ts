@@ -35,11 +35,10 @@ export type View =
     }
   | { readonly _tag: "Ended"; readonly target: Target };
 
-/** Shown when a link points anywhere but the server the CLI is signed in to. */
+/** Shown when the session's own page is not on the server the CLI is signed in to. */
 const WRONG_ORIGIN: Trouble = {
   _tag: "Failed",
-  message:
-    "Mend answered with a link to another server than the one this machine's mend CLI is signed in to, so it was not opened.",
+  message: "The mend CLI named a session page off its own server, so it was not opened.",
 };
 
 /** The tab's next view once it knows the thread's session; `phoneApp` and `pageProtocol` from bb's page. */
@@ -76,9 +75,11 @@ export const viewOfLink = (
   page: { readonly pageProtocol: string; readonly phoneApp: boolean; readonly now: number },
 ): View => {
   switch (answer._tag) {
+    case "OtherServer":
+      return { _tag: "Outside", target, reason: "other-server" };
     case "Link": {
       if (frameOriginOf(answer.url) !== target.mendOrigin)
-        return { _tag: "Trouble", trouble: WRONG_ORIGIN };
+        return { _tag: "Outside", target, reason: "other-server" };
       const reason = outsideReason({ ...page, mendUrl: answer.url });
       return reason === null
         ? { _tag: "Shown", target, url: answer.url, ready: false, shownAt: page.now }
