@@ -1,0 +1,203 @@
+import type { MendApiClient } from "@mend/api-contracts";
+import { MendEvent } from "@mend/api-contracts/events";
+import { SseConnectionError, type SseOpened, sseStream } from "@mend/api-contracts/sse";
+import { WorktreeId } from "@mend/domain";
+import { Duration, Effect, Predicate, Result, Schema, Stream } from "effect";
+import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
+
+import {
+  type MirrorSourceShape,
+  NoCaptureYet,
+  RawBusy,
+  type RawError,
+  RawMissing,
+  RawPreparing,
+  RawTooLarge,
+  type SourceEvent,
+  SourceUnavailable,
+  WorktreeGone,
+} from "./source.ts";
+
+/**
+ * `MirrorSource` over Mend's HTTP API: the typed client for the listing and the worktree, and
+ * plain requests for the two streams the typed client does not stream (`raw` and `/api/events`).
+ * `mend acp` builds it from its own signed-in client, so the copy reads with the same login as
+ * the chat.
+ */
+export interface HttpSourceInput {
+  /** The server's URL, without a trailing slash: `http://localhost:3105`. */
+  readonly server: string;
+  /** The signed-in typed client. */
+  readonly client: Effect.Effect<MendApiClient, SourceUnavailable>;
+  /** The headers that sign a plain request in (`authorization`), read again for each request. */
+  readonly headers: Effect.Effect<Readonly<Record<string, string>>, SourceUnavailable>;
+  readonly http: HttpClient.HttpClient;
+}
+
+/** How long the events stream may say nothing before it is opened again; Mend says something every 20 s. */
+const EVENTS_IDLE = Duration.seconds(45);
+
+/** The words Mend gave for a no-capture-yet listing (`StoreFailure`). */
+const NO_CAPTURE = /no registered capture yet/;
+
+const tagOf = (error: unknown): string | null =>
+  Predicate.hasProperty(error, "_tag") && Predicate.isString(error._tag) ? error._tag : null;
+
+const messageOf = (error: unknown): string =>
+  Predicate.hasProperty(error, "message") && Predicate.isString(error.message)
+    ? error.message
+    : String(error);
+
+const unavailable = (operation: string, server: string) => (error: unknown) =>
+  new SourceUnavailable({
+    operation,
+    message:
+      tagOf(error) === "HttpClientError"
+        ? `Mend at ${server} did not answer`
+        : tagOf(error) === "Unauthorized"
+          ? "Mend did not accept this login"
+          : messageOf(error),
+  });
+
+const ErrorBody = Schema.Struct({ _tag: Schema.String });
+const decodeErrorBody = Schema.decodeUnknownOption(Schema.fromJsonString(ErrorBody));
+
+/** A refused raw read as the copy's error, by status and the contract's tag in the body. */
+const rawRefusal = (
+  response: HttpClientResponse.HttpClientResponse,
+  server: string,
+): Effect.Effect<never, RawError> =>
+  Effect.gen(function* () {
+    const text = yield* response.text.pipe(Effect.orElseSucceed(() => ""));
+    const body = decodeErrorBody(text);
+    const tag = body._tag === "Some" ? body.value._tag : null;
+    if (tag === "RawFilePreparing") return yield* new RawPreparing();
+    // A budget the server keeps per person (`BudgetExceeded`) is a wait, the same as busy.
+    if (tag === "RawFileBusy" || tag === "BudgetExceeded" || response.status === 429)
+      return yield* new RawBusy();
+    if (tag === "RawFileTooLarge" || response.status === 413) return yield* new RawTooLarge();
+    if (tag === "RawFileNotFound" || tag === "WorktreeNotFound") return yield* new RawMissing();
+    return yield* new SourceUnavailable({
+      operation: "raw",
+      message:
+        response.status === 401
+          ? "Mend did not accept this login"
+          : `Mend at ${server} answered a file read with ${response.status}`,
+    });
+  });
+
+export const makeHttpMirrorSource = (input: HttpSourceInput): MirrorSourceShape => {
+  const { server, http } = input;
+
+  const changedFiles: MirrorSourceShape["changedFiles"] = (worktreeId, from) =>
+    input.client.pipe(
+      Effect.flatMap((client) =>
+        client.worktrees
+          .changedFiles({ params: { id: WorktreeId.make(worktreeId) }, query: { from } })
+          .pipe(
+            Effect.catchTags({
+              WorktreeNotFound: () => Effect.fail(new WorktreeGone({ worktreeId })),
+              StoreFailure: (error) =>
+                Effect.fail(
+                  NO_CAPTURE.test(error.message)
+                    ? new NoCaptureYet({ worktreeId })
+                    : new SourceUnavailable({ operation: "listing", message: error.message }),
+                ),
+            }),
+            Effect.mapError((error) =>
+              error instanceof WorktreeGone ||
+              error instanceof NoCaptureYet ||
+              error instanceof SourceUnavailable
+                ? error
+                : unavailable("listing", server)(error),
+            ),
+          ),
+      ),
+    );
+
+  const baseSha: MirrorSourceShape["baseSha"] = (worktreeId) =>
+    input.client.pipe(
+      Effect.flatMap((client) =>
+        client.worktrees.detail({ params: { id: WorktreeId.make(worktreeId) } }).pipe(
+          Effect.map((detail) => detail.worktree.baseSha),
+          Effect.catchTag("WorktreeNotFound", () => Effect.fail(new WorktreeGone({ worktreeId }))),
+          Effect.mapError((error) =>
+            error instanceof WorktreeGone || error instanceof SourceUnavailable
+              ? error
+              : unavailable("worktree", server)(error),
+          ),
+        ),
+      ),
+    );
+
+  const raw: MirrorSourceShape["raw"] = (worktreeId, path, captureId) =>
+    Stream.unwrap(
+      Effect.gen(function* () {
+        const headers = yield* input.headers;
+        const query = new URLSearchParams({ path, capture: captureId });
+        const response = yield* HttpClient.withScope(http)
+          .execute(
+            HttpClientRequest.get(
+              `${server}/api/worktrees/${encodeURIComponent(worktreeId)}/raw?${query}`,
+            ).pipe(HttpClientRequest.setHeaders(headers)),
+          )
+          .pipe(Effect.mapError(unavailable("raw", server)));
+        if (response.status !== 200) return yield* rawRefusal(response, server);
+        return response.stream.pipe(Stream.mapError(unavailable("raw", server)));
+      }),
+    );
+
+  const events: MirrorSourceShape["events"] = Stream.unwrap(
+    input.headers.pipe(
+      Effect.map((headers) =>
+        sseStream({
+          url: `${server}/api/events`,
+          schema: MendEvent,
+          headers,
+          idleTimeout: EVENTS_IDLE,
+          connect: (request) =>
+            http
+              .execute(
+                HttpClientRequest.get(request.url).pipe(
+                  HttpClientRequest.setHeaders(request.headers),
+                ),
+              )
+              .pipe(
+                Effect.map(
+                  (response): SseOpened => ({
+                    status: response.status,
+                    body: response.stream.pipe(
+                      Stream.mapError((cause) => new SseConnectionError({ cause })),
+                    ),
+                  }),
+                ),
+                Effect.mapError((cause) => new SseConnectionError({ cause })),
+              ),
+        }),
+      ),
+    ),
+  ).pipe(
+    Stream.filterMap((message): Result.Result<SourceEvent, null> => {
+      const event = message.data;
+      if (event.type === "worktree-capture")
+        return Result.succeed({ _tag: "Capture", worktreeId: event.worktreeId });
+      // A first connection's `opened`, or a reconnect's `resync`: something may have been missed.
+      if (event.type === "resync" || event.type === "opened")
+        return Result.succeed({ _tag: "Resync" });
+      return Result.fail(null);
+    }),
+    Stream.mapError((error) =>
+      error instanceof SourceUnavailable
+        ? error
+        : new SourceUnavailable({
+            operation: "events",
+            message:
+              error._tag === "SseRefusedError"
+                ? `Mend refused the event stream (${error.status})`
+                : "The event stream sent a frame too large to read",
+          }),
+    ),
+  );
+
+  return { server, changedFiles, raw, baseSha, events };
+};
