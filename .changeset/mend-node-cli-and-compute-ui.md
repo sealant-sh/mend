@@ -1,6 +1,5 @@
 ---
 "@sealant/mend": minor
-"@mend/web": minor
 ---
 
 Add `mend node` CLI and daemon (`pair`, `up`, `status`, `revoke`) for running workspaces locally on
