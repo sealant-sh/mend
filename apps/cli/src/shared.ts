@@ -1,5 +1,4 @@
 import { spawnSync } from "node:child_process";
-import * as path from "node:path";
 
 import { parseEndpointUrl } from "@mend/domain/endpoint-url";
 import { captureStatusLine, redactUrlCredentials, servicesHoldLine } from "@mend/domain/workbench";
