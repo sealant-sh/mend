@@ -1185,6 +1185,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
       "A new thread creates nothing. Its first prompt copies the tool's folder into a new session, the way mend handoff does (its branch with its uncommitted and untracked files; the checkout itself is not touched), starts the agent in conversation mode in that session's workspace, and sends the prompt as its first turn. The folder must be a checkout of a project adopted into Mend. Each later prompt is a turn of its own. The agent, its files and its commands run in the Mend workspace, never on this machine.",
       "Replies, reasoning, commands with their output and edits with their diffs stream back as the tool's own messages and tool calls, paths shown under the tool's folder. An approval the agent asks for shows as the tool's prompt; a question with one single-choice answer does too. Stop interrupts the turn. The tool's options set the next turn's model, thinking, mode (Default or Plan) and Ask before acting.",
       "Closing the tool ends mend acp and never stops the session: it keeps running, and the phone, the web and the CLI reach it as before. Reopening the thread continues the same session; the tool can also list a folder's conversation sessions, ones started from the phone included, and open them with their history.",
+      "While the session runs, the files it changes are copied into the tool's folder a few seconds after the agent writes them, so the tool's file list and Diff tab are right; it is one way. A file you changed is moved to .git/mend/kept/<time>/<path> before the session's version replaces or removes it, and the thread says so. Files the handoff left behind are never written. A file over 64 MiB (MEND_ACP_FILE_BYTES) is not copied, nor is anything while the session has changed more than 20,000 files; the thread says so. A session opened from the tool's list is copied only into a folder that already copies it or a clean checkout of its base commit. Nothing from the folder runs. --no-mirror turns the copy off.",
     ],
     options: [
       {
@@ -1199,7 +1200,10 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
         flag: "--client <name>",
         text: "the tool that starts it (bb, paseo, pi), kept with each session",
       },
-      { flag: "--no-mirror", text: "never copy the session's files into the tool's folder" },
+      {
+        flag: "--no-mirror",
+        text: "keep the tool's folder as it is: chat only, no copy of the session's files",
+      },
       {
         flag: "--login",
         text: "sign in, as mend login does, then exit: the tool's terminal sign-in",

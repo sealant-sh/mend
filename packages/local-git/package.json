@@ -6,6 +6,7 @@
   "type": "module",
   "exports": {
     "./agent-share": "./src/agent-share.ts",
+    "./checkout-read": "./src/checkout-read.ts",
     "./handoff": "./src/handoff.ts",
     "./origin": "./src/origin.ts",
     "./project-match": "./src/project-match.ts",

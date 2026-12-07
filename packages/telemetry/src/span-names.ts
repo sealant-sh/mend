@@ -603,6 +603,9 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   // folder
   "FolderStore.create": ["mend.folder.create", "create organization folder"],
   "FolderStore.remove": ["mend.folder.remove", "remove organization folder"],
+  // mend acp's live copy of a session's files into the person's folder (ADR 0029)
+  "Mirror.attach": ["mend.worktree.start_copy", "start live file copy"],
+  "Mirror.pass": ["mend.worktree.copy_files", "copy session files locally"],
   // project
   "ProjectCreation.createNew": ["mend.project.create", "create named project"],
   "DependencyInstaller.install": [

@@ -80,12 +80,28 @@ const make: Effect.Effect<
       return all.find((catalog) => catalog.harness === harness);
     });
 
-  /** A bridge in a scope of its own, so one that never attached goes without a trace. */
+  /**
+   * A bridge in a scope of its own, so one that never attached goes without a trace. Its signals
+   * wait until `live` runs, once it is in the map: a load that failed never starts a copy of its
+   * files, and anything the copy posts back finds the bridge.
+   */
   const build = (localId: string, cwd: string, harness: string, createdAt: string) =>
     Effect.gen(function* () {
       // Read before the scope is made: a login that cannot be read leaves no scope open.
       const here = yield* server;
       const own = yield* Scope.fork(scope);
+      const held: Array<BridgeSignal> = [];
+      let isLive = false;
+      const signal = (event: BridgeSignal) =>
+        isLive
+          ? PubSub.publish(signals, event).pipe(Effect.asVoid)
+          : Effect.sync(() => {
+              held.push(event);
+            });
+      const live = Effect.suspend(() => {
+        isLive = true;
+        return PubSub.publishAll(signals, held.splice(0)).pipe(Effect.asVoid);
+      });
       const bridge = yield* makeBridge(
         {
           wire,
@@ -95,13 +111,13 @@ const make: Effect.Effect<
           settings,
           server: here,
           catalogOf,
-          signal: (signal) => PubSub.publish(signals, signal).pipe(Effect.asVoid),
+          signal,
           newId: Effect.sync(() => crypto.randomUUID()),
           now: Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toISOString())),
         },
         { localId, cwd, harness, choice: DEFAULT_CHOICE, createdAt },
       ).pipe(Effect.provideService(Scope.Scope, own));
-      return { bridge, own };
+      return { bridge, own, live };
     });
 
   /**
@@ -121,7 +137,7 @@ const make: Effect.Effect<
         yield* attach(held);
         return held;
       }
-      const { bridge, own } = yield* build(localId, cwd, harness, createdAt);
+      const { bridge, own, live } = yield* build(localId, cwd, harness, createdAt);
       yield* attach(bridge).pipe(Effect.onError(() => Scope.close(own, Exit.void)));
       // Another load of the same session attached first: keep that one.
       const raced = bridges.get(localId);
@@ -130,6 +146,7 @@ const make: Effect.Effect<
         return raced;
       }
       bridges.set(localId, bridge);
+      yield* live;
       return bridge;
     });
 
@@ -152,8 +169,9 @@ const make: Effect.Effect<
       }
     }
     const localId = `${LOCAL_PREFIX}${crypto.randomUUID()}`;
-    const { bridge } = yield* build(localId, cwd, settings.harness, createdAt);
+    const { bridge, live } = yield* build(localId, cwd, settings.harness, createdAt);
     bridges.set(localId, bridge);
+    yield* live;
     return bridge;
   });
 

@@ -16,3 +16,4 @@ export {
   captureChildMain,
   type CapturedBundle,
 } from "./capture.ts";
+export { LiveCopyLayer } from "./mirror/live-copy.ts";

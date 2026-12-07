@@ -193,9 +193,11 @@ level, and there is no stream of edits to lose.
   15 seconds while a turn runs. Passes do not overlap; a trigger during a pass runs one more after.
 - _What it writes._ For each listed file whose blob differs from what it last wrote: fetch the bytes
   pinned to the listing's capture into a temporary file under the checkout's git directory, check
-  that their blob id is the one listed, then rename it over the target and set the executable bit. A
-  symbolic link is created from its target. A deleted file is removed. A file that left the listing,
-  because the session put it back, gets its original content back.
+  that their blob id is the one listed, then rename it over the target. The path keeps its
+  permissions; only the execute bit follows the session, and only when the session changed it, so a
+  person's own `chmod` stays. A new file gets what the umask gives. A symbolic link is created from
+  its target. A deleted file is removed. A file that left the listing, because the session put it
+  back, gets its original content back.
 - _What it remembers._ Under `<git-dir>/mend/`, so none of it shows in a diff: `mirror.json` (the
   session, the last capture applied, and the blob and mode it wrote for each path), `originals/`
   (each file as it was before the copy first changed it) and `kept/` (below). A lock there allows
@@ -203,14 +205,18 @@ level, and there is no stream of edits to lose.
 - _Local edits are never lost._ Before overwriting or removing a file, the copy checks that it still
   holds what the copy last wrote, or what the session started from. If it does not, the person
   changed it: their version is moved to `kept/<time>/<path>` first, and the thread says so once,
-  with the path. Sending local edits to the session is not part of this record.
+  with the path. A path the copy never wrote is not touched at all when it is the person's by
+  another name: a file there under the checkout's ignore rules, or a name the file system takes as
+  the same one (case, Unicode form); the thread says so once. Sending local edits to the session is
+  not part of this record.
 - _Paths._ A path from the server is used only when it is relative, has no empty, `.` or `..`
   segment, no backslash or NUL, no segment equal to `.git` in any case, and is at most 4096 bytes.
   Each parent is checked as it is created: a parent that is a symbolic link is refused, so nothing
-  is written through a link. On a file system that ignores case, a second path that differs only by
-  case is skipped and reported.
-- _Limits._ A file over 64 MiB is skipped and reported. A truncated listing stops the copy and says
-  so; chat goes on.
+  is written through a link. On a file system that folds case or Unicode form, a second listed path
+  it takes as the same name, and a path another spelling already holds, are skipped and reported.
+- _Limits._ A file over 64 MiB is skipped and reported. While a listing is truncated the copy writes
+  nothing and says so once; it keeps checking and picks up again when a later listing is whole. Chat
+  goes on.
 - _Nothing runs._ The copy writes files. It never checks out, never runs a hook or a filter, and
   never starts anything from the folder. It reads the checkout with git's read-only plumbing only.
 

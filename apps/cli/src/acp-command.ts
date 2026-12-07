@@ -7,6 +7,7 @@ import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeStdio from "@effect/platform-node/NodeStdio";
 import {
   AcpAgent,
+  LiveCopyLayer,
   AcpLogin,
   AcpSettings,
   type AcpSettingsShape,
@@ -18,6 +19,7 @@ import {
 } from "@mend/acp";
 import {
   Cause,
+  type Config,
   Effect,
   Exit,
   type FileSystem,
@@ -147,8 +149,10 @@ export const acpProcessLayer = (input: {
   readonly login: Layer.Layer<AcpLogin>;
   readonly capture: Layer.Layer<CheckoutCapture>;
   readonly platform: Layer.Layer<AcpPlatform>;
-}): Layer.Layer<AcpAgent> =>
-  AcpAgent.layer.pipe(
+}): Layer.Layer<AcpAgent, Config.ConfigError> =>
+  // The agent and, beside it, the live copy of each session's files into the tool's folder; both
+  // provide the same `Bridges.layer`, so they share one set of bridges.
+  Layer.merge(AcpAgent.layer, LiveCopyLayer).pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.succeed(AcpSettings, input.settings),
