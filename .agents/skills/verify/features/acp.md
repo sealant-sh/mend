@@ -46,9 +46,13 @@ session. `mend acp sessions` lists the ACP sessions this machine opened.
   `<mend> acp --with codex --client verify` in a checkout and runs initialize, new, Ask before
   acting on, a prompt that writes a file and runs a command (approving each request), a second
   prompt stopped mid-command by `session/cancel`, stdin closed, then a new process that loads the
-  session, lists it both ways and is stopped with SIGTERM. It writes `transcript.jsonl` (every line,
-  both ways) and `observations.json` into `--out`, prints `seen · <step>` or `NOT SEEN · <step>` per
-  step, and exits 1 when a step did not see what it expects.
+  session, lists it both ways and is stopped with SIGTERM. Between them it checks the live copy
+  (live-copy.md `live-copy-acp-folder`, `live-copy-kept`, `live-copy-catch-up`): the first prompt's
+  file in the checkout within 5 s of the turn's last write, a local edit kept aside before a second
+  prompt's edit, and a process killed mid-command whose session's later write lands once a new
+  process loads the session. It writes `transcript.jsonl` (every line, both ways) and
+  `observations.json` into `--out`, prints `seen · <step>` or `NOT SEEN · <step>` per step, and
+  exits 1 when a step did not see what it expects.
 - It needs a real agent turn, so it runs on a check VM (`real-agent-turn`):
   `node acp-client.mjs --cwd <clone of the project's origin> --out <dir> --mend "<the CLI under test>"`,
   with that CLI signed in as the box's account.

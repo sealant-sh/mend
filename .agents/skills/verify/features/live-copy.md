@@ -2,8 +2,8 @@
 
 A tool that keeps a copy of a session's files on the person's machine (ADR 0029, "The live copy";
 `mend acp` writes it) needs two things from Mend: a cue that the worktree's files moved, and a list
-of what changed with enough to fetch and check each file. This file maps the server's side. The copy
-itself, in `mend acp`, is not built yet.
+of what changed with enough to fetch and check each file. This file maps both sides: the server's
+event, listing and pinned reads, and the copy `mend acp` keeps in the tool's folder.
 
 ## Sub-features
 
@@ -23,11 +23,30 @@ itself, in `mend acp`, is not built yet.
 - `live-copy-pinned-read`: `GET /api/worktrees/<id>/raw?path=<p>&capture=<observation.captureId>`
   serves bytes whose git blob id is the one the listing named.
 
+- `live-copy-acp-folder`: `mend acp` (without `--no-mirror`) writes each file the session it started
+  from a folder changes into that folder (from the checkout's top, wherever in it the tool opened):
+  adds, edits, deletes, the executable bit and symbolic links, a few seconds after the agent's
+  writes settle (a capture after 2 s of quiet, the listing, the download). A file the session puts
+  back gets the folder's original. Files the handoff left behind are never written. State:
+  `<git-dir>/mend/` (`mirror.json`, `originals/`, `kept/`, a lock), folders 0700, files 0600.
+- `live-copy-kept`: before replacing or removing a file the person changed, the copy moves their
+  version to `<git-dir>/mend/kept/<time>/<path>` and posts one tool call (`toolCallId`
+  `mend-copy:<local id>:<n>`) titled `Kept your version of <path>`. A file the person changes that
+  the session does not touch again stays.
+- `live-copy-catch-up`: after a gap (the network, a sleep, `mend acp` killed) the next pass brings
+  the folder level: on the next capture event, `resync`, a turn ending, every 15 s while a turn
+  runs, or the copy's own retry (1 s doubling to a minute). A `session/load` in a folder whose
+  `mirror.json` is the session's continues; a lock a dead process left is taken over.
+- `live-copy-which-folders`: a loaded session copies only into a folder that already copies it or a
+  clean checkout of its base commit (`from=base`); any other folder, a second copy into the same
+  folder, or a folder that is no checkout gets chat only, said once in a `mend-copy:` tool call.
+
 ## How to get to it (user POV)
 
 - HTTP only, as a client reads it: the browser's own `/api/events` stream and API reads, signed in
   as anyone who sees the worktree. No page of the web app shows either yet.
-- CLI, TUI, desktop, mobile, VS Code: none yet. `mend acp` (SLNT-1595) will.
+- A tool that drives `mend acp` (bb, Paseo, Zed): the folder the tool shows, its file list and Diff
+  tab, and the copy's tool calls in the thread.
 
 ## Driving it with verify
 
@@ -48,6 +67,14 @@ Preconditions: the capture store (the default). A worktree with a session that w
   capture and registration time, each blob comparison) and the capture `changed-files-start`. The
   write batch's `01-write.stdout` holds `wrote at <ms>`: the pointer's arrival minus that is how
   long the cue took.
+
+- **The copy, end to end.** It needs a real agent turn, so it runs where `acp.chat` runs: the
+  scripted client `.agents/skills/verify/scripts/acp-client.mjs` checks `live-copy-acp-folder` (how
+  long `acp-proof.txt` takes to land after the turn's last write), `live-copy-kept` (a local edit
+  before the session's edit) and `live-copy-catch-up` (a process killed mid-command, then the
+  session loaded again) beside its chat steps; `observations.json` has each with its numbers.
+- **The copy, in tests.** `packages/acp/test/mirror/` runs the reconcile on real git checkouts
+  against a memory Mend, a crash injected after every file system change included.
 
 ## Gotchas
 
