@@ -334,6 +334,7 @@ const makeMemory = Effect.gen(function* () {
         const session: SessionFacts = {
           id: SessionId.make(`session-${handoffs}`),
           worktreeId: `worktree-${handoffs}`,
+          baseSha: "0".repeat(40),
           harness,
           mode: null,
           label: null,

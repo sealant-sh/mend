@@ -2,6 +2,7 @@ import { SendSessionMessageRequest } from "@mend/api-contracts";
 import type { ConversationEvent } from "@mend/api-contracts/conversation-events";
 import type { AgentTurnId, SessionId } from "@mend/domain";
 import { type AgentItem, type HarnessModelCatalog, MessageInput } from "@mend/domain/workbench";
+import type { LeftOut } from "@mend/local-git/handoff";
 import {
   Cause,
   Deferred,
@@ -44,8 +45,8 @@ export type Attachment = "started" | "joined" | "loaded" | "resumed";
 
 /**
  * What happens to a bridge's session that another part of `mend acp` may follow: the live copy
- * of the session's files (ADR 0029, "The live copy") starts on `Attached` and passes on
- * `TurnEnded` and `Resynced`.
+ * of the session's files (ADR 0029, "The live copy") starts on `Attached`, passes on
+ * `TurnEnded` and `Resynced`, and ticks while a turn runs, from `TurnStarted` to `TurnEnded`.
  */
 export type BridgeSignal =
   | {
@@ -55,7 +56,10 @@ export type BridgeSignal =
       readonly sessionId: string;
       readonly worktreeId: string | null;
       readonly how: Attachment;
+      /** What the handoff left in the folder (`started` only): ignored files, `.env` files and the rest. */
+      readonly leftOut: ReadonlyArray<LeftOut>;
     }
+  | { readonly _tag: "TurnStarted"; readonly localId: string; readonly sessionId: string }
   | { readonly _tag: "TurnEnded"; readonly localId: string; readonly sessionId: string }
   | { readonly _tag: "Resynced"; readonly localId: string; readonly sessionId: string };
 
@@ -103,6 +107,8 @@ export interface SessionBridge {
     value: string,
   ) => Effect.Effect<ReadonlyArray<ConfigOption>, RpcFailure>;
   /** Drive a Mend session: replay its conversation first (`emit`), or take it as the tool has it. */
+  /** Post an update into the thread: another part of `mend acp` reporting there, as a tool call. */
+  readonly post: (update: SessionUpdate) => Effect.Effect<void>;
   readonly attach: (
     sessionId: SessionId,
     how: Attachment,
@@ -257,6 +263,9 @@ export const makeBridge = (
                 yield* deps.signal({ _tag: "Resynced", localId, sessionId: session.sessionId });
                 break;
               case "turn.started":
+                yield* deps.signal({ _tag: "TurnStarted", localId, sessionId: session.sessionId });
+                yield* sendAll(view.turns(yield* mend.turns(session.sessionId), true));
+                break;
               case "turn.completed":
               case "turn.failed":
               case "turn.cancelled":
@@ -348,7 +357,7 @@ export const makeBridge = (
         });
       });
 
-    const attachTo = (session: Attached, how: Attachment) =>
+    const attachTo = (session: Attached, how: Attachment, leftOut: ReadonlyArray<LeftOut> = []) =>
       Effect.gen(function* () {
         attached = session;
         sessionUrl = yield* mend.sessionUrl(session.sessionId).pipe(Effect.orElseSucceed(() => ""));
@@ -361,6 +370,7 @@ export const makeBridge = (
           sessionId: session.sessionId,
           worktreeId: session.worktreeId,
           how,
+          leftOut,
         });
       });
 
@@ -402,7 +412,7 @@ export const makeBridge = (
           worktreeId: handed.worktreeId,
           harness: init.harness,
         };
-        yield* attachTo(session, "started");
+        yield* attachTo(session, "started", handed.leftOut);
         yield* startStep(
           `${handed.replayed ? "Already handed off" : "Handed off"} as ${handed.worktreeName} into ${where.project.name} · your checkout is unchanged`,
         );
@@ -578,5 +588,5 @@ export const makeBridge = (
       yield* ensureFollowing(target);
     });
 
-    return { localId, cwd, state, prompt, cancel, setConfig, attach };
+    return { localId, cwd, state, prompt, cancel, setConfig, attach, post: send };
   });

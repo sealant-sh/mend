@@ -26,7 +26,7 @@ import {
 import { DEFAULT_CHOICE } from "./choice.ts";
 import { FolderHandoff } from "./folder.ts";
 import { MendApi } from "./mend-api.ts";
-import { authRequired, RpcFailure, unknownSession } from "./protocol.ts";
+import { authRequired, RpcFailure, type SessionUpdate, unknownSession } from "./protocol.ts";
 import { Registry, rowOfThread } from "./registry.ts";
 import { AcpLogin, AcpSettings } from "./settings.ts";
 import { AcpWire } from "./wire.ts";
@@ -194,6 +194,7 @@ const make: Effect.Effect<
     get,
     list,
     checkLogin,
+    post: (localId, update) => Effect.flatMap(get(localId), (bridge) => bridge.post(update)),
     signals: Stream.fromPubSub(signals),
   });
 });
@@ -217,6 +218,8 @@ export class Bridges extends Context.Service<
     readonly list: (cwd: string | null) => Effect.Effect<ReadonlyArray<SessionInfo>, RpcFailure>;
     /** Signed in, and Mend takes the login: `auth_required` otherwise. */
     readonly checkLogin: Effect.Effect<void, RpcFailure>;
+    /** Post an update into one ACP session's thread: a report from another part of `mend acp`. */
+    readonly post: (localId: string, update: SessionUpdate) => Effect.Effect<void, RpcFailure>;
     /** What happens to every bridge's session, for the live copy of its files to follow. */
     readonly signals: Stream.Stream<BridgeSignal>;
   }

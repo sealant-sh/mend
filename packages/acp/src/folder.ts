@@ -5,6 +5,7 @@ import {
   type CapturedCheckout,
   captureCheckout,
   checkoutOf,
+  type LeftOut,
   type LocalCheckout,
   machineName,
   scratchParentIssue,
@@ -20,6 +21,11 @@ import { type AcpLogin, AcpSettings } from "./settings.ts";
 export class FolderRefused extends Schema.TaggedError<FolderRefused>()("FolderRefused", {
   message: Schema.String,
 }) {}
+
+/** What a handoff made, and what it left in the folder. */
+export interface HandedOff extends HandoffFacts {
+  readonly leftOut: ReadonlyArray<LeftOut>;
+}
 
 /** A checkout and the adopted project it hands off into. */
 export interface FolderProject {
@@ -86,7 +92,10 @@ const make: Effect.Effect<FolderHandoff["Service"], never, AcpSettings | MendApi
             const packed = capture.pack();
             return packed._tag === "packed"
               ? Effect.try({
-                  try: () => new Uint8Array(fs.readFileSync(packed.bundlePath)),
+                  try: () => ({
+                    leftOut: capture.summary.leftOut,
+                    bundle: new Uint8Array(fs.readFileSync(packed.bundlePath)),
+                  }),
                   catch: () => refuse("The handoff bundle could not be read back"),
                 })
               : Effect.fail(
@@ -104,12 +113,13 @@ const make: Effect.Effect<FolderHandoff["Service"], never, AcpSettings | MendApi
       if (scratch !== null) return yield* refuse(scratch);
       const terms = yield* mend.handoffTerms(folder.project.id);
       const cutAt = new Date(yield* Clock.currentTimeMillis);
-      const bundle = yield* bundleOf(folder, terms.fileBytes, cutAt);
+      const { bundle, leftOut } = yield* bundleOf(folder, terms.fileBytes, cutAt);
       if (bundle.byteLength > terms.bundleBytes)
         return yield* refuse(
           `The folder's handoff is ${sizeOf(bundle.byteLength)}, over this server's ${sizeOf(terms.bundleBytes)} limit (MEND_BUDGET_BUNDLE_BYTES) · nothing was created`,
         );
-      return yield* mend.handOff(folder.project.id, harness, bundle);
+      const received = yield* mend.handOff(folder.project.id, harness, bundle);
+      return { ...received, leftOut };
     });
 
     return FolderHandoff.of({ projectOf, handOff });
@@ -128,7 +138,7 @@ export class FolderHandoff extends Context.Service<
     readonly handOff: (
       folder: FolderProject,
       harness: string,
-    ) => Effect.Effect<HandoffFacts, FolderRefused | MendError>;
+    ) => Effect.Effect<HandedOff, FolderRefused | MendError>;
   }
 >()("@mend/acp/FolderHandoff") {
   static readonly layerNoDeps: Layer.Layer<FolderHandoff, never, AcpSettings | MendApi> =

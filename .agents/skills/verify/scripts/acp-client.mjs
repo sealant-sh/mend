@@ -320,7 +320,8 @@ observe(
   "session/load replays the conversation, in order, before its answer",
   loaded.result.result !== undefined &&
     userWords.length >= 2 &&
-    userWords[0].startsWith("Create a file"),
+    userWords[0].startsWith("Use your apply_patch tool") &&
+    userWords[1].startsWith("Run the shell command `sleep 600`"),
   {
     userMessages: userWords.map((words) => words.slice(0, 40)),
     updates: replay.length,

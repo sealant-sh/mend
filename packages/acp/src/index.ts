@@ -1,4 +1,5 @@
 export { AcpAgent } from "./agent.ts";
+export type { SessionUpdate } from "./protocol.ts";
 export type { Attachment, BridgeSignal } from "./bridge.ts";
 export { Bridges } from "./bridges.ts";
 export { Registry, type RegistryRow, RegistryError } from "./registry.ts";

@@ -6,7 +6,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { SessionId } from "@mend/domain";
-import { Effect, Fiber, Layer, Schema } from "effect";
+import { Effect, Fiber, Layer, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
 import { AcpAgent } from "../src/agent.ts";
@@ -44,7 +44,10 @@ const FolderFake: Layer.Layer<FolderHandoff, never, MendApi> = Layer.effect(
                     project,
                   }),
             ),
-      handOff: (folder, harness) => mend.handOff(folder.project.id, harness, new Uint8Array()),
+      handOff: (folder, harness) =>
+        mend
+          .handOff(folder.project.id, harness, new Uint8Array())
+          .pipe(Effect.map((received) => ({ ...received, leftOut: [] }))),
     });
   }),
 );
@@ -253,6 +256,41 @@ describe("mend acp", () => {
         permissionMode: "bypass",
       });
     }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect(
+    "tells the rest of mend acp when a session attaches, and when its turns start and end",
+    () =>
+      Effect.gen(function* () {
+        const client = yield* TestClient;
+        const mend = yield* MendMemory;
+        const bridges = yield* Bridges;
+        const sessionId = yield* opened;
+        const signals = yield* bridges.signals.pipe(
+          Stream.filter((signal) => signal._tag !== "Resynced"),
+          Stream.takeUntil((signal) => signal._tag === "TurnEnded"),
+          Stream.runCollect,
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+        const prompting = yield* client
+          .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go" }] })
+          .pipe(Effect.forkScoped);
+        const turn = yield* mend.nextTurn;
+        yield* mend.setTurn(turn.id, "running");
+        yield* mend.setTurn(turn.id, "completed");
+        yield* Fiber.join(prompting);
+        expect(
+          (yield* Fiber.join(signals)).map((signal) => [
+            signal._tag,
+            "how" in signal ? signal.how : null,
+          ]),
+        ).toEqual([
+          ["Attached", "started"],
+          ["TurnStarted", null],
+          ["TurnEnded", null],
+        ]);
+      }).pipe(Effect.provide(Plain)),
   );
 
   it.effect("sends a later prompt as a turn of its own, with plan mode when it is chosen", () =>
@@ -475,6 +513,7 @@ describe("mend acp", () => {
       yield* mend.addSession({
         id: SessionId.make(sessionId),
         worktreeId: "worktree-9",
+        baseSha: "0".repeat(40),
         harness: "claude",
         mode: "conversation",
         label: "From the phone",
@@ -539,6 +578,7 @@ describe("mend acp", () => {
       yield* mend.addSession({
         id: SessionId.make(sessionId),
         worktreeId: null,
+        baseSha: "0".repeat(40),
         harness: "codex",
         mode: "conversation",
         label: null,
@@ -604,6 +644,7 @@ describe("mend acp", () => {
       yield* mend.addSession({
         id: SessionId.make("convo"),
         worktreeId: null,
+        baseSha: "0".repeat(40),
         harness: "codex",
         mode: "conversation",
         label: "Phone work",
@@ -612,6 +653,7 @@ describe("mend acp", () => {
       yield* mend.addSession({
         id: SessionId.make("term"),
         worktreeId: null,
+        baseSha: "0".repeat(40),
         harness: "codex",
         mode: "terminal",
         label: null,

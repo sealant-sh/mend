@@ -64,6 +64,8 @@ export type ProjectFacts = Pick<Project, "id" | "name" | "originUrl" | "defaultB
 export interface SessionFacts {
   readonly id: SessionId;
   readonly worktreeId: string | null;
+  /** The commit the session's worktree started from. */
+  readonly baseSha: string;
   readonly harness: string;
   readonly mode: "conversation" | "terminal" | null;
   readonly label: string | null;
@@ -88,6 +90,7 @@ export type TurnFacts = Pick<
 const sessionFactsOf = (session: Session): SessionFacts => ({
   id: session.id,
   worktreeId: session.worktreeId,
+  baseSha: session.baseSha,
   harness: session.harness,
   mode: session.mode ?? null,
   label: session.label,
