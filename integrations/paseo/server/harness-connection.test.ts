@@ -7,6 +7,15 @@ import { describe, expect, it } from "vitest";
 
 import { connectByHarness } from "./harness-connection";
 
+/** A promise the test settles itself (the plugin's lib has no `Promise.withResolvers`). */
+const deferred = <T>() => {
+  const settle: { resolve: (value: T) => void } = { resolve: () => undefined };
+  const promise = new Promise<T>((resolve) => {
+    settle.resolve = resolve;
+  });
+  return { promise, resolve: (value: T) => settle.resolve(value) };
+};
+
 /** A kit connection that records what it was sent and can emit events. */
 const fakeConnection = (harness: string) => {
   const sent: ProviderInput[] = [];
@@ -93,6 +102,25 @@ describe("connectByHarness", () => {
       "catalog",
       "request.cancel",
     ]);
+  });
+
+  it("starts no connection once close has begun, even when the setting was read before it", async () => {
+    const made: string[] = [];
+    const second = deferred<string>();
+    let reads = 0;
+    const connection = await connectByHarness({
+      // The first read answers at once; the next waits until the test releases it.
+      harnessOf: () => (reads++ === 0 ? Promise.resolve("claude") : second.promise),
+      connect: async (harness) => {
+        made.push(harness);
+        return fakeConnection(harness).connection;
+      },
+    });
+    const opening = connection.send(open("b"));
+    await connection.close();
+    second.resolve("codex");
+    await expect(opening).rejects.toThrow("closed");
+    expect(made).toEqual(["claude"]);
   });
 
   it("passes on the events of every connection and closes them all", async () => {

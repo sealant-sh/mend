@@ -15,11 +15,15 @@ export const AcpStatusSession = Schema.Struct({
   title: Schema.String,
   harness: Schema.String,
   status: SessionStatus,
-  /** The oldest request still waiting on a person; null when nothing waits. */
+  /**
+   * The oldest request still waiting on a person; null when nothing waits. A command's text is
+   * left out (`subject` null): a panel needs only that the agent waits, and where to answer it, and
+   * a command line is where a credential is likeliest to be.
+   */
   ask: Schema.NullOr(SessionAsk),
   /** Why a failed session ended, in Mend's words; null for any other status. */
   failure: Schema.NullOr(Schema.String),
-  /** What a running agent is doing now; null when nothing says. */
+  /** What a running agent is doing now; null when nothing says. A command's text is left out. */
   activity: Schema.NullOr(AgentActivity),
   /** Whether a turn is queued or running. */
   turnOpen: Schema.Boolean,
@@ -49,13 +53,23 @@ export const AcpStatusPreview = Schema.Struct({
 });
 export type AcpStatusPreview = typeof AcpStatusPreview.Type;
 
+/**
+ * How a person reaches a Service from wherever the tool shows it (Mend's `serviceReach`, for a
+ * client that is not on the Mend host): `link` opens `url`; `tunnel` means every endpoint is on the
+ * Mend host's loopback, and `connect` brings it to the person's own machine; `none` has no endpoint.
+ */
+export const AcpServiceReach = Schema.Literals(["link", "tunnel", "none"]);
+
 /** One Service of the session. */
 export const AcpStatusService = Schema.Struct({
   name: Schema.String,
   /** Its observed state, as `mend service list` reports it. */
   state: Schema.String,
-  /** The first address a browser opens it at; null when it has none. */
+  /** Where a browser opens it; set only when `reach` is `link`, never a loopback address. */
   url: Schema.NullOr(Schema.String),
+  reach: AcpServiceReach,
+  /** The command that tunnels it (`mend service connect <name>`) when `reach` is `tunnel`. */
+  connect: Schema.NullOr(Schema.String),
 });
 export type AcpStatusService = typeof AcpStatusService.Type;
 
@@ -82,6 +96,11 @@ export const AcpStatusAttached = Schema.Struct({
   previewsUnprepared: Schema.NullOr(Schema.String),
   services: Schema.Array(AcpStatusService),
   links: AcpStatusLinks,
+  /**
+   * Where the session's and previews' links open: `anywhere`, or `this-machine` when the server's
+   * address is a loopback one, which only the machine that ran `mend` reaches.
+   */
+  linksReach: Schema.Literals(["anywhere", "this-machine"]),
 });
 export type AcpStatusAttached = typeof AcpStatusAttached.Type;
 

@@ -4,6 +4,8 @@ import type {
   ProviderInput,
 } from "@getpaseo/plugin/server/provider";
 
+const closed = () => new Error("The Mend provider connection is closed");
+
 /**
  * One provider connection over one ACP kit connection per agent (`mend acp --with <harness>`).
  * Paseo keeps a provider's connection for as long as the daemon runs, and the kit starts every
@@ -21,11 +23,19 @@ export async function connectByHarness(input: {
   /** The connection each open session and each pending request went to. */
   const bySession = new Map<string, ProviderConnection>();
   const byRequest = new Map<string, ProviderConnection>();
+  /** Set by `close()` before it gathers the connections: nothing starts after it. */
+  let closing = false;
 
   const connectionFor = (harness: string): Promise<ProviderConnection> => {
     const held = connections.get(harness);
     if (held !== undefined) return held;
-    const made = input.connect(harness).then((connection) => {
+    if (closing) return Promise.reject(closed());
+    const made = input.connect(harness).then(async (connection) => {
+      // A connection that lands after `close()` began is closed at once, never left running.
+      if (closing) {
+        await connection.close();
+        throw closed();
+      }
       connection.onEvent((event) => {
         if ("requestId" in event && typeof event.requestId === "string")
           byRequest.delete(event.requestId);
@@ -38,7 +48,12 @@ export async function connectByHarness(input: {
     connections.set(harness, made);
     return made;
   };
-  const current = async () => connectionFor(await input.harnessOf());
+  const current = async () => {
+    const harness = await input.harnessOf();
+    // The setting is read across an await: `close()` may have run meanwhile.
+    if (closing) throw closed();
+    return connectionFor(harness);
+  };
 
   const first = await current();
 
@@ -67,6 +82,7 @@ export async function connectByHarness(input: {
       return () => listeners.delete(listener);
     },
     async close() {
+      closing = true;
       const all = await Promise.allSettled(connections.values());
       await Promise.all(
         all.flatMap((settled) => (settled.status === "fulfilled" ? [settled.value.close()] : [])),

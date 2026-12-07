@@ -41,7 +41,11 @@ session. `mend acp sessions` lists the ACP sessions this machine opened.
   http(s) URL without userinfo, and links to the session page and its `/change` view. Fails
   `signed_out`, `other_server`, `unreachable` (10 s), `refused` or `registry`. A Mend session id
   with no row is read as an imported session. `--no-line-counts` leaves out the line counts (a git
-  run on the server) and takes `files` from Mend's last count. The plugins parse it (`paseo.md`).
+  run on the server) and takes `files` from Mend's last count. Each Service carries `reach` (`link`
+  with a non-loopback `url`, `tunnel` with `connect: "mend service connect <name>"`, or `none`),
+  from Mend's `serviceReach` for a client off the Mend host; `linksReach` is `this-machine` on a
+  loopback server. A command's text in `ask`/`activity` is null, and both plain and JSON output pass
+  the CLI's redactor (bearer, `mak_`, `mdt_`, `mel_`, `meg_`). The plugins parse it (`paseo.md`).
 - `acp-harnesses`: `mend acp harnesses [--json]` lists what `--with` takes, Mend's
   `CONVERSATION_HARNESSES` (claude, codex, antigravity), and the default (claude); `--with pi` or
   `--with opencode` is refused before anything starts.

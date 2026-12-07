@@ -3051,8 +3051,8 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 
 ### acp.paseo-panel
 
-- **Map:** paseo.md `paseo-provider`, `paseo-agent`, `paseo-panel`, `paseo-panel-states`,
-  `paseo-refresh`; acp.md `acp-status`, `acp-harnesses`
+- **Map:** paseo.md `paseo-provider`, `paseo-agent`, `paseo-panel`, `paseo-panel-stale`,
+  `paseo-panel-states`, `paseo-refresh`; acp.md `acp-status`, `acp-harnesses`
 - **Needs:** real turn (codex); CLI; Paseo (`@getpaseo/cli` at the version
   `integrations/paseo/paseo-plugin.json` requires) from npm in `<scratch>`, run as paseo.md "Driving
   it with verify" says, with `M` first on its PATH; a fresh `git clone` of `<p>`'s origin in

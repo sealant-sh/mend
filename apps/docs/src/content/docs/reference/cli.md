@@ -777,6 +777,13 @@ change's line counts cost the server a git run: `--no-line-counts` leaves `addit
 `deletions` null and takes `files` from Mend's count at its last checkpoint, for a caller that reads
 often. Read [bb, Paseo and Zed](/integrations/acp/).
 
+Each Service says how it is reached from wherever the tool shows it: a link, or, when it listens
+only on the Mend host's loopback, the `mend service connect <name>` command that tunnels it; never a
+loopback address as a link. `linksReach` is `this-machine` when the server's own address is a
+loopback one. A waiting request's or an activity's command text is left out (`subject` null); the
+rest of the output goes through the same credential redactor as every agent-contract command, which
+also blanks Mend access keys and device tokens.
+
 `mend acp harnesses` lists the agents `--with` takes and the default; with `--json`,
 `data.harnesses` and `data.default`. A tool's plugin offers these and no others.
 

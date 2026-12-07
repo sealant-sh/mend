@@ -22,6 +22,10 @@ own. Nothing of the session runs on the person's machine.
   `Completed · observed`, `Failed`, `Idle`, `Stopping`, `Stopped`, `Starting`); what the agent does
   now, or its failure in Mend's words; Change (`N files · +a −d`, `N open review comments`, "Review
   in Mend"); Previews and Services with their state and an `Open <name>` link; "Open in Mend".
+- `paseo-panel-stale`: a missed read (Mend not answering, a failed plugin RPC even with a read
+  cached) keeps the last session read with `As of HH:MM` and no "Answer in Mend"; `gone`,
+  `signed_out`, `other_server` and no CLI drop it for good. A Service only the Mend host reaches
+  shows `needs a tunnel: mend service connect <name>`, not a link.
 - `paseo-panel-states`: notices in place of the session: `No session yet` (before the first prompt),
   `The session is gone`, `Signed out of Mend` (with `mend login`),
   `Mend's CLI is not on this machine` (with "Install mend"), `Signed in to another Mend`,

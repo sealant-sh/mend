@@ -1,6 +1,12 @@
 import type { SessionInboxRow, WorktreePreviews } from "@mend/api-contracts";
 import { SessionId } from "@mend/domain";
-import type { ReviewComment, ServiceView } from "@mend/domain/workbench";
+import {
+  isLoopbackHostname,
+  type ReviewComment,
+  serviceConnectCommand,
+  serviceReach,
+  type ServiceView,
+} from "@mend/domain/workbench";
 import { Duration, Effect, Option, Schema } from "effect";
 
 import type { MendError } from "./mend-client.ts";
@@ -100,20 +106,59 @@ const previewOf =
     url: browserUrlOf(view.open, server),
   });
 
+/**
+ * One Service as a person reaches it from the tool, which is never taken to be on the Mend host (a
+ * phone, a remote desktop): Mend's own `serviceReach` rule. An endpoint on the Mend host's loopback
+ * is no link there; it needs the tunnel, and the status says which command opens it.
+ */
 const serviceOf =
   (server: string) =>
-  (view: ServiceView): AcpStatusService => ({
-    name: view.service.name,
-    state:
+  (view: ServiceView): AcpStatusService => {
+    const state =
       view.latestObservation?.state ??
       view.attempts.find((attempt) => attempt.id === view.service.currentAttemptId)?.status ??
       view.currentForward?.state ??
-      "unknown",
-    url: browserUrlOf(
-      view.endpoints.find((endpoint) => endpoint.browserUrl !== null)?.browserUrl ?? null,
-      server,
-    ),
-  });
+      "unknown";
+    const reach = serviceReach(view.endpoints, false);
+    switch (reach.kind) {
+      case "direct": {
+        const url = browserUrlOf(reach.browserUrl, server);
+        return {
+          name: view.service.name,
+          state,
+          url,
+          reach: url === null ? "none" : "link",
+          connect: null,
+        };
+      }
+      case "tunnel":
+        return {
+          name: view.service.name,
+          state,
+          url: null,
+          reach: "tunnel",
+          connect: serviceConnectCommand(view.service.name),
+        };
+      case "none":
+        return { name: view.service.name, state, url: null, reach: "none", connect: null };
+    }
+  };
+
+/** Whether the server's links open anywhere, or only on the machine that ran `mend` (loopback). */
+const linksReachOf = (server: string): "anywhere" | "this-machine" => {
+  try {
+    return isLoopbackHostname(new URL(server).hostname) ? "this-machine" : "anywhere";
+  } catch {
+    return "anywhere";
+  }
+};
+
+/** A request or an activity as a panel shows it: a command's text left out, the rest kept. */
+const withoutCommandText = <
+  Item extends { readonly kind: string; readonly subject: string | null },
+>(
+  item: Item | null,
+): Item | null => (item === null || item.kind !== "command" ? item : { ...item, subject: null });
 
 const openComments = (comments: ReadonlyArray<ReviewComment>): number =>
   comments.filter((comment) => comment.state === "open").length;
@@ -188,9 +233,9 @@ const attachedOf = (input: {
         title: inbox.title,
         harness: inbox.session.harness,
         status: inbox.session.status,
-        ask: inbox.ask,
+        ask: withoutCommandText(inbox.ask),
         failure: inbox.failure ?? null,
-        activity: inbox.activity ?? null,
+        activity: withoutCommandText(inbox.activity ?? null),
         turnOpen: inbox.turnOpen ?? false,
       },
       change,
@@ -204,6 +249,7 @@ const attachedOf = (input: {
         // The session's Change view, where `/changes/<id>` sends a person too.
         review: change === null ? null : `${sessionPage}/change`,
       },
+      linksReach: linksReachOf(server),
     };
     return attached;
   }).pipe(Effect.mapError((error) => (error._tag === "AcpStatusError" ? error : failureOf(error))));

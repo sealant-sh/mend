@@ -5,7 +5,7 @@ import * as path from "node:path";
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { describe, expect, it } from "@effect/vitest";
-import { Deferred, Effect, Fiber, Layer, Redacted, Ref, Schema } from "effect";
+import { Deferred, Effect, Fiber, Layer, Redacted, Ref, Schema, Tracer } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 import { TestClock } from "effect/testing";
 
@@ -106,6 +106,8 @@ const service = (input: {
   readonly forward?: string;
   readonly observation?: string;
   readonly browserUrls?: ReadonlyArray<string | null>;
+  /** Where its endpoints listen: a private interface (the default) or the Mend host's loopback. */
+  readonly scope?: "loopback" | "private";
 }) => ({
   service: {
     id: input.id,
@@ -191,11 +193,11 @@ const service = (input: {
   workspaceTtlRenewalFailedAt: null,
   workspaceTtlRenewalError: null,
   endpoints: (input.browserUrls ?? []).map((browserUrl, index) => ({
-    address: "10.0.0.5",
-    authority: `10.0.0.5:${41000 + index}`,
+    address: input.scope === "loopback" ? "127.0.0.1" : "10.0.0.5",
+    authority: `${input.scope === "loopback" ? "127.0.0.1" : "10.0.0.5"}:${41000 + index}`,
     hostPort: 41000 + index,
     transport: "tcp",
-    scope: "private",
+    scope: input.scope ?? "private",
     browserUrl,
     mendAuthentication: "none",
   })),
@@ -251,6 +253,16 @@ const attachedMend = (route: string): Answer => {
           }),
           service({ id: "s-db", sessionId: SESSION, name: "db", forward: "failed" }),
           service({ id: "s-worker", sessionId: SESSION, name: "worker" }),
+          service({
+            id: "s-vite",
+            sessionId: SESSION,
+            name: "vite",
+            attempt: "running",
+            forward: "bound",
+            observation: "reachable",
+            browserUrls: ["http://127.0.0.1:41000/"],
+            scope: "loopback",
+          }),
           service({ id: "s-else", sessionId: OTHER_SESSION, name: "elsewhere", forward: "bound" }),
         ],
       };
@@ -403,7 +415,8 @@ describe("mend acp status", () => {
           title: "Fix the login redirect",
           harness: "codex",
           status: "waiting",
-          ask: { kind: "command", subject: "pnpm test" },
+          // A command's text is left out: where a credential is likeliest to be.
+          ask: { kind: "command", subject: null },
           failure: null,
           activity: null,
           turnOpen: false,
@@ -421,23 +434,98 @@ describe("mend acp status", () => {
         previewsUnprepared: null,
         services: [
           // The first endpoint a browser opens, without the user name and password it carried.
-          { name: "web", state: "reachable", url: "http://10.0.0.5:41001/" },
+          {
+            name: "web",
+            state: "reachable",
+            url: "http://10.0.0.5:41001/",
+            reach: "link",
+            connect: null,
+          },
           // Not observed yet: its attempt's state; a relative address resolved against the server.
-          { name: "api", state: "starting", url: "http://mend.test/services/api/" },
+          {
+            name: "api",
+            state: "starting",
+            url: "http://mend.test/services/api/",
+            reach: "link",
+            connect: null,
+          },
           // No attempt: its forward's state.
-          { name: "db", state: "failed", url: null },
-          { name: "worker", state: "unknown", url: null },
+          { name: "db", state: "failed", url: null, reach: "none", connect: null },
+          { name: "worker", state: "unknown", url: null, reach: "none", connect: null },
+          // Only on the Mend host's loopback: no link a phone could open, the tunnel's command.
+          {
+            name: "vite",
+            state: "reachable",
+            url: null,
+            reach: "tunnel",
+            connect: "mend service connect vite",
+          },
         ],
         links: {
           session: `http://mend.test/sessions/${SESSION}`,
           review: `http://mend.test/sessions/${SESSION}/change`,
         },
+        linksReach: "anywhere",
       });
       // What a plugin parses decodes with the contract, and carries no credential.
       const printed = JSON.stringify(answer);
       expect(Schema.decodeUnknownSync(AcpStatus)(JSON.parse(printed))).toEqual(answer);
       expect(printed).not.toContain(SECRET);
       expect(printed).not.toMatch(/token|hunter2|ann:pw|:pw@/);
+    }),
+  );
+
+  it.effect("names a span for each read it makes of Mend", () =>
+    Effect.gen(function* () {
+      const spans: Array<string> = [];
+      const recording = Tracer.make({
+        span(options) {
+          spans.push(options.name);
+          return Tracer.nativeTracer.span(options);
+        },
+      });
+      yield* status({ _tag: "Session", acpSessionId: LOCAL }, { rows: [row(LOCAL)] }).pipe(
+        Effect.provideService(Tracer.Tracer, recording),
+      );
+      expect(spans).toEqual(
+        expect.arrayContaining([
+          "AcpStatus.read",
+          "StatusSource.inboxRow",
+          "StatusSource.changeStats",
+          "StatusSource.comments",
+          "StatusSource.previews",
+        ]),
+      );
+    }),
+  );
+
+  it.effect("keeps a question's words, and says links on a loopback server open only here", () =>
+    Effect.gen(function* () {
+      const answer = yield* status(
+        { _tag: "Session", acpSessionId: LOCAL },
+        {
+          rows: [row(LOCAL, { server: "http://127.0.0.1:3105" })],
+          login: { ...signedIn, url: "http://127.0.0.1:3105" },
+          mend: (route) =>
+            route === `/api/sessions/${SESSION}/inbox-row`
+              ? {
+                  status: 200,
+                  body: {
+                    ...inboxRow(),
+                    ask: { kind: "question", subject: "Which colour?" },
+                    activity: { kind: "command", subject: "curl -H 'Authorization: Bearer x'" },
+                  },
+                }
+              : attachedMend(route),
+        },
+      );
+      expect(answer).toMatchObject({
+        session: {
+          ask: { kind: "question", subject: "Which colour?" },
+          activity: { kind: "command", subject: null },
+        },
+        linksReach: "this-machine",
+      });
     }),
   );
 

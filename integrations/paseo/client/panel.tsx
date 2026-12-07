@@ -5,10 +5,11 @@ import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useMemo, useSyncExternalStore } from "react";
 import { AppState, Pressable, Text, View } from "react-native";
 
-import { mendStatusRpc, type PanelAnswer, type StatusAttached } from "../shared/status";
+import { mendStatusRpc, type PanelAnswer } from "../shared/status";
 import mendMark from "./mend-mark.svg";
 import {
-  attachedOf,
+  type LastRead,
+  lastReadAfter,
   type LinkRow,
   type Notice,
   panelViewOf,
@@ -17,11 +18,15 @@ import {
   type Tone,
 } from "./view";
 
-/** One read, with the newest attached status kept beside it for when a later read fails. */
+/** One read, with the last session read kept beside it for a later read that fails. */
 interface Reading {
   readonly answer: PanelAnswer;
-  readonly last: StatusAttached | null;
+  readonly last: LastRead | null;
 }
+
+/** A time as the panel says it: `13:02`, in the viewer's own clock. */
+const clockTime = (at: number): string =>
+  new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 
 const subscribeAppState = (onChange: () => void) => {
   const subscription = AppState.addEventListener("change", onChange);
@@ -157,6 +162,9 @@ function LinkRows(props: {
           <Text style={styles.rowState} numberOfLines={1}>
             {row.state ?? ""}
           </Text>
+          {row.connect === null ? null : (
+            <Text style={styles.code}>{`needs a tunnel: ${row.connect}`}</Text>
+          )}
           {row.url === null ? null : (
             <OpenLink
               url={row.url}
@@ -200,6 +208,7 @@ function SessionDetails(props: {
         <Text style={[styles.body, { color: styles.tone[view.status.tone], fontWeight: "600" }]}>
           {view.status.label}
         </Text>
+        {view.asOf === null ? null : <Text style={styles.muted}>{`As of ${view.asOf}`}</Text>}
         {view.detail === null ? null : <Text style={styles.body}>{view.detail}</Text>}
         {view.ask === null ? null : (
           <>
@@ -236,6 +245,7 @@ function SessionDetails(props: {
         openBrowser={props.openBrowser}
         workspaceId={props.workspaceId}
       />
+      {view.linksNote === null ? null : <Text style={styles.muted}>{view.linksNote}</Text>}
       <ExternalLink href={view.links.session} accessibilityLabel="Open in Mend">
         <View style={styles.button}>
           <Text style={styles.buttonText}>Open in Mend</Text>
@@ -266,7 +276,7 @@ export function MendPanel({
     queryFn: async (): Promise<Reading> => {
       const answer = await readStatus({ agentId });
       const previous = queryClient.getQueryData<Reading>(key);
-      return { answer, last: attachedOf(answer) ?? previous?.last ?? null };
+      return { answer, last: lastReadAfter(answer, previous?.last ?? null, clockTime(Date.now())) };
     },
     refetchInterval: (current) =>
       refreshEveryOf({ appActive, agentBusy, answer: current.state.data?.answer }),
@@ -275,7 +285,8 @@ export function MendPanel({
   const styles = useMemo(() => stylesOf(theme, layout.compact), [theme, layout.compact]);
   const { view, stale } = panelViewOf({
     answer: query.data?.answer,
-    error: query.isError ? query.error : null,
+    // A failed RPC after a good read leaves that read cached: the failure still shows, beside it.
+    error: query.isError && query.errorUpdatedAt >= query.dataUpdatedAt ? query.error : null,
     last: query.data?.last ?? null,
   });
   const openBrowser = navigation?.openBrowser;

@@ -23,7 +23,10 @@ export type Tone = "muted" | "success" | "warning" | "danger" | "accent";
 export interface LinkRow {
   readonly name: string;
   readonly state: string | null;
+  /** What Open opens; null when there is nothing a person can open from here. */
   readonly url: string | null;
+  /** The command that tunnels a Service only the Mend host reaches (`mend service connect …`). */
+  readonly connect: string | null;
 }
 
 /** The session behind the agent, as the panel words it. */
@@ -43,6 +46,10 @@ export interface SessionView {
   readonly previewsNote: string | null;
   readonly services: readonly LinkRow[];
   readonly links: StatusAttached["links"];
+  /** Said when the links open only on the machine Paseo's daemon runs on. */
+  readonly linksNote: string | null;
+  /** When the session was read, for a view kept after a failed read; null when it is current. */
+  readonly asOf: string | null;
 }
 
 export type PanelView = { readonly kind: "loading" } | Notice | SessionView;
@@ -137,12 +144,70 @@ export const sessionViewOf = (status: StatusAttached): SessionView => {
       change === null || change.openComments === 0
         ? null
         : plural(change.openComments, "open review comment", "open review comments"),
-    previews: status.previews,
+    previews: status.previews.map((preview) => ({ ...preview, connect: null })),
     previewsNote: status.previews.length === 0 ? status.previewsUnprepared : null,
-    services: status.services,
+    services: status.services.map((service) => ({
+      name: service.name,
+      state: service.state,
+      url: service.reach === "link" ? service.url : null,
+      connect: service.reach === "tunnel" ? service.connect : null,
+    })),
     links: status.links,
+    linksNote:
+      status.linksReach === "this-machine"
+        ? "These links open on the machine Paseo's daemon runs on: Mend's address there is a loopback one."
+        : null,
+    asOf: null,
   };
 };
+
+/**
+ * The last session read, kept for a failed read that says nothing about the session (Mend did not
+ * answer, or the plugin's RPC failed), with the time it was read.
+ */
+export interface LastRead {
+  readonly status: StatusAttached;
+  /** When it was read, as the person reads a time: `13:02`. */
+  readonly at: string;
+}
+
+/**
+ * Whether an answer settles that the session is no longer this panel's to show: it is gone, there
+ * is no session, this machine is signed out or signed in to another Mend, or there is no CLI. Unlike
+ * a missed read, it ends what the panel kept.
+ */
+export const losesAccess = (answer: PanelAnswer): boolean => {
+  switch (answer.kind) {
+    case "status":
+      return answer.status.state !== "attached";
+    case "not-mend":
+    case "no-cli":
+      return true;
+    case "failed":
+      return answer.code === "signed_out" || answer.code === "other_server";
+  }
+};
+
+/** What the panel keeps after an answer: this read when it is a session, none after a loss. */
+export const lastReadAfter = (
+  answer: PanelAnswer,
+  previous: LastRead | null,
+  at: string,
+): LastRead | null => {
+  const attached = attachedOf(answer);
+  if (attached !== null) return { status: attached, at };
+  return losesAccess(answer) ? null : previous;
+};
+
+/**
+ * The last session read, shown after a failed read: marked with when it was read, and with no
+ * "Answer in Mend" for a request that may have been answered or closed since.
+ */
+const staleViewOf = (last: LastRead): SessionView => ({
+  ...sessionViewOf(last.status),
+  ask: null,
+  asOf: last.at,
+});
 
 /** The notice for a failed read, worded by the CLI's error code. */
 const failureNotice = (code: string | null, message: string): Notice => {
@@ -164,23 +229,31 @@ const failureNotice = (code: string | null, message: string): Notice => {
 };
 
 /**
- * What the panel shows for the latest answer. `last` is the newest status that read; a failed read
- * after it keeps showing it, with the failure as a note (`stale`), since one missed read says
- * little about the session.
+ * What the panel shows. `answer` is the plugin's latest answer, `error` a failure of the plugin's
+ * own RPC newer than that answer, `last` the session read kept by `lastReadAfter`. A failed read
+ * that settles nothing (Mend did not answer, the RPC failed) shows `last` marked stale, with the
+ * failure beside it; an answer that ends access (`losesAccess`) shows only its notice.
  */
 export const panelViewOf = (input: {
   readonly answer: PanelAnswer | undefined;
   readonly error: Error | null;
-  readonly last: StatusAttached | null;
+  readonly last: LastRead | null;
 }): { readonly view: PanelView; readonly stale: Notice | null } => {
   const { answer, error, last } = input;
-  if (answer === undefined) {
-    if (error === null) return { view: { kind: "loading" }, stale: null };
-    const failed = notice("danger", "Mend could not be read", error.message);
+  const transient =
+    error !== null
+      ? notice("danger", "Mend could not be read", error.message)
+      : answer?.kind === "failed" && !losesAccess(answer)
+        ? failureNotice(answer.code, answer.message)
+        : null;
+  if (transient !== null)
     return last === null
-      ? { view: failed, stale: null }
-      : { view: sessionViewOf(last), stale: failed };
-  }
+      ? { view: transient, stale: null }
+      : {
+          view: staleViewOf(last),
+          stale: { ...transient, body: `${transient.body} Showing what Mend said at ${last.at}.` },
+        };
+  if (answer === undefined) return { view: { kind: "loading" }, stale: null };
   switch (answer.kind) {
     case "not-mend":
       return {
@@ -203,12 +276,8 @@ export const panelViewOf = (input: {
         ),
         stale: null,
       };
-    case "failed": {
-      const failed = failureNotice(answer.code, answer.message);
-      return last === null || answer.code === "signed_out"
-        ? { view: failed, stale: null }
-        : { view: sessionViewOf(last), stale: failed };
-    }
+    case "failed":
+      return { view: failureNotice(answer.code, answer.message), stale: null };
     case "status": {
       const { status } = answer;
       switch (status.state) {

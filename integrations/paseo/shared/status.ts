@@ -62,6 +62,8 @@ export const statusService = z.object({
   name: z.string(),
   state: z.string(),
   url: z.string().nullable(),
+  reach: z.enum(["link", "tunnel", "none"]),
+  connect: z.string().nullable(),
 });
 
 export const statusLinks = z.object({
@@ -79,6 +81,7 @@ export const statusAttached = z.object({
   previewsUnprepared: z.string().nullable(),
   services: z.array(statusService),
   links: statusLinks,
+  linksReach: z.enum(["anywhere", "this-machine"]),
 });
 export type StatusAttached = z.infer<typeof statusAttached>;
 

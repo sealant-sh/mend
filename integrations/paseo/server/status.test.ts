@@ -72,6 +72,41 @@ describe("the panel's status reads", () => {
     );
   });
 
+  it("waits 30 s after a full read that fails, as after one that works", async () => {
+    const calls: string[][] = [];
+    let clock = 0;
+    const readStatus = createStatusReader(
+      async (args) => {
+        calls.push([...args]);
+        // The light read works; the full read's git run fails on the server.
+        return args.includes("--no-line-counts")
+          ? printed(
+              attachedStatus(
+                { turnOpen: true },
+                { change: { files: 2, additions: null, deletions: null, openComments: 0 } },
+              ),
+            )
+          : {
+              kind: "exited",
+              code: 1,
+              stdout: `${JSON.stringify({ v: 1, status: "failed", error: { code: "refused", message: "git failed" } })}\n`,
+            };
+      },
+      () => clock,
+    );
+    expect(await readStatus("agent-1", agent)).toMatchObject({
+      status: { change: { files: 2, additions: null } },
+    });
+    for (const step of [5_000, 5_000, 5_000]) {
+      clock += step;
+      await readStatus("agent-1", agent);
+    }
+    expect(fullReads(calls)).toHaveLength(1);
+    clock += LINE_COUNTS_EVERY_MS;
+    await readStatus("agent-1", agent);
+    expect(fullReads(calls)).toHaveLength(2);
+  });
+
   it("reads them again after 30 s", async () => {
     const mend = world();
     await mend.read();

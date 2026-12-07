@@ -34,16 +34,26 @@ const make: Effect.Effect<StatusSourceShape, never, AcpLogin | HttpClient.HttpCl
     const { signedIn, call } = yield* makeMendCaller;
     return {
       server: Effect.map(signedIn, ({ login }) => registryServerOf(login.url)),
-      inboxRow: (sessionId) =>
-        call("session", (client) => client.sessions.inboxRow({ params: { id: sessionId } })),
-      changeStats: (changeId) =>
-        call("change stats", (client) => client.sessionChanges.stats({ params: { id: changeId } })),
-      comments: (changeId) =>
-        call("review comments", (client) =>
+      inboxRow: Effect.fn("StatusSource.inboxRow")(function* (sessionId: SessionId) {
+        return yield* call("session", (client) =>
+          client.sessions.inboxRow({ params: { id: sessionId } }),
+        );
+      }),
+      changeStats: Effect.fn("StatusSource.changeStats")(function* (changeId: ChangeId) {
+        return yield* call("change stats", (client) =>
+          client.sessionChanges.stats({ params: { id: changeId } }),
+        );
+      }),
+      comments: Effect.fn("StatusSource.comments")(function* (changeId: ChangeId) {
+        return yield* call("review comments", (client) =>
           client.sessionChanges.comments({ params: { id: changeId }, query: {} }),
-        ),
-      previews: (worktreeId) =>
-        call("previews", (client) => client.worktrees.previews({ params: { id: worktreeId } })),
+        );
+      }),
+      previews: Effect.fn("StatusSource.previews")(function* (worktreeId: WorktreeId) {
+        return yield* call("previews", (client) =>
+          client.worktrees.previews({ params: { id: worktreeId } }),
+        );
+      }),
       services: call("services", (client) => client.sessions.listServices({ query: {} })),
     } satisfies StatusSourceShape;
   },

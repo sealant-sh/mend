@@ -165,13 +165,15 @@ it asks you to allow it.
   in the Command Center, opens it beside the thread. It shows the session's title and server, what
   it is doing (`Running`, `Waiting for you` with what the agent asks, `Turn completed · observed`,
   `Completed · observed`, `Failed` with Mend's words for why), the size of the change and its open
-  review comments, the session's previews and Services with links to open them, and **Open in
-  Mend**. An approval or question you answer in Mend; the panel links to it. The diff itself is
-  Paseo's own Diff tab, over the files the session changed
+  review comments, the session's previews and Services with links to open them (a Service that
+  listens only on the Mend host shows the `mend service connect` command that tunnels it), and
+  **Open in Mend**. An approval or question you answer in Mend; the panel links to it. The diff
+  itself is Paseo's own Diff tab, over the files the session changed
   ([Your folder follows the session](#your-folder-follows-the-session)).
 - **Before the first prompt** the panel says there is no session yet. When `mend` is missing, signed
-  out, or the server does not answer, it says so and what to do; when Mend stops answering for a
-  moment, it keeps the last thing it read.
+  out, signed in to another server, or the session is gone, it says so and what to do, and shows
+  nothing of the session. When Mend stops answering for a moment, it keeps the last thing it read,
+  marked with the time it was read and without the link to answer a request.
 - The panel reads the session again every 5 seconds while the agent works and every 30 seconds
   otherwise, only while it is open and the app is in front. The change's size costs the server a git
   run, so it is read at most every 30 seconds and when a turn ends.

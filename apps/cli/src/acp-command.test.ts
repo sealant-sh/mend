@@ -14,7 +14,14 @@ import { ConfigProvider, Effect, Layer, Sink, Stream } from "effect";
 import { HttpClient } from "effect/http";
 import * as Stdio from "effect/Stdio";
 
-import { ACP_HARNESSES, acpProcessLayer, loginOf, parseAcpArguments } from "./acp-command.ts";
+import {
+  ACP_HARNESSES,
+  acpProcessLayer,
+  loginOf,
+  parseAcpArguments,
+  statusResult,
+  writeStatus,
+} from "./acp-command.ts";
 
 const world = handoffWorlds();
 
@@ -226,6 +233,61 @@ describe("parseAcpArguments status", () => {
       ["status", "mend-acp-1", "mend-acp-2"],
     ])
       expect(parseAcpArguments(args), args.join(" ")).toMatchObject({ _tag: "StatusInvalid" });
+  });
+});
+
+describe("mend acp status output", () => {
+  // Synthetic credentials, shaped like Mend's and others', in every field that is someone's text.
+  const ACCESS_KEY = "mak_0b6c9a52-8f0e-4e1f-9a43-7d2f1f2c1e11_SynthEticSecret0";
+  const DEVICE_TOKEN = "mdt_SynthEticDeviceToken0123";
+  const BEARER = "Bearer synthetic.bearer-token_0123";
+  const status = {
+    state: "attached" as const,
+    acpSessionId: "mend-acp-1",
+    server: "mend.example.com",
+    session: {
+      id: "11111111-2222-4333-8444-555555555555",
+      title: `deploy with ${ACCESS_KEY}`,
+      harness: "codex",
+      status: "failed" as const,
+      ask: { kind: "question" as const, subject: `Use ${DEVICE_TOKEN}?` },
+      failure: `curl -H 'Authorization: ${BEARER}' failed`,
+      activity: null,
+      turnOpen: false,
+    },
+    change: null,
+    previews: [],
+    previewsUnprepared: null,
+    services: [
+      {
+        name: `api-${DEVICE_TOKEN}`,
+        state: "reachable",
+        url: null,
+        reach: "tunnel" as const,
+        connect: "mend service connect api",
+      },
+    ],
+    links: { session: "https://mend.example.com/sessions/1", review: null },
+    linksReach: "anywhere" as const,
+  };
+
+  const printed = (json: boolean) => {
+    const out: string[] = [];
+    const code = writeStatus(statusResult({ _tag: "Success", success: status }), json, {
+      out: (text) => out.push(text),
+      err: (text) => out.push(text),
+    });
+    return { code, text: out.join("") };
+  };
+
+  it("never prints a credential, as lines or as JSON", () => {
+    for (const json of [false, true]) {
+      const { code, text } = printed(json);
+      expect(code).toBe(0);
+      expect(text).toContain("[redacted]");
+      for (const secret of [ACCESS_KEY, DEVICE_TOKEN, "synthetic.bearer-token_0123", "SynthEtic"])
+        expect(text, `${json ? "json" : "lines"} leaks ${secret}`).not.toContain(secret);
+    }
   });
 });
 

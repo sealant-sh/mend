@@ -22,10 +22,19 @@ export const attachedStatus = (
   change: { files: 3, additions: 120, deletions: 14, openComments: 2 },
   previews: [{ name: "web", state: "Serving", url: "https://web.preview.example.com/" }],
   previewsUnprepared: null,
-  services: [{ name: "api", state: "healthy", url: "https://api.preview.example.com/" }],
+  services: [
+    {
+      name: "api",
+      state: "healthy",
+      url: "https://api.preview.example.com/",
+      reach: "link",
+      connect: null,
+    },
+  ],
   links: {
     session: "https://mend.example.com/sessions/4f1e2d3c-0000-4000-8000-000000000001",
     review: "https://mend.example.com/sessions/4f1e2d3c-0000-4000-8000-000000000001/review",
   },
+  linksReach: "anywhere",
   ...rest,
 });

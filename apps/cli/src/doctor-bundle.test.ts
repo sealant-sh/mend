@@ -95,6 +95,15 @@ describe("redact", () => {
       "https://user:[redacted]@git.example.com/x.git",
     ],
     ["aws access key", "AKIAIOSFODNN7EXAMPLE", "[redacted]"],
+    // Mend's own: access keys, device tokens, and the embed links and grants of SLNT-1596.
+    [
+      "mend access key",
+      "MEND_TOKEN is mak_0b6c9a52-8f0e-4e1f-9a43-7d2f1f2c1e11_s3cr3tS3cr3t",
+      "MEND_TOKEN is [redacted]",
+    ],
+    ["mend device token", "curl -H 'x: mdt_AbCdEf0123456789-_xy' …", "curl -H 'x: [redacted]' …"],
+    ["mend embed link secret", "open mel_AbCdEf012345 now", "open [redacted] now"],
+    ["mend embed grant", "meg_AbCdEf0123456789", "[redacted]"],
     ["password= lowercase", "password=hunter2&next=1", "password=[redacted]&next=1"],
     ["PASSWORD= uppercase", "PASSWORD=hunter2", "PASSWORD=[redacted]"],
     ["secret: yaml", "client_secret: abc123", "client_secret: [redacted]"],

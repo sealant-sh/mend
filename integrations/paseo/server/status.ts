@@ -16,41 +16,45 @@ import { answerOf, type MendRunner } from "./mend-cli";
  */
 export const LINE_COUNTS_EVERY_MS = 30_000;
 
-/** The last full read of one agent's session: its line counts, and whether a turn was open. */
-interface LastFull {
-  readonly at: number;
-  readonly change: StatusAttached["change"];
+/**
+ * One agent's full reads: when the last was tried, whatever came of it, the change it last read
+ * (absent until one succeeds), and whether a turn was open then. The attempt and the counts are
+ * kept apart, so a full read that fails waits its 30 s like one that works.
+ */
+interface FullReads {
+  readonly attemptAt: number;
+  readonly counts: StatusAttached["change"] | undefined;
   readonly turnOpen: boolean;
 }
 
 /** Whether a light read calls for a full one now: none yet, 30 s passed, or the turn just ended. */
 export const wantsLineCounts = (
   light: StatusAttached,
-  last: LastFull | undefined,
+  last: FullReads | undefined,
   now: number,
 ): boolean =>
   light.change !== null &&
   (last === undefined ||
-    now - last.at >= LINE_COUNTS_EVERY_MS ||
+    now - last.attemptAt >= LINE_COUNTS_EVERY_MS ||
     (last.turnOpen && !light.session.turnOpen));
 
 /**
- * A light read with the change's size from the last full read, so files and lines in one line
- * come from one read. Before any full read, the light read's file count (Mend's count at its last
+ * A light read with the change's size from the last full read that worked, so files and lines in
+ * one line come from one read. Before any, the light read's file count (Mend's count at its last
  * checkpoint) stands alone.
  */
 export const withLastLineCounts = (
   light: StatusAttached,
-  last: LastFull | undefined,
+  counts: StatusAttached["change"] | undefined,
 ): StatusAttached => {
-  if (light.change === null || last === undefined || last.change === null) return light;
+  if (light.change === null || counts === undefined || counts === null) return light;
   return {
     ...light,
     change: {
       ...light.change,
-      files: last.change.files ?? light.change.files,
-      additions: last.change.additions,
-      deletions: last.change.deletions,
+      files: counts.files ?? light.change.files,
+      additions: counts.additions,
+      deletions: counts.deletions,
     },
   };
 };
@@ -58,44 +62,44 @@ export const withLastLineCounts = (
 const attachedOf = (answer: PanelAnswer): StatusAttached | null =>
   answer.kind === "status" && answer.status.state === "attached" ? answer.status : null;
 
-/**
- * Answers the panel: which Mend session an agent drives and what it looks like now, read with
- * `mend acp status` on the daemon's machine. Only one read per agent runs at a time; a request
- * that arrives while one runs gets that read's answer.
- */
 /** The agent as the status read needs it: whose provider it is, and what Paseo saved for it. */
 export interface AgentFacts {
   readonly provider: string;
   readonly persistence: AgentPersistence | null;
 }
 
+/**
+ * Answers the panel: which Mend session an agent drives and what it looks like now, read with
+ * `mend acp status` on the daemon's machine. Only one read per agent runs at a time; a request
+ * that arrives while one runs gets that read's answer.
+ */
 export const createStatusReader = (run: MendRunner, now: () => number = Date.now) => {
   const inFlight = new Map<string, Promise<PanelAnswer>>();
-  const lastFull = new Map<string, LastFull>();
+  const fullReads = new Map<string, FullReads>();
 
   const readStatus = async (args: readonly string[], agentId: string): Promise<PanelAnswer> => {
     const light = answerOf(await run([...args, "--no-line-counts"]));
     const lightStatus = attachedOf(light);
     if (lightStatus === null) {
-      lastFull.delete(agentId);
+      fullReads.delete(agentId);
       return light;
     }
-    const last = lastFull.get(agentId);
+    const last = fullReads.get(agentId);
     if (wantsLineCounts(lightStatus, last, now())) {
       const full = answerOf(await run(args));
       const fullStatus = attachedOf(full);
-      if (fullStatus !== null) {
-        lastFull.set(agentId, {
-          at: now(),
-          change: fullStatus.change,
-          turnOpen: fullStatus.session.turnOpen,
-        });
-        return full;
-      }
-    }
-    if (last !== undefined)
-      lastFull.set(agentId, { ...last, turnOpen: lightStatus.session.turnOpen });
-    return { kind: "status", status: withLastLineCounts(lightStatus, last) };
+      fullReads.set(agentId, {
+        attemptAt: now(),
+        counts: fullStatus === null ? last?.counts : fullStatus.change,
+        turnOpen: (fullStatus ?? lightStatus).session.turnOpen,
+      });
+      if (fullStatus !== null) return full;
+    } else if (last !== undefined)
+      fullReads.set(agentId, { ...last, turnOpen: lightStatus.session.turnOpen });
+    return {
+      kind: "status",
+      status: withLastLineCounts(lightStatus, fullReads.get(agentId)?.counts),
+    };
   };
 
   const read = (agentId: string, agent: AgentFacts | null): Promise<PanelAnswer> =>

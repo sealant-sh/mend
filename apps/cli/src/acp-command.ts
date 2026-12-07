@@ -39,6 +39,7 @@ import { FetchHttpClient, type HttpClient } from "effect/http";
 import type * as Stdio from "effect/Stdio";
 
 import { type CommandResult, needsInput, writeCommandResult } from "./command-result.ts";
+import { redact } from "./doctor-bundle.ts";
 import { redactCredentials, shellWord } from "./shared.ts";
 
 /**
@@ -419,10 +420,19 @@ export const statusLines = (status: AcpStatus): ReadonlyArray<string> => {
         lines.push(status.previewsUnprepared);
       for (const service of status.services)
         lines.push(
-          ["service", service.name, service.state, service.url ?? ""]
+          [
+            "service",
+            service.name,
+            service.state,
+            service.reach === "tunnel" && service.connect !== null
+              ? `needs a tunnel: ${service.connect}`
+              : (service.url ?? ""),
+          ]
             .filter((word) => word !== "")
             .join("  "),
         );
+      if (status.linksReach === "this-machine")
+        lines.push("these links open only on this machine: the server's address is a loopback one");
       lines.push(status.links.session);
       return lines;
     }
@@ -475,12 +485,26 @@ const status = async (
       ),
     ),
   );
-  const result = statusResult(outcome);
-  if (options.json) return writeCommandResult(result, (text) => process.stdout.write(text));
+  return writeStatus(statusResult(outcome), options.json, {
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(text),
+  });
+};
+
+/**
+ * Print `mend acp status`, as JSON or as lines, through the same redactor either way: a session's
+ * title, failure or a Service's name is the agent's or a person's text, and a credential in it
+ * (a bearer token, a Mend access key or device token) never reaches the terminal or a plugin.
+ */
+export const writeStatus = (
+  result: CommandResult<AcpStatus>,
+  json: boolean,
+  write: { readonly out: (text: string) => void; readonly err: (text: string) => void },
+): number => {
+  if (json) return writeCommandResult(result, write.out);
   if (result.status === "done")
-    for (const line of statusLines(result.data))
-      process.stdout.write(`${redactCredentials(line)}\n`);
-  else process.stderr.write(`mend: ${redactCredentials(result.error.message)}\n`);
+    for (const line of statusLines(result.data)) write.out(`${redact(line)}\n`);
+  else if ("error" in result) write.err(`mend: ${redact(result.error.message)}\n`);
   return result.status === "done" ? 0 : 1;
 };
 

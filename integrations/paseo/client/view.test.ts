@@ -2,14 +2,17 @@ import { describe, expect, it } from "vitest";
 
 import { attachedStatus } from "../server/fixtures";
 import type { PanelAnswer } from "../shared/status";
-import { panelViewOf, refreshEveryOf } from "./view";
+import { type LastRead, lastReadAfter, panelViewOf, refreshEveryOf } from "./view";
 
 const status = (value: Parameters<typeof attachedStatus>[0] = {}): PanelAnswer => ({
   kind: "status",
   status: attachedStatus(value),
 });
 
-const viewOf = (answer: PanelAnswer | undefined, last = attachedStatus()) =>
+const waiting = attachedStatus({ status: "waiting", ask: { kind: "question", subject: "Which?" } });
+const lastRead: LastRead = { status: waiting, at: "13:02" };
+
+const viewOf = (answer: PanelAnswer | undefined, last: LastRead | null = lastRead) =>
   panelViewOf({ answer, error: null, last: answer?.kind === "failed" ? last : null });
 
 describe("panelViewOf", () => {
@@ -79,10 +82,86 @@ describe("panelViewOf", () => {
     expect(result.stale).toBeNull();
   });
 
-  it("keeps the last session when Mend stops answering, with the failure beside it", () => {
+  it("keeps the last session when Mend stops answering, marked stale and with no approval link", () => {
     const result = viewOf({ kind: "failed", code: "unreachable", message: "Mend did not answer" });
-    expect(result.view).toMatchObject({ kind: "session", title: "Fix the flaky login test" });
-    expect(result.stale).toMatchObject({ title: "Mend is not answering" });
+    expect(result.view).toMatchObject({
+      kind: "session",
+      title: "Fix the flaky login test",
+      asOf: "13:02",
+      // The request may have been answered or closed since: no "Answer in Mend" for it.
+      ask: null,
+    });
+    expect(result.stale).toMatchObject({
+      title: "Mend is not answering",
+      body: expect.stringContaining("Showing what Mend said at 13:02"),
+    });
+  });
+
+  it("shows a failed plugin RPC beside the read it keeps, not only before the first read", () => {
+    const result = panelViewOf({
+      answer: status({ status: "waiting", ask: { kind: "question", subject: "Which?" } }),
+      error: new Error("Plugin RPC timed out"),
+      last: lastRead,
+    });
+    expect(result.view).toMatchObject({ kind: "session", asOf: "13:02", ask: null });
+    expect(result.stale).toMatchObject({
+      title: "Mend could not be read",
+      body: expect.stringContaining("Plugin RPC timed out"),
+    });
+  });
+
+  it("drops the kept session for good when access is lost, so a later failure cannot bring it back", () => {
+    for (const lost of [
+      { kind: "status", status: { state: "gone", acpSessionId: "a", sessionId: "b" } },
+      { kind: "failed", code: "signed_out", message: "no login" },
+      { kind: "failed", code: "other_server", message: "recorded against another server" },
+      { kind: "no-cli" },
+    ] satisfies PanelAnswer[]) {
+      const kept = lastReadAfter(lost, lastRead, "13:05");
+      expect(kept, lost.kind).toBeNull();
+      // The next read fails for a moment: nothing of the old session or its approval comes back.
+      const later = panelViewOf({
+        answer: { kind: "failed", code: "unreachable", message: "Mend did not answer" },
+        error: null,
+        last: kept,
+      });
+      expect(later.view).toMatchObject({ kind: "notice", title: "Mend is not answering" });
+    }
+  });
+
+  it("keeps the newest session read through a missed read, and replaces it with the next", () => {
+    const missed = lastReadAfter(
+      { kind: "failed", code: "unreachable", message: "x" },
+      lastRead,
+      "13:05",
+    );
+    expect(missed).toBe(lastRead);
+    expect(lastReadAfter(status(), lastRead, "13:06")).toMatchObject({ at: "13:06" });
+  });
+
+  it("offers a Service only the Mend host reaches by its tunnel, never as a link", () => {
+    const { view } = viewOf({
+      kind: "status",
+      status: attachedStatus(
+        {},
+        {
+          services: [
+            {
+              name: "vite",
+              state: "reachable",
+              url: null,
+              reach: "tunnel",
+              connect: "mend service connect vite",
+            },
+          ],
+          linksReach: "this-machine",
+        },
+      ),
+    });
+    expect(view).toMatchObject({
+      services: [{ name: "vite", url: null, connect: "mend service connect vite" }],
+      linksNote: expect.stringContaining("machine Paseo's daemon runs on"),
+    });
   });
 
   it("links to installing mend when it is missing", () => {

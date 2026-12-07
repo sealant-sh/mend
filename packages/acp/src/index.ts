@@ -4,6 +4,7 @@ export type { Attachment, BridgeSignal } from "./bridge.ts";
 export { Bridges } from "./bridges.ts";
 export { Registry, type RegistryRow, RegistryError } from "./registry.ts";
 export {
+  AcpServiceReach,
   AcpStatus,
   AcpStatusAttached,
   AcpStatusChange,
