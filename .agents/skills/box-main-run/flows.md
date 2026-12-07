@@ -298,6 +298,39 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `apps/web/src/routes/_inbox.settings.dotfiles.tsx`, `apps/web/src/lib/dotfiles-repository.ts`,
   `apps/web/src/lib/secret-files.ts`
 
+### settings.new-web-compute
+
+- **Map:** paired-compute (`ADR 0030` / `SLNT-1584`): pairing a personal computer, connecting
+  `mend node up`, configuring account/browser compute placement defaults, picking compute in the New
+  session composer, launching on a paired computer with a header compute badge, offline fallback or
+  refusal, and revoking a paired computer
+- **Needs:** local Docker daemon; no turn; web + CLI
+- **Do:** On `/settings/compute`, verify the empty state (`No paired computers yet`,
+  `Pair computer…`, `Account default` on `Server`, and no Compute picker on `/`). Mint a pairing
+  code in `Pair a computer`, run `mend node pair --server <url> --code <code>` (checking mode `0600`
+  `node.json` and no secret printed), then start `mend node up` and check `mend node status --json`.
+  Verify the computer appears `Online` with runtime `docker` on `/settings/compute`, save it as
+  `Account default`, and open `/` to verify the Compute picker beside Project/Agent/Worktree. Launch
+  a `run` session targeting that paired computer, verify the container runs on the local Docker
+  daemon, captured files round-trip back to Mend, and `/sessions/<id>` shows `<name> · docker` in
+  the header (and `Server · paired computer offline` on fallback when offline). Revoke the computer
+  in `/settings/compute` (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes on `4001`
+  and exits cleanly without reconnecting, while the row shows `Revoked`.
+- **See:** Compute settings empty, online, and revoked states (light, dark, and 390px phone); New
+  session Compute picker; session header `<name> · docker`; captured worktree file round-trip; clean
+  `4001` daemon exit on revocation; zero secret hits.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Areas:** `apps/cli/src/node/`, `apps/api/src/routes/node-transport.ts`,
+  `apps/api/src/app-layer.ts`, `apps/api/src/request-budgets.ts`, `scripts/bundle-supervisor.mjs`,
+  `apps/web/src/components/settings/compute-page.tsx`,
+  `apps/web/src/routes/_inbox.settings.compute.tsx`,
+  `apps/web/src/components/new-session/compute-picker.tsx`,
+  `apps/web/src/components/new-session/new-session-page.tsx`,
+  `apps/web/src/components/workspace/workspace-header.tsx`,
+  `apps/web/src/components/session/session-sheet.tsx`, `apps/web/src/server/routers/nodes.ts`,
+  `apps/web/src/lib/compute-placement.ts`
+
 ### settings.new-web-devices
 
 - **Map:** pairing-devices.md `pair-web`, `mint-by-hand`, `device-list`, `revoke`; workspace-ssh.md
