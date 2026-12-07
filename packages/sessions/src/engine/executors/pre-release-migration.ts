@@ -39,7 +39,7 @@ import {
 } from "@mend/sealant";
 import type { DeploymentConfig } from "@mend/store";
 import { BlobStore, decodeManifest, listCaptureFiles } from "@mend/store";
-import { catchUnlessInterrupted } from "@mend/telemetry";
+import { catchUnlessInterrupted, quietWhenIdle } from "@mend/telemetry";
 import { Effect, Cause, Option, Context, Layer, Scope } from "effect";
 
 import { mergeTextUnion } from "../../agent-memory.ts";
@@ -369,6 +369,7 @@ export class PreReleaseMigration extends Context.Service<
             Effect.annotateLogs({ worktreeId, cause: Cause.pretty(cause) }),
           ),
         ),
+        quietWhenIdle,
         forkSealantBackground(scope),
         Effect.asVoid,
       );

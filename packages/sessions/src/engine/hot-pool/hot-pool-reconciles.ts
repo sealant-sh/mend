@@ -90,7 +90,7 @@ import {
   type SecretCipher,
   type DotfilesStore,
 } from "@mend/store";
-import { survivePass } from "@mend/telemetry";
+import { quietWhenIdle, survivePass } from "@mend/telemetry";
 import { Effect, Duration, Deferred, Clock, Context, Layer, Scope } from "effect";
 
 import { type AccessPolicies, type AccessPolicyStore } from "../../access-policy.ts";
@@ -388,6 +388,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
           const served = state.waiting.splice(0);
           yield* reconcileHotPoolOnce(projectId).pipe(
             survivePass("session engine: hot pool reconcile failed", { projectId }),
+            quietWhenIdle,
           );
           yield* settleWaiters(served);
           // Read and let go in one step, so a trigger landing now starts a loop of its own.

@@ -71,6 +71,16 @@ export class SshKeyRevocationsRepo extends Context.Service<
       });
 
       const claimDue = Effect.fnUntraced(function* (limit: number, leaseMs: number) {
+        // Check with a read before issuing the UPDATE: when nothing is due (the common minute's
+        // pass), an unconditional UPDATE would still look like a write to `quietWhenIdle` and
+        // export an idle trace every minute.
+        const anyDue = yield* db
+          .select({ userId: sshKeyRevocations.userId })
+          .from(sshKeyRevocations)
+          .where(lte(sshKeyRevocations.nextAttemptAt, sql`now()`))
+          .limit(1)
+          .pipe(Effect.orDie);
+        if (anyDue.length === 0) return [];
         const due = db
           .select({ userId: sshKeyRevocations.userId })
           .from(sshKeyRevocations)

@@ -313,7 +313,7 @@ export class JobRunner extends Context.Service<
           return result;
         });
 
-        const work = Effect.fn("JobRunner.work")(function* <E>(
+        const work = Effect.fnUntraced(function* <E>(
           name: string,
           handler: (payload: unknown) => Effect.Effect<void, E>,
           options?: WorkOptions,
