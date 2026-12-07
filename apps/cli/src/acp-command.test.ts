@@ -57,33 +57,35 @@ describe("acpProcessLayer", () => {
     ),
   );
 
-  it.effect("builds the live copy with it: a MEND_ACP_FILE_BYTES that is no number stops the start", () =>
-    Effect.gen(function* () {
-      const exit = yield* Layer.build(
-        acpProcessLayer({
-          settings: {
-            harness: "codex",
-            project: null,
-            client: null,
-            mirror: true,
-            threadId: null,
-            stateDirectory: "/nonexistent/mend-acp-state",
-            version: "0.0.0-test",
-          },
-          login: Layer.succeed(
-            AcpLogin,
-            AcpLogin.of({ read: Effect.succeed({ url: "http://mend.test", token: null }) }),
+  it.effect(
+    "builds the live copy with it: a MEND_ACP_FILE_BYTES that is no number stops the start",
+    () =>
+      Effect.gen(function* () {
+        const exit = yield* Layer.build(
+          acpProcessLayer({
+            settings: {
+              harness: "codex",
+              project: null,
+              client: null,
+              mirror: true,
+              threadId: null,
+              stateDirectory: "/nonexistent/mend-acp-state",
+              version: "0.0.0-test",
+            },
+            login: Layer.succeed(
+              AcpLogin,
+              AcpLogin.of({ read: Effect.succeed({ url: "http://mend.test", token: null }) }),
+            ),
+            capture: CheckoutCapture.layerInProcess,
+            platform,
+          }).pipe(
+            Layer.provide(
+              ConfigProvider.layer(ConfigProvider.fromUnknown({ MEND_ACP_FILE_BYTES: "lots" })),
+            ),
           ),
-          capture: CheckoutCapture.layerInProcess,
-          platform,
-        }).pipe(
-          Layer.provide(
-            ConfigProvider.layer(ConfigProvider.fromUnknown({ MEND_ACP_FILE_BYTES: "lots" })),
-          ),
-        ),
-      ).pipe(Effect.scoped, Effect.exit);
-      expect(exit._tag).toBe("Failure");
-    }),
+        ).pipe(Effect.scoped, Effect.exit);
+        expect(exit._tag).toBe("Failure");
+      }),
   );
 });
 

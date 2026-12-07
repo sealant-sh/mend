@@ -62,6 +62,8 @@ interface State {
   lostAnswers: number;
   /** Held until a test opens it: the handoff in flight. */
   handoffGate: Deferred.Deferred<void> | null;
+  /** Mend refuses every read of turns: a load fails after it found the session. */
+  turnsRefused: boolean;
 }
 
 const PROCESS = SessionProcessId.make("process-1");
@@ -88,6 +90,8 @@ export interface MendMemoryControl {
   readonly loseAnswers: (count: number) => Effect.Effect<void>;
   /** Hold every handoff until `gate` opens; null lets them through. */
   readonly holdHandoffs: (gate: Deferred.Deferred<void> | null) => Effect.Effect<void>;
+  /** Refuse every read of turns from now on. */
+  readonly refuseTurns: Effect.Effect<void>;
   readonly setTurn: (
     turnId: string,
     status: AgentTurnStatus,
@@ -172,6 +176,7 @@ const makeMemory: Effect.Effect<
     interruptDelay: 0,
     lostAnswers: 0,
     handoffGate: null,
+    turnsRefused: false,
   });
   const events = yield* PubSub.unbounded<{
     readonly sessionId: string;
@@ -329,6 +334,7 @@ const makeMemory: Effect.Effect<
     setInterruptDelay: (millis) => update((current) => void (current.interruptDelay = millis)),
     loseAnswers: (count) => update((current) => void (current.lostAnswers = count)),
     holdHandoffs: (gate) => update((current) => void (current.handoffGate = gate)),
+    refuseTurns: update((current) => void (current.turnsRefused = true)),
     emit,
   };
 
@@ -439,7 +445,14 @@ const makeMemory: Effect.Effect<
         yield* Effect.sleep(current.interruptDelay);
         yield* setTurn(turnId, "interrupted");
       }),
-    turns: (sessionId) => Effect.map(read, (current) => [...turnsOf(current, sessionId)]),
+    turns: (sessionId) =>
+      Effect.flatMap(read, (current) =>
+        current.turnsRefused
+          ? Effect.fail(
+              new MendRefused({ operation: "turns", tag: null, message: "turns are refused" }),
+            )
+          : Effect.succeed([...turnsOf(current, sessionId)]),
+      ),
     items: (sessionId, after, limit) =>
       Effect.map(read, (current) =>
         [...(current.items.get(sessionId)?.values() ?? [])]

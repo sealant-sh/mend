@@ -1,6 +1,7 @@
 import * as os from "node:os";
 
 import { redactUrlCredentials } from "@mend/domain/workbench";
+import { checkoutPlaceOf } from "@mend/local-git/checkout-read";
 import {
   checkoutOf,
   type LeftOut,
@@ -36,11 +37,13 @@ export interface FolderProject {
 
 /** A refusal reaches the tool and its chat log: a credential in a remote URL never does. */
 /** The checkout `cwd` is in: paths in Mend's session are relative to its top, not to `cwd`. */
-const rootOf = (cwd: string) =>
-  Effect.sync(() => {
-    const found = checkoutOf(cwd);
-    return found._tag === "checkout" ? found.checkout.top : cwd;
-  });
+const rootOf = (cwd: string): Effect.Effect<string> =>
+  // Git runs as its own process and is awaited, so finding the top never holds up reading stdin;
+  // the live copy finds the checkout the same way.
+  Effect.tryPromise((signal) => checkoutPlaceOf(cwd, signal)).pipe(
+    Effect.map((found) => (found._tag === "checkout" ? found.top : cwd)),
+    Effect.orElseSucceed(() => cwd),
+  );
 
 const refuse = (message: string) => new FolderRefused({ message: redactUrlCredentials(message) });
 

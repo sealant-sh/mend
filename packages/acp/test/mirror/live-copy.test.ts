@@ -4,6 +4,7 @@ import { describe, expect, it } from "@effect/vitest";
 import { type Config, ConfigProvider, Effect, Layer } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
+import { CheckoutCapture } from "../../src/capture.ts";
 import { LiveCopyLayer } from "../../src/mirror/live-copy.ts";
 import { AcpLogin, AcpSettings } from "../../src/settings.ts";
 import { layerTestClient } from "../support/client.ts";
@@ -35,6 +36,7 @@ const TestInfra = Layer.mergeAll(
     ),
   ),
   NodeFiles,
+  CheckoutCapture.layerInProcess,
 );
 
 describe("the live copy's layer", () => {
