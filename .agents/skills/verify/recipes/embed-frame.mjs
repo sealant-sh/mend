@@ -16,7 +16,7 @@
 // that what the cookie alone would allow the grant refuses; an https parent; and the audit row.
 // Each step throws when it does not see what it expects.
 import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createSecureServer } from "node:https";
 import { tmpdir } from "node:os";
@@ -82,6 +82,7 @@ const serveParent = ({ host = "127.0.0.1", tls = null } = {}) =>
 const embedIdOf = (url) => new URL(url).pathname.slice("/embed/".length);
 
 export default async ({ page, web, capture, captureFrame, note, registerSecret }) => {
+  const out = process.argv[process.argv.indexOf("--out") + 1] ?? "";
   const webOrigin = new URL(web).origin;
   const expect = (holds, what) => {
     if (!holds) throw new Error(`not seen: ${what}`);
@@ -233,7 +234,7 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret }
       "another origin's frame shows nothing of the session",
     );
     expect(!(await heardFromMend("mend:embed-ready")), "another origin hears nothing");
-    await capture("other-origin");
+    await captureFrame("other-origin", "#mend");
     await openParent();
     await setFrame(elsewhere, 420);
     await frame().getByText("Open in Mend").waitFor({ timeout: 60_000 });
@@ -259,7 +260,7 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret }
       "an expired link's frame shows nothing of the session",
     );
     expect(!(await heardFromMend("mend:embed-ready")), "an expired link's tool hears no ready");
-    await capture("expired");
+    await captureFrame("expired", "#mend");
 
     // The same site: a parent on localhost beside the stack's localhost. The browser holds the
     // person's own Mend cookie for this site, and a same-site frame sends it.
@@ -348,7 +349,13 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret }
       .waitFor({
         timeout: 60_000,
       });
-    await capture("audit");
+    // The driver withholds a picture when the page changes while it looks: look again until it
+    // keeps one.
+    for (let attempt = 0; attempt < 5; attempt += 1) {
+      await page.waitForTimeout(1_500);
+      await capture("audit");
+      if (existsSync(join(out, "audit.png"))) break;
+    }
   } finally {
     parent.server.close();
     other.server.close();
