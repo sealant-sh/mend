@@ -275,8 +275,11 @@ export default function mendExtension(pi: ExtensionAPI): void {
     },
     stopTurn: (ctx) => {
       const stopped = session?.stop() ?? false;
-      if (stopped) ctx.abort();
-      return stopped;
+      // pi may have started the run without asking Mend yet: stopping it there means the prompt,
+      // whose signal is then aborted, is never sent.
+      const running = isMend(ctx) && !ctx.isIdle();
+      if (stopped || running) ctx.abort();
+      return stopped || running;
     },
   });
 

@@ -268,15 +268,17 @@ describe("/mend stop while the Mend session is still starting", () => {
     const running = pi(made, {
       extensions: [EXTENSION],
       args: ["--model", "mend/default"],
-      env: { FAKE_MEND_SLOW_NEW_MS: "2000" },
+      env: { FAKE_MEND_SLOW_NEW_MS: "5000" },
     });
     const settled = running.next((record) => record.type === "agent_settled", 30_000);
+    const started = running.next((record) => record.type === "agent_start");
     running.send({ type: "prompt", message: "make the greeting friendlier" });
-    await new Promise((resolve) => setTimeout(resolve, 500));
+    // As soon as pi's run has begun, wherever it is: before asking Mend, or waiting for it to start.
+    await started;
     running.send({ type: "prompt", message: "/mend stop" });
     await settled;
     // Long enough for the start to finish and a prompt to go out, were one still waiting.
-    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    await new Promise((resolve) => setTimeout(resolve, 6_000));
     expect(sentToMend(made).some((message) => message.method === "session/new")).toBe(true);
     expect(promptsToMend(made)).toEqual([]);
   });
