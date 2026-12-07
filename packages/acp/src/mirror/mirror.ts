@@ -194,7 +194,6 @@ const make: Effect.Effect<
       Effect.catchTags({
         SourceUnavailable: (error) => Effect.succeed({ _tag: "Unavailable", error } as const),
         PlatformError: (error) => Effect.succeed({ _tag: "Failed", error } as const),
-        CheckoutUnreadable: (error) => Effect.succeed({ _tag: "Failed", error } as const),
       }),
     );
     switch (outcome._tag) {

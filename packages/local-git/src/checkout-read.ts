@@ -166,3 +166,20 @@ export const ignoredOf = async (
       .filter((name) => name !== ""),
   );
 };
+
+/**
+ * The mode `HEAD` holds at `file` (`100644`, `100755`, `120000`), or null when HEAD has none
+ * there. The live copy asks it only to tell whether a local symbolic link is the session's
+ * starting entry: the listing names a starting blob, not its kind.
+ */
+export const headModeOf = async (
+  top: string,
+  file: string,
+  signal?: AbortSignal,
+): Promise<string | null> => {
+  const ran = await run(top, SAFE_CONFIG, ["ls-tree", "-z", "HEAD", "--", file], signal);
+  if (ran.status !== 0) throw new Error(`git ls-tree failed · ${words(ran)}`);
+  const entry = ran.stdout.toString().split("\u0000")[0] ?? "";
+  const mode = entry.split(" ")[0] ?? "";
+  return mode === "" ? null : mode;
+};

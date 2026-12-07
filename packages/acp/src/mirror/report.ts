@@ -14,6 +14,8 @@ export type SkipReason =
   | { readonly _tag: "TooLarge"; readonly bytes: number; readonly limit: number }
   /** The person's own file under a name this checkout ignores; the copy never wrote it. */
   | { readonly _tag: "Ignored" }
+  /** Git could not say whether the checkout ignores it, and the person has a file there. */
+  | { readonly _tag: "Unchecked" }
   /** A directory with files in it stands where the session has a file. */
   | { readonly _tag: "Directory" }
   /** Something other than a file, link or directory (a socket, a FIFO) stands there. */
@@ -84,6 +86,8 @@ const skipWords = (reason: SkipReason): string => {
       return `it is ${mib(reason.bytes)}, over the ${mib(reason.limit)} limit (MEND_ACP_FILE_BYTES)`;
     case "Ignored":
       return "this folder ignores that name and keeps its own file there, which stays as it is";
+    case "Unchecked":
+      return "git could not check this folder's ignore rules for it, and a file of yours is there, so it stays as it is for now";
     case "Directory":
       return "a folder with files in it stands there";
     case "Special":

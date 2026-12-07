@@ -1,4 +1,6 @@
+import { execFileSync } from "node:child_process";
 import * as fs from "node:fs";
+import * as os from "node:os";
 import * as path from "node:path";
 
 import { describe, expect, it } from "@effect/vitest";
@@ -52,7 +54,7 @@ describe("a pass of the live copy", () => {
       expect(outcome.reports).toEqual([]);
       expect(outcome.incomplete).toBe(false);
       // docs/ went with its only file.
-      expect(fs.existsSync(path.join(h.checkout.top, "docs"))).toBe(false);
+      expect(fs.existsSync(path.join(h.checkout.top, "specs"))).toBe(false);
       expect(keptFiles(h.checkout.gitDir)).toEqual({});
     }).pipe(Effect.provide(world(START))),
   );
@@ -471,6 +473,167 @@ describe("what is the person's by another name", () => {
   );
 });
 
+/** Runs `effect` with a `git` first on PATH that fails `check-ignore` (exit 128), real otherwise. */
+const withCheckIgnoreFailing = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.sync(() => {
+      const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+      const bin = fs.mkdtempSync(path.join(os.tmpdir(), "mend-fake-git-"));
+      fs.writeFileSync(
+        path.join(bin, "git"),
+        `#!/bin/sh\ncase "$*" in *check-ignore*) echo "fatal: a stand-in failure" >&2; exit 128;; esac\nexec ${real} "$@"\n`,
+        { mode: 0o755 },
+      );
+      const previous = process.env["PATH"];
+      process.env["PATH"] = `${bin}${path.delimiter}${previous ?? ""}`;
+      return { bin, previous };
+    }),
+    () => effect,
+    ({ bin, previous }) =>
+      Effect.sync(() => {
+        process.env["PATH"] = previous;
+        fs.rmSync(bin, { recursive: true, force: true });
+      }),
+  );
+
+describe("round two of the audit", () => {
+  const LINKED = treeOf({ ...Object.fromEntries(START), lnk: link("README.md") });
+
+  it.effect("a link the session turns into a folder does not hold up the other files", () =>
+    Effect.gen(function* () {
+      const mend = yield* MemoryMend;
+      const h = yield* harness(LINKED);
+      // A file of the person's that the session also adds: git still answers for the batch, so
+      // it is kept aside and said, not left as unchecked.
+      writeEntry(h.checkout.top, "mine.txt", file("mine\n"));
+      const session = treeOf({
+        ...Object.fromEntries(START),
+        "README.md": file("session edit\n"),
+        "lnk/inside.txt": file("inside\n"),
+        "mine.txt": file("the session's\n"),
+      });
+      yield* mend.capture(session);
+      const outcome = yield* h.pass({ stamp: "t1" });
+      expect(folderTree(h.checkout.top)).toEqual(expectedTree(session));
+      // The tracked link was the session's starting entry: removed, not kept, nothing said.
+      expect(keptFiles(h.checkout.gitDir)).toEqual({ "t1/mine.txt": "mine\n" });
+      expect(
+        outcome.reports.map((report) => `${report._tag} ${"path" in report ? report.path : ""}`),
+      ).toEqual(["Kept mine.txt"]);
+    }).pipe(Effect.provide(world(LINKED))),
+  );
+
+  it.effect(
+    "a write below a link of the person's is refused alone; the rest are still checked",
+    () =>
+      Effect.gen(function* () {
+        const mend = yield* MemoryMend;
+        const h = yield* harness(START);
+        const outside = fs.mkdtempSync(path.join(os.tmpdir(), "mend-outside-"));
+        fs.symlinkSync(outside, path.join(h.checkout.top, "ext"));
+        writeEntry(h.checkout.top, "mine.txt", file("mine\n"));
+        yield* mend.capture(
+          withStart({ "ext/x.txt": file("x\n"), "mine.txt": file("the session's\n") }),
+        );
+        const outcome = yield* h.pass({ stamp: "t1" });
+        expect(fs.readdirSync(outside)).toEqual([]);
+        // git answered for the batch: mine.txt is the person's, kept and said, not unchecked.
+        expect(keptFiles(h.checkout.gitDir)).toEqual({ "t1/mine.txt": "mine\n" });
+        expect(outcome.reports).toEqual([
+          {
+            _tag: "Skipped",
+            path: "ext/x.txt",
+            reason: { _tag: "Parent", parent: "ext", is: "link" },
+          },
+          { _tag: "Kept", path: "mine.txt", keptAt: ".git/mend/kept/t1/mine.txt" },
+        ]);
+        fs.rmSync(outside, { recursive: true, force: true });
+      }).pipe(Effect.provide(world(START))),
+  );
+
+  it.effect(
+    "when git cannot check the ignore rules, the person's file stays and the rest go on",
+    () =>
+      withCheckIgnoreFailing(
+        Effect.gen(function* () {
+          const mend = yield* MemoryMend;
+          const h = yield* harness(START);
+          writeEntry(h.checkout.top, "notes.txt", file("mine\n"));
+          yield* mend.capture(
+            withStart({
+              "README.md": file("session edit\n"),
+              "notes.txt": file("the session's\n"),
+              "new.txt": file("new\n"),
+            }),
+          );
+          const outcome = yield* h.pass();
+          const tree = folderTree(h.checkout.top);
+          expect(tree["README.md"]).toBe("session edit\n");
+          expect(tree["new.txt"]).toBe("new\n");
+          expect(tree["notes.txt"]).toBe("mine\n");
+          expect(outcome.reports).toEqual([
+            { _tag: "Skipped", path: "notes.txt", reason: { _tag: "Unchecked" } },
+          ]);
+        }),
+      ).pipe(Effect.provide(world(START))),
+  );
+
+  it.effect("on a folding file system, a parent folder spelt another way is left alone", () =>
+    Effect.gen(function* () {
+      const mend = yield* MemoryMend;
+      const h = yield* harness(START);
+      writeEntry(h.checkout.top, "Specs/guide.md", file("mine\n"));
+      writeEntry(h.checkout.top, "cafe\u0301/a.txt", file("mine\n"));
+      yield* mend.capture(
+        withStart({
+          "specs/config.json": file("{}\n"),
+          "caf\u00e9/b.txt": file("the session's\n"),
+        }),
+      );
+      const outcome = yield* h.pass({ folding: { case: true, unicode: true } });
+      expect(fs.existsSync(path.join(h.checkout.top, "specs"))).toBe(false);
+      expect(fs.existsSync(path.join(h.checkout.top, "caf\u00e9"))).toBe(false);
+      expect(outcome.reports).toEqual([
+        { _tag: "Skipped", path: "caf\u00e9/b.txt", reason: { _tag: "Case", other: "cafe\u0301" } },
+        { _tag: "Skipped", path: "specs/config.json", reason: { _tag: "Case", other: "Specs" } },
+      ]);
+    }).pipe(Effect.provide(world(START))),
+  );
+
+  it.effect("a content edit keeps a 0744 file at exactly 0744", () =>
+    Effect.gen(function* () {
+      const mend = yield* MemoryMend;
+      const h = yield* harness(START);
+      yield* mend.capture(withStart({ "tool.sh": file("one\n") }));
+      yield* h.pass();
+      fs.chmodSync(path.join(h.checkout.top, "tool.sh"), 0o744);
+      yield* mend.capture(withStart({ "tool.sh": file("two\n") }));
+      yield* h.pass();
+      expect(modeOf(h.checkout.top, "tool.sh")).toBe(0o744);
+      expect(folderTree(h.checkout.top)["tool.sh"]).toBe("x two\n");
+    }).pipe(Effect.provide(world(START))),
+  );
+
+  const WITH_X = treeOf({ ...Object.fromEntries(START), "a.txt": file("x") });
+
+  it.effect(
+    "a link the person put over a tracked file is kept, though its blob is the start's",
+    () =>
+      Effect.gen(function* () {
+        const mend = yield* MemoryMend;
+        const h = yield* harness(WITH_X);
+        // The link's target text `x` has the blob of the tracked file's starting bytes.
+        fs.rmSync(path.join(h.checkout.top, "a.txt"));
+        fs.symlinkSync("x", path.join(h.checkout.top, "a.txt"));
+        yield* mend.capture(treeOf({ ...Object.fromEntries(WITH_X), "a.txt": file("y") }));
+        const outcome = yield* h.pass({ stamp: "t1" });
+        expect(folderTree(h.checkout.top)["a.txt"]).toBe("y");
+        expect(keptFiles(h.checkout.gitDir)).toEqual({ "t1/a.txt": "-> x" });
+        expect(outcome.reports.map((report) => report._tag)).toEqual(["Kept"]);
+      }).pipe(Effect.provide(world(WITH_X))),
+  );
+});
+
 describe("after a crash in the first pass", () => {
   it.effect("an empty listing still puts back what the copy wrote, with no algorithm saved", () =>
     Effect.gen(function* () {
@@ -522,11 +685,14 @@ describe("a crash between any two steps", () => {
       const mend = yield* MemoryMend;
       const h = yield* harness(START);
       writeEntry(h.checkout.top, "README.md", file("my local edit\n"));
+      fs.chmodSync(path.join(h.checkout.top, "README.md"), 0o600);
       yield* mend.capture(session);
       const crashed = yield* h.pass().pipe(Effect.provide(crashingFileSystem(budget)), Effect.exit);
       // The copy starts again, on a file system that works, and runs its pass.
       yield* h.pass();
       expect(folderTree(h.checkout.top)).toEqual(expectedTree(session));
+      // The path keeps its permissions, a crash between kept/ and the rename included.
+      expect(modeOf(h.checkout.top, "README.md")).toBe(0o600);
       // The person's edit is somewhere: it was kept aside before the session's version landed.
       expect(Object.values(keptFiles(h.checkout.gitDir))).toContain("my local edit\n");
       // No temporary file at a real path.

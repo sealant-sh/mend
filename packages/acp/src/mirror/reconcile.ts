@@ -1,6 +1,6 @@
 import type { WorktreeChangedFiles } from "@mend/api-contracts";
-import { ignoredOf } from "@mend/local-git/checkout-read";
-import { Effect, FileSystem, Path, type PlatformError, Schedule, Schema, Stream } from "effect";
+import { headModeOf, ignoredOf } from "@mend/local-git/checkout-read";
+import { Effect, FileSystem, Path, type PlatformError, Schedule, Stream } from "effect";
 
 import { algorithmOf, type BlobAlgorithm } from "./blob-id.ts";
 import {
@@ -83,13 +83,7 @@ export interface PassOutcome {
   readonly incomplete: boolean;
 }
 
-/** Git could not read the checkout's ignore rules: no path is written blind to them. */
-export class CheckoutUnreadable extends Schema.TaggedError<CheckoutUnreadable>()(
-  "CheckoutUnreadable",
-  { message: Schema.String },
-) {}
-
-export type PassError = PlatformError.PlatformError | SourceUnavailable | CheckoutUnreadable;
+export type PassError = PlatformError.PlatformError | SourceUnavailable;
 
 /** The bytes a write needs, fetched before anything at the path changes. */
 type Prepared =
@@ -192,18 +186,36 @@ export const runPass = (
       paths: Object.fromEntries(written),
     });
 
-    // The paths the checkout ignores, among those the copy has never written: one
-    // `git check-ignore` for the pass, bounded by the listing's 20,000 files.
-    const candidates = [...plan.removals, ...plan.writes]
-      .map((work) => work.path)
-      .filter((path) => !owned.has(path));
-    const ignored = yield* Effect.tryPromise({
-      try: (signal) => ignoredOf(top, candidates, signal),
-      catch: (cause) =>
-        new CheckoutUnreadable({
-          message: `git could not read this folder's ignore rules · ${String(cause)}`,
-        }),
-    });
+    /**
+     * Which of `works`' paths the checkout ignores, among those the copy has never written: one
+     * `git check-ignore` per batch, bounded by the listing's 20,000 files. A path below a local
+     * symbolic link or file is left out (git refuses it, and `apply` refuses it anyway), so one
+     * odd path cannot stall the rest. When git cannot answer at all, every path of the batch is
+     * "unchecked": one the person has a file at is left and said, the rest go on.
+     */
+    let ignored: ReadonlySet<string> = new Set();
+    let unchecked: ReadonlySet<string> = new Set();
+    const checkIgnored = (works: ReadonlyArray<Work>) =>
+      Effect.gen(function* () {
+        const candidates: Array<string> = [];
+        for (const work of works) {
+          if (owned.has(work.path)) continue;
+          const parents = yield* checkParents(top, work.path);
+          if (parents._tag === "Ready") candidates.push(work.path);
+        }
+        const answer = yield* Effect.tryPromise((signal) =>
+          ignoredOf(top, candidates, signal),
+        ).pipe(
+          Effect.map((found) => ({ ignored: found, unchecked: new Set<string>() })),
+          Effect.catch((error) =>
+            Effect.logWarning("mirror: git could not check the ignore rules", error).pipe(
+              Effect.as({ ignored: new Set<string>(), unchecked: new Set(candidates) }),
+            ),
+          ),
+        );
+        ignored = answer.ignored;
+        unchecked = answer.unchecked;
+      });
 
     /**
      * Another name for `path` already in its folder, which this file system takes as the same
@@ -213,14 +225,22 @@ export const runPass = (
       Effect.gen(function* () {
         const folding = context.folding;
         if (!folding.case && !folding.unicode) return null;
-        const parent = paths.dirname(path);
-        const base = paths.basename(path);
-        const names = yield* fs
-          .readDirectory(paths.join(top, parent))
-          .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
-        const key = foldName(folding, base);
-        const other = names.find((name) => name !== base && foldName(folding, name) === key);
-        return other === undefined ? null : parent === "." ? other : `${parent}/${other}`;
+        // Every segment, parents included: `docs/config.json` must not land in a local `Docs/`.
+        const segments = path.split("/");
+        for (let depth = 0; depth < segments.length; depth++) {
+          const parent = segments.slice(0, depth);
+          const segment = segments[depth] ?? "";
+          const names = yield* fs
+            .readDirectory(paths.join(top, ...parent))
+            .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+          if (names.includes(segment)) continue;
+          const key = foldName(folding, segment);
+          const other = names.find((name) => foldName(folding, name) === key);
+          // Not there under any spelling: nothing deeper is either.
+          if (other === undefined) return null;
+          return [...parent, other].join("/");
+        }
+        return null;
       });
 
     /**
@@ -228,19 +248,29 @@ export const runPass = (
      * nothing: the same kind and blob as what the copy last wrote, a journaled write or the
      * target, or the listing's `previousBlob` (the listing names no kind for it).
      */
-    const isRecoverable = (work: Work, kind: "File" | "Link", blob: string): boolean => {
-      const same = (entry: PathEntry | undefined) =>
-        entry !== undefined && entry._tag === kind && entry.blob === blob;
-      if (same(written.get(work.path)) || same(work.target)) return true;
-      if ((journal.get(work.path) ?? []).some(same)) return true;
-      if (work.listed?.previousBlob === blob) return true;
-      // Deliberately not the saved original. Step 3 saves the original before step 5 keeps the
-      // person's edit aside, so after a crash between the two the saved original *is* that edit.
-      // Counting it as the copy's own would then overwrite the edit with only a hidden copy in
-      // originals/; leaving it off sends it to kept/, where the person is told to look. (The
-      // crash test, after every file system change of a pass, holds this.)
-      return false;
-    };
+    const isRecoverable = (work: Work, kind: "File" | "Link", blob: string) =>
+      Effect.gen(function* () {
+        const same = (entry: PathEntry | undefined) =>
+          entry !== undefined && entry._tag === kind && entry.blob === blob;
+        if (same(written.get(work.path)) || same(work.target)) return true;
+        if ((journal.get(work.path) ?? []).some(same)) return true;
+        if (work.listed?.previousBlob === blob) {
+          // The listing names the starting blob, not its kind. A file matches; a link matches
+          // only when HEAD has a link there, so a link whose target text happens to equal a
+          // file's starting bytes is the person's, and kept.
+          if (kind === "File") return true;
+          const mode = yield* Effect.tryPromise((signal) =>
+            headModeOf(top, work.path, signal),
+          ).pipe(Effect.orElseSucceed(() => null));
+          if (mode === "120000") return true;
+        }
+        // Deliberately not the saved original. Step 3 saves the original before step 5 keeps the
+        // person's edit aside, so after a crash between the two the saved original *is* that edit.
+        // Counting it as the copy's own would then overwrite the edit with only a hidden copy in
+        // originals/; leaving it off sends it to kept/, where the person is told to look. (The
+        // crash test, after every file system change of a pass, holds this.)
+        return false;
+      });
 
     const fetchBytes = (
       work: Work,
@@ -368,14 +398,32 @@ export const runPass = (
 
         // A path the copy never wrote that is the person's by another name stays as it is.
         if (!owned.has(path)) {
-          if (ignored.has(path) && local._tag !== "Absent")
-            return yield* skip({ _tag: "Skipped", path, reason: { _tag: "Ignored" } });
           const alias = yield* aliasOf(path);
           if (alias !== null)
             return yield* skip({ _tag: "Skipped", path, reason: { _tag: "Case", other: alias } });
         }
 
         const localBlob = yield* blobOfLocal(absolute, local, algorithm);
+
+        // Under a name the checkout ignores (or one git could not check), what the person has
+        // there is left, unless it is the session's or the copy's own: a tracked file the
+        // session changed is never ignored, so a failed check never holds those up.
+        if (
+          !owned.has(path) &&
+          local._tag !== "Absent" &&
+          (ignored.has(path) || unchecked.has(path))
+        ) {
+          const recoverable =
+            (local._tag === "File" || local._tag === "Link") &&
+            localBlob !== null &&
+            (yield* isRecoverable(work, local._tag, localBlob));
+          if (!recoverable)
+            return yield* skip({
+              _tag: "Skipped",
+              path,
+              reason: { _tag: ignored.has(path) ? "Ignored" : "Unchecked" },
+            });
+        }
         const localFile = local._tag === "File" ? local : null;
 
         // The execute bit the path ends with. The session's flag wins when it changed since the
@@ -426,7 +474,7 @@ export const runPass = (
         // it look recoverable, and it still goes to kept/ where the person looks for it.
         const theirs =
           (local._tag === "File" || local._tag === "Link") &&
-          (localBlob === null || !isRecoverable(work, local._tag, localBlob));
+          (localBlob === null || !(yield* isRecoverable(work, local._tag, localBlob)));
 
         // 3. The original, the first time the copy changes this path.
         const before = entryOfLocal(local, localBlob);
@@ -467,16 +515,25 @@ export const runPass = (
             if (parents.missingFrom !== null) yield* makeParents(top, path, parents.missingFrom);
             // The path keeps its permissions; only the execute bit follows `executable`. A
             // restore puts back the original's own. A new file has what the umask gave it.
+            // `withExecutable` runs only when the bit actually changes, so a mode like 0744
+            // stays exactly as it is.
+            const executableAs = (mode: number) =>
+              ((mode & 0o111) !== 0) === executable ? mode : withExecutable(mode, executable);
             const restored = work.restore?.permissions;
             if (temp === null) {
               // The bytes are in place; only the executable bit differs.
               if (localFile !== null) {
-                const mode = restored ?? withExecutable(localFile.mode, executable);
+                const mode = restored ?? executableAs(localFile.mode);
                 if (mode !== localFile.mode) yield* fs.chmod(absolute, mode);
               }
             } else {
-              const base = localFile !== null ? localFile.mode : yield* permissionsOf(temp);
-              yield* fs.chmod(temp, restored ?? withExecutable(base, executable));
+              // The path's own permissions: the local file's, or, when a crash left the path
+              // empty after the person's version went to kept/, the original's saved ones.
+              const base =
+                localFile !== null
+                  ? localFile.mode
+                  : (originals.get(path)?.permissions ?? (yield* permissionsOf(temp)));
+              yield* fs.chmod(temp, restored ?? executableAs(base));
               yield* renameOver(temp, absolute);
             }
             break;
@@ -493,7 +550,10 @@ export const runPass = (
       });
 
     const pass = Effect.gen(function* () {
+      yield* checkIgnored(plan.removals);
       for (const work of plan.removals) yield* apply(work, { _tag: "None" });
+      // Again for the writes, now that removals may have turned a link into room for a folder.
+      yield* checkIgnored(plan.writes);
       yield* Stream.fromIterable(plan.writes).pipe(
         Stream.mapEffect(
           (work) => Effect.map(prepare(work), (prepared) => [work, prepared] as const),
