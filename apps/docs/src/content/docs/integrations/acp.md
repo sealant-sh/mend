@@ -221,3 +221,71 @@ mend acp sessions --thread "$BB_THREAD_ID" --json
 ```
 
 lists the ACP sessions this machine opened, with the Mend session each drives.
+
+## Mend in pi
+
+[pi](https://pi.dev) does not speak ACP, so Mend reaches it through an extension,
+`@sealant/pi-mend`, which starts `mend acp --client pi` itself and speaks ACP to it. Mend shows up
+in pi's model list. Pick a Mend model and type: the Mend session's agent does the work in its
+workspace, and its replies, reasoning, edits and commands show in pi's own boxes. pi's own model
+does not think and pi's own tools do not run while a Mend model is selected: pi is the window onto
+the session.
+
+**Install.** You need pi 1.5.2 or later and the `mend` CLI signed in (`mend login`). From a clone of
+this repository:
+
+```sh
+pi install ./integrations/pi
+```
+
+The extension is not on npm yet. It holds no Mend login: it asks the `mend` CLI on pi's `PATH`.
+
+**Use it.** Open pi in a checkout of an adopted project, pick a Mend model with `/model` (one per
+model the session's agent offers, and `Mend (the agent's default model)`), and send a message. The
+first message hands the folder off into a new session, as `mend handoff` does; while its workspace
+starts, one box, "Starting the Mend session", shows the steps. pi's thinking level picks the
+session's Thinking; `off` is the agent's own default.
+
+- **Edits and commands** show in pi's `edit`, `write`, `bash` and `read` boxes, with the session's
+  diff and output, a command's exit code and pi's own truncation of long output. Steps pi has no box
+  for (a search, a fetch, an MCP tool, a page, a check) show as `mend` boxes with a link to the
+  session.
+- **Esc** stops the turn, as in the other tools. **Quitting pi never stops it**: the turn and the
+  session go on in Mend. pi's own record of that turn ends where you quit (its last box reads
+  aborted); reopen the pi session or `/mend open` to see how it finished.
+- **Approvals.** With `/mend approvals ask`, the agent asks before it acts, and each ask is a pi
+  prompt. Esc on that prompt declines that one step; the turn goes on. The setting is kept, and the
+  extension starts `mend acp --approvals ask` (or `bypass`) with it; a change starts `mend acp`
+  again, on the same session, before your next message.
+- **A message typed while a turn runs** waits, and goes as its own turn when this one ends (pi's own
+  models would take it as steering). The status line says it is queued.
+- **Reopening a pi session** (`pi -c`, `/resume`) continues the same Mend session. `/new` starts a
+  new one. Forking or going back in pi's tree does not rewind the Mend session: the next message is
+  a new turn of the same session.
+- **Your folder.** The session's files are not copied into the folder by default (the extension
+  starts `mend acp --no-mirror`), so the folder never changes under you. The first edit of a pi
+  session says where the change is: `/mend pull` fetches it as a branch, `/mend open` shows it in
+  Mend. `/mend copy on` turns the [live copy](#your-folder-follows-the-session) on from the next
+  start of `mend acp` (`/new`, or restart pi), and is remembered; `pi --mend-copy` turns it on for
+  one run.
+
+| Command                         | Does                                                                |
+| ------------------------------- | ------------------------------------------------------------------- |
+| `/mend status`                  | the session's state, its change, previews and services, its page    |
+| `/mend open`                    | opens the session in the browser                                    |
+| `/mend pull`                    | fetches the session's change into this checkout as a branch         |
+| `/mend login`                   | how to sign in: run `mend login` (the extension never sees a token) |
+| `/mend agent [name]`            | the agent a new Mend session runs, from the ones Mend lists         |
+| `/mend approvals ask \| bypass` | whether the agent asks before it acts, from your next message       |
+| `/mend copy on \| off`          | the live copy, from the next start of `mend acp`                    |
+
+What works differently while a Mend model is selected:
+
+- `!cmd` runs on your machine, not in the session: it is your shell, as always.
+- Switching to another model mid-thread works, and pi's own tools then run locally as before. The
+  files a Mend turn changed are in the session, not in your folder, unless the copy is on.
+- pi does not compact a Mend session, and a tree summary is a fixed line: the history lives in Mend.
+- Images in a message are not sent to the session; the words are.
+- pi's RPC mode works the same: approvals arrive as its `select` requests.
+
+Signed out, `mend` missing, or the server down, the reply is one line that says what to do.

@@ -44,6 +44,7 @@ const shards = {
     "@mend/workspace-ssh",
     "@sealant/bb-plugin-mend",
     "@sealant/paseo-plugin-mend",
+    "@sealant/pi-mend",
   ],
 };
 

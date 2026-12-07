@@ -142,7 +142,8 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
    `session-shell.live-shell`, `git-access.workspace-push`, `shared-control.refuse-script`,
    `services.cli-run`, `capture-and-save.live-stop`
 7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`,
-   `bb-plugin.real-bb`, `acp.embed-frame`, `now-and-sessions.inbox-settle`,
+   `bb-plugin.real-bb`, `acp.embed-frame`, `pi-extension.chat`,
+   `now-and-sessions.inbox-settle`,
    `now-and-sessions.cli-lists`
 8. Reads of a person's and a project's setup, in any order: `sign-in.fresh-browser`,
    `pairing-devices.mint-read`, `git-access.read`, `workspace-ssh.status`, `dotfiles.read`,
@@ -3179,6 +3180,30 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `apps/api/src/embed-watch.ts`, `packages/db/src/repos/session-embeds.ts`,
   `packages/api-contracts/src/session-embeds.ts`, `packages/network/src/embed-framing.ts`,
   `apps/cli/src/embed-command.ts`
+
+### pi-extension.chat
+
+- **Map:** pi-extension.md `pi-models`, `pi-turn`, `pi-exit-code`, `pi-truncation`, `pi-approval`,
+  `pi-esc`, `pi-quit`, `pi-resume`, `pi-commands`, `pi-troubles`
+- **Needs:** real turn (codex); CLI; `pi` (1.5.2 or later) on the run's machine; a fresh `git clone`
+  of `<p>`'s origin in `<scratch>/pi`
+- **Do:**
+  `node .agents/skills/verify/scripts/pi-client.mjs --cwd <scratch>/pi --out $E/pi-extension.chat --mend "M" --with codex`.
+  pi runs with its `HOME` and agent folder under `$E/pi-extension.chat/pi-home`, never the run
+  machine's own. Record the session `observations.json` names in the ledger as `session`. Restore:
+  `M stop <id8>`, then `git -C <scratch>/pi branch -D` the `mend/…` branch `/mend pull` made.
+- **See:** every line `seen`, none `NOT SEEN`, exit `0`: the approved turn with at least one
+  approval asked, an `edit` or `write` box not in error and a `bash` box whose output holds
+  `written from pi`, every assistant message from provider `mend`, and no `pi-proof.txt` in
+  `<scratch>/pi`; the declined `rm` asked, the turn going on and the agent saying it did not run;
+  `Command exited with code` under the failed command; `details.truncation.truncated` on the
+  `seq 1 3000` box; the aborted message within 3000 ms of the abort and a `stop` after it; pi exit
+  `0` with `still-running` in `M history <session> --json`; the resumed pi replying with no new ACP
+  session row; `/mend status` naming the session, `/mend open` opening its page, `/mend pull`
+  leaving a `mend/…` branch; the pi with no login replying `Mend: not signed in. …`.
+- **Mode:** `scripted`
+- **Box-only:** `real-agent-turn`
+- **Areas:** `integrations/pi/`, `.agents/skills/verify/scripts/pi-client.mjs`
 
 ### handoff.held
 

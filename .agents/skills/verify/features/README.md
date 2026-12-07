@@ -126,7 +126,7 @@ screen, the desktop, mobile and VS Code apps, the T3 gateway, Slack (ADR 0006), 
 page under `apps/docs/src/content/docs`, and the ADRs in `docs/adr/`. A feature that appears on
 several surfaces is one row. `not mapped` rows say why, so a gap is visible rather than silent.
 
-Totals: 61 features, 54 mapped, 7 not mapped.
+Totals: 63 features, 56 mapped, 7 not mapped.
 
 ### The core loop
 
@@ -192,6 +192,7 @@ Totals: 61 features, 54 mapped, 7 not mapped.
 | paseo                   | [paseo.md](./paseo.md)                                     | Paseo (plugin), CLI             | mapped; driven in real Paseo from npm                        |
 | bb-plugin               | [bb-plugin.md](./bb-plugin.md)                             | bb (agent list, Mend tab), CLI  | mapped; real bb with a stand-in `mend embed` until SLNT-1596 |
 | embed                   | [embed.md](./embed.md)                                     | Another tool's frame, CLI       | mapped; driven by recipes/embed-frame.mjs                    |
+| pi-extension            | [pi-extension.md](./pi-extension.md)                       | pi (TUI, RPC), CLI              | mapped; driven by scripts/pi-client.mjs                      |
 | repositories-in-session | [repositories-in-session.md](./repositories-in-session.md) | CLI (in the workspace), web     | mapped                                                       |
 | capture-and-save        | [capture-and-save.md](./capture-and-save.md)               | web, CLI                        | mapped                                                       |
 | observed-agents         | [observed-agents.md](./observed-agents.md)                 | CLI (in the workspace), web     | mapped                                                       |

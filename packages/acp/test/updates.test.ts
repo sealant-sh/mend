@@ -174,6 +174,30 @@ describe("itemView", () => {
     });
   });
 
+  it("carries the exit code Codex recorded for a command", () => {
+    expect(
+      itemView(
+        item({
+          kind: "command-execution",
+          status: "failed",
+          text: "lint failed",
+          data: { type: "commandExecution", command: "pnpm lint", exitCode: 2 },
+        }),
+        context,
+      ),
+    ).toMatchObject({ fields: { status: "failed", rawOutput: { exitCode: 2 } } });
+    expect(
+      itemView(
+        item({
+          kind: "command-execution",
+          status: "in-progress",
+          data: { command: "ls", exitCode: null },
+        }),
+        context,
+      ),
+    ).not.toHaveProperty("fields.rawOutput");
+  });
+
   it("names a tool's kind by the tool, and links what a tool cannot show to Mend", () => {
     expect(
       itemView(

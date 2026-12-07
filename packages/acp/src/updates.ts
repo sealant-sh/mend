@@ -251,6 +251,8 @@ export const itemView = (item: ItemLike, context: ViewContext): ItemView => {
       const output =
         item.text ?? textAt(item.data, "aggregatedOutput") ?? textAt(item.data, "output");
       const cwd = textAt(item.data, "cwd") ?? textAt(item.data, "input", "cwd");
+      // Codex records how the command exited; pi shows it as its own shell does.
+      const exitCode = at(item.data, "exitCode");
       return {
         _tag: "ToolCall",
         fields: {
@@ -259,6 +261,7 @@ export const itemView = (item: ItemLike, context: ViewContext): ItemView => {
           status: statusOf(item.status),
           content: output === null || output === "" ? [] : [textContent(bounded(output))],
           rawInput: { command, ...(cwd === null ? {} : { cwd: toFolder(cwd, context.folder) }) },
+          ...(Number.isInteger(exitCode) ? { rawOutput: { exitCode } } : {}),
         },
       };
     }
