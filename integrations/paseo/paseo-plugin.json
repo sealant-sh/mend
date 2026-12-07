@@ -1,0 +1,9 @@
+{
+  "id": "mend",
+  "name": "Mend",
+  "icon": "icon.png",
+  "description": "Mend as an agent: each thread drives a Mend session, with a panel for its previews, Services, change and review.",
+  "requirements": {
+    "paseo": ">=0.19.3 <0.20.0"
+  }
+}

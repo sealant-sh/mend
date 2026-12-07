@@ -39,6 +39,9 @@ const RULES: ReadonlyArray<readonly [RegExp, Replacer]> = [
   [/\bgithub_pat_[A-Za-z0-9_]{6,}/g, blank],
   [/\beyJ[A-Za-z0-9_-]{8,}(?:\.[A-Za-z0-9_-]+)*/g, blank],
   [/\bAKIA[0-9A-Z]{16}\b/g, blank],
+  // Mend's own credentials: access keys (`mak_<id>_<secret>`), paired devices' tokens, and the
+  // embed links' one-use secrets and grants (`mel_`, `meg_`, SLNT-1596).
+  [/\b(?:mak|mdt|mel|meg)_[A-Za-z0-9_-]{6,}/g, blank],
   [
     /\b([a-z][a-z0-9+.-]*:\/\/[^:/\s@]+):[^@\s/]+@/gi,
     (_match, prefix: string) => `${prefix}:${REDACTED}@`,

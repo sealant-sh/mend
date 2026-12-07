@@ -738,15 +738,18 @@ with its version, and nothing is created. Read [Hand off local work](/guides/han
 ```text
 mend acp [--with <harness>] [--project <name>] [--client <name>] [--no-mirror]
 mend acp sessions [--thread <id>] [--json]
+mend acp status <acp-session-id> [--no-line-counts] [--json]
+mend acp status --client <name> --thread <id> [--no-line-counts] [--json]
+mend acp harnesses [--json]
 ```
 
 `mend acp` is an agent for tools that speak the Agent Client Protocol (bb, Paseo, Zed): the tool
 starts it and exchanges JSON-RPC with it on stdin and stdout, and nothing but ACP messages reach
 stdout. A thread's first prompt hands the tool's folder off into a new session, as `mend handoff`
-does, starts the agent (`--with`, default `claude`) in conversation mode and sends the prompt as its
-first turn; later prompts are turns of their own. Closing stdin, or `SIGTERM`, ends the command and
-never stops the session. `--login` signs in as `mend login` does and exits, for a tool's terminal
-sign-in.
+does, starts the agent (`--with`: `claude`, the default, `codex` or `antigravity`, the harnesses
+Mend runs as a conversation) in conversation mode and sends the prompt as its first turn; later
+prompts are turns of their own. Closing stdin, or `SIGTERM`, ends the command and never stops the
+session. `--login` signs in as `mend login` does and exits, for a tool's terminal sign-in.
 
 While the session runs, `mend acp` copies the files it changes into the tool's folder, a few seconds
 after the agent writes them, one way. A file you changed is moved to `.git/mend/kept/<time>/<path>`
@@ -757,7 +760,32 @@ list is copied only into a folder that already copies it or a clean checkout of 
 
 `mend acp sessions` lists the ACP sessions this machine opened, from
 `$XDG_STATE_HOME/mend/acp/sessions/`: the local id, the Mend session, the tool, the tool's thread
-and the folder. Read [bb, Paseo and Zed](/integrations/acp/).
+and the folder.
+
+`mend acp status` says which Mend session an ACP session drives, named by the id the tool holds or
+by a tool's thread (`--client` and `--thread`, the thread's newest session), and what a tool's panel
+shows of it: the session's title, status and what it waits on, the change's files, additions,
+deletions and open review comments, its previews and Services with their addresses, and links to the
+session and its Change view. It only reads. With `--json` it answers one versioned result
+(`{"v":1,"status":"done","data":…}`) whose `data.state` is `attached`, `no-session` (no Mend session
+yet, or no session recorded for that id or thread) or `gone` (Mend no longer shows this login the
+session); each exits 0. It fails, exit 1, with `error.code` `signed_out`, `other_server` (the
+session was recorded against another server than this login's; the message names both hosts),
+`unreachable` (no answer within 10 seconds, or one this `mend` cannot read), `refused` (Mend refused
+one of the reads, in its words) or `registry`; a wrong invocation is `needs_input`, exit 2. The
+change's line counts cost the server a git run: `--no-line-counts` leaves `additions` and
+`deletions` null and takes `files` from Mend's count at its last checkpoint, for a caller that reads
+often. Read [bb, Paseo and Zed](/integrations/acp/).
+
+Each Service says how it is reached from wherever the tool shows it: a link, or, when it listens
+only on the Mend host's loopback, the `mend service connect <name>` command that tunnels it; never a
+loopback address as a link. `linksReach` is `this-machine` when the server's own address is a
+loopback one. A waiting request's or an activity's command text is left out (`subject` null); the
+rest of the output goes through the same credential redactor as every agent-contract command, which
+also blanks Mend access keys and device tokens.
+
+`mend acp harnesses` lists the agents `--with` takes and the default; with `--json`,
+`data.harnesses` and `data.default`. A tool's plugin offers these and no others.
 
 ## Import from T3 Code
 

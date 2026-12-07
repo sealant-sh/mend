@@ -1190,7 +1190,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     options: [
       {
         flag: "--with <harness>",
-        text: "the agent a new session runs: claude, codex, opencode, pi or antigravity. Default: claude",
+        text: "the agent a new session runs: claude, codex or antigravity, the ones Mend runs as a conversation. Default: claude",
       },
       {
         flag: "--project <p>",
@@ -1215,7 +1215,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
         text: "the command bb runs for its Mend agent",
       },
     ],
-    see: ["acp sessions", "handoff", "login"],
+    see: ["acp sessions", "acp status", "handoff", "login"],
   },
   {
     name: "acp sessions",
@@ -1232,7 +1232,55 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
       },
       { flag: "--json", text: "the sessions as JSON" },
     ],
-    see: ["acp"],
+    see: ["acp", "acp status"],
+  },
+  {
+    name: "acp status",
+    agentContract: true,
+    section: "sessions",
+    summary: "what an ACP session's Mend session is doing",
+    synopsis: [
+      "<acp-session-id> [--no-line-counts] [--json]",
+      "--client <name> --thread <id> [--no-line-counts] [--json]",
+    ],
+    description: [
+      "Which Mend session an ACP session drives, and what a tool's panel shows of it: its title, status and what it waits on, the size of its change and the review comments still open, its previews and Services with their addresses, and its page in Mend. Name the ACP session by the id the tool holds, or a tool's thread by --client and --thread; a thread names its newest session. A tool's plugin runs it every few seconds while its panel is open. It reads and never changes anything.",
+      "A session whose first prompt has not made a Mend session yet answers no-session, and one Mend no longer shows this login answers gone; both exit 0. A session recorded against another server than this login's fails other_server. Mend has 10 seconds to answer.",
+    ],
+    options: [
+      { flag: "--client <name>", text: "the tool that opened the thread (bb, paseo)" },
+      {
+        flag: "--thread <id>",
+        text: "the tool's own thread id (BB_THREAD_ID, PASEO_AGENT_ID)",
+      },
+      {
+        flag: "--no-line-counts",
+        text: "leave out the change's line counts, which the server runs git for; the file count is Mend's last",
+      },
+      {
+        flag: "--json",
+        text: "one versioned result; its data is the status, its error.code signed_out, other_server, unreachable, refused or registry",
+      },
+    ],
+    examples: [
+      {
+        command: "mend acp status --client paseo --thread $PASEO_AGENT_ID --json",
+        text: "what Paseo's Mend panel shows",
+      },
+    ],
+    see: ["acp sessions", "acp harnesses", "acp"],
+  },
+  {
+    name: "acp harnesses",
+    agentContract: true,
+    section: "sessions",
+    summary: "the agents mend acp --with starts",
+    synopsis: ["[--json]"],
+    description: [
+      "The harnesses Mend runs as a conversation, which is how mend acp drives every session, and the default one. A tool's plugin offers these and no others; any other harness runs only in a terminal.",
+    ],
+    options: [{ flag: "--json", text: "one versioned result: data.harnesses and data.default" }],
+    see: ["acp", "acp status"],
   },
 
   {

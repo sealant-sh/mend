@@ -217,7 +217,10 @@ const READS: Readonly<Record<string, Reads>> = {
   "main.ts refreshCommand": { pages: ["refresh"] },
   "main.ts modelsCommand": { pages: ["models"] },
   "agent-conversation-command.ts waitConversation": { pages: ["wait"] },
-  "acp-command.ts parseAcpArguments": { pages: ["acp", "acp sessions"] },
+  "acp-command.ts parseAcpArguments": {
+    pages: ["acp", "acp sessions", "acp status", "acp harnesses"],
+  },
+  "acp-command.ts parseStatusArguments": { pages: ["acp status"] },
   "agent-conversation-command.ts conversationHistory": { pages: ["history"] },
   "agent-conversation-command.ts respondConversation": { pages: ["respond"] },
   "agent-conversation-command.ts stopAgentJson": { pages: ["stop"] },

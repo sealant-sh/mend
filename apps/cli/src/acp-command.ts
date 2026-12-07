@@ -11,12 +11,18 @@ import {
   AcpLogin,
   AcpSettings,
   type AcpSettingsShape,
+  type AcpStatus,
+  type AcpStatusError,
+  type AcpStatusQuery,
   CheckoutCapture,
   LoginUnreadable,
   type MendLogin,
+  readAcpStatus,
   Registry,
   type RegistryRow,
+  StatusSource,
 } from "@mend/acp";
+import { CONVERSATION_HARNESSES } from "@mend/domain/workbench";
 import {
   Cause,
   type Config,
@@ -32,9 +38,17 @@ import {
 import { FetchHttpClient, type HttpClient } from "effect/http";
 import type * as Stdio from "effect/Stdio";
 
+import { type CommandResult, needsInput, writeCommandResult } from "./command-result.ts";
+import { redact } from "./doctor-bundle.ts";
 import { redactCredentials, shellWord } from "./shared.ts";
 
-const HARNESSES: ReadonlyArray<string> = ["claude", "codex", "antigravity", "opencode", "pi"];
+/**
+ * The agents `mend acp --with` starts: the harnesses Mend runs as a conversation, which is how
+ * `mend acp` drives every session. Another harness runs only in a terminal, and its first prompt
+ * would fail; `mend acp harnesses` prints this list for a tool's plugin to offer.
+ */
+export const ACP_HARNESSES: ReadonlyArray<string> = [...CONVERSATION_HARNESSES];
+const DEFAULT_HARNESS = "claude";
 
 /** What `mend acp` was asked to do. */
 export type AcpArguments =
@@ -48,9 +62,64 @@ export type AcpArguments =
   /** ACP terminal sign-in: the tool runs `mend acp … --login` in a terminal. */
   | { readonly _tag: "Login" }
   | { readonly _tag: "Sessions"; readonly json: boolean; readonly thread: string | null }
+  | {
+      readonly _tag: "Status";
+      readonly json: boolean;
+      readonly query: AcpStatusQuery;
+      /** False with `--no-line-counts`: the change's line counts are left out. */
+      readonly lineCounts: boolean;
+    }
+  /** `mend acp harnesses`: the agents `--with` takes. */
+  | { readonly _tag: "Harnesses"; readonly json: boolean }
+  /** `mend acp status` asked wrongly: a usage answer, in the agent contract under `--json`. */
+  | { readonly _tag: "StatusInvalid"; readonly json: boolean; readonly message: string }
   | { readonly _tag: "Invalid"; readonly message: string };
 
+const STATUS_USAGE =
+  "mend acp status <acp-session-id> | --client <name> --thread <id> [--no-line-counts] [--json]";
+
+const parseStatusArguments = (args: ReadonlyArray<string>): AcpArguments => {
+  const json = args.includes("--json");
+  const lineCounts = !args.includes("--no-line-counts");
+  const invalid = (message: string): AcpArguments => ({ _tag: "StatusInvalid", json, message });
+  const ids: Array<string> = [];
+  let client: string | null = null;
+  let thread: string | null = null;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index] ?? "";
+    const value = args[index + 1];
+    if (arg === "--json" || arg === "--no-line-counts") continue;
+    if (arg === "--client" || arg === "--thread") {
+      if (value === undefined || value === "") return invalid(`${arg} needs a value`);
+      if (arg === "--client") client = value;
+      else thread = value;
+      index += 1;
+    } else if (arg.startsWith("-")) return invalid(`unknown option ${arg}`);
+    else ids.push(arg);
+  }
+  const [id, extra] = ids;
+  if (extra !== undefined) return invalid("name one ACP session");
+  if (id !== undefined && (client !== null || thread !== null))
+    return invalid("name an ACP session or a thread with --client and --thread, not both");
+  if (id !== undefined)
+    return { _tag: "Status", json, lineCounts, query: { _tag: "Session", acpSessionId: id } };
+  if (client === null || thread === null)
+    return invalid(
+      client === null && thread === null
+        ? "name an ACP session, or a thread with --client and --thread"
+        : "a thread is named by --client and --thread together",
+    );
+  return { _tag: "Status", json, lineCounts, query: { _tag: "Thread", client, threadId: thread } };
+};
+
 export const parseAcpArguments = (args: ReadonlyArray<string>): AcpArguments => {
+  if (args[0] === "status") return parseStatusArguments(args.slice(1));
+  if (args[0] === "harnesses") {
+    const unknown = args.slice(1).find((arg) => arg !== "--json");
+    return unknown === undefined
+      ? { _tag: "Harnesses", json: args.includes("--json") }
+      : { _tag: "Invalid", message: `unknown option ${unknown} · mend help acp harnesses` };
+  }
   if (args[0] === "sessions") {
     let json = false;
     let thread: string | null = null;
@@ -65,7 +134,7 @@ export const parseAcpArguments = (args: ReadonlyArray<string>): AcpArguments => 
     }
     return { _tag: "Sessions", json, thread };
   }
-  let harness = "claude";
+  let harness = DEFAULT_HARNESS;
   let project: string | null = null;
   let client: string | null = null;
   let mirror = true;
@@ -83,8 +152,11 @@ export const parseAcpArguments = (args: ReadonlyArray<string>): AcpArguments => 
     else if (arg === "--login") login = true;
     else return { _tag: "Invalid", message: `unknown option ${arg ?? ""} · mend help acp` };
   }
-  if (!HARNESSES.includes(harness))
-    return { _tag: "Invalid", message: `--with takes ${HARNESSES.join(", ")}, not "${harness}"` };
+  if (!ACP_HARNESSES.includes(harness))
+    return {
+      _tag: "Invalid",
+      message: `--with takes ${ACP_HARNESSES.join(", ")}, the agents Mend runs as a conversation, not "${harness}"`,
+    };
   return login ? { _tag: "Login" } : { _tag: "Serve", harness, project, client, mirror };
 };
 
@@ -247,28 +319,26 @@ const sessionLine = (row: RegistryRow): string =>
     shellWord(row.cwd),
   ].join("  ");
 
+/** The settings a command that only reads the registry runs with: its folder is all it uses. */
+const readerSettings = (boundary: AcpBoundary): Layer.Layer<AcpSettings> =>
+  Layer.succeed(AcpSettings, {
+    harness: "claude",
+    project: null,
+    client: null,
+    mirror: true,
+    threadId: null,
+    bb: false,
+    stateDirectory: acpStateDirectory(),
+    version: boundary.version,
+  });
+
 /** `mend acp sessions`: the ACP sessions this machine opened, for a plugin to find its thread's. */
 const sessions = (
   boundary: AcpBoundary,
   options: Extract<AcpArguments, { readonly _tag: "Sessions" }>,
 ): Promise<number> => {
   const RegistryLayer = Registry.layer.pipe(
-    Layer.provide(
-      Layer.mergeAll(
-        Layer.succeed(AcpSettings, {
-          harness: "claude",
-          project: null,
-          client: null,
-          mirror: true,
-          threadId: null,
-          bb: false,
-          stateDirectory: acpStateDirectory(),
-          version: boundary.version,
-        }),
-        NodeFileSystem.layer,
-        NodePath.layer,
-      ),
-    ),
+    Layer.provide(Layer.mergeAll(readerSettings(boundary), NodeFileSystem.layer, NodePath.layer)),
   );
   const listed = Effect.gen(function* () {
     const registry = yield* Registry;
@@ -292,6 +362,152 @@ const sessions = (
   });
 };
 
+/** What a person does about each `mend acp status` failure. */
+const STATUS_FIXES: Readonly<Record<AcpStatusError["code"], string>> = {
+  signed_out: "Run mend login, then retry.",
+  other_server:
+    "Sign in to the server the session was recorded on (mend login --url, or MEND_URL), then retry.",
+  unreachable:
+    "Check that the Mend server is up and that MEND_URL or mend login points at it, then retry.",
+  refused: "Act on Mend's reason, then retry.",
+  registry: "Check that this user can read $XDG_STATE_HOME/mend/acp/sessions/, then retry.",
+};
+
+/** What `mend acp status` says to a person: a few lines, the session's page last. */
+export const statusLines = (status: AcpStatus): ReadonlyArray<string> => {
+  switch (status.state) {
+    case "no-session":
+      return [
+        status.acpSessionId === null
+          ? "no ACP session for this thread on this machine"
+          : "no Mend session yet: the thread's first prompt starts one",
+      ];
+    case "gone":
+      return [`Mend session ${status.sessionId} is gone, or this login can no longer see it`];
+    case "attached": {
+      const { session, change } = status;
+      const lines = [
+        `${session.title} · ${session.status} · ${session.harness} · ${status.server}`,
+      ];
+      if (session.ask !== null)
+        lines.push(
+          `waiting on a ${session.ask.kind}${session.ask.subject === null ? "" : `: ${session.ask.subject}`}`,
+        );
+      if (session.failure !== null) lines.push(`failed: ${session.failure}`);
+      lines.push(
+        change === null
+          ? "no change yet"
+          : [
+              "change:",
+              change.files === null
+                ? null
+                : `${change.files} ${change.files === 1 ? "file" : "files"}`,
+              change.additions === null || change.deletions === null
+                ? null
+                : `+${change.additions} -${change.deletions}`,
+              `· ${change.openComments} open ${change.openComments === 1 ? "comment" : "comments"}`,
+            ]
+              .filter((word) => word !== null)
+              .join(" "),
+      );
+      for (const preview of status.previews)
+        lines.push(
+          ["preview", preview.name, preview.state ?? "", preview.url ?? ""]
+            .filter((word) => word !== "")
+            .join("  "),
+        );
+      if (status.previews.length === 0 && status.previewsUnprepared !== null)
+        lines.push(status.previewsUnprepared);
+      for (const service of status.services)
+        lines.push(
+          [
+            "service",
+            service.name,
+            service.state,
+            service.reach === "tunnel" && service.connect !== null
+              ? `needs a tunnel: ${service.connect}`
+              : (service.url ?? ""),
+          ]
+            .filter((word) => word !== "")
+            .join("  "),
+        );
+      if (status.linksReach === "this-machine")
+        lines.push("these links open only on this machine: the server's address is a loopback one");
+      lines.push(status.links.session);
+      return lines;
+    }
+  }
+};
+
+/** `mend acp status` as the agent contract words it. */
+export const statusResult = (
+  outcome:
+    | { readonly _tag: "Success"; readonly success: AcpStatus }
+    | {
+        readonly _tag: "Failure";
+        readonly failure: AcpStatusError;
+      },
+): CommandResult<AcpStatus> =>
+  outcome._tag === "Success"
+    ? { status: "done", data: outcome.success }
+    : {
+        status: "failed",
+        error: {
+          code: outcome.failure.code,
+          message: outcome.failure.message,
+          fix: STATUS_FIXES[outcome.failure.code],
+        },
+      };
+
+/**
+ * `mend acp status`: which Mend session an ACP session or a tool's thread drives, and what a
+ * tool's panel shows of it. A plugin runs it every few seconds while its panel is open.
+ */
+const status = async (
+  boundary: AcpBoundary,
+  options: Extract<AcpArguments, { readonly _tag: "Status" }>,
+): Promise<number> => {
+  const StatusLayer = Layer.mergeAll(Registry.layer, StatusSource.layer).pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        readerSettings(boundary),
+        loginOf(boundary),
+        FetchHttpClient.layer,
+        NodeFileSystem.layer,
+        NodePath.layer,
+      ),
+    ),
+  );
+  const outcome = await Effect.runPromise(
+    Effect.result(
+      readAcpStatus(options.query, { lineCounts: options.lineCounts }).pipe(
+        Effect.provide(StatusLayer),
+      ),
+    ),
+  );
+  return writeStatus(statusResult(outcome), options.json, {
+    out: (text) => process.stdout.write(text),
+    err: (text) => process.stderr.write(text),
+  });
+};
+
+/**
+ * Print `mend acp status`, as JSON or as lines, through the same redactor either way: a session's
+ * title, failure or a Service's name is the agent's or a person's text, and a credential in it
+ * (a bearer token, a Mend access key or device token) never reaches the terminal or a plugin.
+ */
+export const writeStatus = (
+  result: CommandResult<AcpStatus>,
+  json: boolean,
+  write: { readonly out: (text: string) => void; readonly err: (text: string) => void },
+): number => {
+  if (json) return writeCommandResult(result, write.out);
+  if (result.status === "done")
+    for (const line of statusLines(result.data)) write.out(`${redact(line)}\n`);
+  else if ("error" in result) write.err(`mend: ${redact(result.error.message)}\n`);
+  return result.status === "done" ? 0 : 1;
+};
+
 /** `mend acp`: run as an ACP agent, list this machine's ACP sessions, or sign in for a tool. */
 export const acpCommand = async (
   args: ReadonlyArray<string>,
@@ -307,6 +523,23 @@ export const acpCommand = async (
       return 0;
     case "Sessions":
       return sessions(boundary, parsed);
+    case "StatusInvalid": {
+      const usage = needsInput(parsed.message, `Run ${STATUS_USAGE}.`);
+      if (parsed.json) return writeCommandResult(usage, (text) => process.stdout.write(text));
+      process.stderr.write(`mend: ${parsed.message} · mend help acp status\n`);
+      return 2;
+    }
+    case "Status":
+      return status(boundary, parsed);
+    case "Harnesses":
+      if (parsed.json)
+        return writeCommandResult(
+          { status: "done", data: { harnesses: ACP_HARNESSES, default: DEFAULT_HARNESS } },
+          (text) => process.stdout.write(text),
+        );
+      for (const harness of ACP_HARNESSES)
+        process.stdout.write(`${harness}${harness === DEFAULT_HARNESS ? "  (default)" : ""}\n`);
+      return 0;
     case "Serve":
       serve(boundary, parsed);
       return "serving";

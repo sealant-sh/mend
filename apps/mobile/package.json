@@ -57,7 +57,7 @@
     "react": "catalog:",
     "react-dom": "catalog:",
     "react-markdown": "catalog:",
-    "react-native": "0.86.0",
+    "react-native": "catalog:",
     "react-native-gesture-handler": "~2.32.0",
     "react-native-keyboard-controller": "^1.22.2",
     "react-native-nitro-markdown": "0.9.0",
