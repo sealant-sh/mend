@@ -113,7 +113,20 @@ describe("compute placement UI helpers", () => {
       }),
     ).toEqual({ kind: "fallback", label: "Server · paired computer offline" });
 
-    // A failed launch without fallback must NOT be mislabeled as an offline fallback.
+    // Completed fallback session (summary overwritten by exit status) keeps badge via sealantWorkspaceId.
+    expect(
+      computeIndicatorOf({
+        status: "completed",
+        executorNodeId: null,
+        executorNodeName: null,
+        executorNodeRuntime: null,
+        requestedPlacement: { kind: "node", nodeId: "node_1", fallbackToServer: true },
+        sealantWorkspaceId: "ws_123",
+        summary: "exited with code 0",
+      }),
+    ).toEqual({ kind: "fallback", label: "Server · paired computer offline" });
+
+    // A failed launch without fallback (no server workspace created) must NOT be mislabeled.
     expect(
       computeIndicatorOf({
         status: "failed",
@@ -121,6 +134,7 @@ describe("compute placement UI helpers", () => {
         executorNodeName: null,
         executorNodeRuntime: null,
         requestedPlacement: { kind: "node", nodeId: "node_1", fallbackToServer: false },
+        sealantWorkspaceId: null,
         summary: "launch failed: Paired computer is offline.",
       }),
     ).toBeNull();

@@ -802,6 +802,116 @@ describe("mend node Docker runtime executor", () => {
     await Effect.runPromise(runtime.closeRelays());
   });
 
+  it("relays session.sock HTTP MCP calls and CONNECT tunnels via Upgrade: mend-git", async () => {
+    const dir = makeTempDir();
+    const captureSock = path.join(dir, "capture.sock");
+    const sessionSock = path.join(dir, "session.sock");
+    const seenPaths: Array<string> = [];
+
+    const upstream = http.createServer((req, res) => {
+      seenPaths.push(req.url ?? "");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    upstream.on("upgrade", (req, socket) => {
+      seenPaths.push(`UPGRADE:${req.url ?? ""}`);
+      if (req.url?.includes("deny=1")) {
+        socket.write(
+          "HTTP/1.1 403 Forbidden\r\nx-mend-refusal: denied-branch\r\ncontent-length: 0\r\n\r\n",
+        );
+        socket.end();
+        return;
+      }
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: mend-git\r\n\r\n",
+      );
+      socket.on("data", (chunk: Buffer) =>
+        socket.write(Buffer.concat([Buffer.from("ok:"), chunk])),
+      );
+      socket.on("end", () => socket.end());
+    });
+    activeServers.push(upstream);
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const addr = upstream.address();
+    if (addr === null || typeof addr === "string") throw new Error("bind failed");
+
+    const relay = await startCaptureSocketRelay({
+      socketPath: captureSock,
+      sessionSocketPath: sessionSock,
+      captureHost: "mend:3001",
+      serverUrl: `http://127.0.0.1:${addr.port}`,
+    });
+
+    try {
+      // 1. Normal HTTP call over session.sock
+      const mcpStatus = await new Promise<number>((resolve, reject) => {
+        const req = http.request(
+          { socketPath: sessionSock, method: "POST", path: "/session/mcp" },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", reject);
+        req.end("{}");
+      });
+      expect(mcpStatus).toBe(200);
+      expect(seenPaths).toContain("/api/nodes/channel/session/mcp");
+
+      // 2. CONNECT tunnel translated to Upgrade: mend-git
+      const echoed = await new Promise<string>((resolve, reject) => {
+        const req = http.request({
+          socketPath: sessionSock,
+          method: "CONNECT",
+          path: "/git/transport",
+          headers: { "x-mend-session-id": "s1", authorization: "Bearer tok" },
+        });
+        req.on("connect", (res, socket) => {
+          if (res.statusCode !== 200) {
+            reject(new Error(`expected 200, got ${res.statusCode}`));
+            return;
+          }
+          socket.once("data", (d: Buffer) => {
+            socket.end();
+            resolve(d.toString("utf8"));
+          });
+          socket.write("pack");
+        });
+        req.on("error", reject);
+        req.end();
+      });
+      expect(echoed).toBe("ok:pack");
+      expect(seenPaths).toContain("UPGRADE:/api/nodes/channel/git/transport");
+
+      // 3. Upstream 403 refusal preserves x-mend-refusal over CONNECT
+      const refusal = await new Promise<{ status: number; header: string | undefined }>(
+        (resolve, reject) => {
+          const req = http.request({
+            socketPath: sessionSock,
+            method: "CONNECT",
+            path: "/git/transport?deny=1",
+          });
+          req.on("connect", (res, socket) => {
+            socket.destroy();
+            resolve({
+              status: res.statusCode ?? 0,
+              header:
+                typeof res.headers["x-mend-refusal"] === "string"
+                  ? res.headers["x-mend-refusal"]
+                  : undefined,
+            });
+          });
+          req.on("error", reject);
+          req.end();
+        },
+      );
+      expect(refusal).toEqual({ status: 403, header: "denied-branch" });
+    } finally {
+      await relay.close();
+      expect(fs.existsSync(sessionSock)).toBe(false);
+    }
+  });
+
   it("cancels and joins an in-flight launch before sweeping containers and secrets on revocation", async () => {
     const stateDir = makeTempDir();
     const digest = `sha256:${"c".repeat(64)}`;

@@ -21,6 +21,7 @@ import {
   isHomeCredentialProvider,
   isHomeScriptSuccessExit,
 } from "./home-credentials.ts";
+import { createTarDigestVerifier } from "./oci-tar-verify.ts";
 import {
   type NodeCapabilitiesPayload,
   type NodeEventPayload,
@@ -348,15 +349,49 @@ const isForwardedRelayHeader = (lower: string): boolean =>
   lower.startsWith("x-mend-") ||
   lower.startsWith("x-amz-checksum-");
 
+const unlinkStaleUnixSocket = (socketPath: string): void => {
+  if (!fs.existsSync(socketPath)) return;
+  const stat = fs.lstatSync(socketPath);
+  if (stat.isSymbolicLink() || stat.isDirectory()) {
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Refusing to replace non-socket path '${socketPath}'.`,
+    });
+  }
+  fs.unlinkSync(socketPath);
+};
+
+const listenUnixHttpServer = async (server: http.Server, socketPath: string): Promise<void> => {
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(socketPath);
+  });
+  // Container processes may run as a non-root UID; parent `controlDir` is mode 0700.
+  fs.chmodSync(socketPath, 0o666);
+};
+
 /**
- * Host-side Unix-socket HTTP relay mounted at `/run/sealant/capture.sock` inside a paired-node
- * container. Routes `sealantd` capture requests (`Host: <captureHost>`) to
- * `${serverUrl}/api/nodes/channel/*` and presigned object-store requests to
- * `${serverUrl}/api/nodes/storage/*`, so single-box Mend deployments work over the single
- * published Mend origin without exposing extra internal ports.
+ * Host-side Unix-socket HTTP relays mounted inside a paired-node container:
+ * - `/run/sealant/capture.sock`: routes `sealantd` capture requests (`Host: <captureHost>`) to
+ *   `${serverUrl}/api/nodes/channel/*` and presigned object-store requests to
+ *   `${serverUrl}/api/nodes/storage/*`.
+ * - `/run/sealant/session.sock` (optional): routes staged Mend helper traffic (`mend mcp`,
+ *   `mend pickup`, `mend-git-credential`) over HTTP and `mend-git-ssh` (`CONNECT /git/transport`)
+ *   via `GET /api/nodes/channel/git/transport` (`Upgrade: mend-git`), so container tools work even
+ *   when the Mend server is bound to loopback on Linux or behind host-only TLS/tunnels.
  */
 export const startCaptureSocketRelay = async (input: {
   readonly socketPath: string;
+  readonly sessionSocketPath?: string;
   readonly captureHost: string;
   readonly serverUrl: string;
 }): Promise<CaptureSocketRelay> => {
@@ -366,20 +401,11 @@ export const startCaptureSocketRelay = async (input: {
   const reqFn = isHttps ? https.request : http.request;
   const captureHostLower = input.captureHost.toLowerCase();
 
-  if (fs.existsSync(input.socketPath)) {
-    const stat = fs.lstatSync(input.socketPath);
-    if (stat.isSymbolicLink() || stat.isDirectory()) {
-      throw new NodeRuntimeError({
-        code: "adapter-unavailable",
-        message: `Refusing to replace non-socket path '${input.socketPath}'.`,
-      });
-    }
-    fs.unlinkSync(input.socketPath);
-  }
-
-  const server = http.createServer((req, res) => {
-    const reqHost = (req.headers.host ?? "").trim().toLowerCase();
-    const routePrefix = reqHost === captureHostLower ? "/api/nodes/channel" : "/api/nodes/storage";
+  const proxyHttpRequest = (
+    req: http.IncomingMessage,
+    res: http.ServerResponse,
+    routePrefix: "/api/nodes/channel" | "/api/nodes/storage",
+  ): void => {
     const rawUrl = req.url ?? "/";
     const reqPath = rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`;
 
@@ -430,24 +456,112 @@ export const startCaptureSocketRelay = async (input: {
     } else {
       req.pipe(upstreamReq);
     }
-  });
+  };
 
-  await new Promise<void>((resolve, reject) => {
-    const onError = (error: Error) => {
-      server.off("listening", onListening);
-      reject(error);
-    };
-    const onListening = () => {
-      server.off("error", onError);
-      resolve();
-    };
-    server.once("error", onError);
-    server.once("listening", onListening);
-    server.listen(input.socketPath);
+  unlinkStaleUnixSocket(input.socketPath);
+  const captureServer = http.createServer((req, res) => {
+    const reqHost = (req.headers.host ?? "").trim().toLowerCase();
+    const routePrefix = reqHost === captureHostLower ? "/api/nodes/channel" : "/api/nodes/storage";
+    proxyHttpRequest(req, res, routePrefix);
   });
+  await listenUnixHttpServer(captureServer, input.socketPath);
 
-  // Container processes may run as a non-root UID; parent `controlDir` is mode 0700.
-  fs.chmodSync(input.socketPath, 0o666);
+  let sessionServer: http.Server | undefined;
+  const sessionSocketPath = input.sessionSocketPath;
+  if (sessionSocketPath !== undefined) {
+    try {
+      unlinkStaleUnixSocket(sessionSocketPath);
+      sessionServer = http.createServer((req, res) => {
+        proxyHttpRequest(req, res, "/api/nodes/channel");
+      });
+      sessionServer.on("connect", (req, clientSocket, head) => {
+        const rawUrl = req.url ?? "/git/transport";
+        const reqPath = rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`;
+        const forwardHeaders: Record<string, string> = {
+          host: targetBase.host,
+          connection: "Upgrade",
+          upgrade: "mend-git",
+        };
+        for (const [key, val] of Object.entries(req.headers)) {
+          if (val === undefined) continue;
+          const lower = key.toLowerCase();
+          if (isForwardedRelayHeader(lower)) {
+            forwardHeaders[lower] = Array.isArray(val) ? val.join(", ") : val;
+          }
+        }
+        const upstreamReq = reqFn({
+          protocol: targetBase.protocol,
+          hostname: targetBase.hostname,
+          port: targetBase.port || (isHttps ? 443 : 80),
+          method: "GET",
+          path: `${targetBasePath}/api/nodes/channel${reqPath}`,
+          headers: forwardHeaders,
+        });
+
+        upstreamReq.once("upgrade", (_upstreamRes, upstreamSocket, upstreamHead) => {
+          if (clientSocket.destroyed) {
+            upstreamSocket.destroy();
+            return;
+          }
+          clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+          if (upstreamHead.length > 0) clientSocket.write(upstreamHead);
+          if (head.length > 0) upstreamSocket.write(head);
+          clientSocket.on("error", () => {
+            if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+          });
+          upstreamSocket.on("error", () => {
+            if (!clientSocket.destroyed) clientSocket.destroy();
+          });
+          clientSocket.pipe(upstreamSocket);
+          upstreamSocket.pipe(clientSocket);
+        });
+
+        upstreamReq.once("response", (upstreamRes) => {
+          const status = upstreamRes.statusCode ?? 502;
+          const statusMessage = (upstreamRes.statusMessage || "Error").replace(/[\r\n]/g, " ");
+          let headerText = `HTTP/1.1 ${String(status)} ${statusMessage}\r\n`;
+          for (const [k, v] of Object.entries(upstreamRes.headers)) {
+            if (v === undefined) continue;
+            const lower = k.toLowerCase();
+            if (lower === "connection" || lower === "transfer-encoding" || lower === "keep-alive") {
+              continue;
+            }
+            const valStr = (Array.isArray(v) ? v.join(", ") : v).replace(/[\r\n]/g, " ");
+            headerText += `${k}: ${valStr}\r\n`;
+          }
+          headerText += "connection: close\r\n\r\n";
+          if (!clientSocket.destroyed) {
+            clientSocket.write(headerText);
+            upstreamRes.pipe(clientSocket);
+          } else {
+            upstreamRes.resume();
+          }
+        });
+
+        upstreamReq.once("error", () => {
+          if (!clientSocket.destroyed) {
+            clientSocket.write(
+              "HTTP/1.1 502 Bad Gateway\r\ncontent-length: 0\r\nconnection: close\r\n\r\n",
+            );
+            clientSocket.end();
+          }
+        });
+
+        clientSocket.once("close", () => {
+          upstreamReq.destroy();
+        });
+        upstreamReq.end();
+      });
+      await listenUnixHttpServer(sessionServer, sessionSocketPath);
+    } catch (error) {
+      await new Promise<void>((resolve) => {
+        captureServer.close(() => resolve());
+        captureServer.closeAllConnections();
+      });
+      fs.rmSync(input.socketPath, { force: true });
+      throw error;
+    }
+  }
 
   let closed = false;
   return {
@@ -455,15 +569,23 @@ export const startCaptureSocketRelay = async (input: {
     close: async () => {
       if (closed) return;
       closed = true;
-      await new Promise<void>((resolve) => {
-        server.close(() => resolve());
-        server.closeAllConnections();
-      });
-      try {
-        fs.rmSync(input.socketPath, { force: true });
-      } catch {
-        // Ignore already-removed socket file.
+      const servers: Array<readonly [http.Server, string]> = [[captureServer, input.socketPath]];
+      if (sessionServer !== undefined && sessionSocketPath !== undefined) {
+        servers.push([sessionServer, sessionSocketPath]);
       }
+      await Promise.all(
+        servers.map(async ([srv, sockPath]) => {
+          await new Promise<void>((resolve) => {
+            srv.close(() => resolve());
+            srv.closeAllConnections();
+          });
+          try {
+            fs.rmSync(sockPath, { force: true });
+          } catch {
+            // Ignore already-removed socket file.
+          }
+        }),
+      );
     },
   };
 };
@@ -487,6 +609,7 @@ const parseLoadedImageRef = (stdout: string): string | undefined => {
 const pipeStreamToDockerLoad = async (
   body: ReadableStream<Uint8Array>,
   signal?: AbortSignal,
+  onChunk?: (chunk: Uint8Array) => void,
 ): Promise<string> =>
   new Promise<string>((resolve, reject) => {
     const child = spawn("docker", ["image", "load"], {
@@ -544,6 +667,7 @@ const pipeStreamToDockerLoad = async (
           const next = await reader.read();
           if (next.done) break;
           if (settled) return;
+          onChunk?.(next.value);
           if (!child.stdin.write(next.value)) {
             await new Promise<void>((res, rej) => {
               const onDrain = () => {
@@ -765,6 +889,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       ensurePrivateDir(controlDir);
       const relay = await startCaptureSocketRelay({
         socketPath: path.join(controlDir, "capture.sock"),
+        sessionSocketPath: path.join(controlDir, "session.sock"),
         captureHost,
         serverUrl: options.imagePull.serverUrl,
       });
@@ -1044,6 +1169,40 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
+  const verifiedImageCachePath = path.join(options.stateDir, "verified-images.json");
+  const verifiedImageIdByDigest = new Map<string, string>();
+
+  const loadVerifiedImageCache = (): void => {
+    try {
+      if (!fs.existsSync(verifiedImageCachePath)) return;
+      const raw = fs.readFileSync(verifiedImageCachePath, "utf8");
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed)) return;
+      for (const [k, v] of Object.entries(parsed)) {
+        if (STRICT_SHA256_RE.test(k) && typeof v === "string" && STRICT_SHA256_RE.test(v)) {
+          verifiedImageIdByDigest.set(k, v);
+        }
+      }
+    } catch {
+      // Ignore corrupt/absent cache; digests will be re-verified on pull.
+    }
+  };
+  loadVerifiedImageCache();
+
+  const recordVerifiedImageMapping = (digest: string, localImageId: string): void => {
+    if (!STRICT_SHA256_RE.test(digest) || !STRICT_SHA256_RE.test(localImageId)) return;
+    verifiedImageIdByDigest.set(digest, localImageId);
+    try {
+      ensurePrivateDir(options.stateDir);
+      const serialized = JSON.stringify(Object.fromEntries(verifiedImageIdByDigest));
+      const tmp = `${verifiedImageCachePath}.${crypto.randomBytes(4).toString("hex")}.tmp`;
+      fs.writeFileSync(tmp, serialized, { encoding: "utf8", mode: 0o600 });
+      fs.renameSync(tmp, verifiedImageCachePath);
+    } catch {
+      // Non-fatal; in-memory map still serves this daemon lifetime.
+    }
+  };
+
   /**
    * Verify that a local image matches `strictDigest` by image ID or RepoDigests and return an
    * immutable reference (`repo@sha256:...` or `sha256:...`). Never accepts a stale mutable tag.
@@ -1142,7 +1301,10 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           message: `Image archive download for '${digest}' failed with HTTP ${archiveRes.status}.`,
         });
       }
-      const loadStdout = await pipeStreamToDockerLoad(archiveRes.body, signal);
+      const tarVerifier = createTarDigestVerifier(expectedIdentityDigest);
+      const loadStdout = await pipeStreamToDockerLoad(archiveRes.body, signal, (chunk) =>
+        tarVerifier.feed(chunk),
+      );
       const loaded = parseLoadedImageRef(loadStdout);
       const verifiedByDigest = await resolveVerifiedLocalImage(
         expectedIdentityDigest,
@@ -1157,6 +1319,20 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           signal,
         );
         if (verifiedLoaded !== null) return verifiedLoaded;
+
+        // Containerd-backed Docker daemons assign a new OCI manifest ID when loading a classic
+        // `docker image save` tarball (leaving RepoDigests empty and changing `.Id`). Accept the
+        // loaded immutable image ID ONLY when the streamed tar archive itself cryptographically
+        // verified that it contained the requested `expectedIdentityDigest` blob referenced by
+        // `manifest.json` or `index.json`.
+        const tarCheck = tarVerifier.finish();
+        if (tarCheck.matched) {
+          const inspectedLoaded = await inspectLocalImage(loaded, signal);
+          if (inspectedLoaded !== null && STRICT_SHA256_RE.test(inspectedLoaded.id)) {
+            recordVerifiedImageMapping(expectedIdentityDigest, inspectedLoaded.id);
+            return inspectedLoaded.id;
+          }
+        }
       }
       throw new NodeRuntimeError({
         code: "image-digest-mismatch",
@@ -1195,7 +1371,16 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           : undefined;
 
     if (strictDigest !== undefined && STRICT_SHA256_RE.test(strictDigest)) {
-      // Only accept a cached image whose immutable ID or RepoDigest matches `strictDigest`.
+      // Only accept a cached image whose immutable ID or RepoDigest matches `strictDigest`, or
+      // whose immutable local ID was cryptographically verified from a proxy archive load.
+      const mappedLocalId = verifiedImageIdByDigest.get(strictDigest);
+      if (mappedLocalId !== undefined) {
+        const inspectedMapped = await inspectLocalImage(mappedLocalId, signal);
+        if (inspectedMapped !== null && inspectedMapped.id === mappedLocalId) {
+          return inspectedMapped.id;
+        }
+        verifiedImageIdByDigest.delete(strictDigest);
+      }
       for (const candidate of [digestReference, strictDigest, tagRef]) {
         if (candidate === undefined) continue;
         const verified = await resolveVerifiedLocalImage(candidate, strictDigest, signal);
@@ -1660,6 +1845,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           const captureHost = new URL(endpoint).host;
           captureRelay = await startCaptureSocketRelay({
             socketPath: path.join(controlDir, "capture.sock"),
+            sessionSocketPath: path.join(controlDir, "session.sock"),
             captureHost,
             serverUrl: options.imagePull.serverUrl,
           });
@@ -1680,7 +1866,12 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         `SEALANT_CAPTURE_ENDPOINT=${useCaptureRelay ? endpoint : rewriteIfNeeded(endpoint)}`,
       );
       if (useCaptureRelay) {
-        dockerArgs.push("-e", "SEALANT_CAPTURE_DIAL=unix:/run/sealant/capture.sock");
+        dockerArgs.push(
+          "-e",
+          "SEALANT_CAPTURE_DIAL=unix:/run/sealant/capture.sock",
+          "-e",
+          "MEND_SESSION_SOCKET=/run/sealant/session.sock",
+        );
       }
       if (launchId !== undefined) {
         dockerArgs.push("-e", `SEALANT_CAPTURE_LAUNCH_ID=${launchId}`);

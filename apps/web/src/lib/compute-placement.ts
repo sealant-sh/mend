@@ -90,6 +90,7 @@ export const computeIndicatorOf = (session: {
   readonly executorNodeName: string | null;
   readonly executorNodeRuntime: ComputeNodeRuntime | null;
   readonly requestedPlacement: ComputePlacementTarget | null;
+  readonly sealantWorkspaceId?: string | null;
   readonly summary?: string | null;
 }): SessionComputeIndicator | null => {
   if (session.executorNodeId !== null) {
@@ -102,6 +103,17 @@ export const computeIndicatorOf = (session: {
     session.summary !== undefined &&
     session.summary !== null &&
     SERVER_FALLBACK_RE.test(session.summary)
+  ) {
+    return { kind: "fallback", label: "Server · paired computer offline" };
+  }
+  // Once a fallback session finishes or settles, `summary` is overwritten with the exit/turn
+  // summary; a non-null `sealantWorkspaceId` with `executorNodeId === null` proves a real server
+  // workspace ran despite a node placement request with fallback enabled.
+  if (
+    session.requestedPlacement?.kind === "node" &&
+    session.requestedPlacement.fallbackToServer !== false &&
+    session.sealantWorkspaceId !== undefined &&
+    session.sealantWorkspaceId !== null
   ) {
     return { kind: "fallback", label: "Server · paired computer offline" };
   }
