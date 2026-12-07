@@ -59,6 +59,10 @@ other origin, the page shows nothing of the session.
   than Mend (`127.0.0.1` when Mend is `localhost`), mints a link with the CLI under test for that
   origin, frames it at 420 and 900 px, and checks every state above with `captureFrame` screenshots
   (the driver keeps the frame's own pixels; a page holding a frame is otherwise withheld).
+- In a real tool: the box run's flow `bb-plugin.real-bb` frames the page in real bb's Mend tab
+  (`.agents/skills/verify/features/bb-plugin.md`, "Driving it with verify"); on a check VM copy, bb
+  on `127.0.0.1` and the copy on `127.0.1.<n>` are different sites, so that run proves the frame
+  with no cookie at all.
 - Unit and route tests hold the boundary: `apps/api/src/routes/session-embeds.test.ts`,
   `apps/api/src/routes/embed-allowlist.test.ts`, `apps/web/src/entry/embed-front.test.ts`,
   `apps/web/src/server/trpc-handler.test.ts`, `packages/db/test/session-embeds.test.ts`.

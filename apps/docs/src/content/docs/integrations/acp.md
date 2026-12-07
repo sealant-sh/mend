@@ -45,11 +45,14 @@ bb's permission menu is Mend's **Ask before acting**:
 Changing the menu between prompts restarts `mend acp` on the same session.
 
 The **Mend tab** shows the thread's session in Mend: the change with its review, its previews and
-its services. Before the first prompt it says the prompt will start the session. In bb's phone app,
-or when bb is served over https and Mend over http, it offers **Open in Mend** instead, since the
-page cannot be shown inside bb there. The tab shows the page only when `mend` on that machine is
-signed in through the same address the web app is served at; signed in through another address, it
-offers **Open in Mend** instead.
+its services. You can comment on the change, reply, and send the comments to the session there.
+**Open in Mend** and **Land in Mend** open Mend in the browser. bb makes a thread when you send its
+first prompt, so the tab appears then. While the session starts, the tab says the first prompt
+starts it, and it shows the page a few seconds later. In bb's phone app, or when bb is served over
+https and Mend over http, it offers **Open in Mend** instead, since the page cannot be shown inside
+bb there. The tab shows the page only when `mend` on that machine is signed in through the same
+address the web app is served at; signed in through another address, it offers **Open in Mend**
+instead.
 
 Without the plugin, add Mend by hand as a custom agent of bb's ACP provider, in Settings → Plugins →
 ACP providers, or with the `bb` command (Settings → General → Command line installs it):

@@ -58,6 +58,17 @@ and frames the page.
 - The tab frames only the origin of the server the `mend` CLI is signed in to. A CLI signed in at an
   address other than the server's `APP_URL` (loopback, a tailnet name) gets **Open in Mend** and no
   frame until the CLI holds the web origin the server states at sign-in (SLNT-1620).
-- A switch between tabs in the panel remounts the Mend tab, which asks for a new link.
-- Until SLNT-1596 lands, `mend embed` does not exist: a stand-in answering its contract is needed to
-  see the framed page.
+- A switch between tabs in the panel remounts the Mend tab, which asks for a new link. Hiding the
+  whole panel keeps the frame.
+- A new thread has no Mend tab until its first prompt: bb makes the thread when the prompt goes. The
+  no-session state shows only while the session starts (about 5 s); the tab polls every 5 s and then
+  shows the page.
+- The framed page is the real one since SLNT-1596 (`mend embed`, `/embed/<id>`); real bb was first
+  seen framing it on 7 Dec 2026 (SLNT-1597), on a check VM copy whose `APP_URL` is the wrapper's
+  `MEND_URL`.
+- bb's desktop app (the `desktop-v<version>` AppImage, extracted with `--appimage-extract`, no
+  install) runs under Xvfb. Unset `WAYLAND_DISPLAY` and pass `--ozone-platform=x11`, or its window
+  opens on the real desktop. Give it `BB_SERVER_URL`, `BB_SERVER_PORT`, `BB_HOST_DAEMON_PORT` of the
+  scratch bb and `BB_DESKTOP_ATTACH_WITHOUT_PROMPT=1`, or it starts its own bb on 38886/38887. Pass
+  `--remote-debugging-port` to drive it over CDP. Don't click its links: Electron hands them to the
+  system browser.
