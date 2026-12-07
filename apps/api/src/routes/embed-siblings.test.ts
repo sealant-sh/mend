@@ -144,7 +144,8 @@ const grantOf = async (on: TenancyApi) => {
     embedId: url.pathname.slice("/embed/".length),
     link: url.hash.slice(1),
   });
-  return (await traded.json()).grant as string;
+  const body: { readonly grant: string } = await traded.json();
+  return body.grant;
 };
 
 interface PreviewsRead {

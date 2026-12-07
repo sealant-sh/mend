@@ -305,7 +305,7 @@ import {
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
 import { Config, Effect, Layer, Option, Schema } from "effect";
-import { HttpServerResponse, FetchHttpClient, HttpRouter, type HttpServerError } from "effect/http";
+import { FetchHttpClient, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
 import { ProjectAccess } from "./access.ts";
