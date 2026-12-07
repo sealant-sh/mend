@@ -1,4 +1,5 @@
 import { makeMendApiClient, type MendApiClient } from "@mend/api-contracts";
+import { redactUrlCredentials } from "@mend/domain/workbench";
 import { Effect, Option, Predicate, Redacted, Ref, Schema } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
@@ -46,10 +47,18 @@ const statusOf = (value: unknown): number | null => {
     : null;
 };
 
-/** One typed call's failure as one of `MendError`. */
+/** Mend's own words, with the user name and password of any URL in them taken out. */
+const said = (text: string | null) => (text === null ? null : redactUrlCredentials(text));
+
+/**
+ * One typed call's failure as one of `MendError`. Every message names the server without the user
+ * name or password a login URL may carry, and so does any URL in Mend's own words: a tool shows these
+ * messages and may keep them (pi writes them into its session file).
+ */
 const failureOf =
-  (operation: string, server: string) =>
+  (operation: string, loginServer: string) =>
   (error: unknown): MendError => {
+    const server = redactUrlCredentials(loginServer);
     if (!isTagged(error))
       return new MendUnreachable({
         operation,
@@ -58,7 +67,7 @@ const failureOf =
       });
     if (error._tag === "Unauthorized" || statusOf(error) === 401)
       return new MendAuthRequired({
-        message: messageOf(error) ?? "Mend did not accept this login",
+        message: said(messageOf(error)) ?? "Mend did not accept this login",
       });
     if (error._tag === "HttpClientError")
       return new MendUnreachable({
@@ -78,7 +87,7 @@ const failureOf =
       ...(Predicate.hasProperty(error, "reason") && Predicate.isString(error.reason)
         ? { reason: error.reason }
         : {}),
-      message: messageOf(error) ?? `${operation} was refused (${error._tag})`,
+      message: said(messageOf(error)) ?? `${operation} was refused (${error._tag})`,
     });
   };
 

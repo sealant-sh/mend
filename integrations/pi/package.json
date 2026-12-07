@@ -1,0 +1,41 @@
+{
+  "name": "@sealant/pi-mend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mend in pi's model list: you type in pi, a Mend session's agent does the work in its workspace, and its replies, edits and commands show in pi's own boxes.",
+  "keywords": [
+    "pi-package"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sealant-sh/Mend.git",
+    "directory": "integrations/pi"
+  },
+  "type": "module",
+  "scripts": {
+    "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware . --no-error-on-unmatched-pattern",
+    "test": "vitest run",
+    "typecheck": "tsrs -p tsconfig.json --noEmit --checkers 1"
+  },
+  "devDependencies": {
+    "@earendil-works/pi-ai": "1.8.0",
+    "@earendil-works/pi-coding-agent": "1.8.0",
+    "@earendil-works/pi-tui": "1.8.0",
+    "@types/node": "^22.10.2",
+    "typebox": "1.3.27",
+    "vitest": "5.0.1",
+    "yaml": "2.9.0"
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-ai": "*",
+    "@earendil-works/pi-coding-agent": "*",
+    "@earendil-works/pi-tui": "*",
+    "typebox": "*"
+  },
+  "pi": {
+    "extensions": [
+      "./src/index.ts"
+    ]
+  }
+}
