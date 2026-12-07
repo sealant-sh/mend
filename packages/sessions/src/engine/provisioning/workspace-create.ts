@@ -295,7 +295,11 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
                     ? {}
                     : { runtime: input.runtime }),
                 ...(boatAccountId === null ? {} : { boatAccountId }),
-                ...(input.resources === undefined ? {} : { resources: input.resources }),
+                ...(pairedNode !== null
+                  ? { resources: "none" as const }
+                  : input.resources === undefined
+                    ? {}
+                    : { resources: input.resources }),
                 // Standby (ADR-0001, sealantd ADR-0014): the ROOT is mounted, hidden; /workspace/repo
                 // does not exist until the launch binds it to one worktree. Neither Docker nor
                 // Kubernetes can add a mount later, and this is what lets a pooled workspace serve

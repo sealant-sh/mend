@@ -20,7 +20,6 @@ import {
   type NodeFrame,
   NodeRpcRequestPayload,
   nodeWsUrlFor,
-  RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES,
 } from "./protocol.ts";
 import {
   createNodeWebSocket,
@@ -266,26 +265,6 @@ const runOneConnection = (
       const activeStreams = new Map<number, ActiveLocalStream>();
       let connectionClosed = false;
 
-      // Forward outbound WireGuard datagrams from local gateway sidecars over this WSS with
-      // non-blocking drop semantics when the send buffer is already congested.
-      const resourceDatagramSink = (streamId: number, datagram: Uint8Array): void => {
-        if (
-          connectionClosed ||
-          ws.readyState !== WS_READY_STATE_OPEN ||
-          datagram.byteLength === 0 ||
-          datagram.byteLength > RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES ||
-          ws.bufferedAmount >= WS_SEND_HIGH_WATER_BYTES
-        ) {
-          return;
-        }
-        void sendWsFrame(ws, {
-          kind: "resource-datagram",
-          streamId,
-          payload: datagram,
-        });
-      };
-      options.runtime.attachResourceDatagramSink?.(resourceDatagramSink);
-
       const closeLocalStream = (entry: ActiveLocalStream, notifyPeer: boolean): void => {
         if (entry.closed) return;
         entry.closed = true;
@@ -318,7 +297,6 @@ const runOneConnection = (
       yield* Effect.addFinalizer(() =>
         Effect.gen(function* () {
           connectionClosed = true;
-          options.runtime.detachResourceDatagramSink?.(resourceDatagramSink);
           for (const entry of Array.from(activeStreams.values())) {
             entry.closed = true;
             activeStreams.delete(entry.streamId);
@@ -636,15 +614,6 @@ const runOneConnection = (
               closeLocalStream(entry, false);
             } else if (entry.socket === null) {
               closeLocalStream(entry, false);
-            }
-            break;
-          }
-          case "resource-datagram": {
-            if (
-              frame.payload.byteLength > 0 &&
-              frame.payload.byteLength <= RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES
-            ) {
-              options.runtime.handleResourceDatagram?.(frame.streamId, frame.payload);
             }
             break;
           }

@@ -178,6 +178,7 @@ describe("read-only server previews in PreviewGateway & PreviewReads (SLNT-1586)
                     worktreeId,
                     serviceName: "web",
                     state: "running",
+                    port: 5173,
                     captureN: 3,
                     captureId: "cap-3",
                     autoRefresh: true,
@@ -193,6 +194,7 @@ describe("read-only server previews in PreviewGateway & PreviewReads (SLNT-1586)
                       worktreeId,
                       serviceName: "web",
                       state: "running",
+                      port: 5173,
                       captureN: 3,
                       captureId: "cap-3",
                       autoRefresh: true,
@@ -212,6 +214,7 @@ describe("read-only server previews in PreviewGateway & PreviewReads (SLNT-1586)
         const first = described.previews[0];
         expect(first?.open._tag).toBe("Open");
         expect(first?.serverPreview?.captureN).toBe(3);
+        expect(first?.serverPreview?.port).toBe(5173);
         expect(first?.facts[0]).toEqual({
           _tag: "ServerPreview",
           service: "web",
@@ -219,6 +222,16 @@ describe("read-only server previews in PreviewGateway & PreviewReads (SLNT-1586)
           captureN: 3,
           observedAt: now,
         });
+
+        // Embed grants (`onlySession !== null`) must never see serverPreview or ServerPreview facts.
+        const embedded = yield* describeWorktreePreviews(
+          worktreeId,
+          [view],
+          setup,
+          SessionId.make("sess-embed"),
+        ).pipe(Effect.provide(layer));
+        expect(embedded.previews[0]?.serverPreview).toBeNull();
+        expect(embedded.previews[0]?.facts.some((f) => f._tag === "ServerPreview")).toBe(false);
       }),
   );
 });

@@ -13,9 +13,6 @@ export const NODE_FRAME_HEADER_BYTES = 8 as const;
 /** Hard cap on any single binary frame payload (4 MiB), matching Sealant's `NodeWssHub`. */
 export const NODE_MAX_FRAME_PAYLOAD_BYTES = 4 * 1024 * 1024;
 
-/** Hard UDP datagram ceiling enforced on every resource tunnel frame (matching Sealant). */
-export const RESOURCE_TUNNEL_MAX_DATAGRAM_BYTES = 65_535 as const;
-
 /** Maximum WebSocket frame size (`header + payload` = 4 MiB + 8 bytes). */
 export const NODE_MAX_WS_FRAME_BYTES = NODE_FRAME_HEADER_BYTES + NODE_MAX_FRAME_PAYLOAD_BYTES;
 
@@ -188,101 +185,18 @@ export const NodeCapabilitiesPayload = Schema.Struct({
 });
 export type NodeCapabilitiesPayload = typeof NodeCapabilitiesPayload.Type;
 
-export const NodeResourceTunnelConfigureParams = Schema.Struct({
-  format: Schema.Literal("sealant-node-resource-tunnel-v1"),
-  runId: Schema.NonEmptyString,
-  nodeId: Schema.NonEmptyString,
-  streamId: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(0x7fff_ffff),
-  ),
-  keyGeneration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  tunnelCidr: Schema.NonEmptyString,
-  gatewayIp: Schema.NonEmptyString,
-  clientIp: Schema.NonEmptyString,
-  dnsIp: Schema.NonEmptyString,
-  mtu: Schema.Int.check(Schema.isGreaterThanOrEqualTo(576), Schema.isLessThanOrEqualTo(9000)),
-  keepaliveSeconds: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  gatewayPublicKey: Schema.NonEmptyString,
-  clientPublicKey: Schema.NonEmptyString,
-  clientPrivateKey: Schema.NonEmptyString,
-  reachSubnet: Schema.NonEmptyString,
-  allowedIps: Schema.Array(Schema.NonEmptyString),
-  aliases: Schema.Array(Schema.String),
+export const NodeRpcRequestPayload = Schema.Struct({
+  method: Schema.Literals([
+    "capabilities",
+    "launch",
+    "stop",
+    "inspect",
+    "recover",
+    "locate",
+    "fence-notice",
+  ]),
+  params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
 });
-export type NodeResourceTunnelConfigureParams = typeof NodeResourceTunnelConfigureParams.Type;
-
-export const NodeResourceTunnelConfigureAck = Schema.Struct({
-  accepted: Schema.Literal(true),
-  runId: Schema.NonEmptyString,
-  streamId: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(0x7fff_ffff),
-  ),
-  keyGeneration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-});
-export type NodeResourceTunnelConfigureAck = typeof NodeResourceTunnelConfigureAck.Type;
-
-export const NodeResourceTunnelTeardownParams = Schema.Struct({
-  runId: Schema.NonEmptyString,
-  nodeId: Schema.NonEmptyString,
-  streamId: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(0x7fff_ffff),
-  ),
-  keyGeneration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-});
-export type NodeResourceTunnelTeardownParams = typeof NodeResourceTunnelTeardownParams.Type;
-
-export const NodeResourceTunnelTeardownAck = Schema.Struct({
-  tornDown: Schema.Boolean,
-  runId: Schema.NonEmptyString,
-  streamId: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(0x7fff_ffff),
-  ),
-});
-export type NodeResourceTunnelTeardownAck = typeof NodeResourceTunnelTeardownAck.Type;
-
-export const NodeLaunchResourceTunnelMetadata = Schema.Struct({
-  streamId: Schema.Int.check(
-    Schema.isGreaterThanOrEqualTo(1),
-    Schema.isLessThanOrEqualTo(0x7fff_ffff),
-  ),
-  keyGeneration: Schema.Int.check(Schema.isGreaterThanOrEqualTo(1)),
-  tunnelCidr: Schema.NonEmptyString,
-  gatewayIp: Schema.NonEmptyString,
-  clientIp: Schema.NonEmptyString,
-  dnsIp: Schema.NonEmptyString,
-  mtu: Schema.Int.check(Schema.isGreaterThanOrEqualTo(576), Schema.isLessThanOrEqualTo(9000)),
-  reachSubnet: Schema.NonEmptyString,
-  aliases: Schema.Array(Schema.String),
-  gatewayContainerName: Schema.NonEmptyString,
-});
-export type NodeLaunchResourceTunnelMetadata = typeof NodeLaunchResourceTunnelMetadata.Type;
-
-export const NodeRpcRequestPayload = Schema.Union([
-  Schema.Struct({
-    method: Schema.Literal("resource-tunnel.configure"),
-    params: NodeResourceTunnelConfigureParams,
-  }),
-  Schema.Struct({
-    method: Schema.Literal("resource-tunnel.teardown"),
-    params: NodeResourceTunnelTeardownParams,
-  }),
-  Schema.Struct({
-    method: Schema.Literals([
-      "capabilities",
-      "launch",
-      "stop",
-      "inspect",
-      "recover",
-      "locate",
-      "fence-notice",
-    ]),
-    params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
-  }),
-]);
 export type NodeRpcRequestPayload = typeof NodeRpcRequestPayload.Type;
 
 export const NodeRpcResponsePayload = Schema.Union([

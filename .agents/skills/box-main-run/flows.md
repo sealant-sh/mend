@@ -1009,7 +1009,7 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `Preview on server` to confirm the inline refusal.
 - **See:** `"This workspace isn't running. Its services stopped when its last session stopped."`
   with `Preview on server` beside `Resume`; clicking `Preview on server` moves through
-  `"Starting server preview…"` to the read-only hairline bar
+  `"Starting the server preview…"` to the read-only hairline bar
   `"Server preview (read-only) · capture <n>"` with `Refresh preview` and `Stop server preview` and
   serves the app; after a new capture it advances to `"Server preview (read-only) · capture <n+1>"`
   without dropping service; `Stop server preview` removes the bar and returns to the stopped empty

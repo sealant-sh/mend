@@ -56,8 +56,11 @@ interface Pool {
   readonly upgraded: Set<Duplex>;
   leases: number;
   closed: boolean;
+  draining: boolean;
   /** Stops the idle timeout that would close this pool: a fiber in the gateway's scope. */
   idle: (() => void) | null;
+  /** Stops the bounded grace-drain timeout on read-only server preview refresh. */
+  drain: (() => void) | null;
 }
 
 interface Entry {
@@ -65,6 +68,7 @@ interface Entry {
   readonly projectId: string;
   readonly serviceName: string;
   readonly pools: Map<string, Pool>;
+  readonly draining: Set<Pool>;
   resolution: PreviewGatewayResolution | null;
   users: number;
 }
@@ -126,8 +130,10 @@ export const makePreviewPools = (forwardCeiling: number) =>
     const entries = new Map<PreviewId, Entry>();
     let openForwards = 0;
 
+    const SERVER_PREVIEW_DRAIN_MS = 15_000;
+
     const retain = (entry: Entry) => {
-      if (entry.users > 0 || entry.pools.size > 0) return;
+      if (entry.users > 0 || entry.pools.size > 0 || entry.draining.size > 0) return;
       if (entries.get(entry.previewId) === entry) entries.delete(entry.previewId);
     };
 
@@ -136,16 +142,54 @@ export const makePreviewPools = (forwardCeiling: number) =>
       pool.closed = true;
       pool.idle?.();
       pool.idle = null;
+      pool.drain?.();
+      pool.drain = null;
       if (entry.pools.get(pool.key) === pool) entry.pools.delete(pool.key);
+      entry.draining.delete(pool);
       for (const request of pool.requests) request.destroy();
       for (const socket of pool.upgraded) socket.destroy();
       pool.agent.destroy();
       retain(entry);
     };
 
+    const drainPool = (entry: Entry, pool: Pool) => {
+      if (pool.closed || pool.draining) return;
+      pool.draining = true;
+      pool.idle?.();
+      pool.idle = null;
+      if (entry.pools.get(pool.key) === pool) entry.pools.delete(pool.key);
+      if (pool.leases === 0 && pool.requests.size === 0 && pool.upgraded.size === 0) {
+        closePool(entry, pool);
+        return;
+      }
+      entry.draining.add(pool);
+      const timeout = runSync(
+        Effect.sleep(Duration.millis(SERVER_PREVIEW_DRAIN_MS)).pipe(
+          Effect.andThen(
+            Effect.sync(() => {
+              pool.drain = null;
+              closePool(entry, pool);
+            }),
+          ),
+          Effect.tapCause((cause) =>
+            Cause.hasInterruptsOnly(cause)
+              ? Effect.void
+              : logged("preview gateway: a draining forward pool did not close", cause),
+          ),
+          Effect.forkIn(scope),
+        ),
+      );
+      pool.drain = () => timeout.interruptUnsafe();
+    };
+
     const settlePool = (entry: Entry, pool: Pool) => {
-      if (pool.closed || pool.idle !== null) return;
+      if (pool.closed) return;
       if (pool.leases > 0 || pool.requests.size > 0 || pool.upgraded.size > 0) return;
+      if (pool.draining) {
+        closePool(entry, pool);
+        return;
+      }
+      if (pool.idle !== null) return;
       const timeout = runSync(
         Effect.sleep(Duration.millis(POOL.idleMs)).pipe(
           Effect.andThen(
@@ -216,7 +260,9 @@ export const makePreviewPools = (forwardCeiling: number) =>
         upgraded: new Set(),
         leases: 0,
         closed: false,
+        draining: false,
         idle: null,
+        drain: null,
       };
       entry.pools.set(key, pool);
       return pool;
@@ -299,6 +345,7 @@ export const makePreviewPools = (forwardCeiling: number) =>
             projectId: preview.projectId,
             serviceName: preview.serviceName,
             pools: new Map(),
+            draining: new Set(),
             resolution: null,
             users: 0,
           };
@@ -329,8 +376,19 @@ export const makePreviewPools = (forwardCeiling: number) =>
           const resolution = read.value.get(entry.previewId) ?? null;
           entry.resolution = resolution;
           const current = resolution?._tag === "Bound" ? generationOf(resolution).key : null;
+          const nextIsServerPreview =
+            resolution?._tag === "Bound" && resolution.attempt.serverPreview !== undefined;
           for (const pool of entry.pools.values()) {
-            if (pool.generation.key !== current) closePool(entry, pool);
+            if (pool.generation.key !== current) {
+              if (pool.generation.attempt.serverPreview !== undefined && nextIsServerPreview) {
+                drainPool(entry, pool);
+              } else {
+                closePool(entry, pool);
+              }
+            }
+          }
+          if (!nextIsServerPreview) {
+            for (const pool of entry.draining) closePool(entry, pool);
           }
           retain(entry);
         }
@@ -343,7 +401,9 @@ export const makePreviewPools = (forwardCeiling: number) =>
       Effect.suspend(() =>
         Effect.forEach(
           [...entries.values()].flatMap((entry) =>
-            [...entry.pools.values()].filter(selected).map((pool) => ({ entry, pool })),
+            [...entry.pools.values(), ...entry.draining]
+              .filter(selected)
+              .map((pool) => ({ entry, pool })),
           ),
           ({ entry, pool }) => {
             if (pool.generation.attempt.serverPreview !== undefined) {
@@ -393,7 +453,7 @@ export const makePreviewPools = (forwardCeiling: number) =>
         const entry = entries.get(id);
         if (entry === undefined) return;
         entry.resolution = null;
-        for (const pool of entry.pools.values()) closePool(entry, pool);
+        for (const pool of [...entry.pools.values(), ...entry.draining]) closePool(entry, pool);
       },
       enter,
       onSignal,
@@ -401,7 +461,7 @@ export const makePreviewPools = (forwardCeiling: number) =>
       recheckAllLending: recheckLending(() => true),
       closeAll: () => {
         for (const entry of entries.values()) {
-          for (const pool of entry.pools.values()) closePool(entry, pool);
+          for (const pool of [...entry.pools.values(), ...entry.draining]) closePool(entry, pool);
         }
       },
     } satisfies PreviewPools;

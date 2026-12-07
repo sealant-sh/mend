@@ -52,10 +52,12 @@ export {
 export * from "./engine/placement/index.ts";
 export {
   DEFAULT_READ_ONLY_PREVIEW_TIMING,
+  ReadOnlyPreviewBudget,
   ReadOnlyPreviewError,
   ReadOnlyPreviews,
   readOnlyPreviewsOffLayer,
   ReadOnlyPreviewTiming,
+  type ReadOnlyPreviewBudgetShape,
   type ReadOnlyPreviewsShape,
   type ReadOnlyPreviewTimingConfig,
   type StartReadOnlyPreviewInput,

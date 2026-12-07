@@ -1,4 +1,5 @@
 import {
+  BudgetExceeded,
   CurrentUser,
   MendApi,
   NotFound,
@@ -29,13 +30,20 @@ const LOOPBACK =
 const mapServerPreviewError = (
   worktreeId: string,
   error: ReadOnlyPreviewError,
-): NotFound | PreviewsUnavailable | ServerPreviewRefused => {
+): NotFound | PreviewsUnavailable | BudgetExceeded | ServerPreviewRefused => {
   switch (error.code) {
     case "worktree-not-found":
     case "project-not-found":
       return new NotFound({ id: worktreeId });
     case "capture-unavailable":
       return new PreviewsUnavailable({ message: error.message });
+    case "rate-limited":
+      return new BudgetExceeded({
+        budget: error.budget ?? "accountPreviewStartsPerMinute",
+        limit: error.limit ?? 4,
+        retryAfterSeconds: error.retryAfterSeconds ?? null,
+        message: error.message,
+      });
     default:
       return new ServerPreviewRefused({ message: error.message });
   }

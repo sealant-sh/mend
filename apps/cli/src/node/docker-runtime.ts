@@ -32,14 +32,7 @@ import {
   type NodeCapabilitiesPayload,
   type NodeEventPayload,
   NodeImageManifestPayload,
-  NodeLaunchResourceTunnelMetadata,
 } from "./protocol.ts";
-import {
-  createDockerResourceTunnelGatewayController,
-  createNodeResourceTunnelClient,
-  type NodeResourceTunnelGatewayController,
-  type ResourceDatagramSink,
-} from "./resource-tunnel.ts";
 import {
   createNodeWebSocket,
   createWebSocketDuplex,
@@ -122,10 +115,6 @@ export interface DockerNodeRuntimeOptions {
   readonly readinessTimeoutMs?: number;
   readonly containerNamePrefix?: string;
   readonly rewriteLoopbackToHostGateway?: boolean;
-  /** Optional immutable digest-pinned image for the local WireGuard resource gateway sidecar. */
-  readonly resourceGatewayImage?: string;
-  /** Optional custom local resource gateway controller (for unit/integration tests). */
-  readonly resourceTunnelGatewayController?: NodeResourceTunnelGatewayController;
 }
 
 export interface DockerNodeRuntime {
@@ -143,9 +132,6 @@ export interface DockerNodeRuntime {
     readonly host?: string;
     readonly protocol: "tcp" | "udp";
   }) => Effect.Effect<net.Socket, NodeRuntimeError, Scope.Scope>;
-  readonly handleResourceDatagram?: (streamId: number, datagram: Uint8Array) => void;
-  readonly attachResourceDatagramSink?: (sink: ResourceDatagramSink) => void;
-  readonly detachResourceDatagramSink?: (sink: ResourceDatagramSink) => void;
   readonly watchExits: (
     onExit: (event: Extract<NodeEventPayload, { readonly type: "runtime-exit" }>) => void,
   ) => Effect.Effect<void, never, Scope.Scope>;
@@ -1032,18 +1018,6 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const readinessTimeoutMs = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
   const prefix = options.containerNamePrefix ?? "mend-node";
   const rewriteLoopback = options.rewriteLoopbackToHostGateway ?? true;
-  const resourceTunnelGateway =
-    options.resourceTunnelGatewayController ??
-    createDockerResourceTunnelGatewayController({
-      nodeId: options.nodeId,
-      gatewayImage: options.resourceGatewayImage ?? process.env["MEND_NODE_RESOURCE_GATEWAY_IMAGE"],
-      runner,
-    });
-  const resourceTunnels = createNodeResourceTunnelClient({
-    nodeId: options.nodeId,
-    controller: resourceTunnelGateway,
-  });
-  const decodeLaunchResourceTunnel = Schema.decodeUnknownOption(NodeLaunchResourceTunnelMetadata);
   const nodeStateRoot = resolveScopedNodeStateDir(options.stateDir, options.nodeId);
   const preferredControlsRoot = path.join(nodeStateRoot, "c");
   // Unix domain sockets have a hard 104-byte (macOS) / 108-byte (Linux) sun_path limit.
@@ -2265,52 +2239,11 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const secretEnv = asStringRecord(params["secretEnv"]);
     const secretDir = stageSecretEnvFile(containerName, secretEnv);
 
-    // If Sealant prepared a paired-node WireGuard resource tunnel for this run, attach the
-    // workspace container to the run's isolated tunnel network and point DNS at the gateway IP.
-    let tunnelNetworkArgs: Array<string> = [];
-    if (params["resourceTunnel"] !== undefined) {
-      const parsedTunnel = decodeLaunchResourceTunnel(params["resourceTunnel"]);
-      if (parsedTunnel._tag === "None") {
-        cleanupSecretDir(containerName);
-        cleanupControlTls(controlScope);
-        throw new NodeRuntimeError({
-          code: "invalid-launch",
-          message: "Launch resourceTunnel metadata is malformed.",
-        });
-      }
-      const activeTunnel =
-        runId === undefined ? undefined : resourceTunnels.activeNetworkForRun(runId);
-      if (
-        activeTunnel === undefined ||
-        activeTunnel.streamId !== parsedTunnel.value.streamId ||
-        activeTunnel.keyGeneration < parsedTunnel.value.keyGeneration
-      ) {
-        cleanupSecretDir(containerName);
-        cleanupControlTls(controlScope);
-        throw new NodeRuntimeError({
-          code: "resource-tunnel-not-ready",
-          message:
-            "Launch requires a configured paired-node resource tunnel, but none is active for this run.",
-        });
-      }
-      tunnelNetworkArgs = [
-        "--network",
-        activeTunnel.networkName,
-        "--dns",
-        activeTunnel.dnsIp,
-        "-e",
-        `SEALANT_RESOURCE_TUNNEL_GATEWAY_IP=${parsedTunnel.value.gatewayIp}`,
-        "-e",
-        `SEALANT_RESOURCE_TUNNEL_REACH_SUBNET=${parsedTunnel.value.reachSubnet}`,
-      ];
-    }
-
     const dockerArgs: Array<string> = [
       "run",
       "-d",
       "--name",
       containerName,
-      ...tunnelNetworkArgs,
       "--label",
       `${NODE_MANAGED_LABEL}=true`,
       "--label",
@@ -2756,9 +2689,6 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     cleanupSecretDir(name);
     cleanupControlTls(scope);
     cleanupControlDir(scope);
-    if (owned.runId !== undefined) {
-      await Effect.runPromise(resourceTunnels.teardownRun(owned.runId));
-    }
     return { outcome };
   };
 
@@ -2940,26 +2870,6 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
                     message: cause instanceof Error ? cause.message : String(cause),
                   }),
           });
-        case "resource-tunnel.configure":
-          return yield* resourceTunnels.configure(params).pipe(
-            Effect.mapError(
-              (error) =>
-                new NodeRuntimeError({
-                  code: error.code,
-                  message: error.message,
-                }),
-            ),
-          );
-        case "resource-tunnel.teardown":
-          return yield* resourceTunnels.teardown(params).pipe(
-            Effect.mapError(
-              (error) =>
-                new NodeRuntimeError({
-                  code: error.code,
-                  message: error.message,
-                }),
-            ),
-          );
         case "fence-notice":
           return { acknowledged: true };
         default:
@@ -3092,17 +3002,6 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           message: `Forwarding protocol '${input.protocol}' is not supported; only tcp is supported.`,
         });
       }
-      if (
-        input.host !== undefined &&
-        input.host !== "127.0.0.1" &&
-        input.host !== "localhost" &&
-        input.host !== "::1"
-      ) {
-        return yield* new NodeRuntimeError({
-          code: "disallowed-forward-host",
-          message: `Forward target host '${input.host}' is not allowed; only container loopback targets are permitted.`,
-        });
-      }
       const owned = yield* Effect.tryPromise({
         try: () => requireOwnedContainer(input.resourceId, "forward port to"),
         catch: (cause) =>
@@ -3220,7 +3119,6 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       for (const id of Array.from(captureRelayByContainer.keys())) {
         await closeCaptureRelay(id);
       }
-      await Effect.runPromise(resourceTunnels.closeRelays());
     });
 
   const reconcileRunningContainers: DockerNodeRuntime["reconcileRunningContainers"] = () =>
@@ -3295,8 +3193,6 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       for (const id of Array.from(captureRelayByContainer.keys())) {
         await closeCaptureRelay(id);
       }
-      const tunnelCleanupErrors = await Effect.runPromise(resourceTunnels.teardownAll());
-      errors.push(...tunnelCleanupErrors);
 
       let ids: ReadonlyArray<string> = [];
       try {
@@ -3392,9 +3288,6 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     handleRpc,
     openControlSocket,
     openForwardSocket,
-    handleResourceDatagram: resourceTunnels.handleInboundDatagram,
-    attachResourceDatagramSink: resourceTunnels.attachDatagramSink,
-    detachResourceDatagramSink: resourceTunnels.detachDatagramSink,
     watchExits,
     reconcileRunningContainers,
     closeRelays,

@@ -147,9 +147,10 @@ describe("PreviewBody read-only server preview controls (SLNT-1586)", () => {
       previewId: PreviewId.make("pv-web"),
       worktreeId: WORKTREE,
       serviceName: "web",
-      state: "running",
-      captureN: 3,
-      captureId: "cap-3",
+      state: "starting",
+      port: null,
+      captureN: null,
+      captureId: null,
       autoRefresh: true,
       updatedAt: new Date("2026-12-07T18:00:00Z"),
       error: null,
@@ -157,10 +158,11 @@ describe("PreviewBody read-only server preview controls (SLNT-1586)", () => {
 
     const el = renderPreviewBody();
     expect(el.textContent).toContain("This workspace isn't running.");
-    const button = [...el.querySelectorAll("button")].find(
+    const buttons = [...el.querySelectorAll("button")].filter(
       (b) => b.textContent?.trim() === "Preview on server",
     );
-    expect(button).toBeDefined();
+    expect(buttons).toHaveLength(1);
+    const button = buttons[0];
 
     await act(async () => {
       button?.click();
@@ -180,6 +182,7 @@ describe("PreviewBody read-only server preview controls (SLNT-1586)", () => {
       worktreeId: WORKTREE,
       serviceName: "web",
       state: "running" as const,
+      port: 3000,
       captureN: 3,
       captureId: "cap-3",
       autoRefresh: true,
@@ -227,6 +230,9 @@ describe("PreviewBody read-only server preview controls (SLNT-1586)", () => {
     // Survives PC offline (!runs): renders the preview iframe rather than the stopped-workspace empty state.
     expect(el.textContent).not.toContain("This workspace isn't running.");
     expect(el.textContent).toContain("Server preview (read-only) · capture 3");
+    // Address bar must display web:3000 (never concatenated "webserver").
+    const labelText = el.querySelector("label")?.textContent?.trim();
+    expect(labelText).toBe("web:3000");
     expect(el.querySelector("iframe")?.getAttribute("src")).toBe(
       "/preview-auth?preview=pv-web&path=%2F",
     );

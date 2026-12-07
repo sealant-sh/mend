@@ -4,7 +4,7 @@ import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 
 import { NotFound } from "./accounts.ts";
-import { AuthMiddleware } from "./common.ts";
+import { AuthMiddleware, BudgetExceeded } from "./common.ts";
 import { RemovalInProgress } from "./workbench-views.ts";
 
 /**
@@ -131,7 +131,13 @@ export const previewsGroup = HttpApiGroup.make("previews")
       params: { id: WorktreeId },
       payload: StartServerPreviewRequest,
       success: ReadOnlyServerPreviewStatus,
-      error: [NotFound, ServerPreviewRefused, PreviewsUnavailable, RemovalInProgress],
+      error: [
+        NotFound,
+        ServerPreviewRefused,
+        PreviewsUnavailable,
+        BudgetExceeded,
+        RemovalInProgress,
+      ],
     }),
   )
   .add(
@@ -139,7 +145,7 @@ export const previewsGroup = HttpApiGroup.make("previews")
       params: { id: WorktreeId },
       payload: ServerPreviewTargetRequest,
       success: ReadOnlyServerPreviewStatus,
-      error: [NotFound, ServerPreviewRefused, PreviewsUnavailable],
+      error: [NotFound, ServerPreviewRefused, PreviewsUnavailable, BudgetExceeded],
     }),
   )
   .add(

@@ -80,7 +80,8 @@ export const describeWorktreePreviews = (
     const preparation = onlySession === null || latest?.sessionId === onlySession ? latest : null;
     const described = yield* Effect.forEach(views, (view) =>
       Effect.gen(function* () {
-        const serverPreview = onlySession === null ? readOnlyPreviews.statusOf(view.preview.id) : null;
+        const serverPreview =
+          onlySession === null ? readOnlyPreviews.statusOf(view.preview.id) : null;
         const serverResolution =
           onlySession === null ? readOnlyPreviews.resolutionOf(view.preview.id) : null;
         const resolution = serverResolution ?? snapshots.get(view.preview.id)?.resolution ?? null;

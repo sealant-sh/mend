@@ -1131,9 +1131,6 @@ describe("mend node Docker runtime executor", () => {
       },
       commandRunner: async (_cmd, args) => {
         if (args[0] === "ps") return { stdout: "", stderr: "", exitCode: 0 };
-        if (args[0] === "network" && args[1] === "ls") {
-          return { stdout: "", stderr: "", exitCode: 0 };
-        }
         if (args[0] === "inspect" || args[0] === "image") throw new Error("not found");
         throw new Error(`unexpected ${args.join(" ")}`);
       },
@@ -1192,9 +1189,6 @@ describe("mend node Docker runtime executor", () => {
       },
       commandRunner: async (_cmd, args) => {
         if (args[0] === "ps") return { stdout: "", stderr: "", exitCode: 0 };
-        if (args[0] === "network" && args[1] === "ls") {
-          return { stdout: "", stderr: "", exitCode: 0 };
-        }
         if (args[0] === "image" && args[1] === "inspect") {
           return { stdout: `sha256:${"e".repeat(64)}\n`, stderr: "", exitCode: 0 };
         }
@@ -1291,9 +1285,6 @@ describe("mend node Docker runtime executor", () => {
         agentVersion: "0.36.0",
         commandRunner: async (_cmd, args) => {
           if (args[0] === "ps") return { stdout: "", stderr: "", exitCode: 0 };
-          if (args[0] === "network" && args[1] === "ls") {
-            return { stdout: "", stderr: "", exitCode: 0 };
-          }
           if (args[0] === "inspect") {
             return {
               stdout: `${containerId}\t/mend-node-r_sym\ttrue\ttrue\t${nodeId}\tr_sym\ts-victimscope\n`,

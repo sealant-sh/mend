@@ -298,6 +298,7 @@ export const ReadOnlyServerPreviewStatus = Schema.Struct({
   worktreeId: WorktreeId,
   serviceName: Schema.String,
   state: ReadOnlyServerPreviewState,
+  port: Schema.NullOr(Schema.Int).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
   captureN: Schema.NullOr(Schema.Int),
   captureId: Schema.NullOr(Schema.String),
   autoRefresh: Schema.Boolean,

@@ -359,12 +359,13 @@ export function PreviewBody({ place }: { readonly place: ViewPlace }) {
       Run a command…
     </Button>
   ) : null;
+  const onPairedNode = sessions.some((session) => (session.executorNodeId ?? null) !== null);
   const previewOnServerButton =
-    activeServerPreview === null ? (
+    activeServerPreview === null && runs && onPairedNode ? (
       <ActionButton
         action={serverPreviewAction}
         label="Preview on server"
-        pendingLabel="Starting server preview…"
+        pendingLabel="Starting the server preview…"
       />
     ) : null;
   const serverPreviewBar =
@@ -889,12 +890,14 @@ function Pane({
         serverPreview.captureN === null
           ? `Server preview (read-only) · ${serverPreview.serviceName}`
           : `Server preview (read-only) · capture ${serverPreview.captureN}`;
+      const serverPort =
+        serverPreview.port === null ? " · read-only" : portText(serverPreview.port, false);
       return (
         <Page
           key={serverPreviewBase}
           base={serverPreviewBase}
           name={serverPreview.serviceName}
-          port="server"
+          port={serverPort}
           showing={showing}
           layout={layout}
           line={lines[0] ?? serverLine}
@@ -902,7 +905,7 @@ function Pane({
       );
     }
     if (serverPreview.state === "starting") {
-      return <Note busy>Starting read-only server preview on server compute…</Note>;
+      return <Note busy>Starting the server preview…</Note>;
     }
     if (serverPreview.state === "running" || serverPreview.state === "refreshing") {
       return (
@@ -930,7 +933,7 @@ function Pane({
               <ActionButton
                 action={onPreviewOnServer}
                 label="Preview on server"
-                pendingLabel="Starting server preview…"
+                pendingLabel="Starting the server preview…"
               />
             )}
           </>
@@ -1065,22 +1068,21 @@ function ServerPreviewBar({
 }) {
   const summary =
     status.state === "starting"
-      ? "Starting server preview…"
+      ? "Starting the server preview…"
       : status.state === "refreshing"
-        ? "Refreshing server preview…"
+        ? "Refreshing the server preview…"
         : status.state === "failed"
-          ? (status.error ?? "Server preview failed.")
+          ? (status.error ?? "Mend couldn't start the server preview.")
           : status.captureN === null
             ? "Server preview (read-only)"
             : `Server preview (read-only) · capture ${status.captureN}`;
-  const failure = onRefresh.failure ?? onStop.failure;
+  const failure =
+    onRefresh.failure ?? onStop.failure ?? (status.state === "running" ? status.error : null);
   return (
-    <div
-      role="status"
-      className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-meta"
-    >
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-meta">
       <div className="flex min-w-0 flex-col gap-0.5">
         <span
+          role="status"
           className={cn(status.state === "failed" ? "text-destructive" : "text-muted-foreground")}
         >
           {summary}

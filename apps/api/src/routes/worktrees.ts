@@ -741,7 +741,8 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
             setup._tag === "On"
               ? previewFrameSite(setup.routing, (yield* NetworkConfig).appUrl)
               : null,
-          serverPreviews: [...readOnlyPreviews.statusesForWorktree(worktree.id)],
+          serverPreviews:
+            embed === null ? [...readOnlyPreviews.statusesForWorktree(worktree.id)] : [],
         };
       }),
     )

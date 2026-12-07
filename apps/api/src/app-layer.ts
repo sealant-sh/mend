@@ -251,6 +251,8 @@ import {
   WorktreeServiceRestarts,
   ProtocolHost,
   ProtocolTurns,
+  ReadOnlyPreviewBudget,
+  ReadOnlyPreviewError,
   ReadOnlyPreviews,
   type AccessPolicies,
   AccessPoliciesLayer,
@@ -305,14 +307,14 @@ import {
   SourcePolicy,
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
-import { Config, Effect, Layer, Option, Schema } from "effect";
+import { Clock, Config, Effect, Layer, Option, Schema } from "effect";
 import { FetchHttpClient, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
 import { ProjectAccess } from "./access.ts";
 import { Adoptions } from "./adoptions.ts";
 import { AutomaticLandingLayer } from "./automatic-landing.ts";
-import { Budgets } from "./budgets.ts";
+import { budgetMessage, Budgets } from "./budgets.ts";
 import { ConnectionRegistry } from "./connections.ts";
 import { ConversationImport } from "./conversation-import.ts";
 import { EmbedWatch } from "./embed-watch.ts";
@@ -1425,7 +1427,57 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       // The session engine and the store serve both the API handlers and the worker; the resource
       // runtime under it serves the routes too, as one. So does each session's live scope
       // (`SessionScopeRegistry`): the engine provides the same layer, so both hold one registry.
-      Layer.provide(ReadOnlyPreviews.layer.pipe(Layer.provide(SessionChannelRegistryLayer))),
+      Layer.provide(
+        ReadOnlyPreviews.layer.pipe(
+          Layer.provide(
+            Layer.merge(
+              SessionChannelRegistryLayer,
+              Layer.effect(
+                ReadOnlyPreviewBudget,
+                Effect.gen(function* () {
+                  const budgets = yield* Budgets;
+                  const clock = yield* Clock.Clock;
+                  return {
+                    claim: (ownerUserId) =>
+                      Effect.gen(function* () {
+                        const { limits } = budgets;
+                        const wait = budgets.previewStarts.take(
+                          ownerUserId,
+                          limits.accountPreviewStartsPerMinute,
+                          clock.currentTimeMillisUnsafe(),
+                        );
+                        if (wait !== null) {
+                          return yield* new ReadOnlyPreviewError({
+                            code: "rate-limited",
+                            budget: "accountPreviewStartsPerMinute",
+                            limit: limits.accountPreviewStartsPerMinute,
+                            retryAfterSeconds: wait,
+                            message: budgetMessage(
+                              "accountPreviewStartsPerMinute",
+                              limits.accountPreviewStartsPerMinute,
+                            ),
+                          });
+                        }
+                        if (!(yield* budgets.previewStartSlot(ownerUserId))) {
+                          return yield* new ReadOnlyPreviewError({
+                            code: "rate-limited",
+                            budget: "accountPreviewStartsInFlight",
+                            limit: limits.accountPreviewStartsInFlight,
+                            retryAfterSeconds: 5,
+                            message: budgetMessage(
+                              "accountPreviewStartsInFlight",
+                              limits.accountPreviewStartsInFlight,
+                            ),
+                          });
+                        }
+                      }),
+                  };
+                }),
+              ).pipe(Layer.provide(Budgets.layer)),
+            ),
+          ),
+        ),
+      ),
       Layer.provide(SessionEngineLayer),
       Layer.provide(ComputePlacement.layer),
       Layer.provide(ResourceStatusReads.layer),
