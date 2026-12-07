@@ -57,7 +57,9 @@ export const makeFsBlobStore = (
       try {
         const stat = await fsp.lstat(cur);
         if (stat.isSymbolicLink()) {
-          throw new Error(`symlink refused beneath blob store root: ${seg}`);
+          throw Object.assign(new Error(`symlink refused beneath blob store root: ${seg}`), {
+            code: "ELOOP",
+          });
         }
       } catch (error) {
         if (isErrno(error, "ENOENT")) return;
