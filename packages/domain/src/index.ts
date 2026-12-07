@@ -1,3 +1,4 @@
+// Probe for the receipt recheck; this pull request is closed unmerged.
 /**
  * @mend/domain — root barrel: the retiring queue-era model, kept compiling
  * while its reusable pieces migrate (the M0 inventory, in git history). The canonical
