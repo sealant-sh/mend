@@ -1,5 +1,8 @@
 export interface ProjectReadOrder {
+  /** A project read starts: its tick, later than every tick before it. */
   readonly begin: () => number;
+  /** The latest tick given out: a read begun after now has a greater one. */
+  readonly latest: () => number;
   readonly removed: (id: string) => void;
   /** A full snapshot begun at `started` was applied: it speaks for every project, absent ones too. */
   readonly snapshot: (started: number) => void;
@@ -17,6 +20,7 @@ export const makeProjectReadOrder = (): ProjectReadOrder => {
   const markOf = (id: string) => Math.max(applied.get(id) ?? 0, snapshot);
   return {
     begin: () => ++tick,
+    latest: () => tick,
     removed: (id) => {
       applied.set(id, ++tick);
     },
