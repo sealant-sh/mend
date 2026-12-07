@@ -6090,5 +6090,19 @@ export const migrations = {
     yield* sql`ALTER TABLE agent_sessions DROP CONSTRAINT IF EXISTS agent_sessions_executor_node_runtime_check`;
     yield* sql`ALTER TABLE agent_sessions ADD CONSTRAINT agent_sessions_executor_node_runtime_check
       CHECK (executor_node_runtime IS NULL OR executor_node_runtime IN ('docker', 'host-vm'))`;
+    yield* sql`CREATE TABLE IF NOT EXISTS node_revocations (
+      id text PRIMARY KEY,
+      user_id text NOT NULL,
+      organization_id text NOT NULL REFERENCES organizations(id) ON DELETE restrict,
+      last_organization boolean NOT NULL DEFAULT false,
+      actor_user_id text NOT NULL,
+      requested_at timestamptz NOT NULL DEFAULT now(),
+      attempts integer NOT NULL DEFAULT 0,
+      next_attempt_at timestamptz NOT NULL DEFAULT now(),
+      outstanding integer,
+      last_error text,
+      UNIQUE (user_id, organization_id)
+    )`;
+    yield* sql`CREATE INDEX IF NOT EXISTS node_revocations_next_attempt_at ON node_revocations (next_attempt_at)`;
   }),
 };

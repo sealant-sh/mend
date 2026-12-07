@@ -105,6 +105,7 @@ import {
   DopplerRepo,
   GithubLoginsRepo,
   ExecutorInstancesRepo,
+  NodeRevocationsRepo,
   SshKeyRevocationsRepo,
   HarnessModelsRepo,
   PushDevicesRepo,
@@ -320,6 +321,8 @@ import { apiMiddleware } from "./http-middleware.ts";
 import { TourRequestsLayer } from "./landing-tours.ts";
 import { MachineBoatReport } from "./machine-boat.ts";
 import { MemberRemoval } from "./member-removal.ts";
+import { NodeRevocationScheduleLayer } from "./node-revocation-schedule.ts";
+import { NodeRevoker } from "./node-revocation.ts";
 import { OwnerLanding } from "./owner-landing.ts";
 import { PageViewTokens } from "./page-view-tokens.ts";
 import { PreviewSetupConfig, type PreviewConfigRefused } from "./preview-config.ts";
@@ -344,7 +347,7 @@ import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
 import { EventsRoutes } from "./routes/events.ts";
 import { Gh } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLayer } from "./routes/machine.ts";
-import { NodeTransportRoutes } from "./routes/node-transport.ts";
+import { NODE_WS_MAX_FRAME_BYTES, NodeTransportRoutes } from "./routes/node-transport.ts";
 import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
 import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
 import { TerminalProjects, UrlBearers } from "./routes/upgrade-tickets.ts";
@@ -485,6 +488,7 @@ const RepositoriesLayer = Layer.mergeAll(
   GithubLoginsRepo.layer,
   ExecutorReposLayer,
   ExecutorInstancesRepo.layer,
+  NodeRevocationsRepo.layer,
   SshKeyRevocationsRepo.layer,
   HarnessModelsRepo.layer,
   PushDevicesRepo.layer,
@@ -780,7 +784,14 @@ const ServerLayer = Layer.unwrap(
       // The machine view reads the host's user namespaces as the session engine does.
       Layer.provide(WorkspaceHostUserNamespacesLayer),
       Layer.provide(SealantEnv.layer),
-      Layer.provide(NodeHttpServer.layer(createServer, { port })),
+      Layer.provide(
+        NodeHttpServer.layer(createServer, {
+          port,
+          websocket: {
+            maxPayload: Math.max(NODE_WS_MAX_FRAME_BYTES, budgets.limits.frameBytes),
+          },
+        }),
+      ),
     );
     const served = servePreviews(router, {
       setup: previews,
@@ -793,6 +804,7 @@ const ServerLayer = Layer.unwrap(
       Layer.provide(
         MemberRemoval.layer.pipe(
           Layer.provide(SshKeyRevoker.layer),
+          Layer.provide(NodeRevoker.layer),
           Layer.provide(MemberRevocationsRepo.layer),
         ),
       ),
@@ -988,6 +1000,9 @@ const WorkerLayer = Layer.mergeAll(
   // Archives a removed member's workspace SSH keys the platform did not take at removal, until
   // none of theirs is active (docs/WORKSPACE-SSH.md).
   SshKeyRevocationScheduleLayer.pipe(Layer.provide(SshKeyRevoker.layer)),
+  // Revokes a removed member's paired compute nodes that Sealant did not take at removal, until
+  // none matching is active (ADR 0030 Section 3).
+  NodeRevocationScheduleLayer.pipe(Layer.provide(NodeRevoker.layer)),
   // Stops a protocol agent idle past MEND_PROTOCOL_IDLE_STOP_MINUTES, once across workers.
   ProtocolIdleStopScheduleLayer.pipe(Layer.provide(ProtocolIdleStop.layer)),
   // On Boat, stops a terminal session whose terminals have been quiet as long, the same way.

@@ -45,6 +45,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 import { ProjectAccess } from "../access.ts";
 import { ConnectionRegistry } from "../connections.ts";
 import { MemberRemoval } from "../member-removal.ts";
+import { NodeRevoker } from "../node-revocation.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
@@ -145,6 +146,9 @@ const recorded = Layer.mergeAll(
       Effect.sync(() => void effects.push(`sshKeys:${owed.userId}`)).pipe(
         Effect.as({ removed: 0, outstanding: 0 }),
       ),
+  }),
+  Layer.mock(NodeRevoker, {
+    attempt: () => Effect.succeed({ revoked: 0, outstanding: 0 }),
   }),
   Layer.mock(ResourceArchivesRepo, {}),
   Layer.mock(SettingsRepo, {}),

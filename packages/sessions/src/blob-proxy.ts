@@ -144,27 +144,65 @@ const handleBlobGet = async (
     return;
   }
   if (range.kind === "valid") {
-    const length = range.end - range.start + 1;
-    const chunk = await deps.runtime.runPromise(
-      deps.blobs.getRange(key, range.start, length).pipe(Effect.result),
+    const totalLength = range.end - range.start + 1;
+    const RANGE_CHUNK_BYTES = 1024 * 1024;
+    // Read the first slice before committing 206 headers so missing/unreadable objects still
+    // answer cleanly with 404/503; stream larger ranges in bounded 1 MiB slices to avoid huge
+    // full-range buffer allocations.
+    const firstLen = Math.min(totalLength, RANGE_CHUNK_BYTES);
+    const firstChunk = await deps.runtime.runPromise(
+      deps.blobs.getRange(key, range.start, firstLen).pipe(Effect.result),
     );
-    if (chunk._tag === "Failure") {
-      return respondJson(response, chunk.failure instanceof BlobNotFoundError ? 404 : 503, {
+    if (firstChunk._tag === "Failure") {
+      return respondJson(response, firstChunk.failure instanceof BlobNotFoundError ? 404 : 503, {
         message:
-          chunk.failure instanceof BlobNotFoundError
+          firstChunk.failure instanceof BlobNotFoundError
             ? "blob proxy: object not found"
             : "blob proxy: could not read range",
       });
     }
     response.writeHead(206, {
       "content-type": "application/octet-stream",
-      "content-length": String(chunk.success.byteLength),
-      "content-range": `bytes ${range.start}-${range.start + chunk.success.byteLength - 1}/${totalSize}`,
+      "content-length": String(totalLength),
+      "content-range": `bytes ${range.start}-${range.end}/${totalSize}`,
       "accept-ranges": "bytes",
       "cache-control": "private, no-store",
       "x-content-type-options": "nosniff",
     });
-    response.end(chunk.success);
+    const writeSlice = (buf: Uint8Array) =>
+      new Promise<void>((resolve, reject) => {
+        if (response.destroyed) {
+          reject(new Error("response destroyed"));
+          return;
+        }
+        if (response.write(buf)) {
+          resolve();
+          return;
+        }
+        response.once("drain", resolve);
+        response.once("error", reject);
+        response.once("close", () => reject(new Error("response closed")));
+      });
+    try {
+      await writeSlice(firstChunk.success);
+      let offset = range.start + firstChunk.success.byteLength;
+      const stopAt = range.end + 1;
+      while (offset < stopAt) {
+        const sliceLen = Math.min(RANGE_CHUNK_BYTES, stopAt - offset);
+        const next = await deps.runtime.runPromise(
+          deps.blobs.getRange(key, offset, sliceLen).pipe(Effect.result),
+        );
+        if (next._tag === "Failure" || next.success.byteLength === 0) {
+          response.destroy();
+          return;
+        }
+        await writeSlice(next.success);
+        offset += next.success.byteLength;
+      }
+      response.end();
+    } catch {
+      if (!response.destroyed) response.destroy();
+    }
     return;
   }
   const streamResult = await deps.runtime.runPromise(deps.blobs.getStream(key).pipe(Effect.result));

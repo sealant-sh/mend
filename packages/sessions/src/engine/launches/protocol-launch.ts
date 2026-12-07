@@ -177,6 +177,7 @@ export interface ProtocolLaunchesShape {
     launchCorrelationId?: string | null,
     forceFreshWorkspace?: boolean,
     handedOver?: boolean,
+    deviceId?: string | null,
   ) => Effect.Effect<
     Session,
     | ProtocolHarnessUnsupportedError
@@ -276,6 +277,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
        * successor starts there (one live agent process at a time, same executor).
        */
       handedOver = false,
+      deviceId: string | null = null,
     ) {
       const session = yield* sessions.byId(sessionId);
       yield* requireReplacementSender(session, author).pipe(
@@ -373,6 +375,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
                 resumeId: providerSessionId ?? null,
                 protocolStart: start,
                 protocolAuthor: author,
+                deviceId,
               });
               const launchFresh = () =>
                 launchInternal(sessionId, { ...launchPlan, state: located });

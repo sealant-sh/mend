@@ -1,5 +1,6 @@
 import type { WorkspaceImage } from "@mend/domain";
 import {
+  type ComputeNodeRuntime,
   type Session,
   withPermissionDefaults,
   type SessionProcess,
@@ -153,6 +154,8 @@ export interface LaunchPlan {
   readonly resumeId: string | null;
   readonly protocolStart: LaunchStart | null;
   readonly protocolAuthor: string | null;
+  /** Paired device id of the calling credential, for per-device compute placement resolution. */
+  readonly deviceId?: string | null;
 }
 
 /**
@@ -246,6 +249,16 @@ export interface RetainedLaunch {
    * its own there.
    */
   readonly executorOwnerUserId?: string | null;
+  /**
+   * With `workspace`: the paired compute node identity of the lease holder's workspace (null when
+   * the holder runs on the server), propagated onto joined sessions so single-owner checks and UI
+   * metadata remain accurate.
+   */
+  readonly executorNode?: {
+    readonly nodeId: string;
+    readonly nodeName: string | null;
+    readonly runtime: ComputeNodeRuntime | null;
+  } | null;
   /**
    * A hand-over of a shared conversation (docs/adr/0016, decision 6): the next process runs as
    * `sender`, and `stop` ends the conversation's current one, beside the staging. A failure leaves

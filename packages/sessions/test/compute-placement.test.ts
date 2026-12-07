@@ -12,6 +12,7 @@ import {
   ComputeNodeCapabilities,
   ComputePlacementPreference,
   personalNodeTurnRefusal,
+  Project,
   Session,
   sessionComputeLine,
   STANDARD_ACCESS_POLICY_RULES,
@@ -19,6 +20,7 @@ import {
 import { SealantNodes, SealantPlatformError } from "@mend/sealant";
 import { BlobStore, DeploymentConfig } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
+import type { CreateOptions } from "@sealant/sdk";
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect } from "vitest";
 
@@ -27,6 +29,17 @@ import { CaptureChannel } from "../src/capture-channel.ts";
 import { CaptureRuntime } from "../src/capture-runtime.ts";
 import { CaptureSeals } from "../src/capture-seals.ts";
 import { ComputePlacement, resolvePlacementFromState } from "../src/engine/placement/index.ts";
+import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
+import { memoryHotPool } from "./engine/capture-fixture.ts";
+import { makeStandbyClock } from "./engine/clock-fixture.ts";
+import { engineServices } from "./engine/engine-services.ts";
+import {
+  recordingProtocolHostLayer,
+  sealantLaunchLayer,
+  servedSocketApis,
+  setup,
+  withPreparedEngineEffect,
+} from "./engine/fixture.ts";
 
 const ORG_A = OrganizationId.make("org-a");
 const ORG_B = OrganizationId.make("org-b");
@@ -285,18 +298,25 @@ describe("single-owner personal node rules and access policy admission", () => {
 const makePlacementLayer = (input: {
   readonly nodes: ReadonlyArray<ComputeNode> | "fail";
   readonly preference?: ComputePlacementPreference | null;
+  readonly devicePreferences?: ReadonlyMap<string, ComputePlacementPreference>;
   readonly role?: "member" | "owner" | null;
 }) =>
   ComputePlacement.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ComputePlacementRepo, {
-          forUser: () =>
-            Effect.succeed({
-              account: input.preference ?? null,
-              device: null,
-              effective: input.preference ?? null,
-            }),
+          forUser: (_userId, deviceId) => {
+            const account = input.preference ?? null;
+            const device =
+              deviceId !== undefined && deviceId !== null
+                ? (input.devicePreferences?.get(deviceId) ?? null)
+                : null;
+            return Effect.succeed({
+              account,
+              device,
+              effective: device ?? account,
+            });
+          },
         }),
         Layer.mock(SealantNodes, {
           list: () =>
@@ -320,7 +340,7 @@ const makePlacementLayer = (input: {
           sessionRuntimes: null,
           sessionEndpoint: { listen: "127.0.0.1:3106", url: "https://session.mend.example.com" },
         }),
-        CaptureRuntime.layer.pipe(
+        Layer.fresh(CaptureRuntime.layer).pipe(
           Layer.provide(
             Layer.mergeAll(
               Layer.mock(CaptureChannel, {
@@ -398,6 +418,464 @@ describe("ComputePlacement service layer", () => {
         if (resolved.kind === "server") {
           expect(resolved.fallbackNote).toContain("running on server instead");
         }
+      }),
+  );
+
+  it.effect("lets a device preference override a conflicting account-wide default", () =>
+    Effect.gen(function* () {
+      const nodeA = makeNode({ id: "node-a", name: "office-pc" });
+      const nodeB = makeNode({ id: "node-b", name: "laptop-pc" });
+      const layer = makePlacementLayer({
+        nodes: [nodeA, nodeB],
+        preference: new ComputePlacementPreference({
+          target: { kind: "node", nodeId: "node-a", fallbackToServer: false },
+          updatedAt: new Date("2026-12-07T00:00:00Z"),
+        }),
+        devicePreferences: new Map([
+          [
+            "device-laptop",
+            new ComputePlacementPreference({
+              target: { kind: "node", nodeId: "node-b", fallbackToServer: false },
+              updatedAt: new Date("2026-12-07T00:01:00Z"),
+            }),
+          ],
+          [
+            "device-phone",
+            new ComputePlacementPreference({
+              target: { kind: "server" },
+              updatedAt: new Date("2026-12-07T00:01:00Z"),
+            }),
+          ],
+        ]),
+      });
+
+      const placement = yield* ComputePlacement.pipe(Effect.provide(layer));
+      const fromLaptop = yield* placement.resolveForLaunch({
+        session: makeSession(),
+        organizationId: ORG_A,
+        launcherUserId: "alice",
+        deviceId: "device-laptop",
+      });
+      expect(fromLaptop).toEqual({
+        kind: "node",
+        node: { nodeId: "node-b", name: "laptop-pc", runtime: "host-vm" },
+      });
+
+      const fromPhone = yield* placement.resolveForLaunch({
+        session: makeSession(),
+        organizationId: ORG_A,
+        launcherUserId: "alice",
+        deviceId: "device-phone",
+      });
+      expect(fromPhone).toEqual({ kind: "server", fallbackNote: null });
+
+      const withoutDevice = yield* placement.resolveForLaunch({
+        session: makeSession(),
+        organizationId: ORG_A,
+        launcherUserId: "alice",
+        deviceId: null,
+      });
+      expect(withoutDevice).toEqual({
+        kind: "node",
+        node: { nodeId: "node-a", name: "office-pc", runtime: "host-vm" },
+      });
+    }),
+  );
+});
+
+describe("SessionEngine compute placement and personal node boundaries", () => {
+  it.effect(
+    "threads deviceId into ComputePlacement and refuses another member's fresh protocol launch on a personal node",
+    () =>
+      Effect.gen(function* () {
+        const created: Array<CreateOptions> = [];
+        const observed: Array<{
+          readonly launcherUserId: string | null;
+          readonly deviceId: string | null | undefined;
+        }> = [];
+        const node = makeNode({
+          id: "node-1",
+          ownerUserId: "user-fixture",
+          organizationId: OrganizationId.make("org-test"),
+          name: "owner-pc",
+        });
+        const placementLayer = makePlacementLayer({
+          nodes: [node],
+          preference: new ComputePlacementPreference({
+            target: { kind: "node", nodeId: "node-1", fallbackToServer: false },
+            updatedAt: new Date("2026-12-07T00:00:00Z"),
+          }),
+          devicePreferences: new Map([
+            [
+              "device-server-pref",
+              new ComputePlacementPreference({
+                target: { kind: "server" },
+                updatedAt: new Date("2026-12-07T00:01:00Z"),
+              }),
+            ],
+          ]),
+        });
+        const spyingPlacement = Layer.effect(
+          ComputePlacement,
+          Effect.gen(function* () {
+            const inner = yield* ComputePlacement;
+            return ComputePlacement.of({
+              resolveForLaunch: (input) => {
+                observed.push({
+                  launcherUserId: input.launcherUserId,
+                  deviceId: input.deviceId,
+                });
+                return inner.resolveForLaunch(input);
+              },
+            });
+          }),
+        ).pipe(Layer.provide(placementLayer));
+
+        yield* withPreparedEngineEffect(
+          (world, tmp) => setup(tmp, world),
+          (world, _tmp, project) =>
+            Effect.gen(function* () {
+              const engine = yield* engineServices;
+              // 1. Session explicitly pinned to the owner's personal node: teammate's fresh
+              //    protocol launch is REFUSED even when fallbackToServer is true.
+              const pinned = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+                requestedPlacement: { kind: "node", nodeId: "node-1", fallbackToServer: true },
+              });
+              const teammatePinnedExit = yield* engine.launches
+                .launchProtocol(pinned.id, { mode: "protocol" }, "teammate-bob", null, false, {
+                  over: { _tag: "Restart" },
+                  deviceId: "device-bob",
+                })
+                .pipe(Effect.exit);
+              expect(Exit.isFailure(teammatePinnedExit)).toBe(true);
+              expect(observed[0]).toEqual({
+                launcherUserId: "teammate-bob",
+                deviceId: "device-bob",
+              });
+              expect(created.length).toBe(0);
+
+              // 2. Session with no explicit placement (owner's account default points to node-1):
+              //    teammate's fresh protocol launch NEVER lands on the owner's PC — it runs on
+              //    the server instead.
+              const unpinned = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+              });
+              yield* engine.launches.launchProtocol(
+                unpinned.id,
+                { mode: "protocol" },
+                "teammate-bob",
+                null,
+                false,
+                {
+                  over: { _tag: "Restart" },
+                  deviceId: "device-bob",
+                },
+              );
+              expect(observed[1]).toEqual({
+                launcherUserId: "teammate-bob",
+                deviceId: "device-bob",
+              });
+              expect(created.length).toBe(1);
+              expect(created[0]?.nodeId).toBeUndefined();
+              expect(world.sessions.get(unpinned.id)?.executorNodeId).toBeNull();
+
+              // 3. Owner launching from a device whose preference overrides the account PC default
+              //    runs on server cleanly (carrying deviceId all the way through admission).
+              const ownerSession = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+              });
+              yield* engine.launches.launchProtocol(
+                ownerSession.id,
+                { mode: "protocol" },
+                "user-fixture",
+                null,
+                false,
+                {
+                  over: { _tag: "Restart" },
+                  deviceId: "device-server-pref",
+                },
+              );
+              expect(observed[2]).toEqual({
+                launcherUserId: "user-fixture",
+                deviceId: "device-server-pref",
+              });
+              expect(created.length).toBe(2);
+              expect(created[1]?.nodeId).toBeUndefined();
+              expect(world.sessions.get(ownerSession.id)?.executorNodeId).toBeNull();
+            }),
+          {
+            captured: makeMemoryCaptureStore(),
+            protocolHostLayer: recordingProtocolHostLayer([], []),
+            sealantLayer: sealantLaunchLayer(
+              created,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              {
+                replan: () =>
+                  Effect.succeed({
+                    worktreeId: "",
+                    epoch: 1,
+                    filesWritten: 0,
+                    bytesWritten: 0,
+                    filesSkipped: 0,
+                    bytesSkipped: 0,
+                    removed: 0,
+                    unchanged: false,
+                  }),
+              },
+            ),
+            computePlacement: spyingPlacement,
+          },
+        );
+      }),
+  );
+
+  it.effect(
+    "preserves explicit server requestedPlacement on a claimed standby over an account PC default",
+    () =>
+      Effect.gen(function* () {
+        const created: Array<CreateOptions> = [];
+        const pool = memoryHotPool();
+        const clock = yield* makeStandbyClock(pool);
+        let claimedExecutorId: SessionId | null = null;
+        const node = makeNode({
+          id: "node-1",
+          ownerUserId: "user-fixture",
+          organizationId: OrganizationId.make("org-test"),
+          name: "owner-pc",
+        });
+        const placementLayer = makePlacementLayer({
+          nodes: [node],
+          preference: new ComputePlacementPreference({
+            target: { kind: "node", nodeId: "node-1", fallbackToServer: false },
+            updatedAt: new Date("2026-12-07T00:00:00Z"),
+          }),
+        });
+
+        yield* withPreparedEngineEffect(
+          (world, tmp) => setup(tmp, world),
+          (world, _tmp, project) =>
+            Effect.gen(function* () {
+              world.projects.set(project.id, new Project({ ...project, hotSessions: 1 }));
+              world.recentOwners = ["user-fixture"];
+              const engine = yield* engineServices;
+              yield* engine.maintenance.reconcileHotSessions(project.id);
+              yield* clock.untilReady(
+                () => pool.entries.some((entry) => entry.status === "ready"),
+                "a ready standby",
+              );
+
+              // Provision with an explicit server override: claims the standby and persists
+              // requestedPlacement so the account PC default does not override it at launch.
+              const session = yield* clock.claim(
+                engine.sessionCreate.provision({
+                  projectId: project.id,
+                  harness: "claude",
+                  label: null,
+                  name: null,
+                  ownerUserId: "user-fixture",
+                  start: { kind: "base", base: null },
+                  requestedPlacement: { kind: "server" },
+                }),
+              );
+              expect(session.requestedPlacement).toEqual({ kind: "server" });
+              claimedExecutorId = session.id;
+
+              yield* engine.launches.launchProtocol(
+                session.id,
+                { mode: "protocol" },
+                "user-fixture",
+              );
+              const persisted = world.sessions.get(session.id);
+              expect(persisted?.executorNodeId).toBeNull();
+              expect(created.every((c) => c.nodeId === undefined)).toBe(true);
+            }),
+          {
+            captured: makeMemoryCaptureStore(),
+            protocolHostLayer: recordingProtocolHostLayer([], []),
+            sealantLayer: sealantLaunchLayer(
+              created,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              {
+                replan: () =>
+                  Effect.gen(function* () {
+                    if (claimedExecutorId === null) throw new Error("no claimed executor");
+                    const api = servedSocketApis.get(claimedExecutorId)?.capture;
+                    if (api === undefined) throw new Error("no capture socket api");
+                    const plan = yield* api
+                      .planGet({ worktree_id: null, epoch: 0 })
+                      .pipe(Effect.orDie);
+                    return {
+                      worktreeId: plan.worktree_id,
+                      epoch: plan.epoch,
+                      ...(plan.head === null
+                        ? {}
+                        : { headN: plan.head.n, headCaptureId: plan.head.capture_id }),
+                      filesWritten: 0,
+                      bytesWritten: 0,
+                      filesSkipped: 0,
+                      bytesSkipped: 0,
+                      removed: 0,
+                      unchanged: false,
+                    };
+                  }),
+              },
+            ),
+            hotWorkspacesLayer: clock.poolLayer,
+            wrapCaptureChannel: clock.wrapCaptureChannel,
+            computePlacement: placementLayer,
+          },
+        );
+      }),
+  );
+
+  it.effect(
+    "propagates executorNodeId onto a joined session and refuses another member joining a personal paired node",
+    () =>
+      Effect.gen(function* () {
+        const created: Array<CreateOptions> = [];
+        const node = makeNode({
+          id: "node-1",
+          ownerUserId: "user-fixture",
+          organizationId: OrganizationId.make("org-test"),
+          name: "owner-pc",
+        });
+        const placementLayer = makePlacementLayer({
+          nodes: [node],
+          preference: new ComputePlacementPreference({
+            target: { kind: "node", nodeId: "node-1", fallbackToServer: false },
+            updatedAt: new Date("2026-12-07T00:00:00Z"),
+          }),
+        });
+
+        yield* withPreparedEngineEffect(
+          (world, tmp) => setup(tmp, world),
+          (world, _tmp, project) =>
+            Effect.gen(function* () {
+              const engine = yield* engineServices;
+              const holder = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+              });
+              yield* engine.launches.launchProtocol(
+                holder.id,
+                { mode: "protocol" },
+                "user-fixture",
+              );
+              const liveHolder = world.sessions.get(holder.id);
+              expect(liveHolder?.executorNodeId).toBe("node-1");
+              expect(liveHolder?.executorNodeName).toBe("owner-pc");
+
+              // Teammate tries to join the owner's live paired-node worktree: refused!
+              const teammateSession = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "teammate-bob",
+                start: { kind: "local", worktreeId: holder.worktreeId },
+              });
+              const teammateJoinExit = yield* engine.launches
+                .launchProtocol(teammateSession.id, { mode: "protocol" }, "teammate-bob")
+                .pipe(Effect.exit);
+              expect(Exit.isFailure(teammateJoinExit)).toBe(true);
+
+              // Owner starts a second conversation in the same paired worktree: joins and
+              // inherits executorNodeId so a teammate's later turn on it is still refused!
+              const secondOwnerSession = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "local", worktreeId: holder.worktreeId },
+              });
+              yield* engine.launches.launchProtocol(
+                secondOwnerSession.id,
+                { mode: "protocol" },
+                "user-fixture",
+              );
+              const joined = world.sessions.get(secondOwnerSession.id);
+              expect(joined?.sealantWorkspaceId).toBe(liveHolder?.sealantWorkspaceId);
+              expect(joined?.executorNodeId).toBe("node-1");
+              expect(joined?.executorNodeName).toBe("owner-pc");
+              expect(joined?.executorNodeRuntime).toBe("host-vm");
+              expect(
+                joined !== undefined && personalNodeTurnRefusal(joined, "teammate-bob"),
+              ).toContain("owner-pc");
+              expect(
+                joined !== undefined && personalNodeTurnRefusal(joined, "user-fixture"),
+              ).toBeNull();
+            }),
+          {
+            captured: makeMemoryCaptureStore(),
+            protocolHostLayer: recordingProtocolHostLayer([], []),
+            sealantLayer: sealantLaunchLayer(
+              created,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              {
+                replan: () =>
+                  Effect.succeed({
+                    worktreeId: "",
+                    epoch: 1,
+                    filesWritten: 0,
+                    bytesWritten: 0,
+                    filesSkipped: 0,
+                    bytesSkipped: 0,
+                    removed: 0,
+                    unchanged: false,
+                  }),
+              },
+            ),
+            computePlacement: placementLayer,
+          },
+        );
       }),
   );
 });

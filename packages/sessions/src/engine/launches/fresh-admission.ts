@@ -180,9 +180,7 @@ export class FreshLaunchAdmissions extends Context.Service<
       // the settle left open takes the session's words first.
       yield* settleRunsOfSettled(sessionId);
       const project = yield* projects.byId(session.projectId);
-      const launcherUserId = waking
-        ? (plan.protocolAuthor ?? session.ownerUserId)
-        : session.ownerUserId;
+      const launcherUserId = plan.protocolAuthor ?? session.ownerUserId;
       const resolvedPlacement: ResolvedComputePlacement =
         launcherUserId === null
           ? session.requestedPlacement?.kind === "node"
@@ -201,6 +199,7 @@ export class FreshLaunchAdmissions extends Context.Service<
                 session,
                 organizationId: project.organizationId,
                 launcherUserId,
+                deviceId: plan.deviceId ?? null,
               })
               .pipe(settleOnFailure);
       // A host that refuses unprivileged user namespaces stops every workspace's rootless
@@ -374,6 +373,7 @@ export class FreshLaunchAdmissions extends Context.Service<
         reusedCreateKey,
         correlationId,
         ownerUserId,
+        launcherUserId,
         socketDir,
         resolvedPlacement,
       } satisfies AdmittedLaunch;

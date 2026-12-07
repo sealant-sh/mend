@@ -239,6 +239,7 @@ export interface FreshLaunchesShape {
   readonly launch: (
     sessionId: SessionId,
     argv: ReadonlyArray<string>,
+    deviceId?: string | null,
   ) => Effect.Effect<
     Session,
     | SessionNotFoundError
@@ -636,8 +637,11 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         ),
       );
 
-    const launch = (sessionId: SessionId, argv: ReadonlyArray<string>) =>
-      launchInternal(sessionId, agentLaunch(argv));
+    const launch = (
+      sessionId: SessionId,
+      argv: ReadonlyArray<string>,
+      deviceId: string | null = null,
+    ) => launchInternal(sessionId, agentLaunch(argv, { deviceId }));
 
     return FreshLaunches.of({ launchInternal, launchInternalBody, launch });
   });

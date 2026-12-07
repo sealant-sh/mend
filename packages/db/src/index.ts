@@ -75,6 +75,7 @@ export * from "./repos/agent-memory/index.ts";
 export * from "./repos/saved-layouts.ts";
 export * from "./repos/secret-files.ts";
 export * from "./repos/mcp-servers.ts";
+export * from "./repos/node-revocations.ts";
 export * from "./repos/ssh-key-revocations.ts";
 export * from "./repos/harness-models.ts";
 export * from "./repos/references.ts";

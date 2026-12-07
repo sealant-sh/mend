@@ -90,12 +90,12 @@ export const nodesGroup = HttpApiGroup.make("nodes")
       payload: SetComputePlacementRequest,
       success: ComputePlacementPreferenceView,
       error: [NodeRejected],
-    }),
+    }).middleware(PersonCredentialOnly),
   )
   .add(
     HttpApiEndpoint.delete("clearPlacement", "/me/compute-placement", {
       query: { deviceId: Schema.optionalKey(Schema.String) },
       success: ComputePlacementPreferenceView,
-    }),
+    }).middleware(PersonCredentialOnly),
   )
   .middleware(AuthMiddleware);

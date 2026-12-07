@@ -76,6 +76,8 @@ export interface AdmittedLaunch {
   readonly correlationId: LaunchPlan["launchCorrelationId"];
   /** The person the launch runs as: the owner, or the account a wake names. */
   readonly ownerUserId: string;
+  /** Actual caller triggering this launch (may differ from `ownerUserId` on shared conversations). */
+  readonly launcherUserId: string | null;
   /** The session's socket directory, bound before the replacement executor exists. */
   readonly socketDir: string;
   /** Where this launch runs: the server or a resolved paired compute node. */

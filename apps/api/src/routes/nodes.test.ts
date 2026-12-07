@@ -1,4 +1,5 @@
-import { createServer, type IncomingMessage } from "node:http";
+import { createServer, request as httpRequest, type IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
 
 import { NodeHttpServer } from "@effect/platform-node";
 import { nodesGroup } from "@mend/api-contracts";
@@ -30,14 +31,19 @@ import { WebSocket, WebSocketServer } from "ws";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
 import {
+  DEFAULT_NODE_TRANSPORT_TIMING,
   NODE_EXCHANGE_MAX_BODY_BYTES,
+  NODE_WS_MAX_FRAME_BYTES,
   NODE_WS_SUBPROTOCOL,
   NodeTransportRoutes,
+  NodeTransportTiming,
+  type NodeTransportTimingConfig,
   NodeWsProxyRoutes,
 } from "./node-transport.ts";
 import { NodesHandlers } from "./nodes.ts";
 
 const ORG_A = OrganizationId.make("org-a");
+const ORG_B = OrganizationId.make("org-b");
 const SERVICE_KEY = "sealant-super-secret-service-key-must-never-leak";
 
 const sampleNode = (overrides: Partial<ComputeNode> = {}) =>
@@ -68,7 +74,14 @@ describe("NodesHandlers", () => {
   const makeHarness = () => {
     const audited: Array<NewAuditEvent> = [];
     const prefs = new Map<string, ComputePlacementPreference>();
-    const nodes = new Map<string, ComputeNode>([["node-1", sampleNode()]]);
+    const nodes = new Map<string, ComputeNode>([
+      ["node-1", sampleNode()],
+      ["node-org-b", sampleNode({ id: "node-org-b", organizationId: ORG_B, name: "org-b-pc" })],
+      [
+        "node-bob",
+        sampleNode({ id: "node-bob", ownerUserId: "bob", organizationId: ORG_A, name: "bob-pc" }),
+      ],
+    ]);
 
     const authLayer = Layer.mock(Auth, {
       getSession: (headers) => {
@@ -107,10 +120,11 @@ describe("NodesHandlers", () => {
             expiresAt: new Date("2026-12-07T01:05:00Z"),
           }),
         ),
-      list: () => Effect.succeed([...nodes.values()]),
-      get: (_userId, nodeId) => {
+      list: (userId) =>
+        Effect.succeed([...nodes.values()].filter((node) => node.ownerUserId === userId)),
+      get: (userId, nodeId) => {
         const found = nodes.get(nodeId);
-        return found === undefined
+        return found === undefined || found.ownerUserId !== userId
           ? Effect.fail(
               new SealantPlatformError({
                 code: "not-found",
@@ -121,9 +135,9 @@ describe("NodesHandlers", () => {
             )
           : Effect.succeed(found);
       },
-      revoke: (_userId, nodeId) => {
+      revoke: (userId, nodeId) => {
         const found = nodes.get(nodeId);
-        if (found === undefined) {
+        if (found === undefined || found.ownerUserId !== userId) {
           return Effect.fail(
             new SealantPlatformError({
               code: "not-found",
@@ -266,14 +280,38 @@ describe("NodesHandlers", () => {
       );
       expect(emptyName.status).toBe(400);
 
-      // List & get
+      // List & get: person credential sees all of Alice's own nodes (never Bob's)
       const listed = await web.handler(
         new Request("http://mend.local/api/nodes", {
           headers: { authorization: "Bearer alice-person" },
         }),
       );
       expect(listed.status).toBe(200);
-      expect(await listed.json()).toHaveLength(1);
+      expect(await listed.json()).toHaveLength(2);
+
+      // Org-A access key sees ONLY Alice's org-A node (never org-B, never Bob's)
+      const keyListed = await web.handler(
+        new Request("http://mend.local/api/nodes", {
+          headers: { authorization: "Bearer alice-key" },
+        }),
+      );
+      expect(keyListed.status).toBe(200);
+      expect(await keyListed.json()).toEqual([expect.objectContaining({ id: "node-1" })]);
+
+      // Org-A access key cannot inspect Alice's org-B node (404) or Bob's node (404)
+      const keyOtherOrgGet = await web.handler(
+        new Request("http://mend.local/api/nodes/node-org-b", {
+          headers: { authorization: "Bearer alice-key" },
+        }),
+      );
+      expect(keyOtherOrgGet.status).toBe(404);
+
+      const bobGet = await web.handler(
+        new Request("http://mend.local/api/nodes/node-bob", {
+          headers: { authorization: "Bearer alice-person" },
+        }),
+      );
+      expect(bobGet.status).toBe(404);
 
       const missing = await web.handler(
         new Request("http://mend.local/api/nodes/missing-node", {
@@ -317,9 +355,30 @@ describe("NodesHandlers", () => {
     }
   });
 
-  it("saves and clears account-wide and per-device compute placement preferences", async () => {
+  it("saves and clears account-wide and per-device compute placement preferences and refuses access key writes", async () => {
     const { web } = makeHarness();
     try {
+      // Org-scoped access keys cannot mutate account-wide or per-device placement defaults
+      const keySet = await web.handler(
+        new Request("http://mend.local/api/me/compute-placement", {
+          method: "PUT",
+          headers: {
+            authorization: "Bearer alice-key",
+            "content-type": "application/json",
+          },
+          body: JSON.stringify({ target: { kind: "server" } }),
+        }),
+      );
+      expect(keySet.status).toBe(403);
+
+      const keyClear = await web.handler(
+        new Request("http://mend.local/api/me/compute-placement", {
+          method: "DELETE",
+          headers: { authorization: "Bearer alice-key" },
+        }),
+      );
+      expect(keyClear.status).toBe(403);
+
       const setAccount = await web.handler(
         new Request("http://mend.local/api/me/compute-placement", {
           method: "PUT",
@@ -384,18 +443,27 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
     run: (ctx: {
       readonly mendBaseUrl: string;
       readonly mendWsUrl: string;
+      readonly mendPort: number;
       readonly seenUpstreamHeaders: Array<{
         readonly path: string;
         readonly headers: IncomingMessage["headers"];
       }>;
       readonly closeUpstreamWith: (code: number, reason: string) => void;
+      readonly upstreamCloseEvents: Array<{ readonly code: number; readonly reason: string }>;
+      readonly sendFromUpstream: (payload: Buffer) => void;
     }) => Promise<A>,
+    options: {
+      readonly timing?: Partial<NodeTransportTimingConfig>;
+      readonly imageMode?: "normal" | "slow-progressing" | "header-stall" | "mid-stream-stall";
+    } = {},
   ): Promise<A> => {
     const seenUpstreamHeaders: Array<{
       readonly path: string;
       readonly headers: IncomingMessage["headers"];
     }> = [];
     const upstreamSockets = new Set<WebSocket>();
+    const upstreamCloseEvents: Array<{ readonly code: number; readonly reason: string }> = [];
+    const activeTimers = new Set<ReturnType<typeof setTimeout>>();
 
     // Fake Sealant HTTP + WS upstream server
     const upstreamHttp = createServer((req, res) => {
@@ -427,6 +495,57 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
           res.end(JSON.stringify({ message: "unauthorized" }));
           return;
         }
+        const mode = options.imageMode ?? "normal";
+        if (mode === "header-stall") {
+          const timer = setTimeout(() => {
+            activeTimers.delete(timer);
+            if (!res.destroyed) {
+              res.writeHead(200, { "content-type": "application/octet-stream" });
+              res.end("late");
+            }
+          }, 5000);
+          activeTimers.add(timer);
+          res.on("close", () => {
+            clearTimeout(timer);
+            activeTimers.delete(timer);
+          });
+          return;
+        }
+        if (mode === "slow-progressing") {
+          res.writeHead(200, { "content-type": "application/octet-stream" });
+          let sent = 0;
+          const sendNext = () => {
+            if (res.destroyed) return;
+            sent += 1;
+            res.write(`chunk-${sent}:`);
+            if (sent >= 5) {
+              res.end("done");
+              return;
+            }
+            const timer = setTimeout(() => {
+              activeTimers.delete(timer);
+              sendNext();
+            }, 50);
+            activeTimers.add(timer);
+          };
+          sendNext();
+          return;
+        }
+        if (mode === "mid-stream-stall") {
+          res.writeHead(200, { "content-type": "application/octet-stream" });
+          res.write("first-chunk");
+          // Hold open without writing more until aborted.
+          const timer = setTimeout(() => {
+            activeTimers.delete(timer);
+            if (!res.destroyed) res.end();
+          }, 5000);
+          activeTimers.add(timer);
+          res.on("close", () => {
+            clearTimeout(timer);
+            activeTimers.delete(timer);
+          });
+          return;
+        }
         res.writeHead(200, { "content-type": "application/octet-stream" });
         res.end(Buffer.from("oci-payload-bytes"));
         return;
@@ -437,6 +556,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
 
     const upstreamWss = new WebSocketServer({
       noServer: true,
+      maxPayload: NODE_WS_MAX_FRAME_BYTES,
       handleProtocols: (protocols) =>
         protocols.has(NODE_WS_SUBPROTOCOL) ? NODE_WS_SUBPROTOCOL : false,
     });
@@ -452,7 +572,10 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
       }
       upstreamWss.handleUpgrade(req, socket, head, (ws) => {
         upstreamSockets.add(ws);
-        ws.on("close", () => upstreamSockets.delete(ws));
+        ws.on("close", (code, reason) => {
+          upstreamSockets.delete(ws);
+          upstreamCloseEvents.push({ code, reason: reason.toString("utf8") });
+        });
         ws.on("message", (data, isBinary) => {
           // Echo frames back preserving binary/text type
           ws.send(data, { binary: isBinary });
@@ -467,6 +590,11 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
     }
     const upstreamBaseUrl = `http://127.0.0.1:${upstreamAddr.port}`;
 
+    const timing: NodeTransportTimingConfig = {
+      ...DEFAULT_NODE_TRANSPORT_TIMING,
+      ...options.timing,
+    };
+
     const mendHttp = createServer();
     const serving = HttpRouter.serve(Layer.mergeAll(NodeTransportRoutes, NodeWsProxyRoutes), {
       disableLogger: true,
@@ -478,7 +606,14 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
           serviceKey: Option.some(Redacted.make(SERVICE_KEY)),
         }),
       ),
-      Layer.provide(NodeHttpServer.layer(() => mendHttp, { host: "127.0.0.1", port: 0 })),
+      Layer.provide(Layer.succeed(NodeTransportTiming, timing)),
+      Layer.provide(
+        NodeHttpServer.layer(() => mendHttp, {
+          host: "127.0.0.1",
+          port: 0,
+          websocket: { maxPayload: NODE_WS_MAX_FRAME_BYTES },
+        }),
+      ),
     );
 
     try {
@@ -496,9 +631,16 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
               run({
                 mendBaseUrl,
                 mendWsUrl,
+                mendPort: mendAddr.port,
                 seenUpstreamHeaders,
+                upstreamCloseEvents,
                 closeUpstreamWith: (code, reason) => {
                   for (const ws of upstreamSockets) ws.close(code, reason);
+                },
+                sendFromUpstream: (payload) => {
+                  for (const ws of upstreamSockets) {
+                    if (ws.readyState === WebSocket.OPEN) ws.send(payload, { binary: true });
+                  }
                 },
               }),
             );
@@ -506,6 +648,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
         ),
       );
     } finally {
+      for (const timer of activeTimers) clearTimeout(timer);
       for (const ws of upstreamSockets) ws.terminate();
       upstreamWss.close();
       await new Promise<void>((resolve) => upstreamHttp.close(() => resolve()));
@@ -611,5 +754,155 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
       closeUpstreamWith(4001, "node revoked");
       expect(await closed).toEqual({ code: 4001, reason: "node revoked" });
     });
+  });
+
+  it("enforces the 4 KiB cap incrementally on chunked pairing exchange requests", async () => {
+    await withProxyServers(async ({ mendPort, seenUpstreamHeaders }) => {
+      const status = await new Promise<number>((resolve, reject) => {
+        const req = httpRequest(
+          {
+            host: "127.0.0.1",
+            port: mendPort,
+            path: "/api/nodes/pairings/exchange",
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "transfer-encoding": "chunked",
+            },
+          },
+          (res) => {
+            res.resume();
+            resolve(res.statusCode ?? 0);
+          },
+        );
+        req.on("error", (err) => {
+          // Server closing connection early with 413 after reading >4 KiB is valid.
+          if (req.res?.statusCode !== undefined) resolve(req.res.statusCode);
+          else reject(err);
+        });
+        // Stream 1 KiB chunks with no Content-Length, crossing 4 KiB on the 5th chunk.
+        for (let i = 0; i < 6; i++) {
+          req.write("a".repeat(1024));
+        }
+        req.end();
+      });
+      expect(status).toBe(413);
+      expect(seenUpstreamHeaders).toHaveLength(0);
+    });
+  });
+
+  it("completes a progressing image pull longer than the header timeout and aborts header or mid-stream stalls", async () => {
+    const digest = `sha256:${"b".repeat(64)}`;
+    // Progressing stream: 5 chunks × 50ms = 250ms total > 120ms header timeout -> succeeds!
+    await withProxyServers(
+      async ({ mendBaseUrl }) => {
+        const res = await fetch(`${mendBaseUrl}/api/nodes/images/${digest}/archive`, {
+          headers: { authorization: "Bearer slnt_node_valid" },
+        });
+        expect(res.status).toBe(200);
+        expect(await res.text()).toBe("chunk-1:chunk-2:chunk-3:chunk-4:chunk-5:done");
+      },
+      {
+        imageMode: "slow-progressing",
+        timing: { imageHeaderTimeoutMs: 120, imageIdleTimeoutMs: 250 },
+      },
+    );
+
+    // Header stall > 100ms -> fails with 502 promptly.
+    await withProxyServers(
+      async ({ mendBaseUrl }) => {
+        const res = await fetch(`${mendBaseUrl}/api/nodes/images/${digest}/archive`, {
+          headers: { authorization: "Bearer slnt_node_valid" },
+        });
+        expect(res.status).toBe(502);
+      },
+      {
+        imageMode: "header-stall",
+        timing: { imageHeaderTimeoutMs: 100, imageIdleTimeoutMs: 250 },
+      },
+    );
+
+    // Mid-stream stall > 120ms -> stream aborts instead of hanging forever.
+    await withProxyServers(
+      async ({ mendBaseUrl }) => {
+        const res = await fetch(`${mendBaseUrl}/api/nodes/images/${digest}/archive`, {
+          headers: { authorization: "Bearer slnt_node_valid" },
+        });
+        expect(res.status).toBe(200);
+        await expect(res.text()).rejects.toThrow();
+      },
+      {
+        imageMode: "mid-stream-stall",
+        timing: { imageHeaderTimeoutMs: 250, imageIdleTimeoutMs: 120 },
+      },
+    );
+  });
+
+  it("rejects WebSocket frames over 4 MiB + 8B and closes upstream when a sleeping client misses pongs", async () => {
+    await withProxyServers(
+      async ({ mendWsUrl, mendPort, upstreamCloseEvents }) => {
+        // 1. Frame over NODE_WS_MAX_FRAME_BYTES is rejected with 1009 (Message Too Big).
+        const ws = new WebSocket(`${mendWsUrl}/api/nodes/connect`, [NODE_WS_SUBPROTOCOL], {
+          headers: { authorization: "Bearer slnt_node_valid" },
+        });
+        await new Promise<void>((resolve, reject) => {
+          ws.once("open", () => resolve());
+          ws.once("error", reject);
+        });
+        const oversizeClosed = new Promise<number>((resolve) => {
+          ws.once("close", (code) => resolve(code));
+        });
+        ws.send(Buffer.alloc(NODE_WS_MAX_FRAME_BYTES + 1, 0x41));
+        expect(await oversizeClosed).toBe(1009);
+
+        // 2. Sleeping/silent raw client that never answers pings: proxy closes upstream (1001)
+        //    so Sealant promptly marks the node offline.
+        const rawSocket = await new Promise<Duplex>((resolve, reject) => {
+          const req = httpRequest({
+            host: "127.0.0.1",
+            port: mendPort,
+            path: "/api/nodes/connect",
+            headers: {
+              connection: "Upgrade",
+              upgrade: "websocket",
+              "sec-websocket-version": "13",
+              "sec-websocket-key": Buffer.from("0123456789abcdef").toString("base64"),
+              "sec-websocket-protocol": NODE_WS_SUBPROTOCOL,
+              authorization: "Bearer slnt_node_valid",
+            },
+          });
+          req.on("upgrade", (_res, socket) => {
+            // Drain incoming pings without sending any pong (simulating a vanished/sleeping laptop).
+            socket.resume();
+            resolve(socket);
+          });
+          req.on("response", (res) => reject(new Error(`unexpected status ${res.statusCode}`)));
+          req.on("error", reject);
+          req.end();
+        });
+
+        try {
+          const deadline = Date.now() + 2000;
+          while (
+            !upstreamCloseEvents.some((e) => e.reason === "node stopped answering") &&
+            Date.now() < deadline
+          ) {
+            await new Promise((r) => setTimeout(r, 20));
+          }
+          expect(upstreamCloseEvents).toContainEqual({
+            code: 1001,
+            reason: "node stopped answering",
+          });
+        } finally {
+          rawSocket.destroy();
+        }
+      },
+      {
+        timing: {
+          wsPingEveryMs: 40,
+          wsMaxMissedPings: 2,
+        },
+      },
+    );
   });
 });

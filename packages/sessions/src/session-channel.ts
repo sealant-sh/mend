@@ -406,6 +406,14 @@ const resourceFailureDetails = (cause: Cause.Cause<never>): ReadonlyArray<string
       );
     });
 
+const parseRequestUrl = (rawUrl: string | undefined): URL | null => {
+  try {
+    return new URL(rawUrl ?? "/", "http://mend.sock");
+  } catch {
+    return null;
+  }
+};
+
 /** Route one helper request to the session-scoped closures. Transport-neutral. */
 export const handleSessionRequest = async (
   api: SessionSocketApi,
@@ -418,7 +426,11 @@ export const handleSessionRequest = async (
     response.writeHead(status, { "content-type": "application/json" });
     response.end(JSON.stringify(payload));
   };
-  const url = new URL(request.url ?? "/", "http://mend.sock");
+  const url = parseRequestUrl(request.url);
+  if (url === null) {
+    respond(400, { message: "bad request target" });
+    return;
+  }
   const route = `${request.method} ${url.pathname}`;
   // Every effect of the request, in the listener's runtime and under the request's span.
   const inRequestSpan = <A, E>(effect: Effect.Effect<A, E>): Effect.Effect<A, E> =>
@@ -969,11 +981,13 @@ export const tokenChannelHandlers = (
           response.end(JSON.stringify({ message: auth.message }));
           return;
         }
-        if (
-          auth.pickupOnly &&
-          (request.method !== "POST" ||
-            new URL(request.url ?? "/", "http://x").pathname !== "/pickup")
-        ) {
+        const parsedUrl = parseRequestUrl(request.url);
+        if (parsedUrl === null) {
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(JSON.stringify({ message: "bad request target" }));
+          return;
+        }
+        if (auth.pickupOnly && (request.method !== "POST" || parsedUrl.pathname !== "/pickup")) {
           response.writeHead(403, { "content-type": "application/json" });
           response.end(JSON.stringify(pickupOnlyRefusal));
           return;
@@ -1114,9 +1128,14 @@ export class SessionChannelNetworkHost extends Context.Service<
                 : { maxPutBytes: blobProxyConfig.maxPutBytes }),
             };
       const onRequest = (request: http.IncomingMessage, response: http.ServerResponse): void => {
+        const parsedUrl = parseRequestUrl(request.url);
+        if (parsedUrl === null) {
+          response.writeHead(400, { "content-type": "application/json" });
+          response.end(JSON.stringify({ message: "bad request target" }));
+          return;
+        }
         if (blobProxyDeps !== null) {
-          const pathname = new URL(request.url ?? "/", "http://mend.sock").pathname;
-          const token = blobProxyTokenFromPath(pathname);
+          const token = blobProxyTokenFromPath(parsedUrl.pathname);
           if (token !== null) {
             handleBlobProxyRequest(request, response, token, blobProxyDeps).catch(
               (cause: unknown) => {

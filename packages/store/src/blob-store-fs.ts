@@ -44,6 +44,25 @@ export const makeFsBlobStore = (
   /** Open multipart uploads: `.multipart/<uploadId>/{meta.json, part-<n>}`. */
   const multipartDir = path.join(root, ".multipart");
   const objectPath = (key: string) => path.join(root, key);
+  const openReadOnlyNoFollow = (filePath: string) =>
+    fsp.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+  /** Reject any pre-existing symlink along `key`'s segments beneath `root`. */
+  const assertNoSymlinks = async (key: string): Promise<void> => {
+    const segments = key.split("/");
+    let cur = root;
+    for (const seg of segments) {
+      cur = path.join(cur, seg);
+      try {
+        const stat = await fsp.lstat(cur);
+        if (stat.isSymbolicLink()) {
+          throw new Error(`symlink refused beneath blob store root: ${seg}`);
+        }
+      } catch (error) {
+        if (isErrno(error, "ENOENT")) return;
+        throw error;
+      }
+    }
+  };
   const uploadDir = (uploadId: string) => path.join(multipartDir, uploadId);
   const partPath = (uploadId: string, partNumber: number) =>
     path.join(uploadDir(uploadId), `part-${partNumber}`);
@@ -111,8 +130,10 @@ export const makeFsBlobStore = (
     return yield* withTmp("put", key, (tmp) =>
       Effect.gen(function* () {
         yield* attempt("put", key, async () => {
+          await assertNoSymlinks(key);
           await fsp.mkdir(tmpDir, { recursive: true });
           await fsp.mkdir(path.dirname(target), { recursive: true });
+          await assertNoSymlinks(key);
         });
         if (body instanceof Uint8Array) {
           yield* attempt("put", key, () => fsp.writeFile(tmp, body));
@@ -139,7 +160,15 @@ export const makeFsBlobStore = (
   const get = Effect.fnUntraced(function* (key: string) {
     yield* checkKey("get", key);
     return yield* Effect.tryPromise({
-      try: async () => new Uint8Array(await fsp.readFile(objectPath(key))),
+      try: async () => {
+        await assertNoSymlinks(key);
+        const handle = await openReadOnlyNoFollow(objectPath(key));
+        try {
+          return new Uint8Array(await handle.readFile());
+        } finally {
+          await handle.close();
+        }
+      },
       catch: (cause) =>
         isErrno(cause, "ENOENT")
           ? new BlobNotFoundError({ key })
@@ -155,7 +184,10 @@ export const makeFsBlobStore = (
         : new BlobStoreError({ operation: "getRange", key, cause });
     return yield* Effect.acquireUseRelease(
       Effect.tryPromise({
-        try: () => fsp.open(objectPath(key), "r"),
+        try: async () => {
+          await assertNoSymlinks(key);
+          return await openReadOnlyNoFollow(objectPath(key));
+        },
         catch: notFoundOr,
       }),
       (handle) =>
@@ -183,7 +215,10 @@ export const makeFsBlobStore = (
     // Open first so a missing key fails here, not on the consumer's first read. The stream owns
     // the handle from here and closes it when it ends.
     const handle = yield* Effect.tryPromise({
-      try: () => fsp.open(objectPath(key), "r"),
+      try: async () => {
+        await assertNoSymlinks(key);
+        return await openReadOnlyNoFollow(objectPath(key));
+      },
       catch: (cause) =>
         isErrno(cause, "ENOENT")
           ? new BlobNotFoundError({ key })
@@ -196,7 +231,8 @@ export const makeFsBlobStore = (
     yield* checkKey("head", key);
     return yield* attempt("head", key, async (): Promise<BlobHead | null> => {
       try {
-        const stat = await fsp.stat(objectPath(key));
+        await assertNoSymlinks(key);
+        const stat = await fsp.lstat(objectPath(key));
         return stat.isFile() ? { size: stat.size, etag: null } : null;
       } catch (error) {
         if (isErrno(error, "ENOENT")) return null;

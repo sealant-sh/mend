@@ -1,4 +1,5 @@
 import {
+  accessKeyIdOf,
   ComputePlacementPreferenceView,
   CurrentUser,
   deviceIdOf,
@@ -100,22 +101,38 @@ export const NodesHandlers = HttpApiBuilder.group(MendApi, "nodes", (handlers) =
       Effect.gen(function* () {
         const caller = yield* CurrentUser;
         const nodes = yield* SealantNodes;
-        return yield* nodes
+        const organizations = yield* OrganizationMembersRepo;
+        const allNodes = yield* nodes
           .list(caller.user.id)
           .pipe(
             Effect.mapError(
               (error) => new SealantUnavailable({ code: error.code, message: error.message }),
             ),
           );
+        // An organization-scoped access key sees only nodes bound to its own organization.
+        if (accessKeyIdOf(caller.credential) !== undefined) {
+          const active = yield* organizations.activeMembership(signInOf(caller));
+          if (active === null) return [];
+          return allNodes.filter((node) => node.organizationId === active.organization.id);
+        }
+        return allNodes;
       }),
     )
     .handle("get", ({ params }) =>
       Effect.gen(function* () {
         const caller = yield* CurrentUser;
         const nodes = yield* SealantNodes;
-        return yield* nodes
+        const organizations = yield* OrganizationMembersRepo;
+        const found = yield* nodes
           .get(caller.user.id, params.nodeId)
           .pipe(Effect.mapError(mapLookupError(params.nodeId)));
+        if (accessKeyIdOf(caller.credential) !== undefined) {
+          const active = yield* organizations.activeMembership(signInOf(caller));
+          if (active === null || found.organizationId !== active.organization.id) {
+            return yield* new NotFound({ id: params.nodeId });
+          }
+        }
+        return found;
       }),
     )
     .handle("revoke", ({ params }) =>

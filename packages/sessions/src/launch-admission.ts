@@ -33,6 +33,8 @@ export interface LaunchAdmission {
    * caller's writes about this launch (its model and effort, the session's naming).
    */
   readonly onAdmitted?: Effect.Effect<void>;
+  /** Paired device id of the calling credential, for per-device compute placement resolution. */
+  readonly deviceId?: string | null;
 }
 
 /**

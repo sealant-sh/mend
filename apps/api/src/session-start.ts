@@ -1,5 +1,6 @@
 import {
   BudgetExceeded,
+  deviceIdOf,
   HarnessLayoutRefused,
   LaunchRequest,
   NotFound,
@@ -108,6 +109,8 @@ export interface LaunchAnswer {
    * for the launch to end, whatever it takes (Slack, which reports through its own messages).
    */
   readonly within?: Duration.Duration;
+  /** Paired device id of the calling credential, for per-device compute placement defaults. */
+  readonly deviceId?: string | null;
   /**
    * Run once the launch is admitted, before it awaits anything: the opening turn is being
    * recorded then (SLNT-1237). A start that answers as soon as its launch is under way waits on it.
@@ -498,10 +501,11 @@ const make: Effect.Effect<
             userId,
             undefined,
             undefined,
-            { over, onAdmitted: nameOnAdmission },
+            { over, onAdmitted: nameOnAdmission, deviceId: answer.deviceId ?? null },
           )
         : launchActions.launch(session.id, argv, {
             over,
+            deviceId: answer.deviceId ?? null,
             onAdmitted: Effect.suspend(() =>
               sessionLaunchRecords.setLaunchOptions(
                 session.id,
@@ -632,7 +636,11 @@ const make: Effect.Effect<
 
   const startAs = Effect.fnUntraced(function* (actor: Actor, input: StartSessionInput) {
     const session = yield* createAs(actor, input.projectId, input.session);
-    return yield* launchAs(actor.userId, session, input.launch);
+    const deviceId =
+      "credential" in actor && actor.credential !== null
+        ? (deviceIdOf(actor.credential) ?? null)
+        : null;
+    return yield* launchAs(actor.userId, session, input.launch, { deviceId });
   });
 
   return SessionStart.of({

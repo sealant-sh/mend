@@ -558,6 +558,38 @@ export const sshKeyRevocations = pgTable(
 );
 
 /**
+ * Paired compute node revocation Mend still owes for one removed member (ADR 0030 Section 3).
+ * Written atomically with the membership's deletion and settled once Sealant holds no active
+ * matching node for the member.
+ */
+export const nodeRevocations = pgTable(
+  "node_revocations",
+  {
+    /** One obligation; a later removal from the same organization replaces the row with a new id. */
+    id: text().primaryKey(),
+    userId: text().notNull(),
+    organizationId: text()
+      .$type<OrganizationId>()
+      .notNull()
+      .references(() => organizations.id, { onDelete: "restrict" }),
+    /** When true, unscoped (`organizationId === null`) nodes must be revoked too. */
+    lastOrganization: boolean().notNull().default(false),
+    /** The owner who removed them (or the member themselves when leaving). */
+    actorUserId: text().notNull(),
+    requestedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+    attempts: integer().notNull().default(0),
+    nextAttemptAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+    /** Matching nodes still active after the last attempt; null while they could not be read. */
+    outstanding: integer(),
+    lastError: text(),
+  },
+  (table) => [
+    unique("node_revocations_user_org_unique").on(table.userId, table.organizationId),
+    index("node_revocations_next_attempt_at").on(table.nextAttemptAt),
+  ],
+);
+
+/**
  * Steering acts on a session beyond turns and approvals (docs/adr/0003): who interrupted, attached
  * a terminal, opened a shell, stopped it, or shared control.
  */

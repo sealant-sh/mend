@@ -1,5 +1,6 @@
 import {
   type BudgetExceeded,
+  deviceIdOf,
   type HarnessLayoutRefused,
   type NotFound,
   type RemovalInProgress,
@@ -171,6 +172,10 @@ const make: Effect.Effect<
         sessionStart
           .launchAs(owner, session, request.launch, {
             onAdmitted: Deferred.succeed(underWay, undefined).pipe(Effect.asVoid),
+            deviceId:
+              "credential" in actor && actor.credential !== null
+                ? (deviceIdOf(actor.credential) ?? null)
+                : null,
           })
           .pipe(
             // A launch refused once the session is made never leaves it reading Starting.

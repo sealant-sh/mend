@@ -305,15 +305,30 @@ export class FreshExecutorClaims extends Context.Service<
         if (holder.kind === "held" && joinedWorkspace !== null) {
           const joinedId = joinedWorkspace;
           const holderSessionId = SessionId.make(holder.sessionId);
-          // Whose home the join runs in (docs/adr/0010): unknown reads as another person's.
+          // Whose home the join runs in (docs/adr/0010): unknown fails closed so another member
+          // can never join an unverified personal paired-node executor (ADR 0030).
           const holderSession = yield* sessions
             .byId(holderSessionId)
             .pipe(Effect.orElseSucceed(() => null));
-          const holderOwner = holderSession?.ownerUserId ?? null;
-          // Strict single-owner v1: another member cannot join an executor running on someone's
-          // personal paired node (ADR 0030).
+          if (holderSession === null) {
+            yield* leaveJoin(joinedId);
+            return yield* settleOnFailure(
+              Effect.fail(
+                new LaunchRefusedError({
+                  reason: "compute-placement",
+                  message:
+                    "The live workspace holder could not be verified; start again once the current session finishes.",
+                }),
+              ),
+            );
+          }
+          const holderOwner = holderSession.ownerUserId;
+          // Strict single-owner v1: check both the actual launch sender and session owner against
+          // the holder's personal paired node (ADR 0030).
+          const senderUserId = admitted.launcherUserId ?? ownerUserId;
           const nodeJoinRefusal =
-            holderSession === null ? null : personalNodeTurnRefusal(holderSession, ownerUserId);
+            personalNodeTurnRefusal(holderSession, senderUserId) ??
+            personalNodeTurnRefusal(holderSession, ownerUserId);
           if (nodeJoinRefusal !== null) {
             yield* leaveJoin(joinedId);
             return yield* settleOnFailure(
@@ -325,6 +340,14 @@ export class FreshExecutorClaims extends Context.Service<
               ),
             );
           }
+          const holderNode =
+            holderSession.executorNodeId !== null
+              ? {
+                  nodeId: holderSession.executorNodeId,
+                  nodeName: holderSession.executorNodeName,
+                  runtime: holderSession.executorNodeRuntime,
+                }
+              : null;
           yield* Effect.logInfo("session engine: capture mode · joining the lease holder").pipe(
             Effect.annotateLogs({ sessionId, holderSessionId: holder.sessionId }),
           );
@@ -341,7 +364,11 @@ export class FreshExecutorClaims extends Context.Service<
                   ? manifest.providerSessionId
                   : protocolResumeId,
             },
-            { workspace: holder.workspace, executorOwnerUserId: holderOwner },
+            {
+              workspace: holder.workspace,
+              executorOwnerUserId: holderOwner,
+              executorNode: holderNode,
+            },
           ).pipe(
             Effect.catchTag("SessionNotLiveError", (error) =>
               Effect.fail(

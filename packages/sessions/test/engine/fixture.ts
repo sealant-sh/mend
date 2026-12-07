@@ -3203,6 +3203,7 @@ export const sessionsLayer = (
             workspaceImage: null,
             dotfiles: null,
             ownerUserId: input.ownerUserId,
+            requestedPlacement: input.requestedPlacement ?? null,
             hasTranscript: null,
             status: "starting",
             summary: null,
@@ -3312,18 +3313,33 @@ export const sessionsLayer = (
         ),
     }),
     Layer.succeed(SessionLaunchRecordsRepo, {
-      setSealantIds: (id, sealantRunId, sealantWorkspaceId) =>
-        Effect.sync(() =>
+      setSealantIds: (id, sealantRunId, sealantWorkspaceId, executorNode) =>
+        Effect.sync(() => {
+          const existing = world.sessions.get(id);
+          const sameExecutor = existing?.sealantWorkspaceId === sealantWorkspaceId;
           update(id, {
             sealantRunId,
             sealantWorkspaceId,
+            ...(executorNode === undefined
+              ? sameExecutor
+                ? {}
+                : {
+                    executorNodeId: null,
+                    executorNodeName: null,
+                    executorNodeRuntime: null,
+                  }
+              : {
+                  executorNodeId: executorNode?.nodeId ?? null,
+                  executorNodeName: executorNode?.nodeName ?? null,
+                  executorNodeRuntime: executorNode?.runtime ?? null,
+                }),
             workspaceExpiresAt: null,
             workspaceTtlRenewedAt: null,
             workspaceTtlRenewalFailedAt: null,
             workspaceTtlRenewalError: null,
             lastSeenSequence: 0n,
-          }),
-        ),
+          });
+        }),
       recordWorkspaceTtlRenewal: (id, workspaceId, expiresAt, renewedAt) =>
         Effect.sync(() => {
           if (world.sessions.get(id)?.sealantWorkspaceId !== workspaceId) return;

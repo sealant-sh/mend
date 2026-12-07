@@ -7,7 +7,13 @@ import {
   type ProjectNotFoundError,
 } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
-import { canSteerSession, AGENT_PROCESS_KINDS, type Session } from "@mend/domain/workbench";
+import {
+  canSteerSession,
+  AGENT_PROCESS_KINDS,
+  type ComputeNodeRuntime,
+  personalNodeTurnRefusal,
+  type Session,
+} from "@mend/domain/workbench";
 import type { HistoryAdmissionRefusedError, Project } from "@mend/domain/workbench";
 import {
   withSealantRequestPriority,
@@ -39,7 +45,7 @@ import { SecretFilesDelivery } from "../provisioning/secret-files-delivery.ts";
 import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
 import { SkillsDelivery } from "../provisioning/skills-delivery.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
-import { WorkspaceRetiringError, type EngineRefusal } from "../refusals.ts";
+import { LaunchRefusedError, WorkspaceRetiringError, type EngineRefusal } from "../refusals.ts";
 import { SessionWords } from "../session-words.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
 import { LaunchHooksLink } from "./hooks-link.ts";
@@ -77,6 +83,12 @@ export interface PreparedRetainedExecutor {
   readonly withheldSecretFiles: ReadonlyArray<string>;
   /** Whose launch made the executor: unknown reads as another person's (decision 3). */
   readonly executorOwner: string | null;
+  /** Paired compute node identity of the retained/joined executor, or null when running on server. */
+  readonly executorNode: {
+    readonly nodeId: string;
+    readonly nodeName: string | null;
+    readonly runtime: ComputeNodeRuntime | null;
+  } | null;
 }
 
 /**
@@ -266,6 +278,40 @@ export class RetainedExecutorPreparations extends Context.Service<
       );
       // An executor marked to retire takes nobody but its launcher, and nobody while it is
       // being replaced (docs/adr/0016, decision 14).
+      const effectiveNode =
+        retained.executorNode !== undefined
+          ? retained.executorNode
+          : session.executorNodeId !== null
+            ? {
+                nodeId: session.executorNodeId,
+                nodeName: session.executorNodeName,
+                runtime: session.executorNodeRuntime,
+              }
+            : null;
+      const effectiveExecutorOwner =
+        workspaceOverride !== null ? executorOwnerUserId : session.ownerUserId;
+      if (effectiveNode !== null) {
+        const nodeRefusal = personalNodeTurnRefusal(
+          {
+            ownerUserId: effectiveExecutorOwner,
+            executorNodeId: effectiveNode.nodeId,
+            executorNodeName: effectiveNode.nodeName,
+          },
+          sender,
+        );
+        if (nodeRefusal !== null) {
+          yield* settleUnlessHandedOver(`launch refused · ${nodeRefusal}`).pipe(
+            Effect.ignore({
+              log: "Warn",
+              message: "session engine: settle session failed; skipped",
+            }),
+          );
+          return yield* new LaunchRefusedError({
+            reason: "compute-placement",
+            message: nodeRefusal,
+          });
+        }
+      }
       const retired = yield* retirementRefusalFor(SealantWorkspaceId.make(workspace.id), sender);
       if (retired !== null) {
         yield* settleUnlessHandedOver(retired);
@@ -406,6 +452,7 @@ export class RetainedExecutorPreparations extends Context.Service<
         personStart,
         withheldSecretFiles,
         executorOwner,
+        executorNode: effectiveNode,
       } satisfies PreparedRetainedExecutor;
     });
 

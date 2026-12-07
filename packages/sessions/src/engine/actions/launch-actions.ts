@@ -486,7 +486,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
               // The agent runs in a terminal: what waited for a conversation never goes to it.
               conversations
                 .endWaitingTurns(sessionId, { status: "failed", error: WAITING_TURN_IN_TERMINAL })
-                .pipe(Effect.andThen(launch(sessionId, argv))),
+                .pipe(Effect.andThen(launch(sessionId, argv, admission?.deviceId ?? null))),
             ),
           ),
         ).pipe(withInteractiveSealant),
@@ -503,7 +503,17 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
             admittedLaunch(
               sessionId,
               admission,
-            )(launchProtocol(sessionId, start, author, launchCorrelationId, forceFreshWorkspace)),
+            )(
+              launchProtocol(
+                sessionId,
+                start,
+                author,
+                launchCorrelationId,
+                forceFreshWorkspace,
+                false,
+                admission?.deviceId ?? null,
+              ),
+            ),
           ),
         ).pipe(withInteractiveSealant),
       launchFollowUp: (sessionId, instruction, launchCorrelationId, author) =>

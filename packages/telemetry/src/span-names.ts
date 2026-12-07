@@ -645,6 +645,8 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "make first account owner",
   ],
   "MemberRemoval.remove": ["mend.member.remove", "remove organization member"],
+  "NodeRevoker.attempt": ["mend.member.revoke_nodes", "revoke member compute nodes"],
+  "NodeRevoker.sweep": ["mend.member.sweep_node_revocations", "sweep due compute node revocations"],
   "SshKeyRevoker.attempt": ["mend.member.revoke_ssh_keys", "revoke member ssh keys"],
   "SshKeyRevoker.sweep": ["mend.member.sweep_ssh_revocations", "sweep due ssh revocations"],
   // signer

@@ -164,6 +164,29 @@ describe("BlobProxySigner", () => {
             ]);
             const assembled = yield* blobs.get("captures/wt-1/1/bulk.tar.zst");
             expect(Buffer.from(assembled).toString("utf8")).toBe("hello world");
+
+            // Symlinks planted beneath the store root are refused on read, head, range, and put.
+            const outside = path.join(os.tmpdir(), `mend-symlink-outside-${crypto.randomUUID()}`);
+            fs.writeFileSync(outside, "secret-outside-root");
+            try {
+              fs.mkdirSync(path.join(dir, "captures/wt-1/sym"), { recursive: true });
+              fs.symlinkSync(outside, path.join(dir, "captures/wt-1/sym/leak.bin"));
+              fs.symlinkSync(path.dirname(outside), path.join(dir, "captures/wt-1/sym-dir"));
+              const symGet = yield* blobs.get("captures/wt-1/sym/leak.bin").pipe(Effect.result);
+              expect(symGet._tag).toBe("Failure");
+              const symRange = yield* blobs
+                .getRange("captures/wt-1/sym/leak.bin", 0, 10)
+                .pipe(Effect.result);
+              expect(symRange._tag).toBe("Failure");
+              const symHead = yield* blobs.head("captures/wt-1/sym/leak.bin").pipe(Effect.result);
+              expect(symHead._tag).toBe("Failure");
+              const symDirPut = yield* blobs
+                .put("captures/wt-1/sym-dir/escape.bin", Buffer.from("nope"))
+                .pipe(Effect.result);
+              expect(symDirPut._tag).toBe("Failure");
+            } finally {
+              fs.rmSync(outside, { force: true });
+            }
           }).pipe(Effect.provide(layer));
         } finally {
           fs.rmSync(dir, { recursive: true, force: true });

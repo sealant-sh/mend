@@ -5,6 +5,7 @@ import {
   StoreFailure,
   RemovalReport,
   CurrentUser,
+  deviceIdOf,
   NothingUnsaved,
   StopSessionRunning,
   SessionStopPreview,
@@ -417,6 +418,7 @@ export const launchHandler = HttpApiBuilder.handler(
       // Answers within the window; a longer launch goes on and the session says where it is.
       return yield* start.launchAs(caller.user.id, session, payload, {
         within: LAUNCH_ANSWER_WINDOW,
+        deviceId: deviceIdOf(caller.credential) ?? null,
       });
     }),
 );

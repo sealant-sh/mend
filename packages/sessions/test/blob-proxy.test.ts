@@ -1,5 +1,6 @@
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -227,6 +228,39 @@ describe("SessionChannelNetworkHost /blob/:token proxy", () => {
       const got = await fetch(getUrl);
       expect(got.status).toBe(200);
       expect(await got.text()).toBe("part-one-part-two!");
+    });
+  });
+
+  it("answers 400 Bad Request on a malformed request target without crashing the channel listener", async () => {
+    await withBlobProxyServer(async ({ baseUrl, blobs, signer }) => {
+      const parsed = new URL(baseUrl);
+      const rawResponse = await new Promise<string>((resolve, reject) => {
+        const sock = net.createConnection(
+          { host: parsed.hostname, port: Number(parsed.port) },
+          () => {
+            sock.write(
+              "GET http://[invalid HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n",
+            );
+          },
+        );
+        let data = "";
+        sock.on("data", (chunk) => {
+          data += chunk.toString("utf8");
+        });
+        sock.on("end", () => resolve(data));
+        sock.on("error", reject);
+      });
+      expect(rawResponse.startsWith("HTTP/1.1 400")).toBe(true);
+
+      // Listener is still healthy and serves a subsequent signed GET normally.
+      const key = "captures/wt-1/4/after-malformed.txt";
+      await Effect.runPromise(blobs.put(key, Buffer.from("still-alive")));
+      const getUrl = await Effect.runPromise(
+        signer.signUrl({ method: "GET", key, ttlSeconds: 120 }),
+      );
+      const res = await fetch(getUrl);
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe("still-alive");
     });
   });
 });

@@ -1,12 +1,18 @@
 import { PgClient } from "@effect/sql-pg";
 import { OrganizationId, ProjectId, SessionId } from "@mend/domain";
 import { and, eq, isNull } from "drizzle-orm";
-import { DateTime, Effect, Layer, Schema } from "effect";
+import { Clock, DateTime, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../client.ts";
 import { type MendPointer, tryNotifyEvent } from "../events.ts";
-import { agentSessions, agentTurns, deviceTokens, projects } from "../schema/workbench.ts";
+import {
+  agentSessions,
+  agentTurns,
+  deviceTokens,
+  nodeRevocations,
+  projects,
+} from "../schema/workbench.ts";
 import { cancelOpenTurnRows } from "./agent-conversation.ts";
 import { disableOwnerSharedControl } from "./agent-sessions.ts";
 import { DevicesRepo } from "./devices.ts";
@@ -22,6 +28,7 @@ export const MemberRevocation = Schema.Struct({
   organizationId: OrganizationId,
   userId: Schema.String,
   revocationId: Schema.NullOr(Schema.String),
+  nodeRevocationId: Schema.String.pipe(Schema.withDecodingDefaultKey(Effect.succeed(""))),
   requestedAt: Schema.Date,
   unshared: Schema.Array(Schema.Struct({ id: SessionId, projectId: ProjectId })),
   /** Other people's sessions where the member's ask or grant of shared control ended. */
@@ -74,6 +81,7 @@ export class MemberRevocationsRepo extends Context.Service<
           .transaction((tx) =>
             Effect.gen(function* () {
               const revocationId = crypto.randomUUID();
+              const nodeRevocationId = crypto.randomUUID();
               const requestedAt = yield* DateTime.nowAsDate;
               const linkedSlackFacts = (yield* slackLinks.listForUser(input.userId)).filter(
                 (link) => link.organizationId === input.organizationId,
@@ -83,6 +91,30 @@ export class MemberRevocationsRepo extends Context.Service<
                 actorUserId: input.actorUserId,
                 leaseMs: input.revocationLeaseMs,
               });
+              // Paired compute node revocation is owed for every org removal (ADR 0030 Section 3):
+              // org-scoped nodes always, plus unscoped nodes when this was their last org.
+              const nodeOwed = {
+                id: nodeRevocationId,
+                lastOrganization: last,
+                actorUserId: input.actorUserId,
+                requestedAt,
+                attempts: 0,
+                nextAttemptAt: new Date((yield* Clock.currentTimeMillis) + input.revocationLeaseMs),
+                outstanding: null,
+                lastError: null,
+              };
+              yield* tx
+                .insert(nodeRevocations)
+                .values({
+                  userId: input.userId,
+                  organizationId: input.organizationId,
+                  ...nodeOwed,
+                })
+                .onConflictDoUpdate({
+                  target: [nodeRevocations.userId, nodeRevocations.organizationId],
+                  set: nodeOwed,
+                })
+                .pipe(Effect.orDie);
               if (last) {
                 yield* users.deactivate(input.userId);
                 yield* users.revokeAuthSessions(input.userId);
@@ -145,6 +177,7 @@ export class MemberRevocationsRepo extends Context.Service<
                 organizationId: input.organizationId,
                 userId: input.userId,
                 revocationId: last ? revocationId : null,
+                nodeRevocationId,
                 requestedAt,
                 unshared,
                 released,

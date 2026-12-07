@@ -1,6 +1,9 @@
+import { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+
 import { requestOpened } from "@mend/network/http-observation";
 import { SealantEnv } from "@mend/sealant";
-import { Effect, Fiber, Layer, Queue, Result } from "effect";
+import { Context, Effect, Fiber, Layer, Queue, Result, Stream } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 import { Socket } from "effect/socket";
 import { WebSocket } from "ws";
@@ -8,17 +11,53 @@ import { WebSocket } from "ws";
 /** Pairing code exchange body cap (ADR 0030): a tiny JSON payload carrying the single-use code. */
 export const NODE_EXCHANGE_MAX_BODY_BYTES = 4096;
 
+/**
+ * Maximum WebSocket frame size for the paired-node transport (`NODE_FRAME_HEADER_BYTES +
+ * NODE_MAX_FRAME_PAYLOAD_BYTES` = 8 + 4 MiB in Sealant's node protocol).
+ */
+export const NODE_WS_MAX_FRAME_BYTES = 4 * 1024 * 1024 + 8;
+
 /** Strict OCI image digest format accepted by the node image pull proxy. */
 export const NODE_IMAGE_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
 
 /** Required WebSocket subprotocol negotiated by `mend node up` and Sealant's `NodeWssHub`. */
 export const NODE_WS_SUBPROTOCOL = "sealant.node.v1";
 
-const UPSTREAM_HANDSHAKE_TIMEOUT_MS = 10_000;
-const UPSTREAM_EXCHANGE_TIMEOUT_MS = 15_000;
-const UPSTREAM_IMAGE_TIMEOUT_MS = 60_000;
+/** RFC 6455 §5.5.2: an unmasked server ping frame with empty payload. */
+const WS_PING_FRAME = Uint8Array.of(0x89, 0x00);
+
 const UPSTREAM_QUEUE_CAPACITY = 256;
 const UPSTREAM_BACKPRESSURE_HIGH_WATER = 1024 * 1024;
+
+/** Timeouts and buffer bounds for the node HTTP/WS proxy; override in tests for fast runs. */
+export interface NodeTransportTimingConfig {
+  readonly handshakeTimeoutMs: number;
+  readonly exchangeTimeoutMs: number;
+  readonly imageHeaderTimeoutMs: number;
+  readonly imageIdleTimeoutMs: number;
+  readonly wsPingEveryMs: number;
+  readonly wsMaxMissedPings: number;
+  readonly downstreamHighWaterBytes: number;
+  readonly downstreamMaxBufferedBytes: number;
+  readonly downstreamStallTimeoutMs: number;
+}
+
+export const DEFAULT_NODE_TRANSPORT_TIMING: NodeTransportTimingConfig = {
+  handshakeTimeoutMs: 10_000,
+  exchangeTimeoutMs: 15_000,
+  imageHeaderTimeoutMs: 30_000,
+  imageIdleTimeoutMs: 60_000,
+  wsPingEveryMs: 15_000,
+  wsMaxMissedPings: 2,
+  downstreamHighWaterBytes: 1024 * 1024,
+  downstreamMaxBufferedBytes: 4 * 1024 * 1024,
+  downstreamStallTimeoutMs: 30_000,
+};
+
+export const NodeTransportTiming: Context.Reference<NodeTransportTimingConfig> =
+  Context.Reference<NodeTransportTimingConfig>("@mend/api-server/NodeTransportTiming", {
+    defaultValue: () => DEFAULT_NODE_TRANSPORT_TIMING,
+  });
 
 const stripTrailingSlash = (url: string): string => url.replace(/\/+$/, "");
 
@@ -66,8 +105,12 @@ export const normalizeProxyCloseCode = (code: number): number => {
   return 1011;
 };
 
+/** Underlying Node TCP socket of an upgraded HTTP request (for ping/pong liveness and backpressure). */
+const upgradedSocketOf = (request: HttpServerRequest.HttpServerRequest): Duplex | null =>
+  request.source instanceof IncomingMessage ? request.source.socket : null;
+
 type UpstreamEvent =
-  | { readonly _tag: "frame"; readonly data: string | Uint8Array }
+  | { readonly _tag: "frame"; readonly data: string | Uint8Array; readonly bytes: number }
   | { readonly _tag: "close"; readonly code: number; readonly reason: string };
 
 type DialUpstreamResult =
@@ -77,6 +120,7 @@ type DialUpstreamResult =
 const dialUpstreamNodeWs = (
   url: string,
   authorization: string,
+  handshakeTimeoutMs: number,
 ): Effect.Effect<DialUpstreamResult> =>
   Effect.callback<DialUpstreamResult>((resume) => {
     let settled = false;
@@ -88,7 +132,8 @@ const dialUpstreamNodeWs = (
 
     const ws = new WebSocket(url, [NODE_WS_SUBPROTOCOL], {
       headers: { authorization },
-      handshakeTimeout: UPSTREAM_HANDSHAKE_TIMEOUT_MS,
+      handshakeTimeout: handshakeTimeoutMs,
+      maxPayload: NODE_WS_MAX_FRAME_BYTES,
     });
 
     ws.once("open", () => {
@@ -143,6 +188,10 @@ const dialUpstreamNodeWs = (
     });
   });
 
+/**
+ * Read a request body incrementally, enforcing `maxBytes` as each chunk arrives so an oversized
+ * chunked request is aborted immediately without buffering up to the server-wide body limit.
+ */
 const readBoundedBody = (
   request: HttpServerRequest.HttpServerRequest,
   maxBytes: number,
@@ -156,23 +205,208 @@ const readBoundedBody = (
       }
       if (declared > maxBytes) return "too-large" as const;
     }
-    const bytes = yield* request.arrayBuffer.pipe(
-      Effect.map((buf) => new Uint8Array(buf)),
-      Effect.catch(() => Effect.succeed("read-error" as const)),
+
+    if (request.source instanceof IncomingMessage) {
+      const incoming = request.source;
+      return yield* Effect.callback<Uint8Array | "too-large" | "read-error">((resume) => {
+        const chunks: Array<Buffer> = [];
+        let totalBytes = 0;
+        let settled = false;
+
+        const finish = (outcome: Uint8Array | "too-large" | "read-error") => {
+          if (settled) return;
+          settled = true;
+          incoming.off("data", onData);
+          incoming.off("end", onEnd);
+          incoming.off("error", onError);
+          incoming.off("aborted", onError);
+          resume(Effect.succeed(outcome));
+        };
+
+        const onData = (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.byteLength;
+          if (totalBytes > maxBytes) {
+            // Pause without destroying the socket so the 413 response can still be written.
+            incoming.pause();
+            finish("too-large");
+            return;
+          }
+          chunks.push(buf);
+        };
+        const onEnd = () => {
+          const merged = Buffer.concat(chunks, totalBytes);
+          finish(new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength));
+        };
+        const onError = () => finish("read-error");
+
+        incoming.on("data", onData);
+        incoming.once("end", onEnd);
+        incoming.once("error", onError);
+        incoming.once("aborted", onError);
+
+        return Effect.sync(() => {
+          if (!settled) {
+            settled = true;
+            incoming.off("data", onData);
+            incoming.off("end", onEnd);
+            incoming.off("error", onError);
+            incoming.off("aborted", onError);
+          }
+        });
+      });
+    }
+
+    const chunks: Array<Uint8Array> = [];
+    let totalBytes = 0;
+    const readResult = yield* Stream.runForEach(request.stream, (chunk) =>
+      Effect.suspend(() => {
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          return Effect.fail("too-large" as const);
+        }
+        chunks.push(chunk);
+        return Effect.void;
+      }),
+    ).pipe(
+      Effect.mapError((error) =>
+        error === "too-large" ? ("too-large" as const) : ("read-error" as const),
+      ),
+      Effect.result,
     );
-    if (bytes === "read-error") return "read-error" as const;
-    if (bytes.byteLength > maxBytes) return "too-large" as const;
-    return bytes;
+
+    if (Result.isFailure(readResult)) {
+      return readResult.failure;
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  });
+
+/**
+ * Wrap a fetched `ReadableStream` with a per-chunk idle timeout so a long, steadily progressing
+ * image pull completes while a stalled upstream aborts cleanly (destroying the downstream socket
+ * rather than letting Node's error handler emit a deceptive clean chunked EOF).
+ */
+const withIdleStreamTimeout = (
+  body: ReadableStream<Uint8Array>,
+  controller: AbortController,
+  idleTimeoutMs: number,
+  downstreamSocket: Duplex | null,
+): ReadableStream<Uint8Array> => {
+  const reader = body.getReader();
+  let activeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearIdleTimer = () => {
+    if (activeTimer !== null) {
+      clearTimeout(activeTimer);
+      activeTimer = null;
+    }
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(ctrl) {
+      activeTimer = setTimeout(() => {
+        activeTimer = null;
+        controller.abort(new Error(`image pull stalled for ${idleTimeoutMs}ms`));
+      }, idleTimeoutMs);
+      try {
+        const next = await reader.read();
+        clearIdleTimer();
+        if (next.done) {
+          ctrl.close();
+          return;
+        }
+        ctrl.enqueue(next.value);
+      } catch (error) {
+        clearIdleTimer();
+        if (downstreamSocket !== null && !downstreamSocket.destroyed) {
+          downstreamSocket.destroy(error instanceof Error ? error : new Error(String(error)));
+        }
+        ctrl.error(error);
+      }
+    },
+    async cancel(reason) {
+      clearIdleTimer();
+      controller.abort(reason);
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+};
+
+/** Wait for a Node Duplex send buffer to drain below `highWaterBytes`, bounded by `timeoutMs`. */
+const awaitDownstreamDrain = (
+  tcp: Duplex,
+  highWaterBytes: number,
+  maxBufferedBytes: number,
+  timeoutMs: number,
+): Effect.Effect<"drained" | "stalled"> =>
+  Effect.callback<"drained" | "stalled">((resume) => {
+    if (tcp.destroyed || !tcp.writable || tcp.writableLength > maxBufferedBytes) {
+      resume(Effect.succeed("stalled"));
+      return Effect.void;
+    }
+    if (tcp.writableLength <= highWaterBytes) {
+      resume(Effect.succeed("drained"));
+      return Effect.void;
+    }
+
+    let settled = false;
+    const finish = (outcome: "drained" | "stalled") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(stallTimer);
+      clearInterval(checkInterval);
+      tcp.off("drain", onDrain);
+      tcp.off("close", onClosed);
+      tcp.off("error", onClosed);
+      resume(Effect.succeed(outcome));
+    };
+
+    const onDrain = () => {
+      if (tcp.writableLength <= highWaterBytes) finish("drained");
+    };
+    const onClosed = () => finish("stalled");
+    const stallTimer = setTimeout(() => finish("stalled"), timeoutMs);
+    // Node only emits `drain` when a write returned `false`; poll lightly in case `ws.send`
+    // buffered below Node's internal highWaterMark while above our proxy high-water mark.
+    const checkInterval = setInterval(() => {
+      if (tcp.destroyed || !tcp.writable || tcp.writableLength > maxBufferedBytes) {
+        finish("stalled");
+      } else if (tcp.writableLength <= highWaterBytes) {
+        finish("drained");
+      }
+    }, 10);
+
+    tcp.on("drain", onDrain);
+    tcp.once("close", onClosed);
+    tcp.once("error", onClosed);
+
+    return Effect.sync(() => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(stallTimer);
+        clearInterval(checkInterval);
+        tcp.off("drain", onDrain);
+        tcp.off("close", onClosed);
+        tcp.off("error", onClosed);
+      }
+    });
   });
 
 /**
  * Unauthenticated / node-token-authenticated HTTP pass-through routes to Sealant's node control
  * plane (`ADR 0030`):
  *
- * - `POST /api/nodes/pairings/exchange`: single-use pairing code exchange (4 KiB body cap, zero
- *   service key or caller credentials forwarded).
+ * - `POST /api/nodes/pairings/exchange`: single-use pairing code exchange (4 KiB incremental body
+ *   cap, zero service key or caller credentials forwarded).
  * - `GET /api/nodes/images/:digest/manifest` and `GET /api/nodes/images/:digest/archive`:
- *   authenticated OCI image pull proxy forwarding ONLY the node's `Authorization: Bearer` token.
+ *   authenticated OCI image pull proxy forwarding ONLY the node's `Authorization: Bearer` token,
+ *   with separate header-setup and per-chunk idle timeouts.
  *
  * Neither route EVER forwards `SealantEnv.serviceKey` — Sealant enforces node token identity
  * directly.
@@ -184,11 +418,12 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
 
     yield* router.add("POST", "/api/nodes/pairings/exchange", (request) =>
       Effect.gen(function* () {
+        const timing = yield* NodeTransportTiming;
         const body = yield* readBoundedBody(request, NODE_EXCHANGE_MAX_BODY_BYTES);
         if (body === "too-large") {
           return HttpServerResponse.jsonUnsafe(
             { message: `Pairing exchange payload exceeds ${NODE_EXCHANGE_MAX_BODY_BYTES} bytes.` },
-            { status: 413 },
+            { status: 413, headers: { connection: "close" } },
           );
         }
         if (body === "read-error") {
@@ -204,7 +439,7 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
               method: "POST",
               headers: { "content-type": "application/json" },
               body: Buffer.from(body),
-              signal: AbortSignal.timeout(UPSTREAM_EXCHANGE_TIMEOUT_MS),
+              signal: AbortSignal.timeout(timing.exchangeTimeoutMs),
             }),
           catch: (cause) => cause,
         }).pipe(Effect.result);
@@ -241,6 +476,7 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
     const registerImageRoute = (kind: "manifest" | "archive") =>
       router.add("GET", `/api/nodes/images/:digest/${kind}`, (request) =>
         Effect.gen(function* () {
+          const timing = yield* NodeTransportTiming;
           const authorization = bearerAuthorizationOf(request.headers["authorization"]);
           if (authorization === null) {
             return HttpServerResponse.jsonUnsafe(
@@ -261,15 +497,20 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
             );
           }
 
+          const controller = new AbortController();
+          const headerTimer = setTimeout(() => {
+            controller.abort(new Error(`image ${kind} header timeout`));
+          }, timing.imageHeaderTimeoutMs);
+
           const upstream = yield* Effect.tryPromise({
             try: () =>
               fetch(`${baseUrl}/v1/nodes/images/${encodeURIComponent(digest)}/${kind}`, {
                 method: "GET",
                 headers: { authorization },
-                signal: AbortSignal.timeout(UPSTREAM_IMAGE_TIMEOUT_MS),
+                signal: controller.signal,
               }),
             catch: (cause) => cause,
-          }).pipe(Effect.result);
+          }).pipe(Effect.ensuring(Effect.sync(() => clearTimeout(headerTimer))), Effect.result);
 
           if (Result.isFailure(upstream)) {
             return HttpServerResponse.jsonUnsafe(
@@ -287,8 +528,18 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
           headers.set("cache-control", "private, no-store");
           headers.set("x-content-type-options", "nosniff");
 
+          const body =
+            res.body === null
+              ? null
+              : withIdleStreamTimeout(
+                  res.body,
+                  controller,
+                  timing.imageIdleTimeoutMs,
+                  upgradedSocketOf(request),
+                );
+
           return HttpServerResponse.fromWeb(
-            new Response(res.body, {
+            new Response(body, {
               status: res.status,
               headers,
             }),
@@ -306,7 +557,8 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
  * Mounted inside `WebSocketRoutes` under `upgradeRequired`. Forwards ONLY the node's
  * `Authorization: Bearer` header and `Sec-WebSocket-Protocol: sealant.node.v1` (NEVER
  * `SealantEnv.serviceKey`), preserves close codes (including `4001` revocation and `1012`
- * replacement), and drains queued upstream frames in order before closing.
+ * replacement), enforces the 4 MiB + 8B protocol frame cap, monitors downstream ping/pong
+ * liveness so sleeping laptops go offline promptly, and bounds downstream buffered bytes.
  */
 export const NodeWsProxyRoutes = HttpRouter.use((router) =>
   Effect.gen(function* () {
@@ -315,6 +567,7 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
 
     yield* router.add("GET", "/api/nodes/connect", (request) =>
       Effect.gen(function* () {
+        const timing = yield* NodeTransportTiming;
         const authorization = bearerAuthorizationOf(request.headers["authorization"]);
         if (authorization === null) {
           return HttpServerResponse.jsonUnsafe(
@@ -330,7 +583,12 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
           );
         }
 
-        const dialed = yield* dialUpstreamNodeWs(upstreamWsUrl, authorization);
+        const tcp = upgradedSocketOf(request);
+        const dialed = yield* dialUpstreamNodeWs(
+          upstreamWsUrl,
+          authorization,
+          timing.handshakeTimeoutMs,
+        );
         if (!dialed.ok) {
           return HttpServerResponse.text(dialed.message, { status: dialed.status });
         }
@@ -354,7 +612,9 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
             const fromUpstream = yield* Queue.bounded<UpstreamEvent>(UPSTREAM_QUEUE_CAPACITY);
             let upstreamEnded = false;
             let scopeClosed = false;
+            let downstreamBackpressured = false;
             const pendingOverflow: Array<UpstreamEvent> = [];
+            let pendingOverflowBytes = 0;
             let pumpingOverflow = false;
             let drainImmediate: ReturnType<typeof setImmediate> | null = null;
             let drainTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -367,6 +627,17 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
               if (drainTimeout !== null) {
                 clearTimeout(drainTimeout);
                 drainTimeout = null;
+              }
+            };
+
+            const maybeResumeUpstream = () => {
+              if (
+                !scopeClosed &&
+                !downstreamBackpressured &&
+                pendingOverflow.length === 0 &&
+                upstream.readyState === WebSocket.OPEN
+              ) {
+                upstream.resume();
               }
             };
 
@@ -386,25 +657,37 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
                     return;
                   }
                   pendingOverflow.shift();
+                  if (head._tag === "frame") pendingOverflowBytes -= head.bytes;
                 }
                 pumpingOverflow = false;
-                if (!scopeClosed && upstream.readyState === WebSocket.OPEN) {
-                  upstream.resume();
-                }
+                maybeResumeUpstream();
               });
             };
 
             const pushToQueue = (event: UpstreamEvent) => {
               if (scopeClosed) return;
-              if (pendingOverflow.length === 0 && Queue.offerUnsafe(fromUpstream, event)) {
+              if (
+                !downstreamBackpressured &&
+                pendingOverflow.length === 0 &&
+                Queue.offerUnsafe(fromUpstream, event)
+              ) {
                 return;
               }
               pendingOverflow.push(event);
+              if (event._tag === "frame") pendingOverflowBytes += event.bytes;
               if (
-                pendingOverflow.length >= UPSTREAM_QUEUE_CAPACITY &&
+                (pendingOverflow.length >= UPSTREAM_QUEUE_CAPACITY ||
+                  pendingOverflowBytes >= timing.downstreamHighWaterBytes ||
+                  downstreamBackpressured) &&
                 upstream.readyState === WebSocket.OPEN
               ) {
                 upstream.pause();
+              }
+              if (pendingOverflowBytes > timing.downstreamMaxBufferedBytes * 2) {
+                upstreamEnded = true;
+                upstream.close(1008, "downstream buffer exceeded");
+                if (tcp !== null && !tcp.destroyed) tcp.destroy();
+                return;
               }
               if (!pumpingOverflow) {
                 pumpingOverflow = true;
@@ -424,6 +707,7 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
                 data: isBinary
                   ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
                   : buf.toString("utf8"),
+                bytes: buf.byteLength,
               });
             };
 
@@ -456,10 +740,39 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
               }),
             );
 
+            // Track any inbound byte from the downstream node (frames and RFC 6455 pongs alike).
+            let heardFromClient = false;
+            const onClientData = () => {
+              heardFromClient = true;
+            };
+            if (tcp !== null) {
+              tcp.on("data", onClientData);
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => void tcp.off("data", onClientData)),
+              );
+            }
+
             const socket = yield* request.upgrade;
             const { write } = yield* socket.writer;
             const { pull } = yield* socket.reader;
             yield* requestOpened(101);
+
+            const closeBoth = (code: number, reason: string) =>
+              Effect.gen(function* () {
+                if (
+                  upstream.readyState === WebSocket.OPEN ||
+                  upstream.readyState === WebSocket.CONNECTING
+                ) {
+                  upstream.close(code, reason);
+                }
+                yield* write(new Socket.CloseEvent(code, reason)).pipe(
+                  Effect.ignore({
+                    log: "Debug",
+                    message: "node ws proxy: client close write failed; skipped",
+                  }),
+                );
+                if (tcp !== null && !tcp.destroyed) tcp.destroy();
+              });
 
             const upstreamToClient = yield* Effect.forkScoped(
               Effect.gen(function* () {
@@ -473,6 +786,22 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
                       }),
                     );
                     return;
+                  }
+                  if (tcp !== null && tcp.writableLength > timing.downstreamHighWaterBytes) {
+                    downstreamBackpressured = true;
+                    if (upstream.readyState === WebSocket.OPEN) upstream.pause();
+                    const drained = yield* awaitDownstreamDrain(
+                      tcp,
+                      timing.downstreamHighWaterBytes,
+                      timing.downstreamMaxBufferedBytes,
+                      timing.downstreamStallTimeoutMs,
+                    );
+                    if (drained === "stalled") {
+                      yield* closeBoth(1001, "downstream client stalled");
+                      return;
+                    }
+                    downstreamBackpressured = false;
+                    maybeResumeUpstream();
                   }
                   yield* write(event.data);
                 }
@@ -489,6 +818,14 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
                 for (;;) {
                   const pulled = yield* pull;
                   for (const frame of pulled) {
+                    const frameBytes =
+                      typeof frame === "string"
+                        ? Buffer.byteLength(frame, "utf8")
+                        : frame.byteLength;
+                    if (frameBytes > NODE_WS_MAX_FRAME_BYTES) {
+                      yield* closeBoth(1009, "frame exceeds 4 MiB limit");
+                      return;
+                    }
                     if (upstream.readyState !== WebSocket.OPEN) return;
                     if (upstream.bufferedAmount > UPSTREAM_BACKPRESSURE_HIGH_WATER) {
                       yield* Effect.sleep("10 millis");
@@ -520,8 +857,34 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
               ),
             );
 
-            // End when either direction finishes; the scope finalizer cleans up the other.
-            yield* Effect.raceFirst(Fiber.join(upstreamToClient), Fiber.join(clientToUpstream));
+            const downstreamLiveness = yield* Effect.forkScoped(
+              tcp === null
+                ? Effect.never
+                : Effect.gen(function* () {
+                    for (let missed = 0; missed < timing.wsMaxMissedPings; ) {
+                      yield* Effect.sleep(`${timing.wsPingEveryMs} millis`);
+                      if (heardFromClient) {
+                        heardFromClient = false;
+                        missed = 0;
+                      } else {
+                        missed += 1;
+                        if (missed >= timing.wsMaxMissedPings) break;
+                      }
+                      if (!tcp.destroyed && tcp.writable) {
+                        tcp.write(WS_PING_FRAME);
+                      } else {
+                        break;
+                      }
+                    }
+                    yield* closeBoth(1001, "node stopped answering");
+                  }),
+            );
+
+            // End when either pump finishes or the downstream node misses its liveness pings.
+            yield* Effect.raceFirst(
+              Effect.raceFirst(Fiber.join(upstreamToClient), Fiber.join(clientToUpstream)),
+              Fiber.join(downstreamLiveness),
+            );
           }),
         );
 
