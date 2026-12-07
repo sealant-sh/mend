@@ -33,6 +33,7 @@ import {
   type ReviewSlice,
   DiffDigest,
   reviewTargetExists,
+  type ReviewComment,
   ReviewCommentAnchor,
   reviewTargetFile,
 } from "@mend/domain/workbench";
@@ -43,6 +44,8 @@ import { Schema, Effect, Context, Duration, Option, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../../access.ts";
+import { embedRuns, narrowCheckpoint, narrowComment, narrowTour } from "../../embed-narrow.ts";
+import { CurrentEmbed } from "../../embed-scope.ts";
 import { parseReviewDiff, digestReviewPatch } from "../review-diff.ts";
 import { reviewThreads } from "../review-threads.ts";
 import { observationOf, readFailure } from "./shared.ts";
@@ -141,10 +144,12 @@ const openReviewResult = Effect.fn("SessionChanges.openReviewResult")(function* 
       : checkpointA.id === lastReview?.checkpoint.id
         ? "since-last-review"
         : "custom";
+  // An embed grant sees no other session's id or run on the worktree's chain (docs/adr/0031).
+  const embed = yield* CurrentEmbed;
   return new OpenReviewResult({
     slice,
-    checkpointA,
-    checkpointB,
+    checkpointA: embed === null ? checkpointA : narrowCheckpoint(checkpointA, embed),
+    checkpointB: embed === null ? checkpointB : narrowCheckpoint(checkpointB, embed),
     reused,
     range: { kind },
     lastReview:
@@ -225,6 +230,18 @@ const loadReviewContext = Effect.fnUntraced(function* (changeId: ChangeId, slice
     worktree: worktreePathOf(project.storePath, worktreeRow.directory),
   };
 });
+
+/**
+ * Comments as an embed grant may read them (docs/adr/0031): another session's agent answers,
+ * the session a comment went to and record links into its runs stay on the server.
+ */
+const narrowedForEmbed = (comments: ReadonlyArray<ReviewComment>) =>
+  Effect.gen(function* () {
+    const embed = yield* CurrentEmbed;
+    if (embed === null) return comments;
+    const runs = yield* embedRuns(embed);
+    return comments.map((comment) => narrowComment(comment, embed, runs));
+  });
 
 export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChanges", (handlers) =>
   handlers
@@ -498,11 +515,14 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
                   .map((fact) => fact.newPath ?? fact.oldPath ?? "")
                   .filter((path) => path !== "" && !inRange.has(path));
               });
+        const embed = yield* CurrentEmbed;
         return new ReviewDiffView({
           change: context.change,
           slice: context.slice,
-          checkpointA: context.checkpointA,
-          checkpointB: context.checkpointB,
+          checkpointA:
+            embed === null ? context.checkpointA : narrowCheckpoint(context.checkpointA, embed),
+          checkpointB:
+            embed === null ? context.checkpointB : narrowCheckpoint(context.checkpointB, embed),
           patch,
           files,
           anchorFiles,
@@ -675,7 +695,9 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
         const changes = yield* WorktreeChangesRepo;
         const tours = yield* ChangeToursRepo;
         yield* changes.byId(params.id).pipe(Effect.mapError(() => new NotFound({ id: params.id })));
-        return yield* tours.byChange(params.id);
+        const tour = yield* tours.byChange(params.id);
+        const embed = yield* CurrentEmbed;
+        return embed === null ? tour : narrowTour(tour, embed);
       }),
     )
     .handle("composeTour", ({ params }) =>
@@ -747,7 +769,8 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
         if (sliceId !== undefined && (slice === null || slice.changeId !== params.id)) {
           return yield* new NotFound({ id: sliceId });
         }
-        return yield* reviewThreads(change, slice).pipe(Effect.mapError(readFailure));
+        const threads = yield* reviewThreads(change, slice).pipe(Effect.mapError(readFailure));
+        return yield* narrowedForEmbed(threads);
       }),
     )
     .handle("reply", ({ params, payload }) =>
@@ -799,9 +822,11 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
           return yield* Effect.fail(new NotFound({ id: params.commentId }));
         }
         yield* comments.setState(params.commentId, payload.state);
-        return yield* comments
+        const updated = yield* comments
           .byId(params.commentId)
           .pipe(Effect.mapError(() => new NotFound({ id: params.commentId })));
+        const [narrowed = updated] = yield* narrowedForEmbed([updated]);
+        return narrowed;
       }),
     ),
 ).pipe(

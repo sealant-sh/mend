@@ -28,6 +28,12 @@ export interface DescribedPreview {
   readonly facts: ReadonlyArray<PreviewStatus>;
   readonly open: PreviewOpen;
   readonly boundTo: { readonly serviceId: ServiceId; readonly sessionId: SessionId } | null;
+  /**
+   * The session the preview's facts come from: its bound Service's, else the attempt its
+   * resolution names (starting, or the source of a dormant one); null when neither exists. An
+   * embed grant sees only previews of its own session, or of none (docs/adr/0031).
+   */
+  readonly sessionOf: SessionId | null;
 }
 
 export interface DescribedPreviews {
@@ -105,6 +111,7 @@ export const describeWorktreePreviews = (
             boundService === null
               ? null
               : { serviceId: boundService.id, sessionId: boundService.sessionId },
+          sessionOf: boundService?.sessionId ?? attempt?.sessionId ?? null,
         } satisfies DescribedPreview;
       }),
     );

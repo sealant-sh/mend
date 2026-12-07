@@ -52,6 +52,8 @@ import { Effect, DateTime, Duration } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { ProjectAccess } from "../../../access.ts";
+import { narrowDetail } from "../../../embed-narrow.ts";
+import { CurrentEmbed } from "../../../embed-scope.ts";
 import { sessionControlView, SessionSteering } from "../../../session-steering.ts";
 import {
   asLaunching,
@@ -391,7 +393,7 @@ export const detailHandler = HttpApiBuilder.handler(
             });
           }),
       );
-      return new SessionDetail({
+      const detail = new SessionDetail({
         session: asLaunching((yield* LaunchActions).launchUnderWay)(session),
         control: sessionControlView(
           session,
@@ -410,6 +412,9 @@ export const detailHandler = HttpApiBuilder.handler(
         preReleaseMemory: yield* (yield* SessionCreateActions).preReleaseMemory(session.worktreeId),
         launchAdmission: LAUNCH_ADMISSION,
       });
+      // An embed grant reads no other session of the worktree (docs/adr/0031).
+      const embed = yield* CurrentEmbed;
+      return embed === null ? detail : narrowDetail(detail, embed);
     }).pipe(
       // Clients poll this once a second while an agent starts; a read slower than that is
       // logged, to find what holds it while several workspaces start together.
