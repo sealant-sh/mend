@@ -25,6 +25,7 @@ import {
 } from "@mend/domain/workbench";
 import { SlackPreviewReads } from "@mend/jobs";
 import { DEFAULT_APP_URL, makePublicNetwork, NetworkConfig } from "@mend/network";
+import { readOnlyPreviewsOffLayer } from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -52,6 +53,7 @@ const read = (setup: PreviewSetup, previews: Layer.PartialEffectful<PreviewsRepo
               Layer.mock(ServiceObservationsRepo, {}),
               Layer.mock(ServicesRepo, {}),
               Layer.mock(SessionProcessesRepo, {}),
+              readOnlyPreviewsOffLayer,
               Layer.succeed(PreviewSetupConfig, { setup }),
               Layer.succeed(NetworkConfig, makePublicNetwork(DEFAULT_APP_URL, [])),
             ),
@@ -168,6 +170,7 @@ it("withholds Open from every worktree reader after an explicit stop, preserving
             Layer.provideMerge(
               Layer.mergeAll(
                 repos,
+                readOnlyPreviewsOffLayer,
                 Layer.succeed(PreviewSetupConfig, { setup: ON }),
                 Layer.succeed(NetworkConfig, makePublicNetwork(DEFAULT_APP_URL, [])),
               ),

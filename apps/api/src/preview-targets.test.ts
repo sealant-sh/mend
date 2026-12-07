@@ -7,6 +7,7 @@ import {
   ResourceRuntime,
   LaunchActions,
   ServiceActions,
+  readOnlyPreviewsOffLayer,
 } from "@mend/sessions";
 import { Effect, Exit, Layer } from "effect";
 import { SqlClient } from "effect/sql";
@@ -52,7 +53,9 @@ const run = <A, E>(
     effect.pipe(
       Effect.provide(
         PreviewTargets.layer.pipe(
-          Layer.provideMerge(Layer.mergeAll(repos, engine, ResourceRuntime.layerNone)),
+          Layer.provideMerge(
+            Layer.mergeAll(repos, engine, ResourceRuntime.layerNone, readOnlyPreviewsOffLayer),
+          ),
         ),
       ),
       Effect.scoped,

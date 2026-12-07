@@ -50,6 +50,37 @@ export interface WorkspaceEnforcement {
   readonly message: string | null;
 }
 
+/**
+ * Hook wired in `apps/api` to `ReadOnlyPreviews` so live policy updates and host/secret
+ * revocations also stop provisioning, active, and draining dedicated server preview workspaces
+ * (which do not have rows in `SessionListsRepo`). Defaults to a no-op for unit tests that do not
+ * run read-only server previews.
+ */
+export interface ReadOnlyPreviewAccessEnforcementShape {
+  readonly stopForWorktree: (
+    worktreeId: WorktreeId,
+  ) => Effect.Effect<ReadonlyArray<WorkspaceEnforcement>>;
+  /**
+   * Coordinates read-only server preview admission on `worktreeId` with Access policy updates so
+   * no new preview can be admitted under the old pin between teardown and `setAccessPolicy`.
+   */
+  readonly withWorktreePolicyLock?: <A, E, R>(
+    worktreeId: WorktreeId,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
+}
+
+export const ReadOnlyPreviewAccessEnforcement: Context.Reference<ReadOnlyPreviewAccessEnforcementShape> =
+  Context.Reference<ReadOnlyPreviewAccessEnforcementShape>(
+    "@mend/sessions/ReadOnlyPreviewAccessEnforcement",
+    {
+      defaultValue: () => ({
+        stopForWorktree: () => Effect.succeed([]),
+        withWorktreePolicyLock: (_worktreeId, effect) => effect,
+      }),
+    },
+  );
+
 /** What "Apply updated policy" did: the new pin, and each running workspace's answer. */
 export interface AppliedAccessPolicy {
   readonly pin: WorktreeAccessPolicyPin;
@@ -160,6 +191,7 @@ export class AccessPolicyEnforcement extends Context.Service<
       const doppler = yield* DopplerRepo;
       const projects = yield* ProjectsRepo;
       const store = yield* AccessPolicyStore;
+      const readOnlyPreviewAccess = yield* ReadOnlyPreviewAccessEnforcement;
 
       /** Each running workspace of a worktree, with the harnesses and people of its sessions. */
       const runningWorkspaces = (worktreeId: WorktreeId) =>
@@ -283,38 +315,53 @@ export class AccessPolicyEnforcement extends Context.Service<
         const pushes =
           launchNeedsNetworkPolicy(policy, brokered.secrets.length) ||
           launchNeedsNetworkPolicy(before, 0);
-        const running = pushes ? yield* runningWorkspaces(worktreeId) : new Map();
-        const workspaces = yield* Effect.forEach(
-          [...running.entries()],
-          ([workspaceId, who]) =>
-            applyTo(workspaceId, policy, worktree.projectId, who, brokered, mirrors),
-          { concurrency: 4 },
+        const withPolicyLock =
+          readOnlyPreviewAccess.withWorktreePolicyLock ??
+          (<A, E, R>(_id: WorktreeId, effect: Effect.Effect<A, E, R>) => effect);
+        return yield* withPolicyLock(
+          worktreeId,
+          Effect.gen(function* () {
+            const running = pushes ? yield* runningWorkspaces(worktreeId) : new Map();
+            const sessionWorkspaces = yield* Effect.forEach(
+              [...running.entries()],
+              ([workspaceId, who]) =>
+                applyTo(workspaceId, policy, worktree.projectId, who, brokered, mirrors),
+              { concurrency: 4 },
+            );
+            // Stop any provisioning, active, or draining read-only server previews (and retry any
+            // previously unconfirmed stops/fences) while holding the per-worktree policy lock so
+            // no preview can be admitted under the old pin before `setAccessPolicy` commits.
+            const previewWorkspaces = pushes
+              ? yield* readOnlyPreviewAccess.stopForWorktree(worktreeId)
+              : [];
+            const workspaces = [...sessionWorkspaces, ...previewWorkspaces];
+            // A running workspace whose egress proxy did not confirm the rules (refused, not answered,
+            // or no proxy runs and they would reach it only at its next start) keeps the worktree on its
+            // old pin: Mend never says a worktree holds rules a running workspace does not.
+            const refused = workspaces.filter((workspace) => workspace.enforcement !== "enforced");
+            if (refused.length > 0) {
+              return yield* new AccessPolicyApplyError({
+                message: `The worktree keeps the policy it had: ${refused
+                  .map((workspace) =>
+                    workspace.enforcement === "failed"
+                      ? `workspace ${workspace.workspaceId} did not take the new rules (${workspace.message ?? "no answer"})`
+                      : workspace.enforcement === "next-start"
+                        ? `workspace ${workspace.workspaceId} runs no egress proxy now, so it would take the new rules only when it starts again`
+                        : `workspace ${workspace.workspaceId}'s egress proxy has not confirmed the new rules`,
+                  )
+                  .join("; ")}. ${
+                  // A workspace with no proxy takes the rules only when it starts, and a session started
+                  // before the re-pin starts under the old ones: stop, apply, then start.
+                  refused.some((workspace) => workspace.enforcement === "next-start")
+                    ? "Stop the worktree's sessions, apply the updated policy, then start one."
+                    : "Try again once its workspace answers, or stop the worktree's sessions and apply the updated policy then."
+                }`,
+              });
+            }
+            yield* worktrees.setAccessPolicy(worktreeId, pin);
+            return { pin, workspaces };
+          }),
         );
-        // A running workspace whose egress proxy did not confirm the rules (refused, not answered,
-        // or no proxy runs and they would reach it only at its next start) keeps the worktree on its
-        // old pin: Mend never says a worktree holds rules a running workspace does not.
-        const refused = workspaces.filter((workspace) => workspace.enforcement !== "enforced");
-        if (refused.length > 0) {
-          return yield* new AccessPolicyApplyError({
-            message: `The worktree keeps the policy it had: ${refused
-              .map((workspace) =>
-                workspace.enforcement === "failed"
-                  ? `workspace ${workspace.workspaceId} did not take the new rules (${workspace.message ?? "no answer"})`
-                  : workspace.enforcement === "next-start"
-                    ? `workspace ${workspace.workspaceId} runs no egress proxy now, so it would take the new rules only when it starts again`
-                    : `workspace ${workspace.workspaceId}'s egress proxy has not confirmed the new rules`,
-              )
-              .join("; ")}. ${
-              // A workspace with no proxy takes the rules only when it starts, and a session started
-              // before the re-pin starts under the old ones: stop, apply, then start.
-              refused.some((workspace) => workspace.enforcement === "next-start")
-                ? "Stop the worktree's sessions, apply the updated policy, then start one."
-                : "Try again once its workspace answers, or stop the worktree's sessions and apply the updated policy then."
-            }`,
-          });
-        }
-        yield* worktrees.setAccessPolicy(worktreeId, pin);
-        return { pin, workspaces };
       });
 
       const fanOutRevocation = Effect.fnUntraced(function* (revocation: AccessRevocation) {
@@ -348,6 +395,8 @@ export class AccessPolicyEnforcement extends Context.Service<
             );
             results.push(result);
           }
+          const previewResults = yield* readOnlyPreviewAccess.stopForWorktree(worktree.worktreeId);
+          results.push(...previewResults);
         }
         return results;
       });

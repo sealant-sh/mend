@@ -5,7 +5,13 @@ import { Auth } from "@mend/auth";
 import { type TicketCredential, EventBus } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ForwardSessionOwner } from "@mend/sealant";
-import { ResourceRuntime, WorkspaceCaller, LaunchActions, ServiceActions } from "@mend/sessions";
+import {
+  ResourceRuntime,
+  WorkspaceCaller,
+  LaunchActions,
+  ServiceActions,
+  readOnlyPreviewsOffLayer,
+} from "@mend/sessions";
 import { Effect, Layer, Option } from "effect";
 import { HttpRouter } from "effect/http";
 import { SqlClient } from "effect/sql";
@@ -118,6 +124,7 @@ describe.skipIf(postgres.skip)("the API's HTTP tier with previews on", () => {
       Layer.provide(
         Layer.mergeAll(
           ResourceRuntime.layerNone,
+          readOnlyPreviewsOffLayer,
           authFor(credentials),
           lendingToEveryone,
           forwards.layer,

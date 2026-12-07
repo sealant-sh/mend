@@ -20,6 +20,8 @@ export interface ShellSession {
   readonly sharedControlEnabledAt: Date | null;
   /** The people its owner gave shared control to, one by one (docs/adr/0026, decision 7). */
   readonly sharedControlUserIds: ReadonlyArray<string>;
+  /** Paired compute node id when the session runs on a paired PC; null on server compute. */
+  readonly executorNodeId?: string | null;
   /** Its processes, once read; null until then (or when reading them failed). */
   readonly processes: ReadonlyArray<SessionProcessDto> | null;
 }

@@ -358,5 +358,8 @@ export const MEND_API_ROUTE_TEMPLATES: ReadonlyArray<string> = [
   "/api/worktrees/:id/previews",
   "/api/worktrees/:id/pull",
   "/api/worktrees/:id/raw",
+  "/api/worktrees/:id/server-preview/refresh",
+  "/api/worktrees/:id/server-preview/start",
+  "/api/worktrees/:id/server-preview/stop",
   "/api/worktrees/:id/sessions",
 ];

@@ -123,3 +123,23 @@ export interface StandbyScope {
   /** The plan for the platform the executor names, when it names one. */
   readonly plan: (platform: string | undefined) => Effect.Effect<StandbyPlan, unknown>;
 }
+
+/**
+ * The capture routes for a dedicated read-only server preview workspace (ADR 0030 §6, SLNT-1586).
+ * `plan.get` returns the worktree's head capture under a synthetic read-only epoch without
+ * claiming or mutating `worktree_leases`; heartbeats succeed without touching leases; every write
+ * route (`upload.urls`, `upload.complete`, `capture.register`, `change.summary`) refuses with
+ * `403 read-only-preview`.
+ */
+export interface ReadOnlyPreviewScope {
+  readonly worktreeId: WorktreeId;
+  readonly projectId: ProjectId;
+  readonly executorId: string;
+  readonly launchId: string;
+  /** Synthetic non-authoritative epoch returned in `plan.get`; never written to `worktree_leases`. */
+  readonly epoch: number;
+  /** Optional observer invoked when `plan.get` resolves the head capture to materialize. */
+  readonly onPlanned?: (
+    head: { readonly n: number; readonly captureId: string } | null,
+  ) => Effect.Effect<void>;
+}

@@ -24,6 +24,7 @@ import {
   Preview,
   PreviewBinding,
   PreviewStatus,
+  ReadOnlyServerPreviewStatus,
   Session,
   Worktree,
   WorktreeName,
@@ -287,6 +288,10 @@ export const WorktreePreview = Schema.Struct({
   boundTo: Schema.NullOr(Schema.Struct({ serviceId: ServiceId, sessionId: SessionId })).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
   ),
+  /** Active read-only server preview serving this preview from the latest capture (ADR 0030 §6). */
+  serverPreview: Schema.NullOr(ReadOnlyServerPreviewStatus).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
 });
 export type WorktreePreview = typeof WorktreePreview.Type;
 
@@ -321,6 +326,10 @@ export const WorktreePreviews = Schema.Struct({
    * A page on another of Mend's origins frames only while it is on this site too.
    */
   frameSite: Schema.NullOr(Schema.String).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+  /** All active read-only server previews currently serving this worktree (ADR 0030 §6). */
+  serverPreviews: Schema.Array(ReadOnlyServerPreviewStatus).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed([])),
+  ),
 });
 export type WorktreePreviews = typeof WorktreePreviews.Type;
 

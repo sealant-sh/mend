@@ -1,5 +1,5 @@
 import type { PreviewId, WorktreeId } from "@mend/domain";
-import type { PreviewStatus } from "@mend/domain/workbench";
+import type { PreviewStatus, ReadOnlyServerPreviewStatus } from "@mend/domain/workbench";
 import { useQuery } from "@tanstack/react-query";
 import { useSyncExternalStore } from "react";
 
@@ -23,6 +23,7 @@ export interface ServicePreview {
   readonly facts: ReadonlyArray<PreviewStatus>;
   readonly open: string | null;
   readonly inSiblingSession: boolean;
+  readonly serverPreview: ReadOnlyServerPreviewStatus | null;
 }
 
 export interface PlacedPreviews {
@@ -39,13 +40,14 @@ export const placePreviews = (
   const byService = new Map<string, ServicePreview>();
   const byName = new Map<string, ServicePreview>();
   const unplaced: Array<ServicePreview> = [];
-  for (const { preview, facts, open, boundTo } of read.previews) {
+  for (const { preview, facts, open, boundTo, serverPreview } of read.previews) {
     const shown: ServicePreview = {
       id: preview.id,
       serviceName: preview.serviceName,
       facts,
       open,
       inSiblingSession: boundTo !== null && boundTo.sessionId !== sessionId,
+      serverPreview: serverPreview ?? null,
     };
     if (boundTo !== null) {
       if (!shown.inSiblingSession && rows.serviceIds.has(boundTo.serviceId)) {

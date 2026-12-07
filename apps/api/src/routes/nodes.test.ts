@@ -160,6 +160,10 @@ describe("NodesHandlers", () => {
         nodes.set(nodeId, revoked);
         return Effect.succeed(new RevokedComputeNode({ node: revoked, disconnected: true }));
       },
+      listTunnels: () => Effect.succeed([]),
+      getTunnel: () => Effect.die("unused"),
+      rotateTunnelKeys: () => Effect.die("unused"),
+      closeTunnel: () => Effect.die("unused"),
     });
 
     const placementLayer = Layer.succeed(ComputePlacementRepo, {

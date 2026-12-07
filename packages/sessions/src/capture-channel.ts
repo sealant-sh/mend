@@ -15,9 +15,10 @@ import { makeChannelState } from "./capture-channel/channel-state.ts";
 import type { CaptureRouteError } from "./capture-channel/errors.ts";
 import { makePlanGet } from "./capture-channel/plan-get.ts";
 import { CaptureUploadPolicy } from "./capture-channel/policy.ts";
+import { makeReadOnlyPreviewApi } from "./capture-channel/read-only-preview.ts";
 import { makeRegisterEvents } from "./capture-channel/register-events.ts";
 import { makeRegister } from "./capture-channel/register.ts";
-import type { CaptureScope, StandbyScope } from "./capture-channel/scopes.ts";
+import type { CaptureScope, ReadOnlyPreviewScope, StandbyScope } from "./capture-channel/scopes.ts";
 import { makeSealJobs } from "./capture-channel/seal-jobs.ts";
 import { type ChannelDeps, makeSessionContext } from "./capture-channel/session-context.ts";
 import { makeStandbyApi } from "./capture-channel/standby.ts";
@@ -94,6 +95,7 @@ export {
   PLAN_WAITING_PREFIX,
   planBlockedWords,
   planWaitingWords,
+  type ReadOnlyPreviewScope,
   type StandbyPlan,
   type StandbyScope,
   UNEXPLAINED_CHECKS_BOUND,
@@ -179,7 +181,9 @@ const make: Effect.Effect<
   return CaptureChannel.of({
     apiFor,
     standbyApiFor: (scope) => makeStandbyApi(channel, scope),
+    readOnlyPreviewApiFor: (scope) => makeReadOnlyPreviewApi(channel, scope),
     awaitRegister: events.awaitRegister,
+    subscribeRegister: events.subscribe,
     publish: events.publish,
   });
 });
@@ -197,11 +201,14 @@ export class CaptureChannel extends Context.Service<
   {
     readonly apiFor: (scope: CaptureScope) => SessionCaptureApi;
     readonly standbyApiFor: (scope: StandbyScope) => SessionCaptureApi;
+    readonly readOnlyPreviewApiFor: (scope: ReadOnlyPreviewScope) => SessionCaptureApi;
     readonly awaitRegister: (
       worktreeId: WorktreeId,
       accept: (row: CaptureRow) => boolean,
       timeout: Duration.Duration,
     ) => Effect.Effect<CaptureRow | null>;
+    /** Subscribe to all newly registered captures across worktrees; returns an unsubscribe hook. */
+    readonly subscribeRegister: (listener: (row: CaptureRow) => void) => () => void;
     /** Tests and the reaper: wake listeners for a register that happened elsewhere. */
     readonly publish: (row: CaptureRow) => void;
   }

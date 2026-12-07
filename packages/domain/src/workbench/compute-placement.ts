@@ -55,6 +55,39 @@ export class RevokedComputeNode extends Schema.Class<RevokedComputeNode>("Revoke
   disconnected: Schema.Boolean,
 }) {}
 
+/** Safe metadata for one active paired-node WireGuard-over-WSS resource tunnel (ADR 0030 §4.B). */
+export class ComputeNodeTunnelStatus extends Schema.Class<ComputeNodeTunnelStatus>(
+  "ComputeNodeTunnelStatus",
+)({
+  runId: Schema.String,
+  nodeId: Schema.String,
+  ownerUserId: Schema.String,
+  streamId: Schema.Int,
+  keyGeneration: Schema.Int,
+  reachSubnet: Schema.String,
+  aliases: Schema.Array(Schema.String),
+  gatewayPublicKey: Schema.String,
+  clientPublicKey: Schema.String,
+  tunnelCidr: Schema.String,
+  gatewayIp: Schema.String,
+  clientIp: Schema.String,
+  dnsIp: Schema.String,
+  mtu: Schema.Int,
+  attached: Schema.Boolean,
+  createdAt: Timestamp,
+  rotatedAt: Schema.NullOr(Timestamp),
+}) {}
+
+/** Result of closing one paired-node WireGuard-over-WSS resource tunnel. */
+export class CloseComputeNodeTunnelResult extends Schema.Class<CloseComputeNodeTunnelResult>(
+  "CloseComputeNodeTunnelResult",
+)({
+  runId: Schema.String,
+  nodeId: Schema.String,
+  closed: Schema.Boolean,
+  pending: Schema.Boolean,
+}) {}
+
 /**
  * Where a session's workspace runs (ADR 0030):
  * - `server`: the Mend server's default compute.

@@ -1,13 +1,16 @@
 import {
+  BudgetExceeded,
   CurrentUser,
   MendApi,
   NotFound,
   PreviewNotOpenable,
   PreviewOpening,
   PreviewsUnavailable,
+  ServerPreviewRefused,
 } from "@mend/api-contracts";
 import { PreviewPreparationsRepo, PreviewsRepo } from "@mend/db";
 import { canManageProject } from "@mend/domain/workbench";
+import { ReadOnlyPreviews, type ReadOnlyPreviewError } from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
@@ -23,6 +26,28 @@ const NO_CREDENTIAL =
   "Opening a preview needs a sign-in or a paired device, and this request carried neither.";
 const LOOPBACK =
   "Previews on this Mend server are served at *.localhost, which only the Mend machine reaches. The operator can serve them on the tailnet or a domain (mend server setup --preview-tailnet or --preview-domain).";
+
+const mapServerPreviewError = (
+  worktreeId: string,
+  error: ReadOnlyPreviewError,
+): NotFound | PreviewsUnavailable | BudgetExceeded | ServerPreviewRefused => {
+  switch (error.code) {
+    case "worktree-not-found":
+    case "project-not-found":
+      return new NotFound({ id: worktreeId });
+    case "capture-unavailable":
+      return new PreviewsUnavailable({ message: error.message });
+    case "rate-limited":
+      return new BudgetExceeded({
+        budget: error.budget ?? "accountPreviewStartsPerMinute",
+        limit: error.limit ?? 4,
+        retryAfterSeconds: error.retryAfterSeconds ?? null,
+        message: error.message,
+      });
+    default:
+      return new ServerPreviewRefused({ message: error.message });
+  }
+};
 
 export const PreviewsHandlers = HttpApiBuilder.group(MendApi, "previews", (handlers) =>
   handlers
@@ -71,13 +96,14 @@ export const PreviewsHandlers = HttpApiBuilder.group(MendApi, "previews", (handl
           return yield* new PreviewNotOpenable({ reason: "no-credential", message: NO_CREDENTIAL });
         }
         const snapshot = yield* (yield* PreviewsRepo).gatewaySnapshot(params.id).pipe(Effect.orDie);
+        const serverResolution = (yield* ReadOnlyPreviews).resolutionOf(params.id);
         const preparation = yield* (yield* PreviewPreparationsRepo).latestForWorktree(
           view.preview.worktreeId,
         );
         const open = yield* readPreviewOpen(
           (yield* PreviewSetupConfig).setup,
           view,
-          snapshot?.resolution ?? null,
+          serverResolution ?? snapshot?.resolution ?? null,
           preparation,
         );
         if (open._tag === "Refused") {
@@ -101,6 +127,39 @@ export const PreviewsHandlers = HttpApiBuilder.group(MendApi, "previews", (handl
             }),
           );
         return new PreviewOpening({ url: previewExchangeUrl(issued, PREVIEW_ROOT) });
+      }),
+    )
+    .handle("startServerPreview", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const worktree = yield* (yield* ProjectAccess).worktree(params.id);
+        const caller = yield* CurrentUser;
+        return yield* (yield* ReadOnlyPreviews)
+          .start({
+            worktreeId: worktree.id,
+            serviceName: payload.serviceName,
+            ownerUserId: caller.user.id,
+            autoRefresh: payload.autoRefresh,
+          })
+          .pipe(Effect.mapError((error) => mapServerPreviewError(params.id, error)));
+      }),
+    )
+    .handle("refreshServerPreview", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const worktree = yield* (yield* ProjectAccess).worktree(params.id);
+        const caller = yield* CurrentUser;
+        return yield* (yield* ReadOnlyPreviews)
+          .refreshForWorktree(worktree.id, payload.serviceName, caller.user.id)
+          .pipe(Effect.mapError((error) => mapServerPreviewError(params.id, error)));
+      }),
+    )
+    .handle("stopServerPreview", ({ params, payload }) =>
+      Effect.gen(function* () {
+        const worktree = yield* (yield* ProjectAccess).worktree(params.id);
+        const stopped = yield* (yield* ReadOnlyPreviews).stopForWorktree(
+          worktree.id,
+          payload.serviceName,
+        );
+        return { stopped };
       }),
     ),
 ).pipe(

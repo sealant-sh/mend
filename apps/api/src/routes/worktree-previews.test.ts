@@ -120,13 +120,15 @@ describe("GET /worktrees/:id/previews", () => {
               facts: [],
               open: null,
               boundTo: { serviceId: target.service, sessionId: target.session },
+              serverPreview: null,
             },
-            { ...unbound, status: [], facts: [], open: null, boundTo: null },
+            { ...unbound, status: [], facts: [], open: null, boundTo: null, serverPreview: null },
           ],
           unprepared: null,
           starting: false,
           routing: null,
           frameSite: null,
+          serverPreviews: [],
         });
       }
       expect(seen).toEqual([target.worktree, target.worktree]);
@@ -215,6 +217,7 @@ describe("GET /worktrees/:id/previews", () => {
         starting: false,
         routing: null,
         frameSite: null,
+        serverPreviews: [],
       });
     } finally {
       await api.dispose();
@@ -324,12 +327,14 @@ describe("GET /worktrees/:id/previews", () => {
             ],
             open: null,
             boundTo: { serviceId: target.service, sessionId: target.session },
+            serverPreview: null,
           },
         ],
         unprepared: "preview not prepared · change not captured",
         starting: false,
         routing: null,
         frameSite: null,
+        serverPreviews: [],
       });
     } finally {
       await api.dispose();

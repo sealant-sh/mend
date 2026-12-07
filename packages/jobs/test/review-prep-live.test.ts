@@ -181,7 +181,13 @@ const makeWorld = (events: BusSignals, options: Options) => {
         Layer.provide(
           Layer.mergeAll(
             memory.layer,
-            Layer.mock(CaptureChannel, { apiFor: unused, standbyApiFor: unused, publish: unused }),
+            Layer.mock(CaptureChannel, {
+              apiFor: unused,
+              standbyApiFor: unused,
+              readOnlyPreviewApiFor: unused,
+              subscribeRegister: () => () => {},
+              publish: unused,
+            }),
             Layer.mock(BlobStore, { identity: "unused-owned-review-blobs" }),
           ),
         ),

@@ -10,6 +10,7 @@ type RegisterListener = (row: CaptureRow) => void;
  */
 export interface RegisterEvents {
   readonly publish: (row: CaptureRow) => void;
+  readonly subscribe: (listener: (row: CaptureRow) => void) => () => void;
   readonly awaitRegister: (
     worktreeId: WorktreeId,
     accept: (row: CaptureRow) => boolean,
@@ -19,12 +20,20 @@ export interface RegisterEvents {
 
 export const makeRegisterEvents = (): RegisterEvents => {
   const listeners = new Map<string, Set<RegisterListener>>();
+  const globalListeners = new Set<RegisterListener>();
   const publish = (row: CaptureRow): void => {
+    for (const listener of Array.from(globalListeners)) listener(row);
     const set = listeners.get(row.worktreeId);
     if (set === undefined) return;
     // Snapshot first: a woken listener removes itself from the set while we iterate.
     const woken = Array.from(set);
     for (const listener of woken) listener(row);
+  };
+  const subscribe = (listener: RegisterListener): (() => void) => {
+    globalListeners.add(listener);
+    return () => {
+      globalListeners.delete(listener);
+    };
   };
   const awaitRegister = (
     worktreeId: WorktreeId,
@@ -48,5 +57,5 @@ export const makeRegisterEvents = (): RegisterEvents => {
       Effect.timeoutOption(timeout),
       Effect.map((found) => Option.getOrNull(found)),
     );
-  return { publish, awaitRegister };
+  return { publish, subscribe, awaitRegister };
 };

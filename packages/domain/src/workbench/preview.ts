@@ -272,7 +272,40 @@ export interface PreviewBoundAttempt {
   readonly platformSessionId: string;
   readonly host: ServiceHostPolicy;
   readonly dial: PreviewDial;
+  /**
+   * Present when this preview is served by a dedicated read-only server preview workspace
+   * (ADR 0030 §6, SLNT-1586) rather than a live session's workspace.
+   */
+  readonly serverPreview?: {
+    readonly ownerUserId: string;
+    readonly captureN: number | null;
+    readonly autoRefresh: boolean;
+  };
 }
+
+/** Lifecycle state of a dedicated read-only server preview workspace (ADR 0030 §6). */
+export const ReadOnlyServerPreviewState = Schema.Literals([
+  "starting",
+  "running",
+  "refreshing",
+  "failed",
+]);
+export type ReadOnlyServerPreviewState = typeof ReadOnlyServerPreviewState.Type;
+
+/** Current observed state of a worktree's read-only server preview, returned by API/web reads. */
+export const ReadOnlyServerPreviewStatus = Schema.Struct({
+  previewId: PreviewId,
+  worktreeId: WorktreeId,
+  serviceName: Schema.String,
+  state: ReadOnlyServerPreviewState,
+  port: Schema.NullOr(Schema.Int).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+  captureN: Schema.NullOr(Schema.Int),
+  captureId: Schema.NullOr(Schema.String),
+  autoRefresh: Schema.Boolean,
+  updatedAt: Timestamp,
+  error: Schema.NullOr(Schema.String),
+});
+export type ReadOnlyServerPreviewStatus = typeof ReadOnlyServerPreviewStatus.Type;
 
 export interface PreviewResumeSource {
   readonly serviceId: ServiceId;
@@ -538,6 +571,12 @@ export const PreviewStatus = Schema.Union([
     why: PreviewNotPrepared,
   }),
   Schema.TaggedStruct("SetupInputsChanged", {}),
+  Schema.TaggedStruct("ServerPreview", {
+    service: Schema.String,
+    state: ReadOnlyServerPreviewState,
+    captureN: Schema.NullOr(Schema.Int),
+    observedAt: Timestamp,
+  }),
 ]);
 export type PreviewStatus = typeof PreviewStatus.Type;
 
@@ -602,6 +641,28 @@ export const previewStatusLine = (status: PreviewStatus, options: PreviewLineOpt
     }
     case "SetupInputsChanged":
       return "setup inputs changed · restart to apply";
+    case "ServerPreview": {
+      const captureLabel =
+        status.captureN === null ? "latest capture" : `capture ${status.captureN}`;
+      switch (status.state) {
+        case "running":
+          return previewFactLine(
+            status.service,
+            "now" in options
+              ? `server preview (read-only) · ${captureLabel} · observed ${observedAgo(status.observedAt, options.now)}`
+              : `server preview (read-only) · ${captureLabel} · observed`,
+          );
+        case "refreshing":
+          return previewFactLine(
+            status.service,
+            `server preview (read-only) · refreshing from ${captureLabel}`,
+          );
+        case "starting":
+          return previewFactLine(status.service, "server preview (read-only) · starting");
+        case "failed":
+          return previewFactLine(status.service, "server preview (read-only) · failed");
+      }
+    }
   }
 };
 

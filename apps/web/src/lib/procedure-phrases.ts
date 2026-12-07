@@ -433,6 +433,9 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "slack.setDefaultProject": "set slack default project",
   "slack.previewLink": "preview slack link",
   "slack.confirmLink": "confirm slack link",
+  "previews.startServerPreview": "start server preview",
+  "previews.refreshServerPreview": "refresh server preview",
+  "previews.stopServerPreview": "stop server preview",
 } satisfies Record<ProcedurePath, string>;
 
 /** A path's words, lower case: `sessions.inboxRow` reads `sessions inbox row`. */

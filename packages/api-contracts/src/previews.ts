@@ -1,10 +1,10 @@
 import { PreviewId, ProjectId, WorktreeId } from "@mend/domain";
-import { ProjectPreview } from "@mend/domain/workbench";
-import { Schema } from "effect";
+import { ProjectPreview, ReadOnlyServerPreviewStatus } from "@mend/domain/workbench";
+import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 
 import { NotFound } from "./accounts.ts";
-import { AuthMiddleware } from "./common.ts";
+import { AuthMiddleware, BudgetExceeded } from "./common.ts";
 import { RemovalInProgress } from "./workbench-views.ts";
 
 /**
@@ -70,6 +70,32 @@ export class ProjectPreviewRefused extends Schema.TaggedError<ProjectPreviewRefu
   { httpApiStatus: 409 },
 ) {}
 
+/** Request to start a read-only server preview from the worktree's latest capture (ADR 0030 §6). */
+export const StartServerPreviewRequest = Schema.Struct({
+  serviceName: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+  autoRefresh: Schema.Boolean.pipe(Schema.withDecodingDefaultKey(Effect.succeed(true))),
+});
+export type StartServerPreviewRequest = typeof StartServerPreviewRequest.Type;
+
+/** Target one service (or the default preview service) when refreshing or stopping a server preview. */
+export const ServerPreviewTargetRequest = Schema.Struct({
+  serviceName: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+  ),
+});
+export type ServerPreviewTargetRequest = typeof ServerPreviewTargetRequest.Type;
+
+/** Why a read-only server preview could not start or refresh (plain words for the caller). */
+export class ServerPreviewRefused extends Schema.TaggedError<ServerPreviewRefused>()(
+  "ServerPreviewRefused",
+  {
+    message: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {}
+
 export const previewsGroup = HttpApiGroup.make("previews")
   .add(
     HttpApiEndpoint.get("project", "/projects/:id/preview", {
@@ -98,6 +124,36 @@ export const previewsGroup = HttpApiGroup.make("previews")
       params: { id: PreviewId },
       success: PreviewOpening,
       error: [NotFound, PreviewNotOpenable, PreviewsUnavailable, RemovalInProgress],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("startServerPreview", "/worktrees/:id/server-preview/start", {
+      params: { id: WorktreeId },
+      payload: StartServerPreviewRequest,
+      success: ReadOnlyServerPreviewStatus,
+      error: [
+        NotFound,
+        ServerPreviewRefused,
+        PreviewsUnavailable,
+        BudgetExceeded,
+        RemovalInProgress,
+      ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("refreshServerPreview", "/worktrees/:id/server-preview/refresh", {
+      params: { id: WorktreeId },
+      payload: ServerPreviewTargetRequest,
+      success: ReadOnlyServerPreviewStatus,
+      error: [NotFound, ServerPreviewRefused, PreviewsUnavailable, BudgetExceeded],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("stopServerPreview", "/worktrees/:id/server-preview/stop", {
+      params: { id: WorktreeId },
+      payload: ServerPreviewTargetRequest,
+      success: Schema.Struct({ stopped: Schema.Boolean }),
+      error: [NotFound],
     }),
   )
   .middleware(AuthMiddleware);

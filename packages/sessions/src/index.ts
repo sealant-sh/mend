@@ -50,6 +50,18 @@ export {
   type StopSessionReach,
 } from "./engine/service.ts";
 export * from "./engine/placement/index.ts";
+export {
+  DEFAULT_READ_ONLY_PREVIEW_TIMING,
+  ReadOnlyPreviewBudget,
+  ReadOnlyPreviewError,
+  ReadOnlyPreviews,
+  readOnlyPreviewsOffLayer,
+  ReadOnlyPreviewTiming,
+  type ReadOnlyPreviewBudgetShape,
+  type ReadOnlyPreviewsShape,
+  type ReadOnlyPreviewTimingConfig,
+  type StartReadOnlyPreviewInput,
+} from "./engine/services-and-previews/read-only-previews.ts";
 export { SessionEngineLayer, type SessionEngineServices } from "./engine.ts";
 export { ChangeActions, type ChangeActionsShape } from "./engine/actions/change-actions.ts";
 export {

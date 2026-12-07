@@ -1,4 +1,8 @@
-import { resumesOwnHarness, serviceConnectCommand } from "@mend/domain/workbench";
+import {
+  type ReadOnlyServerPreviewStatus,
+  resumesOwnHarness,
+  serviceConnectCommand,
+} from "@mend/domain/workbench";
 import { InlineAlert } from "@mend/ui/components/banner";
 import { CopyField } from "@mend/ui/components/copy-field";
 import { Button } from "@mend/ui/components/ui/button";
@@ -222,6 +226,32 @@ export function PreviewBody({ place }: { readonly place: ViewPlace }) {
     onSettled: settle,
   });
 
+  const startServerPreview = useMutation({
+    mutationFn: (serviceName: string | null) =>
+      client.previews.startServerPreview.mutate({
+        worktreeId: place.worktreeId,
+        serviceName,
+        autoRefresh: true,
+      }),
+    onSettled: settle,
+  });
+  const refreshServerPreview = useMutation({
+    mutationFn: (serviceName: string | null) =>
+      client.previews.refreshServerPreview.mutate({
+        worktreeId: place.worktreeId,
+        serviceName,
+      }),
+    onSettled: settle,
+  });
+  const stopServerPreview = useMutation({
+    mutationFn: (serviceName: string | null) =>
+      client.previews.stopServerPreview.mutate({
+        worktreeId: place.worktreeId,
+        serviceName,
+      }),
+    onSettled: settle,
+  });
+
   const [logOpen, setLogOpen] = useState(false);
   const now = useSecond();
 
@@ -242,12 +272,54 @@ export function PreviewBody({ place }: { readonly place: ViewPlace }) {
   const ready = workspace.ready && !workspace.list.isPending;
   const starts = runs && opensOn !== null;
   const open = current === null ? null : serviceOpen(current, previews, onMendHost);
-  const base = open?._tag === "Open" ? open.href : null;
+  const previewRows = workspace.previewsRead.data?.previews ?? [];
+  const activeServerPreviewEntry =
+    previewRows.find(
+      (entry) =>
+        entry.serverPreview !== null &&
+        (current === null || entry.preview.serviceName === current.name),
+    ) ??
+    previewRows.find((entry) => entry.serverPreview !== null) ??
+    null;
+  const activeServerPreview =
+    activeServerPreviewEntry?.serverPreview ??
+    workspace.previewsRead.data?.serverPreviews?.[0] ??
+    null;
+  const serverPreviewBase = activeServerPreviewEntry?.open ?? null;
+  const effectiveBase =
+    open?._tag === "Open" ? open.href : !runs || current === null ? serverPreviewBase : null;
+  const base = effectiveBase;
   const showing =
     base === null
       ? null
       : previewShowing(base, workspace.previewsRead.data?.frameSite ?? null, page);
   const startingRecipe = startRecipe.isPending ? startRecipe.variables.name : null;
+  const serverPreviewServiceName =
+    activeServerPreview?.serviceName ?? current?.name ?? offered[0]?.name ?? null;
+  const serverPreviewAction: Action = {
+    pending: startServerPreview.isPending,
+    failure: startServerPreview.isError
+      ? failureWords(startServerPreview.error, "Mend couldn't start the server preview. Try again.")
+      : null,
+    go: () => startServerPreview.mutate(serverPreviewServiceName),
+  };
+  const refreshServerPreviewAction: Action = {
+    pending: refreshServerPreview.isPending,
+    failure: refreshServerPreview.isError
+      ? failureWords(
+          refreshServerPreview.error,
+          "Mend couldn't refresh the server preview. Try again.",
+        )
+      : null,
+    go: () => refreshServerPreview.mutate(serverPreviewServiceName),
+  };
+  const stopServerPreviewAction: Action = {
+    pending: stopServerPreview.isPending,
+    failure: stopServerPreview.isError
+      ? failureWords(stopServerPreview.error, "Mend couldn't stop the server preview. Try again.")
+      : null,
+    go: () => stopServerPreview.mutate(serverPreviewServiceName),
+  };
 
   // Said under the list rather than on the recipe's row: a start that failed lists the Service
   // that ended, and its recipe row goes.
@@ -287,6 +359,24 @@ export function PreviewBody({ place }: { readonly place: ViewPlace }) {
       Run a command…
     </Button>
   ) : null;
+  const onPairedNode = sessions.some((session) => (session.executorNodeId ?? null) !== null);
+  const previewOnServerButton =
+    activeServerPreview === null && runs && onPairedNode ? (
+      <ActionButton
+        action={serverPreviewAction}
+        label="Preview on server"
+        pendingLabel="Starting the server preview…"
+      />
+    ) : null;
+  const serverPreviewBar =
+    activeServerPreview === null ? null : (
+      <ServerPreviewBar
+        status={activeServerPreview}
+        touch={touch}
+        onRefresh={refreshServerPreviewAction}
+        onStop={stopServerPreviewAction}
+      />
+    );
 
   const pane = (
     <Pane
@@ -298,9 +388,12 @@ export function PreviewBody({ place }: { readonly place: ViewPlace }) {
       base={base}
       layout={layout}
       lines={current === null ? [] : previewLines(previews, current, now)}
+      serverPreview={activeServerPreview}
+      serverPreviewBase={serverPreviewBase}
       startingRecipe={startingRecipe}
       hasRecipes={offered.length > 0}
       starts={starts}
+      onPreviewOnServer={activeServerPreview === null ? serverPreviewAction : null}
       onResume={
         !runs && opensOn !== null
           ? {
@@ -397,6 +490,7 @@ export function PreviewBody({ place }: { readonly place: ViewPlace }) {
             {fileTrouble}
             {whoStarts}
             {runCommandButton}
+            {previewOnServerButton}
           </div>
           <p className="mt-auto px-4 pt-4 pb-4 text-meta text-muted-foreground">
             {sharedNote(sessions.length, <span className="font-mono">{facts.worktreeName}</span>)}
@@ -421,12 +515,14 @@ export function PreviewBody({ place }: { readonly place: ViewPlace }) {
           {startFailure}
           {fileTrouble}
           {whoStarts}
+          {previewOnServerButton}
           <p className="text-meta text-muted-foreground">
             {sharedNote(sessions.length, "this workspace")}
           </p>
         </div>
       ) : null}
       <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        {serverPreviewBar}
         <div className="flex min-h-0 flex-1 flex-col">{pane}</div>
         {logBar}
       </div>
@@ -757,9 +853,12 @@ function Pane({
   base,
   layout,
   lines,
+  serverPreview,
+  serverPreviewBase,
   startingRecipe,
   hasRecipes,
   starts,
+  onPreviewOnServer,
   onResume,
   onRunAgain,
   onShowLog,
@@ -773,22 +872,67 @@ function Pane({
   readonly base: string | null;
   readonly layout: Layout;
   readonly lines: ReadonlyArray<string>;
+  readonly serverPreview: ReadOnlyServerPreviewStatus | null;
+  readonly serverPreviewBase: string | null;
   readonly startingRecipe: string | null;
   readonly hasRecipes: boolean;
   readonly starts: boolean;
+  readonly onPreviewOnServer: Action | null;
   readonly onResume: Action | null;
   readonly onRunAgain: Action | null;
   readonly onShowLog: (() => void) | null;
   readonly owner: string;
 }) {
   if (!ready) return <Note>Reading this workspace's services…</Note>;
+  if (serverPreview !== null) {
+    if (serverPreviewBase !== null && showing !== null) {
+      const serverPort =
+        serverPreview.port === null ? " · read-only" : portText(serverPreview.port, false);
+      return (
+        <Page
+          key={serverPreviewBase}
+          base={serverPreviewBase}
+          name={serverPreview.serviceName}
+          port={serverPort}
+          showing={showing}
+          layout={layout}
+          line={lines[0] ?? null}
+        />
+      );
+    }
+    if (serverPreview.state === "starting") {
+      return <Note busy>Starting the server preview…</Note>;
+    }
+    if (serverPreview.state === "running" || serverPreview.state === "refreshing") {
+      return (
+        <Note busy={serverPreview.state === "refreshing"}>
+          {serverPreview.serviceName} is running as a read-only server preview
+          {serverPreview.captureN === null ? "" : ` on capture ${serverPreview.captureN}`}. Previews
+          need a preview domain or tailnet setup on this Mend server to open in a browser.
+        </Note>
+      );
+    }
+  }
   if (!runs)
     return (
       <Note
         action={
-          onResume === null ? null : (
-            <ActionButton action={onResume} label="Resume" pendingLabel="Starting the workspace…" />
-          )
+          <>
+            {onResume === null ? null : (
+              <ActionButton
+                action={onResume}
+                label="Resume"
+                pendingLabel="Starting the workspace…"
+              />
+            )}
+            {onPreviewOnServer === null ? null : (
+              <ActionButton
+                action={onPreviewOnServer}
+                label="Preview on server"
+                pendingLabel="Starting the server preview…"
+              />
+            )}
+          </>
         }
       >
         This workspace isn't running. Its services stopped when its last session stopped.
@@ -901,8 +1045,65 @@ function Note({
         <span>{children}</span>
       </p>
       {action === undefined || action === null ? null : (
-        <div className="flex flex-wrap items-center gap-2">{action}</div>
+        <div className="flex flex-wrap items-start gap-2">{action}</div>
       )}
+    </div>
+  );
+}
+
+function ServerPreviewBar({
+  status,
+  touch,
+  onRefresh,
+  onStop,
+}: {
+  readonly status: ReadOnlyServerPreviewStatus;
+  readonly touch: "sm" | "touch";
+  readonly onRefresh: Action;
+  readonly onStop: Action;
+}) {
+  const summary =
+    status.state === "starting"
+      ? "Starting the server preview…"
+      : status.state === "refreshing"
+        ? "Refreshing the server preview…"
+        : status.state === "failed"
+          ? (status.error ?? "Mend couldn't start the server preview.")
+          : status.captureN === null
+            ? "Server preview (read-only)"
+            : `Server preview (read-only) · capture ${status.captureN}`;
+  const failure =
+    onRefresh.failure ?? onStop.failure ?? (status.state === "running" ? status.error : null);
+  return (
+    <div className="flex flex-wrap items-center justify-between gap-2 border-b px-4 py-2 text-meta">
+      <div className="flex min-w-0 flex-col gap-0.5">
+        <span
+          role="status"
+          className={cn(status.state === "failed" ? "text-destructive" : "text-muted-foreground")}
+        >
+          {summary}
+        </span>
+        {failure === null ? null : (
+          <span role="alert" className="text-destructive">
+            {failure}
+          </span>
+        )}
+      </div>
+      <div className="flex shrink-0 items-center gap-2">
+        <Button
+          variant="outline"
+          size={touch}
+          disabled={
+            onRefresh.pending || status.state === "starting" || status.state === "refreshing"
+          }
+          onClick={onRefresh.go}
+        >
+          {onRefresh.pending ? "Refreshing…" : "Refresh preview"}
+        </Button>
+        <Button variant="ghost" size={touch} disabled={onStop.pending} onClick={onStop.go}>
+          {onStop.pending ? "Stopping…" : "Stop server preview"}
+        </Button>
+      </div>
     </div>
   );
 }

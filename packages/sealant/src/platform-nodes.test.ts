@@ -33,6 +33,26 @@ describe("SealantNodes", () => {
         updatedAt: "2026-12-07T01:00:00.000Z",
       };
 
+      const sampleTunnelWire = {
+        runId: "run-9",
+        nodeId: "node-42",
+        ownerUserId: "sealant-alice",
+        streamId: 7,
+        keyGeneration: 1,
+        reachSubnet: "10.220.4.0/27",
+        aliases: ["db", "redis"],
+        gatewayPublicKey: "gw-pub-key",
+        clientPublicKey: "client-pub-key",
+        tunnelCidr: "100.64.220.0/30",
+        gatewayIp: "100.64.220.1",
+        clientIp: "100.64.220.2",
+        dnsIp: "10.220.4.2",
+        mtu: 1280,
+        attached: true,
+        createdAt: "2026-12-07T01:02:00.000Z",
+        rotatedAt: null,
+      };
+
       const recordOwner = Effect.flatMap(ActingOwner, (owner) =>
         Effect.sync(() => {
           if (owner !== undefined && owner !== null) seenOwners.push(owner);
@@ -63,6 +83,25 @@ describe("SealantNodes", () => {
                 revokedAt: "2026-12-07T01:10:00.000Z",
               },
               disconnected: true,
+            }),
+          ),
+        listTunnels: () => recordOwner.pipe(Effect.as([sampleTunnelWire])),
+        getTunnel: () => recordOwner.pipe(Effect.as(sampleTunnelWire)),
+        rotateTunnelKeys: () =>
+          recordOwner.pipe(
+            Effect.as({
+              ...sampleTunnelWire,
+              keyGeneration: 2,
+              rotatedAt: "2026-12-07T01:08:00.000Z",
+            }),
+          ),
+        closeTunnel: (nodeId, runId) =>
+          recordOwner.pipe(
+            Effect.as({
+              runId,
+              nodeId,
+              closed: true,
+              pending: false,
             }),
           ),
       });
@@ -97,6 +136,22 @@ describe("SealantNodes", () => {
         const fetched = yield* nodes.get("alice", "node-42");
         expect(fetched.id).toBe("node-42");
 
+        const tunnels = yield* nodes.listTunnels("alice", "node-42");
+        expect(tunnels).toHaveLength(1);
+        expect(tunnels[0]?.aliases).toEqual(["db", "redis"]);
+        expect(tunnels[0]?.createdAt).toBeInstanceOf(Date);
+
+        const tunnel = yield* nodes.getTunnel("alice", "node-42", "run-9");
+        expect(tunnel.streamId).toBe(7);
+
+        const rotated = yield* nodes.rotateTunnelKeys("alice", "node-42", "run-9");
+        expect(rotated.keyGeneration).toBe(2);
+        expect(rotated.rotatedAt).toBeInstanceOf(Date);
+
+        const closed = yield* nodes.closeTunnel("alice", "node-42", "run-9");
+        expect(closed.closed).toBe(true);
+        expect(closed.pending).toBe(false);
+
         const revoked = yield* nodes.revoke("alice", "node-42");
         expect(revoked.disconnected).toBe(true);
         expect(revoked.node.status).toBe("revoked");
@@ -104,6 +159,10 @@ describe("SealantNodes", () => {
       }).pipe(Effect.provide(layer));
 
       expect(seenOwners).toEqual([
+        "sealant-alice",
+        "sealant-alice",
+        "sealant-alice",
+        "sealant-alice",
         "sealant-alice",
         "sealant-alice",
         "sealant-alice",

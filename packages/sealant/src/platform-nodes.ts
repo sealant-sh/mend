@@ -1,7 +1,9 @@
 import {
+  CloseComputeNodeTunnelResult,
   ComputeNode,
   ComputeNodeCapabilities,
   ComputeNodePairing,
+  ComputeNodeTunnelStatus,
   RevokedComputeNode,
 } from "@mend/domain/workbench";
 import { ActingOwner, Nodes, type PairNodeOptions } from "@sealant/sdk/effect";
@@ -16,6 +18,8 @@ type NodesService = Context.Service.Shape<typeof Nodes>;
 type ComputeNodeWire = Effect.Success<ReturnType<NodesService["get"]>>;
 type CreateNodePairingWire = Effect.Success<ReturnType<NodesService["pair"]>>;
 type RevokeNodeWire = Effect.Success<ReturnType<NodesService["revoke"]>>;
+type ComputeNodeTunnelWire = Effect.Success<ReturnType<NodesService["getTunnel"]>>;
+type CloseNodeTunnelWire = Effect.Success<ReturnType<NodesService["closeTunnel"]>>;
 
 /** Input for minting a single-use paired personal compute node pairing code (ADR 0030). */
 export interface PairComputeNodeInput {
@@ -49,6 +53,29 @@ export interface SealantNodesShape {
     userId: string,
     nodeId: string,
   ) => Effect.Effect<RevokedComputeNode, SealantPlatformError>;
+  /** List active paired-node WireGuard-over-WSS resource tunnels on `nodeId` owned by `userId`. */
+  readonly listTunnels: (
+    userId: string,
+    nodeId: string,
+  ) => Effect.Effect<ReadonlyArray<ComputeNodeTunnelStatus>, SealantPlatformError>;
+  /** Inspect one active resource tunnel (safe metadata only, never private keys). */
+  readonly getTunnel: (
+    userId: string,
+    nodeId: string,
+    runId: string,
+  ) => Effect.Effect<ComputeNodeTunnelStatus, SealantPlatformError>;
+  /** Rotate X25519 keys for an active resource tunnel and push the new generation to the node. */
+  readonly rotateTunnelKeys: (
+    userId: string,
+    nodeId: string,
+    runId: string,
+  ) => Effect.Effect<ComputeNodeTunnelStatus, SealantPlatformError>;
+  /** Tear down an active paired-node resource tunnel and release its carrier. */
+  readonly closeTunnel: (
+    userId: string,
+    nodeId: string,
+    runId: string,
+  ) => Effect.Effect<CloseComputeNodeTunnelResult, SealantPlatformError>;
 }
 
 const parseIsoDate = (value: string, field: string): Effect.Effect<Date, SealantPlatformError> =>
@@ -117,6 +144,45 @@ const toRevokedComputeNode = (
     Effect.map((node) => new RevokedComputeNode({ node, disconnected: wire.disconnected })),
   );
 
+const toComputeNodeTunnelStatus = (
+  wire: ComputeNodeTunnelWire,
+): Effect.Effect<ComputeNodeTunnelStatus, SealantPlatformError> =>
+  Effect.all([
+    parseIsoDate(wire.createdAt, "createdAt"),
+    parseOptionalIsoDate(wire.rotatedAt, "rotatedAt"),
+  ]).pipe(
+    Effect.map(
+      ([createdAt, rotatedAt]) =>
+        new ComputeNodeTunnelStatus({
+          runId: wire.runId,
+          nodeId: wire.nodeId,
+          ownerUserId: wire.ownerUserId,
+          streamId: wire.streamId,
+          keyGeneration: wire.keyGeneration,
+          reachSubnet: wire.reachSubnet,
+          aliases: wire.aliases,
+          gatewayPublicKey: wire.gatewayPublicKey,
+          clientPublicKey: wire.clientPublicKey,
+          tunnelCidr: wire.tunnelCidr,
+          gatewayIp: wire.gatewayIp,
+          clientIp: wire.clientIp,
+          dnsIp: wire.dnsIp,
+          mtu: wire.mtu,
+          attached: wire.attached,
+          createdAt,
+          rotatedAt,
+        }),
+    ),
+  );
+
+const toCloseComputeNodeTunnelResult = (wire: CloseNodeTunnelWire): CloseComputeNodeTunnelResult =>
+  new CloseComputeNodeTunnelResult({
+    runId: wire.runId,
+    nodeId: wire.nodeId,
+    closed: wire.closed,
+    pending: wire.pending,
+  });
+
 const make: Effect.Effect<SealantNodesShape, never, Nodes | SealantClients> = Effect.gen(
   function* () {
     const nodes = yield* Nodes;
@@ -163,7 +229,51 @@ const make: Effect.Effect<SealantNodesShape, never, Nodes | SealantClients> = Ef
       return yield* toRevokedComputeNode(wire);
     });
 
-    return SealantNodes.of({ pair, list, get, revoke });
+    const listTunnels = Effect.fn("SealantNodes.listTunnels")(function* (
+      userId: string,
+      nodeId: string,
+    ) {
+      const wires = yield* asUser(userId, () => nodes.listTunnels(nodeId));
+      return yield* Effect.forEach(wires, toComputeNodeTunnelStatus);
+    });
+
+    const getTunnel = Effect.fn("SealantNodes.getTunnel")(function* (
+      userId: string,
+      nodeId: string,
+      runId: string,
+    ) {
+      const wire = yield* asUser(userId, () => nodes.getTunnel(nodeId, runId));
+      return yield* toComputeNodeTunnelStatus(wire);
+    });
+
+    const rotateTunnelKeys = Effect.fn("SealantNodes.rotateTunnelKeys")(function* (
+      userId: string,
+      nodeId: string,
+      runId: string,
+    ) {
+      const wire = yield* asUser(userId, () => nodes.rotateTunnelKeys(nodeId, runId));
+      return yield* toComputeNodeTunnelStatus(wire);
+    });
+
+    const closeTunnel = Effect.fn("SealantNodes.closeTunnel")(function* (
+      userId: string,
+      nodeId: string,
+      runId: string,
+    ) {
+      const wire = yield* asUser(userId, () => nodes.closeTunnel(nodeId, runId));
+      return toCloseComputeNodeTunnelResult(wire);
+    });
+
+    return SealantNodes.of({
+      pair,
+      list,
+      get,
+      revoke,
+      listTunnels,
+      getTunnel,
+      rotateTunnelKeys,
+      closeTunnel,
+    });
   },
 );
 
@@ -213,6 +323,34 @@ export const sealantNodesEmptyLayer: Layer.Layer<SealantNodes> = Layer.succeed(S
         status: 404,
         message: `Compute node ${nodeId} was not found.`,
         cause: null,
+      }),
+    ),
+  listTunnels: () => Effect.succeed([]),
+  getTunnel: (_userId, nodeId, runId) =>
+    Effect.fail(
+      new SealantPlatformError({
+        code: "NodeNotFoundError",
+        status: 404,
+        message: `Resource tunnel ${runId} on compute node ${nodeId} was not found.`,
+        cause: null,
+      }),
+    ),
+  rotateTunnelKeys: (_userId, nodeId, runId) =>
+    Effect.fail(
+      new SealantPlatformError({
+        code: "NodeNotFoundError",
+        status: 404,
+        message: `Resource tunnel ${runId} on compute node ${nodeId} was not found.`,
+        cause: null,
+      }),
+    ),
+  closeTunnel: (_userId, nodeId, runId) =>
+    Effect.succeed(
+      new CloseComputeNodeTunnelResult({
+        runId,
+        nodeId,
+        closed: false,
+        pending: false,
       }),
     ),
 });

@@ -200,11 +200,12 @@ export const PreviewGatewayLayer: Layer.Layer<
     const connections = yield* ConnectionRegistry;
     const bus = yield* EventBus;
     const clock = yield* Clock.Clock;
+    const identity = yield* PreviewIdentity;
     const run = Effect.runCallbackWith(yield* capturedServices<PreviewIdentity | PreviewConfig>());
     const { appUrl } = yield* PreviewConfig;
     const backOf = (preview: PreviewViewer["preview"]) =>
       `${appUrl}/projects/${encodeURIComponent(preview.projectId)}`;
-    const pools = yield* makePreviewPools(settings.limits.forwards);
+    const pools = yield* makePreviewPools(settings.limits.forwards, identity.canViewProject);
     const waves = yield* makeStartWaves(settings.startHoldMs);
     const activity = yield* makePreviewActivity(settings.idleMs, pools.closePreview);
     const { limits } = settings;
@@ -243,6 +244,21 @@ export const PreviewGatewayLayer: Layer.Layer<
       asSealantUser(viewerId)(caller.mayAct(workspaceId)).pipe(
         Effect.match({ onFailure: () => false, onSuccess: () => true }),
       );
+
+    /**
+     * Read-only server preview attempts are authorized by `PreviewIdentity` on `preview.projectId`
+     * (never by `agent_sessions` lending); live workspace attempts require `WorkspaceCaller.mayAct`.
+     */
+    const mayViewAttempt = (
+      viewerId: string,
+      attempt: {
+        readonly workspaceId: SealantWorkspaceId;
+        readonly serverPreview?: unknown;
+      },
+    ) =>
+      attempt.serverPreview !== undefined
+        ? Effect.succeed(true)
+        : lent(viewerId, attempt.workspaceId);
 
     const readResolution = (id: PreviewId) =>
       targets.snapshot(id).pipe(
@@ -370,7 +386,7 @@ export const PreviewGatewayLayer: Layer.Layer<
         if (
           status &&
           outcome._tag === "Bound" &&
-          !(yield* lent(viewerId, outcome.resolution.attempt.workspaceId))
+          !(yield* mayViewAttempt(viewerId, outcome.resolution.attempt))
         )
           return yield* reply(exchange, NOT_FOUND);
         if (status)
@@ -384,7 +400,7 @@ export const PreviewGatewayLayer: Layer.Layer<
           );
         if (outcome._tag === "Refused") return yield* reply(exchange, outcome.answer);
         const generation = generationOf(outcome.resolution);
-        if (!(yield* lent(viewerId, generation.attempt.workspaceId))) {
+        if (!(yield* mayViewAttempt(viewerId, generation.attempt))) {
           entry.closeViewerPool(generation, viewerId);
           return yield* reply(exchange, NOT_FOUND);
         }
@@ -394,7 +410,7 @@ export const PreviewGatewayLayer: Layer.Layer<
           if (exchange.downstream.kind === "http" && !/Slackbot|Slack-ImgProxy/i.test(userAgent))
             activity.admitted(preview.id);
         });
-        const lease = yield* entry.lease(generation, viewerId);
+        const lease = yield* entry.lease(generation, viewerId, viewer.organizationId);
         const forward: ForwardRequest = {
           origin,
           port: generation.attempt.port,

@@ -33,6 +33,7 @@ export const useWorkspaceShells = (place: ViewPlace) => {
       ownerUserId: row.session.ownerUserId,
       sharedControlEnabledAt: row.session.sharedControlEnabledAt,
       sharedControlUserIds: row.session.sharedControlUserIds,
+      executorNodeId: row.session.id === pageSession?.id ? pageSession.executorNodeId : null,
     })),
     ...(pageSession === null || rows.some((row) => row.session.id === pageSession.id)
       ? []
@@ -45,6 +46,7 @@ export const useWorkspaceShells = (place: ViewPlace) => {
             ownerUserId: pageSession.ownerUserId,
             sharedControlEnabledAt: pageSession.sharedControlEnabledAt,
             sharedControlUserIds: pageSession.sharedControlUserIds,
+            executorNodeId: pageSession.executorNodeId,
           },
         ]),
   ];

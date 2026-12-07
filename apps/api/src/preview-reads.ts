@@ -14,9 +14,11 @@ import {
   unpreparedStatusOf,
   type PreviewStatus,
   type PreviewView,
+  type ReadOnlyServerPreviewStatus,
 } from "@mend/domain/workbench";
 import { PreviewReadUnavailable, SlackPreviewReads } from "@mend/jobs";
 import { NetworkConfig } from "@mend/network";
+import { ReadOnlyPreviews } from "@mend/sessions";
 import type { PreviewNotice, WorktreePreviews } from "@mend/slack";
 import { Cause, Effect, Layer } from "effect";
 
@@ -34,6 +36,7 @@ export interface DescribedPreview {
    * embed grant sees only previews of its own session, or of none (docs/adr/0031).
    */
   readonly sessionOf: SessionId | null;
+  readonly serverPreview: ReadOnlyServerPreviewStatus | null;
 }
 
 export interface DescribedPreviews {
@@ -48,7 +51,8 @@ type PreviewReads =
   | PreviewPreparationsRepo
   | ServiceObservationsRepo
   | SessionProcessesRepo
-  | ServicesRepo;
+  | ServicesRepo
+  | ReadOnlyPreviews;
 
 /**
  * The web's read and Slack's both come through here, so their facts cannot disagree. It writes
@@ -70,17 +74,26 @@ export const describeWorktreePreviews = (
     const observations = yield* ServiceObservationsRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
+    const readOnlyPreviews = yield* ReadOnlyPreviews;
     const snapshots = yield* previews.gatewaySnapshots(views.map(({ preview }) => preview.id));
     const latest = yield* (yield* PreviewPreparationsRepo).latestForWorktree(worktreeId);
     const preparation = onlySession === null || latest?.sessionId === onlySession ? latest : null;
     const described = yield* Effect.forEach(views, (view) =>
       Effect.gen(function* () {
-        const resolution = snapshots.get(view.preview.id)?.resolution ?? null;
+        const serverPreview =
+          onlySession === null ? readOnlyPreviews.statusOf(view.preview.id) : null;
+        const serverResolution =
+          onlySession === null ? readOnlyPreviews.resolutionOf(view.preview.id) : null;
+        const resolution = serverResolution ?? snapshots.get(view.preview.id)?.resolution ?? null;
         const bound = resolution?._tag === "Bound" ? resolution.attempt : null;
+        const isSyntheticServerPreview = bound?.serverPreview !== undefined;
         const observation =
-          bound === null ? null : yield* observations.latestForService(bound.serviceId);
-        const attemptId =
-          resolution?._tag === "Bound"
+          bound === null || isSyntheticServerPreview
+            ? null
+            : yield* observations.latestForService(bound.serviceId);
+        const attemptId = isSyntheticServerPreview
+          ? null
+          : resolution?._tag === "Bound"
             ? resolution.attempt.attemptId
             : resolution?._tag === "Starting"
               ? resolution.attemptId
@@ -94,7 +107,7 @@ export const describeWorktreePreviews = (
           resolution?._tag === "Dormant"
             ? yield* previewControls.activityOf(view.preview.id)
             : null;
-        const facts = previewStatusesOf(
+        const baseFacts = previewStatusesOf(
           {
             preview: view.preview,
             resolution,
@@ -109,6 +122,19 @@ export const describeWorktreePreviews = (
           },
           preparation,
         );
+        const facts: ReadonlyArray<PreviewStatus> =
+          serverPreview === null
+            ? baseFacts
+            : [
+                {
+                  _tag: "ServerPreview",
+                  service: view.preview.serviceName,
+                  state: serverPreview.state,
+                  captureN: serverPreview.captureN,
+                  observedAt: serverPreview.updatedAt,
+                },
+                ...baseFacts,
+              ];
         return {
           view,
           facts,
@@ -118,6 +144,7 @@ export const describeWorktreePreviews = (
               ? null
               : { serviceId: boundService.id, sessionId: boundService.sessionId },
           sessionOf: boundService?.sessionId ?? attempt?.sessionId ?? null,
+          serverPreview,
         } satisfies DescribedPreview;
       }),
     );

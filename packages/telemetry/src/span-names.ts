@@ -689,6 +689,25 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SealantNodes.list": ["mend.sealant.list_nodes", "list paired compute nodes"],
   "SealantNodes.get": ["mend.sealant.get_node", "read paired compute node"],
   "SealantNodes.revoke": ["mend.sealant.revoke_node", "revoke paired compute node"],
+  "SealantNodes.listTunnels": [
+    "mend.sealant.list_node_tunnels",
+    "list paired node resource tunnels",
+  ],
+  "SealantNodes.getTunnel": ["mend.sealant.get_node_tunnel", "read paired node resource tunnel"],
+  "SealantNodes.rotateTunnelKeys": [
+    "mend.sealant.rotate_node_tunnel_keys",
+    "rotate paired node tunnel keys",
+  ],
+  "SealantNodes.closeTunnel": [
+    "mend.sealant.close_node_tunnel",
+    "close paired node resource tunnel",
+  ],
+  "ReadOnlyPreviews.bootReadOnlyLaunch": [
+    "mend.preview.boot_server_preview",
+    "boot read-only server preview workspace",
+  ],
+  "ReadOnlyPreviews.start": ["mend.preview.start_server_preview", "start read-only server preview"],
+  "ReadOnlyPreviews.stop": ["mend.preview.stop_server_preview", "stop read-only server preview"],
   "SealantWorkspaces.createWorkspace": [
     "mend.sealant.create_workspace",
     "create sealant workspace",

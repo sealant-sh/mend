@@ -10,6 +10,7 @@ import {
 } from "@mend/db";
 import { WorktreeId } from "@mend/domain";
 import { SlackPreviewReads } from "@mend/jobs";
+import { readOnlyPreviewsOffLayer } from "@mend/sessions";
 import { Effect, Layer, Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
@@ -42,6 +43,7 @@ const previewReads = Layer.mergeAll(
   ServiceObservationsRepo.layer,
   ServicesRepo.layer,
   SessionProcessReposLayer,
+  readOnlyPreviewsOffLayer,
 );
 /** What a Slack thread reads of the shared worktree's previews. */
 const slackRead = () =>
