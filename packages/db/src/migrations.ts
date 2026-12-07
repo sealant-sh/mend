@@ -6117,7 +6117,7 @@ export const migrations = {
       project_id text NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
       session_id text NOT NULL REFERENCES agent_sessions (id) ON DELETE CASCADE,
       worktree_id text NOT NULL,
-      frame_origin text NOT NULL CHECK (frame_origin ~ '^https?://[^/?#@[:space:];,]+$'),
+      frame_origin text NOT NULL CHECK (frame_origin ~ '^https?://[^/?#@*[:space:];,]+$'),
       client text NOT NULL,
       link_hash text NOT NULL UNIQUE CHECK (link_hash ~ '^[0-9a-f]{64}$'),
       link_expires_at timestamptz NOT NULL,

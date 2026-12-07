@@ -22,6 +22,13 @@ describe("embedFrameOrigin", () => {
     ["a default port, which the browser would drop", "https://a.example:443"],
     ["null", "null"],
     ["a wildcard", "*"],
+    ["a wildcard subdomain", "https://*.example.com"],
+    ["a wildcard subdomain, percent-encoded", "https://%2a.example.com"],
+    ["a wildcard port", "https://a.example:*"],
+    ["a bare scheme", "https:"],
+    ["a bare scheme with slashes", "https://"],
+    ["an underscore host", "https://a_b.example"],
+    ["a CSP keyword", "'self'"],
     ["another scheme", "file:///etc"],
     ["javascript", "javascript:alert(1)"],
     ["empty", ""],
@@ -38,6 +45,24 @@ describe("embedFrameAncestors", () => {
     expect(embedFrameAncestors(null)).toBe("frame-ancestors 'none'");
     // A stored value is checked again before it reaches a header.
     expect(embedFrameAncestors("http://a.example; script-src *")).toBe("frame-ancestors 'none'");
+    expect(embedFrameAncestors("https://*.example.com")).toBe("frame-ancestors 'none'");
+  });
+
+  it("is always one directive with exactly one source", () => {
+    for (const value of [
+      "http://127.0.0.1:38886",
+      "https://*.example.com",
+      "https:",
+      "http://a.example https://b.example",
+      null,
+    ]) {
+      const [directive, ...sources] = embedFrameAncestors(value).split(" ");
+      expect({ value, directive, sources: sources.length }).toEqual({
+        value,
+        directive: "frame-ancestors",
+        sources: 1,
+      });
+    }
   });
 });
 

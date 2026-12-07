@@ -364,6 +364,7 @@ describe.skipIf(postgres.skip)("session embeds in Postgres", () => {
           "http://user@a.example",
           "null",
           "javascript:alert(1)",
+          "https://*.example.com",
         ];
         return yield* Effect.forEach(hostile, (frameOrigin) =>
           linkFor(credential, { frameOrigin }).pipe(
@@ -372,7 +373,7 @@ describe.skipIf(postgres.skip)("session embeds in Postgres", () => {
         );
       }),
     );
-    expect(refused).toEqual([true, true, true, true, true, true]);
+    expect(refused).toEqual([true, true, true, true, true, true, true]);
   });
 
   // Finding 6: losing sight of the project ends the row at the frame lookup, the trade and every

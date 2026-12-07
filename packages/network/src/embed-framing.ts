@@ -14,6 +14,9 @@ export const embedIdOfPath = (pathname: string): string | null => {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id) ? id : null;
 };
 
+const LABEL = "[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?";
+const HOST = new RegExp(`^(?:${LABEL}(?:\\.${LABEL})*|\\[[0-9a-f:.]+\\])$`);
+
 /**
  * `value` when it is exactly a serialized `http:` or `https:` origin (a scheme, a host and an
  * optional port, nothing else); null otherwise. A value that `URL` would normalize (a path, a
@@ -30,6 +33,9 @@ export const embedFrameOrigin = (value: string): string | null => {
   }
   if (url.protocol !== "http:" && url.protocol !== "https:") return null;
   if (url.origin !== value) return null;
+  // CSP gives `*` in a host a meaning (`https://*.example.com` is every subdomain), so a host is
+  // only DNS labels or a bracketed IPv6 literal; `URL` keeps a `*` it was given.
+  if (!HOST.test(url.hostname)) return null;
   // `URL` already refuses these in a host; kept so the header can never be split, whatever a
   // future URL parser accepts.
   return /^[!-~]+$/.test(value) && !/[;,\s'"]/.test(value) ? value : null;
@@ -38,7 +44,10 @@ export const embedFrameOrigin = (value: string): string | null => {
 /** The page's `frame-ancestors`: the row's origin while it is live, else nothing at all. */
 export const embedFrameAncestors = (frameOrigin: string | null): string => {
   const origin = frameOrigin === null ? null : embedFrameOrigin(frameOrigin);
-  return origin === null ? "frame-ancestors 'none'" : `frame-ancestors ${origin}`;
+  // Exactly one source, and one that names one origin: never a list, a wildcard or a scheme.
+  return origin === null || /[\s*]/.test(origin)
+    ? "frame-ancestors 'none'"
+    : `frame-ancestors ${origin}`;
 };
 
 /** What the page posts to its parent when its view ends; the tool mints a new link. */

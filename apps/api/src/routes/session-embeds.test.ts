@@ -87,6 +87,9 @@ describe("minting an embed link", () => {
     ["a line break", "http://a.example\r\nX: y"],
     ["userinfo", "http://user@a.example"],
     ["null", "null"],
+    ["a wildcard subdomain", "https://*.example.com"],
+    ["a wildcard port", "https://a.example:*"],
+    ["a bare scheme", "https:"],
     ["Mend's own origin", "http://api.internal"],
   ])("refuses a frame origin with %s", async (_name, frameOrigin) => {
     const on = await world();
