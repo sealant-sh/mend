@@ -713,7 +713,10 @@ export const runNodeDaemon = (options: NodeDaemonOptions): Effect.Effect<NodeDae
         safeErr(
           `mend node: revoked by server (${outcome.code}: ${outcome.reason}). Stopping managed containers and exiting.`,
         );
-        yield* options.runtime.stopAllManagedContainers();
+        const cleanupErrors = yield* options.runtime.stopAllManagedContainers();
+        for (const err of cleanupErrors) {
+          safeErr(`mend node: cleanup warning: ${err}`);
+        }
         return {
           outcome: "revoked",
           code: outcome.code,

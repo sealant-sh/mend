@@ -1114,4 +1114,300 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
       await new Promise<void>((resolve) => storageServer.close(() => resolve()));
     }
   });
+
+  it("relays mend-git HTTP Upgrade and MCP headers through /api/nodes/channel/*", async () => {
+    const seenMcpHeaders: Array<{
+      readonly sessionId: string | undefined;
+      readonly protocolVersion: string | undefined;
+      readonly lastEventId: string | undefined;
+    }> = [];
+    const channelServer = createServer((req, res) => {
+      seenMcpHeaders.push({
+        sessionId:
+          typeof req.headers["mcp-session-id"] === "string"
+            ? req.headers["mcp-session-id"]
+            : undefined,
+        protocolVersion:
+          typeof req.headers["mcp-protocol-version"] === "string"
+            ? req.headers["mcp-protocol-version"]
+            : undefined,
+        lastEventId:
+          typeof req.headers["last-event-id"] === "string"
+            ? req.headers["last-event-id"]
+            : undefined,
+      });
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "mcp-session-id": "mcp-sess-1",
+      });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    channelServer.on("upgrade", (req, socket) => {
+      if (req.url === "/git/transport?deny=1") {
+        socket.write(
+          "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nx-mend-refusal: branch-protected\r\ncontent-length: 6\r\n\r\ndenied",
+        );
+        socket.end();
+        return;
+      }
+      if (req.headers.upgrade?.toLowerCase() !== "mend-git") {
+        socket.write("HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: mend-git\r\n\r\n",
+      );
+      socket.on("data", (chunk: Buffer) => {
+        socket.write(Buffer.concat([Buffer.from("git-echo:"), chunk]));
+      });
+      socket.on("end", () => {
+        socket.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => channelServer.listen(0, "127.0.0.1", resolve));
+    const addr = channelServer.address();
+    if (addr === null || typeof addr === "string") throw new Error("channel bind failed");
+
+    try {
+      await withProxyServers(
+        async ({ mendBaseUrl, mendPort }) => {
+          // 1. MCP headers pass both ways
+          const mcpRes = await fetch(`${mendBaseUrl}/api/nodes/channel/mcp`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "mcp-session-id": "mcp-sess-1",
+              "mcp-protocol-version": "2025-03-26",
+              "last-event-id": "42",
+            },
+            body: "{}",
+          });
+          expect(mcpRes.status).toBe(200);
+          expect(mcpRes.headers.get("mcp-session-id")).toBe("mcp-sess-1");
+          expect(seenMcpHeaders[0]).toEqual({
+            sessionId: "mcp-sess-1",
+            protocolVersion: "2025-03-26",
+            lastEventId: "42",
+          });
+
+          // 2. HTTP Upgrade: mend-git tunnels raw bidirectional bytes
+          const echoed = await new Promise<string>((resolve, reject) => {
+            const req = httpRequest({
+              host: "127.0.0.1",
+              port: mendPort,
+              path: "/api/nodes/channel/git/transport",
+              method: "GET",
+              headers: {
+                connection: "Upgrade",
+                upgrade: "mend-git",
+                authorization: "Bearer git-sess-tok",
+              },
+            });
+            req.on("upgrade", (_res, socket) => {
+              socket.once("data", (chunk: Buffer) => {
+                socket.end();
+                resolve(chunk.toString("utf8"));
+              });
+              socket.write("0014git-upload-pack");
+            });
+            req.on("response", (res) => reject(new Error(`unexpected status ${res.statusCode}`)));
+            req.on("error", reject);
+            req.end();
+          });
+          expect(echoed).toBe("git-echo:0014git-upload-pack");
+
+          // 3. Upstream refusal on Upgrade preserves status and x-mend-refusal header
+          const refusal = await new Promise<{
+            status: number;
+            header: string | undefined;
+            body: string;
+          }>((resolve, reject) => {
+            const req = httpRequest({
+              host: "127.0.0.1",
+              port: mendPort,
+              path: "/api/nodes/channel/git/transport?deny=1",
+              method: "GET",
+              headers: {
+                connection: "Upgrade",
+                upgrade: "mend-git",
+              },
+            });
+            req.on("response", (res) => {
+              const chunks: Array<Buffer> = [];
+              res.on("data", (c: Buffer) => chunks.push(c));
+              res.on("end", () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  header:
+                    typeof res.headers["x-mend-refusal"] === "string"
+                      ? res.headers["x-mend-refusal"]
+                      : undefined,
+                  body: Buffer.concat(chunks).toString("utf8"),
+                }),
+              );
+            });
+            req.on("upgrade", () => reject(new Error("expected 403 refusal, got upgrade")));
+            req.on("error", reject);
+            req.end();
+          });
+          expect(refusal).toEqual({
+            status: 403,
+            header: "branch-protected",
+            body: "denied",
+          });
+        },
+        {
+          relayTargets: {
+            sessionChannelBaseUrl: `http://127.0.0.1:${addr.port}`,
+            storageBaseUrl: null,
+            storageHostHeader: null,
+          },
+        },
+      );
+    } finally {
+      await new Promise<void>((resolve) => channelServer.close(() => resolve()));
+    }
+  });
+
+  it("enforces streamed upload byte budget, progressing upload idle timeout, and download abort teardown on relays", async () => {
+    let upstreamReceivedBytes = 0;
+    let resolveDownloadAborted!: () => void;
+    const downloadAbortedPromise = new Promise<void>((resolve) => {
+      resolveDownloadAborted = resolve;
+    });
+    const storageServer = createServer((req, res) => {
+      if (req.method === "GET") {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        const interval = setInterval(() => {
+          if (res.destroyed) {
+            clearInterval(interval);
+            return;
+          }
+          res.write("d".repeat(16 * 1024));
+        }, 15);
+        req.on("close", () => {
+          clearInterval(interval);
+          resolveDownloadAborted();
+        });
+        return;
+      }
+      req.on("data", (c: Buffer) => {
+        upstreamReceivedBytes += c.byteLength;
+      });
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end(`received:${upstreamReceivedBytes}`);
+      });
+    });
+
+    await new Promise<void>((resolve) => storageServer.listen(0, "127.0.0.1", resolve));
+    const addr = storageServer.address();
+    if (addr === null || typeof addr === "string") throw new Error("storage bind failed");
+
+    try {
+      await withProxyServers(
+        async ({ mendBaseUrl, mendPort }) => {
+          // 1. Chunked upload exceeding maxBodyBytes (2 KiB) returns 413 cleanly.
+          const oversizeStatus = await new Promise<number>((resolve, reject) => {
+            let seenStatus: number | undefined;
+            const req = httpRequest(
+              {
+                host: "127.0.0.1",
+                port: mendPort,
+                path: "/api/nodes/storage/bucket/big?X-Amz-Signature=sig",
+                method: "PUT",
+                headers: { "transfer-encoding": "chunked" },
+              },
+              (res) => {
+                seenStatus = res.statusCode ?? 0;
+                res.resume();
+                resolve(seenStatus);
+              },
+            );
+            req.on("error", (err) => {
+              if (seenStatus !== undefined) resolve(seenStatus);
+              else reject(err);
+            });
+            for (let i = 0; i < 4; i++) req.write("x".repeat(1024));
+            req.end();
+          });
+          expect(oversizeStatus).toBe(413);
+
+          // 2. Slow progressing upload (> imageHeaderTimeoutMs=120ms, each chunk < relayUploadIdleTimeoutMs=250ms) succeeds!
+          upstreamReceivedBytes = 0;
+          const slowResult = await new Promise<{ status: number; body: string }>(
+            (resolve, reject) => {
+              const req = httpRequest(
+                {
+                  host: "127.0.0.1",
+                  port: mendPort,
+                  path: "/api/nodes/storage/bucket/slow?X-Amz-Signature=sig",
+                  method: "PUT",
+                  headers: { "transfer-encoding": "chunked" },
+                },
+                (res) => {
+                  const chunks: Array<Buffer> = [];
+                  res.on("data", (c: Buffer) => chunks.push(c));
+                  res.on("end", () =>
+                    resolve({
+                      status: res.statusCode ?? 0,
+                      body: Buffer.concat(chunks).toString("utf8"),
+                    }),
+                  );
+                },
+              );
+              req.on("error", reject);
+              let sent = 0;
+              const sendChunk = () => {
+                sent += 1;
+                req.write("a".repeat(200));
+                if (sent >= 5) {
+                  req.end();
+                } else {
+                  setTimeout(sendChunk, 45);
+                }
+              };
+              sendChunk();
+            },
+          );
+          expect(slowResult).toEqual({ status: 200, body: "received:1000" });
+
+          // 3. Aborting a streaming download cancels the upstream response promptly.
+          const ac = new AbortController();
+          const dl = await fetch(
+            `${mendBaseUrl}/api/nodes/storage/bucket/stream?X-Amz-Signature=sig`,
+            { signal: ac.signal },
+          );
+          expect(dl.status).toBe(200);
+          const reader = dl.body?.getReader();
+          expect(reader).toBeDefined();
+          await reader!.read();
+          await reader!.cancel();
+          ac.abort();
+          const abortedWithin = await Promise.race([
+            downloadAbortedPromise.then(() => true),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000)),
+          ]);
+          expect(abortedWithin).toBe(true);
+        },
+        {
+          timing: {
+            imageHeaderTimeoutMs: 120,
+            imageIdleTimeoutMs: 250,
+            relayUploadIdleTimeoutMs: 250,
+          },
+          relayTargets: {
+            sessionChannelBaseUrl: null,
+            storageBaseUrl: `http://127.0.0.1:${addr.port}`,
+            storageHostHeader: "garage:3900",
+            maxBodyBytes: 2048,
+          },
+        },
+      );
+    } finally {
+      await new Promise<void>((resolve) => storageServer.close(() => resolve()));
+    }
+  });
 });

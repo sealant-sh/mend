@@ -128,6 +128,19 @@ describe("mend node Docker runtime executor", () => {
         return { stdout: "", stderr: "", exitCode: 0 };
       }
       if (args[0] === "inspect") {
+        const fmt = args[2] ?? "";
+        if (fmt.includes("mend.node.managed")) {
+          // Return missing before container exists, owned once launched.
+          const target = args[args.length - 1];
+          if (target === "mend-node-run_42" && !recordedCalls.some((c) => c.args[0] === "run")) {
+            throw new Error("Error: No such container: mend-node-run_42");
+          }
+          return {
+            stdout: `${containerId}\t/mend-node-run_42\ttrue\ttrue\tnode_1\trun_42\tmend-node-run_42\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
         return {
           stdout: '{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n',
           stderr: "",
@@ -247,6 +260,9 @@ describe("mend node Docker runtime executor", () => {
       stateDir,
       agentVersion: "0.36.0",
       commandRunner: async (_cmd, args) => {
+        if (args[0] === "inspect") {
+          throw new Error("Error: No such container");
+        }
         if (args[0] === "image" && args[1] === "inspect") {
           throw new Error("Error: No such image");
         }
@@ -431,5 +447,422 @@ describe("mend node Docker runtime executor", () => {
     } finally {
       await new Promise<void>((resolve) => server.close(() => resolve()));
     }
+  });
+
+  it("injects person-layout home credentials verbatim (no double base64 decode) with owner/generation script", async () => {
+    const stateDir = makeTempDir();
+    const execCalls: Array<{ readonly args: ReadonlyArray<string>; readonly input?: string }> = [];
+    const containerId = "a".repeat(64);
+    const digest = `sha256:${"d".repeat(64)}`;
+    let launched = false;
+
+    const runner: CommandRunner = async (_cmd, args, opts) => {
+      if (args[0] === "image" && args[1] === "inspect") {
+        return { stdout: `${digest}\t\n`, stderr: "", exitCode: 0 };
+      }
+      if (args[0] === "inspect") {
+        if (!launched) throw new Error("No such container");
+        return {
+          stdout: `${containerId}\t/mend-node-run_home\ttrue\ttrue\tnode_1\trun_home\tmend-node-run_home\n`,
+          stderr: "",
+          exitCode: 0,
+        };
+      }
+      if (args[0] === "run") {
+        launched = true;
+        const mountIdx = args.findIndex((a) => a.endsWith(":/run/sealant"));
+        const hostControlDir = args[mountIdx]!.slice(0, -":/run/sealant".length);
+        const sock = net.createServer();
+        activeServers.push(sock);
+        await new Promise<void>((resolve) =>
+          sock.listen(path.join(hostControlDir, "control.sock"), resolve),
+        );
+        return { stdout: `${containerId}\n`, stderr: "", exitCode: 0 };
+      }
+      if (args[0] === "exec") {
+        execCalls.push({
+          args: [...args],
+          ...(opts?.input === undefined ? {} : { input: opts.input }),
+        });
+        return { stdout: "", stderr: "", exitCode: 0 };
+      }
+      throw new Error(`unexpected ${args.join(" ")}`);
+    };
+
+    const codexLine = Buffer.from('{"tokens":{"access_token":"tok_abc"}}', "utf8").toString(
+      "base64",
+    );
+    const claudeLine = Buffer.from('{"claudeAiOauth":{"accessToken":"cl_xyz"}}', "utf8").toString(
+      "base64",
+    );
+    const rawStdin = `${codexLine}\n${claudeLine}\n`;
+
+    const runtime = createDockerNodeRuntime({
+      nodeId: "node_1",
+      stateDir,
+      agentVersion: "0.36.0",
+      commandRunner: runner,
+    });
+
+    await Effect.runPromise(
+      runtime.handleRpc("launch", {
+        runId: "run_home",
+        credentialFiles: [
+          {
+            path: "/home/alice",
+            mode: "0600",
+            contentBase64: rawStdin,
+            home: {
+              uid: 1001,
+              gid: 1001,
+              generation: "gen_1234567890",
+              providers: ["codex", "claude"],
+            },
+          },
+        ],
+        blueprint: {
+          sources: { workspace: { kind: "git", url: "https://example.com/repo.git" }, mounts: [] },
+          runtime: { workingDirectory: "/workspace", env: {}, userEnv: {} },
+        },
+        publication: { image: { digest } },
+      }),
+    );
+
+    expect(execCalls).toHaveLength(1);
+    // Exact single-encoded base64 lines piped verbatim on stdin, never double-decoded.
+    expect(execCalls[0]?.input).toBe(rawStdin);
+    const script = execCalls[0]?.args[execCalls[0].args.length - 1] ?? "";
+    expect(script).toContain("gen_1234567890");
+    expect(script).toContain("1001:1001");
+    expect(script).toContain("setpriv");
+    expect(script).toContain(".codex/auth.json");
+    expect(script).toContain(".claude/.credentials.json");
+  });
+
+  it("refuses foreign containers on launch collision, stop, inspect, recover, and empty-IP forward", async () => {
+    const stateDir = makeTempDir();
+    const foreignId = "f".repeat(64);
+    const ownedNoIpId = "e".repeat(64);
+
+    const runtime = createDockerNodeRuntime({
+      nodeId: "node_1",
+      stateDir,
+      agentVersion: "0.36.0",
+      commandRunner: async (_cmd, args) => {
+        const target = args[args.length - 1];
+        const fmt = args[2] ?? "";
+        if (args[0] === "inspect" && fmt.includes("mend.node.managed")) {
+          if (target === ownedNoIpId) {
+            return {
+              stdout: `${ownedNoIpId}\t/mend-node-run_noip\ttrue\ttrue\tnode_1\trun_noip\tmend-node-run_noip\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          return {
+            stdout: `${foreignId}\t/mend-node-run_collision\ttrue\ttrue\tother_node\tother_run\tother_scope\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "inspect" && fmt.includes("IPAddress")) {
+          return { stdout: "   \n", stderr: "", exitCode: 0 };
+        }
+        throw new Error(`unexpected ${args.join(" ")}`);
+      },
+    });
+
+    const launchConflict = await Effect.runPromise(
+      Effect.result(
+        runtime.handleRpc("launch", {
+          runId: "run_collision",
+          blueprint: {
+            sources: { workspace: { kind: "git", url: "https://example.com/r.git" }, mounts: [] },
+            runtime: { workingDirectory: "/workspace", env: {}, userEnv: {} },
+          },
+          publication: { image: { digest: `sha256:${"a".repeat(64)}` } },
+        }),
+      ),
+    );
+    expect(Result.isFailure(launchConflict)).toBe(true);
+    if (Result.isFailure(launchConflict)) {
+      expect(launchConflict.failure.code).toBe("container-name-conflict");
+    }
+
+    const foreignStop = await Effect.runPromise(
+      Effect.result(runtime.handleRpc("stop", { resourceId: foreignId })),
+    );
+    expect(Result.isFailure(foreignStop)).toBe(true);
+    if (Result.isFailure(foreignStop)) {
+      expect(foreignStop.failure.code).toBe("unauthorized-resource");
+    }
+
+    const noIpForward = await Effect.runPromise(
+      Effect.scoped(
+        Effect.result(
+          runtime.openForwardSocket({ resourceId: ownedNoIpId, port: 3000, protocol: "tcp" }),
+        ),
+      ),
+    );
+    expect(Result.isFailure(noIpForward)).toBe(true);
+    if (Result.isFailure(noIpForward)) {
+      expect(noIpForward.failure.code).toBe("forward-target-unavailable");
+    }
+  });
+
+  it("ignores stale local tags whose digest differs from the published digest", async () => {
+    const stateDir = makeTempDir();
+    const wantedDigest = `sha256:${"1".repeat(64)}`;
+    const staleDigest = `sha256:${"2".repeat(64)}`;
+    const fetchedUrls: Array<string> = [];
+
+    const runtime = createDockerNodeRuntime({
+      nodeId: "node_1",
+      stateDir,
+      agentVersion: "0.36.0",
+      commandRunner: async (_cmd, args) => {
+        if (args[0] === "inspect") throw new Error("No such container");
+        if (args[0] === "image" && args[1] === "inspect") {
+          const ref = args[args.length - 1];
+          if (ref === "mend/ws:latest") {
+            // Stale local tag pointing at wrong digest — must NOT be accepted!
+            return { stdout: `${staleDigest}\tmend/ws@${staleDigest},\n`, stderr: "", exitCode: 0 };
+          }
+          throw new Error("No such image");
+        }
+        throw new Error(`unexpected ${args.join(" ")}`);
+      },
+      imagePull: {
+        serverUrl: "https://mend.example.com",
+        nodeToken: Redacted.make("tok_secret"),
+        fetchImpl: async (url) => {
+          fetchedUrls.push(
+            typeof url === "string" ? url : url instanceof URL ? url.toString() : url.url,
+          );
+          return new Response(null, { status: 404 });
+        },
+      },
+    });
+
+    const res = await Effect.runPromise(
+      Effect.result(
+        runtime.handleRpc("launch", {
+          runId: "run_stale_tag",
+          blueprint: {
+            sources: { workspace: { kind: "git", url: "https://example.com/r.git" }, mounts: [] },
+            runtime: { workingDirectory: "/workspace", env: {}, userEnv: {} },
+          },
+          publication: {
+            image: {
+              repository: "mend/ws",
+              tag: "latest",
+              digest: wantedDigest,
+            },
+          },
+        }),
+      ),
+    );
+    expect(Result.isFailure(res)).toBe(true);
+    expect(fetchedUrls.some((u) => u.includes(encodeURIComponent(wantedDigest)))).toBe(true);
+  });
+
+  it("sweeps staged secret/TLS dirs with --no-trunc on revocation and surfaces removal errors", async () => {
+    const stateDir = makeTempDir();
+    const fullId = "9".repeat(64);
+    fs.mkdirSync(path.join(stateDir, "secrets", "mend-node-r1"), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(stateDir, "secrets", "mend-node-r1", "env.json"), "{}", {
+      mode: 0o600,
+    });
+    fs.mkdirSync(path.join(stateDir, "control-tls-client", "mend-node-r1"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    fs.writeFileSync(
+      path.join(stateDir, "control-tls-client", "mend-node-r1", "client.key"),
+      "key",
+      { mode: 0o600 },
+    );
+
+    const psCalls: Array<ReadonlyArray<string>> = [];
+    const runtime = createDockerNodeRuntime({
+      nodeId: "node_1",
+      stateDir,
+      agentVersion: "0.36.0",
+      commandRunner: async (_cmd, args) => {
+        if (args[0] === "ps") {
+          psCalls.push([...args]);
+          return { stdout: `${fullId}\n`, stderr: "", exitCode: 0 };
+        }
+        if (args[0] === "inspect") {
+          return {
+            stdout: `${fullId}\t/mend-node-r1\ttrue\ttrue\tnode_1\tr1\tmend-node-r1\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        if (args[0] === "rm") {
+          throw new Error("permission denied removing container");
+        }
+        throw new Error(`unexpected ${args.join(" ")}`);
+      },
+    });
+
+    const errors = await Effect.runPromise(runtime.stopAllManagedContainers());
+    expect(psCalls[0]).toContain("--no-trunc");
+    expect(errors.some((e) => e.includes("permission denied removing container"))).toBe(true);
+    expect(fs.existsSync(path.join(stateDir, "secrets"))).toBe(false);
+    expect(fs.existsSync(path.join(stateDir, "control-tls-client"))).toBe(false);
+  });
+
+  it("restores capture relays on startup reconciliation and recover, and closes them cleanly on shutdown", async () => {
+    const stateDir = makeTempDir();
+    const containerId = "b".repeat(64);
+    const seenPaths: Array<string> = [];
+    const mendRelayServer = http.createServer((req, res) => {
+      seenPaths.push(req.url ?? "");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    activeServers.push(mendRelayServer);
+    await new Promise<void>((resolve) => mendRelayServer.listen(0, "127.0.0.1", resolve));
+    const addr = mendRelayServer.address();
+    if (addr === null || typeof addr === "string") throw new Error("server bind failed");
+    const serverUrl = `http://127.0.0.1:${addr.port}`;
+
+    const runtime = createDockerNodeRuntime({
+      nodeId: "node_1",
+      stateDir,
+      agentVersion: "0.36.0",
+      imagePull: { serverUrl, nodeToken: Redacted.make("tok_1") },
+      commandRunner: async (_cmd, args) => {
+        if (args[0] === "ps") {
+          return { stdout: `${containerId}\n`, stderr: "", exitCode: 0 };
+        }
+        if (args[0] === "inspect") {
+          if (args[2] === "{{json .Config.Env}}") {
+            return {
+              stdout: `${JSON.stringify([
+                "SEALANT_CAPTURE_DIAL=unix:/run/sealant/capture.sock",
+                "SEALANT_CAPTURE_ENDPOINT=http://mend:3001",
+              ])}\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          if (args[2] === "{{json .State}}") {
+            return {
+              stdout: `${JSON.stringify({ Status: "running", Running: true, ExitCode: 0, Error: "" })}\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          return {
+            stdout: `${containerId}\t/mend-node-r_surviving\ttrue\ttrue\tnode_1\tr_surviving\tmend-node-r_surviving\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        throw new Error(`unexpected ${args.join(" ")}`);
+      },
+    });
+
+    await Effect.runPromise(runtime.reconcileRunningContainers());
+    const sockPath = path.join(stateDir, "controls", "mend-node-r_surviving", "capture.sock");
+    expect(fs.existsSync(sockPath)).toBe(true);
+
+    // Hit the restored capture relay over the Unix socket and verify it forwards to Mend.
+    const status = await new Promise<number>((resolve, reject) => {
+      const req = http.request(
+        {
+          socketPath: sockPath,
+          path: "/v1/captures/after-restart",
+          headers: { host: "mend:3001" },
+        },
+        (res) => {
+          res.resume();
+          resolve(res.statusCode ?? 0);
+        },
+      );
+      req.on("error", reject);
+      req.end();
+    });
+    expect(status).toBe(200);
+    expect(seenPaths).toContain("/api/nodes/channel/v1/captures/after-restart");
+
+    // Closing relays removes the listener cleanly so the daemon never hangs on Ctrl-C.
+    await Effect.runPromise(runtime.closeRelays());
+    expect(fs.existsSync(sockPath)).toBe(false);
+
+    // handleRecover on a still-running container also recreates capture.sock before returning running.
+    const recovered = await Effect.runPromise(
+      runtime.handleRpc("recover", { runId: "r_surviving", resourceId: containerId }),
+    );
+    expect(recovered).toEqual({ outcome: "running" });
+    expect(fs.existsSync(sockPath)).toBe(true);
+    await Effect.runPromise(runtime.closeRelays());
+  });
+
+  it("cancels and joins an in-flight launch before sweeping containers and secrets on revocation", async () => {
+    const stateDir = makeTempDir();
+    const digest = `sha256:${"c".repeat(64)}`;
+    let releasePull!: () => void;
+    let pullAborted = false;
+    let pullStarted!: () => void;
+    const pullStartedPromise = new Promise<void>((resolve) => {
+      pullStarted = resolve;
+    });
+
+    const runtime = createDockerNodeRuntime({
+      nodeId: "node_1",
+      stateDir,
+      agentVersion: "0.36.0",
+      imagePull: {
+        serverUrl: "https://mend.example.com",
+        nodeToken: Redacted.make("tok_1"),
+        fetchImpl: async (_url, init) => {
+          pullStarted();
+          return await new Promise<Response>((resolve, reject) => {
+            if (init?.signal?.aborted) {
+              pullAborted = true;
+              reject(new Error("aborted"));
+              return;
+            }
+            init?.signal?.addEventListener("abort", () => {
+              pullAborted = true;
+              reject(new Error("aborted"));
+            });
+            releasePull = () => resolve(new Response(null, { status: 404 }));
+          });
+        },
+      },
+      commandRunner: async (_cmd, args) => {
+        if (args[0] === "ps") return { stdout: "", stderr: "", exitCode: 0 };
+        if (args[0] === "inspect" || args[0] === "image") throw new Error("not found");
+        throw new Error(`unexpected ${args.join(" ")}`);
+      },
+    });
+
+    const launchPromise = Effect.runPromise(
+      Effect.result(
+        runtime.handleRpc("launch", {
+          runId: "r_inflight",
+          blueprint: {
+            sources: { workspace: { kind: "git", url: "https://example.com/r.git" }, mounts: [] },
+            runtime: { workingDirectory: "/workspace", env: {}, userEnv: {} },
+          },
+          publication: { image: { digest } },
+        }),
+      ),
+    );
+
+    await pullStartedPromise;
+    const errors = await Effect.runPromise(runtime.stopAllManagedContainers());
+    expect(errors).toEqual([]);
+    expect(pullAborted).toBe(true);
+    const launchResult = await launchPromise;
+    expect(Result.isFailure(launchResult)).toBe(true);
+    expect(fs.existsSync(path.join(stateDir, "secrets"))).toBe(false);
+    expect(fs.existsSync(path.join(stateDir, "control-tls-client"))).toBe(false);
+    void releasePull;
   });
 });

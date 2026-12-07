@@ -305,22 +305,31 @@ function PairComputerDialog({ onClose }: { readonly onClose: () => void }) {
   const formId = useId();
   const nameId = useId();
   const [name, setName] = useState("");
+  const [pairing, setPairing] = useState<{
+    readonly name: string;
+    readonly code: string;
+    readonly expiresAt: Date | string;
+  } | null>(null);
 
   const create = useMutation(
     trpc.nodes.createPairing.mutationOptions({
       // Pairing code is a single-use secret: drop it from the cache once the dialog closes.
       gcTime: 0,
-      onSuccess: () => queryClient.invalidateQueries(trpc.nodes.list.queryFilter()),
+      onSuccess: (created) => {
+        setPairing(created);
+        return queryClient.invalidateQueries(trpc.nodes.list.queryFilter());
+      },
     }),
   );
 
-  const pairing = create.data;
   const trimmed = name.trim();
-  const expiresAt = pairing === undefined ? null : new Date(pairing.expiresAt);
-  const minutesLeft =
-    expiresAt === null ? 0 : Math.max(1, Math.ceil((expiresAt.getTime() - now.getTime()) / 60_000));
+  const expiresAt = pairing === null ? null : new Date(pairing.expiresAt);
+  const remainingMs = expiresAt === null ? 0 : expiresAt.getTime() - now.getTime();
+  const expired = expiresAt !== null && remainingMs <= 0;
+  const minutesLeft = Math.max(1, Math.ceil(remainingMs / 60_000));
 
   const close = () => {
+    setPairing(null);
     create.reset();
     onClose();
   };
@@ -332,14 +341,14 @@ function PairComputerDialog({ onClose }: { readonly onClose: () => void }) {
         if (!next && !create.isPending) close();
       }}
       size="md"
-      title={pairing === undefined ? "Pair a computer" : `Pair ${pairing.name}`}
+      title={pairing === null ? "Pair a computer" : `Pair ${pairing.name}`}
       description={
-        pairing === undefined
+        pairing === null
           ? "Name the computer you want to run sessions on. Mend creates a one-time pairing code valid for 5 minutes."
           : "Run this command on that computer, then run mend node up. This code works once and won't be shown again after you close this."
       }
       footer={
-        pairing === undefined ? (
+        pairing === null ? (
           <>
             <Button
               variant="outline"
@@ -358,6 +367,24 @@ function PairComputerDialog({ onClose }: { readonly onClose: () => void }) {
               {create.isPending ? "Creating…" : "Create pairing code"}
             </Button>
           </>
+        ) : expired ? (
+          <>
+            <Button
+              variant="outline"
+              className={CONTROL}
+              disabled={create.isPending}
+              onClick={close}
+            >
+              Close
+            </Button>
+            <Button
+              className={CONTROL}
+              disabled={create.isPending}
+              onClick={() => create.mutate({ name: pairing.name })}
+            >
+              {create.isPending ? "Creating…" : "Create new code"}
+            </Button>
+          </>
         ) : (
           <Button className={CONTROL} onClick={close}>
             Done
@@ -365,7 +392,7 @@ function PairComputerDialog({ onClose }: { readonly onClose: () => void }) {
         )
       }
     >
-      {pairing === undefined ? (
+      {pairing === null ? (
         <form
           id={formId}
           noValidate
@@ -399,6 +426,17 @@ function PairComputerDialog({ onClose }: { readonly onClose: () => void }) {
             </InlineAlert>
           ) : null}
         </form>
+      ) : expired ? (
+        <div className="grid gap-3">
+          <InlineAlert title="This pairing code has expired.">
+            Create a new one-time code to pair {pairing.name}.
+          </InlineAlert>
+          {create.isError ? (
+            <InlineAlert title="Mend didn't create a pairing code.">
+              {requestFailure(create.error)}
+            </InlineAlert>
+          ) : null}
+        </div>
       ) : (
         <div className="grid gap-3">
           <div>

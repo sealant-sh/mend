@@ -865,6 +865,13 @@ test("each product's processes report to their own Sentry project, and none with
   assert.equal(childEnvironment(plain, "mend").SENTRY_DSN, "https://m@sentry.example/3");
   assert.equal("SENTRY_DSN" in childEnvironment(plain, "sealant"), false);
   assert.equal("SENTRY_DSN" in childEnvironment({ PATH: "/usr/bin" }, "mend"), false);
+  // Explicit SEALANT_INTERNAL_NODE_BRIDGE_TOKEN never leaks into non-Sealant children.
+  const withBridge = { SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: "bridge-secret" };
+  assert.equal("SEALANT_INTERNAL_NODE_BRIDGE_TOKEN" in childEnvironment(withBridge, "mend"), false);
+  assert.equal(
+    childEnvironment(withBridge, "sealant").SEALANT_INTERNAL_NODE_BRIDGE_TOKEN,
+    "bridge-secret",
+  );
   // Every Sealant process is started as a Sealant one.
   const supervisor = await readFile(path.join(root, "scripts/bundle-supervisor.mjs"), "utf8");
   const sealantNames = [...supervisor.matchAll(/baseSpecification\("([a-z-]+)"/g)].map((m) => m[1]);

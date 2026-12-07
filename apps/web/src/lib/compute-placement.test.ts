@@ -97,8 +97,33 @@ describe("compute placement UI helpers", () => {
         executorNodeName: null,
         executorNodeRuntime: null,
         requestedPlacement: { kind: "node", nodeId: "node_1", fallbackToServer: true },
+        summary: "yiannis-pc is offline · running on server instead.",
       }),
     ).toEqual({ kind: "fallback", label: "Server · paired computer offline" });
+
+    // Account-default fallback (requestedPlacement is null) also renders the fallback badge.
+    expect(
+      computeIndicatorOf({
+        status: "running",
+        executorNodeId: null,
+        executorNodeName: null,
+        executorNodeRuntime: null,
+        requestedPlacement: null,
+        summary: "yiannis-pc is offline · running on server instead.",
+      }),
+    ).toEqual({ kind: "fallback", label: "Server · paired computer offline" });
+
+    // A failed launch without fallback must NOT be mislabeled as an offline fallback.
+    expect(
+      computeIndicatorOf({
+        status: "failed",
+        executorNodeId: null,
+        executorNodeName: null,
+        executorNodeRuntime: null,
+        requestedPlacement: { kind: "node", nodeId: "node_1", fallbackToServer: false },
+        summary: "launch failed: Paired computer is offline.",
+      }),
+    ).toBeNull();
 
     expect(
       computeIndicatorOf({
@@ -107,6 +132,7 @@ describe("compute placement UI helpers", () => {
         executorNodeName: null,
         executorNodeRuntime: null,
         requestedPlacement: null,
+        summary: null,
       }),
     ).toBeNull();
   });

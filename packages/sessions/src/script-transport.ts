@@ -81,11 +81,13 @@ const transportOptions = (method, route, headers) => {
     };
   }
   if (transport.kind === "network") {
+    const basePath =
+      transport.url.pathname === "/" ? "" : transport.url.pathname.replace(/\\/+$/, "");
     return {
       host: transport.url.hostname,
       port: transport.url.port || (transport.url.protocol === "https:" ? 443 : 80),
       method,
-      path: route,
+      path: basePath + route,
       headers: Object.assign(
         { authorization: "Bearer " + TOKEN, "x-mend-session-id": SESSION_ID },
         headers || {},

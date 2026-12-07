@@ -741,36 +741,42 @@ export const ServerPort: Config.Config<number> = Config.schema(
   "PORT",
 ).pipe(Config.withDefault(3101));
 
-const NodeRelayTargetsLayer: Layer.Layer<never, never, DeploymentConfig | BlobStoreConfig> =
-  Layer.effect(
-    NodeRelayTargets,
-    Effect.gen(function* () {
-      const deployment = yield* DeploymentConfig;
-      const blobConfig = yield* BlobStoreConfig;
-      let sessionChannelBaseUrl: string | null = null;
-      if (
-        deployment.sessionEndpoint !== undefined &&
-        deployment.sessionEndpoint.tls === undefined
-      ) {
-        const listenPort = deployment.sessionEndpoint.listen.split(":").pop();
-        if (listenPort !== undefined && /^\d+$/.test(listenPort)) {
-          sessionChannelBaseUrl = `http://127.0.0.1:${listenPort}`;
-        }
+const NodeRelayTargetsLayer: Layer.Layer<
+  never,
+  never,
+  DeploymentConfig | BlobStoreConfig | Budgets
+> = Layer.effect(
+  NodeRelayTargets,
+  Effect.gen(function* () {
+    const deployment = yield* DeploymentConfig;
+    const blobConfig = yield* BlobStoreConfig;
+    const budgets = yield* Budgets;
+    let sessionChannelBaseUrl: string | null = null;
+    if (deployment.sessionEndpoint !== undefined && deployment.sessionEndpoint.tls === undefined) {
+      const listenPort = deployment.sessionEndpoint.listen.split(":").pop();
+      if (listenPort !== undefined && /^\d+$/.test(listenPort)) {
+        sessionChannelBaseUrl = `http://127.0.0.1:${listenPort}`;
       }
-      let storageBaseUrl: string | null = null;
-      let storageHostHeader: string | null = null;
-      if (blobConfig.target.kind === "s3" && blobConfig.target.endpoint !== undefined) {
-        storageBaseUrl = blobConfig.target.endpoint.replace(/\/+$/, "");
-        try {
-          storageHostHeader = new URL(blobConfig.publicUrl ?? blobConfig.target.endpoint).host;
-        } catch {
-          storageBaseUrl = null;
-          storageHostHeader = null;
-        }
+    }
+    let storageBaseUrl: string | null = null;
+    let storageHostHeader: string | null = null;
+    if (blobConfig.target.kind === "s3" && blobConfig.target.endpoint !== undefined) {
+      storageBaseUrl = blobConfig.target.endpoint.replace(/\/+$/, "");
+      try {
+        storageHostHeader = new URL(blobConfig.publicUrl ?? blobConfig.target.endpoint).host;
+      } catch {
+        storageBaseUrl = null;
+        storageHostHeader = null;
       }
-      return { sessionChannelBaseUrl, storageBaseUrl, storageHostHeader };
-    }),
-  );
+    }
+    return {
+      sessionChannelBaseUrl,
+      storageBaseUrl,
+      storageHostHeader,
+      maxBodyBytes: budgets.limits.bundleBytes,
+    };
+  }),
+);
 
 const ServerLayer = Layer.unwrap(
   Effect.gen(function* () {

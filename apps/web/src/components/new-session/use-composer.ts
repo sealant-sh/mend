@@ -391,6 +391,7 @@ export function useComposer(place?: ComposerPlace): Composer {
           adoptionId: clone.id,
           harness: agent,
           autoLand,
+          ...(spec.placement === undefined ? {} : { placement: spec.placement }),
           launch: launchFields(spec),
         });
         return;

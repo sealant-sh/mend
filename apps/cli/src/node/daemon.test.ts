@@ -205,9 +205,12 @@ describe("mend node outbound WSS daemon", () => {
       openForwardSocket: () =>
         Effect.fail(new NodeRuntimeError({ code: "unused", message: "unused" })),
       watchExits: () => Effect.void,
+      reconcileRunningContainers: () => Effect.void,
+      closeRelays: () => Effect.void,
       stopAllManagedContainers: () =>
         Effect.sync(() => {
           stoppedManaged += 1;
+          return [];
         }),
     };
 
@@ -260,7 +263,9 @@ describe("mend node outbound WSS daemon", () => {
       openForwardSocket: () =>
         Effect.fail(new NodeRuntimeError({ code: "unused", message: "unused" })),
       watchExits: () => Effect.void,
-      stopAllManagedContainers: () => Effect.void,
+      reconcileRunningContainers: () => Effect.void,
+      closeRelays: () => Effect.void,
+      stopAllManagedContainers: () => Effect.succeed([]),
     };
 
     const outcome = await Effect.runPromise(
@@ -308,7 +313,9 @@ describe("mend node outbound WSS daemon", () => {
       openForwardSocket: () =>
         Effect.fail(new NodeRuntimeError({ code: "unused", message: "unused" })),
       watchExits: () => Effect.void,
-      stopAllManagedContainers: () => Effect.void,
+      reconcileRunningContainers: () => Effect.void,
+      closeRelays: () => Effect.void,
+      stopAllManagedContainers: () => Effect.succeed([]),
     };
 
     const outcome = await Effect.runPromise(

@@ -74,11 +74,14 @@ export interface SessionComputeIndicator {
   readonly label: string;
 }
 
+const SERVER_FALLBACK_RE = /running on server instead\.?/i;
+
 /**
  * Compute location badge facts for a session header:
  * - Paired node: `<nodeName> · <runtime>` (or `<nodeName>` if runtime is unset).
- * - Fallback to server: `Server · paired computer offline` when a node was requested but the
- *   session ran on the server.
+ * - Fallback to server: `Server · paired computer offline` ONLY when the launch actually recorded
+ *   a fallback outcome in `session.summary` (covering both explicit per-session requests and
+ *   account/browser defaults without mislabeling failed launches).
  * - Ordinary server session: `null` (no extra clutter).
  */
 export const computeIndicatorOf = (session: {
@@ -87,6 +90,7 @@ export const computeIndicatorOf = (session: {
   readonly executorNodeName: string | null;
   readonly executorNodeRuntime: ComputeNodeRuntime | null;
   readonly requestedPlacement: ComputePlacementTarget | null;
+  readonly summary?: string | null;
 }): SessionComputeIndicator | null => {
   if (session.executorNodeId !== null) {
     const name = session.executorNodeName ?? session.executorNodeId;
@@ -94,7 +98,11 @@ export const computeIndicatorOf = (session: {
       session.executorNodeRuntime === null ? name : `${name} · ${session.executorNodeRuntime}`;
     return { kind: "node", label };
   }
-  if (session.requestedPlacement?.kind === "node" && session.status !== "created") {
+  if (
+    session.summary !== undefined &&
+    session.summary !== null &&
+    SERVER_FALLBACK_RE.test(session.summary)
+  ) {
     return { kind: "fallback", label: "Server · paired computer offline" };
   }
   return null;

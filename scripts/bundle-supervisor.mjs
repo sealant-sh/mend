@@ -456,6 +456,10 @@ export const childEnvironment = (
   if (product === "sealant") delete env.SENTRY_RELEASE;
   // The browser's DSN is the web app's to serve to the browser, and no other process's.
   if (!web) delete env.SENTRY_BROWSER_DSN;
+  // The internal node bridge token belongs only to Sealant processes unless explicitly passed in `own`.
+  if (product !== "sealant" && !("SEALANT_INTERNAL_NODE_BRIDGE_TOKEN" in own)) {
+    delete env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN;
+  }
   const daemonDsn = daemons ? container.SEALANTD_SENTRY_DSN?.trim() : undefined;
   if (daemonDsn) env.SEALANTD_SENTRY_DSN = daemonDsn;
   return dsn ? { ...env, SENTRY_DSN: dsn } : env;

@@ -608,6 +608,7 @@ export const queueSession = (request: {
   readonly adoptionId: string;
   readonly harness: string;
   readonly autoLand: boolean | null;
+  readonly placement?: ComputePlacementTarget | null;
   readonly launch: LaunchStartDto;
 }) =>
   orLogin(
@@ -621,6 +622,9 @@ export const queueSession = (request: {
         name: null,
         base: null,
         ...(request.autoLand === null ? {} : { autoLand: request.autoLand }),
+        ...(request.placement === undefined || request.placement === null
+          ? {}
+          : { placement: request.placement }),
       },
       launch: { ...request.launch, ...startMode(request.harness) },
     }),

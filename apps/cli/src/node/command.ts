@@ -417,6 +417,8 @@ export const nodeCommand = async (
       const outcome = await Effect.runPromise(
         Effect.scoped(
           Effect.gen(function* () {
+            yield* Effect.addFinalizer(() => runtime.closeRelays());
+            yield* runtime.reconcileRunningContainers();
             const daemonFiber = yield* Effect.forkScoped(
               runNodeDaemon({
                 config,

@@ -36,6 +36,7 @@ export interface NodeTransportTimingConfig {
   readonly exchangeTimeoutMs: number;
   readonly imageHeaderTimeoutMs: number;
   readonly imageIdleTimeoutMs: number;
+  readonly relayUploadIdleTimeoutMs: number;
   readonly wsPingEveryMs: number;
   readonly wsMaxMissedPings: number;
   readonly downstreamHighWaterBytes: number;
@@ -48,6 +49,7 @@ export const DEFAULT_NODE_TRANSPORT_TIMING: NodeTransportTimingConfig = {
   exchangeTimeoutMs: 15_000,
   imageHeaderTimeoutMs: 30_000,
   imageIdleTimeoutMs: 60_000,
+  relayUploadIdleTimeoutMs: 60_000,
   wsPingEveryMs: 15_000,
   wsMaxMissedPings: 2,
   downstreamHighWaterBytes: 1024 * 1024,
@@ -72,12 +74,17 @@ export interface NodeRelayTargetsConfig {
   readonly storageBaseUrl: string | null;
   /** Exact `Host` header signed into presigned object URLs (e.g. `garage:3900`). */
   readonly storageHostHeader: string | null;
+  /** Maximum streamed upload body size for channel/storage relay (defaults to 512 MiB). */
+  readonly maxBodyBytes?: number;
 }
+
+export const DEFAULT_RELAY_MAX_BODY_BYTES = 512 * 1024 * 1024;
 
 export const DEFAULT_NODE_RELAY_TARGETS: NodeRelayTargetsConfig = {
   sessionChannelBaseUrl: null,
   storageBaseUrl: null,
   storageHostHeader: null,
+  maxBodyBytes: DEFAULT_RELAY_MAX_BODY_BYTES,
 };
 
 export const NodeRelayTargets: Context.Reference<NodeRelayTargetsConfig> =
@@ -435,6 +442,9 @@ const ALLOWED_CHANNEL_HEADERS = new Set([
   "range",
   "if-none-match",
   "if-match",
+  "mcp-session-id",
+  "mcp-protocol-version",
+  "last-event-id",
 ]);
 
 const ALLOWED_STORAGE_HEADERS = new Set([
@@ -478,20 +488,271 @@ const resolveScopedTarget = (
   }
 };
 
-const streamRelayHttp = (
+const pipeRawSockets = (a: Duplex, b: Duplex): void => {
+  a.on("error", () => {
+    if (!b.destroyed) b.destroy();
+  });
+  b.on("error", () => {
+    if (!a.destroyed) a.destroy();
+  });
+  a.pipe(b);
+  b.pipe(a);
+};
+
+const isUpgradeRequest = (request: HttpServerRequest.HttpServerRequest): boolean =>
+  typeof request.headers["upgrade"] === "string" && request.headers["upgrade"].trim() !== "";
+
+/**
+ * Relay an HTTP `Upgrade: mend-git` tunnel on `/api/nodes/channel/git/transport` directly to the
+ * local session channel host, preserving 101 Switching Protocols or HTTP refusal responses
+ * (including `x-mend-refusal`).
+ *
+ * On `101`, we take over `clientSocket` directly and destroy it before resolving so
+ * `NodeHttpServer`'s `nodeResponse()` skips HTTP writes. On non-101 refusals or errors, we return
+ * a normal `HttpServerResponse` and let `NodeHttpServer` assign `socket` and write the HTTP
+ * response cleanly.
+ */
+const relayChannelUpgrade = (
   request: HttpServerRequest.HttpServerRequest,
   targetUrl: URL,
   forwardHeaders: Record<string, string>,
   headerTimeoutMs: number,
 ): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
   Effect.callback<HttpServerResponse.HttpServerResponse>((resume) => {
+    const clientSocket = upgradedSocketOf(request);
+    if (clientSocket === null || clientSocket.destroyed) {
+      resume(
+        Effect.succeed(
+          HttpServerResponse.jsonUnsafe(
+            { message: "Upgrade socket is not available." },
+            { status: 400 },
+          ),
+        ),
+      );
+      return Effect.void;
+    }
+
     const isHttps = targetUrl.protocol === "https:";
     const reqFn = isHttps ? httpsRequest : httpRequest;
     let settled = false;
+    let timer: ReturnType<typeof setTimeout> | null = null;
+
+    const clearTimer = () => {
+      if (timer !== null) {
+        clearTimeout(timer);
+        timer = null;
+      }
+    };
+
     const finish = (response: HttpServerResponse.HttpServerResponse) => {
       if (settled) return;
       settled = true;
-      clearTimeout(timer);
+      clearTimer();
+      resume(Effect.succeed(response));
+    };
+
+    const upstreamReq = reqFn({
+      protocol: targetUrl.protocol,
+      hostname: targetUrl.hostname,
+      port: targetUrl.port || (isHttps ? 443 : 80),
+      method: "GET",
+      path: `${targetUrl.pathname}${targetUrl.search}`,
+      headers: {
+        ...forwardHeaders,
+        connection: "Upgrade",
+        upgrade: "mend-git",
+      },
+    });
+
+    timer = setTimeout(() => {
+      upstreamReq.destroy(new Error("upstream upgrade timeout"));
+      finish(
+        HttpServerResponse.jsonUnsafe(
+          { message: "Timed out upgrading session channel tunnel." },
+          { status: 504 },
+        ),
+      );
+    }, headerTimeoutMs);
+
+    upstreamReq.once("upgrade", (upstreamRes, upstreamSocket, upstreamHead) => {
+      clearTimer();
+      const status = upstreamRes.statusCode ?? 101;
+      const statusMessage = upstreamRes.statusMessage ?? "Switching Protocols";
+      let rawHeaders = "";
+      for (let i = 0; i + 1 < upstreamRes.rawHeaders.length; i += 2) {
+        const name = upstreamRes.rawHeaders[i] ?? "";
+        const val = upstreamRes.rawHeaders[i + 1] ?? "";
+        rawHeaders += `${name}: ${val}\r\n`;
+      }
+      clientSocket.write(`HTTP/1.1 ${String(status)} ${statusMessage}\r\n${rawHeaders}\r\n`);
+      if (upstreamHead.length > 0) clientSocket.write(upstreamHead);
+      pipeRawSockets(clientSocket, upstreamSocket);
+
+      const done = () => {
+        if (!clientSocket.destroyed) clientSocket.destroy();
+        if (!upstreamSocket.destroyed) upstreamSocket.destroy();
+        finish(HttpServerResponse.empty({ status: 101 }));
+      };
+      clientSocket.once("close", done);
+      upstreamSocket.once("close", done);
+    });
+
+    upstreamReq.once("response", (upstreamRes) => {
+      clearTimer();
+      const headers = new Headers();
+      for (const [key, val] of Object.entries(upstreamRes.headers)) {
+        if (val === undefined) continue;
+        const lower = key.toLowerCase();
+        if (lower === "connection" || lower === "transfer-encoding" || lower === "keep-alive") {
+          continue;
+        }
+        headers.set(key, Array.isArray(val) ? val.join(", ") : val);
+      }
+      const chunks: Array<Buffer> = [];
+      let total = 0;
+      upstreamRes.on("data", (chunk: Buffer) => {
+        if (total < 64 * 1024) {
+          chunks.push(chunk.subarray(0, 64 * 1024 - total));
+          total += chunk.byteLength;
+        }
+      });
+      upstreamRes.once("end", () => {
+        const body = Buffer.concat(chunks);
+        finish(
+          HttpServerResponse.fromWeb(
+            new Response(body.byteLength > 0 ? body : null, {
+              status: upstreamRes.statusCode ?? 502,
+              headers,
+            }),
+          ),
+        );
+      });
+      upstreamRes.once("error", () => {
+        finish(
+          HttpServerResponse.jsonUnsafe(
+            { message: "Session channel upgrade response failed." },
+            { status: 502 },
+          ),
+        );
+      });
+    });
+
+    upstreamReq.once("error", () => {
+      finish(
+        HttpServerResponse.jsonUnsafe(
+          { message: "Could not reach session channel for upgrade." },
+          { status: 502 },
+        ),
+      );
+    });
+
+    const onClientAbort = () => {
+      if (!settled) {
+        upstreamReq.destroy();
+        finish(HttpServerResponse.empty({ status: 499 }));
+      }
+    };
+    clientSocket.once("close", onClientAbort);
+
+    upstreamReq.end();
+
+    return Effect.sync(() => {
+      clientSocket.off("close", onClientAbort);
+      if (!settled) {
+        settled = true;
+        clearTimer();
+        upstreamReq.destroy();
+      }
+    });
+  });
+
+const streamRelayHttp = (
+  request: HttpServerRequest.HttpServerRequest,
+  targetUrl: URL,
+  forwardHeaders: Record<string, string>,
+  headerTimeoutMs: number,
+  uploadIdleTimeoutMs: number,
+  maxBodyBytes: number,
+): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
+  Effect.callback<HttpServerResponse.HttpServerResponse>((resume) => {
+    const declaredLength = request.headers["content-length"];
+    if (declaredLength !== undefined) {
+      const parsedLength = Number(declaredLength);
+      if (!Number.isFinite(parsedLength) || parsedLength < 0 || !Number.isInteger(parsedLength)) {
+        resume(
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe(
+              { message: "Invalid Content-Length header." },
+              { status: 400 },
+            ),
+          ),
+        );
+        return Effect.void;
+      }
+      if (parsedLength > maxBodyBytes) {
+        resume(
+          Effect.succeed(
+            HttpServerResponse.jsonUnsafe(
+              { message: `Request body exceeds ${String(maxBodyBytes)} bytes.` },
+              { status: 413, headers: { connection: "close" } },
+            ),
+          ),
+        );
+        return Effect.void;
+      }
+    }
+
+    const isHttps = targetUrl.protocol === "https:";
+    const reqFn = isHttps ? httpsRequest : httpRequest;
+    const clientSocket = upgradedSocketOf(request);
+    let settled = false;
+    let headerTimer: ReturnType<typeof setTimeout> | null = null;
+    let uploadIdleTimer: ReturnType<typeof setTimeout> | null = null;
+    let activeUpstreamRes: IncomingMessage | null = null;
+
+    const clearTimers = () => {
+      if (headerTimer !== null) {
+        clearTimeout(headerTimer);
+        headerTimer = null;
+      }
+      if (uploadIdleTimer !== null) {
+        clearTimeout(uploadIdleTimer);
+        uploadIdleTimer = null;
+      }
+    };
+
+    const startHeaderTimer = () => {
+      if (settled || headerTimer !== null) return;
+      headerTimer = setTimeout(() => {
+        headerTimer = null;
+        upstreamReq.destroy(new Error("upstream relay header timeout"));
+        finish(
+          HttpServerResponse.jsonUnsafe(
+            { message: "Timed out reaching upstream relay target." },
+            { status: 504 },
+          ),
+        );
+      }, headerTimeoutMs);
+    };
+
+    const resetUploadIdleTimer = () => {
+      if (uploadIdleTimer !== null) clearTimeout(uploadIdleTimer);
+      uploadIdleTimer = setTimeout(() => {
+        uploadIdleTimer = null;
+        upstreamReq.destroy(new Error("relay upload idle timeout"));
+        finish(
+          HttpServerResponse.jsonUnsafe(
+            { message: "Timed out waiting for request body data." },
+            { status: 408, headers: { connection: "close" } },
+          ),
+        );
+      }, uploadIdleTimeoutMs);
+    };
+
+    const finish = (response: HttpServerResponse.HttpServerResponse) => {
+      if (settled) return;
+      settled = true;
+      clearTimers();
       resume(Effect.succeed(response));
     };
 
@@ -505,6 +766,8 @@ const streamRelayHttp = (
         headers: forwardHeaders,
       },
       (upstreamRes) => {
+        clearTimers();
+        activeUpstreamRes = upstreamRes;
         const headers = new Headers();
         for (const [key, val] of Object.entries(upstreamRes.headers)) {
           if (val === undefined) continue;
@@ -520,23 +783,57 @@ const streamRelayHttp = (
         if (hasNoBody) {
           upstreamRes.resume();
         }
+        // Pause immediately and resume on `pull()` so a fast upstream never buffers unboundedly
+        // ahead of a slow downstream reader.
         const body = hasNoBody
           ? null
-          : new ReadableStream<Uint8Array>({
-              start(ctrl) {
-                upstreamRes.on("data", (chunk: Buffer | string) => {
-                  const bytes = Buffer.isBuffer(chunk)
-                    ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
-                    : new TextEncoder().encode(chunk);
-                  ctrl.enqueue(bytes);
-                });
-                upstreamRes.once("end", () => ctrl.close());
-                upstreamRes.once("error", (err) => ctrl.error(err));
+          : new ReadableStream<Uint8Array>(
+              {
+                start(ctrl) {
+                  upstreamRes.pause();
+                  const onData = (chunk: Buffer | string) => {
+                    const bytes = Buffer.isBuffer(chunk)
+                      ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+                      : new TextEncoder().encode(chunk);
+                    ctrl.enqueue(bytes);
+                    if ((ctrl.desiredSize ?? 0) <= 0) {
+                      upstreamRes.pause();
+                    }
+                  };
+                  const onEnd = () => {
+                    cleanup();
+                    ctrl.close();
+                  };
+                  const onErr = (err: Error) => {
+                    cleanup();
+                    ctrl.error(err);
+                  };
+                  const onClientClose = () => {
+                    cleanup();
+                    upstreamRes.destroy();
+                    upstreamReq.destroy();
+                  };
+                  const cleanup = () => {
+                    upstreamRes.off("data", onData);
+                    upstreamRes.off("end", onEnd);
+                    upstreamRes.off("error", onErr);
+                    clientSocket?.off("close", onClientClose);
+                  };
+                  upstreamRes.on("data", onData);
+                  upstreamRes.once("end", onEnd);
+                  upstreamRes.once("error", onErr);
+                  clientSocket?.once("close", onClientClose);
+                },
+                pull() {
+                  if (!upstreamRes.destroyed) upstreamRes.resume();
+                },
+                cancel() {
+                  upstreamRes.destroy();
+                  upstreamReq.destroy();
+                },
               },
-              cancel() {
-                upstreamRes.destroy();
-              },
-            });
+              new ByteLengthQueuingStrategy({ highWaterMark: 256 * 1024 }),
+            );
         finish(
           HttpServerResponse.fromWeb(
             new Response(body, {
@@ -547,16 +844,6 @@ const streamRelayHttp = (
         );
       },
     );
-
-    const timer = setTimeout(() => {
-      upstreamReq.destroy(new Error("upstream relay header timeout"));
-      finish(
-        HttpServerResponse.jsonUnsafe(
-          { message: "Timed out reaching upstream relay target." },
-          { status: 504 },
-        ),
-      );
-    }, headerTimeoutMs);
 
     upstreamReq.on("error", () => {
       finish(
@@ -569,19 +856,95 @@ const streamRelayHttp = (
 
     if (request.source instanceof IncomingMessage) {
       if (request.method === "GET" || request.method === "HEAD") {
+        startHeaderTimer();
         upstreamReq.end();
       } else {
-        request.source.pipe(upstreamReq);
+        const incoming = request.source;
+        let uploadedBytes = 0;
+        let uploadDone = false;
+
+        const detachUpload = () => {
+          incoming.off("data", onData);
+          incoming.off("end", onEnd);
+          incoming.off("error", onAbort);
+          incoming.off("aborted", onAbort);
+          upstreamReq.off("drain", onDrain);
+        };
+
+        const onDrain = () => {
+          if (!uploadDone && !settled && !incoming.destroyed) {
+            incoming.resume();
+          }
+        };
+
+        const onData = (chunk: Buffer | string) => {
+          if (settled || uploadDone) return;
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          uploadedBytes += buf.byteLength;
+          if (uploadedBytes > maxBodyBytes) {
+            uploadDone = true;
+            detachUpload();
+            incoming.pause();
+            upstreamReq.destroy(new Error("relay upload exceeded body budget"));
+            finish(
+              HttpServerResponse.jsonUnsafe(
+                { message: `Request body exceeds ${String(maxBodyBytes)} bytes.` },
+                { status: 413, headers: { connection: "close" } },
+              ),
+            );
+            return;
+          }
+          resetUploadIdleTimer();
+          if (!upstreamReq.write(buf)) {
+            incoming.pause();
+          }
+        };
+
+        const onEnd = () => {
+          if (uploadDone) return;
+          uploadDone = true;
+          detachUpload();
+          if (uploadIdleTimer !== null) {
+            clearTimeout(uploadIdleTimer);
+            uploadIdleTimer = null;
+          }
+          // Start the response-header deadline ONLY once upload completes.
+          startHeaderTimer();
+          upstreamReq.end();
+        };
+
+        const onAbort = () => {
+          if (uploadDone) return;
+          uploadDone = true;
+          detachUpload();
+          clearTimers();
+          upstreamReq.destroy(new Error("client aborted upload"));
+          finish(
+            HttpServerResponse.jsonUnsafe(
+              { message: "Request body stream aborted." },
+              { status: 400 },
+            ),
+          );
+        };
+
+        resetUploadIdleTimer();
+        upstreamReq.on("drain", onDrain);
+        incoming.on("data", onData);
+        incoming.once("end", onEnd);
+        incoming.once("error", onAbort);
+        incoming.once("aborted", onAbort);
       }
     } else {
+      startHeaderTimer();
       upstreamReq.end();
     }
 
     return Effect.sync(() => {
       if (!settled) {
         settled = true;
-        clearTimeout(timer);
+        clearTimers();
         upstreamReq.destroy();
+        activeUpstreamRes?.destroy();
       }
     });
   });
@@ -770,7 +1133,24 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
             headers[lower] = v;
           }
         }
-        return yield* streamRelayHttp(request, target, headers, timing.imageHeaderTimeoutMs);
+        const upgradeHeader = request.headers["upgrade"]?.trim().toLowerCase();
+        if (request.method === "GET" && upgradeHeader === "mend-git") {
+          return yield* relayChannelUpgrade(request, target, headers, timing.imageHeaderTimeoutMs);
+        }
+        if (isUpgradeRequest(request)) {
+          return HttpServerResponse.jsonUnsafe(
+            { message: "Unsupported Upgrade protocol on session channel relay." },
+            { status: 400 },
+          );
+        }
+        return yield* streamRelayHttp(
+          request,
+          target,
+          headers,
+          timing.imageHeaderTimeoutMs,
+          timing.relayUploadIdleTimeoutMs,
+          targets.maxBodyBytes ?? DEFAULT_RELAY_MAX_BODY_BYTES,
+        );
       });
 
     const handleStorageRelay = (request: HttpServerRequest.HttpServerRequest) =>
@@ -808,7 +1188,14 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
             headers[lower] = v;
           }
         }
-        return yield* streamRelayHttp(request, target, headers, timing.imageHeaderTimeoutMs);
+        return yield* streamRelayHttp(
+          request,
+          target,
+          headers,
+          timing.imageHeaderTimeoutMs,
+          timing.relayUploadIdleTimeoutMs,
+          targets.maxBodyBytes ?? DEFAULT_RELAY_MAX_BODY_BYTES,
+        );
       });
 
     yield* router.add("*", "/api/nodes/channel/*", handleChannelRelay);

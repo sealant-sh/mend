@@ -40,7 +40,9 @@ const stubRuntime = (): DockerNodeRuntime => ({
   openControlSocket: () => Effect.die("unused"),
   openForwardSocket: () => Effect.die("unused"),
   watchExits: () => Effect.void,
-  stopAllManagedContainers: () => Effect.void,
+  reconcileRunningContainers: () => Effect.void,
+  closeRelays: () => Effect.void,
+  stopAllManagedContainers: () => Effect.succeed([]),
 });
 
 describe("mend node CLI command", () => {

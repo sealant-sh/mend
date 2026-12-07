@@ -17,6 +17,11 @@ import {
   stageControlTlsFiles,
 } from "./control-tls.ts";
 import {
+  buildLaunchHomeCredentialScript,
+  isHomeCredentialProvider,
+  isHomeScriptSuccessExit,
+} from "./home-credentials.ts";
+import {
   type NodeCapabilitiesPayload,
   type NodeEventPayload,
   NodeImageManifestPayload,
@@ -74,6 +79,7 @@ export interface CommandOptions {
   readonly input?: string;
   readonly timeoutMs?: number;
   readonly signal?: AbortSignal;
+  readonly allowNonZero?: boolean;
 }
 
 export type CommandRunner = (
@@ -117,7 +123,9 @@ export interface DockerNodeRuntime {
   readonly watchExits: (
     onExit: (event: Extract<NodeEventPayload, { readonly type: "runtime-exit" }>) => void,
   ) => Effect.Effect<void, never, Scope.Scope>;
-  readonly stopAllManagedContainers: () => Effect.Effect<void>;
+  readonly reconcileRunningContainers: () => Effect.Effect<void>;
+  readonly closeRelays: () => Effect.Effect<void>;
+  readonly stopAllManagedContainers: () => Effect.Effect<ReadonlyArray<string>>;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -234,7 +242,7 @@ export const defaultCommandRunner: CommandRunner = (command, args, options = {})
       const stdout = Buffer.concat(stdoutChunks).toString("utf8");
       const stderr = Buffer.concat(stderrChunks).toString("utf8");
       const exitCode = code ?? 1;
-      if (exitCode !== 0) {
+      if (exitCode !== 0 && options.allowNonZero !== true) {
         reject(
           new Error(
             stderr.trim().length > 0
@@ -330,6 +338,9 @@ const FORWARDED_RELAY_HEADERS = new Set([
   "x-amz-date",
   "x-amz-security-token",
   "x-amz-sdk-checksum-algorithm",
+  "mcp-session-id",
+  "mcp-protocol-version",
+  "last-event-id",
 ]);
 
 const isForwardedRelayHeader = (lower: string): boolean =>
@@ -608,13 +619,9 @@ const buildPlainCredentialFileScript = (filePath: string, mode: string): string 
   return `umask 077 && mkdir -p "$(dirname "${filePath}")" && base64 -d > "${filePath}" && chmod ${mode} "${filePath}"`;
 };
 
-const HOME_PROVIDER_FILES: Readonly<Record<string, string>> = {
-  claude: ".claude/.credentials.json",
-  codex: ".codex/auth.json",
-  github: ".config/gh/hosts.yml",
-  antigravity: ".gemini/antigravity-cli/antigravity-oauth-token",
-  pi: ".pi/agent/auth.json",
-  opencode: ".local/share/opencode/auth.json",
+const normalizeInspectField = (value: string | undefined): string => {
+  const trimmed = (value ?? "").trim();
+  return trimmed === "<no value>" ? "" : trimmed;
 };
 
 /**
@@ -635,12 +642,145 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const captureRelayByContainer = new Map<string, CaptureSocketRelay>();
   const controlWssPortByContainer = new Map<string, number>();
   const controlClientTlsByScope = new Map<string, ControlClientTls>();
+  let revoked = false;
+  const inFlightLaunches = new Set<{
+    readonly abort: () => void;
+    readonly settled: Promise<void>;
+  }>();
+
+  type OwnedContainerCheck =
+    | { readonly status: "missing" }
+    | { readonly status: "foreign"; readonly id: string; readonly name: string }
+    | {
+        readonly status: "owned";
+        readonly id: string;
+        readonly name: string;
+        readonly running: boolean;
+        readonly controlScope: string;
+        readonly runId: string | undefined;
+      };
+
+  /**
+   * Centralized ownership check for every container operation: verifies `mend.node.managed=true`,
+   * `mend.node.node_id=<nodeId>`, and (when specified) `mend.node.run_id=<expectedRunId>`.
+   */
+  const verifyOwnedContainer = async (
+    idOrName: string,
+    expectedRunId?: string,
+    signal?: AbortSignal,
+  ): Promise<OwnedContainerCheck> => {
+    let stdout: string;
+    try {
+      const res = await runner(
+        "docker",
+        [
+          "inspect",
+          "--format",
+          `{{.Id}}\t{{.Name}}\t{{.State.Running}}\t{{index .Config.Labels "${NODE_MANAGED_LABEL}"}}\t{{index .Config.Labels "${NODE_ID_LABEL}"}}\t{{index .Config.Labels "${NODE_RUN_ID_LABEL}"}}\t{{index .Config.Labels "${CONTROL_SCOPE_LABEL}"}}`,
+          "--",
+          idOrName,
+        ],
+        { timeoutMs: 10_000, ...(signal === undefined ? {} : { signal }) },
+      );
+      stdout = res.stdout.trim();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (isNoSuchContainer(msg)) return { status: "missing" };
+      throw new NodeRuntimeError({ code: "adapter-unavailable", message: msg });
+    }
+    const [rawId, rawName, runningStr, managedRaw, nodeIdRaw, runIdRaw, scopeRaw] =
+      stdout.split("\t");
+    const id = normalizeInspectField(rawId);
+    const name = normalizeInspectField(rawName).replace(/^\//, "");
+    if (id.length === 0) return { status: "missing" };
+    const managed = normalizeInspectField(managedRaw);
+    const labelNodeId = normalizeInspectField(nodeIdRaw);
+    const labelRunId = normalizeInspectField(runIdRaw);
+    const labelScope = normalizeInspectField(scopeRaw);
+    if (
+      managed !== "true" ||
+      labelNodeId !== options.nodeId ||
+      (expectedRunId !== undefined && labelRunId !== expectedRunId)
+    ) {
+      return { status: "foreign", id, name: name || idOrName };
+    }
+    const controlScope = labelScope || name || id;
+    controlScopeByContainer.set(id, controlScope);
+    if (name.length > 0) containerNameByContainer.set(id, name);
+    return {
+      status: "owned",
+      id,
+      name: name || id,
+      running: runningStr?.trim() === "true",
+      controlScope,
+      runId: labelRunId.length > 0 ? labelRunId : undefined,
+    };
+  };
+
+  const requireOwnedContainer = async (
+    idOrName: string,
+    operation: string,
+  ): Promise<Extract<OwnedContainerCheck, { readonly status: "owned" }> | null> => {
+    const check = await verifyOwnedContainer(idOrName);
+    if (check.status === "missing") return null;
+    if (check.status === "foreign") {
+      throw new NodeRuntimeError({
+        code: "unauthorized-resource",
+        message: `Refusing to ${operation} container '${idOrName}' because it is not owned by node '${options.nodeId}'.`,
+      });
+    }
+    return check;
+  };
 
   const closeCaptureRelay = async (containerId: string): Promise<void> => {
     const relay = captureRelayByContainer.get(containerId);
     if (relay === undefined) return;
     captureRelayByContainer.delete(containerId);
     await relay.close().catch(() => undefined);
+  };
+
+  const ensureCaptureRelayForContainer = async (
+    containerId: string,
+    controlScope: string,
+  ): Promise<void> => {
+    if (captureRelayByContainer.has(containerId) || options.imagePull === undefined) return;
+    try {
+      const envRes = await runner(
+        "docker",
+        ["inspect", "--format", "{{json .Config.Env}}", "--", containerId],
+        { timeoutMs: 10_000 },
+      );
+      const envList: unknown = JSON.parse(envRes.stdout.trim());
+      if (!Array.isArray(envList)) return;
+      const dialEntry = envList.find(
+        (e): e is string =>
+          typeof e === "string" && e === "SEALANT_CAPTURE_DIAL=unix:/run/sealant/capture.sock",
+      );
+      const endpointEntry = envList.find(
+        (e): e is string => typeof e === "string" && e.startsWith("SEALANT_CAPTURE_ENDPOINT="),
+      );
+      if (dialEntry === undefined || endpointEntry === undefined) return;
+      const captureHost = new URL(endpointEntry.slice("SEALANT_CAPTURE_ENDPOINT=".length)).host;
+      const controlDir = path.join(controlsRoot, controlScope);
+      ensurePrivateDir(controlDir);
+      const relay = await startCaptureSocketRelay({
+        socketPath: path.join(controlDir, "capture.sock"),
+        captureHost,
+        serverUrl: options.imagePull.serverUrl,
+      });
+      captureRelayByContainer.set(containerId, relay);
+    } catch {
+      // Best-effort relay restore; container health / capture reports if unreachable.
+    }
+  };
+
+  const cleanupControlDir = (controlScope: string | undefined): void => {
+    if (controlScope === undefined) return;
+    try {
+      fs.rmSync(path.join(controlsRoot, controlScope), { recursive: true, force: true });
+    } catch {
+      // Ignore already-removed control dir.
+    }
   };
 
   const cleanupControlTls = (controlScope: string | undefined): void => {
@@ -879,22 +1019,54 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         }) satisfies NodeCapabilitiesPayload,
     }).pipe(Effect.catch((fallback) => Effect.succeed(fallback)));
 
-  const hasLocalImage = async (ref: string): Promise<boolean> => {
+  const inspectLocalImage = async (
+    ref: string,
+    signal?: AbortSignal,
+  ): Promise<{ readonly id: string; readonly repoDigests: ReadonlyArray<string> } | null> => {
     try {
-      await runner("docker", ["image", "inspect", "--format", "{{.Id}}", "--", ref], {
-        timeoutMs: 10_000,
-      });
-      return true;
+      const res = await runner(
+        "docker",
+        ["image", "inspect", "--format", "{{.Id}}\t{{range .RepoDigests}}{{.}},{{end}}", "--", ref],
+        { timeoutMs: 10_000, ...(signal === undefined ? {} : { signal }) },
+      );
+      const [idRaw, digestsRaw] = res.stdout.trim().split("\t");
+      const id = (idRaw ?? "").trim();
+      if (id.length === 0) return null;
+      const repoDigests = (digestsRaw ?? "")
+        .split(",")
+        .map((entry) => entry.trim())
+        .filter((entry) => entry.length > 0);
+      return { id, repoDigests };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      if (isNoSuchImage(msg)) return false;
+      if (isNoSuchImage(msg)) return null;
       throw error;
     }
+  };
+
+  /**
+   * Verify that a local image matches `strictDigest` by image ID or RepoDigests and return an
+   * immutable reference (`repo@sha256:...` or `sha256:...`). Never accepts a stale mutable tag.
+   */
+  const resolveVerifiedLocalImage = async (
+    candidate: string,
+    strictDigest: string,
+    signal?: AbortSignal,
+  ): Promise<string | null> => {
+    const inspected = await inspectLocalImage(candidate, signal);
+    if (inspected === null) return null;
+    const matchedRepoDigest = inspected.repoDigests.find((entry) =>
+      entry.endsWith(`@${strictDigest}`),
+    );
+    if (matchedRepoDigest !== undefined) return matchedRepoDigest;
+    if (inspected.id === strictDigest) return inspected.id;
+    return null;
   };
 
   const pullImageFromMendProxy = async (
     digest: string,
     pullClient: ImagePullClient,
+    signal?: AbortSignal,
   ): Promise<string | null> => {
     const fetchFn = pullClient.fetchImpl ?? fetch;
     const base = pullClient.serverUrl.replace(/\/+$/, "");
@@ -902,10 +1074,14 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const manifestUrl = `${base}/api/nodes/images/${encodeURIComponent(digest)}/manifest`;
     const archiveUrl = `${base}/api/nodes/images/${encodeURIComponent(digest)}/archive`;
 
+    const manifestSignal =
+      signal === undefined
+        ? AbortSignal.timeout(30_000)
+        : AbortSignal.any([signal, AbortSignal.timeout(30_000)]);
     const manifestRes = await fetchFn(manifestUrl, {
       method: "GET",
       headers: { authorization: authHeader },
-      signal: AbortSignal.timeout(30_000),
+      signal: manifestSignal,
     });
     if (manifestRes.status === 404) return null;
     if (manifestRes.status === 401 || manifestRes.status === 403) {
@@ -922,7 +1098,18 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
     const manifestJson: unknown = await manifestRes.json();
     const decodedManifest = Schema.decodeUnknownResult(NodeImageManifestPayload)(manifestJson);
+    let expectedIdentityDigest = digest;
     if (decodedManifest._tag === "Success") {
+      if (
+        STRICT_SHA256_RE.test(decodedManifest.success.digest) &&
+        decodedManifest.success.digest !== digest
+      ) {
+        throw new NodeRuntimeError({
+          code: "image-digest-mismatch",
+          message: `Image proxy returned manifest digest '${decodedManifest.success.digest}' for requested '${digest}'.`,
+        });
+      }
+      expectedIdentityDigest = decodedManifest.success.digest;
       const localArch = normalizeArch(os.arch());
       const imageArch = normalizeArch(decodedManifest.success.architecture);
       if (imageArch !== "unknown" && imageArch !== "" && imageArch !== localArch) {
@@ -934,15 +1121,19 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
 
     for (let attempt = 1; attempt <= MAX_IMAGE_PULL_ATTEMPTS; attempt += 1) {
+      if (signal?.aborted) {
+        throw new NodeRuntimeError({ code: "node-revoked", message: "Image pull aborted." });
+      }
       const archiveRes = await fetchFn(archiveUrl, {
         method: "GET",
         headers: { authorization: authHeader },
+        ...(signal === undefined ? {} : { signal }),
       });
       if (archiveRes.status === 503 && attempt < MAX_IMAGE_PULL_ATTEMPTS) {
         const retryAfter = Number(archiveRes.headers.get("retry-after"));
         const delayMs =
           Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 15) * 1000 : 2000;
-        await sleepMs(delayMs);
+        await sleepMs(delayMs, signal);
         continue;
       }
       if (!archiveRes.ok || archiveRes.body === null) {
@@ -951,17 +1142,25 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           message: `Image archive download for '${digest}' failed with HTTP ${archiveRes.status}.`,
         });
       }
-      const loadStdout = await pipeStreamToDockerLoad(archiveRes.body);
+      const loadStdout = await pipeStreamToDockerLoad(archiveRes.body, signal);
       const loaded = parseLoadedImageRef(loadStdout);
-      if (loaded !== undefined && (await hasLocalImage(loaded))) {
-        return loaded;
-      }
-      if (await hasLocalImage(digest)) {
-        return digest;
+      const verifiedByDigest = await resolveVerifiedLocalImage(
+        expectedIdentityDigest,
+        expectedIdentityDigest,
+        signal,
+      );
+      if (verifiedByDigest !== null) return verifiedByDigest;
+      if (loaded !== undefined) {
+        const verifiedLoaded = await resolveVerifiedLocalImage(
+          loaded,
+          expectedIdentityDigest,
+          signal,
+        );
+        if (verifiedLoaded !== null) return verifiedLoaded;
       }
       throw new NodeRuntimeError({
-        code: "image-pull-failed",
-        message: `Loaded image archive for '${digest}', but Docker could not inspect the loaded image.`,
+        code: "image-digest-mismatch",
+        message: `Loaded image archive did not match requested immutable digest '${expectedIdentityDigest}'.`,
       });
     }
     throw new NodeRuntimeError({
@@ -970,7 +1169,10 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     });
   };
 
-  const ensureImageAvailable = async (publication: Record<string, unknown>): Promise<string> => {
+  const ensureImageAvailable = async (
+    publication: Record<string, unknown>,
+    signal?: AbortSignal,
+  ): Promise<string> => {
     const image = isRecord(publication["image"]) ? publication["image"] : undefined;
     if (image === undefined) {
       throw new NodeRuntimeError({
@@ -985,12 +1187,6 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const tagRef =
       repository !== undefined && tag !== undefined ? `${repository}:${tag}` : undefined;
 
-    for (const candidate of [digestReference, digest, tagRef]) {
-      if (candidate !== undefined && (await hasLocalImage(candidate))) {
-        return candidate;
-      }
-    }
-
     const strictDigest =
       digest !== undefined && STRICT_SHA256_RE.test(digest)
         ? digest
@@ -998,24 +1194,60 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           ? digestReference.slice(digestReference.indexOf("@") + 1)
           : undefined;
 
-    if (
-      strictDigest !== undefined &&
-      STRICT_SHA256_RE.test(strictDigest) &&
-      options.imagePull !== undefined
-    ) {
-      const pulled = await pullImageFromMendProxy(strictDigest, options.imagePull);
-      if (pulled !== null) return pulled;
+    if (strictDigest !== undefined && STRICT_SHA256_RE.test(strictDigest)) {
+      // Only accept a cached image whose immutable ID or RepoDigest matches `strictDigest`.
+      for (const candidate of [digestReference, strictDigest, tagRef]) {
+        if (candidate === undefined) continue;
+        const verified = await resolveVerifiedLocalImage(candidate, strictDigest, signal);
+        if (verified !== null) return verified;
+      }
+
+      if (options.imagePull !== undefined) {
+        const pulled = await pullImageFromMendProxy(strictDigest, options.imagePull, signal);
+        if (pulled !== null) return pulled;
+      }
+
+      if (digestReference !== undefined) {
+        try {
+          await runner("docker", ["pull", "--", digestReference], {
+            timeoutMs: 300_000,
+            ...(signal === undefined ? {} : { signal }),
+          });
+          const verified = await resolveVerifiedLocalImage(digestReference, strictDigest, signal);
+          if (verified !== null) return verified;
+          throw new NodeRuntimeError({
+            code: "image-digest-mismatch",
+            message: `Pulled image '${digestReference}' did not verify against '${strictDigest}'.`,
+          });
+        } catch (error) {
+          if (error instanceof NodeRuntimeError) throw error;
+          throw new NodeRuntimeError({
+            code: "image-pull-failed",
+            message: `Could not pull workspace image '${digestReference}': ${error instanceof Error ? error.message : String(error)}`,
+          });
+        }
+      }
+
+      throw new NodeRuntimeError({
+        code: "image-pull-failed",
+        message: `Workspace image digest '${strictDigest}' is not cached locally and could not be pulled.`,
+      });
     }
 
-    const fallbackRef = digestReference ?? tagRef;
-    if (fallbackRef !== undefined) {
+    if (tagRef !== undefined) {
+      const local = await inspectLocalImage(tagRef, signal);
+      if (local !== null) return local.id;
       try {
-        await runner("docker", ["pull", "--", fallbackRef], { timeoutMs: 300_000 });
-        return fallbackRef;
+        await runner("docker", ["pull", "--", tagRef], {
+          timeoutMs: 300_000,
+          ...(signal === undefined ? {} : { signal }),
+        });
+        const pulled = await inspectLocalImage(tagRef, signal);
+        return pulled?.id ?? tagRef;
       } catch (error) {
         throw new NodeRuntimeError({
           code: "image-pull-failed",
-          message: `Could not pull workspace image '${fallbackRef}': ${error instanceof Error ? error.message : String(error)}`,
+          message: `Could not pull workspace image '${tagRef}': ${error instanceof Error ? error.message : String(error)}`,
         });
       }
     }
@@ -1071,45 +1303,21 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
-  const resolveControlScope = async (resourceId: string): Promise<string | undefined> => {
-    const cached = controlScopeByContainer.get(resourceId);
-    if (cached !== undefined) return cached;
-    try {
-      const res = await runner(
-        "docker",
-        [
-          "inspect",
-          "--format",
-          `{{index .Config.Labels "${CONTROL_SCOPE_LABEL}"}}|{{.Name}}`,
-          resourceId,
-        ],
-        { timeoutMs: 10_000 },
-      );
-      const [label, rawName] = res.stdout.trim().split("|");
-      const name = rawName?.replace(/^\//, "").trim();
-      const scope =
-        label !== undefined && label.trim().length > 0 && label.trim() !== "<no value>"
-          ? label.trim()
-          : name;
-      if (scope !== undefined && scope.length > 0) {
-        controlScopeByContainer.set(resourceId, scope);
-        if (name !== undefined && name.length > 0) containerNameByContainer.set(resourceId, name);
-        return scope;
-      }
-      return undefined;
-    } catch {
-      return undefined;
-    }
-  };
-
   const awaitControlSocketReady = async (
     containerId: string,
     containerName: string,
     controlScope: string,
+    signal?: AbortSignal,
   ): Promise<void> => {
     const socketPath = path.join(controlsRoot, controlScope, "control.sock");
     const deadline = Date.now() + readinessTimeoutMs;
     for (;;) {
+      if (signal?.aborted || revoked) {
+        throw new NodeRuntimeError({
+          code: "node-revoked",
+          message: `Launch readiness wait for '${containerName}' was aborted.`,
+        });
+      }
       if (await canConnectUnixSocket(socketPath)) return;
       const wssPort = await resolveControlWssPort(containerId);
       const clientTls = wssPort === undefined ? undefined : resolveControlClientTls(controlScope);
@@ -1135,7 +1343,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           message: `Workspace container '${containerName}' control socket did not become ready within ${readinessTimeoutMs}ms.${logs === undefined ? "" : ` Logs:\n${logs}`}`,
         });
       }
-      await sleepMs(READINESS_POLL_INTERVAL_MS);
+      await sleepMs(READINESS_POLL_INTERVAL_MS, signal);
     }
   };
 
@@ -1143,6 +1351,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     containerId: string,
     containerName: string,
     rawFiles: unknown,
+    signal?: AbortSignal,
   ): Promise<void> => {
     if (!Array.isArray(rawFiles) || rawFiles.length === 0) return;
     for (const entry of rawFiles) {
@@ -1154,25 +1363,66 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       if (filePath === undefined || contentBase64 === undefined) continue;
       const home = isRecord(entry["home"]) ? entry["home"] : undefined;
       if (home !== undefined) {
-        const providers = Array.isArray(home["providers"])
-          ? home["providers"].filter((p): p is string => typeof p === "string")
-          : [];
-        const uid = typeof home["uid"] === "number" ? home["uid"] : 0;
-        const gid = typeof home["gid"] === "number" ? home["gid"] : 0;
-        const lines = Buffer.from(contentBase64, "base64").toString("utf8").split("\n");
-        for (let i = 0; i < providers.length; i += 1) {
-          const provider = providers[i];
-          const rel = provider === undefined ? undefined : HOME_PROVIDER_FILES[provider];
-          const lineBase64 = lines[i];
-          if (rel === undefined || lineBase64 === undefined || lineBase64.length === 0) continue;
-          const target = path.posix.join(filePath, rel);
-          const script =
-            uid > 0
-              ? `umask 077 && mkdir -p "${filePath}" "$(dirname "${target}")" && base64 -d > "${target}" && chmod 600 "${target}" && chown -R ${uid}:${gid} "${filePath}"`
-              : buildPlainCredentialFileScript(target, "0600");
-          await runner("docker", ["exec", "-i", containerId, "sh", "-c", script], {
-            input: lineBase64,
-            timeoutMs: 15_000,
+        const rawProviders = Array.isArray(home["providers"]) ? home["providers"] : [];
+        if (rawProviders.some((p) => !isHomeCredentialProvider(p))) {
+          throw new NodeRuntimeError({
+            code: "credential-file-injection-failed",
+            message: `Unknown connected-account provider in credential injection for '${containerName}'.`,
+          });
+        }
+        const providers = rawProviders.filter(isHomeCredentialProvider);
+        const uid = home["uid"];
+        const gid = home["gid"];
+        const generation = asString(home["generation"]);
+        if (
+          typeof uid !== "number" ||
+          typeof gid !== "number" ||
+          !Number.isInteger(uid) ||
+          !Number.isInteger(gid) ||
+          uid < 0 ||
+          gid < 0 ||
+          generation === undefined
+        ) {
+          throw new NodeRuntimeError({
+            code: "credential-file-injection-failed",
+            message: `Home credential injection for '${containerName}' is missing valid uid, gid, or generation.`,
+          });
+        }
+        try {
+          const script = buildLaunchHomeCredentialScript({
+            home: filePath,
+            uid,
+            gid,
+            generation,
+            providers,
+          });
+          // `contentBase64` is already newline-separated base64 lines (`homeScriptStdin`): pass
+          // verbatim on stdin without double-decoding.
+          const stdin =
+            contentBase64.length === 0 || contentBase64.endsWith("\n")
+              ? contentBase64
+              : `${contentBase64}\n`;
+          const res = await runner(
+            "docker",
+            ["exec", "-i", "-u", "0", containerId, "sh", "-c", script],
+            {
+              input: stdin,
+              timeoutMs: 15_000,
+              allowNonZero: true,
+              ...(signal === undefined ? {} : { signal }),
+            },
+          );
+          if (!isHomeScriptSuccessExit(res.exitCode)) {
+            throw new Error(
+              res.stderr.trim().length > 0
+                ? res.stderr.trim()
+                : `home credential script exited with status ${String(res.exitCode)}`,
+            );
+          }
+        } catch (error) {
+          throw new NodeRuntimeError({
+            code: "credential-file-injection-failed",
+            message: `Failed to write home credentials into '${filePath}' on '${containerName}': ${error instanceof Error ? error.message : String(error)}`,
           });
         }
         continue;
@@ -1182,6 +1432,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         await runner("docker", ["exec", "-i", containerId, "sh", "-c", script], {
           input: contentBase64,
           timeoutMs: 15_000,
+          ...(signal === undefined ? {} : { signal }),
         });
       } catch (error) {
         throw new NodeRuntimeError({
@@ -1193,6 +1444,31 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   };
 
   const handleLaunch = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
+    if (revoked) {
+      throw new NodeRuntimeError({
+        code: "node-revoked",
+        message: "Node has been revoked and cannot launch workspaces.",
+      });
+    }
+    const abortController = new AbortController();
+    let resolveSettled!: () => void;
+    const settled = new Promise<void>((resolve) => {
+      resolveSettled = resolve;
+    });
+    const inFlightEntry = { abort: () => abortController.abort(), settled };
+    inFlightLaunches.add(inFlightEntry);
+    try {
+      return await handleLaunchInner(params, abortController.signal);
+    } finally {
+      inFlightLaunches.delete(inFlightEntry);
+      resolveSettled();
+    }
+  };
+
+  const handleLaunchInner = async (
+    params: Readonly<Record<string, unknown>>,
+    signal: AbortSignal,
+  ): Promise<unknown> => {
     const requestedRuntime = asString(params["runtime"]);
     const blueprint = isRecord(params["blueprint"]) ? params["blueprint"] : undefined;
     const publication = isRecord(params["publication"]) ? params["publication"] : undefined;
@@ -1236,7 +1512,49 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       ? CAPTURE_STOP_GRACE_SECONDS
       : DEFAULT_STOP_GRACE_SECONDS;
 
-    const imageRef = await ensureImageAvailable(publication);
+    // Check for an existing container BEFORE regenerating TLS keys or staging secrets.
+    if (runId !== undefined) {
+      const existing = await verifyOwnedContainer(containerName, runId, signal);
+      if (existing.status === "foreign") {
+        throw new NodeRuntimeError({
+          code: "container-name-conflict",
+          message: `Container name '${containerName}' belongs to another container not owned by this node and run.`,
+        });
+      }
+      if (existing.status === "owned") {
+        if (existing.running) {
+          await ensureCaptureRelayForContainer(existing.id, existing.controlScope);
+          await awaitControlSocketReady(existing.id, existing.name, existing.controlScope, signal);
+          await injectCredentialFiles(
+            existing.id,
+            existing.name,
+            params["credentialFiles"],
+            signal,
+          );
+          return {
+            resourceId: existing.id,
+            reference: existing.name,
+            status: "ready",
+            controlScope: existing.controlScope,
+          };
+        }
+        if (holdsCaptures) {
+          throw new NodeRuntimeError({
+            code: "container-name-conflict",
+            message: `Stopped capture container '${existing.name}' already exists for run '${runId}'.`,
+          });
+        }
+        await runner("docker", ["rm", "-f", "-v", existing.id], { timeoutMs: 15_000, signal });
+      }
+    }
+
+    const imageRef = await ensureImageAvailable(publication, signal);
+    if (signal.aborted || revoked) {
+      throw new NodeRuntimeError({
+        code: "node-revoked",
+        message: "Launch aborted because node was revoked.",
+      });
+    }
     ensurePrivateDir(controlsRoot);
     const controlDir = path.join(controlsRoot, controlScope);
     ensurePrivateDir(controlDir);
@@ -1470,10 +1788,20 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
 
     dockerArgs.push(imageRef);
 
+    if (signal.aborted || revoked) {
+      await captureRelay?.close().catch(() => undefined);
+      cleanupSecretDir(containerName);
+      cleanupControlTls(controlScope);
+      throw new NodeRuntimeError({
+        code: "node-revoked",
+        message: "Launch aborted because node was revoked.",
+      });
+    }
+
     let containerId: string;
     let adopted = false;
     try {
-      const runResult = await runner("docker", dockerArgs, { timeoutMs: 60_000 });
+      const runResult = await runner("docker", dockerArgs, { timeoutMs: 60_000, signal });
       containerId = runResult.stdout.trim();
       if (containerId.length === 0) {
         throw new NodeRuntimeError({
@@ -1481,31 +1809,46 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           message: "docker run did not return a container ID.",
         });
       }
-    } catch (runError) {
-      // Idempotent adopt on deterministic per-run container name collision.
-      try {
-        const inspect = await runner(
-          "docker",
-          ["inspect", "--format", "{{.Id}}\t{{.State.Running}}", containerName],
-          { timeoutMs: 10_000 },
+      if (signal.aborted || revoked) {
+        await runner("docker", ["rm", "-f", "-v", containerId], { timeoutMs: 15_000 }).catch(
+          () => undefined,
         );
-        const [existingId, runningStr] = inspect.stdout.trim().split("\t");
-        if (existingId !== undefined && existingId.length > 0 && runningStr === "true") {
-          containerId = existingId;
-          adopted = true;
-        } else if (existingId !== undefined && existingId.length > 0 && !holdsCaptures) {
-          await runner("docker", ["rm", "-f", "-v", existingId], { timeoutMs: 15_000 }).catch(
-            () => undefined,
-          );
-          const retry = await runner("docker", dockerArgs, { timeoutMs: 60_000 });
-          containerId = retry.stdout.trim();
-        } else {
-          throw runError;
-        }
-      } catch {
         await captureRelay?.close().catch(() => undefined);
         cleanupSecretDir(containerName);
         cleanupControlTls(controlScope);
+        cleanupControlDir(controlScope);
+        throw new NodeRuntimeError({
+          code: "node-revoked",
+          message: "Launch aborted after container creation because node was revoked.",
+        });
+      }
+    } catch (runError) {
+      if (runError instanceof NodeRuntimeError && runError.code === "node-revoked") {
+        throw runError;
+      }
+      // Idempotent adopt ONLY when an existing container passes strict node+run ownership checks.
+      try {
+        const existing = await verifyOwnedContainer(containerName, runId, signal);
+        if (existing.status === "owned" && existing.running) {
+          containerId = existing.id;
+          adopted = true;
+        } else if (existing.status === "owned" && !holdsCaptures) {
+          await runner("docker", ["rm", "-f", "-v", existing.id], { timeoutMs: 15_000, signal });
+          const retry = await runner("docker", dockerArgs, { timeoutMs: 60_000, signal });
+          containerId = retry.stdout.trim();
+        } else if (existing.status === "foreign") {
+          throw new NodeRuntimeError({
+            code: "container-name-conflict",
+            message: `Container name '${containerName}' belongs to a container not owned by this node.`,
+          });
+        } else {
+          throw runError;
+        }
+      } catch (collisionError) {
+        await captureRelay?.close().catch(() => undefined);
+        cleanupSecretDir(containerName);
+        cleanupControlTls(controlScope);
+        if (collisionError instanceof NodeRuntimeError) throw collisionError;
         throw runError instanceof NodeRuntimeError
           ? runError
           : new NodeRuntimeError({
@@ -1522,8 +1865,8 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
 
     try {
-      await awaitControlSocketReady(containerId, containerName, controlScope);
-      await injectCredentialFiles(containerId, containerName, params["credentialFiles"]);
+      await awaitControlSocketReady(containerId, containerName, controlScope, signal);
+      await injectCredentialFiles(containerId, containerName, params["credentialFiles"], signal);
     } catch (error) {
       if (!adopted && !holdsCaptures) {
         await runner("docker", ["rm", "-f", "-v", containerId], { timeoutMs: 15_000 }).catch(
@@ -1535,6 +1878,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         containerNameByContainer.delete(containerId);
         cleanupSecretDir(containerName);
         cleanupControlTls(controlScope);
+        cleanupControlDir(controlScope);
       }
       throw error instanceof NodeRuntimeError
         ? error
@@ -1578,18 +1922,30 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         message: "Stop RPC requires resourceId.",
       });
     }
+    const owned = await requireOwnedContainer(resourceId, "stop");
+    if (owned === null) {
+      const staleName = containerNameByContainer.get(resourceId);
+      const staleScope = controlScopeByContainer.get(resourceId);
+      await closeCaptureRelay(resourceId);
+      controlWssPortByContainer.delete(resourceId);
+      controlScopeByContainer.delete(resourceId);
+      containerNameByContainer.delete(resourceId);
+      cleanupSecretDir(staleName);
+      cleanupControlTls(staleScope);
+      return { outcome: "not-found" };
+    }
     const fence = params["fence"] === true;
     const phase = asString(params["phase"]);
 
     if (phase === "end") {
-      if (!fence) await plannedStopContainer(resourceId);
-      await runner("docker", ["kill", resourceId], { timeoutMs: 15_000 }).catch(() => undefined);
+      if (!fence) await plannedStopContainer(owned.id);
+      await runner("docker", ["kill", owned.id], { timeoutMs: 15_000 }).catch(() => undefined);
       try {
-        const state = await inspectContainerState(resourceId);
+        const state = await inspectContainerState(owned.id);
         if (state.running) {
           throw new NodeRuntimeError({
             code: "adapter-unavailable",
-            message: `Container '${resourceId}' is still running after stop.`,
+            message: `Container '${owned.id}' is still running after stop.`,
           });
         }
         return { outcome: "stopped" };
@@ -1601,24 +1957,25 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       }
     }
 
-    const name = containerNameByContainer.get(resourceId);
+    const name = owned.name;
+    const scope = owned.controlScope;
     if (!fence && phase !== "remove") {
-      await plannedStopContainer(resourceId);
+      await plannedStopContainer(owned.id);
     }
 
     let outcome: "stopped" | "not-found" = "stopped";
     try {
-      await runner("docker", ["rm", "-f", "-v", resourceId], { timeoutMs: 30_000 });
+      await runner("docker", ["rm", "-f", "-v", owned.id], { timeoutMs: 30_000 });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (isNoSuchContainer(msg)) {
         outcome = "not-found";
       } else {
         try {
-          await inspectContainerState(resourceId);
+          await inspectContainerState(owned.id);
           throw new NodeRuntimeError({
             code: "adapter-unavailable",
-            message: `Failed to remove container '${resourceId}': ${msg}`,
+            message: `Failed to remove container '${owned.id}': ${msg}`,
           });
         } catch (inspectError) {
           if (inspectError instanceof NodeRuntimeError) throw inspectError;
@@ -1629,20 +1986,24 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           } else {
             throw new NodeRuntimeError({
               code: "adapter-unavailable",
-              message: `Failed to remove container '${resourceId}': ${msg}`,
+              message: `Failed to remove container '${owned.id}': ${msg}`,
             });
           }
         }
       }
     }
 
-    const scope = controlScopeByContainer.get(resourceId);
+    await closeCaptureRelay(owned.id);
     await closeCaptureRelay(resourceId);
+    controlWssPortByContainer.delete(owned.id);
     controlWssPortByContainer.delete(resourceId);
+    controlScopeByContainer.delete(owned.id);
     controlScopeByContainer.delete(resourceId);
+    containerNameByContainer.delete(owned.id);
     containerNameByContainer.delete(resourceId);
     cleanupSecretDir(name);
     cleanupControlTls(scope);
+    cleanupControlDir(scope);
     return { outcome };
   };
 
@@ -1651,9 +2012,11 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     if (resourceId === undefined) {
       return { state: "missing", detail: "Missing resourceId." };
     }
+    const owned = await requireOwnedContainer(resourceId, "inspect");
+    if (owned === null) return { state: "missing" };
     let state;
     try {
-      state = await inspectContainerState(resourceId);
+      state = await inspectContainerState(owned.id);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (isNoSuchContainer(msg)) return { state: "missing" };
@@ -1663,7 +2026,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     if (state.status !== "exited" && state.status !== "dead") {
       return { state: "running", platformState: state.status };
     }
-    const logs = await readContainerLogs(resourceId);
+    const logs = await readContainerLogs(owned.id);
     return {
       state: "exited",
       exitCode: state.exitCode,
@@ -1676,63 +2039,36 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const handleRecover = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
     const resourceId = asString(params["resourceId"]);
     if (resourceId === undefined) return { outcome: "missing" };
+    const owned = await requireOwnedContainer(resourceId, "recover");
+    if (owned === null) return { outcome: "missing" };
     let state;
     try {
-      state = await inspectContainerState(resourceId);
+      state = await inspectContainerState(owned.id);
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       if (isNoSuchContainer(msg)) return { outcome: "missing" };
       throw new NodeRuntimeError({ code: "adapter-unavailable", message: msg });
     }
     if (state.status === "removing") return { outcome: "missing" };
-    if (state.running) return { outcome: "running" };
+    const scope = owned.controlScope;
+    if (state.running) {
+      await ensureCaptureRelayForContainer(owned.id, scope);
+      return { outcome: "running" };
+    }
 
-    const scope = (await resolveControlScope(resourceId)) ?? resourceId;
     const secretEnv = asStringRecord(params["secretEnv"]);
-    const containerName = containerNameByContainer.get(resourceId) ?? scope;
+    const containerName = owned.name;
     if (Object.keys(secretEnv).length > 0) {
       stageSecretEnvFile(containerName, secretEnv);
     }
 
-    if (!captureRelayByContainer.has(resourceId) && options.imagePull !== undefined) {
-      try {
-        const envRes = await runner(
-          "docker",
-          ["inspect", "--format", "{{json .Config.Env}}", resourceId],
-          { timeoutMs: 10_000 },
-        );
-        const envList: unknown = JSON.parse(envRes.stdout.trim());
-        if (Array.isArray(envList)) {
-          const dialEntry = envList.find(
-            (e): e is string =>
-              typeof e === "string" && e === "SEALANT_CAPTURE_DIAL=unix:/run/sealant/capture.sock",
-          );
-          const endpointEntry = envList.find(
-            (e): e is string => typeof e === "string" && e.startsWith("SEALANT_CAPTURE_ENDPOINT="),
-          );
-          if (dialEntry !== undefined && endpointEntry !== undefined) {
-            const captureHost = new URL(endpointEntry.slice("SEALANT_CAPTURE_ENDPOINT=".length))
-              .host;
-            const controlDir = path.join(controlsRoot, scope);
-            ensurePrivateDir(controlDir);
-            const relay = await startCaptureSocketRelay({
-              socketPath: path.join(controlDir, "capture.sock"),
-              captureHost,
-              serverUrl: options.imagePull.serverUrl,
-            });
-            captureRelayByContainer.set(resourceId, relay);
-          }
-        }
-      } catch {
-        // Best-effort relay restart; container start will report if capture is unreachable.
-      }
-    }
+    await ensureCaptureRelayForContainer(owned.id, scope);
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-node-recovery-"));
     try {
       const markerPath = path.join(tmpDir, RECOVERY_MARKER_NAME);
       fs.writeFileSync(markerPath, "recovery\n", { encoding: "utf8", mode: 0o644 });
-      await runner("docker", ["cp", markerPath, `${resourceId}:/${RECOVERY_MARKER_NAME}`], {
+      await runner("docker", ["cp", markerPath, `${owned.id}:/${RECOVERY_MARKER_NAME}`], {
         timeoutMs: 15_000,
       });
     } finally {
@@ -1740,12 +2076,12 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
 
     try {
-      controlWssPortByContainer.delete(resourceId);
-      await runner("docker", ["start", resourceId], { timeoutMs: 30_000 });
-      await awaitControlSocketReady(resourceId, containerName, scope);
+      controlWssPortByContainer.delete(owned.id);
+      await runner("docker", ["start", owned.id], { timeoutMs: 30_000 });
+      await awaitControlSocketReady(owned.id, containerName, scope);
       return { outcome: "restarted" };
     } catch (error) {
-      const ended = await inspectContainerState(resourceId).catch(() => undefined);
+      const ended = await inspectContainerState(owned.id).catch(() => undefined);
       if (
         ended !== undefined &&
         !ended.running &&
@@ -1769,23 +2105,13 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const runId = asString(params["runId"]);
     if (runId === undefined) return null;
     const containerName = buildContainerName(prefix, runId);
-    try {
-      const res = await runner("docker", ["inspect", "--format", "{{.Id}}", containerName], {
-        timeoutMs: 10_000,
-      });
-      const id = res.stdout.trim();
-      if (id.length === 0) return null;
-      const scope = (await resolveControlScope(id)) ?? containerName;
-      return {
-        resourceId: id,
-        reference: containerName,
-        controlScope: scope,
-      };
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      if (isNoSuchContainer(msg)) return null;
-      throw new NodeRuntimeError({ code: "adapter-unavailable", message: msg });
-    }
+    const owned = await verifyOwnedContainer(containerName, runId);
+    if (owned.status !== "owned") return null;
+    return {
+      resourceId: owned.id,
+      reference: owned.name,
+      controlScope: owned.controlScope,
+    };
   };
 
   const handleRpc: DockerNodeRuntime["handleRpc"] = (method, rawParams) =>
@@ -1906,20 +2232,23 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
 
   const openControlSocket: DockerNodeRuntime["openControlSocket"] = (resourceId) =>
     Effect.gen(function* () {
-      const scope = yield* Effect.tryPromise({
-        try: () => resolveControlScope(resourceId),
+      const owned = yield* Effect.tryPromise({
+        try: () => requireOwnedContainer(resourceId, "open control socket for"),
         catch: (cause) =>
-          new NodeRuntimeError({
-            code: "control-socket-missing",
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
+          cause instanceof NodeRuntimeError
+            ? cause
+            : new NodeRuntimeError({
+                code: "control-socket-missing",
+                message: cause instanceof Error ? cause.message : String(cause),
+              }),
       });
-      if (scope === undefined) {
+      if (owned === null) {
         return yield* new NodeRuntimeError({
           code: "control-socket-missing",
-          message: `No control scope found for container '${resourceId}'.`,
+          message: `No owned container found for '${resourceId}'.`,
         });
       }
+      const scope = owned.controlScope;
       const socketPath = path.join(controlsRoot, scope, "control.sock");
       const unixReachable = yield* Effect.promise(() => canConnectUnixSocket(socketPath));
       if (unixReachable) {
@@ -1928,7 +2257,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           `control socket '${socketPath}'`,
         );
       }
-      const wssPort = yield* Effect.promise(() => resolveControlWssPort(resourceId));
+      const wssPort = yield* Effect.promise(() => resolveControlWssPort(owned.id));
       const clientTls = resolveControlClientTls(scope);
       if (wssPort !== undefined && clientTls !== undefined) {
         return yield* Effect.acquireRelease(
@@ -1961,6 +2290,22 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           message: `Forwarding protocol '${input.protocol}' is not supported; only tcp is supported.`,
         });
       }
+      const owned = yield* Effect.tryPromise({
+        try: () => requireOwnedContainer(input.resourceId, "forward port to"),
+        catch: (cause) =>
+          cause instanceof NodeRuntimeError
+            ? cause
+            : new NodeRuntimeError({
+                code: "forward-target-unavailable",
+                message: cause instanceof Error ? cause.message : String(cause),
+              }),
+      });
+      if (owned === null) {
+        return yield* new NodeRuntimeError({
+          code: "forward-target-unavailable",
+          message: `Owned container '${input.resourceId}' was not found.`,
+        });
+      }
       const ip = yield* Effect.tryPromise({
         try: async () => {
           const res = await runner(
@@ -1969,7 +2314,8 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
               "inspect",
               "--format",
               "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
-              input.resourceId,
+              "--",
+              owned.id,
             ],
             { timeoutMs: 10_000 },
           );
@@ -1977,13 +2323,21 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
             .trim()
             .split(/\s+/)
             .find((addr) => addr.length > 0);
-          return first ?? "127.0.0.1";
+          if (first === undefined) {
+            throw new NodeRuntimeError({
+              code: "forward-target-unavailable",
+              message: `Container '${owned.name}' has no reachable container IP address.`,
+            });
+          }
+          return first;
         },
         catch: (cause) =>
-          new NodeRuntimeError({
-            code: "forward-target-unavailable",
-            message: cause instanceof Error ? cause.message : String(cause),
-          }),
+          cause instanceof NodeRuntimeError
+            ? cause
+            : new NodeRuntimeError({
+                code: "forward-target-unavailable",
+                message: cause instanceof Error ? cause.message : String(cause),
+              }),
       });
       return yield* connectSocketScoped(
         () => net.createConnection({ host: ip, port: input.port }),
@@ -2040,14 +2394,22 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         }),
     ).pipe(Effect.asVoid);
 
-  const stopAllManagedContainers: DockerNodeRuntime["stopAllManagedContainers"] = () =>
+  const closeRelays: DockerNodeRuntime["closeRelays"] = () =>
+    Effect.promise(async () => {
+      for (const id of Array.from(captureRelayByContainer.keys())) {
+        await closeCaptureRelay(id);
+      }
+    });
+
+  const reconcileRunningContainers: DockerNodeRuntime["reconcileRunningContainers"] = () =>
     Effect.tryPromise({
       try: async () => {
         const res = await runner(
           "docker",
           [
             "ps",
-            "-aq",
+            "-q",
+            "--no-trunc",
             "--filter",
             `label=${NODE_MANAGED_LABEL}=true`,
             "--filter",
@@ -2060,29 +2422,98 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           .map((line) => line.trim())
           .filter((line) => line.length > 0);
         for (const id of ids) {
-          const name = containerNameByContainer.get(id);
-          const scope = controlScopeByContainer.get(id);
-          await runner("docker", ["rm", "-f", "-v", id], { timeoutMs: 15_000 }).catch(
-            () => undefined,
-          );
-          await closeCaptureRelay(id);
-          controlWssPortByContainer.delete(id);
-          controlScopeByContainer.delete(id);
-          containerNameByContainer.delete(id);
-          cleanupSecretDir(name);
-          cleanupControlTls(scope);
-        }
-        for (const id of Array.from(captureRelayByContainer.keys())) {
-          await closeCaptureRelay(id);
+          const owned = await verifyOwnedContainer(id).catch(() => ({
+            status: "missing" as const,
+          }));
+          if (owned.status === "owned" && owned.running) {
+            await ensureCaptureRelayForContainer(owned.id, owned.controlScope);
+          }
         }
       },
       catch: () => undefined,
     }).pipe(
       Effect.ignore({
         log: "Debug",
-        message: "mend node: failed listing or stopping managed containers",
+        message: "mend node: failed reconciling running containers on startup",
       }),
     );
+
+  const stopAllManagedContainers: DockerNodeRuntime["stopAllManagedContainers"] = () =>
+    Effect.promise(async (): Promise<ReadonlyArray<string>> => {
+      const errors: Array<string> = [];
+      revoked = true;
+      // Abort and join every in-flight launch before sweeping containers and staged material.
+      const pending = Array.from(inFlightLaunches);
+      for (const entry of pending) entry.abort();
+      if (pending.length > 0) {
+        await Promise.allSettled(pending.map((entry) => entry.settled));
+      }
+
+      for (const id of Array.from(captureRelayByContainer.keys())) {
+        await closeCaptureRelay(id);
+      }
+
+      let ids: ReadonlyArray<string> = [];
+      try {
+        const res = await runner(
+          "docker",
+          [
+            "ps",
+            "-aq",
+            "--no-trunc",
+            "--filter",
+            `label=${NODE_MANAGED_LABEL}=true`,
+            "--filter",
+            `label=${NODE_ID_LABEL}=${options.nodeId}`,
+          ],
+          { timeoutMs: 10_000 },
+        );
+        ids = res.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0);
+      } catch (error) {
+        errors.push(
+          `Failed to list managed containers: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      }
+
+      for (const id of ids) {
+        const owned = await verifyOwnedContainer(id).catch(() => ({ status: "missing" as const }));
+        const name = owned.status === "owned" ? owned.name : containerNameByContainer.get(id);
+        const scope =
+          owned.status === "owned" ? owned.controlScope : controlScopeByContainer.get(id);
+        try {
+          await runner("docker", ["rm", "-f", "-v", id], { timeoutMs: 15_000 });
+        } catch (error) {
+          const msg = error instanceof Error ? error.message : String(error);
+          if (!isNoSuchContainer(msg)) {
+            errors.push(`Failed to remove managed container '${name ?? id}': ${msg}`);
+          }
+        }
+        await closeCaptureRelay(id);
+        controlWssPortByContainer.delete(id);
+        controlScopeByContainer.delete(id);
+        containerNameByContainer.delete(id);
+        cleanupSecretDir(name);
+        cleanupControlTls(scope);
+        cleanupControlDir(scope);
+      }
+
+      // Sweep all staged secret/TLS/control directories under this node's stateDir so revocation
+      // leaves zero secret or TLS material on disk even if a container exited earlier.
+      for (const root of [secretsRoot, controlTlsServerRoot, controlTlsClientRoot, controlsRoot]) {
+        try {
+          fs.rmSync(root, { recursive: true, force: true });
+        } catch (error) {
+          errors.push(
+            `Failed to remove staged directory '${root}': ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
+      }
+      controlClientTlsByScope.clear();
+      return errors;
+    });
 
   return {
     probeCapabilities,
@@ -2090,6 +2521,8 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     openControlSocket,
     openForwardSocket,
     watchExits,
+    reconcileRunningContainers,
+    closeRelays,
     stopAllManagedContainers,
   };
 };
