@@ -9,6 +9,7 @@ import { Effect } from "effect";
 import { nitro } from "nitro/vite";
 import { defineConfig, esmExternalRequirePlugin } from "vite";
 
+import { embedDevRefusal } from "./src/entry/embed-dev.ts";
 import { devProxyRoutes } from "./src/entry/proxy-headers.ts";
 
 // Dev runs two processes (`pnpm dev`, scripts/dev.mjs): this vite server for the app on 3105, and
@@ -70,6 +71,8 @@ const config = defineConfig({
     },
   },
   plugins: [
+    // The dev server has no front to decide who may frame `/embed/…`: it refuses them all.
+    embedDevRefusal(),
     tailwindcss(),
     tanstackStart({
       router: {

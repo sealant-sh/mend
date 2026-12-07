@@ -72,7 +72,7 @@ export const frameOriginOfAnswer = (status: number | undefined, body: string): s
 const DROP_FRAGMENT = `history.replaceState(null,"",location.pathname)`;
 const DROP_FRAGMENT_HASH = createHash("sha256").update(DROP_FRAGMENT).digest("base64");
 
-const REFUSAL_BODY = `<!doctype html>
+const refusalBody = (sentence: string) => `<!doctype html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -93,7 +93,7 @@ a:hover{text-decoration:underline}
 </head>
 <body>
 <main>
-<p>This view opens inside a tool, from a link the tool asks Mend for.</p>
+<p>${sentence}</p>
 <a href="/">Open Mend</a>
 </main>
 </body>
@@ -101,8 +101,19 @@ a:hover{text-decoration:underline}
 `;
 
 /** The page a non-frame load of `/embed/<id>` gets: no bundle, no framing, no caching. */
+/** What the page says in a tab: the link is a tool's, for its frame. */
+export const EMBED_OUTSIDE_WORDS = "This view opens inside a tool, from a link the tool asks Mend for.";
+
+/**
+ * What the development server says: it serves the app through Vite, without the front that
+ * decides who may frame `/embed/…`, so it opens no embedded view at all (docs/adr/0031).
+ */
+export const EMBED_DEV_WORDS =
+  "This development server does not open views for other tools. Run Mend's built server to try one.";
+
 export const embedRefusal = (
   base: Readonly<Record<string, string>>,
+  sentence: string = EMBED_OUTSIDE_WORDS,
 ): {
   readonly status: number;
   readonly headers: Readonly<Record<string, string>>;
@@ -124,5 +135,5 @@ export const embedRefusal = (
     "referrer-policy": "no-referrer",
     "cache-control": "no-store",
   },
-  body: REFUSAL_BODY,
+  body: refusalBody(sentence),
 });
