@@ -3016,7 +3016,7 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   `acp-cancel`, `acp-load`, `acp-list`, `acp-exit`
 - **Needs:** real turn (codex); CLI; a fresh `git clone` of `<p>`'s origin in `<scratch>/acp`
 - **Do:**
-  `node .agents/skills/verify/scripts/acp-client.mjs --cwd <scratch>/acp --out $E/acp.chat --mend "M"`.
+  `node .agents/skills/verify/scripts/acp-client.mjs --cwd <scratch>/acp --out $E/acp.chat --mend "M" --project <p>`.
   Record the session `observations.json` names in the ledger as `session`. Then
   `M sessions --project <p>`. Restore: `M stop <id8>`.
 - **See:** every line `seen`, none `NOT SEEN`, exit `0`: `Starting the Mend session` closed
