@@ -8,7 +8,6 @@ export const EMBED_PROCEDURES: ReadonlySet<string> = new Set([
   "changes.openReview",
   "changes.passes",
   "changes.postSliceComment",
-  "changes.proofArtifacts",
   "changes.reply",
   "changes.reviewDiff",
   "changes.setCommentState",

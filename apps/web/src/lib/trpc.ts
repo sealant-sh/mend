@@ -16,6 +16,7 @@ import superjson from "superjson";
 
 import type { TrpcContext } from "../server/api/run.ts";
 import { appRouter, type AppRouter } from "../server/routers/index.ts";
+import { isEmbedPath, withEmbedGrant } from "./embed-grant.ts";
 import { makeLoginWalk } from "./login-walk.ts";
 import { signInPath } from "./sign-in.ts";
 import { actionFetch, actionHeaders, callContext, isLive } from "./telemetry.ts";
@@ -61,8 +62,9 @@ export const trpcLinks = (url: string, fetch?: TrpcFetch): TRPCLink<AppRouter>[]
     transformer: superjson,
     methodOverride: "POST",
     // The page's `fetch` as it is when each request leaves: Sentry wraps it once it loads.
+    // On the embed page every call carries its grant and no cookie (docs/adr/0031).
     fetch: actionFetch<Parameters<TrpcFetch>[0], Parameters<TrpcFetch>[1], ReturnType<TrpcFetch>>(
-      (input, init) => getFetch(fetch)(input, init),
+      (input, init) => getFetch(fetch)(input, withEmbedGrant(init)),
     ),
   } satisfies Parameters<typeof httpLink<AppRouter>>[0];
   return [
@@ -168,6 +170,7 @@ export const orLogin = async <A>(promise: Promise<A>): Promise<A> => {
   } catch (error) {
     if (
       typeof window !== "undefined" &&
+      !isEmbedPath(window.location.pathname) &&
       error instanceof TRPCClientError &&
       error.data?.code === "UNAUTHORIZED"
     ) {

@@ -40,7 +40,6 @@ const walk = (): ReadonlyArray<Walked> => {
 const ALLOWED = [
   "landings.forChange",
   "landings.forSession",
-  "proofArtifacts.listForChange",
   "sessionChanges.commentState",
   "sessionChanges.comments",
   "sessionChanges.openReview",

@@ -33,6 +33,7 @@ import {
   orderedFiles,
 } from "#/lib/change-files";
 import { inboxQuery } from "#/lib/inbox-live";
+import { useEmbed } from "#/lib/embed-grant";
 import { AGENTS } from "#/lib/new-session";
 import { usePhone } from "#/lib/phone";
 import {
@@ -94,9 +95,12 @@ const useNarrow = (box: RefObject<HTMLElement | null>): boolean => {
 /** The sessions working in this workspace, from the inbox rows the sheet already reads. */
 const useWorkspaceSessions = (worktreeId: string): ReadonlyArray<SessionInboxRowDto> => {
   const trpc = useTRPC();
+  // Inside another tool's frame (docs/adr/0031) the page holds one session, and no inbox.
+  const embedded = useEmbed() !== null;
   const rows = useQuery({
     ...inboxQuery(trpc),
     select: (all) => all.filter((row) => row.session.worktreeId === worktreeId),
+    enabled: !embedded,
   });
   return rows.isPending || rows.isError ? [] : rows.data;
 };
@@ -250,6 +254,7 @@ function Observed({ review }: { readonly review: ReviewDiffDto }) {
  * or the words for why it has none of its own yet.
  */
 function Repositories({ detail }: { readonly detail: SessionDetailDto }) {
+  const embed = useEmbed();
   if (detail.repositories.length === 0) return null;
   return (
     <section className="grid gap-1.5 border-t px-3 py-4">
@@ -257,7 +262,16 @@ function Repositories({ detail }: { readonly detail: SessionDetailDto }) {
       <ul className="grid gap-1 px-2 text-row">
         {detail.repositories.map((view) => (
           <li key={view.repository.id} className="grid">
-            {view.change !== null && view.checkpointsBeyondStart > 0 ? (
+            {view.change !== null && view.checkpointsBeyondStart > 0 && embed !== null ? (
+              <a
+                href={`${embed.appOrigin}/changes/${view.change.id}`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="truncate font-mono text-2xs text-info hover:underline"
+              >
+                {view.repository.path}
+              </a>
+            ) : view.change !== null && view.checkpointsBeyondStart > 0 ? (
               <Link
                 to="/changes/$changeId"
                 params={{ changeId: view.change.id }}
@@ -330,6 +344,7 @@ function ReviewBody({
   readonly box: RefObject<HTMLElement | null>;
 }) {
   const trpc = useTRPC();
+  const embed = useEmbed();
   const narrow = useNarrow(box);
   const phone = usePhone();
   const layout = diffLayout.use();
@@ -430,6 +445,9 @@ function ReviewBody({
         : fromBase
           ? { kind: "whole" }
           : { kind: "custom" };
+  // Going back to a checkpoint puts the worktree's files back: a session control that stays in
+  // Mend, never in another tool's frame (docs/adr/0031).
+  const goesBack = detail.control.own && embed === null;
   const picker = (
     <RangePicker
       label={label}
@@ -440,13 +458,13 @@ function ReviewBody({
       rows={checkpointRows(chain, opened.lastReview ?? null)}
       onPick={(next) => setReviewRange(changeId, next)}
       onOpen={() => void freshChain()}
-      {...(detail.control.own ? { onGoBack: () => setGoingBack(true) } : {})}
+      {...(goesBack ? { onGoBack: () => setGoingBack(true) } : {})}
     />
   );
   // Going back to a checkpoint (SLNT-1259): any checkpoint of the chain, the base included,
   // starting from the one the review shows up to.
   const goBackChoices = goBackChoicesOf(chain);
-  const goBackDialog = detail.control.own ? (
+  const goBackDialog = goesBack ? (
     <GoBackDialog
       key={goingBack ? "open" : "closed"}
       sessionId={detail.session.id}

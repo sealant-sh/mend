@@ -20,7 +20,6 @@ describe("the embed page's procedures", () => {
       "changes.openReview",
       "changes.passes",
       "changes.postSliceComment",
-      "changes.proofArtifacts",
       "changes.reply",
       "changes.reviewDiff",
       "changes.setCommentState",

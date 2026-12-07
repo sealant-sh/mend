@@ -7,6 +7,7 @@ import { useState } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
 import { QueryError } from "#/components/route-screens";
+import { useEmbed } from "#/lib/embed-grant";
 import { useTRPC } from "#/lib/trpc";
 
 /** Where a capture sits in the session's screen log, or null when it has no place there. */
@@ -52,8 +53,15 @@ function Thumbnail({ view }: { readonly view: ProofArtifactView }) {
  */
 export function ChangeProofArtifacts({ changeId }: { readonly changeId: string }) {
   const trpc = useTRPC();
-  const captures = useQuery(trpc.changes.proofArtifacts.queryOptions({ changeId }));
+  // In another tool's frame (docs/adr/0031) a capture's image and video load as plain `src`
+  // addresses, which carry no grant: the captures are seen in Mend.
+  const embedded = useEmbed() !== null;
+  const captures = useQuery({
+    ...trpc.changes.proofArtifacts.queryOptions({ changeId }),
+    enabled: !embedded,
+  });
   const [openId, setOpenId] = useState<string | null>(null);
+  if (embedded) return null;
   if (captures.isPending || (captures.isSuccess && captures.data.length === 0)) return null;
   const open = captures.isSuccess
     ? captures.data.find((view) => view.artifact.id === openId)
