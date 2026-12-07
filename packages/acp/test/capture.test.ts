@@ -53,4 +53,38 @@ describe("CheckoutCapture.layerChild", () => {
       }),
     15_000,
   );
+
+  it.live("refuses with the exit code of a child that exits before reading its job", () =>
+    Effect.gen(function* () {
+      const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-acp-capture-early-"));
+      const uncaught: Array<unknown> = [];
+      const record = (error: unknown) => uncaught.push(error);
+      process.on("uncaughtException", record);
+      process.on("unhandledRejection", record);
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          process.off("uncaughtException", record);
+          process.off("unhandledRejection", record);
+          fs.rmSync(dir, { recursive: true, force: true });
+        }),
+      );
+      const capture = Effect.gen(function* () {
+        const service = yield* CheckoutCapture;
+        // A job far larger than a pipe buffer: the write cannot finish before the child exits.
+        return yield* service.capture({
+          checkout: `${dir}/${"x".repeat(8 << 20)}`,
+          defaultBranch: null,
+          maxFileBytes: 1,
+          cutAt: new Date().toISOString(),
+        });
+      }).pipe(Effect.provide(CheckoutCapture.layerChild(["sh", "-c", "exit 3"])));
+      for (let round = 0; round < 10; round++) {
+        const refused = yield* Effect.flip(capture);
+        expect(refused.message).toBe("The copy stopped (exit 3)");
+      }
+      // A late stream error would surface on a later turn of the event loop.
+      yield* Effect.sleep("50 millis");
+      expect(uncaught).toEqual([]);
+    }).pipe(Effect.scoped),
+  );
 });

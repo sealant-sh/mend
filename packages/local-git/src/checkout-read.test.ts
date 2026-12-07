@@ -101,4 +101,42 @@ describe("reading a checkout for the live copy", () => {
     ).toEqual(["build/out.js", "src/y.local", "x.local"]);
     expect(await ignoredOf(top, [])).toEqual(new Set());
   });
+
+  it("answers in git's words when git exits before reading its input, and nothing goes uncaught", async () => {
+    const top = repo();
+    // Two stand-ins that never read stdin: one exits at once, one closes stdin and then waits, so
+    // the broken pipe comes both after and before git's exit.
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "mend-fake-git-"));
+    made.push(bin);
+    const fails = 'echo "fatal: a stand-in failure" >&2; exit 128';
+    fs.writeFileSync(path.join(bin, "git-at-once"), `#!/bin/sh\n${fails}\n`, { mode: 0o755 });
+    fs.writeFileSync(path.join(bin, "git-later"), `#!/bin/sh\nexec 0<&-\nsleep 0.05\n${fails}\n`, {
+      mode: 0o755,
+    });
+    // Far more than a pipe buffer holds, so the write cannot finish before git exits.
+    const paths = Array.from({ length: 1 << 16 }, (_, i) => `${"p".repeat(120)}/${i}`);
+    const uncaught: Array<unknown> = [];
+    const record = (error: unknown) => uncaught.push(error);
+    process.on("uncaughtException", record);
+    process.on("unhandledRejection", record);
+    const previous = process.env["PATH"];
+    try {
+      for (const name of ["git-at-once", "git-later"]) {
+        fs.copyFileSync(path.join(bin, name), path.join(bin, "git"));
+        process.env["PATH"] = `${bin}${path.delimiter}${previous ?? ""}`;
+        for (let round = 0; round < 10; round++)
+          await expect(ignoredOf(top, paths)).rejects.toThrow(
+            "git check-ignore failed · fatal: a stand-in failure",
+          );
+        process.env["PATH"] = previous;
+      }
+      // A late stream error would surface on a later turn of the event loop.
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      expect(uncaught).toEqual([]);
+    } finally {
+      process.env["PATH"] = previous;
+      process.off("uncaughtException", record);
+      process.off("unhandledRejection", record);
+    }
+  });
 });
