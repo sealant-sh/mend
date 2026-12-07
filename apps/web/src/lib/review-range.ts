@@ -201,10 +201,7 @@ export const threadOf = (
  * written on (an edit rewrote or moved them).
  */
 export const sentWords = (
-  comment: Pick<
-    ReviewCommentDto,
-    "sentToSessionId" | "sent" | "sentInTurn" | "placement" | "line"
-  >,
+  comment: Pick<ReviewCommentDto, "sentToSessionId" | "sent" | "sentInTurn" | "placement" | "line">,
 ): ReadonlyArray<string> => {
   const parts: Array<string> = [];
   if (wasSent(comment))
@@ -257,9 +254,7 @@ export const placedLines = (
 /** The open, unsent replies under a person's comments: what Send sends beside new comments. */
 export const unsentReplies = (comments: ReadonlyArray<ReviewCommentDto>): ReadonlyArray<Reply> =>
   comments.flatMap((comment) =>
-    (comment.replies ?? []).filter(
-      (reply) => reply.state === "open" && !wasSent(reply),
-    ),
+    (comment.replies ?? []).filter((reply) => reply.state === "open" && !wasSent(reply)),
   );
 
 /**

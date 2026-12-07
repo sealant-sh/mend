@@ -74,8 +74,12 @@ describe("reading a grant", () => {
 
 describe("a repeated Authorization", () => {
   it("is seen in a raw header list in any case and either order", () => {
-    expect(repeatsAuthorization(["Authorization", "Bearer meg_x", "authorization", "Bearer a"])).toBe(true);
-    expect(repeatsAuthorization(["authorization", "Bearer a", "AUTHORIZATION", "Bearer meg_x"])).toBe(true);
+    expect(
+      repeatsAuthorization(["Authorization", "Bearer meg_x", "authorization", "Bearer a"]),
+    ).toBe(true);
+    expect(
+      repeatsAuthorization(["authorization", "Bearer a", "AUTHORIZATION", "Bearer meg_x"]),
+    ).toBe(true);
     expect(repeatsAuthorization(["authorization", "Bearer a", "cookie", "a=b"])).toBe(false);
     expect(repeatsAuthorization([])).toBe(false);
   });

@@ -116,7 +116,6 @@ describe("the refusal a non-frame load gets", () => {
 
 // Round 3, finding 4: the embed page has one spelling, and the front refuses every other.
 describe("the embed page's one spelling", () => {
-  const ID = "0b6f6a0e-6c2c-4c79-9a39-8f2d1f6f0e11";
   it("takes the canonical path, with or without a query", () => {
     expect(embedLookalike(`/embed/${ID}`)).toBe(false);
     expect(embedLookalike(`/embed/${ID}?x=1`)).toBe(false);
