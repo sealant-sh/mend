@@ -3184,7 +3184,7 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 ### pi-extension.chat
 
 - **Map:** pi-extension.md `pi-models`, `pi-turn`, `pi-exit-code`, `pi-truncation`, `pi-approval`,
-  `pi-esc`, `pi-quit`, `pi-resume`, `pi-commands`, `pi-troubles`
+  `pi-esc`, `pi-quit`, `pi-model-switch`, `pi-untouched`, `pi-resume`, `pi-commands`, `pi-troubles`
 - **Needs:** real turn (codex); CLI; `pi` (1.5.2 or later) on the run's machine; a fresh `git clone`
   of `<p>`'s origin in `<scratch>/pi`
 - **Do:**
@@ -3193,14 +3193,19 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   machine's own. Record the session `observations.json` names in the ledger as `session`. Restore:
   `M stop <id8>`, then `git -C <scratch>/pi branch -D` the `mend/…` branch `/mend pull` made.
 - **See:** every line `seen`, none `NOT SEEN`, exit `0`: the approved turn with at least one
-  approval asked, an `edit` or `write` box not in error and a `bash` box whose output holds
-  `written from pi`, every assistant message from provider `mend`, and no `pi-proof.txt` in
+  approval asked, a `mend_edit` or `mend_write` box not in error and a `mend_bash` box whose output
+  holds `written from pi`, every assistant message from provider `mend`, and no `pi-proof.txt` in
   `<scratch>/pi`; the declined `rm` asked, the turn going on and the agent saying it did not run;
   `Command exited with code` under the failed command; `details.truncation.truncated` on the
-  `seq 1 3000` box; the aborted message within 3000 ms of the abort and a `stop` after it; pi exit
-  `0` with `still-running` in `M history <session> --json`; the resumed pi replying with no new ACP
-  session row; `/mend status` naming the session, `/mend open` opening its page, `/mend pull`
-  leaving a `mend/…` branch; the pi with no login replying `Mend: not signed in. …`.
+  `seq 1 3000` box; after `/mend stop` the aborted message within 3000 ms and one `stop`; pi exit
+  `0` and the `still-running` turn `completed` in `M history <session> --json`; the resumed pi
+  replying with no new ACP session row; `/mend status` naming the session, `/mend open` opening its
+  page, `/mend pull` leaving a `mend/…` branch; with a second extension owning `bash`, only
+  `mend_bash` and `mend_edit` boxes and nothing logged as run by it; on another model, the active
+  tools and their sources the same as without the extension; a `/model` switch mid-call leaving the
+  other model unasked until the turn ends; a quit slowed by a second extension leaving the
+  `slow-quit-done` turn `completed`; a `/new` after the `mend acp` child died leaving at most one
+  child, and none once pi quits; the pi with no login replying `Mend: not signed in. …`.
 - **Mode:** `scripted`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/pi/`, `.agents/skills/verify/scripts/pi-client.mjs`

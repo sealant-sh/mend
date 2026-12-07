@@ -19,7 +19,11 @@ import type {
   SessionMessageResult,
   SessionProcess,
 } from "@mend/domain/workbench";
-import { isAgentProcessKind, lastPermissionMode } from "@mend/domain/workbench";
+import {
+  isAgentProcessKind,
+  lastPermissionMode,
+  redactUrlCredentials,
+} from "@mend/domain/workbench";
 import { Context, Duration, Effect, Layer, Redacted, Stream } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
@@ -164,8 +168,13 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
     const http = yield* HttpClient.HttpClient;
     const { reloadLogin, signedIn, call } = yield* makeMendCaller;
 
+    // A link a tool shows and may keep: never the login's user name or password.
     const sessionUrl = (sessionId: SessionId) =>
-      signedIn.pipe(Effect.map(({ login }) => `${baseUrlOf(login)}/sessions/${sessionId}`));
+      signedIn.pipe(
+        Effect.map(
+          ({ login }) => `${redactUrlCredentials(baseUrlOf(login))}/sessions/${sessionId}`,
+        ),
+      );
 
     const conversation = (sessionId: SessionId) =>
       Stream.unwrap(

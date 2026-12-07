@@ -11,8 +11,18 @@ import { editDisplay, type EditDisplay } from "./diff.ts";
 import type { ToolCallContent } from "./protocol.ts";
 import type { CallFields } from "./turn.ts";
 
-/** The tools of pi a Mend call is drawn as. `mend_tool` is this extension's, for the rest. */
-export type PiToolName = "bash" | "edit" | "write" | "read" | "mend_tool";
+/**
+ * The tools a Mend call is drawn as: this extension's own, never pi's (`bash`, `edit`, …), so no
+ * other handler can receive a Mend call. Each is drawn with pi's renderer of the same kind.
+ */
+export const MEND_TOOLS = {
+  bash: "mend_bash",
+  edit: "mend_edit",
+  write: "mend_write",
+  read: "mend_read",
+  other: "mend_tool",
+} as const;
+export type PiToolName = (typeof MEND_TOOLS)[keyof typeof MEND_TOOLS];
 
 /** One of pi's tool calls standing for (part of) a call of the session. */
 export interface PiCall {
@@ -78,7 +88,7 @@ export const piCallsOf = (
     return [
       {
         id: partId(id, 0),
-        name: "bash",
+        name: MEND_TOOLS.bash,
         arguments: { command: stringAt(fields.rawInput, "command") ?? fields.title },
       },
     ];
@@ -90,21 +100,27 @@ export const piCallsOf = (
         return diff.oldText === null
           ? {
               id: partId(id, part),
-              name: "write",
+              name: MEND_TOOLS.write,
               arguments: { path: where, content: diff.newText },
             }
           : {
               id: partId(id, part),
-              name: "edit",
+              name: MEND_TOOLS.edit,
               arguments: { path: where, edits: [{ oldText: diff.oldText, newText: diff.newText }] },
             };
       });
   }
   const location = fields.locations[0]?.path;
   if (fields.kind === "read" && location !== undefined)
-    return [{ id: partId(id, 0), name: "read", arguments: { path: shown(location, folder) } }];
+    return [
+      { id: partId(id, 0), name: MEND_TOOLS.read, arguments: { path: shown(location, folder) } },
+    ];
   return [
-    { id: partId(id, 0), name: "mend_tool", arguments: { title: fields.title, kind: fields.kind } },
+    {
+      id: partId(id, 0),
+      name: MEND_TOOLS.other,
+      arguments: { title: fields.title, kind: fields.kind },
+    },
   ];
 };
 

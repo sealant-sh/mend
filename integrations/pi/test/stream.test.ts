@@ -66,7 +66,12 @@ describe("one Mend turn across pi's model calls", () => {
 
     expect(summary(await part(turn))).toEqual({
       stopReason: "toolUse",
-      content: ["thinking:look first", "text:Reading it.", "call:bash:mend-a", "call:bash:mend-b"],
+      content: [
+        "thinking:look first",
+        "text:Reading it.",
+        "call:mend_bash:mend-a",
+        "call:mend_bash:mend-b",
+      ],
     });
     turn.push({ sessionUpdate: "tool_call_update", toolCallId: "a", status: "completed" });
     const second = part(turn);
@@ -80,10 +85,10 @@ describe("one Mend turn across pi's model calls", () => {
     const first = await part(turn);
     turn.push(call("late"));
     turn.end({ _tag: "Ended", stopReason: "end_turn" });
-    expect(summary(first).content).toEqual(["call:bash:mend-a"]);
+    expect(summary(first).content).toEqual(["call:mend_bash:mend-a"]);
     expect(summary(await part(turn))).toEqual({
       stopReason: "toolUse",
-      content: ["call:bash:mend-late"],
+      content: ["call:mend_bash:mend-late"],
     });
     expect(summary(await part(turn))).toEqual({ stopReason: "stop", content: [] });
   });

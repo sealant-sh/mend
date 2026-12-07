@@ -6,7 +6,14 @@
 // FAKE_MEND_LOG: append every line both ways here. FAKE_MEND_STATE: a JSON file holding the ACP
 // sessions this "machine" opened, so a second process can resume one and `acp sessions` lists it.
 // FAKE_MEND_SIGNED_OUT=1: refuse as `mend acp` does without a login.
-import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
 import { createInterface } from "node:readline";
 
 const log = (line) =>
@@ -46,7 +53,7 @@ if (command === "acp" && rest[0] === "status") {
 }
 if (command === "history") {
   const row = Object.values(readState()).find((candidate) => candidate.sessionId === rest[0]);
-  process.stdout.write(`${JSON.stringify({ turns: row?.history ?? [] })}\n`);
+  process.stdout.write(`${JSON.stringify({ data: { turns: row?.turns ?? [] } })}\n`);
   process.exit(0);
 }
 if (command === "pull") {
@@ -59,6 +66,13 @@ if (command !== "acp") {
 }
 
 const harness = rest.includes("--with") ? rest[rest.indexOf("--with") + 1] : "claude";
+// FAKE_MEND_ALIVE_DIR: one file per running `mend acp`, removed when it ends, for counting orphans.
+const aliveDir = process.env.FAKE_MEND_ALIVE_DIR;
+if (aliveDir) {
+  mkdirSync(aliveDir, { recursive: true });
+  writeFileSync(`${aliveDir}/${process.pid}`, "");
+  process.on("exit", () => rmSync(`${aliveDir}/${process.pid}`, { force: true }));
+}
 // `--approvals` pins Ask before acting for this process, as `mend acp` does.
 const pinnedApprovals = rest.includes("--approvals") ? rest[rest.indexOf("--approvals") + 1] : null;
 const send = (message) => {
@@ -282,6 +296,17 @@ const scripted = {
     );
     remember(s, "still-running");
   },
+  async "wait-a-while"(s) {
+    await runCommand(
+      s,
+      `c-${turn}`,
+      "sleep 5 && echo waited",
+      [...Array.from({ length: 19 }, () => ""), "waited\n"],
+      20,
+      250,
+    );
+    await words(s, "agent_message_chunk", "Waited.", `m${turn}`);
+  },
   async ready(s) {
     await words(s, "agent_message_chunk", "ready", `m${turn}`);
   },
@@ -500,9 +525,24 @@ const handlers = {
     cancelled = false;
     const text = prompt.map((block) => block.text ?? "").join(" ");
     log(`prompt ${JSON.stringify({ text, choice })}`);
+    // `mend history --json` reports turns as { input, status }.
+    const record = (status) => {
+      const now = readState();
+      const seen = now[sessionId]?.turns ?? [];
+      const at = seen.findIndex((entry) => entry.id === `${process.pid}-${turn}`);
+      const next = { id: `${process.pid}-${turn}`, input: text, status };
+      now[sessionId] = {
+        ...now[sessionId],
+        turns:
+          at === -1 ? [...seen, next] : seen.map((entry, index) => (index === at ? next : entry)),
+      };
+      writeState(now);
+    };
+    record("running");
     const script = Object.keys(scripted).find((key) => text.includes(key));
     const name = Object.keys(turns).find((key) => key !== "basic" && text.includes(key)) ?? "basic";
     await (script === undefined ? turns[name](sessionId) : scripted[script](sessionId));
+    record(cancelled ? "interrupted" : "completed");
     return { result: { stopReason: cancelled ? "cancelled" : "end_turn" } };
   },
 };

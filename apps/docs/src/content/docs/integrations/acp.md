@@ -246,19 +246,25 @@ first message hands the folder off into a new session, as `mend handoff` does; w
 starts, one box, "Starting the Mend session", shows the steps. pi's thinking level picks the
 session's Thinking; `off` is the agent's own default.
 
-- **Edits and commands** show in pi's `edit`, `write`, `bash` and `read` boxes, with the session's
-  diff and output, a command's exit code and pi's own truncation of long output. Steps pi has no box
-  for (a search, a fetch, an MCP tool, a page, a check) show as `mend` boxes with a link to the
-  session.
-- **Esc** stops the turn, as in the other tools. **Quitting pi never stops it**: the turn and the
-  session go on in Mend. pi's own record of that turn ends where you quit (its last box reads
-  aborted); reopen the pi session or `/mend open` to see how it finished.
+- **Edits and commands** look like pi's `edit`, `write`, `bash` and `read` boxes, with the session's
+  diff and output, a command's exit code and pi's own truncation of long output. They are the
+  extension's own tools (`mend_bash`, `mend_edit`, …), drawn the way pi draws its own and running
+  nothing on your machine; pi's own tools are never replaced, so another model, or another extension
+  that wraps `bash`, works exactly as without Mend. Steps pi has no box for (a search, a fetch, an
+  MCP tool, a page, a check) show as `mend` boxes with a link to the session.
+- **Esc** stops the turn, as in the other tools; so does `/mend stop`, which is the way in pi's RPC
+  mode. **Quitting pi never stops it**: the turn and the session go on in Mend. pi's own record of
+  that turn ends where you quit (its last box reads aborted); reopen the pi session or `/mend open`
+  to see how it finished.
 - **Approvals.** With `/mend approvals ask`, the agent asks before it acts, and each ask is a pi
   prompt. Esc on that prompt declines that one step; the turn goes on. The setting is kept, and the
   extension starts `mend acp --approvals ask` (or `bypass`) with it; a change starts `mend acp`
   again, on the same session, before your next message.
 - **A message typed while a turn runs** waits, and goes as its own turn when this one ends (pi's own
-  models would take it as steering). The status line says it is queued.
+  models would take it as steering). The status line says it is queued. Several queued messages go
+  together, in order, as one turn.
+- **Switching model during a turn** waits for the turn to end, then switches, so the rest of a Mend
+  turn never goes to another model.
 - **Reopening a pi session** (`pi -c`, `/resume`) continues the same Mend session. `/new` starts a
   new one. Forking or going back in pi's tree does not rewind the Mend session: the next message is
   a new turn of the same session.
@@ -274,6 +280,7 @@ session's Thinking; `off` is the agent's own default.
 | `/mend status`                  | the session's state, its change, previews and services, its page    |
 | `/mend open`                    | opens the session in the browser                                    |
 | `/mend pull`                    | fetches the session's change into this checkout as a branch         |
+| `/mend stop`                    | stops the running turn (Esc does too; quitting pi never does)       |
 | `/mend login`                   | how to sign in: run `mend login` (the extension never sees a token) |
 | `/mend agent [name]`            | the agent a new Mend session runs, from the ones Mend lists         |
 | `/mend approvals ask \| bypass` | whether the agent asks before it acts, from your next message       |
@@ -286,6 +293,7 @@ What works differently while a Mend model is selected:
   files a Mend turn changed are in the session, not in your folder, unless the copy is on.
 - pi does not compact a Mend session, and a tree summary is a fixed line: the history lives in Mend.
 - Images in a message are not sent to the session; the words are.
-- pi's RPC mode works the same: approvals arrive as its `select` requests.
+- pi's RPC mode works the same: approvals arrive as its `select` requests. Its `abort` stops pi
+  following the turn, as quitting does; `/mend stop` stops the turn in Mend.
 
 Signed out, `mend` missing, or the server down, the reply is one line that says what to do.

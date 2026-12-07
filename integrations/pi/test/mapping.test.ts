@@ -2,11 +2,12 @@ import { describe, expect, it } from "vitest";
 
 import { answerOf } from "../src/approvals.ts";
 import { editDisplay } from "../src/diff.ts";
-import { sessionRowOf, statusOf } from "../src/mend-cli.ts";
+import { openerFor, sessionPageOf, sessionRowOf, statusOf } from "../src/mend-cli.ts";
 import { catalogOf, providerModels, thoughtLevelOf } from "../src/models.ts";
 import { inboundOf } from "../src/protocol.ts";
-import { classifyRequest, type RequestMessage } from "../src/requests.ts";
+import { classifyRequest, type RequestMessage, withoutDelivered } from "../src/requests.ts";
 import { editOf, exitCodeOf, piCallsOf, remoteOf } from "../src/tool-calls.ts";
+import { foreignOwner } from "../src/tools.ts";
 import { type CallFields, RemoteTurn } from "../src/turn.ts";
 
 const fields = (over: Partial<CallFields>): CallFields => ({
@@ -58,7 +59,7 @@ describe("a session call as pi's tools", () => {
         fields({ kind: "execute", title: "ls", rawInput: { command: "ls -la" } }),
         folder,
       ),
-    ).toEqual([{ id: "mend-c1", name: "bash", arguments: { command: "ls -la" } }]);
+    ).toEqual([{ id: "mend-c1", name: "mend_bash", arguments: { command: "ls -la" } }]);
     const edit = fields({
       kind: "edit",
       content: [
@@ -69,10 +70,14 @@ describe("a session call as pi's tools", () => {
     expect(piCallsOf("e1", edit, folder)).toEqual([
       {
         id: "mend-e1",
-        name: "edit",
+        name: "mend_edit",
         arguments: { path: "src/a.ts", edits: [{ oldText: "x", newText: "y" }] },
       },
-      { id: "mend-e1~1", name: "write", arguments: { path: "NOTES.md", content: "# Notes\n" } },
+      {
+        id: "mend-e1~1",
+        name: "mend_write",
+        arguments: { path: "NOTES.md", content: "# Notes\n" },
+      },
     ]);
     expect(remoteOf("mend-e1~1")).toEqual({ id: "e1", part: 1 });
     expect(remoteOf("mend-e1")).toEqual({ id: "e1", part: 0 });
@@ -89,7 +94,7 @@ describe("a session call as pi's tools", () => {
     });
     expect(
       piCallsOf("r", fields({ kind: "read", locations: [{ path: `${folder}/a.ts` }] }), folder)[0],
-    ).toMatchObject({ name: "read", arguments: { path: "a.ts" } });
+    ).toMatchObject({ name: "mend_read", arguments: { path: "a.ts" } });
   });
 
   it("reads each file's diff and the command's exit code from what Mend recorded", () => {
@@ -126,10 +131,42 @@ describe("which request pi is making", () => {
       // before_agent_start context another extension added: not the person's words.
       { role: "user", timestamp: 21, content: "Project rules: ..." },
     ];
-    expect(classifyRequest(messages, { timestamp: 20 }, null)).toEqual({
+    expect(classifyRequest(messages, [20], null)).toEqual({
       _tag: "Prompt",
       text: "make it friendlier",
       hadImages: false,
+      delivered: [20],
+    });
+  });
+
+  it("delivers every queued message once, in order, across a stop between them", () => {
+    // Three queued while a turn ran; pi hands all three to the next request.
+    const batch: ReadonlyArray<RequestMessage> = [
+      { role: "user", timestamp: 1, content: "start" },
+      { role: "assistant" },
+      { role: "user", timestamp: 2, content: "first" },
+      { role: "user", timestamp: 3, content: "second" },
+      { role: "user", timestamp: 4, content: "third" },
+    ];
+    const once = classifyRequest(batch, [2, 3, 4], null);
+    expect(once).toMatchObject({
+      _tag: "Prompt",
+      text: "first\n\nsecond\n\nthird",
+      delivered: [2, 3, 4],
+    });
+    // Delivered, they are no longer pending: the same request again sends nothing.
+    const left = once._tag === "Prompt" ? withoutDelivered([2, 3, 4], once.delivered) : [2, 3, 4];
+    expect(classifyRequest(batch, left, null)).toEqual({ _tag: "Stray" });
+    // One goes, the turn is stopped, two more go: each once.
+    const afterStop: ReadonlyArray<RequestMessage> = [
+      { role: "user", timestamp: 2, content: "first" },
+      { role: "assistant" },
+      { role: "user", timestamp: 3, content: "second" },
+      { role: "user", timestamp: 4, content: "third" },
+    ];
+    expect(classifyRequest(afterStop, [3, 4], null)).toMatchObject({
+      text: "second\n\nthird",
+      delivered: [3, 4],
     });
   });
 
@@ -139,17 +176,17 @@ describe("which request pi is making", () => {
       { role: "assistant" },
       { role: "toolResult", toolCallId: "mend-c1" },
     ];
-    expect(classifyRequest(after, null, turn)).toEqual({ _tag: "Continuation", turn });
+    expect(classifyRequest(after, [], turn)).toEqual({ _tag: "Continuation", turn });
     // pi restarted mid-turn: the results are of a turn nobody follows.
-    expect(classifyRequest(after, null, null)).toEqual({ _tag: "StaleContinuation" });
+    expect(classifyRequest(after, [], null)).toEqual({ _tag: "StaleContinuation" });
   });
 
   it("sends nothing for a request that is not the person's message, such as a compaction", () => {
     const compaction = [
       { role: "user", timestamp: 99, content: "Summarize the conversation above." },
     ];
-    expect(classifyRequest(compaction, { timestamp: 20 }, turn)).toEqual({ _tag: "Stray" });
-    expect(classifyRequest(compaction, null, null)).toEqual({ _tag: "Stray" });
+    expect(classifyRequest(compaction, [20], turn)).toEqual({ _tag: "Stray" });
+    expect(classifyRequest(compaction, [], null)).toEqual({ _tag: "Stray" });
   });
 });
 
@@ -310,5 +347,58 @@ describe("the session row /mend open and /mend pull read", () => {
       "mend-acp-1",
     );
     expect(found).toMatchObject({ _tag: "Row", row: { sessionId: "s-1" } });
+  });
+});
+
+describe("whose tools Mend's calls go to", () => {
+  const entry = "/opt/pi-mend/src/index.ts";
+  const ours = ["mend_bash", "mend_edit", "mend_write", "mend_read", "mend_tool"].map((name) => ({
+    name,
+    sourceInfo: { path: entry },
+  }));
+
+  it("is Mend's own entry file, or no call goes out", () => {
+    expect(foreignOwner(ours, entry)).toBeNull();
+    const taken = ours.map((tool) =>
+      tool.name === "mend_edit"
+        ? { ...tool, sourceInfo: { path: "/opt/pi-mend/test/other.ts" } }
+        : tool,
+    );
+    expect(foreignOwner(taken, entry)).toEqual({
+      name: "mend_edit",
+      path: "/opt/pi-mend/test/other.ts",
+    });
+    expect(foreignOwner(ours.slice(1), entry)?.name).toBe("mend_bash");
+  });
+});
+
+const row = (server: string) => ({ localId: "l", sessionId: "s 1", server, harness: "codex" });
+
+describe("/mend open", () => {
+  it("opens only a plain web address of the session's page", () => {
+    expect(sessionPageOf(row("https://mend.example/base/"))).toBe(
+      "https://mend.example/base/sessions/s%201",
+    );
+    expect(sessionPageOf(row("https://ops:hunter2@mend.example"))).toBeNull();
+    expect(sessionPageOf(row("file:///etc/passwd"))).toBeNull();
+    expect(sessionPageOf(row("https://mend.example/&calc"))).toBe(
+      "https://mend.example/&calc/sessions/s%201",
+    );
+    expect(sessionPageOf(row("not a url && calc"))).toBeNull();
+  });
+
+  it("hands the address to the platform's opener as one argument, never to cmd", () => {
+    expect(openerFor("win32", "https://mend.example/x")).toEqual({
+      command: "rundll32",
+      args: ["url.dll,FileProtocolHandler", "https://mend.example/x"],
+    });
+    expect(openerFor("linux", "https://mend.example/x")).toEqual({
+      command: "xdg-open",
+      args: ["https://mend.example/x"],
+    });
+    expect(openerFor("darwin", "https://mend.example/x")).toEqual({
+      command: "open",
+      args: ["https://mend.example/x"],
+    });
   });
 });

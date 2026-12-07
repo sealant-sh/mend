@@ -24,19 +24,20 @@ Using it is described in the docs:
 
 ## How it works
 
-| Part                | Does                                                                                                                                                                                  |
-| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `src/index.ts`      | Registers the `mend` provider, the tools, `/mend` and the event handlers.                                                                                                             |
-| `src/session.ts`    | The `mend acp` child of one pi session: started when first needed, ended with the pi session (stdin closed, then SIGTERM, then SIGKILL). Resumes the stored ACP session.              |
-| `src/requests.ts`   | Tells pi's requests apart: the person's new message (from pi's `message_end`), a continuation of the running turn (results of its calls), or anything else, which never reaches Mend. |
-| `src/stream.ts`     | One part of a Mend turn as one of pi's assistant messages. A part ends at the session's next tool calls; pi then asks for the next part of the same turn.                             |
-| `src/tools.ts`      | pi's `bash`, `edit`, `write` and `read`, replaced: a Mend call waits for the same call in the session and returns the result in the built-in's shape. pi's own calls run as before.   |
-| `src/tool-calls.ts` | Which of pi's tools draws a session call, its arguments, and the result fields read from what Mend recorded.                                                                          |
-| `src/protocol.ts`   | The ACP messages `mend acp` sends, as schemas; every line is checked before it is read.                                                                                               |
+| Part                | Does                                                                                                                                                                                                                                                                  |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `src/index.ts`      | Registers the `mend` provider, the tools, `/mend` and the event handlers.                                                                                                                                                                                             |
+| `src/session.ts`    | The `mend acp` child of one pi session: started when first needed, ended with the pi session (stdin closed, then SIGTERM, then SIGKILL). Resumes the stored ACP session.                                                                                              |
+| `src/requests.ts`   | Tells pi's requests apart: the person's new message (from pi's `message_end`), a continuation of the running turn (results of its calls), or anything else, which never reaches Mend.                                                                                 |
+| `src/stream.ts`     | One part of a Mend turn as one of pi's assistant messages. A part ends at the session's next tool calls; pi then asks for the next part of the same turn.                                                                                                             |
+| `src/tools.ts`      | Mend's own `mend_bash`, `mend_edit`, `mend_write`, `mend_read` and `mend_tool`, drawn with pi's renderers, active only on a Mend model; each waits for the same call in the session and returns its result in the built-in's shape. pi's own tools are never touched. |
+| `src/tool-calls.ts` | Which of pi's tools draws a session call, its arguments, and the result fields read from what Mend recorded.                                                                                                                                                          |
+| `src/protocol.ts`   | The ACP messages `mend acp` sends, as schemas; every line is checked before it is read.                                                                                                                                                                               |
 
-Quitting pi never stops the Mend turn. pi aborts the running turn when it quits, about 3 ms before
-it says it is shutting down, so a stop waits 250 ms and is dropped when the shutdown follows within
-50 ms; an Esc pressed earlier than that before a quit still stops the turn.
+Quitting pi never stops the Mend turn. pi aborts the running turn when it quits, and an abort says
+nothing of why, so an abort alone never reaches Mend. Only the person's interrupt key (pi's
+`app.interrupt`, Esc by default), seen in the same input dispatch as the abort, and `/mend stop`
+send `session/cancel`.
 
 Settings (`/mend agent`, `/mend approvals`, `/mend copy`) and the last model list are kept in pi's
 agent folder, `mend/settings.json`.

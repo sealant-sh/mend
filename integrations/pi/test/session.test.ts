@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import * as path from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +8,7 @@ import { Value } from "typebox/value";
 import { afterEach, describe, expect, it } from "vitest";
 
 import type { PermissionAnswer } from "../src/acp-client.ts";
-import { MendSession, QUIT_GAP_MS, STOP_DEFER_MS, type Trouble } from "../src/session.ts";
+import { MendSession, type Trouble, troubleOfFailure } from "../src/session.ts";
 import type { RemoteTurn } from "../src/turn.ts";
 
 const FAKE = fileURLToPath(new URL("./fake-mend.mjs", import.meta.url));
@@ -50,6 +50,7 @@ const setup = (
           ...process.env,
           FAKE_MEND_LOG: log,
           FAKE_MEND_STATE: path.join(root, "state.json"),
+          FAKE_MEND_ALIVE_DIR: path.join(root, "alive"),
           ...options.env,
         },
       },
@@ -120,36 +121,27 @@ describe("the Mend session a pi session drives", () => {
     ]);
   });
 
-  it("stops the turn on Esc, and never when pi quits, whichever comes first", async () => {
-    const cancels = async (order: "esc" | "quit-abort" | "shutdown-abort" | "esc-then-quit") => {
+  it("stops the turn only when asked to, at once, and never on shutdown", async () => {
+    const cancels = async (how: "stop" | "shutdown" | "shutdown-then-stop") => {
       const { open, sent } = setup();
       const session = open(null);
       const turn = turnOf(await session.prompt("slow tests", choice));
       await sleep(100);
-      if (order === "esc") {
-        session.stop();
+      if (how === "stop") {
+        expect(session.stop()).toBe(true);
         await turn.ended;
-      } else if (order === "quit-abort") {
-        // pi aborts the run, then shuts the session down a few milliseconds later.
-        session.stop();
-        await sleep(3);
-        await session.shutdown();
-      } else if (order === "shutdown-abort") {
+      } else if (how === "shutdown") await session.shutdown();
+      else {
         const closing = session.shutdown();
-        session.stop();
+        expect(session.stop()).toBe(false);
         await closing;
-      } else {
-        session.stop();
-        await sleep(QUIT_GAP_MS + 50);
-        await session.shutdown();
       }
-      await sleep(STOP_DEFER_MS + 50);
+      await sleep(300);
       return sent().filter((message) => message.method === "session/cancel").length;
     };
-    expect(await cancels("esc")).toBe(1);
-    expect(await cancels("quit-abort")).toBe(0);
-    expect(await cancels("shutdown-abort")).toBe(0);
-    expect(await cancels("esc-then-quit")).toBe(1);
+    expect(await cancels("stop")).toBe(1);
+    expect(await cancels("shutdown")).toBe(0);
+    expect(await cancels("shutdown-then-stop")).toBe(0);
   });
 
   it("answers an approval with the person's choice", async () => {
@@ -167,6 +159,33 @@ describe("the Mend session a pi session drives", () => {
     expect(await signedOut.prompt("hi", choice)).toEqual({ _tag: "SignedOut" });
     const missing = setup({ command: "/nonexistent/mend" }).open(null);
     expect(await missing.prompt("hi", choice)).toEqual({ _tag: "MendMissing" });
+  });
+
+  it("leaves no mend acp behind when pi closes while a replacement child is starting", async () => {
+    const { open, root } = setup();
+    const alive = () => readdirSync(path.join(root, "alive"));
+    const session = open(null);
+    expect((await session.ready()).ok).toBe(true);
+    // The child dies; the next need starts a replacement, and pi closes before it is ready.
+    for (const pid of alive()) process.kill(Number(pid), "SIGTERM");
+    await sleep(300);
+    const replacing = session.ready();
+    await session.shutdown();
+    await replacing;
+    await sleep(300);
+    expect(alive()).toEqual([]);
+  });
+
+  it("says Mend's refusals without a URL's user name or password", () => {
+    expect(
+      troubleOfFailure({
+        _tag: "Rpc",
+        error: { code: -32603, message: "Mend at https://ops:hunter2@mend.example did not answer" },
+      }),
+    ).toEqual({ _tag: "Refused", message: "Mend at https://mend.example did not answer" });
+    expect(
+      troubleOfFailure({ _tag: "Exited", detail: "connect https://ops:hunter2@mend.example" }),
+    ).toEqual({ _tag: "Unreachable", detail: "connect https://mend.example" });
   });
 
   it("leaves no mend acp behind when pi closes the session", async () => {

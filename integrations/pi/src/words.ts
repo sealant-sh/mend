@@ -40,6 +40,7 @@ export const HELP = [
   "/mend status            the session's state, change, previews and services",
   "/mend open              open the session in the browser",
   "/mend pull              fetch the session's change into this checkout as a branch (mend pull)",
+  "/mend stop              stop the running turn (Esc does too; quitting pi never does)",
   "/mend login             how to sign in (pi-mend never handles a token)",
   "/mend agent [name]      the agent a new Mend session runs",
   "/mend approvals ask|bypass   whether the agent asks before it acts",

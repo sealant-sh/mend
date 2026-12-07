@@ -6,7 +6,6 @@
 import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import * as path from "node:path";
-import { createInterface } from "node:readline";
 
 import {
   inboundOf,
@@ -51,6 +50,11 @@ export interface AcpLaunch {
 const CLOSE_GRACE_MS = 3_000;
 const KILL_GRACE_MS = 2_000;
 const STDERR_TAIL = 2_000;
+/**
+ * The longest line `mend acp` may send. It bounds its own tool output (32,000 characters a call),
+ * so a line past this is no ACP message: the child is ended rather than buffered without end.
+ */
+export const MAX_LINE_BYTES = 16 * 1024 * 1024;
 
 /** A URL's user name and password, which a server address can carry. */
 const USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/giu;
@@ -124,11 +128,36 @@ export class AcpClient {
       this.#finish({ _tag: "Exited", detail: this.#lastWords() });
       exited();
     });
-    child.stdin.on("error", () => undefined);
+    // A write to a child that is gone (EPIPE): no request sent now will ever be answered.
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      this.#finish({
+        _tag: "Exited",
+        detail: withoutCredentials(`mend acp stopped reading (${error.code ?? error.message})`),
+      });
+      child.kill("SIGTERM");
+    });
     child.stderr.on("data", (chunk: Buffer) => {
       this.#stderr = (this.#stderr + chunk.toString("utf8")).slice(-STDERR_TAIL);
     });
-    createInterface({ input: child.stdout }).on("line", (line) => this.#receive(line));
+    // One JSON-RPC message per line (`\n`); `readline` would also split on U+2028 inside JSON text.
+    let pending = "";
+    child.stdout.on("data", (chunk: Buffer) => {
+      pending += chunk.toString("utf8");
+      let end = pending.indexOf("\n");
+      while (end !== -1) {
+        this.#receive(pending.slice(0, end).replace(/\r$/u, ""));
+        pending = pending.slice(end + 1);
+        end = pending.indexOf("\n");
+      }
+      if (Buffer.byteLength(pending) > MAX_LINE_BYTES) {
+        pending = "";
+        this.#finish({
+          _tag: "Exited",
+          detail: "mend acp sent a line too long to be an ACP message",
+        });
+        child.kill("SIGTERM");
+      }
+    });
   }
 
   /** The child's last line on stderr, credentials removed. */

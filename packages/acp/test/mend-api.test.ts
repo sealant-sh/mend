@@ -1,4 +1,5 @@
 import { describe, expect, it } from "@effect/vitest";
+import { SessionId } from "@mend/domain";
 import { Effect, Layer, Redacted, Ref } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
@@ -102,6 +103,51 @@ describe("MendApi", () => {
               stubbedMend((path) =>
                 path === "/api/projects"
                   ? { status: 401, body: { _tag: "Unauthorized", message: "Sign in" } }
+                  : "unreachable",
+              ),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("never names the login URL's user name or password, in an error or a link", () =>
+    Effect.gen(function* () {
+      const mend = yield* MendApi;
+      const silent = yield* mend.models.pipe(Effect.flip);
+      expect(silent).toMatchObject({ _tag: "MendUnreachable" });
+      expect(silent.message).toContain("http://mend.test did not answer");
+      const refused = yield* mend.projects.pipe(Effect.flip);
+      expect(refused.message).not.toContain("hunter2");
+      expect(yield* mend.sessionUrl(SessionId.make("s-1"))).toBe("http://mend.test/sessions/s-1");
+      for (const failure of [silent, refused]) {
+        expect(failure.message).not.toContain("hunter2");
+        expect(failure.message).not.toContain("ops:");
+      }
+    }).pipe(
+      Effect.provide(
+        MendApi.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                AcpLogin,
+                AcpLogin.of({
+                  read: Effect.succeed({
+                    url: "http://ops:hunter2@mend.test/",
+                    token: Redacted.make("secret-token"),
+                  }),
+                }),
+              ),
+              stubbedMend((path) =>
+                path === "/api/projects"
+                  ? {
+                      status: 400,
+                      body: {
+                        _tag: "BadRequest",
+                        message: "see http://ops:hunter2@mend.test/help",
+                      },
+                    }
                   : "unreachable",
               ),
             ),

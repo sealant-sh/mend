@@ -22,7 +22,10 @@ import {
   chmodSync,
   existsSync,
   mkdirSync,
+  readdirSync,
   readFileSync,
+  realpathSync,
+  rmSync,
   writeFileSync,
 } from "node:fs";
 import { homedir } from "node:os";
@@ -96,12 +99,18 @@ const piEnv = (extra = {}) => {
 };
 
 /** One pi process in RPC mode and its records. */
-const startPi = (label, args, env = piEnv()) => {
-  const child = spawn(piCommand, ["--mode", "rpc", "-e", extension, ...args], {
-    cwd,
-    env,
-    stdio: ["pipe", "pipe", "pipe"],
-  });
+const startPi = (label, args, env = piEnv(), before = [], withMend = true) => {
+  const child = spawn(
+    piCommand,
+    [
+      "--mode",
+      "rpc",
+      ...before.flatMap((path) => ["-e", path]),
+      ...(withMend ? ["-e", extension] : []),
+      ...args,
+    ],
+    { cwd, env, stdio: ["pipe", "pipe", "pipe"] },
+  );
   const records = [];
   const listeners = new Set();
   let buffered = "";
@@ -205,6 +214,46 @@ const assistants = (records) =>
     .filter((record) => record.type === "message_end" && record.message.role === "assistant")
     .map((r) => r.message);
 
+/** The newest turn of a Mend session whose input holds `needle`: its status, as Mend records it. */
+const turnOf = (session, needle) => {
+  const answer = JSON.parse(
+    execFileSync(wrapper, ["history", session, "--json"], { encoding: "utf8" }),
+  );
+  const turns = answer.data?.turns ?? answer.turns ?? [];
+  const turn = turns.findLast((candidate) => String(candidate.input ?? "").includes(needle));
+  return turn === undefined
+    ? null
+    : { status: turn.status, input: String(turn.input).slice(0, 80) };
+};
+
+/** The `mend acp` children started for `folder`, by the command line and folder of each. */
+const childrenIn = (folder) =>
+  readdirSync("/proc")
+    .filter((entry) => /^\d+$/u.test(entry))
+    .filter((pid) => {
+      try {
+        const line = readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0");
+        return (
+          line.includes("acp") &&
+          line.includes("--client") &&
+          line.includes("pi") &&
+          realpathSync(`/proc/${pid}/cwd`) === realpathSync(folder)
+        );
+      } catch {
+        return false;
+      }
+    });
+
+const probe = resolve(extension, "test", "fixtures", "probe.ts");
+const probeLog = join(out, "probe.log");
+const probeSaw = () =>
+  existsSync(probeLog)
+    ? readFileSync(probeLog, "utf8")
+        .split("\n")
+        .filter((line) => line !== "")
+        .map((line) => JSON.parse(line))
+    : [];
+
 const sessionDir = join(out, "pi-sessions");
 const first = startPi("first", ["--session-dir", sessionDir, "--model", "mend/default"]);
 await sleep(2000);
@@ -224,9 +273,11 @@ const asked = proof.filter(
   (record) => record.type === "extension_ui_request" && record.method === "select",
 );
 const edits = ends(proof).filter(
-  (record) => record.toolName === "edit" || record.toolName === "write",
+  (record) => record.toolName === "mend_edit" || record.toolName === "mend_write",
 );
-const cats = ends(proof, "bash").filter((record) => /written from pi/u.test(textOf(record.result)));
+const cats = ends(proof, "mend_bash").filter((record) =>
+  /written from pi/u.test(textOf(record.result)),
+);
 observe("approved-turn", asked.length > 0 && edits.some((r) => !r.isError) && cats.length > 0, {
   approvals: asked.map((record) => record.title.split("\n")[0]),
   edits: edits.map((record) => ({ tool: record.toolName, error: record.isError })),
@@ -272,7 +323,7 @@ observe(
 const failing = await first.run(
   "Run `ls definitely-missing-file` once and tell me its exit code. Do nothing else.",
 );
-const failedCommand = ends(failing, "bash").find((record) => record.isError);
+const failedCommand = ends(failing, "mend_bash").find((record) => record.isError);
 observe("failed-command", failedCommand !== undefined, {
   text: textOf(failedCommand?.result).slice(-200),
   exitCodeShown: /Command exited with code \d+/u.test(textOf(failedCommand?.result)),
@@ -280,20 +331,20 @@ observe("failed-command", failedCommand !== undefined, {
 
 // 4. A long output pi truncates.
 const long = await first.run("Run `seq 1 3000` exactly once. Do nothing else.");
-const longCommand = ends(long, "bash").find((record) => /3000/u.test(textOf(record.result)));
+const longCommand = ends(long, "mend_bash").find((record) => /3000/u.test(textOf(record.result)));
 observe("long-output", longCommand?.result?.details?.truncation?.truncated === true, {
   truncation: longCommand?.result?.details?.truncation ?? null,
 });
 
-// 5. Esc mid-command, then a prompt after it.
+// 5. Stop mid-command (/mend stop: Esc's way in RPC mode), then a prompt after it.
 const sleeping = first.run("Run `sleep 60 && echo finished` once. Do nothing else.");
 const started = await first.next(
-  (record) => record.type === "tool_execution_start" && record.toolName === "bash",
+  (record) => record.type === "tool_execution_start" && record.toolName === "mend_bash",
   300_000,
 );
 await sleep(3000);
 const abortedAt = Date.now();
-first.send({ type: "abort" });
+first.send({ type: "prompt", message: "/mend stop" });
 const aborted = await first.next(
   (record) =>
     record.type === "message_end" &&
@@ -302,12 +353,12 @@ const aborted = await first.next(
   10_000,
 );
 await sleeping;
-observe("esc", started !== null && aborted !== null && aborted.at - abortedAt <= 3000, {
+observe("stop", started !== null && aborted !== null && aborted.at - abortedAt <= 3000, {
   millisecondsToAborted: aborted === null ? null : aborted.at - abortedAt,
 });
 const after = await first.run("Reply with the word ready and nothing else.");
 observe(
-  "after-esc",
+  "after-stop",
   assistants(after).some(
     (message) => message.stopReason === "stop" && /ready/iu.test(JSON.stringify(message.content)),
   ),
@@ -322,7 +373,7 @@ first.send({
   message: "Run `sleep 20 && echo still-running` once. Do nothing else.",
 });
 await first.next(
-  (record) => record.type === "tool_execution_start" && record.toolName === "bash",
+  (record) => record.type === "tool_execution_start" && record.toolName === "mend_bash",
   300_000,
 );
 await sleep(2000);
@@ -334,21 +385,12 @@ const rows = JSON.parse(
 const mendSession =
   rows.sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))[0]?.sessionId ?? null;
 await sleep(30_000);
-const history =
-  mendSession === null
-    ? ""
-    : execFileSync(wrapper, ["history", mendSession, "--json"], { encoding: "utf8" });
-observe(
-  "quit-keeps-turn",
-  quit.code === 0 &&
-    /still-running/u.test(history) &&
-    !/still-running[\s\S]{0,200}interrupt/iu.test(history),
-  {
-    piExit: quit,
-    session: mendSession,
-    stillRunningInHistory: /still-running/u.test(history),
-  },
-);
+const quitTurn = mendSession === null ? null : turnOf(mendSession, "still-running");
+observe("quit-keeps-turn", quit.code === 0 && quitTurn?.status === "completed", {
+  piExit: quit,
+  session: mendSession,
+  turnInMend: quitTurn,
+});
 
 // 7. The pi session resumed: same Mend session, its transcript, a new turn.
 const second = startPi("resumed", [
@@ -394,6 +436,146 @@ const branches = execFileSync("git", ["branch", "--list", "mend/*"], {
 observe("mend-pull", branches !== "", { notified: pull, branches });
 second.child.stdin.end();
 await second.exited;
+
+// 10. Another extension owns pi's `bash`: a Mend command never reaches it.
+{
+  const owner = startPi(
+    "other-bash",
+    ["--session-dir", sessionDir, "--continue", "--model", "mend/default"],
+    piEnv({ PROBE_LOG: probeLog, PROBE_OWN: "bash" }),
+    [probe],
+  );
+  await sleep(2000);
+  const ran = await owner.run("Run `echo probe-check` once. Do nothing else.");
+  observe(
+    "other-extension-bash",
+    ends(ran, "mend_bash").length > 0 && !probeSaw().some((entry) => "ran" in entry),
+    {
+      tools: ends(ran).map((record) => record.toolName),
+      probeRan: probeSaw().filter((entry) => "ran" in entry),
+    },
+  );
+  owner.child.stdin.end();
+  await owner.exited;
+}
+
+// 11. On another model, pi is as without the extension: the same active tools, from the same place.
+{
+  const toolsOf = async (label, withMend, extraEnv) => {
+    rmSync(probeLog, { force: true });
+    const run = startPi(
+      label,
+      ["--no-session", "--model", "local/echo"],
+      piEnv({ PROBE_LOG: probeLog, PROBE_PROVIDER: "1", ...extraEnv }),
+      [probe],
+      withMend,
+    );
+    await sleep(2000);
+    await run.command("/probe-tools");
+    run.child.stdin.end();
+    await run.exited;
+    const last = probeSaw()
+      .filter((entry) => entry.when === "command")
+      .at(-1);
+    return JSON.stringify({ active: last?.active, sources: last?.sources });
+  };
+  const without = await toolsOf("untouched-without", false, {});
+  const withMend = await toolsOf("untouched-with", true, {});
+  observe("untouched", without === withMend && without.includes('"active"'), {
+    without: JSON.parse(without),
+    withMend: JSON.parse(withMend),
+  });
+}
+
+// 12. A model switch while a Mend command runs waits for the turn; the rest stays with Mend.
+{
+  rmSync(probeLog, { force: true });
+  const switching = startPi(
+    "model-switch",
+    ["--session-dir", sessionDir, "--continue", "--model", "mend/default"],
+    piEnv({ PROBE_LOG: probeLog, PROBE_PROVIDER: "1" }),
+    [probe],
+  );
+  await sleep(2000);
+  const settled = switching.next((record) => record.type === "agent_settled", 300_000);
+  switching.send({
+    type: "prompt",
+    message: "Run `sleep 8 && echo switched-later` once, then reply with the word done.",
+  });
+  await switching.next(
+    (record) => record.type === "tool_execution_start" && record.toolName === "mend_bash",
+    300_000,
+  );
+  switching.send({ type: "set_model", provider: "local", modelId: "echo" });
+  await settled;
+  await sleep(1000);
+  switching.send({ type: "get_state" });
+  const state = await switching.next(
+    (record) => record.type === "response" && record.command === "get_state",
+    10_000,
+  );
+  const askedLocal = probeSaw().filter((entry) => "localModelAsked" in entry);
+  observe(
+    "model-switch-waits",
+    askedLocal.length === 0 && JSON.stringify(state?.data ?? {}).includes('"provider":"local"'),
+    {
+      localModelAskedDuringTurn: askedLocal.length,
+      modelAfter: state?.data?.model?.id ?? null,
+    },
+  );
+  switching.child.stdin.end();
+  await switching.exited;
+}
+
+// 13. A slow quit (another extension takes 2 s to shut down) still leaves the turn to finish.
+{
+  const slowQuit = startPi(
+    "slow-quit",
+    ["--session-dir", sessionDir, "--continue", "--model", "mend/default"],
+    piEnv({ PROBE_LOG: probeLog, PROBE_SLOW_MS: "2000" }),
+    [probe],
+  );
+  await sleep(2000);
+  slowQuit.send({
+    type: "prompt",
+    message: "Run `sleep 15 && echo slow-quit-done` once. Do nothing else.",
+  });
+  await slowQuit.next(
+    (record) => record.type === "tool_execution_start" && record.toolName === "mend_bash",
+    300_000,
+  );
+  await sleep(2000);
+  slowQuit.child.stdin.end();
+  await slowQuit.exited;
+  await sleep(25_000);
+  const slowTurn = mendSession === null ? null : turnOf(mendSession, "slow-quit-done");
+  observe("slow-quit-keeps-turn", slowTurn?.status === "completed", { turnInMend: slowTurn });
+}
+
+// 14. A new pi session while `mend acp` is being started again leaves no child behind.
+{
+  const reconnect = startPi("reconnect", [
+    "--session-dir",
+    sessionDir,
+    "--continue",
+    "--model",
+    "mend/default",
+  ]);
+  await sleep(2000);
+  await reconnect.run("Reply with the word here and nothing else.");
+  for (const pid of childrenIn(cwd)) process.kill(Number(pid), "SIGTERM");
+  await sleep(1000);
+  // Picking Mend again starts a replacement child; a new session follows before it is ready.
+  reconnect.send({ type: "set_model", provider: "mend", modelId: "default" });
+  reconnect.send({ type: "new_session" });
+  await sleep(5000);
+  const duringNew = childrenIn(cwd).length;
+  reconnect.child.stdin.end();
+  await reconnect.exited;
+  await sleep(3000);
+  const afterQuit = childrenIn(cwd).length;
+  observe("no-orphan-child", duringNew <= 1 && afterQuit === 0, { duringNew, afterQuit });
+}
 
 // 9. A pi whose mend has no login: one line saying what to do.
 const emptyConfig = join(out, "no-login");

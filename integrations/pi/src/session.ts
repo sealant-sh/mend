@@ -2,12 +2,17 @@
  * The Mend session one pi session drives: its `mend acp` child (started when first needed, ended
  * with the pi session), its ACP session, the options of its next turn and the turn running now.
  *
- * Quitting pi never stops the Mend turn. pi aborts the running turn when it quits, a few
- * milliseconds before it says it is shutting down, so a stop asked for by an abort waits a moment
- * and is dropped when the shutdown follows within `QUIT_GAP_MS`. An Esc pressed longer before a
- * quit than that is a person's stop, and goes to Mend before the child ends.
+ * Quitting pi never stops the Mend turn: pi aborts the running turn when it quits, and an abort
+ * says nothing of why, so an abort alone never reaches Mend. Only `stop()` sends `session/cancel`,
+ * and the extension calls it for a person's explicit stop (Esc in pi's terminal, `/mend stop`).
  */
-import { AcpClient, type AcpFailure, type AcpLaunch, type PermissionAnswer } from "./acp-client.ts";
+import {
+  AcpClient,
+  type AcpFailure,
+  type AcpLaunch,
+  type PermissionAnswer,
+  withoutCredentials,
+} from "./acp-client.ts";
 import {
   AttachResult,
   type ConfigOption,
@@ -20,13 +25,6 @@ import {
 } from "./protocol.ts";
 import { RemoteTurn } from "./turn.ts";
 
-/** How long a stop waits to learn whether pi is quitting rather than stopping the turn. */
-export const STOP_DEFER_MS = 250;
-/**
- * An abort this close before the shutdown is pi quitting (pi 1.8.0: about 3 ms apart); one
- * further ahead is the person's Esc. Nobody presses Esc and then quits within 50 ms.
- */
-export const QUIT_GAP_MS = 50;
 /** How long `mend acp` gets to answer a request other than a prompt. */
 const ANSWER_MS = 30_000;
 /** How long a new prompt waits for a stopped turn to end before it is sent. */
@@ -46,11 +44,12 @@ export const troubleOfFailure = (failure: AcpFailure): Trouble => {
     case "MendMissing":
       return { _tag: "MendMissing" };
     case "Exited":
-      return { _tag: "Unreachable", detail: failure.detail };
+      return { _tag: "Unreachable", detail: withoutCredentials(failure.detail) };
     case "Rpc":
+      // Mend's words can name a server; pi shows them and keeps them in its session file.
       return failure.error.code === RpcCode.authRequired
         ? { _tag: "SignedOut" }
-        : { _tag: "Refused", message: failure.error.message };
+        : { _tag: "Refused", message: withoutCredentials(failure.error.message) };
   }
 };
 
@@ -84,8 +83,8 @@ export class MendSession {
   #ready: Ready | null = null;
   #options: ReadonlyArray<ConfigOption> = [];
   #turn: RemoteTurn | null = null;
-  #stopTimer: NodeJS.Timeout | null = null;
-  #stopAskedAt = 0;
+  /** Every `mend acp` child this session started and has not seen end: shutdown ends them all. */
+  readonly #clients = new Set<AcpClient>();
   #shuttingDown = false;
 
   constructor(launch: AcpLaunch, hooks: SessionHooks, storedId: string | null) {
@@ -111,9 +110,15 @@ export class MendSession {
   ready(): Promise<Started> {
     if (this.#ready !== null && this.#ready.client.alive) return Promise.resolve(this.#ready);
     if (this.#starting === null)
-      this.#starting = this.#start().then((started) => {
+      this.#starting = this.#start().then(async (started) => {
         this.#starting = null;
-        if (started.ok) this.#ready = started;
+        if (!started.ok) return started;
+        // pi closed this session while the child was starting: it ends with the rest.
+        if (this.#shuttingDown) {
+          await started.client.close();
+          return { ok: false, trouble: { _tag: "Unreachable", detail: "pi is closing" } } as const;
+        }
+        this.#ready = started;
         return started;
       });
     return this.#starting;
@@ -146,10 +151,15 @@ export class MendSession {
           ? this.#hooks.permission(request)
           : Promise.resolve({ outcome: { outcome: "cancelled" } }),
       exited: (failure) => {
+        this.#clients.delete(client);
+        // A child that ended is never handed out again: the next need starts a new one.
+        if (this.#ready?.client === client) this.#ready = null;
         this.#turn?.end({ _tag: "Failed", failure });
         if (!this.#shuttingDown) this.#hooks.note(exitNote(failure));
       },
     });
+    this.#clients.add(client);
+    void client.exited.then(() => this.#clients.delete(client));
     const fail = async (failure: AcpFailure): Promise<Started> => {
       await client.close();
       return { ok: false, trouble: troubleOfFailure(failure) };
@@ -262,47 +272,27 @@ export class MendSession {
   }
 
   /**
-   * The person asked to stop the running turn (Esc). The stop goes to Mend after a moment, unless
-   * pi starts shutting down meanwhile: then the abort was pi quitting, and the turn goes on.
+   * The person asked to stop the running turn: Esc in pi's terminal, or `/mend stop`. Sent at once.
+   * Nothing else calls it; an abort without one of those (pi quitting) never stops the Mend turn.
    */
-  stop(): void {
+  stop(): boolean {
     const turn = this.#turn;
     const ready = this.#ready;
-    if (turn === null || ready === null || turn.outcome !== null || this.#stopTimer !== null)
-      return;
-    if (this.#shuttingDown) return;
-    this.#stopAskedAt = Date.now();
-    this.#stopTimer = setTimeout(() => {
-      this.#stopTimer = null;
-      if (this.#shuttingDown) return;
-      this.#sendStop(turn, ready);
-    }, STOP_DEFER_MS);
-  }
-
-  #sendStop(turn: RemoteTurn, ready: Ready): void {
-    if (turn.outcome !== null) return;
+    if (turn === null || ready === null || turn.outcome !== null || this.#shuttingDown)
+      return false;
     turn.stopped = true;
     ready.client.notify("session/cancel", { sessionId: ready.sessionId });
+    return true;
   }
 
-  /** pi is closing this session: end the child, never the Mend session or its turn. */
+  /** pi is closing this session: end every child, never the Mend session or its turn. */
   async shutdown(): Promise<void> {
     this.#shuttingDown = true;
-    const ready = this.#ready;
-    if (this.#stopTimer !== null) {
-      clearTimeout(this.#stopTimer);
-      this.#stopTimer = null;
-      const turn = this.#turn;
-      if (turn !== null && ready !== null && Date.now() - this.#stopAskedAt >= QUIT_GAP_MS)
-        this.#sendStop(turn, ready);
-    }
-    const starting = this.#starting;
     this.#ready = null;
-    if (ready !== null) await ready.client.close();
-    else if (starting !== null) {
-      const started = await starting;
-      if (started.ok) await started.client.close();
-    }
+    const starting = this.#starting;
+    await Promise.all([...this.#clients].map((client) => client.close()));
+    if (starting !== null) await starting;
+    await Promise.all([...this.#clients].map((client) => client.close()));
   }
 }
 

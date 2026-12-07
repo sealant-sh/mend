@@ -3,8 +3,8 @@
  * it goes to Mend except the words the person just typed. Which call that is comes from pi's own
  * record of the message (its `message_end`), never from guessing at the transcript's tail:
  *
- * - **Prompt**: the newest message the person sent is in the request, after the last assistant
- *   message. Mend gets its text as a new turn.
+ * - **Prompt**: messages the person sent and Mend has not had are in the request, after the last
+ *   assistant message. Mend gets their text, in order, as one new turn; each is sent once.
  * - **Continuation**: the request ends with results of tool calls of the turn running now. Mend
  *   gets nothing; the stream reads on.
  * - **Stray**: anything else, such as pi's compaction or tree summary, another extension's direct
@@ -21,13 +21,20 @@ export interface RequestMessage {
   readonly toolCallId?: string;
 }
 
-/** The newest message the person sent, as pi's `message_end` reported it. */
-export interface SentPrompt {
-  readonly timestamp: number;
-}
+/**
+ * The person's messages pi has recorded (`message_end`) and Mend has not had yet, oldest first, by
+ * their timestamps. pi can put several in one request (queued follow-ups, `followUpMode: "all"`).
+ */
+export type PendingPrompts = ReadonlyArray<number>;
 
 export type RequestKind =
-  | { readonly _tag: "Prompt"; readonly text: string; readonly hadImages: boolean }
+  | {
+      readonly _tag: "Prompt";
+      readonly text: string;
+      readonly hadImages: boolean;
+      /** The pending messages this prompt delivers, each exactly once. */
+      readonly delivered: PendingPrompts;
+    }
   | { readonly _tag: "Continuation"; readonly turn: RemoteTurn }
   /** Tool results of a turn this pi does not follow any more (pi restarted, or the turn ended). */
   | { readonly _tag: "StaleContinuation" }
@@ -50,9 +57,22 @@ const textOf = (content: unknown): { readonly text: string; readonly hadImages: 
   return { text, hadImages: blocks.some((block) => isBlock(block) && block.type === "image") };
 };
 
+/** `pending` without the messages `delivered` (one entry each, in case two share a timestamp). */
+export const withoutDelivered = (
+  pending: PendingPrompts,
+  delivered: PendingPrompts,
+): PendingPrompts => {
+  const left = [...pending];
+  for (const timestamp of delivered) {
+    const at = left.indexOf(timestamp);
+    if (at !== -1) left.splice(at, 1);
+  }
+  return left;
+};
+
 export const classifyRequest = (
   messages: ReadonlyArray<RequestMessage>,
-  sent: SentPrompt | null,
+  pending: PendingPrompts,
   turn: RemoteTurn | null,
 ): RequestKind => {
   let lastAssistant = -1;
@@ -62,11 +82,29 @@ export const classifyRequest = (
       break;
     }
   const since = messages.slice(lastAssistant + 1);
-  const prompt =
-    sent === null
-      ? undefined
-      : since.find((message) => message.role === "user" && message.timestamp === sent.timestamp);
-  if (prompt !== undefined) return { _tag: "Prompt", ...textOf(prompt.content) };
+  // Every pending message in this request, in the order the person sent them, delivered together.
+  let unmatched = [...pending];
+  const prompts = since.filter((message) => {
+    if (message.role !== "user" || message.timestamp === undefined) return false;
+    const at = unmatched.indexOf(message.timestamp);
+    if (at === -1) return false;
+    unmatched = [...unmatched.slice(0, at), ...unmatched.slice(at + 1)];
+    return true;
+  });
+  if (prompts.length > 0) {
+    const parts = prompts.map((message) => textOf(message.content));
+    return {
+      _tag: "Prompt",
+      text: parts
+        .map((part) => part.text)
+        .filter((part) => part !== "")
+        .join("\n\n"),
+      hadImages: parts.some((part) => part.hadImages),
+      delivered: prompts.flatMap((message) =>
+        message.timestamp === undefined ? [] : [message.timestamp],
+      ),
+    };
+  }
   // Messages another extension adds between the parts of a turn do not reach Mend either.
   const results = since.filter((message) => message.role === "toolResult");
   if (results.length === 0) return { _tag: "Stray" };

@@ -103,8 +103,37 @@ export const sessionRowOf = async (run: CliRunner, localId: string): Promise<Row
 };
 
 /** The session's page in Mend. The registry keeps the server without any credentials. */
-export const sessionPageOf = (row: SessionRow & { readonly sessionId: string }): string =>
-  `${row.server.replace(/\/+$/u, "")}/sessions/${encodeURIComponent(row.sessionId)}`;
+/**
+ * The session's page in Mend, or null when the registry's server is no plain web address: only
+ * `http:` and `https:`, never a user name or password. The result is a parsed URL's own spelling, so
+ * nothing in it is read as an option or a command by the program that opens it.
+ */
+export const sessionPageOf = (row: SessionRow & { readonly sessionId: string }): string | null => {
+  if (!URL.canParse(row.server)) return null;
+  const server = new URL(row.server);
+  if (server.protocol !== "http:" && server.protocol !== "https:") return null;
+  if (server.username !== "" || server.password !== "") return null;
+  if (server.search !== "" || server.hash !== "") return null;
+  const page = new URL(
+    `${server.pathname.replace(/\/+$/u, "")}/sessions/${encodeURIComponent(row.sessionId)}`,
+    server.origin,
+  );
+  return page.href;
+};
+
+/**
+ * How to open a web page on this platform with no shell and no program that reads its arguments
+ * as commands: `cmd /c start` would interpret the address, so Windows uses the URL handler directly.
+ */
+export const openerFor = (
+  platform: NodeJS.Platform,
+  page: string,
+): { readonly command: string; readonly args: ReadonlyArray<string> } =>
+  platform === "darwin"
+    ? { command: "open", args: [page] }
+    : platform === "win32"
+      ? { command: "rundll32", args: ["url.dll,FileProtocolHandler", page] }
+      : { command: "xdg-open", args: [page] };
 
 // ─── mend acp status ─────────────────────────────────────────────────────────
 

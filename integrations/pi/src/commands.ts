@@ -7,6 +7,7 @@ import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-c
 import {
   type CliRunner,
   listHarnesses,
+  openerFor,
   sessionPageOf,
   sessionRowOf,
   statusOf,
@@ -25,6 +26,8 @@ export interface CommandHost {
   readonly listChanged: () => void;
   /** Ask before acting changed: `mend acp` takes it as `--approvals` when it next starts. */
   readonly approvalsChanged: () => void;
+  /** Stop the running Mend turn; false when none runs. */
+  readonly stopTurn: (ctx: ExtensionCommandContext) => boolean;
 }
 
 const NO_SESSION =
@@ -64,7 +67,7 @@ const statusLines = (status: AttachedStatus): ReadonlyArray<string> => {
   const change = status.change;
   if (change !== null)
     lines.push(
-      `  change: ${change.files ?? "?"} files, +${change.additions ?? "?"} −${change.deletions ?? "?"}${change.openComments > 0 ? `, ${change.openComments} open comments` : ""}`,
+      `  change: ${change.files === null ? "?" : change.files} ${change.files === 1 ? "file" : "files"}, +${change.additions ?? "?"} −${change.deletions ?? "?"}${change.openComments > 0 ? `, ${change.openComments} open ${change.openComments === 1 ? "comment" : "comments"}` : ""}`,
     );
   for (const preview of status.previews)
     lines.push(
@@ -78,13 +81,6 @@ const statusLines = (status: AttachedStatus): ReadonlyArray<string> => {
   if (status.links.review !== null) lines.push(`  review: ${status.links.review}`);
   return lines;
 };
-
-const opener = (): { readonly command: string; readonly args: ReadonlyArray<string> } =>
-  process.platform === "darwin"
-    ? { command: "open", args: [] }
-    : process.platform === "win32"
-      ? { command: "cmd", args: ["/c", "start", ""] }
-      : { command: "xdg-open", args: [] };
 
 const say = (
   ctx: ExtensionCommandContext,
@@ -131,7 +127,7 @@ export const registerMendCommand = (pi: ExtensionAPI, host: CommandHost): void =
             ctx,
             typeof found === "string"
               ? found
-              : `Mend · session ${found.sessionId} · ${found.harness}\n  ${sessionPageOf(found)}\n  (this mend cannot report the session's state yet: update mend for the full status)`,
+              : `Mend · session ${found.sessionId} · ${found.harness}\n  ${sessionPageOf(found) ?? "(no plain web address for this session)"}\n  (this mend cannot report the session's state yet: update mend for the full status)`,
           );
         }
       }
@@ -140,8 +136,14 @@ export const registerMendCommand = (pi: ExtensionAPI, host: CommandHost): void =
       const found = await row(runnerOf(pi, host.cwd()));
       if (typeof found === "string") return say(ctx, found);
       const page = sessionPageOf(found);
-      const { command, args } = opener();
-      const opened = await pi.exec(command, [...args, page], { timeout: 10_000 }).then(
+      if (page === null)
+        return say(
+          ctx,
+          "Mend: this machine's record of the session names a server that is no plain web address; nothing was opened. /mend status shows its page.",
+          "warning",
+        );
+      const { command, args } = openerFor(process.platform, page);
+      const opened = await pi.exec(command, [...args], { timeout: 10_000 }).then(
         (result) => result.code === 0,
         () => false,
       );
@@ -217,11 +219,18 @@ export const registerMendCommand = (pi: ExtensionAPI, host: CommandHost): void =
           : "Mend: the copy is off from the next start of mend acp (/new, or restart pi).",
       );
     },
+    stop: async (_rest, ctx) =>
+      say(
+        ctx,
+        host.stopTurn(ctx)
+          ? "Mend: stopping the turn."
+          : "Mend: no turn of this session is running here.",
+      ),
     help: async (_rest, ctx) => say(ctx, HELP),
   };
 
   pi.registerCommand("mend", {
-    description: "Mend: status, open, pull, login, agent, approvals, copy",
+    description: "Mend: status, open, pull, stop, login, agent, approvals, copy",
     handler: async (args, ctx) => {
       const [name = "status", ...rest] = args
         .trim()

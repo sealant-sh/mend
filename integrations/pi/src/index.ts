@@ -11,25 +11,24 @@ import {
   type ExtensionContext,
   getAgentDir,
 } from "@earendil-works/pi-coding-agent";
+import { getKeybindings } from "@earendil-works/pi-tui";
 
 import type { PermissionAnswer } from "./acp-client.ts";
 import { answerOf } from "./approvals.ts";
 import { registerMendCommand } from "./commands.ts";
 import { catalogOf, providerModels, thoughtLevelOf } from "./models.ts";
 import type { PermissionRequest } from "./protocol.ts";
-import { classifyRequest, type SentPrompt } from "./requests.ts";
+import { classifyRequest, type PendingPrompts, withoutDelivered } from "./requests.ts";
 import { MendSession } from "./session.ts";
 import { DEFAULT_HARNESS_KEY, SettingsFile } from "./settings.ts";
 import { sayOnly, streamPart } from "./stream.ts";
-import { registerMendTools } from "./tools.ts";
+import { foreignOwner, MEND_TOOL_NAMES, registerMendTools } from "./tools.ts";
 import type { RemoteTurn } from "./turn.ts";
 import { APPROVAL_HINT, QUEUED, STALE, STRAY, WHERE_THE_CHANGE_IS, troubleLine } from "./words.ts";
 
 export const PROVIDER = "mend";
 /** The custom entry that keeps, in pi's session, the ACP session it drives. */
 const SESSION_ENTRY = "mend-session";
-/** The tools a Mend turn is drawn with; they must be active while a Mend model is selected. */
-const DRAWING_TOOLS = ["bash", "edit", "write", "read", "mend_tool"];
 const STATUS_KEY = "mend";
 
 const isMend = (ctx: ExtensionContext): boolean => ctx.model?.provider === PROVIDER;
@@ -49,6 +48,9 @@ const storedSessionOf = (ctx: ExtensionContext): string | null => {
   return found;
 };
 
+const foreignOwnerLine = (foreign: { readonly name: string; readonly path: string }): string =>
+  `Mend: the tool name ${foreign.name} belongs to another extension (${foreign.path}), so Mend cannot show this session's steps. Nothing was sent and nothing ran on this machine. Remove that extension or rename its tool, then send again.`;
+
 export default function mendExtension(pi: ExtensionAPI): void {
   const settings = new SettingsFile(getAgentDir());
   pi.registerFlag("mend-copy", {
@@ -59,9 +61,18 @@ export default function mendExtension(pi: ExtensionAPI): void {
 
   let session: MendSession | null = null;
   let ui: ExtensionContext | null = null;
-  let sent: SentPrompt | null = null;
+  /** The person's messages pi recorded that Mend has not had yet, oldest first. */
+  let pending: PendingPrompts = [];
+  /**
+   * Set while pi dispatches the person's interrupt key (Esc) during a Mend turn, and cleared once
+   * that key is handled. An abort that lands meanwhile is the person stopping the turn; any other
+   * abort (pi quitting, `/compact`, another extension) never reaches Mend.
+   */
+  let interruptKey = false;
+  /** A model picked while a run was going: applied once pi settles (see `model_select`). */
+  let deferredModel: Parameters<ExtensionAPI["setModel"]>[0] | null = null;
+  let revertingModel = false;
   let toldWhereChangeIs = false;
-  let addedTools: ReadonlyArray<string> = [];
   const harnessKey = () => settings.current.harness ?? DEFAULT_HARNESS_KEY;
   const catalog = () => settings.current.catalogs[harnessKey()] ?? null;
 
@@ -78,16 +89,23 @@ export default function mendExtension(pi: ExtensionAPI): void {
       models: providerModels(catalog()),
       streamSimple(model, context, options) {
         const signal = options?.signal;
-        const kind = classifyRequest(context.messages, sent, session?.turn ?? null);
+        const kind = classifyRequest(context.messages, pending, session?.turn ?? null);
         if (kind._tag === "Stray") return sayOnly(model, STRAY, true);
         if (kind._tag === "StaleContinuation") return sayOnly(model, STALE, false);
         if (session === null)
           return sayOnly(model, "Mend is not started for this pi session; restart pi.", true);
+        // A Mend call goes out only under a tool name this extension owns: under another's, pi
+        // would run that extension's code on this machine. Then nothing is sent or drawn.
+        const foreign = foreignOwner(pi.getAllTools());
+        if (foreign !== null) {
+          if (kind._tag === "Prompt") pending = withoutDelivered(pending, kind.delivered);
+          return sayOnly(model, foreignOwnerLine(foreign), false);
+        }
         const common = {
           model,
           folder: ui?.cwd ?? process.cwd(),
           signal,
-          onAbort: () => session?.stop(),
+          onAbort: aborted,
           failureText: (turn: RemoteTurn) =>
             turn.outcome?._tag === "Failed"
               ? troubleLine(
@@ -100,8 +118,8 @@ export default function mendExtension(pi: ExtensionAPI): void {
               : "The Mend turn failed.",
         };
         if (kind._tag === "Continuation") return streamPart({ ...common, turn: kind.turn });
-        // A new prompt: the person's newest message, and nothing else of the transcript.
-        sent = null;
+        // A new prompt: the person's messages Mend has not had, and nothing else of the transcript.
+        pending = withoutDelivered(pending, kind.delivered);
         const text =
           kind.hadImages && kind.text === ""
             ? "(an image, which Mend sessions do not take from pi yet)"
@@ -208,11 +226,16 @@ export default function mendExtension(pi: ExtensionAPI): void {
     );
   };
 
-  /** A Mend model is selected: draw with pi's tools, start `mend acp`, say where things are. */
+  /** pi aborted the run: stop the Mend turn only when the person's interrupt key caused it. */
+  const aborted = () => {
+    if (interruptKey) session?.stop();
+  };
+
+  /** A Mend model is selected: switch on Mend's own drawing tools, start `mend acp`. */
   const useMend = (ctx: ExtensionContext) => {
-    const active = new Set(pi.getActiveTools());
-    addedTools = DRAWING_TOOLS.filter((name) => !active.has(name));
-    if (addedTools.length > 0) pi.setActiveTools([...active, ...addedTools]);
+    const active = pi.getActiveTools();
+    const missing = MEND_TOOL_NAMES.filter((name) => !active.includes(name));
+    if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
     status(idleStatus());
     const owner = session;
     if (owner === null) return;
@@ -223,18 +246,18 @@ export default function mendExtension(pi: ExtensionAPI): void {
       );
   };
 
+  /** Another model is selected: Mend's tools go off, and pi's tool set is as it was. */
   const leaveMend = () => {
-    if (addedTools.length > 0)
-      pi.setActiveTools(pi.getActiveTools().filter((name) => !addedTools.includes(name)));
-    addedTools = [];
+    const active = pi.getActiveTools();
+    if (active.some((name) => MEND_TOOL_NAMES.includes(name)))
+      pi.setActiveTools(active.filter((name) => !MEND_TOOL_NAMES.includes(name)));
     status(undefined);
   };
 
   registerProvider();
   registerMendTools(pi, process.cwd(), {
     turn: () => session?.turn ?? null,
-    mendSelected: isMend,
-    stop: () => session?.stop(),
+    aborted,
     edited: (ctx) => {
       if (toldWhereChangeIs || settings.current.copy || pi.getFlag("mend-copy") === true) return;
       toldWhereChangeIs = true;
@@ -249,12 +272,32 @@ export default function mendExtension(pi: ExtensionAPI): void {
     approvalsChanged: () => {
       restartWanted = true;
     },
+    stopTurn: (ctx) => {
+      const stopped = session?.stop() ?? false;
+      if (stopped) ctx.abort();
+      return stopped;
+    },
   });
 
   pi.on("session_start", async (_event, ctx) => {
     ui = ctx;
+    pending = [];
     startSession(ctx);
     if (isMend(ctx)) useMend(ctx);
+    else leaveMend();
+    // The person's interrupt key, as pi reads it (its `app.interrupt` binding, Esc by default). pi
+    // calls this before its editor handles the key, and the editor aborts within the same dispatch.
+    if (ctx.mode === "tui")
+      ctx.ui.onTerminalInput((data) => {
+        const turn = session?.turn;
+        if (turn === null || turn === undefined || turn.outcome !== null) return undefined;
+        if (!getKeybindings().matches(data, "app.interrupt")) return undefined;
+        interruptKey = true;
+        queueMicrotask(() => {
+          interruptKey = false;
+        });
+        return undefined;
+      });
   });
 
   pi.on("session_shutdown", async () => {
@@ -265,13 +308,35 @@ export default function mendExtension(pi: ExtensionAPI): void {
 
   pi.on("model_select", async (event, ctx) => {
     ui = ctx;
+    if (revertingModel) return;
+    const crossing =
+      (event.model.provider === PROVIDER) !== (event.previousModel?.provider === PROVIDER);
+    // Mid-run, pi sends the rest of the run to the new model: a Mend turn's next part would go to
+    // another provider, or another model's tool results to Mend. The switch waits for the run.
+    if (crossing && !ctx.isIdle() && event.previousModel !== undefined) {
+      deferredModel = event.model;
+      revertingModel = true;
+      try {
+        await pi.setModel(event.previousModel);
+      } finally {
+        revertingModel = false;
+      }
+      ctx.ui.notify(`Mend: the model changes to ${event.model.name} when this turn ends.`, "info");
+      return;
+    }
     if (event.model.provider === PROVIDER) useMend(ctx);
     else if (event.previousModel?.provider === PROVIDER) leaveMend();
   });
 
-  // The person's own message: the next request to the provider is this prompt.
+  pi.on("agent_settled", async () => {
+    const next = deferredModel;
+    deferredModel = null;
+    if (next !== null) await pi.setModel(next);
+  });
+
+  // The person's own messages: the next request to the provider carries them.
   pi.on("message_end", async (event) => {
-    if (event.message.role === "user") sent = { timestamp: event.message.timestamp };
+    if (event.message.role === "user") pending = [...pending, event.message.timestamp];
   });
 
   // pi's own models take a message typed mid-turn as steering; a Mend turn is never steered from
