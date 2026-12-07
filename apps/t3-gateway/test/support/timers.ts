@@ -1,9 +1,8 @@
+import { TestClock } from "@mend/test-ci/effect-vitest";
 import * as Clock from "effect/Clock";
 import * as Context from "effect/Context";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-
-import { TestClock } from "./effect-vitest.ts";
 
 /** A sleep a fiber of the case took on the TestClock, and when it ends on that clock. */
 interface Sleep {

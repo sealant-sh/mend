@@ -1,6 +1,5 @@
+import { assert } from "@mend/test-ci/effect-vitest";
 import { Schema } from "effect";
-
-import { assert } from "./effect-vitest.ts";
 
 const ReceiptFields = Schema.Struct({
   clientMessageId: Schema.String.check(Schema.isUUID()),

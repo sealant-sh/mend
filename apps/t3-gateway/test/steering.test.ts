@@ -11,12 +11,12 @@ import {
   ORCHESTRATION_V2_WS_METHODS as methods,
   type OrchestrationV2ThreadStreamItem,
 } from "@mend/t3-contracts";
+import { afterAll, assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 
-import { afterAll, assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { advanceClock } from "./support/fake-workbench.ts";
 import { feed } from "./support/feed.ts";

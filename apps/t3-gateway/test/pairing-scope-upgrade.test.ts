@@ -4,10 +4,10 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
 import { WS_METHODS } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 
 import { GRANTED_SCOPES } from "../src/auth.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { bearer, gatewayTestLayer, PERSON, t3Client, tokenRequest } from "./support/gateway.ts";
 import { connectWsRpc, socketUrl } from "./support/rpc.ts";

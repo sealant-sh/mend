@@ -10,11 +10,11 @@ import {
   WS_METHODS,
 } from "@mend/t3-contracts";
 import { mcpAppFromToolItem } from "@mend/t3-contracts/tool-output";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import { Effect } from "effect";
 import { HttpServer } from "effect/http";
 
 import { mcpAppAttachmentId } from "../src/mcp-app-projection.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { mcpForkEvidence } from "./support/fake-mcp-apps.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";

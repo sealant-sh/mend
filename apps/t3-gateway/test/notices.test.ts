@@ -5,6 +5,7 @@ import {
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2TurnItem,
 } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 
 import { NO_LIFECYCLE } from "../src/lifecycle.ts";
@@ -27,7 +28,6 @@ import {
 } from "../src/notices.ts";
 import { threadShellOf, type ThreadSource } from "../src/shell.ts";
 import { threadProjectionOf, TURN_ORDINAL_STRIDE } from "../src/thread-projection.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { gatewayTestLayer, PERSON } from "./support/gateway.ts";

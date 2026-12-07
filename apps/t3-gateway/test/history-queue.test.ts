@@ -8,6 +8,7 @@ import {
   ThreadId,
   ORCHESTRATION_V2_WS_METHODS as methods,
 } from "@mend/t3-contracts";
+import { describe, it, assert } from "@mend/test-ci/effect-vitest";
 import { Effect } from "effect";
 
 import {
@@ -18,7 +19,6 @@ import {
   restoredQueue,
   storedOf,
 } from "../src/queue.ts";
-import { describe, it, assert } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";
 import { pairAndConnect } from "./support/rpc.ts";

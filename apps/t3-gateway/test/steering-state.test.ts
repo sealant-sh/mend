@@ -5,6 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { promisify } from "node:util";
 
 import { EventId, ThreadId, OrchestrationV2ThreadProjection } from "@mend/t3-contracts";
+import { afterAll, assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
@@ -15,7 +16,6 @@ import { emptyQueue, newEntry, storedOf } from "../src/queue.ts";
 import { type ThreadSource, utc } from "../src/shell.ts";
 import { shownOf, steerStep, type SteerRecord } from "../src/steering.ts";
 import { threadProjectionOf } from "../src/thread-projection.ts";
-import { afterAll, assert, describe, it } from "./support/effect-vitest.ts";
 import { openGatewayState } from "./support/gateway-state.ts";
 import {
   deriveThreadQueueWorkflowState,

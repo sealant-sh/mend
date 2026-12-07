@@ -8,6 +8,7 @@ import {
   ThreadId,
   WS_METHODS,
 } from "@mend/t3-contracts";
+import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Effect, Exit, Fiber, Layer, PubSub, Result, Stream } from "effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientResponse from "effect/http/HttpClientResponse";
@@ -22,7 +23,6 @@ import { type MendClientShape, MendClientsLayer } from "../src/mend-clients.ts";
 import type { MendProject, MendSession } from "../src/mend-workbench.ts";
 import { personProjectPaths } from "../src/project-paths.ts";
 import { makeGatewayRpcHandlers } from "../src/rpc.ts";
-import { TestClock } from "./support/effect-vitest.ts";
 import { inlineFindParser } from "./support/find-parser.ts";
 import { hubStateOf, openGatewayState } from "./support/gateway-state.ts";
 import { mendPiecesOf } from "./support/mend-clients.ts";

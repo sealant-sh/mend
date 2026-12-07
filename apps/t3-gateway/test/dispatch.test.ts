@@ -14,6 +14,7 @@ import {
   type OrchestrationV2ShellStreamItem,
   type OrchestrationV2ThreadStreamItem,
 } from "@mend/t3-contracts";
+import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
 import * as Deferred from "effect/Deferred";
 import type * as Duration from "effect/Duration";
@@ -25,7 +26,6 @@ import * as Option from "effect/Option";
 import { mendAnswersOf, mendDecisionOf } from "../src/commands.ts";
 import type { MendCommand } from "../src/mend-client.ts";
 import type { QueueTimings } from "../src/queue.ts";
-import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { openGatewayState } from "./support/gateway-state.ts";

@@ -1,5 +1,6 @@
 import { Worker } from "node:worker_threads";
 
+import { assert, layer } from "@mend/test-ci/effect-vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -18,7 +19,6 @@ import {
 } from "../src/find-parser.ts";
 import { highlightLines } from "../src/highlight.ts";
 import { GATEWAY_WORKER_LIMIT, GatewayWorkers } from "../src/workers.ts";
-import { assert, layer } from "./support/effect-vitest.ts";
 
 /** A worker started under the gateway's cap, as find and highlighting start theirs. */
 const startGatewayWorker = (create: () => Worker) =>

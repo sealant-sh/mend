@@ -11,6 +11,7 @@ import {
   WsRpcGroup,
   type OrchestrationV2SearchThreadInput,
 } from "@mend/t3-contracts";
+import { assert, describe, layer, vi } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -38,7 +39,6 @@ import { GatewayStateLayer } from "../src/state-layer.ts";
 import { type BearerSession } from "../src/state.ts";
 import { FIND_CACHE_LIMITS, makeThreadFinder } from "../src/thread-find.ts";
 import { GatewayWorkers } from "../src/workers.ts";
-import { assert, describe, layer, vi } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { inlineFindParser, recordingFindParser } from "./support/find-parser.ts";
 import { gatewayTestLayer, PERSON } from "./support/gateway.ts";

@@ -1,4 +1,5 @@
 import { EnvironmentId } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -11,7 +12,6 @@ import { AttachmentUploads } from "../src/attachment-uploads.ts";
 import { GatewayEnvironment, makeGatewayEnvironment } from "../src/environment.ts";
 import { GatewayWorkers } from "../src/workers.ts";
 import { captureSocketRootServices } from "../src/ws.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 
 const rootServices = Layer.mergeAll(
   Layer.succeed(

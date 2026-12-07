@@ -1,5 +1,6 @@
 import { ORCHESTRATION_V2_WS_METHODS } from "@mend/t3-contracts";
 import { telemetryLayer } from "@mend/telemetry";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -7,7 +8,6 @@ import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 import type * as Tracer from "effect/Tracer";
 
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { bearer, gatewayTestLayer, PERSON, t3Client, tokenRequest } from "./support/gateway.ts";
 import { connectWsRpc, socketUrl } from "./support/rpc.ts";

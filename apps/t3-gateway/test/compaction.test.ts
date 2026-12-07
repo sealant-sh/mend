@@ -1,7 +1,7 @@
 import { ProviderDriverKind, ORCHESTRATION_V2_WS_METHODS as methods } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import { Effect } from "effect";
 
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { pairAndConnect } from "./support/rpc.ts";
 import { gateway, setup, threadId } from "./support/steering.ts";

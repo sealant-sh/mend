@@ -7,10 +7,10 @@ import {
   WS_METHODS,
   type ServerProvider,
 } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 
 import { deliveredSkills, skillInvocationOf } from "../src/skills.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import type { FakeSkill } from "./support/fake-workbench.ts";
 import { feed } from "./support/feed.ts";

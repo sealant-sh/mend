@@ -1,7 +1,7 @@
 import { MendEvent } from "@mend/api-contracts/events";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 
 import { refreshKeyOf } from "../src/hub/refresh-keys.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 
 /**
  * Every pointer Mend's `/api/events` carries, and what it moves in the gateway. A type added to

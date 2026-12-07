@@ -4,13 +4,13 @@ import { join } from "node:path";
 
 import { ExecutionEnvironmentDescriptor, ORCHESTRATION_PROTOCOL_VERSION } from "@mend/t3-contracts";
 import pin from "@mend/t3-contracts/pin" with { type: "json" };
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 import * as HttpClient from "effect/http/HttpClient";
 import * as Schema from "effect/Schema";
 
 import { SERVER_VERSION } from "../src/version.ts";
 import { orchestrationProtocolCompatibilityError } from "./support/compatibility.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { gatewayState, openGatewayState } from "./support/gateway-state.ts";
 import { gatewayTestLayer, t3Client } from "./support/gateway.ts";

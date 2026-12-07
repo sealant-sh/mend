@@ -30,6 +30,7 @@ import * as Context from "effect/Context";
 import { forwardSockets, relayForwardSocket } from "./forward-node.ts";
 import { ForwardAdapter, type ForwardDialRecord, portTarget } from "./forward.ts";
 import { checkReady, type ReadyCheck, type ReadyVerdict, TCP_READY } from "./service-launch.ts";
+import { warnOnFailure } from "./session-channel.ts";
 
 /**
  * The host side of a Service (docs/SESSION-SERVICES.md): one ordinary TCP
@@ -213,7 +214,9 @@ export class ServiceHost extends Context.Service<
               error,
               httpStatus,
             })
-            .pipe(Effect.ignore({ log: "Warn", message: "service host: record failed; skipped" })),
+            // The edge of a host bridge: socket callbacks call this unawaited, so it must never
+            // reject. A defect from the repo (its queries are `orDie`) is logged like a failure.
+            .pipe(warnOnFailure("service host: record failed; skipped")),
         );
       };
 
@@ -390,10 +393,7 @@ export class ServiceHost extends Context.Service<
               yield* Effect.promise(() => observeVerdict(input, verdict));
             }).pipe(
               asSealantUser(input.ownerUserId),
-              Effect.ignore({
-                log: "Warn",
-                message: "service host: a forward's readiness check failed",
-              }),
+              warnOnFailure("service host: a forward's readiness check failed"),
             ),
           );
           active.set(input.serviceId, {
@@ -600,12 +600,7 @@ export class ServiceHost extends Context.Service<
                   entry.flows.delete(key);
                 }
               }
-            }).pipe(
-              Effect.ignore({
-                log: "Warn",
-                message: "service host: idle UDP flows were not swept",
-              }),
-            ),
+            }).pipe(warnOnFailure("service host: idle UDP flows were not swept")),
           );
           active.set(input.serviceId, {
             servers: [],

@@ -4,9 +4,9 @@ import {
   ORCHESTRATION_V2_WS_METHODS as methods,
   type OrchestrationV2ThreadStreamItem,
 } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Exit } from "effect";
 
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { pairAndConnect } from "./support/rpc.ts";

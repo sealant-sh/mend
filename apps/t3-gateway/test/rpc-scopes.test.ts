@@ -13,6 +13,7 @@ import {
   type TerminalAttachStreamEvent,
   type TerminalMetadataStreamEvent,
 } from "@mend/t3-contracts";
+import { assert, describe, it } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -20,7 +21,6 @@ import * as Option from "effect/Option";
 
 import { grantedScopesOf, GRANTED_SCOPES, WITHHELD_SCOPES } from "../src/auth.ts";
 import { requiredScopesFor, RPC_REQUIRED_SCOPES } from "../src/rpc-scopes.ts";
-import { assert, describe, it } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { bearer, gatewayTestLayer, PERSON, t3Client, tokenRequest } from "./support/gateway.ts";

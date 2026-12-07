@@ -12,11 +12,11 @@ import {
   type OrchestrationV2ThreadStreamItem,
   type OrchestrationV2ThreadProjection,
 } from "@mend/t3-contracts";
+import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Duration, Effect, Exit, Schema } from "effect";
 
 import { ASSET_URL_TTL_MS } from "../src/assets.ts";
 import { requiredScopesFor } from "../src/rpc-scopes.ts";
-import { assert, describe, it, TestClock } from "./support/effect-vitest.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";

@@ -1,7 +1,7 @@
 import { ThreadId, WS_METHODS } from "@mend/t3-contracts";
+import { assert, it } from "@mend/test-ci/effect-vitest";
 import { Effect, Redacted } from "effect";
 
-import { assert, it } from "./support/effect-vitest.ts";
 import { ROOT, withAssetHarness } from "./support/raw-assets.ts";
 
 it.live(

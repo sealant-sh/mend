@@ -18,6 +18,9 @@ const guardClock = <C extends Clock.Clock>(clock: C): C => {
     currentTimeNanosUnsafe: () => clock.currentTimeNanosUnsafe(),
     currentTimeMillis: clock.currentTimeMillis,
     currentTimeNanos: clock.currentTimeNanos,
+    // The clock's methods live on its prototype, which the spread above leaves behind.
+    monotonicTimeNanosUnsafe: () => clock.monotonicTimeNanosUnsafe(),
+    monotonicTimeNanos: clock.monotonicTimeNanos,
     sleep: (duration: Parameters<Clock.Clock["sleep"]>[0]) =>
       Effect.gen(function* () {
         const loggers = yield* Logger.CurrentLoggers;
