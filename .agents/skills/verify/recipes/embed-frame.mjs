@@ -393,8 +393,40 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret, 
       services.includes('"web"') && !services.includes('"docs"'),
       "the grant's Services are its session's own: web, never docs",
     );
+    // Where a sibling's id appears, by JSON path, for the log.
+    const pathsOf = (value, at = "") =>
+      typeof value === "string"
+        ? value.includes(siblingId)
+          ? [at]
+          : []
+        : value !== null && typeof value === "object"
+          ? Object.entries(value).flatMap(([key, field]) => pathsOf(field, `${at}.${key}`))
+          : [];
+    const changeOf = JSON.parse(detailBody).change?.id ?? null;
+    const changeReads =
+      changeOf === null
+        ? []
+        : await Promise.all(
+            ["landings", "comments", "tour", "passes", "stats"].map(async (read) => [
+              read,
+              await (await asGrant("GET", `/api/changes/${changeOf}/${read}`)).text(),
+            ]),
+          );
+    for (const [name, body] of [
+      ["detail", detailBody],
+      ["services", services],
+      ["previews", previews],
+      ...changeReads,
+    ])
+      for (const at of pathsOf(JSON.parse(body))) note(`the sibling's id in ${name} at ${at}`);
     expect(
-      ![detailBody, services, previews].some((body) => body.includes(siblingId)),
+      changeReads.length === 5,
+      "the grant read the change's landings, comments, tour, passes and stats",
+    );
+    expect(
+      ![detailBody, services, previews, ...changeReads.map(([, body]) => body)].some((body) =>
+        body.includes(siblingId),
+      ),
       "no answer the grant gets names the sibling session",
     );
 

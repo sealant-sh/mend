@@ -44,7 +44,13 @@ import { Schema, Effect, Context, Duration, Option, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../../access.ts";
-import { embedRuns, narrowCheckpoint, narrowComment, narrowTour } from "../../embed-narrow.ts";
+import {
+  embedRuns,
+  narrowChange,
+  narrowCheckpoint,
+  narrowComment,
+  narrowTour,
+} from "../../embed-narrow.ts";
 import { CurrentEmbed } from "../../embed-scope.ts";
 import { parseReviewDiff, digestReviewPatch } from "../review-diff.ts";
 import { reviewThreads } from "../review-threads.ts";
@@ -517,7 +523,7 @@ export const SessionChangesHandlers = HttpApiBuilder.group(MendApi, "sessionChan
               });
         const embed = yield* CurrentEmbed;
         return new ReviewDiffView({
-          change: context.change,
+          change: embed === null ? context.change : narrowChange(context.change, embed),
           slice: context.slice,
           checkpointA:
             embed === null ? context.checkpointA : narrowCheckpoint(context.checkpointA, embed),

@@ -1,6 +1,7 @@
 import { ChangeLandingsView, SessionDetail } from "@mend/api-contracts";
 import { type EmbedScope, SessionProcessesRepo } from "@mend/db";
 import {
+  Change,
   ChangeLanding,
   type ChangeTour,
   Checkpoint,
@@ -46,6 +47,12 @@ export const narrowComment = (
 export const narrowTour = (tour: ChangeTour | null, scope: EmbedScope): ChangeTour | null =>
   tour === null || tour.sessionId !== scope.sessionId ? null : tour;
 
+/** The worktree's change, without naming another session as the one it belongs to. */
+export const narrowChange = (change: Change, scope: EmbedScope): Change =>
+  change.sessionId === null || change.sessionId === scope.sessionId
+    ? change
+    : new Change({ ...change, sessionId: null });
+
 /** A checkpoint of the worktree's chain, without the id and run of another session. */
 export const narrowCheckpoint = (checkpoint: Checkpoint, scope: EmbedScope): Checkpoint =>
   checkpoint.sessionId === null || checkpoint.sessionId === scope.sessionId
@@ -80,6 +87,7 @@ export const narrowLandings = (
 export const narrowDetail = (detail: SessionDetail, scope: EmbedScope): SessionDetail =>
   new SessionDetail({
     ...detail,
+    change: detail.change === null ? null : narrowChange(detail.change, scope),
     checkpoints: detail.checkpoints.map((checkpoint) => narrowCheckpoint(checkpoint, scope)),
     landings: detail.landings.map((landing) => narrowLanding(landing, scope)),
     restores: detail.restores.map((restore) => narrowRestore(restore, scope)),
