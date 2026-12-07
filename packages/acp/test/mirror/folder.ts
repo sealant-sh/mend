@@ -62,6 +62,21 @@ export const makeCheckout = (tree: Tree): Effect.Effect<TestCheckout, never, Sco
     (checkout) => Effect.sync(() => fs.rmSync(checkout.top, { recursive: true, force: true })),
   );
 
+/**
+ * A copy of `from`, `.git` included, in a new temporary folder: the same checkout as
+ * `makeCheckout` of the same tree, without running git again. For a test that needs one fresh
+ * checkout per attempt.
+ */
+export const copyCheckout = (from: TestCheckout): Effect.Effect<TestCheckout, never, Scope.Scope> =>
+  Effect.acquireRelease(
+    Effect.sync(() => {
+      const top = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), "mend-acp-mirror-")));
+      fs.cpSync(from.top, top, { recursive: true, verbatimSymlinks: true });
+      return { top, gitDir: path.join(top, ".git"), head: from.head };
+    }),
+    (checkout) => Effect.sync(() => fs.rmSync(checkout.top, { recursive: true, force: true })),
+  );
+
 /** What the folder holds, `.git` aside: each file's text and executable bit, each link's target. */
 export const folderTree = (top: string): Record<string, string> => {
   const out: Record<string, string> = {};

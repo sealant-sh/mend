@@ -12,7 +12,9 @@ import {
   expectedTree,
   folderTree,
   keptFiles,
+  makeCheckout,
   NodeFiles,
+  type TestCheckout,
   writeEntry,
 } from "./folder.ts";
 import { harness, world } from "./harness.ts";
@@ -673,17 +675,26 @@ describe("a crash between any two steps", () => {
 
   /** How many file system changes an uninterrupted pass makes. */
   const changesOfOnePass = Effect.gen(function* () {
-    for (let budget = 0; budget < 500; budget++) {
-      const exit = yield* attempt(budget);
-      if (Exit.isSuccess(exit)) return budget;
+    // Git makes the starting checkout once; each attempt gets a copy of it.
+    const start = yield* makeCheckout(START);
+    // Each attempt has its own folder and its own Mend, so a few run at once. A budget past the
+    // first one that finishes finishes too, and is checked the same way.
+    const together = 4;
+    for (let first = 0; first < 500; first += together) {
+      const budgets = Array.from({ length: together }, (_, i) => first + i);
+      const exits = yield* Effect.forEach(budgets, (budget) => attempt(budget, start), {
+        concurrency: together,
+      });
+      const finished = exits.findIndex(Exit.isSuccess);
+      if (finished !== -1) return first + finished;
     }
     return yield* Effect.die(new Error("a pass never finished"));
-  });
+  }).pipe(Effect.scoped);
 
-  const attempt = (budget: number) =>
+  const attempt = (budget: number, start: TestCheckout) =>
     Effect.gen(function* () {
       const mend = yield* MemoryMend;
-      const h = yield* harness(START);
+      const h = yield* harness(START, { copyOf: start });
       writeEntry(h.checkout.top, "README.md", file("my local edit\n"));
       fs.chmodSync(path.join(h.checkout.top, "README.md"), 0o600);
       yield* mend.capture(session);
