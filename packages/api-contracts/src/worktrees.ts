@@ -172,6 +172,49 @@ export class WorktreeContents extends Schema.Class<WorktreeContents>("WorktreeCo
   observation: Schema.optionalKey(ObservationStamp),
 }) {}
 
+/** One file that differs between the listing's start and its capture (ADR 0029, "The live copy"). */
+export class WorktreeChangedFile extends Schema.Class<WorktreeChangedFile>("WorktreeChangedFile")({
+  path: Schema.String,
+  /** A rename is a delete of the old path and an add of the new one. */
+  status: Schema.Literals(["added", "modified", "deleted"]),
+  /** The mode after: a regular file, an executable one, a symbolic link. Null when deleted. */
+  mode: Schema.NullOr(Schema.Literals(["100644", "100755", "120000"])),
+  /** The size after, in bytes. Null when deleted. */
+  size: Schema.NullOr(Schema.Int),
+  /** The git blob id after: what `raw?capture=<observation.captureId>` serves. Null when deleted. */
+  blob: Schema.NullOr(Schema.String),
+  /** The git blob id before. Null when added. */
+  previousBlob: Schema.NullOr(Schema.String),
+  /** A symbolic link's target, its text of at most 4096 bytes. Null for anything else. */
+  linkTarget: Schema.NullOr(Schema.String),
+}) {}
+
+/**
+ * A differing path the listing does not hand over as a file: a submodule (`gitlink`), a path a
+ * raw read refuses or that is not UTF-8 (`path`), a symbolic link whose target is not text (`link`).
+ */
+export class WorktreeSkippedFile extends Schema.Class<WorktreeSkippedFile>("WorktreeSkippedFile")({
+  path: Schema.String,
+  reason: Schema.Literals(["gitlink", "path", "link"]),
+}) {}
+
+/**
+ * Every file that differs between a starting tree and the files of the worktree's latest capture
+ * as they are on disk: `start` is the worktree's first capture (what it started from, a handoff's
+ * files included), `base` its base commit. `observation` names the capture read; a file read with
+ * `raw?capture=<observation.captureId>` has exactly the blob id listed. At most 20,000 files, and
+ * as many skipped paths; past either, `truncated`.
+ */
+export class WorktreeChangedFiles extends Schema.Class<WorktreeChangedFiles>(
+  "WorktreeChangedFiles",
+)({
+  observation: ObservationStamp,
+  from: Schema.Literals(["start", "base"]),
+  files: Schema.Array(WorktreeChangedFile),
+  skipped: Schema.Array(WorktreeSkippedFile),
+  truncated: Schema.Boolean,
+}) {}
+
 /** Provisioning the container without a conversation; joining happens via sessions. */
 export class NewWorktree extends Schema.Class<NewWorktree>("NewWorktree")({
   /** Null derives an anonymous identity; a given name must be unused (409 otherwise). */
@@ -398,6 +441,16 @@ export const worktreesGroup = HttpApiGroup.make("worktrees")
       },
       success: WorktreeContents,
       error: [WorktreeNotFound, NotFound, StoreFailure],
+    }),
+  )
+  .add(
+    // A read: what the latest capture changed since the worktree started or since its base, for a
+    // client that keeps a copy of the files (ADR 0029). Visible to whoever sees the worktree.
+    HttpApiEndpoint.get("changedFiles", "/worktrees/:id/changed-files", {
+      params: { id: WorktreeId },
+      query: { from: Schema.Literals(["start", "base"]) },
+      success: WorktreeChangedFiles,
+      error: [WorktreeNotFound, StoreFailure],
     }),
   )
   .add(

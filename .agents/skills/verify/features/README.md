@@ -126,7 +126,7 @@ screen, the desktop, mobile and VS Code apps, the T3 gateway, Slack (ADR 0006), 
 page under `apps/docs/src/content/docs`, and the ADRs in `docs/adr/`. A feature that appears on
 several surfaces is one row. `not mapped` rows say why, so a gap is visible rather than silent.
 
-Totals: 60 features, 53 mapped, 7 not mapped.
+Totals: 61 features, 54 mapped, 7 not mapped.
 
 ### The core loop
 
@@ -187,6 +187,7 @@ Totals: 60 features, 53 mapped, 7 not mapped.
 | workspace-replace       | [workspace-replace.md](./workspace-replace.md)             | web, CLI                       | mapped                                                       |
 | pull-change             | [pull-change.md](./pull-change.md)                         | CLI                            | mapped                                                       |
 | handoff                 | [handoff.md](./handoff.md)                                 | CLI, web, TUI                  | mapped; driven live 2026-10-22, run st-verify-1021-2100-0bbd |
+| live-copy               | [live-copy.md](./live-copy.md)                             | HTTP (the browser's API reads) | mapped                                                       |
 | repositories-in-session | [repositories-in-session.md](./repositories-in-session.md) | CLI (in the workspace), web    | mapped                                                       |
 | capture-and-save        | [capture-and-save.md](./capture-and-save.md)               | web, CLI                       | mapped                                                       |
 | observed-agents         | [observed-agents.md](./observed-agents.md)                 | CLI (in the workspace), web    | mapped                                                       |

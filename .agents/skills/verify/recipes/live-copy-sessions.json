@@ -1,0 +1,17 @@
+[
+  {
+    "name": "01-start",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "verify-fixture",
+      "--name",
+      "live-copy",
+      "--",
+      "sh",
+      "-c",
+      "printf 'one\\n' > ONE.md"
+    ]
+  }
+]

@@ -12,6 +12,8 @@ import type { ProjectId, WorktreeId } from "@mend/domain";
 import {
   BlobStore,
   type CaptureManifest,
+  CaptureSections,
+  type GitSection,
   type ChangedFile,
   decodeManifest,
   type DiffFileFact,
@@ -40,6 +42,10 @@ import {
   rawTreeOf,
   worktreePathOf,
   worktreeTreeOf,
+  listTreeChanges,
+  type TreeChanges,
+  type TreeChangesError,
+  type TreeChangesOptions,
   StoreReads,
   type StoreReadsShape,
   StoreRepositories,
@@ -47,7 +53,7 @@ import {
   type StoreServices,
 } from "@mend/store";
 import { logFailure } from "@mend/telemetry";
-import { Deferred, Duration, Effect, Layer, Schema, Scope, Semaphore } from "effect";
+import { Deferred, Duration, Effect, Layer, Option, Schema, Scope, Semaphore } from "effect";
 import * as Context from "effect/Context";
 
 /**
@@ -223,6 +229,22 @@ const rawFilesOf = Effect.gen(function* () {
     });
 });
 
+/**
+ * What a changed-files listing compares the capture with: the tree of the worktree's first
+ * capture, capture 0, which holds exactly what the worktree started from (a handoff's files
+ * included), or a commit's tree (the worktree's base).
+ */
+export type ChangedFilesFrom =
+  | { readonly kind: "start" }
+  | { readonly kind: "commit"; readonly commit: string };
+
+/**
+ * The tree a raw read serves from a capture's git section, and so the one its listing reads: the
+ * files as they are on disk (`raw_tree`), else the worktree tree, else the head's commit.
+ */
+const servedTreeOf = (section: GitSection): string =>
+  rawTreeOf(section) ?? section.refs[section.head] ?? section.head;
+
 export interface ChangedFilesOptions {
   /**
    * Read the chain head itself, or refuse: never the newest verified capture under a head whose
@@ -314,6 +336,17 @@ export class WorktreeReads extends Context.Service<
       at: string | null,
       maxBytes: number,
     ) => Effect.Effect<Stamped<FileRead | null>, WorktreeReadError>;
+    /**
+     * Every file that differs between `from` and the selected capture's files as a raw read
+     * serves them: a file read with `capture=<the stamp's capture>` has exactly the blob id
+     * listed. No rename detection. Fails `WorktreeNotCapturedError` before capture 0.
+     */
+    readonly filesChangedSince: (
+      projectId: ProjectId,
+      worktreeId: WorktreeId,
+      from: ChangedFilesFrom,
+      options: TreeChangesOptions,
+    ) => Effect.Effect<Stamped<TreeChanges>, WorktreeReadError | TreeChangesError>;
     /** Lines of the worktree as it stands that match `query`, at most `limit` (`git grep`). */
     readonly searchFiles: (
       projectId: ProjectId,
@@ -466,6 +499,14 @@ export class WorktreeReads extends Context.Service<
             Effect.flatMap((dir) => storeReads.grep(dir, null, query, limit)),
             Effect.map(stamped),
           ),
+        // A co-located worktree keeps no capture: no start to compare with, no capture to pin.
+        filesChangedSince: (_projectId, worktreeId) =>
+          Effect.fail(
+            new WorktreeNotCapturedError({
+              worktreeId,
+              message: "a co-located worktree keeps no captures",
+            }),
+          ),
         pathsBeyondGit: () => Effect.succeed(null),
       };
     }),
@@ -497,8 +538,13 @@ export class WorktreeReads extends Context.Service<
       /** Per capture: a capture never changes, so its count is read once. */
       const beyondGit = new Map<string, PathsBeyondGit>();
       const BEYOND_GIT_CACHE = 256;
-      const prepared = (projectId: ProjectId, worktreeId: WorktreeId, exactHead = false) =>
-        ensureCaptureCache(projectId, worktreeId, undefined, exactHead).pipe(
+      const prepared = (
+        projectId: ProjectId,
+        worktreeId: WorktreeId,
+        exactHead = false,
+        alsoPacks: ReadonlyArray<string> = [],
+      ) =>
+        ensureCaptureCache(projectId, worktreeId, undefined, exactHead, alsoPacks).pipe(
           Effect.provideService(CaptureChainsRepo, captureChains),
           Effect.provideService(CaptureRetentionRepo, captureRetention),
           Effect.provideService(BlobStore, blobs),
@@ -524,7 +570,7 @@ export class WorktreeReads extends Context.Service<
           // The files' bytes as they stood, before clean, LFS and line-ending filters.
           const tree = yield* runner.resolve(
             ready.cache,
-            rawTreeOf(ready.manifest.sections.git) ?? ready.manifest.sections.git.head,
+            servedTreeOf(ready.manifest.sections.git),
           );
           return { repository: ready.cache.path, tree: yield* parseImmutableTree(tree) };
         }).pipe(
@@ -536,6 +582,26 @@ export class WorktreeReads extends Context.Service<
           Effect.mapError(() => new RawReadError({ reason: "missing" })),
           restores.withPermits(1),
         );
+      /**
+       * The git section of the worktree's first capture. Capture 0 is a `checkpoint` capture,
+       * which retention never thins, so it stands, and its packs with it, while the worktree does.
+       */
+      const firstCaptureGit = (worktreeId: WorktreeId) =>
+        Effect.gen(function* () {
+          const first = yield* captureChains.firstCapture(worktreeId);
+          if (first === null)
+            return yield* new WorktreeNotCapturedError({
+              worktreeId,
+              message: "the worktree has no registered capture yet",
+            });
+          const sections = Schema.decodeUnknownOption(CaptureSections)(first.sections);
+          if (Option.isNone(sections))
+            return yield* new WorktreeNotCapturedError({
+              worktreeId,
+              message: "the worktree's first capture cannot be read",
+            });
+          return sections.value.git;
+        });
       return {
         listBranches: (projectId, worktreeId) =>
           prepared(projectId, worktreeId, true).pipe(
@@ -670,6 +736,22 @@ export class WorktreeReads extends Context.Service<
                 .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
             ),
           ),
+        filesChangedSince: (projectId, worktreeId, from, options) =>
+          Effect.gen(function* () {
+            const first = yield* firstCaptureGit(worktreeId);
+            // Capture 0's packs hold its tree and the base commit; the head's packs need not.
+            const ready = yield* prepared(projectId, worktreeId, false, first.packs);
+            const fromTree = yield* runner.treeOf(
+              ready.cache,
+              from.kind === "start" ? servedTreeOf(first) : from.commit,
+            );
+            const toTree = yield* runner.treeOf(
+              ready.cache,
+              servedTreeOf(ready.manifest.sections.git),
+            );
+            const value = yield* listTreeChanges(ready.cache.path, fromTree, toTree, options);
+            return { value, stamp: ready.stamp };
+          }),
         pathsBeyondGit: (_projectId, worktreeId) =>
           Effect.gen(function* () {
             const head = (yield* captureChains.headOf(worktreeId))?.head ?? null;
@@ -828,9 +910,11 @@ export const ensureCaptureCache = Effect.fnUntraced(function* (
   worktreeId: WorktreeId,
   historical?: { readonly captureId: string },
   exactHead = false,
+  /** Git packs installed beside the capture's own (another capture's of the same chain). */
+  alsoPacks: ReadonlyArray<string> = [],
 ) {
   const head = yield* selectedCapture(worktreeId, historical, exactHead);
-  return yield* restoreCapture(projectId, worktreeId, head, historical !== undefined);
+  return yield* restoreCapture(projectId, worktreeId, head, historical !== undefined, alsoPacks);
 });
 
 /**
@@ -843,6 +927,7 @@ const restoreCapture = Effect.fnUntraced(function* (
   worktreeId: WorktreeId,
   head: CaptureRow,
   strict: boolean,
+  alsoPacks: ReadonlyArray<string> = [],
 ) {
   const repo = yield* CaptureRetentionRepo;
   const blobs = yield* BlobStore;
@@ -902,7 +987,7 @@ const restoreCapture = Effect.fnUntraced(function* (
       projectId,
       manifest,
       storeRefs: yield* refs.refsMap(projectId),
-      extraPacks: derived,
+      extraPacks: [...new Set([...derived, ...alsoPacks])],
     })
     .pipe(
       Effect.catch(

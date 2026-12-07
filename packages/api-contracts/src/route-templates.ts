@@ -342,6 +342,7 @@ export const MEND_API_ROUTE_TEMPLATES: ReadonlyArray<string> = [
   "/api/worktrees/:id/access-policy/apply",
   "/api/worktrees/:id/branch",
   "/api/worktrees/:id/branches",
+  "/api/worktrees/:id/changed-files",
   "/api/worktrees/:id/checkpoints",
   "/api/worktrees/:id/commit",
   "/api/worktrees/:id/contents",

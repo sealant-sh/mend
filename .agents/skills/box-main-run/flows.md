@@ -2987,6 +2987,29 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
 - **Box-only:** no
 - **Areas:** `apps/cli/src/`, `packages/local-git/`, `apps/api/src/`
 
+### live-copy.changed-files
+
+- **Map:** live-copy.md `live-copy-event`, `live-copy-listing`, `live-copy-pinned-read`
+- **Needs:** no turn; CLI and web (the owner's browser); `<p>`
+- **Do:** As live-copy.md's "Driving it with verify" says, with `<p>` for `verify-fixture` and
+  `main-run-live-copy-<sha8>` for `live-copy`: make the worktree with one `M run`; in the owner's
+  browser open `/api/events` from a page of `$WEB` and read the worktree's
+  `changed-files?from=start`; run the write session; on the `worktree-capture` pointer read
+  `changed-files?from=start` and `?from=base`, and each listed regular file with
+  `raw?capture=<observation.captureId>`. Restore:
+  `M worktrees rm main-run-live-copy-<sha8> --project <p> --force`.
+- **See:** a `worktree-capture` pointer naming the worktree and `<p>`'s id within about 15 s of the
+  write session's `wrote at <ms>`; the listing's `TWO.md` added `100644` 4 bytes, `ONE.md` added
+  `100755`, `LINK.md` added `120000` with `linkTarget` `ONE.md`, `README.md` (or whichever tracked
+  file the session removed) deleted; each regular file's raw bytes hash to its listed `blob`;
+  `from=yesterday` answers 400; after the restore no `main-run-live-copy-<sha8>`.
+- **Mode:** `agent` · the verify skill's `recipes/live-copy.mjs` (after `live-copy-sessions.json`,
+  with `live-copy-write.json` run while it listens) drives the same on a stack
+- **Box-only:** no
+- **Areas:** `packages/store/src/tree-changes.ts`, `packages/sessions/src/worktree-reads.ts`,
+  `packages/db/src/repos/capture-store/capture-chains.ts`, `apps/api/src/routes/worktrees.ts`,
+  `apps/api/src/routes/events.ts`, `packages/api-contracts/src/events.ts`
+
 ### handoff.held
 
 - **Map:** handoff.md `handoff-held`, `handoff-unchanged`, `handoff-row`

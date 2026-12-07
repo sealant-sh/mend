@@ -1,13 +1,25 @@
 import { PgClient } from "@effect/sql-pg";
 import { ProjectId, Sha, WorktreeId } from "@mend/domain";
 import { it } from "@mend/test-ci/effect-vitest";
-import { Cause, Deferred, Effect, Exit, Fiber, Layer, Option, Redacted } from "effect";
+import {
+  Cause,
+  Deferred,
+  Effect,
+  Exit,
+  Fiber,
+  Layer,
+  Option,
+  Queue,
+  Redacted,
+  Stream,
+} from "effect";
 import { SqlClient } from "effect/sql";
 import * as Str from "effect/String";
 import * as FastCheck from "fast-check";
 import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { MendDB } from "../src/client.ts";
+import { listenEvents, notifyEvent } from "../src/events.ts";
 import { migrations } from "../src/migrations.ts";
 import { type RegisterCapture } from "../src/repos/capture-store.ts";
 import { CaptureChainsRepo } from "../src/repos/capture-store/capture-chains.ts";
@@ -505,6 +517,75 @@ describe.skipIf(postgres.skip)("capture store (0053)", () => {
       [0, null, "checkpoint"],
       [1, `cap-${result.head?.worktreeId}-0-1`, "auto"],
     ]);
+  });
+
+  it("register: announces each capture that becomes the chain head once, at commit; a retry, a refusal or a rollback announces nothing", async () => {
+    const announced = await Effect.runPromise(
+      Effect.gen(function* () {
+        const sql = yield* PgClient.PgClient;
+        const repo = yield* CaptureChainsRepo;
+        const worktreeId = yield* freshWorktree;
+        const received = yield* Queue.unbounded<string>();
+        yield* listenEvents(sql).pipe(
+          Stream.runForEach((payload) => Queue.offer(received, payload)),
+          Effect.forkScoped,
+        );
+        // Everything before a marker the listener has seen was sent before it.
+        const drainThrough = (marker: string) =>
+          Effect.gen(function* () {
+            const payload = { type: "organization", organizationId: marker } as const;
+            const seen: Array<unknown> = [];
+            yield* notifyEvent(sql, payload).pipe(
+              Effect.andThen(Effect.sleep("20 millis")),
+              Effect.repeat({ until: () => Queue.sizeUnsafe(received) > 0 }),
+            );
+            for (;;) {
+              const next: unknown = JSON.parse(yield* Queue.take(received));
+              if (JSON.stringify(next) === JSON.stringify(payload)) return seen;
+              seen.push(next);
+            }
+          });
+        yield* drainThrough("listening");
+        const ours = (payloads: ReadonlyArray<unknown>) =>
+          payloads.filter(
+            (payload) =>
+              typeof payload === "object" &&
+              payload !== null &&
+              "worktreeId" in payload &&
+              payload.worktreeId === worktreeId,
+          );
+        const { epoch } = yield* repo.claim(worktreeId, "exec-a");
+        const zero = captureInput(worktreeId, 0, null, epoch);
+        const one = captureInput(worktreeId, 1, zero.id, epoch);
+        const firstBefore = yield* repo.firstCapture(worktreeId);
+        yield* repo.register(zero);
+        yield* repo.register(zero);
+        yield* reasonOf(repo.register(captureInput(worktreeId, 1, "not-the-head", epoch)));
+        // A register inside a transaction that rolls back never moved the head.
+        yield* sql
+          .withTransaction(repo.register(one).pipe(Effect.andThen(Effect.fail("roll back"))))
+          .pipe(Effect.ignore);
+        const afterRollback = ours(yield* drainThrough("after-rollback"));
+        const headAfterRollback = (yield* repo.headOf(worktreeId))?.headN;
+        yield* repo.register(one);
+        const afterOne = ours(yield* drainThrough("after-one"));
+        const first = (yield* repo.firstCapture(worktreeId))?.id;
+        return { afterRollback, headAfterRollback, afterOne, worktreeId, firstBefore, first, zero };
+        // The listener's scope closes before the pool it listens on.
+      }).pipe(Effect.scoped, Effect.provide(reposLayer)),
+    );
+    const pointer = {
+      type: "worktree-capture",
+      worktreeId: announced.worktreeId,
+      projectId: PROJECT,
+    };
+    // Capture 0 once: its lost-ack retry, the refused register and the rolled-back one add none.
+    expect(announced.afterRollback).toEqual([pointer]);
+    expect(announced.headAfterRollback).toBe(0);
+    expect(announced.afterOne).toEqual([pointer]);
+    // The listing's start: capture 0, whatever the head is now; none before it registers.
+    expect(announced.firstBefore).toBeNull();
+    expect(announced.first).toBe(announced.zero.id);
   });
 
   it("summaries are accepted only against the chain head; the observed pass restamps them", async () => {

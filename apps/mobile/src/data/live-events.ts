@@ -105,7 +105,8 @@ export const invalidationsFor = (
     case "opened":
       return [{ queryKey: [], readBefore: askedAt }];
     // Nothing the phone shows: the retired queue's pointers, a screen, Executor calls, warm
-    // workspaces, clones and sessions queued behind them, a Boat key, the web's sign-in switch.
+    // workspaces, clones and sessions queued behind them, a Boat key, the web's sign-in switch, a
+    // worktree's new capture (the change it shows moves with `session-change`).
     case "issue":
     case "run":
     case "run-progress":
@@ -118,6 +119,7 @@ export const invalidationsFor = (
     case "adoption":
     case "queued-session":
     case "boat-key":
+    case "worktree-capture":
       return [];
     default:
       // A type added to `MendEvent` fails to compile here until it is placed above.

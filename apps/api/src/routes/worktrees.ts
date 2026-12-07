@@ -6,6 +6,8 @@ import {
   SessionAnnotation,
   StoreFailure,
   WorktreeAnnotation,
+  WorktreeChangedFile,
+  WorktreeChangedFiles,
   WorktreeDetail,
   WorktreeListing,
   WorktreeNameTaken,
@@ -15,6 +17,7 @@ import {
   WorktreeMatch,
   WorktreeRangeDiff,
   WorktreeRangeFile,
+  WorktreeSkippedFile,
 } from "@mend/api-contracts";
 import {
   PreviewsRepo,
@@ -119,6 +122,14 @@ const RANGE_LIST_DEADLINE_MS = 10_000;
 const RANGE_LIST_BYTES = 8 * 1024 * 1024;
 const RANGE_RENDER_FILES = 200;
 const RANGE_RENDER_BYTES = 8 * 1024 * 1024;
+
+/**
+ * A changed-files listing (`GET /worktrees/:id/changed-files`, ADR 0029): at most this many files,
+ * and as many skipped paths, from at most this much of git's listing, within this deadline.
+ */
+const CHANGED_FILES_LIMIT = 20_000;
+const CHANGED_FILES_BYTES = 64 * 1024 * 1024;
+const CHANGED_FILES_DEADLINE_MS = 20_000;
 
 /** A path as git prints it in a patch: bare, or C-quoted (`"a/x\ty"`) when it must be. */
 const unquoted = (raw: string): string => {
@@ -502,6 +513,43 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
           omitted,
           listingCut,
           ...(stamp === undefined ? {} : { observation: observationOf(stamp) }),
+        });
+      }),
+    )
+    .handle("changedFiles", ({ params, query }) =>
+      Effect.gen(function* () {
+        const worktree = yield* (yield* ProjectAccess)
+          .worktree(params.id)
+          .pipe(
+            Effect.catchTag("NotFound", () => Effect.fail(new WorktreeNotFound({ id: params.id }))),
+          );
+        const listed = yield* (yield* WorktreeReads)
+          .filesChangedSince(
+            worktree.projectId,
+            worktree.id,
+            query.from === "start"
+              ? { kind: "start" }
+              : { kind: "commit", commit: worktree.baseSha },
+            {
+              limit: CHANGED_FILES_LIMIT,
+              maxBytes: CHANGED_FILES_BYTES,
+              deadlineMs: CHANGED_FILES_DEADLINE_MS,
+            },
+          )
+          .pipe(
+            Effect.catchTag("TreeChangesError", (error) =>
+              Effect.fail(new StoreFailure({ message: error.message })),
+            ),
+            Effect.mapError((error) =>
+              error._tag === "StoreFailure" ? error : readFailure(error),
+            ),
+          );
+        return new WorktreeChangedFiles({
+          observation: observationOf(listed.stamp),
+          from: query.from,
+          files: listed.value.files.map((file) => new WorktreeChangedFile(file)),
+          skipped: listed.value.skipped.map((skip) => new WorktreeSkippedFile(skip)),
+          truncated: listed.value.truncated,
         });
       }),
     )

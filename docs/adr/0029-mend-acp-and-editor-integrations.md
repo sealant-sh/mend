@@ -160,10 +160,12 @@ session for a preview with a 30 second limit and hides one that replays nothing.
 - A pointer event, `worktree-capture { worktreeId, projectId }`, sent on the event bus whenever a
   capture becomes the head of a worktree's chain. Like every pointer it carries no content.
 - `GET /api/worktrees/:id/changed-files?from=start|base`. It lists every file that differs between a
-  starting tree and the head capture's tree: `path`, `status` (`added`, `modified`, `deleted`),
-  `mode`, `size`, the git blob id before and after, and a symbolic link's target. It carries the
-  capture it read (`observation`) and `truncated` when it stops at 20,000 files. A rename is a
-  delete and an add. A gitlink is listed as skipped.
+  starting tree and the tree of the capture every read of the worktree takes (the head, or, when the
+  head's git section failed verification, the newest capture below it that passed): `path`, `status`
+  (`added`, `modified`, `deleted`), `mode`, `size`, the git blob id before and after, and a symbolic
+  link's target. It carries the capture it read (`observation`) and `truncated` when it stops at
+  20,000 files. A rename is a delete and an add. A gitlink is listed as skipped, and so are a path a
+  raw read refuses or that is not UTF-8, and a symbolic link whose target is not text.
 
 `start` is the tree of the worktree's first capture, which holds exactly what a handoff laid down;
 that capture is kept for as long as the worktree exists. `base` is the tree of the worktree's base

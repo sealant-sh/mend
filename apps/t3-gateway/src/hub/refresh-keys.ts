@@ -25,7 +25,8 @@ export const refreshKeyOf = (pointer: MendEventPointer): string | null => {
       return "all";
     // Nothing a t3code client shows moves: a record line, a review comment, the retired queue's
     // pointers, a screen, Executor calls, warm workspaces, clones and what waits behind them, a
-    // Boat key, the web's sign-in switch. `opened` is the stream's own (`onPointer`).
+    // Boat key, the web's sign-in switch, a worktree's new capture (its change moves with
+    // `session-change`). `opened` is the stream's own (`onPointer`).
     case "session-progress":
     case "review-comment":
     case "issue":
@@ -40,6 +41,7 @@ export const refreshKeyOf = (pointer: MendEventPointer): string | null => {
     case "adoption":
     case "queued-session":
     case "boat-key":
+    case "worktree-capture":
     case "opened":
       return null;
     default:

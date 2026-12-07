@@ -200,6 +200,7 @@ describe("typed HTTP error contracts", () => {
     expect([...statuses.keys()].toSorted()).toEqual([
       "branch",
       "branches",
+      "changedFiles",
       "checkpoint",
       "commit",
       "contents",
