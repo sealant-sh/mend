@@ -163,9 +163,12 @@ export const runPass = (
       if (last !== undefined) add(blobOfEntry(last));
       for (const entry of journal.get(work.path) ?? []) add(blobOfEntry(entry));
       add(work.listed?.previousBlob);
-      // Not the original: after a crash between saving it and keeping the person's edit aside,
-      // the original is that edit, and it still has to reach kept/.
       add(blobOfEntry(work.target));
+      // Deliberately not the saved original. Step 3 saves the original before step 5 keeps the
+      // person's edit aside, so after a crash between the two the saved original *is* that edit.
+      // Counting it as the copy's own would then overwrite the edit with only a hidden copy in
+      // originals/; leaving it off sends it to kept/, where the person is told to look. (The
+      // crash test, after every file system change of a pass, holds this.)
       return ids;
     };
 

@@ -153,18 +153,44 @@ export const makeParents = (
     }
   });
 
-/** Removes an empty folder; a folder with anything in it stays (`rmdir` refuses atomically). */
-export const removeEmptyDirectory = (absolute: string): Effect.Effect<boolean> =>
-  Effect.tryPromise(() => rmdir(absolute)).pipe(
+/**
+ * Removes a folder only if it is empty: true when it went, false when something is in it or it is
+ * already gone. Any other failure (permissions, I/O) is a typed `PlatformError`.
+ *
+ * The one platform call outside Effect's `FileSystem`: its `remove` is `rm`, which refuses every
+ * folder without `recursive` and with `recursive` deletes whatever is inside. Only `rmdir` refuses
+ * a non-empty folder in one step, so a file the person adds between a check and the removal is
+ * never deleted.
+ */
+export const removeEmptyDirectory = (
+  absolute: string,
+): Effect.Effect<boolean, PlatformError.PlatformError> =>
+  Effect.tryPromise({
+    try: () => rmdir(absolute),
+    catch: (cause) =>
+      PlatformError.systemError({
+        _tag: "Unknown",
+        module: "MirrorDisk",
+        method: "removeEmptyDirectory",
+        pathOrDescriptor: absolute,
+        cause,
+      }),
+  }).pipe(
     Effect.as(true),
-    Effect.orElseSucceed(() => false),
+    Effect.catchIf(
+      (error) => {
+        const code = errnoOf(error);
+        return code === "ENOTEMPTY" || code === "EEXIST" || code === "ENOENT";
+      },
+      () => Effect.succeed(false),
+    ),
   );
 
 /** Removes the folders above `path` that the removal left empty, up to `top` and never `top`. */
 export const pruneEmptyParents = (
   top: string,
   path: string,
-): Effect.Effect<void, never, Path.Path> =>
+): Effect.Effect<void, PlatformError.PlatformError, Path.Path> =>
   Effect.gen(function* () {
     const paths = yield* Path.Path;
     const segments = segmentsOf(path);
