@@ -325,9 +325,11 @@ const stopEarly = async (afterMs) => {
           sessionId: made.result?.sessionId,
           prompt: [{ type: "text", text: "Reply with the single word refused." }],
         });
+    // The CLI's XDG_STATE_HOME, from `--stop-on-upload` or `--state`.
+    const stateHome = stopOnUpload ?? option("--state");
     const kept =
-      stopOnUpload !== undefined &&
-      readdirSync(join(stopOnUpload, "mend", "acp", "sessions")).some((name) =>
+      stateHome !== undefined &&
+      readdirSync(join(stateHome, "mend", "acp", "sessions")).some((name) =>
         name.endsWith(".bundle"),
       );
     observe(
