@@ -35,8 +35,8 @@ export const embedRuns = (scope: EmbedScope) =>
  * Sent to another session, it says it was sent (`sent`) without saying where, or in which of that
  * session's turns; its record links into other sessions' runs, and their agents' answers, go.
  */
-const narrowSentFields = <T extends ReviewComment | ReviewReply>(
-  item: T,
+const narrowSentFields = (
+  item: ReviewComment | ReviewReply,
   scope: EmbedScope,
   runs: ReadonlySet<string>,
 ) => {
