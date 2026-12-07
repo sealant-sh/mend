@@ -38,8 +38,18 @@ export interface StartCalls {
 /** Where a composer's start makes its session: a new worktree, or the one picked. */
 const targetOf = (projectId: string, target: WorktreeTarget, spec: StartSpec): StartTarget =>
   target._tag === "new"
-    ? { _tag: "project", projectId, autoLand: spec.autoLand }
-    : { _tag: "worktree", worktreeId: target.id, autoLand: spec.autoLand };
+    ? {
+        _tag: "project",
+        projectId,
+        autoLand: spec.autoLand,
+        ...(spec.placement === undefined ? {} : { placement: spec.placement }),
+      }
+    : {
+        _tag: "worktree",
+        worktreeId: target.id,
+        autoLand: spec.autoLand,
+        ...(spec.placement === undefined ? {} : { placement: spec.placement }),
+      };
 
 /** Where an instant start shows, and what it does around the server. */
 export interface StartPlace {

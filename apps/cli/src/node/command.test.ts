@@ -1,0 +1,244 @@
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import { Effect, Redacted } from "effect";
+import { afterEach, describe, expect, it } from "vitest";
+
+import type { ApiCall } from "../pair.ts";
+import { nodeCommand } from "./command.ts";
+import { readNodeConfig } from "./config.ts";
+import type { DockerNodeRuntime } from "./docker-runtime.ts";
+
+const tempDirs: Array<string> = [];
+
+const makeTempDir = (): string => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-node-cmd-"));
+  tempDirs.push(dir);
+  return dir;
+};
+
+afterEach(() => {
+  for (const dir of tempDirs.splice(0)) {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+const stubRuntime = (): DockerNodeRuntime => ({
+  probeCapabilities: () =>
+    Effect.succeed({
+      runtimes: ["docker"],
+      os: "linux",
+      arch: "amd64",
+      cpuCount: 8,
+      memoryBytes: 16_000_000_000,
+      diskFreeBytes: 50_000_000_000,
+      cachedImageDigests: [],
+      nodeAgentVersion: "0.36.0",
+    }),
+  handleRpc: () => Effect.succeed({}),
+  openControlSocket: () => Effect.die("unused"),
+  openForwardSocket: () => Effect.die("unused"),
+  watchExits: () => Effect.void,
+  stopAllManagedContainers: () => Effect.void,
+});
+
+describe("mend node CLI command", () => {
+  it("pairs with --server and --code, saves 0600 node.json, and never prints secrets", async () => {
+    const dir = makeTempDir();
+    const configPath = path.join(dir, "node.json");
+    const secretCode = "pair_code_secret_987654";
+    const secretToken = "node_bearer_secret_123456";
+    let stdout = "";
+    let stderr = "";
+
+    const exitCode = await nodeCommand(
+      [
+        "pair",
+        "--server",
+        "https://mend.example.com",
+        "--code",
+        secretCode,
+        "--config",
+        configPath,
+      ],
+      {
+        connect: () => {
+          throw new Error("should not call logged-in connect for --code flow");
+        },
+        defaultServerUrl: () => null,
+        stdout: (t) => {
+          stdout += t;
+        },
+        stderr: (t) => {
+          stderr += t;
+        },
+        createRuntime: stubRuntime,
+        fetchImpl: async (input, init) => {
+          const reqUrl =
+            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          expect(reqUrl).toBe("https://mend.example.com/api/nodes/pairings/exchange");
+          expect(init?.method).toBe("POST");
+          expect(typeof init?.body).toBe("string");
+          expect(JSON.parse(typeof init?.body === "string" ? init.body : "")).toEqual({
+            code: secretCode,
+          });
+          return new Response(
+            JSON.stringify({
+              node: {
+                id: "node_abc",
+                name: "desktop-1",
+                ownerUserId: "user_1",
+                organizationId: "org_1",
+              },
+              nodeToken: secretToken,
+            }),
+            { status: 201, headers: { "content-type": "application/json" } },
+          );
+        },
+      },
+    );
+
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe("");
+    expect(stdout).toContain("desktop-1");
+    expect(stdout).not.toContain(secretCode);
+    expect(stdout).not.toContain(secretToken);
+    expect(fs.statSync(configPath).mode & 0o777).toBe(0o600);
+
+    const saved = await Effect.runPromise(readNodeConfig(configPath));
+    expect(saved.nodeId).toBe("node_abc");
+    expect(Redacted.value(saved.nodeToken)).toBe(secretToken);
+  });
+
+  it("pairs using logged-in mint + exchange, reports status, and revokes + removes local node.json", async () => {
+    const dir = makeTempDir();
+    const configPath = path.join(dir, "node.json");
+    const mintedCode = "minted_once_code_xyz";
+    const mintedToken = "minted_node_token_xyz";
+    const apiCalls: Array<string> = [];
+    const nowIso = "2026-12-07T10:00:00.000Z";
+
+    const api: ApiCall = async (method, route) => {
+      apiCalls.push(`${method} ${route}`);
+      let reply: unknown;
+      if (method === "POST" && route === "/nodes/pairings") {
+        reply = {
+          pairingId: "pair_1",
+          ownerUserId: "user_1",
+          organizationId: "org_1",
+          name: "my-pc",
+          code: mintedCode,
+          expiresAt: nowIso,
+        };
+      } else if (method === "GET" && route === "/nodes") {
+        reply = [
+          {
+            id: "node_live",
+            ownerUserId: "user_1",
+            organizationId: "org_1",
+            name: "my-pc",
+            status: "online",
+            connected: true,
+            capabilities: {
+              runtimes: ["docker"],
+              os: "linux",
+              arch: "amd64",
+              cpuCount: 8,
+              memoryBytes: 16_000_000_000,
+              diskFreeBytes: 50_000_000_000,
+              cachedImageDigests: [],
+              nodeAgentVersion: "0.36.0",
+            },
+            lastSeenAt: nowIso,
+            revokedAt: null,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+        ];
+      } else if (method === "DELETE" && route === "/nodes/node_live") {
+        reply = {
+          node: {
+            id: "node_live",
+            ownerUserId: "user_1",
+            organizationId: "org_1",
+            name: "my-pc",
+            status: "revoked",
+            connected: false,
+            capabilities: null,
+            lastSeenAt: nowIso,
+            revokedAt: nowIso,
+            createdAt: nowIso,
+            updatedAt: nowIso,
+          },
+          disconnected: true,
+        };
+      } else {
+        throw new Error(`unexpected ${method} ${route}`);
+      }
+      return JSON.parse(JSON.stringify(reply));
+    };
+
+    const boundary = {
+      connect: () => ({
+        url: "https://mend.example.com",
+        api,
+      }),
+      defaultServerUrl: () => "https://mend.example.com",
+      stdout: () => {},
+      stderr: () => {},
+      createRuntime: stubRuntime,
+      fetchImpl: async () =>
+        new Response(
+          JSON.stringify({
+            node: {
+              id: "node_live",
+              name: "my-pc",
+              ownerUserId: "user_1",
+              organizationId: "org_1",
+            },
+            nodeToken: mintedToken,
+          }),
+          { status: 201, headers: { "content-type": "application/json" } },
+        ),
+    };
+
+    let pairOut = "";
+    const pairExit = await nodeCommand(["pair", "my-pc", "--config", configPath], {
+      ...boundary,
+      stdout: (t) => {
+        pairOut += t;
+      },
+    });
+    expect(pairExit).toBe(0);
+    expect(pairOut).toContain("my-pc");
+    expect(pairOut).not.toContain(mintedToken);
+
+    let statusOut = "";
+    const statusExit = await nodeCommand(["status", "--json", "--config", configPath], {
+      ...boundary,
+      stdout: (t) => {
+        statusOut += t;
+      },
+    });
+    expect(statusExit).toBe(0);
+    const parsedStatus: unknown = JSON.parse(statusOut);
+    expect(parsedStatus).toMatchObject({
+      local: { nodeId: "node_live" },
+      remote: { status: "online" },
+    });
+    expect(statusOut).not.toContain(mintedToken);
+
+    let revokeOut = "";
+    const revokeExit = await nodeCommand(["revoke", "--config", configPath], {
+      ...boundary,
+      stdout: (t) => {
+        revokeOut += t;
+      },
+    });
+    expect(revokeExit).toBe(0);
+    expect(revokeOut).toContain("revoked my-pc");
+    expect(fs.existsSync(configPath)).toBe(false);
+    expect(apiCalls).toEqual(["POST /nodes/pairings", "GET /nodes", "DELETE /nodes/node_live"]);
+  });
+});

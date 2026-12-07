@@ -12,6 +12,7 @@ export type SettingsPageId =
   | "a-profile"
   | "a-logins"
   | "a-devices"
+  | "a-compute"
   | "a-dotfiles"
   | "a-mcp"
   | "a-notifications"
@@ -77,6 +78,7 @@ export const SETTINGS_PAGES: ReadonlyArray<SettingsPage> = [
   entry("a-profile", "account", "Profile", "profile"),
   entry("a-logins", "account", "Agent logins and Git", "agent-logins"),
   entry("a-devices", "account", "Devices and access keys", "devices"),
+  entry("a-compute", "account", "Compute", "compute"),
   entry("a-dotfiles", "account", "Dotfiles", "dotfiles"),
   entry("a-mcp", "account", "MCP servers", "mcp-servers"),
   entry("a-notifications", "account", "Notifications", "notifications"),

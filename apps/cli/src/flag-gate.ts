@@ -59,6 +59,7 @@ export const GROUP_DEFAULTS: ReadonlyArray<readonly [ReadonlyArray<string>, stri
   [["folder"], "folder list"],
   [["access-keys"], "access-keys list"],
   [["boat"], "boat status"],
+  [["node"], "node status"],
   [["resource"], "resource list"],
   [["operator", "org"], "operator org list"],
 ];

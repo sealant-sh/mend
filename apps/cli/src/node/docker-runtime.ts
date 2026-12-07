@@ -1,0 +1,1656 @@
+import { spawn } from "node:child_process";
+import * as crypto from "node:crypto";
+import * as fs from "node:fs";
+import * as net from "node:net";
+import * as os from "node:os";
+import * as path from "node:path";
+
+import { Effect, Redacted, Schema, type Scope } from "effect";
+
+import {
+  type NodeCapabilitiesPayload,
+  type NodeEventPayload,
+  NodeImageManifestPayload,
+} from "./protocol.ts";
+
+const STRICT_SHA256_RE = /^sha256:[a-f0-9]{64}$/;
+const CONTROL_SCOPE_LABEL = "sealant.control.scope";
+const STOP_GRACE_LABEL = "sealant.stop.grace";
+const NODE_MANAGED_LABEL = "mend.node.managed";
+const NODE_ID_LABEL = "mend.node.node_id";
+const NODE_RUN_ID_LABEL = "mend.node.run_id";
+const NODE_WORKSPACE_ID_LABEL = "mend.node.workspace_id";
+const RECOVERY_MARKER_NAME = ".sealantd-recovery";
+const SEALANTD_EXIT_NOTHING_TO_SAVE = 74;
+
+const DEFAULT_STOP_GRACE_SECONDS = 30;
+const CAPTURE_STOP_GRACE_SECONDS = 120;
+const CONTAINER_STOP_TIMEOUT_SECONDS = 30;
+const DEFAULT_READINESS_TIMEOUT_MS = 120_000;
+const READINESS_POLL_INTERVAL_MS = 200;
+const DAEMON_SHUTDOWN_GRACE_MS = 10_000;
+const MAX_IMAGE_PULL_ATTEMPTS = 3;
+
+const HARNESS_LAUNCH_COMMANDS: Readonly<Record<string, string>> = {
+  opencode: "opencode",
+  codex: "codex",
+  "claude-code": "claude",
+  pi: "pi",
+  antigravity: "agy",
+};
+
+const CAPTURE_SOURCE_ONLY_ENV: ReadonlySet<string> = new Set(["SEALANT_CAPTURE_OWNER_MAP"]);
+
+export class NodeRuntimeError extends Schema.TaggedError<NodeRuntimeError>()("NodeRuntimeError", {
+  code: Schema.NonEmptyString,
+  message: Schema.String,
+}) {}
+
+export interface CommandResult {
+  readonly stdout: string;
+  readonly stderr: string;
+  readonly exitCode: number;
+}
+
+export interface CommandOptions {
+  readonly input?: string;
+  readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
+}
+
+export type CommandRunner = (
+  command: string,
+  args: ReadonlyArray<string>,
+  options?: CommandOptions,
+) => Promise<CommandResult>;
+
+export interface ImagePullClient {
+  readonly serverUrl: string;
+  readonly nodeToken: Redacted.Redacted;
+  readonly fetchImpl?: typeof fetch;
+}
+
+export interface DockerNodeRuntimeOptions {
+  readonly nodeId: string;
+  readonly stateDir: string;
+  readonly agentVersion: string;
+  readonly commandRunner?: CommandRunner;
+  readonly imagePull?: ImagePullClient;
+  readonly readinessTimeoutMs?: number;
+  readonly containerNamePrefix?: string;
+  readonly rewriteLoopbackToHostGateway?: boolean;
+}
+
+export interface DockerNodeRuntime {
+  readonly probeCapabilities: () => Effect.Effect<NodeCapabilitiesPayload>;
+  readonly handleRpc: (
+    method: string,
+    params: Readonly<Record<string, unknown>> | undefined,
+  ) => Effect.Effect<unknown, NodeRuntimeError>;
+  readonly openControlSocket: (
+    resourceId: string,
+  ) => Effect.Effect<net.Socket, NodeRuntimeError, Scope.Scope>;
+  readonly openForwardSocket: (input: {
+    readonly resourceId: string;
+    readonly port: number;
+    readonly host?: string;
+    readonly protocol: "tcp" | "udp";
+  }) => Effect.Effect<net.Socket, NodeRuntimeError, Scope.Scope>;
+  readonly watchExits: (
+    onExit: (event: Extract<NodeEventPayload, { readonly type: "runtime-exit" }>) => void,
+  ) => Effect.Effect<void, never, Scope.Scope>;
+  readonly stopAllManagedContainers: () => Effect.Effect<void>;
+}
+
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  typeof value === "object" && value !== null && !Array.isArray(value);
+
+const asString = (value: unknown): string | undefined =>
+  typeof value === "string" && value.length > 0 ? value : undefined;
+
+const asStringRecord = (value: unknown): Readonly<Record<string, string>> => {
+  if (!isRecord(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+};
+
+const normalizeToken = (value: string): string =>
+  value
+    .toLowerCase()
+    .replace(/[^a-z0-9_.-]+/g, "-")
+    .replace(/^-+/, "")
+    .replace(/-+$/, "")
+    .slice(0, 48);
+
+const buildContainerName = (prefix: string, runId: string | undefined): string => {
+  if (runId !== undefined) {
+    const token = normalizeToken(runId) || "run";
+    return `${prefix}-${token}`;
+  }
+  return `${prefix}-${crypto.randomBytes(6).toString("hex")}`;
+};
+
+const isNoSuchContainer = (message: string): boolean =>
+  /no such container|no such object|not found/i.test(message);
+
+const isNoSuchImage = (message: string): boolean =>
+  /no such image|no such object|not found/i.test(message);
+
+const ensurePrivateDir = (dirPath: string): void => {
+  fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
+  const stat = fs.lstatSync(dirPath);
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Refusing to use non-directory or symbolic link path '${dirPath}'.`,
+    });
+  }
+  fs.chmodSync(dirPath, 0o700);
+};
+
+/** Default child_process command runner (never invokes a shell). */
+export const defaultCommandRunner: CommandRunner = (command, args, options = {}) =>
+  new Promise<CommandResult>((resolve, reject) => {
+    const child = spawn(command, [...args], {
+      stdio: [options.input !== undefined ? "pipe" : "ignore", "pipe", "pipe"],
+      shell: false,
+    });
+    const stdoutChunks: Array<Buffer> = [];
+    const stderrChunks: Array<Buffer> = [];
+    let settled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+
+    const cleanup = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+      options.signal?.removeEventListener("abort", onAbort);
+    };
+
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(error);
+    };
+
+    const onAbort = () => {
+      if (!child.killed && child.exitCode === null) child.kill("SIGKILL");
+      fail(new Error(`Command '${command}' aborted.`));
+    };
+
+    if (options.signal !== undefined) {
+      if (options.signal.aborted) {
+        onAbort();
+        return;
+      }
+      options.signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    if (options.timeoutMs !== undefined && options.timeoutMs > 0) {
+      timer = setTimeout(() => {
+        if (!child.killed && child.exitCode === null) child.kill("SIGKILL");
+        fail(
+          new Error(
+            `Command '${command} ${args[0] ?? ""}' timed out after ${options.timeoutMs}ms.`,
+          ),
+        );
+      }, options.timeoutMs);
+    }
+
+    child.stdout?.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr?.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.stdout?.on("error", () => {});
+    child.stderr?.on("error", () => {});
+    child.stdin?.on("error", () => {});
+
+    child.once("error", (error) => fail(error));
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8");
+      const exitCode = code ?? 1;
+      if (exitCode !== 0) {
+        reject(
+          new Error(
+            stderr.trim().length > 0
+              ? stderr.trim()
+              : `${command} ${args[0] ?? ""} exited with status ${exitCode}`,
+          ),
+        );
+        return;
+      }
+      resolve({ stdout, stderr, exitCode });
+    });
+
+    if (options.input !== undefined && child.stdin !== null) {
+      child.stdin.end(options.input, "utf8");
+    }
+  });
+
+const shutdownFinalDeadlineMs = (stopGraceMs: number): number | undefined => {
+  const margin = Math.min(60_000, Math.max(5_000, Math.floor(stopGraceMs / 10)));
+  const deadline = stopGraceMs - margin;
+  return deadline < DAEMON_SHUTDOWN_GRACE_MS ? undefined : deadline;
+};
+
+const encodeCaptureOwnerMap = (ownerMap: unknown): string => {
+  if (!isRecord(ownerMap)) return "";
+  const gid = ownerMap["gid"];
+  const worktreeUid = ownerMap["worktreeUid"];
+  const rawPeople = ownerMap["people"];
+  if (typeof gid !== "number" || typeof worktreeUid !== "number" || !Array.isArray(rawPeople)) {
+    return "";
+  }
+  const entries: Array<readonly [string, number]> = [];
+  for (const person of rawPeople) {
+    if (isRecord(person) && typeof person["id"] === "string" && typeof person["uid"] === "number") {
+      entries.push([person["id"], person["uid"]] as const);
+    }
+  }
+  entries.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
+  const people = Object.fromEntries(entries);
+  return JSON.stringify({ gid, worktree: worktreeUid, people });
+};
+
+/** Rewrite loopback URLs to `host.docker.internal` so a Linux bridge container can reach a local host server. */
+export const rewriteContainerLoopbackUrl = (rawUrl: string): string => {
+  try {
+    const parsed = new URL(rawUrl);
+    if (
+      parsed.hostname === "127.0.0.1" ||
+      parsed.hostname === "localhost" ||
+      parsed.hostname === "[::1]"
+    ) {
+      parsed.hostname = "host.docker.internal";
+      return parsed.toString().replace(/\/$/, rawUrl.endsWith("/") ? "/" : "");
+    }
+    return rawUrl;
+  } catch {
+    return rawUrl;
+  }
+};
+
+const normalizeArch = (arch: string): string => {
+  if (arch === "x64" || arch === "x86_64") return "amd64";
+  if (arch === "aarch64") return "arm64";
+  return arch;
+};
+
+const parseLoadedImageRef = (stdout: string): string | undefined => {
+  for (const line of stdout.split(/\r?\n/)) {
+    const named = /^Loaded image:\s+(.+)$/i.exec(line.trim());
+    if (named?.[1] !== undefined && named[1].trim().length > 0) return named[1].trim();
+    const byId = /^Loaded image ID:\s+(sha256:[a-f0-9]{64})$/i.exec(line.trim());
+    if (byId?.[1] !== undefined) return byId[1];
+  }
+  return undefined;
+};
+
+const pipeStreamToDockerLoad = async (
+  body: ReadableStream<Uint8Array>,
+  signal?: AbortSignal,
+): Promise<string> =>
+  new Promise<string>((resolve, reject) => {
+    const child = spawn("docker", ["image", "load"], {
+      stdio: ["pipe", "pipe", "pipe"],
+      shell: false,
+    });
+    const stdoutChunks: Array<Buffer> = [];
+    const stderrChunks: Array<Buffer> = [];
+    const reader = body.getReader();
+    let settled = false;
+
+    const cleanup = () => {
+      signal?.removeEventListener("abort", onAbort);
+    };
+
+    const fail = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (!child.killed && child.exitCode === null) child.kill("SIGKILL");
+      reject(error);
+    };
+
+    const onAbort = () => fail(new Error("Image load aborted."));
+    if (signal !== undefined) {
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener("abort", onAbort, { once: true });
+    }
+
+    child.stdout.on("data", (chunk: Buffer) => stdoutChunks.push(chunk));
+    child.stderr.on("data", (chunk: Buffer) => stderrChunks.push(chunk));
+    child.stdout.on("error", () => {});
+    child.stderr.on("error", () => {});
+    child.stdin.on("error", () => {});
+    child.once("error", (error) => fail(error));
+    child.once("close", (code) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      const stdout = Buffer.concat(stdoutChunks).toString("utf8");
+      const stderr = Buffer.concat(stderrChunks).toString("utf8").trim();
+      if ((code ?? 1) !== 0) {
+        reject(new Error(stderr || `docker image load exited with status ${String(code)}`));
+        return;
+      }
+      resolve(stdout);
+    });
+
+    void (async () => {
+      try {
+        for (;;) {
+          const next = await reader.read();
+          if (next.done) break;
+          if (settled) return;
+          if (!child.stdin.write(next.value)) {
+            await new Promise<void>((res, rej) => {
+              const onDrain = () => {
+                child.stdin.off("error", onErr);
+                child.stdin.off("close", onErr);
+                res();
+              };
+              const onErr = (err?: Error) => {
+                child.stdin.off("drain", onDrain);
+                rej(err ?? new Error("docker image load stdin closed early."));
+              };
+              child.stdin.once("drain", onDrain);
+              child.stdin.once("error", onErr);
+              child.stdin.once("close", onErr);
+            });
+          }
+        }
+        if (!settled) child.stdin.end();
+      } catch (error) {
+        const err = error instanceof Error ? error : new Error(String(error));
+        await reader.cancel(err).catch(() => undefined);
+        fail(err);
+      }
+    })();
+  });
+
+const canConnectUnixSocket = (socketPath: string): Promise<boolean> =>
+  new Promise((resolve) => {
+    const sock = net.createConnection(socketPath);
+    let settled = false;
+    const finish = (ok: boolean) => {
+      if (settled) return;
+      settled = true;
+      sock.destroy();
+      resolve(ok);
+    };
+    sock.once("connect", () => finish(true));
+    sock.once("error", () => finish(false));
+    sock.setTimeout(READINESS_POLL_INTERVAL_MS, () => finish(false));
+  });
+
+const sleepMs = (ms: number, signal?: AbortSignal): Promise<void> =>
+  new Promise((resolve, reject) => {
+    if (signal?.aborted) {
+      reject(new Error("Aborted"));
+      return;
+    }
+    const timer = setTimeout(() => {
+      signal?.removeEventListener("abort", onAbort);
+      resolve();
+    }, ms);
+    const onAbort = () => {
+      clearTimeout(timer);
+      reject(new Error("Aborted"));
+    };
+    signal?.addEventListener("abort", onAbort, { once: true });
+  });
+
+/** Build a shell script to write one plain credential file (stdin carries base64 bytes, never argv). */
+const buildPlainCredentialFileScript = (filePath: string, mode: string): string => {
+  if (!/^[A-Za-z0-9_$/.-]+$/.test(filePath)) {
+    throw new NodeRuntimeError({
+      code: "credential-file-injection-failed",
+      message: `Credential file path '${filePath}' contains disallowed characters.`,
+    });
+  }
+  if (!/^[0-7]{3,4}$/.test(mode)) {
+    throw new NodeRuntimeError({
+      code: "credential-file-injection-failed",
+      message: `Credential file mode '${mode}' is not a valid octal mode.`,
+    });
+  }
+  return `umask 077 && mkdir -p "$(dirname "${filePath}")" && base64 -d > "${filePath}" && chmod ${mode} "${filePath}"`;
+};
+
+const HOME_PROVIDER_FILES: Readonly<Record<string, string>> = {
+  claude: ".claude/.credentials.json",
+  codex: ".codex/auth.json",
+  github: ".config/gh/hosts.yml",
+  antigravity: ".gemini/antigravity-cli/antigravity-oauth-token",
+  pi: ".pi/agent/auth.json",
+  opencode: ".local/share/opencode/auth.json",
+};
+
+/**
+ * Create a local Docker runtime executor implementing the node side of Sealant's
+ * `PairedNodeRuntimeAdapter` RPC, control/forward stream, and exit-watch contracts.
+ */
+export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): DockerNodeRuntime => {
+  const runner = options.commandRunner ?? defaultCommandRunner;
+  const readinessTimeoutMs = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
+  const prefix = options.containerNamePrefix ?? "mend-node";
+  const rewriteLoopback = options.rewriteLoopbackToHostGateway ?? true;
+  const controlsRoot = path.join(options.stateDir, "controls");
+  const secretsRoot = path.join(options.stateDir, "secrets");
+  const controlScopeByContainer = new Map<string, string>();
+  const containerNameByContainer = new Map<string, string>();
+
+  const readContainerLogs = async (containerId: string): Promise<string | undefined> => {
+    try {
+      const res = await runner("docker", ["logs", "--tail", "200", containerId], {
+        timeoutMs: 10_000,
+      });
+      const combined = [res.stdout, res.stderr]
+        .filter((s) => s.trim().length > 0)
+        .join("\n")
+        .trim();
+      return combined.length === 0 ? undefined : combined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const inspectContainerState = async (
+    containerId: string,
+  ): Promise<{
+    readonly status: string;
+    readonly running: boolean;
+    readonly exitCode: number;
+    readonly error: string;
+  }> => {
+    const res = await runner("docker", ["inspect", "--format", "{{json .State}}", containerId], {
+      timeoutMs: 10_000,
+    });
+    const parsed: unknown = JSON.parse(res.stdout.trim());
+    if (!isRecord(parsed)) {
+      throw new NodeRuntimeError({
+        code: "adapter-unavailable",
+        message: `Docker inspect returned an unexpected state shape for '${containerId}'.`,
+      });
+    }
+    const status = parsed["Status"];
+    const running = parsed["Running"];
+    const exitCode = parsed["ExitCode"];
+    const error = parsed["Error"];
+    if (
+      typeof status !== "string" ||
+      typeof running !== "boolean" ||
+      typeof exitCode !== "number"
+    ) {
+      throw new NodeRuntimeError({
+        code: "adapter-unavailable",
+        message: `Docker inspect returned incomplete state for '${containerId}'.`,
+      });
+    }
+    return {
+      status,
+      running,
+      exitCode,
+      error: typeof error === "string" ? error : "",
+    };
+  };
+
+  const readCachedImageDigests = async (): Promise<ReadonlyArray<string>> => {
+    try {
+      const res = await runner(
+        "docker",
+        ["images", "--digests", "--no-trunc", "--format", "{{.ID}}\t{{.Digest}}"],
+        { timeoutMs: 10_000 },
+      );
+      const digests = new Set<string>();
+      for (const line of res.stdout.split(/\r?\n/)) {
+        for (const part of line.split("\t")) {
+          const trimmed = part.trim();
+          if (STRICT_SHA256_RE.test(trimmed)) digests.add(trimmed);
+        }
+      }
+      return Array.from(digests);
+    } catch {
+      return [];
+    }
+  };
+
+  const diskFreeBytes = (): number => {
+    try {
+      fs.mkdirSync(options.stateDir, { recursive: true, mode: 0o700 });
+      const stats = fs.statfsSync(options.stateDir);
+      return Math.max(0, Math.floor(stats.bavail * stats.bsize));
+    } catch {
+      return 0;
+    }
+  };
+
+  const probeCapabilities = (): Effect.Effect<NodeCapabilitiesPayload> =>
+    Effect.tryPromise({
+      try: async (): Promise<NodeCapabilitiesPayload> => {
+        let dockerReachable = false;
+        let dockerOs: string | undefined;
+        let dockerArch: string | undefined;
+        let dockerCpus: number | undefined;
+        let dockerMem: number | undefined;
+        try {
+          const info = await runner(
+            "docker",
+            ["info", "--format", "{{.OSType}}\t{{.Architecture}}\t{{.NCPU}}\t{{.MemTotal}}"],
+            { timeoutMs: 10_000 },
+          );
+          const [osType, arch, cpusRaw, memRaw] = info.stdout.trim().split("\t");
+          dockerReachable = true;
+          dockerOs = osType?.trim() || undefined;
+          dockerArch = arch?.trim() || undefined;
+          const cpus = Number(cpusRaw);
+          if (Number.isInteger(cpus) && cpus >= 1) dockerCpus = cpus;
+          const mem = Number(memRaw);
+          if (Number.isFinite(mem) && mem >= 0) dockerMem = Math.floor(mem);
+        } catch {
+          dockerReachable = false;
+        }
+        const cachedImageDigests = dockerReachable ? await readCachedImageDigests() : [];
+        return {
+          runtimes: dockerReachable ? ["docker"] : [],
+          os: dockerOs ?? os.platform(),
+          arch: normalizeArch(dockerArch ?? os.arch()),
+          cpuCount: dockerCpus ?? Math.max(1, os.cpus().length),
+          memoryBytes: dockerMem ?? Math.max(0, Math.floor(os.totalmem())),
+          diskFreeBytes: diskFreeBytes(),
+          cachedImageDigests,
+          nodeAgentVersion: options.agentVersion,
+        };
+      },
+      catch: () =>
+        ({
+          runtimes: [],
+          os: os.platform(),
+          arch: normalizeArch(os.arch()),
+          cpuCount: Math.max(1, os.cpus().length),
+          memoryBytes: Math.max(0, Math.floor(os.totalmem())),
+          diskFreeBytes: diskFreeBytes(),
+          cachedImageDigests: [],
+          nodeAgentVersion: options.agentVersion,
+        }) satisfies NodeCapabilitiesPayload,
+    }).pipe(Effect.catch((fallback) => Effect.succeed(fallback)));
+
+  const hasLocalImage = async (ref: string): Promise<boolean> => {
+    try {
+      await runner("docker", ["image", "inspect", "--format", "{{.Id}}", "--", ref], {
+        timeoutMs: 10_000,
+      });
+      return true;
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (isNoSuchImage(msg)) return false;
+      throw error;
+    }
+  };
+
+  const pullImageFromMendProxy = async (
+    digest: string,
+    pullClient: ImagePullClient,
+  ): Promise<string | null> => {
+    const fetchFn = pullClient.fetchImpl ?? fetch;
+    const base = pullClient.serverUrl.replace(/\/+$/, "");
+    const authHeader = `Bearer ${Redacted.value(pullClient.nodeToken)}`;
+    const manifestUrl = `${base}/api/nodes/images/${encodeURIComponent(digest)}/manifest`;
+    const archiveUrl = `${base}/api/nodes/images/${encodeURIComponent(digest)}/archive`;
+
+    const manifestRes = await fetchFn(manifestUrl, {
+      method: "GET",
+      headers: { authorization: authHeader },
+      signal: AbortSignal.timeout(30_000),
+    });
+    if (manifestRes.status === 404) return null;
+    if (manifestRes.status === 401 || manifestRes.status === 403) {
+      throw new NodeRuntimeError({
+        code: "image-pull-unauthorized",
+        message: `Node was refused access to image '${digest}' (HTTP ${manifestRes.status}).`,
+      });
+    }
+    if (!manifestRes.ok) {
+      throw new NodeRuntimeError({
+        code: "image-pull-failed",
+        message: `Image manifest lookup for '${digest}' failed with HTTP ${manifestRes.status}.`,
+      });
+    }
+    const manifestJson: unknown = await manifestRes.json();
+    const decodedManifest = Schema.decodeUnknownResult(NodeImageManifestPayload)(manifestJson);
+    if (decodedManifest._tag === "Success") {
+      const localArch = normalizeArch(os.arch());
+      const imageArch = normalizeArch(decodedManifest.success.architecture);
+      if (imageArch !== "unknown" && imageArch !== "" && imageArch !== localArch) {
+        throw new NodeRuntimeError({
+          code: "image-arch-mismatch",
+          message: `Workspace image '${digest}' is built for ${imageArch}, but this computer is ${localArch}.`,
+        });
+      }
+    }
+
+    for (let attempt = 1; attempt <= MAX_IMAGE_PULL_ATTEMPTS; attempt += 1) {
+      const archiveRes = await fetchFn(archiveUrl, {
+        method: "GET",
+        headers: { authorization: authHeader },
+      });
+      if (archiveRes.status === 503 && attempt < MAX_IMAGE_PULL_ATTEMPTS) {
+        const retryAfter = Number(archiveRes.headers.get("retry-after"));
+        const delayMs =
+          Number.isFinite(retryAfter) && retryAfter > 0 ? Math.min(retryAfter, 15) * 1000 : 2000;
+        await sleepMs(delayMs);
+        continue;
+      }
+      if (!archiveRes.ok || archiveRes.body === null) {
+        throw new NodeRuntimeError({
+          code: "image-pull-failed",
+          message: `Image archive download for '${digest}' failed with HTTP ${archiveRes.status}.`,
+        });
+      }
+      const loadStdout = await pipeStreamToDockerLoad(archiveRes.body);
+      const loaded = parseLoadedImageRef(loadStdout);
+      if (loaded !== undefined && (await hasLocalImage(loaded))) {
+        return loaded;
+      }
+      if (await hasLocalImage(digest)) {
+        return digest;
+      }
+      throw new NodeRuntimeError({
+        code: "image-pull-failed",
+        message: `Loaded image archive for '${digest}', but Docker could not inspect the loaded image.`,
+      });
+    }
+    throw new NodeRuntimeError({
+      code: "image-pull-busy",
+      message: `Server image proxy stayed busy while pulling '${digest}'.`,
+    });
+  };
+
+  const ensureImageAvailable = async (publication: Record<string, unknown>): Promise<string> => {
+    const image = isRecord(publication["image"]) ? publication["image"] : undefined;
+    if (image === undefined) {
+      throw new NodeRuntimeError({
+        code: "invalid-launch",
+        message: "Launch publication is missing image metadata.",
+      });
+    }
+    const digestReference = asString(image["digestReference"]);
+    const digest = asString(image["digest"]);
+    const repository = asString(image["repository"]);
+    const tag = asString(image["tag"]);
+    const tagRef =
+      repository !== undefined && tag !== undefined ? `${repository}:${tag}` : undefined;
+
+    for (const candidate of [digestReference, digest, tagRef]) {
+      if (candidate !== undefined && (await hasLocalImage(candidate))) {
+        return candidate;
+      }
+    }
+
+    const strictDigest =
+      digest !== undefined && STRICT_SHA256_RE.test(digest)
+        ? digest
+        : digestReference !== undefined && digestReference.includes("@sha256:")
+          ? digestReference.slice(digestReference.indexOf("@") + 1)
+          : undefined;
+
+    if (
+      strictDigest !== undefined &&
+      STRICT_SHA256_RE.test(strictDigest) &&
+      options.imagePull !== undefined
+    ) {
+      const pulled = await pullImageFromMendProxy(strictDigest, options.imagePull);
+      if (pulled !== null) return pulled;
+    }
+
+    const fallbackRef = digestReference ?? tagRef;
+    if (fallbackRef !== undefined) {
+      try {
+        await runner("docker", ["pull", "--", fallbackRef], { timeoutMs: 300_000 });
+        return fallbackRef;
+      } catch (error) {
+        throw new NodeRuntimeError({
+          code: "image-pull-failed",
+          message: `Could not pull workspace image '${fallbackRef}': ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+    }
+
+    throw new NodeRuntimeError({
+      code: "image-pull-failed",
+      message: "Launch publication did not include a pullable image reference or digest.",
+    });
+  };
+
+  const stageSecretEnvFile = (
+    containerName: string,
+    secretEnv: Readonly<Record<string, string>>,
+  ): string | undefined => {
+    if (Object.keys(secretEnv).length === 0) return undefined;
+    ensurePrivateDir(secretsRoot);
+    const secretDir = path.join(secretsRoot, containerName);
+    ensurePrivateDir(secretDir);
+    const filePath = path.join(secretDir, "env.json");
+    if (fs.existsSync(filePath)) {
+      const stat = fs.lstatSync(filePath);
+      if (stat.isSymbolicLink() || !stat.isFile()) {
+        throw new NodeRuntimeError({
+          code: "adapter-unavailable",
+          message: `Refusing to overwrite non-regular secret file '${filePath}'.`,
+        });
+      }
+    }
+    const tmpPath = path.join(secretDir, `.env.${crypto.randomBytes(6).toString("hex")}.tmp`);
+    try {
+      fs.writeFileSync(tmpPath, JSON.stringify(secretEnv), {
+        encoding: "utf8",
+        mode: 0o600,
+        flag: "wx",
+      });
+      fs.chmodSync(tmpPath, 0o600);
+      fs.renameSync(tmpPath, filePath);
+      fs.chmodSync(filePath, 0o600);
+    } catch (error) {
+      fs.rmSync(tmpPath, { force: true });
+      throw error;
+    }
+    return secretDir;
+  };
+
+  const cleanupSecretDir = (containerName: string | undefined): void => {
+    if (containerName === undefined) return;
+    const secretDir = path.join(secretsRoot, containerName);
+    try {
+      fs.rmSync(secretDir, { recursive: true, force: true });
+    } catch {
+      // Ignore best-effort secret dir cleanup failure on already-missing dir.
+    }
+  };
+
+  const resolveControlScope = async (resourceId: string): Promise<string | undefined> => {
+    const cached = controlScopeByContainer.get(resourceId);
+    if (cached !== undefined) return cached;
+    try {
+      const res = await runner(
+        "docker",
+        [
+          "inspect",
+          "--format",
+          `{{index .Config.Labels "${CONTROL_SCOPE_LABEL}"}}|{{.Name}}`,
+          resourceId,
+        ],
+        { timeoutMs: 10_000 },
+      );
+      const [label, rawName] = res.stdout.trim().split("|");
+      const name = rawName?.replace(/^\//, "").trim();
+      const scope =
+        label !== undefined && label.trim().length > 0 && label.trim() !== "<no value>"
+          ? label.trim()
+          : name;
+      if (scope !== undefined && scope.length > 0) {
+        controlScopeByContainer.set(resourceId, scope);
+        if (name !== undefined && name.length > 0) containerNameByContainer.set(resourceId, name);
+        return scope;
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const awaitControlSocketReady = async (
+    containerId: string,
+    containerName: string,
+    controlScope: string,
+  ): Promise<void> => {
+    const socketPath = path.join(controlsRoot, controlScope, "control.sock");
+    const deadline = Date.now() + readinessTimeoutMs;
+    for (;;) {
+      if (await canConnectUnixSocket(socketPath)) return;
+      const state = await inspectContainerState(containerId).catch(() => undefined);
+      if (state !== undefined && !state.running) {
+        const logs = await readContainerLogs(containerId);
+        throw new NodeRuntimeError({
+          code: "adapter-unavailable",
+          message: `Workspace container '${containerName}' exited during boot (status: ${state.status}, exitCode: ${state.exitCode}).${logs === undefined ? "" : ` Logs:\n${logs}`}`,
+        });
+      }
+      if (Date.now() > deadline) {
+        const logs = await readContainerLogs(containerId);
+        throw new NodeRuntimeError({
+          code: "adapter-unavailable",
+          message: `Workspace container '${containerName}' control socket did not become ready within ${readinessTimeoutMs}ms.${logs === undefined ? "" : ` Logs:\n${logs}`}`,
+        });
+      }
+      await sleepMs(READINESS_POLL_INTERVAL_MS);
+    }
+  };
+
+  const injectCredentialFiles = async (
+    containerId: string,
+    containerName: string,
+    rawFiles: unknown,
+  ): Promise<void> => {
+    if (!Array.isArray(rawFiles) || rawFiles.length === 0) return;
+    for (const entry of rawFiles) {
+      if (!isRecord(entry)) continue;
+      const filePath = asString(entry["path"]);
+      const contentBase64 =
+        typeof entry["contentBase64"] === "string" ? entry["contentBase64"] : undefined;
+      const mode = asString(entry["mode"]) ?? "0600";
+      if (filePath === undefined || contentBase64 === undefined) continue;
+      const home = isRecord(entry["home"]) ? entry["home"] : undefined;
+      if (home !== undefined) {
+        const providers = Array.isArray(home["providers"])
+          ? home["providers"].filter((p): p is string => typeof p === "string")
+          : [];
+        const uid = typeof home["uid"] === "number" ? home["uid"] : 0;
+        const gid = typeof home["gid"] === "number" ? home["gid"] : 0;
+        const lines = Buffer.from(contentBase64, "base64").toString("utf8").split("\n");
+        for (let i = 0; i < providers.length; i += 1) {
+          const provider = providers[i];
+          const rel = provider === undefined ? undefined : HOME_PROVIDER_FILES[provider];
+          const lineBase64 = lines[i];
+          if (rel === undefined || lineBase64 === undefined || lineBase64.length === 0) continue;
+          const target = path.posix.join(filePath, rel);
+          const script =
+            uid > 0
+              ? `umask 077 && mkdir -p "${filePath}" "$(dirname "${target}")" && base64 -d > "${target}" && chmod 600 "${target}" && chown -R ${uid}:${gid} "${filePath}"`
+              : buildPlainCredentialFileScript(target, "0600");
+          await runner("docker", ["exec", "-i", containerId, "sh", "-c", script], {
+            input: lineBase64,
+            timeoutMs: 15_000,
+          });
+        }
+        continue;
+      }
+      try {
+        const script = buildPlainCredentialFileScript(filePath, mode);
+        await runner("docker", ["exec", "-i", containerId, "sh", "-c", script], {
+          input: contentBase64,
+          timeoutMs: 15_000,
+        });
+      } catch (error) {
+        throw new NodeRuntimeError({
+          code: "credential-file-injection-failed",
+          message: `Failed to write credential file '${filePath}' into '${containerName}': ${error instanceof Error ? error.message : String(error)}`,
+        });
+      }
+    }
+  };
+
+  const handleLaunch = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
+    const requestedRuntime = asString(params["runtime"]);
+    const blueprint = isRecord(params["blueprint"]) ? params["blueprint"] : undefined;
+    const publication = isRecord(params["publication"]) ? params["publication"] : undefined;
+    if (blueprint === undefined || publication === undefined) {
+      throw new NodeRuntimeError({
+        code: "invalid-launch",
+        message: "Paired node launch requires blueprint and publication.",
+      });
+    }
+    const networkPolicy = isRecord(blueprint["networkPolicy"])
+      ? blueprint["networkPolicy"]
+      : undefined;
+    if (requestedRuntime === "host-vm" || networkPolicy?.["requireVmIsolation"] === true) {
+      throw new NodeRuntimeError({
+        code: "unsupported-runtime",
+        message:
+          "This computer advertises Docker only and refuses to downgrade host-vm isolation to Docker.",
+      });
+    }
+    const sources = isRecord(blueprint["sources"]) ? blueprint["sources"] : undefined;
+    const workspaceSource = isRecord(sources?.["workspace"]) ? sources["workspace"] : undefined;
+    const extraMounts = Array.isArray(sources?.["mounts"]) ? sources["mounts"] : [];
+    const sourceKind = asString(workspaceSource?.["kind"]);
+    if (sourceKind === "mount" || sourceKind === "standby" || extraMounts.length > 0) {
+      throw new NodeRuntimeError({
+        code: "runtime-requirement-unsupported",
+        message: "A paired node workspace cannot bind directories from the control-plane server.",
+      });
+    }
+
+    const runtimeCfg = isRecord(blueprint["runtime"]) ? blueprint["runtime"] : {};
+    const workingDirectory = asString(runtimeCfg["workingDirectory"]) ?? "/workspace";
+    const ociRuntime = asString(runtimeCfg["ociRuntime"]) ?? "runc";
+    const runId = asString(params["runId"]);
+    const workspaceId = asString(params["workspaceId"]);
+    const launchId = asString(params["launchId"]);
+    const containerName = buildContainerName(prefix, runId);
+    const controlScope = containerName;
+    const holdsCaptures = sourceKind === "capture";
+    const plannedStopGrace = holdsCaptures
+      ? CAPTURE_STOP_GRACE_SECONDS
+      : DEFAULT_STOP_GRACE_SECONDS;
+
+    const imageRef = await ensureImageAvailable(publication);
+    ensurePrivateDir(controlsRoot);
+    const controlDir = path.join(controlsRoot, controlScope);
+    ensurePrivateDir(controlDir);
+
+    const secretEnv = asStringRecord(params["secretEnv"]);
+    const secretDir = stageSecretEnvFile(containerName, secretEnv);
+
+    const dockerArgs: Array<string> = [
+      "run",
+      "-d",
+      "--name",
+      containerName,
+      "--label",
+      `${NODE_MANAGED_LABEL}=true`,
+      "--label",
+      `${NODE_ID_LABEL}=${options.nodeId}`,
+      ...(runId === undefined ? [] : ["--label", `${NODE_RUN_ID_LABEL}=${runId}`]),
+      ...(workspaceId === undefined
+        ? []
+        : ["--label", `${NODE_WORKSPACE_ID_LABEL}=${workspaceId}`]),
+      "--label",
+      `${CONTROL_SCOPE_LABEL}=${controlScope}`,
+      "--label",
+      `${STOP_GRACE_LABEL}=${String(plannedStopGrace)}`,
+      "--stop-timeout",
+      String(Math.min(CONTAINER_STOP_TIMEOUT_SECONDS, plannedStopGrace)),
+      "--add-host",
+      "host.docker.internal:host-gateway",
+      "-w",
+      workingDirectory,
+      "-v",
+      `${controlDir}:/run/sealant`,
+    ];
+
+    if (ociRuntime !== "runc") {
+      dockerArgs.push("--runtime", ociRuntime);
+    }
+
+    // Caller userEnv FIRST so platform-owned env emitted later always wins.
+    for (const [k, v] of Object.entries(asStringRecord(runtimeCfg["userEnv"]))) {
+      dockerArgs.push("-e", `${k}=${v}`);
+    }
+
+    if (secretDir !== undefined) {
+      dockerArgs.push(
+        "-v",
+        `${secretDir}:/run/sealant/secrets:ro`,
+        "-e",
+        "SEALANT_SECRET_ENV_FILE=/run/sealant/secrets/env.json",
+      );
+    }
+
+    const rewriteIfNeeded = (value: string): string =>
+      rewriteLoopback ? rewriteContainerLoopbackUrl(value) : value;
+
+    // Workspace source env (capture or git).
+    if (sourceKind === "capture" && workspaceSource !== undefined) {
+      const endpoint = asString(workspaceSource["endpoint"]);
+      if (endpoint === undefined) {
+        throw new NodeRuntimeError({
+          code: "invalid-launch",
+          message: "Capture workspace source is missing endpoint.",
+        });
+      }
+      dockerArgs.push(
+        "-e",
+        "SEALANT_WORKSPACE_SOURCE=capture",
+        "-e",
+        `SEALANT_CAPTURE_ENDPOINT=${rewriteIfNeeded(endpoint)}`,
+      );
+      if (launchId !== undefined) {
+        dockerArgs.push("-e", `SEALANT_CAPTURE_LAUNCH_ID=${launchId}`);
+      }
+      const worktreeId = asString(workspaceSource["worktreeId"]);
+      if (worktreeId !== undefined) {
+        dockerArgs.push("-e", `SEALANT_CAPTURE_WORKTREE_ID=${worktreeId}`);
+      }
+      const harnessHome = asString(workspaceSource["harnessHome"]);
+      if (harnessHome !== undefined) {
+        dockerArgs.push("-e", `SEALANT_CAPTURE_HARNESS_HOME=${harnessHome}`);
+      }
+      const transport = isRecord(workspaceSource["transport"])
+        ? workspaceSource["transport"]
+        : undefined;
+      if (transport?.["plaintext"] === true) {
+        dockerArgs.push("-e", "SEALANT_CAPTURE_ALLOW_PLAINTEXT=true");
+      }
+      const channelCaPem = asString(transport?.["channelCaPem"]);
+      if (channelCaPem !== undefined) {
+        dockerArgs.push("-e", `SEALANT_CAPTURE_CA_PEM=${channelCaPem}`);
+      }
+      const objectCaPem = asString(transport?.["objectCaPem"]);
+      if (objectCaPem !== undefined) {
+        dockerArgs.push("-e", `SEALANT_CAPTURE_OBJECT_CA_PEM=${objectCaPem}`);
+      }
+      const finalDeadline = shutdownFinalDeadlineMs(plannedStopGrace * 1000);
+      if (finalDeadline !== undefined) {
+        dockerArgs.push("-e", `SEALANT_SHUTDOWN_FINAL_DEADLINE_MS=${String(finalDeadline)}`);
+      }
+    } else if (sourceKind === "git" && workspaceSource !== undefined) {
+      const repoUrl = asString(workspaceSource["url"]);
+      if (repoUrl !== undefined) {
+        dockerArgs.push("-e", `SEALANT_WORKSPACE_REPO_URL=${repoUrl}`);
+      }
+      const repoRef = asString(workspaceSource["ref"]);
+      if (repoRef !== undefined) {
+        dockerArgs.push("-e", `SEALANT_WORKSPACE_REPO_REF=${repoRef}`);
+      }
+      const cloneAuth = isRecord(params["workspaceCloneAuth"])
+        ? params["workspaceCloneAuth"]
+        : undefined;
+      if (cloneAuth?.["type"] === "http-token") {
+        const username = asString(cloneAuth["username"]);
+        const token = asString(cloneAuth["token"]);
+        if (username !== undefined) {
+          dockerArgs.push("-e", `SEALANT_WORKSPACE_HTTP_USERNAME=${username}`);
+        }
+        if (token !== undefined) {
+          dockerArgs.push("-e", `SEALANT_WORKSPACE_HTTP_TOKEN=${token}`);
+        }
+      }
+    }
+
+    dockerArgs.push("-e", `SEALANT_OCI_RUNTIME=${ociRuntime}`);
+
+    const harness = isRecord(blueprint["harness"]) ? blueprint["harness"] : undefined;
+    const harnessId = asString(harness?.["id"]);
+    const launchCmd = harnessId === undefined ? undefined : HARNESS_LAUNCH_COMMANDS[harnessId];
+    if (harnessId !== undefined && launchCmd !== undefined) {
+      dockerArgs.push(
+        "-e",
+        `SEALANT_HARNESS_BANNER=Starting ${harnessId} workspace`,
+        "-e",
+        `SEALANT_HARNESS_LAUNCH_COMMAND=${launchCmd}`,
+      );
+    }
+
+    const captureHarnessHome =
+      sourceKind === "capture" ? asString(workspaceSource?.["harnessHome"]) : undefined;
+    for (const [k, v] of Object.entries(asStringRecord(runtimeCfg["env"]))) {
+      if (CAPTURE_SOURCE_ONLY_ENV.has(k)) continue;
+      if (captureHarnessHome !== undefined && k === "SEALANT_CAPTURE_HARNESS_HOME") continue;
+      const value = k === "MEND_SESSION_ENDPOINT" ? rewriteIfNeeded(v) : v;
+      dockerArgs.push("-e", `${k}=${value}`);
+    }
+
+    const telemetry = isRecord(params["telemetry"]) ? params["telemetry"] : undefined;
+    if (telemetry !== undefined) {
+      const telemetryEntries: ReadonlyArray<readonly [string, string | undefined]> = [
+        ["SEALANT_TRACEPARENT", asString(telemetry["traceparent"])],
+        ["SEALANT_TRACESTATE", asString(telemetry["tracestate"])],
+        ["SEALANT_SENTRY_DSN", asString(telemetry["sentryDsn"])],
+        ["SEALANT_SENTRY_ENVIRONMENT", asString(telemetry["environment"])],
+        ["SEALANT_SENTRY_RELEASE", asString(telemetry["release"])],
+      ];
+      for (const [k, v] of telemetryEntries) {
+        if (v !== undefined) dockerArgs.push("-e", `${k}=${v}`);
+      }
+    }
+
+    for (const [k, v] of Object.entries(asStringRecord(params["platformEnv"]))) {
+      const value = k === "MEND_SESSION_ENDPOINT" ? rewriteIfNeeded(v) : v;
+      dockerArgs.push("-e", `${k}=${value}`);
+    }
+    for (const [k, v] of Object.entries(asStringRecord(params["credentialEnv"]))) {
+      dockerArgs.push("-e", `${k}=${v}`);
+    }
+    if (sourceKind === "capture" && workspaceSource !== undefined) {
+      dockerArgs.push(
+        "-e",
+        `SEALANT_CAPTURE_OWNER_MAP=${encodeCaptureOwnerMap(workspaceSource["ownerMap"])}`,
+      );
+    }
+
+    dockerArgs.push(imageRef);
+
+    let containerId: string;
+    let adopted = false;
+    try {
+      const runResult = await runner("docker", dockerArgs, { timeoutMs: 60_000 });
+      containerId = runResult.stdout.trim();
+      if (containerId.length === 0) {
+        throw new NodeRuntimeError({
+          code: "adapter-unavailable",
+          message: "docker run did not return a container ID.",
+        });
+      }
+    } catch (runError) {
+      // Idempotent adopt on deterministic per-run container name collision.
+      try {
+        const inspect = await runner(
+          "docker",
+          ["inspect", "--format", "{{.Id}}\t{{.State.Running}}", containerName],
+          { timeoutMs: 10_000 },
+        );
+        const [existingId, runningStr] = inspect.stdout.trim().split("\t");
+        if (existingId !== undefined && existingId.length > 0 && runningStr === "true") {
+          containerId = existingId;
+          adopted = true;
+        } else if (existingId !== undefined && existingId.length > 0 && !holdsCaptures) {
+          await runner("docker", ["rm", "-f", "-v", existingId], { timeoutMs: 15_000 }).catch(
+            () => undefined,
+          );
+          const retry = await runner("docker", dockerArgs, { timeoutMs: 60_000 });
+          containerId = retry.stdout.trim();
+        } else {
+          throw runError;
+        }
+      } catch {
+        cleanupSecretDir(containerName);
+        throw runError instanceof NodeRuntimeError
+          ? runError
+          : new NodeRuntimeError({
+              code: "adapter-unavailable",
+              message: `Failed to start Docker container '${containerName}': ${runError instanceof Error ? runError.message : String(runError)}`,
+            });
+      }
+    }
+
+    controlScopeByContainer.set(containerId, controlScope);
+    containerNameByContainer.set(containerId, containerName);
+
+    try {
+      await awaitControlSocketReady(containerId, containerName, controlScope);
+      await injectCredentialFiles(containerId, containerName, params["credentialFiles"]);
+    } catch (error) {
+      if (!adopted && !holdsCaptures) {
+        await runner("docker", ["rm", "-f", "-v", containerId], { timeoutMs: 15_000 }).catch(
+          () => undefined,
+        );
+        controlScopeByContainer.delete(containerId);
+        containerNameByContainer.delete(containerId);
+        cleanupSecretDir(containerName);
+      }
+      throw error instanceof NodeRuntimeError
+        ? error
+        : new NodeRuntimeError({
+            code: "adapter-unavailable",
+            message: error instanceof Error ? error.message : String(error),
+          });
+    }
+
+    return {
+      resourceId: containerId,
+      reference: containerName,
+      status: "ready",
+      controlScope,
+    };
+  };
+
+  const plannedStopContainer = async (resourceId: string): Promise<void> => {
+    let grace = DEFAULT_STOP_GRACE_SECONDS;
+    try {
+      const res = await runner(
+        "docker",
+        ["inspect", "--format", `{{index .Config.Labels "${STOP_GRACE_LABEL}"}}`, resourceId],
+        { timeoutMs: 10_000 },
+      );
+      const parsed = Number(res.stdout.trim());
+      if (Number.isInteger(parsed) && parsed > 0) grace = Math.max(grace, parsed);
+    } catch {
+      // Fall back to default grace.
+    }
+    await runner("docker", ["stop", "-t", String(grace), resourceId], {
+      timeoutMs: (grace + 15) * 1000,
+    }).catch(() => undefined);
+  };
+
+  const handleStop = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
+    const resourceId = asString(params["resourceId"]);
+    if (resourceId === undefined) {
+      throw new NodeRuntimeError({
+        code: "invalid-stop",
+        message: "Stop RPC requires resourceId.",
+      });
+    }
+    const fence = params["fence"] === true;
+    const phase = asString(params["phase"]);
+
+    if (phase === "end") {
+      if (!fence) await plannedStopContainer(resourceId);
+      await runner("docker", ["kill", resourceId], { timeoutMs: 15_000 }).catch(() => undefined);
+      try {
+        const state = await inspectContainerState(resourceId);
+        if (state.running) {
+          throw new NodeRuntimeError({
+            code: "adapter-unavailable",
+            message: `Container '${resourceId}' is still running after stop.`,
+          });
+        }
+        return { outcome: "stopped" };
+      } catch (error) {
+        if (error instanceof NodeRuntimeError) throw error;
+        const msg = error instanceof Error ? error.message : String(error);
+        if (isNoSuchContainer(msg)) return { outcome: "not-found" };
+        throw new NodeRuntimeError({ code: "adapter-unavailable", message: msg });
+      }
+    }
+
+    const name = containerNameByContainer.get(resourceId);
+    if (!fence && phase !== "remove") {
+      await plannedStopContainer(resourceId);
+    }
+
+    let outcome: "stopped" | "not-found" = "stopped";
+    try {
+      await runner("docker", ["rm", "-f", "-v", resourceId], { timeoutMs: 30_000 });
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (isNoSuchContainer(msg)) {
+        outcome = "not-found";
+      } else {
+        try {
+          await inspectContainerState(resourceId);
+          throw new NodeRuntimeError({
+            code: "adapter-unavailable",
+            message: `Failed to remove container '${resourceId}': ${msg}`,
+          });
+        } catch (inspectError) {
+          if (inspectError instanceof NodeRuntimeError) throw inspectError;
+          const inspectMsg =
+            inspectError instanceof Error ? inspectError.message : String(inspectError);
+          if (isNoSuchContainer(inspectMsg)) {
+            outcome = "not-found";
+          } else {
+            throw new NodeRuntimeError({
+              code: "adapter-unavailable",
+              message: `Failed to remove container '${resourceId}': ${msg}`,
+            });
+          }
+        }
+      }
+    }
+
+    controlScopeByContainer.delete(resourceId);
+    containerNameByContainer.delete(resourceId);
+    cleanupSecretDir(name);
+    return { outcome };
+  };
+
+  const handleInspect = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
+    const resourceId = asString(params["resourceId"]);
+    if (resourceId === undefined) {
+      return { state: "missing", detail: "Missing resourceId." };
+    }
+    let state;
+    try {
+      state = await inspectContainerState(resourceId);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (isNoSuchContainer(msg)) return { state: "missing" };
+      throw new NodeRuntimeError({ code: "adapter-unavailable", message: msg });
+    }
+    if (state.status === "removing") return { state: "missing" };
+    if (state.status !== "exited" && state.status !== "dead") {
+      return { state: "running", platformState: state.status };
+    }
+    const logs = await readContainerLogs(resourceId);
+    return {
+      state: "exited",
+      exitCode: state.exitCode,
+      detail: `status: ${state.status}, exitCode: ${state.exitCode}${
+        state.error.length > 0 ? `, error: ${state.error}` : ""
+      }${logs === undefined ? "" : `\nLogs:\n${logs}`}`,
+    };
+  };
+
+  const handleRecover = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
+    const resourceId = asString(params["resourceId"]);
+    if (resourceId === undefined) return { outcome: "missing" };
+    let state;
+    try {
+      state = await inspectContainerState(resourceId);
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (isNoSuchContainer(msg)) return { outcome: "missing" };
+      throw new NodeRuntimeError({ code: "adapter-unavailable", message: msg });
+    }
+    if (state.status === "removing") return { outcome: "missing" };
+    if (state.running) return { outcome: "running" };
+
+    const scope = (await resolveControlScope(resourceId)) ?? resourceId;
+    const secretEnv = asStringRecord(params["secretEnv"]);
+    const containerName = containerNameByContainer.get(resourceId) ?? scope;
+    if (Object.keys(secretEnv).length > 0) {
+      stageSecretEnvFile(containerName, secretEnv);
+    }
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-node-recovery-"));
+    try {
+      const markerPath = path.join(tmpDir, RECOVERY_MARKER_NAME);
+      fs.writeFileSync(markerPath, "recovery\n", { encoding: "utf8", mode: 0o644 });
+      await runner("docker", ["cp", markerPath, `${resourceId}:/${RECOVERY_MARKER_NAME}`], {
+        timeoutMs: 15_000,
+      });
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+
+    try {
+      await runner("docker", ["start", resourceId], { timeoutMs: 30_000 });
+      await awaitControlSocketReady(resourceId, containerName, scope);
+      return { outcome: "restarted" };
+    } catch (error) {
+      const ended = await inspectContainerState(resourceId).catch(() => undefined);
+      if (
+        ended !== undefined &&
+        !ended.running &&
+        ended.exitCode === SEALANTD_EXIT_NOTHING_TO_SAVE
+      ) {
+        return {
+          outcome: "nothing-to-save",
+          detail: error instanceof Error ? error.message : String(error),
+        };
+      }
+      throw error instanceof NodeRuntimeError
+        ? error
+        : new NodeRuntimeError({
+            code: "adapter-unavailable",
+            message: error instanceof Error ? error.message : String(error),
+          });
+    }
+  };
+
+  const handleLocate = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
+    const runId = asString(params["runId"]);
+    if (runId === undefined) return null;
+    const containerName = buildContainerName(prefix, runId);
+    try {
+      const res = await runner("docker", ["inspect", "--format", "{{.Id}}", containerName], {
+        timeoutMs: 10_000,
+      });
+      const id = res.stdout.trim();
+      if (id.length === 0) return null;
+      const scope = (await resolveControlScope(id)) ?? containerName;
+      return {
+        resourceId: id,
+        reference: containerName,
+        controlScope: scope,
+      };
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      if (isNoSuchContainer(msg)) return null;
+      throw new NodeRuntimeError({ code: "adapter-unavailable", message: msg });
+    }
+  };
+
+  const handleRpc: DockerNodeRuntime["handleRpc"] = (method, rawParams) =>
+    Effect.gen(function* () {
+      const params = rawParams ?? {};
+      switch (method) {
+        case "capabilities":
+          return yield* probeCapabilities();
+        case "launch":
+          return yield* Effect.tryPromise({
+            try: () => handleLaunch(params),
+            catch: (cause) =>
+              cause instanceof NodeRuntimeError
+                ? cause
+                : new NodeRuntimeError({
+                    code: "launch-failed",
+                    message: cause instanceof Error ? cause.message : String(cause),
+                  }),
+          });
+        case "stop":
+          return yield* Effect.tryPromise({
+            try: () => handleStop(params),
+            catch: (cause) =>
+              cause instanceof NodeRuntimeError
+                ? cause
+                : new NodeRuntimeError({
+                    code: "stop-failed",
+                    message: cause instanceof Error ? cause.message : String(cause),
+                  }),
+          });
+        case "inspect":
+          return yield* Effect.tryPromise({
+            try: () => handleInspect(params),
+            catch: (cause) =>
+              cause instanceof NodeRuntimeError
+                ? cause
+                : new NodeRuntimeError({
+                    code: "inspect-failed",
+                    message: cause instanceof Error ? cause.message : String(cause),
+                  }),
+          });
+        case "recover":
+          return yield* Effect.tryPromise({
+            try: () => handleRecover(params),
+            catch: (cause) =>
+              cause instanceof NodeRuntimeError
+                ? cause
+                : new NodeRuntimeError({
+                    code: "recover-failed",
+                    message: cause instanceof Error ? cause.message : String(cause),
+                  }),
+          });
+        case "locate":
+          return yield* Effect.tryPromise({
+            try: () => handleLocate(params),
+            catch: (cause) =>
+              cause instanceof NodeRuntimeError
+                ? cause
+                : new NodeRuntimeError({
+                    code: "locate-failed",
+                    message: cause instanceof Error ? cause.message : String(cause),
+                  }),
+          });
+        case "fence-notice":
+          return { acknowledged: true };
+        default:
+          return yield* new NodeRuntimeError({
+            code: "unknown-method",
+            message: `Unsupported node RPC method '${method}'.`,
+          });
+      }
+    });
+
+  const connectSocketScoped = (
+    connect: () => net.Socket,
+    description: string,
+  ): Effect.Effect<net.Socket, NodeRuntimeError, Scope.Scope> =>
+    Effect.acquireRelease(
+      Effect.callback<net.Socket, NodeRuntimeError>((resume) => {
+        const socket = connect();
+        let settled = false;
+        const onConnect = () => {
+          if (settled) return;
+          settled = true;
+          socket.off("error", onError);
+          resume(Effect.succeed(socket));
+        };
+        const onError = (error: Error) => {
+          if (settled) return;
+          settled = true;
+          socket.off("connect", onConnect);
+          socket.destroy();
+          resume(
+            Effect.fail(
+              new NodeRuntimeError({
+                code: "stream-connect-failed",
+                message: `Failed to connect ${description}: ${error.message}`,
+              }),
+            ),
+          );
+        };
+        socket.once("connect", onConnect);
+        socket.once("error", onError);
+        return Effect.sync(() => {
+          if (!settled) {
+            settled = true;
+            socket.off("connect", onConnect);
+            socket.off("error", onError);
+            socket.destroy();
+          }
+        });
+      }),
+      (socket) =>
+        Effect.sync(() => {
+          if (!socket.destroyed) socket.destroy();
+        }),
+    );
+
+  const openControlSocket: DockerNodeRuntime["openControlSocket"] = (resourceId) =>
+    Effect.gen(function* () {
+      const scope = yield* Effect.tryPromise({
+        try: () => resolveControlScope(resourceId),
+        catch: (cause) =>
+          new NodeRuntimeError({
+            code: "control-socket-missing",
+            message: cause instanceof Error ? cause.message : String(cause),
+          }),
+      });
+      if (scope === undefined) {
+        return yield* new NodeRuntimeError({
+          code: "control-socket-missing",
+          message: `No control scope found for container '${resourceId}'.`,
+        });
+      }
+      const socketPath = path.join(controlsRoot, scope, "control.sock");
+      return yield* connectSocketScoped(
+        () => net.createConnection(socketPath),
+        `control socket '${socketPath}'`,
+      );
+    });
+
+  const openForwardSocket: DockerNodeRuntime["openForwardSocket"] = (input) =>
+    Effect.gen(function* () {
+      if (input.protocol !== "tcp") {
+        return yield* new NodeRuntimeError({
+          code: "unsupported-protocol",
+          message: `Forwarding protocol '${input.protocol}' is not supported; only tcp is supported.`,
+        });
+      }
+      const ip = yield* Effect.tryPromise({
+        try: async () => {
+          const res = await runner(
+            "docker",
+            [
+              "inspect",
+              "--format",
+              "{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}",
+              input.resourceId,
+            ],
+            { timeoutMs: 10_000 },
+          );
+          const first = res.stdout
+            .trim()
+            .split(/\s+/)
+            .find((addr) => addr.length > 0);
+          return first ?? "127.0.0.1";
+        },
+        catch: (cause) =>
+          new NodeRuntimeError({
+            code: "forward-target-unavailable",
+            message: cause instanceof Error ? cause.message : String(cause),
+          }),
+      });
+      return yield* connectSocketScoped(
+        () => net.createConnection({ host: ip, port: input.port }),
+        `forward target ${ip}:${input.port}`,
+      );
+    });
+
+  const watchExits: DockerNodeRuntime["watchExits"] = (onExit) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        const child = spawn(
+          "docker",
+          [
+            "events",
+            "--filter",
+            `label=${NODE_MANAGED_LABEL}=true`,
+            "--filter",
+            `label=${NODE_ID_LABEL}=${options.nodeId}`,
+            "--filter",
+            "event=die",
+            "--format",
+            '{{.Actor.ID}}\t{{index .Actor.Attributes "exitCode"}}',
+          ],
+          { stdio: ["ignore", "pipe", "ignore"], shell: false },
+        );
+        let buffer = "";
+        child.stdout.on("error", () => {});
+        child.on("error", () => {});
+        child.stdout.on("data", (chunk: Buffer) => {
+          buffer += chunk.toString("utf8");
+          for (;;) {
+            const newline = buffer.indexOf("\n");
+            if (newline === -1) break;
+            const line = buffer.slice(0, newline).trim();
+            buffer = buffer.slice(newline + 1);
+            if (line.length === 0) continue;
+            const [resourceId, exitCodeRaw] = line.split("\t");
+            if (resourceId === undefined || resourceId.length === 0) continue;
+            const parsedCode = Number(exitCodeRaw);
+            onExit({
+              type: "runtime-exit",
+              resourceId,
+              state: "exited",
+              ...(Number.isInteger(parsedCode) ? { exitCode: parsedCode } : {}),
+            });
+          }
+        });
+        return child;
+      }),
+      (child) =>
+        Effect.sync(() => {
+          if (!child.killed && child.exitCode === null) child.kill("SIGTERM");
+          child.stdout.destroy();
+        }),
+    ).pipe(Effect.asVoid);
+
+  const stopAllManagedContainers: DockerNodeRuntime["stopAllManagedContainers"] = () =>
+    Effect.tryPromise({
+      try: async () => {
+        const res = await runner(
+          "docker",
+          [
+            "ps",
+            "-aq",
+            "--filter",
+            `label=${NODE_MANAGED_LABEL}=true`,
+            "--filter",
+            `label=${NODE_ID_LABEL}=${options.nodeId}`,
+          ],
+          { timeoutMs: 10_000 },
+        );
+        const ids = res.stdout
+          .split(/\r?\n/)
+          .map((line) => line.trim())
+          .filter((line) => line.length > 0);
+        for (const id of ids) {
+          const name = containerNameByContainer.get(id);
+          await runner("docker", ["rm", "-f", "-v", id], { timeoutMs: 15_000 }).catch(
+            () => undefined,
+          );
+          controlScopeByContainer.delete(id);
+          containerNameByContainer.delete(id);
+          cleanupSecretDir(name);
+        }
+      },
+      catch: () => undefined,
+    }).pipe(
+      Effect.ignore({
+        log: "Debug",
+        message: "mend node: failed listing or stopping managed containers",
+      }),
+    );
+
+  return {
+    probeCapabilities,
+    handleRpc,
+    openControlSocket,
+    openForwardSocket,
+    watchExits,
+    stopAllManagedContainers,
+  };
+};

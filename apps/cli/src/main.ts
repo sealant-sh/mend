@@ -153,6 +153,7 @@ import { mcpServersCommand, promptHidden } from "./mcp-servers.ts";
 import { messageCommand } from "./message.ts";
 import { modelCatalogJson, modelCatalogLines, type HarnessModelCatalogDto } from "./models.ts";
 import { nodeVersionIssue, quietSqliteWarning } from "./node-runtime.ts";
+import { nodeCommand } from "./node/command.ts";
 import { adoptJson, connectJson, gitCheckCommand } from "./onboarding-command.ts";
 import {
   folderCommand,
@@ -6852,6 +6853,32 @@ const main = async () => {
         process.stderr.write(text);
       },
       now: Date.now,
+    });
+    return;
+  }
+  if (command === "node") {
+    process.exitCode = await nodeCommand(rest, {
+      connect: () => {
+        const config = loadConfig();
+        return {
+          url: config.url,
+          api: (method, route, body) => request(config, method, route, body),
+        };
+      },
+      defaultServerUrl: () => {
+        try {
+          return loadConfig().configuredUrl ?? loadConfig().url;
+        } catch {
+          return null;
+        }
+      },
+      stdout: (text) => {
+        process.stdout.write(text);
+      },
+      stderr: (text) => {
+        process.stderr.write(text);
+      },
+      agentVersion: cliVersion(),
     });
     return;
   }

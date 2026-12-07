@@ -38,6 +38,7 @@ export const ROUTER_AREAS: Readonly<Record<string, string>> = {
   layouts: "layout",
   mcpServers: "mcp_server",
   memory: "memory",
+  nodes: "compute_node",
   operator: "operator",
   organization: "organization",
   organizations: "organization",
@@ -104,6 +105,14 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "devices.cliAuthRequest": "load cli login request",
   "devices.approveCliAuth": "approve cli login",
   "devices.denyCliAuth": "deny cli login",
+
+  "nodes.list": "list paired computers",
+  "nodes.get": "load paired computer",
+  "nodes.createPairing": "create computer pairing",
+  "nodes.revoke": "revoke paired computer",
+  "nodes.getPlacement": "load compute defaults",
+  "nodes.setPlacement": "save compute default",
+  "nodes.clearPlacement": "clear compute default",
 
   "doppler.status": "load doppler status",
   "doppler.connect": "connect doppler",

@@ -1,7 +1,9 @@
 import { cn } from "@mend/ui/lib/utils";
 import { Link } from "@tanstack/react-router";
-import { GitBranchIcon } from "lucide-react";
+import { GitBranchIcon, LaptopIcon, ServerIcon } from "lucide-react";
 import type { ReactNode } from "react";
+
+import type { SessionComputeIndicator } from "#/lib/compute-placement";
 
 import { SidebarToggle } from "../app-sidebar.tsx";
 
@@ -19,6 +21,7 @@ export function WorkspaceHeader({
   projectId,
   worktree,
   branch,
+  compute,
   actions,
   className,
 }: {
@@ -26,6 +29,7 @@ export function WorkspaceHeader({
   readonly projectId: string;
   readonly worktree: string;
   readonly branch: string;
+  readonly compute?: SessionComputeIndicator | null;
   readonly actions?: ReactNode;
   readonly className?: string;
 }) {
@@ -59,6 +63,21 @@ export function WorkspaceHeader({
           <GitBranchIcon aria-hidden className="size-3.5 shrink-0" />
           <span className="sr-only">Branch </span>
           <span className="min-w-0 truncate font-mono text-meta">{branch}</span>
+        </p>
+      )}
+      {compute === undefined || compute === null ? null : (
+        <p
+          data-slot="session-compute-badge"
+          data-compute-kind={compute.kind}
+          className="flex min-w-0 shrink-0 items-center gap-1.5 text-muted-foreground"
+        >
+          {compute.kind === "node" ? (
+            <LaptopIcon aria-hidden className="size-3.5 shrink-0" />
+          ) : (
+            <ServerIcon aria-hidden className="size-3.5 shrink-0" />
+          )}
+          <span className="sr-only">Compute </span>
+          <span className="truncate font-mono text-meta">{compute.label}</span>
         </p>
       )}
       {actions === undefined ? null : (

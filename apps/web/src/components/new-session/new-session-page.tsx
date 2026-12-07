@@ -32,6 +32,7 @@ import {
   FolderIcon,
   GitBranchIcon,
   KeyRoundIcon,
+  LaptopIcon,
   XIcon,
 } from "lucide-react";
 import { type ReactNode, useEffect, useState } from "react";
@@ -42,6 +43,7 @@ import { loginBlock } from "#/lib/new-session";
 import { keepToastsClear } from "#/lib/toast-clearance";
 
 import { ComposerResources } from "./composer-resources.tsx";
+import { ComputeChoices } from "./compute-picker.tsx";
 import { JoinLine } from "./join-line.tsx";
 import {
   AgentMenuItems,
@@ -309,8 +311,8 @@ export const sendBlocked = (composer: Composer): boolean =>
 function DesktopComposer({ composer }: { readonly composer: Composer }) {
   const { project, clone } = composer;
   const place = placeOf(composer);
-  const [open, setOpen] = useState<"project" | "worktree" | null>(null);
-  const toggle = (picker: "project" | "worktree") => (next: boolean) =>
+  const [open, setOpen] = useState<"project" | "worktree" | "compute" | null>(null);
+  const toggle = (picker: "project" | "worktree" | "compute") => (next: boolean) =>
     setOpen(next ? picker : null);
   return (
     <div className="flex min-h-0 flex-1 flex-col max-lg:hidden">
@@ -420,6 +422,30 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                         </PopoverContent>
                       </Popover>
                     )}
+                    {composer.computeNodes.length === 0 ? null : (
+                      <Popover open={open === "compute"} onOpenChange={toggle("compute")}>
+                        <PopoverTrigger
+                          render={
+                            <PromptInputModel aria-label={`Compute: ${composer.computeLabel}`}>
+                              <LaptopIcon aria-hidden className="size-4 text-muted-foreground" />
+                              <span className="truncate">{composer.computeLabel}</span>
+                            </PromptInputModel>
+                          }
+                        />
+                        <PopoverContent align="start" className="w-72 gap-0 px-0 py-1">
+                          <ComputeChoices
+                            nodes={composer.computeNodes}
+                            defaultLabel={composer.computeDefaultLabel}
+                            selected={composer.placementOverride}
+                            size="default"
+                            onPick={(next) => {
+                              composer.pickPlacement(next);
+                              if (next === null || next.kind === "server") setOpen(null);
+                            }}
+                          />
+                        </PopoverContent>
+                      </Popover>
+                    )}
                   </div>
                 }
               />
@@ -516,7 +542,7 @@ function PhoneSheet({
 function PhoneComposer({ composer }: { readonly composer: Composer }) {
   const { project } = composer;
   const place = placeOf(composer);
-  const [open, setOpen] = useState<"project" | "agent" | "worktree" | null>(null);
+  const [open, setOpen] = useState<"project" | "agent" | "worktree" | "compute" | null>(null);
   const close = (next: boolean) => {
     if (!next) setOpen(null);
   };
@@ -609,6 +635,14 @@ function PhoneComposer({ composer }: { readonly composer: Composer }) {
               disabled={project === undefined}
               onOpen={() => setOpen("worktree")}
             />
+            {composer.computeNodes.length === 0 ? null : (
+              <PhoneRow
+                icon={<LaptopIcon aria-hidden />}
+                label="Compute"
+                value={composer.computeLabel}
+                onOpen={() => setOpen("compute")}
+              />
+            )}
           </div>
           {composer.target._tag === "existing" && project !== undefined ? (
             <JoinLine
@@ -666,6 +700,23 @@ function PhoneComposer({ composer }: { readonly composer: Composer }) {
                 }}
               />
             )}
+          </PhoneSheet>
+          <PhoneSheet
+            open={open === "compute"}
+            onOpenChange={close}
+            title="Compute"
+            description="Choose where this session runs."
+          >
+            <ComputeChoices
+              nodes={composer.computeNodes}
+              defaultLabel={composer.computeDefaultLabel}
+              selected={composer.placementOverride}
+              size="touch"
+              onPick={(next) => {
+                composer.pickPlacement(next);
+                if (next === null || next.kind === "server") setOpen(null);
+              }}
+            />
           </PhoneSheet>
         </>
       )}
