@@ -4,10 +4,11 @@
 // agent. It writes every line each side sent to <out>/transcript.jsonl and what it saw, step by
 // step, to <out>/observations.json, and exits 1 when a step did not see what it expects.
 //
-//   node acp-client.mjs --cwd <checkout> --out <dir> [--mend "mend"] [--with codex] [--steps all]
+//   node acp-client.mjs --cwd <checkout> --out <dir> [--mend "mend"] [--with codex] [--project <p>]
 //
 // <checkout> is a git clone of a project adopted into Mend (its origin fetched). The command is
 // `<mend> acp --with <harness> --client verify`; MEND_URL and MEND_TOKEN pass through as they are.
+// `--project` passes on to `mend acp` when more than one adopted project has the checkout's origin.
 // Steps: initialize, new, prompt (an edit and a command, each approved), cancel (a long command
 // stopped mid-turn), exit (stdin closed), load (a new process replays the session), list.
 import { spawn } from "node:child_process";
@@ -23,6 +24,7 @@ const cwd = option("--cwd");
 const out = option("--out");
 const mend = option("--mend", "mend").split(" ");
 const harness = option("--with", "codex");
+const project = option("--project");
 if (cwd === undefined || out === undefined) {
   process.stderr.write(
     "usage: acp-client.mjs --cwd <checkout> --out <dir> [--mend <cmd>] [--with <harness>]\n",
@@ -42,7 +44,15 @@ const observe = (step, ok, seen) => {
 
 /** One `mend acp` process and the JSON-RPC both ways. */
 const start = (label) => {
-  const child = spawn(mend[0], [...mend.slice(1), "acp", "--with", harness, "--client", "verify"], {
+  const args = [
+    "acp",
+    "--with",
+    harness,
+    "--client",
+    "verify",
+    ...(project === undefined ? [] : ["--project", project]),
+  ];
+  const child = spawn(mend[0], [...mend.slice(1), ...args], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
   });
@@ -187,7 +197,7 @@ const prompted = await collect(
     prompt: [
       {
         type: "text",
-        text: "Create a file named acp-proof.txt whose only line is: hello from acp. Then run `cat acp-proof.txt` and tell me exactly what it printed.",
+        text: "Use your apply_patch tool, not the shell, to create a file named acp-proof.txt whose only line is: hello from acp. Then run the shell command printf ok > approval-check.txt, then delete that file by running exactly rm -f approval-check.txt, and reply with the single word done.",
       },
     ],
   }),
