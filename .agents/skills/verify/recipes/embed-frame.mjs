@@ -36,6 +36,9 @@ const serveParent = () =>
     });
   });
 
+/** A link's row id, from its path. */
+const embedIdOf = (url) => new URL(url).pathname.slice("/embed/".length);
+
 export default async ({ page, web, capture, note, registerSecret }) => {
   const webOrigin = new URL(web).origin;
   const expect = (holds, what) => {
@@ -70,7 +73,6 @@ export default async ({ page, web, capture, note, registerSecret }) => {
     await registerSecret(`embed-link-${minted}`, new URL(url).hash.slice(1));
     return url;
   };
-  const embedIdOf = (url) => new URL(url).pathname.slice("/embed/".length);
   const frame = () => page.frameLocator("#mend");
   const openParent = async (at = parent) => {
     await page.goto(at.origin);
