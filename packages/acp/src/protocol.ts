@@ -131,6 +131,8 @@ export const incomingOf = (line: string): Incoming => {
   }
   const envelope = decoded.value;
   const id = isRpcId(envelope.id) ? envelope.id : null;
+  // JSON-RPC 2.0 says so on every message; anything else is not a message of this protocol.
+  if (envelope.jsonrpc !== "2.0") return { _tag: "Malformed", id, code: RpcCode.invalidRequest };
   if (isString(envelope.method)) {
     return id === null
       ? envelope.id === undefined
@@ -138,14 +140,13 @@ export const incomingOf = (line: string): Incoming => {
         : { _tag: "Malformed", id: null, code: RpcCode.invalidRequest }
       : { _tag: "Request", id, method: envelope.method, params: envelope.params };
   }
-  if (id !== null && ("result" in envelope || "error" in envelope)) {
+  // A response carries a result or an error, never both, and an error is an error object.
+  const hasResult = "result" in envelope;
+  const hasError = "error" in envelope;
+  if (id !== null && hasResult !== hasError) {
+    if (hasResult) return { _tag: "Response", id, result: envelope.result, error: null };
     const error = decodeRpcError(envelope.error);
-    return {
-      _tag: "Response",
-      id,
-      result: envelope.result,
-      error: error._tag === "Some" ? error.value : null,
-    };
+    if (error._tag === "Some") return { _tag: "Response", id, result: undefined, error: error.value };
   }
   return { _tag: "Malformed", id, code: RpcCode.invalidRequest };
 };

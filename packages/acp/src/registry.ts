@@ -35,6 +35,24 @@ export class RegistryError extends Schema.TaggedError<RegistryError>()("Registry
 /** A local id names a file: anything else in one is refused rather than escaping the folder. */
 const SAFE_ID = /^[A-Za-z0-9._-]{1,200}$/;
 
+/**
+ * The server a row names, without the user name or password a login URL may carry: rows are
+ * files on disk, and a server is compared by where it is, never by who signed in to it.
+ */
+export const registryServerOf = (url: string): string => {
+  try {
+    const parsed = new URL(url);
+    parsed.username = "";
+    parsed.password = "";
+    return parsed.href.replace(/\/$/, "");
+  } catch {
+    return url;
+  }
+};
+
+const PRIVATE_DIRECTORY = 0o700;
+const PRIVATE_FILE = 0o600;
+
 const make: Effect.Effect<
   Registry["Service"],
   never,
@@ -59,18 +77,24 @@ const make: Effect.Effect<
 
   const put = Effect.fn("Registry.put")(function* (row: RegistryRow) {
     const file = yield* fileOf(row.localId);
+    // Rows name this machine's sessions and folders: only their owner reads them.
+    yield* fs.makeDirectory(directory, { recursive: true, mode: PRIVATE_DIRECTORY }).pipe(
+      Effect.andThen(fs.chmod(directory, PRIVATE_DIRECTORY)),
+      Effect.mapError(failed("create its folder")),
+    );
+    const temporary = paths.join(directory, `.${row.localId}.${process.pid}.${crypto.randomUUID()}.tmp`);
+    // `wx`: a temporary file is this writer's alone, never one another writer left.
     yield* fs
-      .makeDirectory(directory, { recursive: true })
-      .pipe(Effect.mapError(failed("create its folder")));
-    const temporary = paths.join(
-      directory,
-      `.${row.localId}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`,
-    );
-    yield* fs.writeFileString(temporary, `${JSON.stringify(row)}\n`).pipe(
-      Effect.andThen(fs.rename(temporary, file)),
-      Effect.onError(() => fs.remove(temporary).pipe(Effect.ignore)),
-      Effect.mapError(failed("write a session")),
-    );
+      .writeFileString(
+        temporary,
+        `${JSON.stringify({ ...row, server: registryServerOf(row.server) })}\n`,
+        { flag: "wx", mode: PRIVATE_FILE },
+      )
+      .pipe(
+        Effect.andThen(fs.rename(temporary, file)),
+        Effect.onError(() => fs.remove(temporary).pipe(Effect.ignore)),
+        Effect.mapError(failed("write a session")),
+      );
   });
 
   const read = (file: string) =>

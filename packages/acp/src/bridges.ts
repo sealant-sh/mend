@@ -27,7 +27,7 @@ import { DEFAULT_CHOICE } from "./choice.ts";
 import { FolderHandoff } from "./folder.ts";
 import { MendApi } from "./mend-api.ts";
 import { authRequired, RpcFailure, type SessionUpdate, unknownSession } from "./protocol.ts";
-import { Registry, rowOfThread } from "./registry.ts";
+import { Registry, registryServerOf, rowOfThread } from "./registry.ts";
 import { AcpLogin, AcpSettings } from "./settings.ts";
 import { AcpWire } from "./wire.ts";
 
@@ -61,7 +61,7 @@ const make: Effect.Effect<
   const bridges = new Map<string, SessionBridge>();
 
   const server = login.read.pipe(
-    Effect.map((read) => read.url),
+    Effect.map((read) => registryServerOf(read.url)),
     Effect.mapError((error) => authRequired(error.message)),
   );
 

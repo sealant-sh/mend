@@ -82,10 +82,10 @@ const settingsLayer = (threadId: string | null): Layer.Layer<AcpSettings> =>
 const assembly = (settings: Layer.Layer<AcpSettings>) =>
   AcpAgent.layerNoDeps.pipe(
     Layer.provideMerge(Bridges.layerNoDeps),
-    Layer.provideMerge(Layer.mergeAll(AcpWire.layer, FolderFake, Registry.layer)),
+    Layer.provide(Layer.mergeAll(AcpWire.layer, FolderFake, Registry.layer)),
     Layer.provideMerge(layerMendMemory),
     Layer.provideMerge(layerTestClient),
-    Layer.provideMerge(Layer.mergeAll(settings, LoginFake, NodeFileSystem.layer, NodePath.layer)),
+    Layer.provide(Layer.mergeAll(settings, LoginFake, NodeFileSystem.layer, NodePath.layer)),
   );
 
 /** A tool with no thread id: every `session/new` is a new session. */

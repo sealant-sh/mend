@@ -10,6 +10,7 @@ import {
   machineName,
   scratchParentIssue,
 } from "@mend/local-git/handoff";
+import { redactUrlCredentials } from "@mend/domain/workbench";
 import { checkoutProjectOf } from "@mend/local-git/project-match";
 import { Clock, Context, Effect, Layer, Schema } from "effect";
 import type { HttpClient } from "effect/http";
@@ -33,7 +34,8 @@ export interface FolderProject {
   readonly project: ProjectFacts;
 }
 
-const refuse = (message: string) => new FolderRefused({ message });
+/** A refusal reaches the tool and its chat log: a credential in a remote URL never does. */
+const refuse = (message: string) => new FolderRefused({ message: redactUrlCredentials(message) });
 
 const sizeOf = (bytes: number): string =>
   bytes >= 1024 * 1024 ? `${(bytes / 1024 / 1024).toFixed(1)} MB` : `${Math.ceil(bytes / 1024)} KB`;

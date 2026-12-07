@@ -90,6 +90,22 @@ describe("Registry", () => {
     }).pipe(Effect.provide(RegistryTest)),
   );
 
+  it.effect("keeps rows only its owner reads, naming the server without credentials", () =>
+    Effect.gen(function* () {
+      const registry = yield* Registry;
+      const settings = yield* AcpSettings;
+      yield* registry.put(row("1", { server: "https://ana:hunter2@mend.example.com/" }));
+      const folder = path.join(settings.stateDirectory, "sessions");
+      const file = path.join(folder, "1.json");
+      expect(fs.statSync(folder).mode & 0o777).toBe(0o700);
+      expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+      expect(fs.readFileSync(file, "utf8")).not.toContain("hunter2");
+      expect(
+        Option.map(yield* registry.get("1"), (entry) => entry.server).pipe(Option.getOrNull),
+      ).toBe("https://mend.example.com");
+    }).pipe(Effect.provide(RegistryTest)),
+  );
+
   it.effect("refuses a local id that would name a file outside its folder", () =>
     Effect.gen(function* () {
       const registry = yield* Registry;
