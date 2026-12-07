@@ -118,9 +118,9 @@ removes what SKILL.md's ledger says to remove.
 
 Flows are grouped below as the map's README groups features; within a lane they run in this order,
 because later flows reuse what earlier ones made. SKILL.md's Lanes says which lane runs each group:
-A runs 1, 2, 3, 4, 6, 7, 8 and 13; B runs 5 and 11; C runs 9, 10 and 12, and when C has no Boat, the
-Boat flows of 9 and 10 run on A after its own. Each copy has its own data, so a group on one lane
-never sees what another lane changed. On every lane, a verify CLI batch runs without its
+A runs 1, 2, 3, 4, 6, 7, 8 and 13; B runs 5 and 11; C runs 9, 10, 14 and 12, and when C has no Boat,
+the Boat flows of 9 and 10 run on A after its own. Each copy has its own data, so a group on one
+lane never sees what another lane changed. On every lane, a verify CLI batch runs without its
 `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 1. `server.data-intact` (before half), `server.upgrade`, `server.data-intact` (after half),
@@ -204,6 +204,10 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
     the second account's workspace image is already in the saved data (step 6's warm-up keeps it),
     so their sessions start without building. Until 6 Dec they ran at the end of group 9 on lane C,
     behind a warm-up of that image (SLNT-1453).
+14. `live-copy.changed-files`, on lane C after group 10 and before group 12, in the lane's last
+    subagent run. It makes its own worktree in `verify-fixture` and removes it, and reads nothing
+    another group made. It is no Boat flow: a lane C without Boat runs it there too. On 7 Dec it ran
+    on lane A in no group (SLNT-1453).
 
 ## The core loop
 
@@ -1338,9 +1342,12 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
   gives it). A Boat session took 51 to 57 s to start on 24 Nov (SLNT-1323), and the minute is for
   the three messages, not the start. If it still reads Starting three minutes after the first send,
   come back then and report that. Then, on `<p>`'s Worktrees tab, open a worktree's "…", New session
-  in this worktree, Codex, and once it has started send `hi` from its composer, wait a minute, then
-  send `tell me a joke`. Drive the recipe `instant-start` for the same steps against a stack, with a
-  refused start and the phone width.
+  in this worktree, Codex. Once it has started, wait for its composer to be ready, then send `hi`
+  from it, wait a minute, and send `tell me a joke`. "Ready" is defined in sol-task.md, "Wait for a
+  composer before you type into it". On 6 and 7 Dec a `hi` typed right after the page loaded was
+  never sent. If words you typed were lost, `result.txt` says so in the line that section gives, for
+  SLNT-1498. Drive the recipe `instant-start` for the same steps against a stack, with a refused
+  start and the phone width.
 - **See:** the session's page opens at once at `/sessions/starting-…` with the message,
   `Getting the session ready`, and a Starting row under Running; the composer is open and reads
   `Codex is starting. What you send now goes to it once it's ready.`, never `runs in a terminal`;
@@ -2990,19 +2997,21 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
 ### live-copy.changed-files
 
 - **Map:** live-copy.md `live-copy-event`, `live-copy-listing`, `live-copy-pinned-read`
-- **Needs:** no turn; CLI and web (the owner's browser); `<p>`
-- **Do:** As live-copy.md's "Driving it with verify" says, with `<p>` for `verify-fixture` and
-  `main-run-live-copy-<sha8>` for `live-copy`: make the worktree with one `M run`; in the owner's
-  browser open `/api/events` from a page of `$WEB` and read the worktree's
-  `changed-files?from=start`; run the write session; on the `worktree-capture` pointer read
-  `changed-files?from=start` and `?from=base`, and each listed regular file with
-  `raw?capture=<observation.captureId>`. Restore:
-  `M worktrees rm main-run-live-copy-<sha8> --project <p> --force`.
-- **See:** a `worktree-capture` pointer naming the worktree and `<p>`'s id within about 15 s of the
-  write session's `wrote at <ms>`; the listing's `TWO.md` added `100644` 4 bytes, `ONE.md` added
-  `100755`, `LINK.md` added `120000` with `linkTarget` `ONE.md`, `README.md` (or whichever tracked
-  file the session removed) deleted; each regular file's raw bytes hash to its listed `blob`;
-  `from=yesterday` answers 400; after the restore no `main-run-live-copy-<sha8>`.
+- **Needs:** no turn; CLI and web (the owner's browser); `verify-fixture`
+- **Do:** As live-copy.md's "Driving it with verify" says, on `verify-fixture`, the project the
+  verify skill's recipes name. Change one thing: the worktree's name, `main-run-live-copy-<sha8>`
+  for `live-copy`, everywhere it appears. Never put `<p>` in `verify-fixture`'s place:
+  `verify-fixture` tracks the `README.md` the write removes, and `<p>` tracks only `README`, so on 7
+  Dec the write there deleted nothing (SLNT-1608). Run `live-copy-sessions.json`'s one step with
+  `M`. Copy `recipes/live-copy.mjs` into `$E/live-copy.changed-files/`, set its `WORKTREE` to that
+  name and change nothing else, and start it with `web` in the background. Once its `steps.log`
+  reads `listening on /api/events`, run `live-copy-write.json`'s one step with `M`. Restore:
+  `M worktrees rm main-run-live-copy-<sha8> --project verify-fixture --force`.
+- **See:** within about 15 s of the write session's `wrote at <ms>`, a `worktree-capture` pointer
+  naming the worktree and `verify-fixture`'s id. The listing has `TWO.md` added `100644` 4 bytes,
+  `ONE.md` added `100755`, `LINK.md` added `120000` with `linkTarget` `ONE.md`, and `README.md`
+  deleted. Each regular file's raw bytes hash to its listed `blob`. `from=yesterday` answers 400.
+  After the restore, no `main-run-live-copy-<sha8>` is listed.
 - **Mode:** `agent` · the verify skill's `recipes/live-copy.mjs` (after `live-copy-sessions.json`,
   with `live-copy-write.json` run while it listens) drives the same on a stack
 - **Box-only:** no
