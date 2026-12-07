@@ -51,13 +51,13 @@ export const makeTurnDelivery = (
   const {
     adoptedTurns,
     conversations,
-    evidence,
     hubScope,
     images,
     keepQueue,
     keeper,
     locked,
     mend,
+    projectReadOrder,
     publishAll,
     queueOf,
     readItemsAfter,
@@ -367,7 +367,7 @@ export const makeTurnDelivery = (
             ) {
               Queueing.notLive(queue, entry, {
                 now: yield* queueNow,
-                evidence: evidence.get(sessionId) ?? 0,
+                readsBegun: projectReadOrder.latest(),
                 refusal: sent.failure.message,
                 timings,
               });

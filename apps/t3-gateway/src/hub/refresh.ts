@@ -172,7 +172,7 @@ export const makeRefresh = (
           for (const session of entry.sessions) {
             if (sessionStopped(session, previousSessions.get(session.id)))
               yield* Effect.forkIn(cancelSetup(session.id), hubScope);
-            sawSession(session.id);
+            sawSession(session.id, started);
           }
         }
         yield* publishAll;
@@ -290,7 +290,7 @@ export const makeRefresh = (
               )
             )
               yield* Effect.forkIn(cancelSetup(session.id), hubScope);
-            sawSession(session.id);
+            sawSession(session.id, started);
           }
           applied();
           yield* publishAll;
@@ -330,7 +330,6 @@ export const makeRefresh = (
           const current = watches.get(sessionId);
           if (current !== undefined) mergeItems(current, items);
           yield* followLive(sessionId);
-          sawSession(sessionId);
           yield* publishAll;
         }),
       );

@@ -25,7 +25,10 @@ const holdsTheQueue = (record: SteerRecord) => record.promotion !== null && isUn
  * - A `POST /turns` answered "not live" while the row still reads the agent running (an idle stop
  *   finishing, Mend restarting, a launch answered before its agent attached) is sent again only
  *   after a backoff and a fresh read of the session, never in the same pass; after `sendDeadlineMs`
- *   the message fails with Mend's refusal. A relaunch starts that count again: a new agent.
+ *   the message fails with Mend's refusal. A relaunch starts that count again: a new agent. A
+ *   fresh read is a read of the session's project begun after the refusal: one begun before it
+ *   can still read the agent live after an idle stop (SLNT-1500), and a conversation read does
+ *   not say whether the agent is live at all.
  * - A settled message (taken back, failed) is never rewritten by a late answer.
  *
  * Deadlines and retry times are on Effect's monotonic clock (`Clock.monotonicTimeNanos`, in
@@ -95,7 +98,10 @@ export interface QueueEntry {
   launchAnsweredAt: string | null;
   /** While `launching`: when the gateway gives up waiting for a live agent (monotonic clock). */
   launchDeadline: number | null;
-  /** After a "not live" answer: not before this, and only after a read newer than `retryEvidence`. */
+  /**
+   * After a "not live" answer: not before this, and only once a project read begun after the
+   * answer is applied. `retryEvidence` is the latest project read begun when Mend answered.
+   */
   retryAt: number | null;
   retryEvidence: number;
   /** How many "not live" answers this message had; the backoff doubles with each. */
@@ -186,7 +192,10 @@ export interface SessionView {
   readonly status: string | null;
   readonly updatedAt: string | null;
   readonly summary: string | null;
-  /** How many reads of this session from Mend the hub has applied: fresh evidence counts up. */
+  /**
+   * When the latest project read the hub applied with this session began, as a tick of the hub's
+   * project reads (`ProjectReadOrder`): a read begun later has a greater one.
+   */
   readonly evidence: number;
 }
 
@@ -561,15 +570,16 @@ export const launchAnswered = (entry: QueueEntry, sessionUpdatedAt: string) => {
 
 /**
  * `POST /turns` answered that the agent is not live. The message goes back to the queue, to be
- * sent again after a backoff and a fresh read of the session (never in the same pass), until
- * `sendDeadlineMs` has passed since the first such answer.
+ * sent again after a backoff and a project read begun after this answer (never in the same pass),
+ * until `sendDeadlineMs` has passed since the first such answer. `readsBegun` is the latest
+ * project read's tick as Mend answered.
  */
 export const notLive = (
   queue: ThreadQueue,
   entry: QueueEntry,
   input: {
     readonly now: number;
-    readonly evidence: number;
+    readonly readsBegun: number;
     readonly refusal: string;
     readonly timings: QueueTimings;
   },
@@ -594,7 +604,7 @@ export const notLive = (
   entry.state = "queued";
   entry.sendDeadline = deadline;
   entry.lastRefusal = input.refusal;
-  entry.retryEvidence = input.evidence;
+  entry.retryEvidence = input.readsBegun;
   entry.retryAt =
     input.now +
     Math.min(input.timings.retryMaxMs, input.timings.retryBaseMs * 2 ** (entry.notLiveAnswers - 1));

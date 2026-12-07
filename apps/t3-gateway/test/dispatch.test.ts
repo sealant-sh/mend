@@ -1068,6 +1068,57 @@ describe("a relaunch Mend refuses because the agent is up (SLNT-167)", () => {
   );
 });
 
+describe("a send refused after the idle stop (SLNT-1500)", () => {
+  it.effect(
+    "is retried on a project read begun after the refusal, not one begun before the stop",
+    () =>
+      withGateway((mend) =>
+        Effect.gen(function* () {
+          const timers = yield* GatewayTimers;
+          setup(mend);
+          const { rpc } = yield* pairAndConnect(mend, "STALEREAD");
+          const thread = yield* feed(
+            rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+              threadId: ThreadId.make("session-1"),
+            }),
+          );
+          yield* TestClock.withLive(
+            thread.next(
+              (item): item is Extract<Item, { kind: "snapshot" }> => item.kind === "snapshot",
+            ),
+          );
+          // A project read reads the agent running, and answers only once released.
+          const stale = Promise.withResolvers<void>();
+          const reached = Promise.withResolvers<void>();
+          yield* Effect.addFinalizer(() => Effect.sync(() => stale.resolve()));
+          mend.workbench.holdProjectDetail = { until: stale.promise, reached: reached.resolve };
+          mend.workbench.emit({ type: "project", projectId: "project-1" });
+          yield* TestClock.withLive(
+            Effect.promise(() => reached.promise).pipe(Effect.timeout("5 seconds")),
+          );
+          // The idle stop ends the agent; the gateway still reads it live and sends.
+          mend.workbench.stopAgent("session-1");
+          yield* rpc[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+            message("session-1", "message-stale", "Go on"),
+          );
+          // Mend refuses it; the backoff runs out while the stale read is still on its way.
+          yield* timers.runOut("1 second", "the backoff after the refusal");
+          assert.strictEqual(posts(mend, "/turns").length, 1);
+          // The stale read lands, reading the agent running: no evidence for a retry. The read
+          // begun after it reads the agent stopped, and the session is launched for the message.
+          stale.resolve();
+          yield* timers.drive(
+            { within: "2 seconds", deadline: "10 seconds" },
+            () => (mend.workbench.turns.get("session-1") ?? []).length === 1,
+            "the message's turn",
+          );
+          assert.strictEqual(posts(mend, "/launch").length, 1);
+          assert.strictEqual(posts(mend, "/turns").length, 2, "POST /turns: one refused, one sent");
+        }),
+      ).pipe(withGatewayTimers),
+  );
+});
+
 describe("review round 4", () => {
   // Reproduction from the round-4 review (repro-deadline-carry.test.ts), kept as a regression test.
   it.effect(

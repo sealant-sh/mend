@@ -183,7 +183,8 @@ const answerPost = (world: World, run: Run, answer: Answer) => {
     if (answer === "not-live")
       notLive(world.queue, entry, {
         now: world.now,
-        evidence: world.view.evidence,
+        // A read here begins and lands at once: the latest begun is the latest applied.
+        readsBegun: world.view.evidence,
         refusal: "not live",
         timings: DEFAULT_QUEUE_TIMINGS,
       });

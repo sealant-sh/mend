@@ -11,10 +11,13 @@ import type { HubBase } from "./context.ts";
 export const makeKeptThreads = (h: HubBase) =>
   Effect.gen(function* () {
     const { launcher, threadState } = h;
-    /** Session id → how many reads of it from Mend were applied: fresh evidence for a retry. */
+    /**
+     * Session id → when the latest project read applied with it began (`ProjectReadOrder`'s
+     * tick): the read that carries whether its agent is live, which a retry waits for.
+     */
     const evidence = new Map<string, number>();
-    const sawSession = (sessionId: string) =>
-      evidence.set(sessionId, (evidence.get(sessionId) ?? 0) + 1);
+    const sawSession = (sessionId: string, started: number) =>
+      evidence.set(sessionId, Math.max(evidence.get(sessionId) ?? 0, started));
     /** Mend session id → the t3code ids of the turns the gateway sent (the id map). */
     const turnIds = new Map<
       string,
