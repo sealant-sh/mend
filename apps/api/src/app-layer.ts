@@ -342,13 +342,13 @@ import { QueuedSessions } from "./queued-sessions.ts";
 import { RegistrationPolicyLayer } from "./registration-policy.ts";
 import { RemoteCredentialCheckLayer } from "./remote-credential-check.ts";
 import { Removal, RemovedProjects } from "./removal.ts";
-import { boundedWebRequest } from "./request-budgets.ts";
 import { type ReviewPassJob, runReviewPass } from "./review-pass-worker.ts";
 import { MendApiLayer } from "./routes/api-live.ts";
 import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
 import { EventsRoutes } from "./routes/events.ts";
 import { Gh } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLayer } from "./routes/machine.ts";
+import { AuthRoutes } from "./routes/auth-routes.ts";
 import {
   NODE_WS_MAX_FRAME_BYTES,
   NodeRelayTargets,
@@ -717,22 +717,6 @@ const PullRequestsLayer: Layer.Layer<
   PullRequests.layer.pipe(Layer.provide(PullRequestWorkspacesLayer)),
 );
 const FollowUpDeliveryLayer = FollowUpDelivery.layer.pipe(Layer.provide(FollowUpLauncherLayer));
-
-// ─── better-auth mounted under /api/auth ────────────────────────────────────
-const AuthRoutes = HttpRouter.use((router) =>
-  Effect.gen(function* () {
-    const auth = yield* Auth;
-    yield* router.add("*", "/api/auth/*", (request) =>
-      Effect.gen(function* () {
-        // Read under the body budget: better-auth would otherwise buffer an undeclared body whole.
-        const webRequest = yield* boundedWebRequest(request);
-        if (webRequest === null) return HttpServerResponse.empty({ status: 413 });
-        const response = yield* auth.handler(webRequest);
-        return HttpServerResponse.fromWeb(response);
-      }),
-    );
-  }),
-);
 
 // ─── HTTP: the API contract + auth + data planes on one port ───────────────
 /**

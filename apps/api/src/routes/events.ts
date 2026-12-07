@@ -12,7 +12,19 @@ import {
 } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
-import { Cause, Deferred, Effect, Option, Redacted, Ref, Schedule, Stream, Layer } from "effect";
+import {
+  Cause,
+  Clock,
+  Deferred,
+  Duration,
+  Effect,
+  Option,
+  Redacted,
+  Ref,
+  Schedule,
+  Stream,
+  Layer,
+} from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ProjectAccess, signInOf } from "../access.ts";
@@ -167,6 +179,12 @@ export const EventsRoutes = HttpRouter.use((router) =>
               end,
               undefined,
               "event-stream",
+            );
+            // The grant's deadline ends the stream at that instant, not at the next sweep.
+            const left = scope.expiresAt.getTime() - (yield* Clock.currentTimeMillis);
+            yield* Effect.sleep(Duration.millis(Math.max(0, left))).pipe(
+              Effect.andThen(end),
+              Effect.forkScoped,
             );
             // Held for the stream's life: a recheck that refuses the grant ends the stream. A
             // refusal is the expected end; anything else is logged before it ends the stream too.
