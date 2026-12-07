@@ -787,6 +787,44 @@ also blanks Mend access keys and device tokens.
 `mend acp harnesses` lists the agents `--with` takes and the default; with `--json`,
 `data.harnesses` and `data.default`. A tool's plugin offers these and no others.
 
+## Embed command
+
+```text
+mend embed <session> --frame-origin <origin> [--client <name>] [--json]
+mend embed --thread <id> [--client <name>] --frame-origin <origin> [--json]
+```
+
+`mend embed` prints a one-use link that opens one session's change, preview status and Services
+inside another tool's frame, such as a bb tab. The link works once, within a minute, and only inside
+a frame on the page whose exact origin `--frame-origin` names (`http(s)://host[:port]`). The view it
+opens lasts up to 12 hours, or until you sign out or lose access to the session. A tool's plugin
+runs the command each time it shows the tab and must not keep the link. `--client` names the tool
+for the organization's audit log: `bb`, `paseo`, `pi`, `zed` or `other`, the default; any other name
+is sent as `other`.
+
+`<session>` is a session id, a unique prefix of one or a worktree name. `--thread <id>` finds the
+session through the ACP sessions this machine opened (`mend acp sessions`): the newest row of that
+tool thread that has a Mend session, of that tool when `--client` is given.
+
+Without `--json` the command prints the link alone on one line, and a failure in Mend's words on
+stderr. With `--json` it answers in the v1 command envelope:
+
+```json
+{ "v": 1, "status": "done", "data": { "url": "<link>", "expiresAt": "2026-12-07T12:01:00.000Z" } }
+```
+
+A failure carries one of four stable codes in `error.code`; a plugin switches on the code, never on
+the message:
+
+| Code          | When                                                                                                   | Exit |
+| ------------- | ------------------------------------------------------------------------------------------------------ | ---- |
+| `signed-out`  | No login, or the server refused it                                                                     | 1    |
+| `no-session`  | The thread has no Mend session yet: its first prompt makes one. The status is `not_ready`              | 4    |
+| `refused`     | The session does not exist or you cannot see it, a bad frame origin, a budget, a session being removed | 1    |
+| `unreachable` | The server did not answer; 124 when it accepted the request and did not answer in time                 | 1    |
+
+`refused` carries Mend's words in `error.message`. A mistyped command exits 2 with the code `usage`.
+
 ## Import from T3 Code
 
 ```text

@@ -4,6 +4,7 @@ import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 
 import { NotFound } from "./accounts.ts";
 import { AuthMiddleware, BudgetExceeded } from "./common.ts";
+import { OrganizationView } from "./organization.ts";
 import { RemovalInProgress } from "./workbench-views.ts";
 
 /**
@@ -53,6 +54,11 @@ export class EmbedGrant extends Schema.Class<EmbedGrant>("EmbedGrant")({
   frameOrigin: Schema.String,
   /** The session's project, by name, for the page's one-line header. */
   projectName: Schema.String,
+  /**
+   * The minting credential's organization view, as `GET /organization` answers it: who the page
+   * acts for, read once here so the grant never needs that endpoint.
+   */
+  viewer: OrganizationView,
 }) {}
 
 /** Unknown, used, expired, or its credential ended. One answer for all of them. */

@@ -29,7 +29,7 @@ const walk = (): ReadonlyArray<Walked> => {
         key: `${group.identifier}.${endpoint.identifier}`,
         method: endpoint.method,
         path: endpoint.path.startsWith("/api/") ? endpoint.path : `/api${endpoint.path}`,
-        authenticated: middleware.has(AuthMiddleware),
+        authenticated: [...middleware].some((each) => each.key === AuthMiddleware.key),
         embedAllowed: Context.get(endpoint.annotations, EmbedAllowed),
       });
     },

@@ -25,6 +25,7 @@ import { ProjectAccess, signInOf } from "../access.ts";
 import { budgetMessage, Budgets, overCeiling } from "../budgets.ts";
 import { CurrentEmbed } from "../embed-scope.ts";
 import { configuredOriginForRequest } from "./devices.ts";
+import { currentOrganizationView } from "./organization.ts";
 
 /**
  * A session page another tool frames (docs/adr/0031). `mint` gives a credential that can see the
@@ -153,12 +154,23 @@ export const SessionEmbedExchangeHandlers = HttpApiBuilder.group(
               },
             })
             .pipe(Effect.provideService(CurrentAccessKey, accessKeyIdOf(scope.credential) ?? null));
+          const caller = yield* (yield* SessionEmbedsRepo).resolve(redeemed.grant).pipe(Effect.orDie);
+          if (caller === null) return yield* new EmbedLinkRefused();
+          const viewer = yield* currentOrganizationView.pipe(
+            Effect.provideService(CurrentUser, {
+              user: caller.user,
+              expiresAt: scope.expiresAt,
+              credential: scope.credential,
+            }),
+            Effect.catchTag("NotFound", () => Effect.fail(new EmbedLinkRefused())),
+          );
           return new EmbedGrant({
             grant: Redacted.value(redeemed.grant),
             expiresAt: scope.expiresAt,
             sessionId: scope.sessionId,
             frameOrigin: scope.frameOrigin,
             projectName: visible.value.name,
+            viewer,
           });
         }),
       ),

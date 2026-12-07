@@ -121,6 +121,7 @@ import {
   scanDotfileCandidates,
   type DotfilesRepositoryBody,
 } from "./dotfiles.ts";
+import { embedCommand } from "./embed-command.ts";
 import { formatLoadReport, type EnvironmentLoadReportDto } from "./env.ts";
 import {
   FLUSH_MS,
@@ -4982,6 +4983,7 @@ _mend() {
     'run:new session + arbitrary command'
     'logs:recorded terminal output of a session' 'wait:wait for the command of a session to end'
     'message:send words to a session'
+    'embed:print a link that shows a session page inside another tool'
     'settings:see or change your own messaging setting'
     'attach:reattach to a running session' 'stop:stop the agent — record and review remain'
     'shell:open a shell in a live session workspace'
@@ -5033,7 +5035,7 @@ _mend() {
         compadd -- --json
       fi
       ;;
-    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message)
+    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed)
       local -a sessions
       sessions=(\${(f)"$(command mend __complete session 2>/dev/null | tr '\\t' ':')"})
       (( \${#sessions} )) && _describe 'session' sessions
@@ -5046,7 +5048,7 @@ _mend "$@"
 const BASH_COMPLETIONS = `_mend() {
   local cur=\${COMP_WORDS[COMP_CWORD]}
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=( $(compgen -W "adopt setup-session codex claude opencode pi antigravity agy run logs wait message settings attach stop shell service server uninstall keys git-author skills memory connect pair doctor continue resume rejoin land pull handoff refresh projects sessions status ui help" -- "$cur") )
+    COMPREPLY=( $(compgen -W "adopt setup-session codex claude opencode pi antigravity agy run logs wait message embed settings attach stop shell service server uninstall keys git-author skills memory connect pair doctor continue resume rejoin land pull handoff refresh projects sessions status ui help" -- "$cur") )
     return
   fi
   case \${COMP_WORDS[1]} in
@@ -5079,7 +5081,7 @@ const BASH_COMPLETIONS = `_mend() {
       fi
       COMPREPLY=( $(compgen -W "$options" -- "$cur") )
       ;;
-    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message)
+    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed)
       COMPREPLY=( $(compgen -W "$(command mend __complete session 2>/dev/null | cut -f1)" -- "$cur") )
       ;;
   esac
@@ -6834,6 +6836,33 @@ const main = async () => {
       terminal: isTerminal(process.stdin),
       askHidden: (label) => promptHidden(label, process.stdin, process.stderr),
       readStdin: () => streamText(process.stdin),
+    });
+    return;
+  }
+  if (command === "embed") {
+    process.exitCode = await embedCommand(rest, {
+      connect: () => {
+        const config = loadConfig();
+        return {
+          api: (method, route, body) => request(config, method, route, body),
+          resolve: (word) =>
+            resolveAnySession(config, word, request, (message) => {
+              throw new CommandInputError(
+                "session_unresolved",
+                message,
+                "Run mend sessions and pass a full session id.",
+              );
+            }),
+        };
+      },
+      // Loaded only here: the rest of the CLI never pays for Effect's platform modules.
+      registryRows: async () => (await import("./acp-command.ts")).readAcpRegistry(cliVersion()),
+      stdout: (text) => {
+        process.stdout.write(text);
+      },
+      stderr: (text) => {
+        process.stderr.write(text);
+      },
     });
     return;
   }

@@ -1221,7 +1221,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
         text: "the command bb runs for its Mend agent",
       },
     ],
-    see: ["acp sessions", "acp status", "handoff", "login"],
+    see: ["acp sessions", "acp status", "embed", "handoff", "login"],
   },
   {
     name: "acp sessions",
@@ -1238,7 +1238,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
       },
       { flag: "--json", text: "the sessions as JSON" },
     ],
-    see: ["acp", "acp status"],
+    see: ["acp", "acp status", "embed"],
   },
   {
     name: "acp status",
@@ -1287,6 +1287,48 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     ],
     options: [{ flag: "--json", text: "one versioned result: data.harnesses and data.default" }],
     see: ["acp", "acp status"],
+  },
+  {
+    name: "embed",
+    agentContract: true,
+    section: "sessions",
+    summary: "print a link that shows a session's page inside another tool",
+    synopsis: [
+      "<session> --frame-origin <origin> [--client <name>] [--json]",
+      "--thread <id> [--client <name>] --frame-origin <origin> [--json]",
+    ],
+    description: [
+      "Prints a one-use link that opens one session's change, preview status and Services inside another tool's frame, such as a bb tab. The link works once, within a minute, and only inside a frame on the origin you name with --frame-origin. The view it opens lasts up to 12 hours, or until you sign out or lose access to the session. A tool's plugin runs this command each time it shows the tab, and must not keep the link.",
+      "--thread finds the session through the ACP sessions this machine opened (mend acp sessions): the newest one of that tool thread that has a Mend session, of that tool when --client is given. A thread whose first prompt has not made its session yet has none.",
+      "Without --json it prints the link alone on one line. With --json it answers in the v1 command envelope: on success its data is the link and when the link stops working, url and expiresAt. A failure carries one of four codes: signed-out (no login, or the server refused it), no-session (the thread has no Mend session yet; exits 4), refused (the session does not exist or you cannot see it, a bad frame origin, a budget, a session being removed; Mend's words in the message) and unreachable (the server did not answer).",
+    ],
+    options: [
+      {
+        flag: "--frame-origin <origin>",
+        text: "the exact origin of the page that holds the frame, http(s)://host[:port]; required",
+      },
+      {
+        flag: "--client <name>",
+        text: "the tool asking: bb, paseo, pi, zed or other, kept in the audit log. Default: other",
+      },
+      {
+        flag: "--thread <id>",
+        text: "the session of this tool thread (BB_THREAD_ID, PASEO_AGENT_ID), instead of <session>",
+      },
+      { flag: "--json", text: "the v1 command envelope" },
+    ],
+    examples: [
+      {
+        command: "mend embed 3f2a91c4 --frame-origin http://127.0.0.1:38886",
+        text: "a link for one session, for a frame on bb's desktop page",
+      },
+      {
+        command:
+          "mend embed --thread $BB_THREAD_ID --client bb --frame-origin http://127.0.0.1:38886 --json",
+        text: "what bb's plugin runs for the Mend tab of a thread",
+      },
+    ],
+    see: ["acp", "acp sessions"],
   },
 
   {

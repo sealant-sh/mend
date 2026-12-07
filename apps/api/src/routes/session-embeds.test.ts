@@ -295,7 +295,7 @@ describe("a grant's event stream", () => {
     projectId: sharedA.project,
   } as const;
   const organizationEvent = { type: "organization", organizationId: "org-A" } as const;
-  const userEvent = { type: "user", userId: "alice", facet: "settings" } as const;
+  const userEvent = { type: "user", userId: "alice", facet: "accounts" } as const;
 
   const open = (on: TenancyApi, grant: string) =>
     on.events(null, { headers: { authorization: `Bearer ${grant}` } });

@@ -19,6 +19,7 @@ import {
   type MendLogin,
   readAcpStatus,
   Registry,
+  type RegistryError,
   type RegistryRow,
   StatusSource,
 } from "@mend/acp";
@@ -326,7 +327,7 @@ const sessionLine = (row: RegistryRow): string =>
   ].join("  ");
 
 /** The settings a command that only reads the registry runs with: its folder is all it uses. */
-const readerSettings = (boundary: AcpBoundary): Layer.Layer<AcpSettings> =>
+const readerSettings = (boundary: { readonly version: string }): Layer.Layer<AcpSettings> =>
   Layer.succeed(AcpSettings, {
     harness: "claude",
     project: null,
@@ -338,22 +339,42 @@ const readerSettings = (boundary: AcpBoundary): Layer.Layer<AcpSettings> =>
     version: boundary.version,
   });
 
+/** Every ACP session this machine opened, newest first, from the registry `mend acp` writes. */
+const registryList = (
+  boundary: { readonly version: string },
+): Effect.Effect<ReadonlyArray<RegistryRow>, RegistryError> =>
+  Effect.gen(function* () {
+    const registry = yield* Registry;
+    return yield* registry.list;
+  }).pipe(
+    Effect.provide(
+      Registry.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(readerSettings(boundary), NodeFileSystem.layer, NodePath.layer),
+        ),
+      ),
+    ),
+  );
+
+/**
+ * The registry's rows for a caller outside Effect (`mend embed --thread`). Rejects with the
+ * registry's own words when its folder cannot be read.
+ */
+export const readAcpRegistry = (version: string): Promise<ReadonlyArray<RegistryRow>> =>
+  Effect.runPromise(Effect.result(registryList({ version }))).then((result) => {
+    if (result._tag === "Failure") throw new Error(redactCredentials(result.failure.message));
+    return result.success;
+  });
+
 /** `mend acp sessions`: the ACP sessions this machine opened, for a plugin to find its thread's. */
 const sessions = (
   boundary: AcpBoundary,
   options: Extract<AcpArguments, { readonly _tag: "Sessions" }>,
 ): Promise<number> => {
-  const RegistryLayer = Registry.layer.pipe(
-    Layer.provide(Layer.mergeAll(readerSettings(boundary), NodeFileSystem.layer, NodePath.layer)),
-  );
-  const listed = Effect.gen(function* () {
-    const registry = yield* Registry;
-    return yield* registry.list;
-  }).pipe(
+  const listed = registryList(boundary).pipe(
     Effect.map((rows) =>
       options.thread === null ? rows : rows.filter((row) => row.threadId === options.thread),
     ),
-    Effect.provide(RegistryLayer),
   );
   return Effect.runPromise(Effect.result(listed)).then((result) => {
     if (result._tag === "Failure") {

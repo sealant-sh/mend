@@ -110,6 +110,34 @@ export const membership = Effect.gen(function* () {
 });
 
 /**
+ * The signed-in account's organization as `GET /organization` answers it. The embed page's trade
+ * answers the same view for the credential that minted its link (docs/adr/0031), so the page
+ * knows who it acts for without a grant reaching this endpoint.
+ */
+export const currentOrganizationView = Effect.gen(function* () {
+  const found = yield* membership;
+  const caller = yield* CurrentUser;
+  const organizations = yield* OrganizationMembersRepo;
+  const roles = yield* InstanceRolesRepo;
+  const tenancy = yield* TenancyConfig;
+  const operator = yield* roles.isOperator(caller.user.id);
+  return new OrganizationView({
+    organization: found.organization,
+    userId: caller.user.id,
+    role: found.role,
+    memberCount: yield* organizations.memberCount(found.organization.id),
+    operator,
+    tenancy: tenancy.mode,
+    mountDelivery: (yield* DeploymentConfig).sessionStore === "captured" ? "sources" : "bind",
+    canCreateOrganizations: peopleCreateOrganizations(tenancy, {
+      accessKey: accessKeyIdOf(caller.credential) !== undefined,
+      operator,
+    }),
+    organizationCreation: tenancy.organizationCreation,
+  });
+});
+
+/**
  * An access key never changes who owns the organization: it cannot make an owner, change an
  * owner's role or remove an owner, because the change outlives the key (docs/adr/0023, decision 11).
  */
@@ -150,30 +178,7 @@ export const ownership = (id: string) =>
  */
 export const OrganizationHandlers = HttpApiBuilder.group(MendApi, "organization", (handlers) =>
   handlers
-    .handle("current", () =>
-      Effect.gen(function* () {
-        const found = yield* membership;
-        const caller = yield* CurrentUser;
-        const organizations = yield* OrganizationMembersRepo;
-        const roles = yield* InstanceRolesRepo;
-        const tenancy = yield* TenancyConfig;
-        const operator = yield* roles.isOperator(caller.user.id);
-        return new OrganizationView({
-          organization: found.organization,
-          userId: caller.user.id,
-          role: found.role,
-          memberCount: yield* organizations.memberCount(found.organization.id),
-          operator,
-          tenancy: tenancy.mode,
-          mountDelivery: (yield* DeploymentConfig).sessionStore === "captured" ? "sources" : "bind",
-          canCreateOrganizations: peopleCreateOrganizations(tenancy, {
-            accessKey: accessKeyIdOf(caller.credential) !== undefined,
-            operator,
-          }),
-          organizationCreation: tenancy.organizationCreation,
-        });
-      }),
-    )
+    .handle("current", () => currentOrganizationView)
     .handle("rename", ({ payload }) =>
       Effect.gen(function* () {
         const found = yield* ownership(ORGANIZATION);
