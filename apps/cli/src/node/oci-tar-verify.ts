@@ -76,12 +76,49 @@ const extractDigestFromBlobPath = (normalizedName: string): string | null => {
   return null;
 };
 
+export interface VerifiedContainerConfig {
+  readonly entrypoint: ReadonlyArray<string>;
+  readonly cmd: ReadonlyArray<string>;
+  readonly env: ReadonlyArray<string>;
+  readonly user: string;
+  readonly workingDir: string;
+  readonly labels: Readonly<Record<string, string>>;
+}
+
+const normalizeStringArray = (value: unknown): ReadonlyArray<string> =>
+  Array.isArray(value) ? value.filter((item): item is string => typeof item === "string") : [];
+
+const normalizeStringRecord = (value: unknown): Readonly<Record<string, string>> => {
+  if (!isRecord(value)) return {};
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(value)) {
+    if (typeof v === "string") out[k] = v;
+  }
+  return out;
+};
+
+/** Normalize an OCI / Docker image `.Config` / `.config` object for exact comparison. */
+export const parseNormalizedContainerConfig = (raw: unknown): VerifiedContainerConfig => {
+  if (!isRecord(raw)) {
+    return { entrypoint: [], cmd: [], env: [], user: "", workingDir: "", labels: {} };
+  }
+  return {
+    entrypoint: normalizeStringArray(raw["Entrypoint"]),
+    cmd: normalizeStringArray(raw["Cmd"]),
+    env: normalizeStringArray(raw["Env"]),
+    user: typeof raw["User"] === "string" ? raw["User"] : "",
+    workingDir: typeof raw["WorkingDir"] === "string" ? raw["WorkingDir"] : "",
+    labels: normalizeStringRecord(raw["Labels"]),
+  };
+};
+
 export interface VerifiedArchiveConfig {
   readonly configDigest: string;
   readonly os: string | undefined;
   readonly architecture: string | undefined;
   readonly created: string | undefined;
   readonly rootFsLayers: ReadonlyArray<string>;
+  readonly containerConfig: VerifiedContainerConfig;
 }
 
 export interface TarDigestVerification {
@@ -445,6 +482,114 @@ export const createTarDigestVerifier = (expectedDigest: string): StreamingTarDig
       };
     }
 
+    // When the requested digest is an OCI manifest (or OCI index) rather than the config blob
+    // directly, cryptographically verify that the verified manifest's `config.digest` matches
+    // `manifest.json[0].Config` so an attacker cannot pair an unrelated verified manifest with
+    // a different config blob.
+    if (configDigest !== expectedDigest) {
+      const expectedBytes = verifiedBlobs.get(expectedDigest);
+      if (expectedBytes === undefined || expectedBytes === null) {
+        return {
+          matched: false,
+          reason: `Image archive did not capture verified manifest JSON for '${expectedDigest}'.`,
+        };
+      }
+      let parsedExpected: unknown;
+      try {
+        parsedExpected = JSON.parse(expectedBytes.toString("utf8"));
+      } catch {
+        return {
+          matched: false,
+          reason: `Verified OCI manifest blob '${expectedDigest}' is not valid JSON.`,
+        };
+      }
+      if (!isRecord(parsedExpected)) {
+        return {
+          matched: false,
+          reason: `Verified OCI manifest blob '${expectedDigest}' is not a JSON object.`,
+        };
+      }
+
+      const verifyImageManifestLinksConfig = (
+        manifestObj: Record<string, unknown>,
+        manifestDigestLabel: string,
+      ): string | null => {
+        const cfg = isRecord(manifestObj["config"]) ? manifestObj["config"] : undefined;
+        const manifestConfigDigest = typeof cfg?.["digest"] === "string" ? cfg["digest"] : null;
+        if (manifestConfigDigest === null || !STRICT_SHA256_RE.test(manifestConfigDigest)) {
+          return `Verified OCI manifest '${manifestDigestLabel}' is missing a valid config.digest.`;
+        }
+        if (manifestConfigDigest !== configDigest) {
+          return `Verified OCI manifest '${manifestDigestLabel}' references config '${manifestConfigDigest}', which does not match manifest.json Config '${configDigest}'.`;
+        }
+        return null;
+      };
+
+      if (isRecord(parsedExpected["config"])) {
+        const err = verifyImageManifestLinksConfig(parsedExpected, expectedDigest);
+        if (err !== null) return { matched: false, reason: err };
+      } else if (Array.isArray(parsedExpected["manifests"])) {
+        const nonAttestation = parsedExpected["manifests"].filter((entry) => {
+          if (!isRecord(entry)) return false;
+          const annotations = isRecord(entry["annotations"]) ? entry["annotations"] : undefined;
+          if (annotations?.["vnd.docker.reference.type"] === "attestation-manifest") return false;
+          const platform = isRecord(entry["platform"]) ? entry["platform"] : undefined;
+          if (platform?.["os"] === "unknown" && platform?.["architecture"] === "unknown") {
+            return false;
+          }
+          return true;
+        });
+        if (nonAttestation.length !== 1) {
+          return {
+            matched: false,
+            reason: `Verified OCI index '${expectedDigest}' must contain exactly 1 image manifest (found ${String(nonAttestation.length)}).`,
+          };
+        }
+        const childEntry = nonAttestation[0];
+        const childDigest =
+          isRecord(childEntry) &&
+          typeof childEntry["digest"] === "string" &&
+          STRICT_SHA256_RE.test(childEntry["digest"])
+            ? childEntry["digest"]
+            : null;
+        if (childDigest === null) {
+          return {
+            matched: false,
+            reason: `Verified OCI index '${expectedDigest}' child manifest is missing a valid sha256 digest.`,
+          };
+        }
+        const childBytes = verifiedBlobs.get(childDigest);
+        if (childBytes === undefined || childBytes === null) {
+          return {
+            matched: false,
+            reason: `Image archive did not contain verified child manifest JSON '${childDigest}' referenced by OCI index '${expectedDigest}'.`,
+          };
+        }
+        let parsedChild: unknown;
+        try {
+          parsedChild = JSON.parse(childBytes.toString("utf8"));
+        } catch {
+          return {
+            matched: false,
+            reason: `Verified child manifest '${childDigest}' is not valid JSON.`,
+          };
+        }
+        if (!isRecord(parsedChild)) {
+          return {
+            matched: false,
+            reason: `Verified child manifest '${childDigest}' is not a JSON object.`,
+          };
+        }
+        const err = verifyImageManifestLinksConfig(parsedChild, childDigest);
+        if (err !== null) return { matched: false, reason: err };
+      } else {
+        return {
+          matched: false,
+          reason: `Verified blob '${expectedDigest}' is neither an OCI image manifest nor an OCI index linking to '${configDigest}'.`,
+        };
+      }
+    }
+
     const configBytes = verifiedBlobs.get(configDigest);
     if (configBytes === undefined || configBytes === null) {
       return {
@@ -486,6 +631,7 @@ export const createTarDigestVerifier = (expectedDigest: string): StreamingTarDig
             : undefined,
         created: typeof parsedConfig["created"] === "string" ? parsedConfig["created"] : undefined,
         rootFsLayers,
+        containerConfig: parseNormalizedContainerConfig(parsedConfig["config"]),
       },
     };
   };

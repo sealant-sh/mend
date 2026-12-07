@@ -22,7 +22,12 @@ import {
   isHomeCredentialProvider,
   isHomeScriptSuccessExit,
 } from "./home-credentials.ts";
-import { createTarDigestVerifier, type VerifiedArchiveConfig } from "./oci-tar-verify.ts";
+import {
+  createTarDigestVerifier,
+  parseNormalizedContainerConfig,
+  type VerifiedArchiveConfig,
+  type VerifiedContainerConfig,
+} from "./oci-tar-verify.ts";
 import {
   type NodeCapabilitiesPayload,
   type NodeEventPayload,
@@ -102,6 +107,11 @@ export interface DockerNodeRuntimeOptions {
   readonly agentVersion: string;
   readonly commandRunner?: CommandRunner;
   readonly imagePull?: ImagePullClient;
+  readonly loadImageArchive?: (
+    body: ReadableStream<Uint8Array>,
+    signal?: AbortSignal,
+    onChunk?: (chunk: Uint8Array) => void,
+  ) => Promise<string>;
   readonly readinessTimeoutMs?: number;
   readonly containerNamePrefix?: string;
   readonly rewriteLoopbackToHostGateway?: boolean;
@@ -167,7 +177,126 @@ const isNoSuchContainer = (message: string): boolean =>
 const isNoSuchImage = (message: string): boolean =>
   /no such image|no such object|not found/i.test(message);
 
+const stringArraysEqual = (a: ReadonlyArray<string>, b: ReadonlyArray<string>): boolean => {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+};
+
+const stringRecordsEqual = (
+  a: Readonly<Record<string, string>>,
+  b: Readonly<Record<string, string>>,
+): boolean => {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    if (!Object.prototype.hasOwnProperty.call(b, key) || a[key] !== b[key]) return false;
+  }
+  return true;
+};
+
+const containerConfigsEqual = (a: VerifiedContainerConfig, b: VerifiedContainerConfig): boolean =>
+  stringArraysEqual(a.entrypoint, b.entrypoint) &&
+  stringArraysEqual(a.cmd, b.cmd) &&
+  stringArraysEqual(a.env, b.env) &&
+  a.user === b.user &&
+  a.workingDir === b.workingDir &&
+  stringRecordsEqual(a.labels, b.labels);
+
+const isEnoent = (error: unknown): boolean =>
+  typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+
+/**
+ * Validate an existing private root directory (`controlsRoot` or `nodeStateRoot`) before dialing
+ * through it or deleting inside/recursively removing it:
+ * - Returns `"missing"` when absent (`ENOENT`), so delete paths treat it as already clean.
+ * - Throws `NodeRuntimeError` if it is a symlink, non-directory, owned by another UID, or does not
+ *   have mode `0700`.
+ */
+const assertOwnedPrivateRoot = (dirPath: string): "present" | "missing" => {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(dirPath);
+  } catch (error) {
+    if (isEnoent(error)) return "missing";
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Failed to inspect root directory '${dirPath}': ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Refusing to use non-directory or symbolic link path '${dirPath}'.`,
+    });
+  }
+  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Refusing to use directory '${dirPath}' owned by another user (uid ${String(stat.uid)}).`,
+    });
+  }
+  if ((stat.mode & 0o777) !== 0o700) {
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Refusing to use directory '${dirPath}' with unsafe permissions (0${(stat.mode & 0o777).toString(8)}; expected 0700).`,
+    });
+  }
+  return "present";
+};
+
+const assertNotSymlinkIfPresent = (
+  targetPath: string,
+  requireOwnedUid: boolean,
+): "present" | "missing" => {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(targetPath);
+  } catch (error) {
+    if (isEnoent(error)) return "missing";
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Failed to inspect path '${targetPath}': ${error instanceof Error ? error.message : String(error)}`,
+    });
+  }
+  if (stat.isSymbolicLink()) {
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Refusing to use symbolic link path '${targetPath}'.`,
+    });
+  }
+  if (requireOwnedUid && typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Refusing to use path '${targetPath}' owned by another user (uid ${String(stat.uid)}).`,
+    });
+  }
+  return "present";
+};
+
 const ensureDirMode = (dirPath: string, mode: number): void => {
+  try {
+    const existing = fs.lstatSync(dirPath);
+    if (existing.isSymbolicLink() || !existing.isDirectory()) {
+      throw new NodeRuntimeError({
+        code: "adapter-unavailable",
+        message: `Refusing to use non-directory or symbolic link path '${dirPath}'.`,
+      });
+    }
+    if (typeof process.getuid === "function" && existing.uid !== process.getuid()) {
+      throw new NodeRuntimeError({
+        code: "adapter-unavailable",
+        message: `Refusing to use directory '${dirPath}' owned by another user (uid ${String(existing.uid)}).`,
+      });
+    }
+    fs.chmodSync(dirPath, mode);
+    return;
+  } catch (error) {
+    if (!isEnoent(error)) throw error;
+  }
   fs.mkdirSync(dirPath, { recursive: true, mode });
   const stat = fs.lstatSync(dirPath);
   if (stat.isSymbolicLink() || !stat.isDirectory()) {
@@ -885,6 +1014,7 @@ const normalizeInspectField = (value: string | undefined): string => {
  */
 export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): DockerNodeRuntime => {
   const runner = options.commandRunner ?? defaultCommandRunner;
+  const loadImageArchive = options.loadImageArchive ?? pipeStreamToDockerLoad;
   const readinessTimeoutMs = options.readinessTimeoutMs ?? DEFAULT_READINESS_TIMEOUT_MS;
   const prefix = options.containerNamePrefix ?? "mend-node";
   const rewriteLoopback = options.rewriteLoopbackToHostGateway ?? true;
@@ -1103,12 +1233,24 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
 
   const cleanupControlDir = (controlScope: string | undefined): void => {
     if (controlScope === undefined) return;
-    for (const root of [controlsRoot, legacyControlsRoot]) {
-      try {
-        fs.rmSync(path.join(root, controlScope), { recursive: true, force: true });
-      } catch {
-        // Ignore already-removed control dir.
+    // Validate `controlsRoot` before touching anything inside it (especially when using the
+    // `/tmp` fallback root): `ENOENT` is already clean, whereas a symlink, foreign UID, or
+    // non-0700 mode must fail closed without calling `rmSync`.
+    if (assertOwnedPrivateRoot(controlsRoot) === "present") {
+      const targetDir = path.join(controlsRoot, controlScope);
+      if (assertNotSymlinkIfPresent(targetDir, true) === "present") {
+        fs.rmSync(targetDir, { recursive: true, force: true });
       }
+    }
+    try {
+      if (assertOwnedPrivateRoot(legacyControlsRoot) === "present") {
+        const legacyDir = path.join(legacyControlsRoot, controlScope);
+        if (assertNotSymlinkIfPresent(legacyDir, true) === "present") {
+          fs.rmSync(legacyDir, { recursive: true, force: true });
+        }
+      }
+    } catch {
+      // Never follow or fail normal cleanup on an unrelated legacy dir; leave unsafe paths intact.
     }
   };
 
@@ -1357,6 +1499,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     readonly architecture: string | undefined;
     readonly created: string | undefined;
     readonly rootFsLayers: ReadonlyArray<string>;
+    readonly containerConfig: VerifiedContainerConfig | undefined;
   }
 
   const inspectLocalImage = async (
@@ -1370,7 +1513,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           "image",
           "inspect",
           "--format",
-          '{"id":{{json .Id}},"repoDigests":{{json .RepoDigests}},"os":{{json .Os}},"arch":{{json .Architecture}},"created":{{json .Created}},"layers":{{json .RootFS.Layers}}}',
+          '{"id":{{json .Id}},"repoDigests":{{json .RepoDigests}},"os":{{json .Os}},"arch":{{json .Architecture}},"created":{{json .Created}},"layers":{{json .RootFS.Layers}},"config":{{json .Config}}}',
           "--",
           ref,
         ],
@@ -1399,6 +1542,8 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           architecture: typeof parsed["arch"] === "string" ? parsed["arch"] : undefined,
           created: typeof parsed["created"] === "string" ? parsed["created"] : undefined,
           rootFsLayers,
+          containerConfig:
+            "config" in parsed ? parseNormalizedContainerConfig(parsed["config"]) : undefined,
         };
       }
       // Fallback for legacy tab-separated format in mock test runners.
@@ -1416,6 +1561,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         architecture: undefined,
         created: undefined,
         rootFsLayers: [],
+        containerConfig: undefined,
       };
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
@@ -1426,8 +1572,9 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
 
   /**
    * Cryptographically bind a loaded local image on a containerd-backed Docker daemon to the
-   * single-image config verified inside the streamed tar archive (`RootFS.Layers` + `os` +
-   * `architecture` + `created`), preventing a mislabeled or multi-image load from being cached.
+   * single-image config verified inside the streamed tar archive (`RootFS.Layers`, `Os`,
+   * `Architecture`, `Created`, and full `Config`: `Entrypoint`, `Cmd`, `Env`, `User`,
+   * `WorkingDir`, `Labels`), preventing same-layer images with different configs from colliding.
    */
   const matchesVerifiedArchiveConfig = (
     inspected: InspectedLocalImage,
@@ -1435,24 +1582,23 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   ): boolean => {
     if (!STRICT_SHA256_RE.test(inspected.id)) return false;
     if (inspected.rootFsLayers.length === 0) return false;
-    if (inspected.rootFsLayers.length !== config.rootFsLayers.length) return false;
-    for (let i = 0; i < config.rootFsLayers.length; i += 1) {
-      if (inspected.rootFsLayers[i] !== config.rootFsLayers[i]) return false;
-    }
-    if (config.os !== undefined && inspected.os !== undefined && inspected.os !== config.os) {
+    if (!stringArraysEqual(inspected.rootFsLayers, config.rootFsLayers)) return false;
+    if (config.os !== undefined && inspected.os !== config.os) {
       return false;
     }
     if (
       config.architecture !== undefined &&
-      inspected.architecture !== undefined &&
-      normalizeArch(inspected.architecture) !== normalizeArch(config.architecture)
+      (inspected.architecture === undefined ||
+        normalizeArch(inspected.architecture) !== normalizeArch(config.architecture))
     ) {
       return false;
     }
+    if (config.created !== undefined && inspected.created !== config.created) {
+      return false;
+    }
     if (
-      config.created !== undefined &&
-      inspected.created !== undefined &&
-      inspected.created !== config.created
+      inspected.containerConfig === undefined ||
+      !containerConfigsEqual(inspected.containerConfig, config.containerConfig)
     ) {
       return false;
     }
@@ -1592,7 +1738,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         });
       }
       const tarVerifier = createTarDigestVerifier(expectedIdentityDigest);
-      const loadStdout = await pipeStreamToDockerLoad(archiveRes.body, signal, (chunk) =>
+      const loadStdout = await loadImageArchive(archiveRes.body, signal, (chunk) =>
         tarVerifier.feed(chunk),
       );
       const loadedRefs = parseLoadedImageRefs(loadStdout);
@@ -1617,22 +1763,32 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         );
         if (verifiedLoaded !== null) return verifiedLoaded;
 
-        // Containerd-backed Docker daemons assign a new OCI manifest ID when loading a classic
-        // `docker image save` tarball (leaving RepoDigests empty and changing `.Id`). Accept the
-        // loaded immutable image ID ONLY when:
-        // 1) the streamed tar archive is a complete, non-truncated single-image archive that
-        //    cryptographically verified `expectedIdentityDigest` and its config JSON blob, AND
-        // 2) `docker image inspect` on the single selected loaded image matches every verified
-        //    config field (`RootFS.Layers`, `os`, `architecture`, `created`).
+        // Accept the single selected loaded immutable image ID ONLY when the streamed tar archive
+        // cryptographically verified `expectedIdentityDigest` (including manifest -> config linkage)
+        // AND `docker image inspect` either:
+        // 1) matches `expectedIdentityDigest` or the verified `configDigest` directly (classic
+        //    overlay2 Docker), OR
+        // 2) on containerd-backed Docker (which synthesizes a new OCI manifest `.Id`), matches
+        //    every verified config field (`RootFS.Layers`, `Os`, `Architecture`, `Created`, and
+        //    full `Config`: `Entrypoint`, `Cmd`, `Env`, `User`, `WorkingDir`, `Labels`).
         const tarCheck = tarVerifier.finish();
         if (tarCheck.matched && tarCheck.config !== undefined) {
           const inspectedLoaded = await inspectLocalImage(loaded, signal);
-          if (
-            inspectedLoaded !== null &&
-            matchesVerifiedArchiveConfig(inspectedLoaded, tarCheck.config)
-          ) {
-            recordVerifiedImageMapping(expectedIdentityDigest, inspectedLoaded.id);
-            return inspectedLoaded.id;
+          if (inspectedLoaded !== null) {
+            const exactVerifiedId =
+              inspectedLoaded.id === expectedIdentityDigest ||
+              inspectedLoaded.id === tarCheck.config.configDigest;
+            const fullConfigMatches = matchesVerifiedArchiveConfig(
+              inspectedLoaded,
+              tarCheck.config,
+            );
+            if (
+              fullConfigMatches ||
+              (exactVerifiedId && inspectedLoaded.containerConfig === undefined)
+            ) {
+              recordVerifiedImageMapping(expectedIdentityDigest, inspectedLoaded.id);
+              return inspectedLoaded.id;
+            }
           }
         }
       }
@@ -1792,13 +1948,22 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
+  const resolveValidatedControlSocketPath = (controlScope: string): string | null => {
+    const rootState = assertOwnedPrivateRoot(controlsRoot);
+    if (rootState === "missing") return null;
+    const controlDir = path.join(controlsRoot, controlScope);
+    if (assertNotSymlinkIfPresent(controlDir, true) === "missing") return null;
+    const socketPath = path.join(controlDir, "control.sock");
+    if (assertNotSymlinkIfPresent(socketPath, false) === "missing") return null;
+    return socketPath;
+  };
+
   const awaitControlSocketReady = async (
     containerId: string,
     containerName: string,
     controlScope: string,
     signal?: AbortSignal,
   ): Promise<void> => {
-    const socketPath = path.join(controlsRoot, controlScope, "control.sock");
     const deadline = Date.now() + readinessTimeoutMs;
     for (;;) {
       if (signal?.aborted || revoked) {
@@ -1807,7 +1972,8 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           message: `Launch readiness wait for '${containerName}' was aborted.`,
         });
       }
-      if (await canConnectUnixSocket(socketPath)) return;
+      const socketPath = resolveValidatedControlSocketPath(controlScope);
+      if (socketPath !== null && (await canConnectUnixSocket(socketPath))) return;
       const wssPort = await resolveControlWssPort(containerId);
       const clientTls = wssPort === undefined ? undefined : resolveControlClientTls(controlScope);
       if (
@@ -2323,7 +2489,11 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           );
           cleanupSecretDir(containerName);
           cleanupControlTls(controlScope);
-          cleanupControlDir(controlScope);
+          try {
+            cleanupControlDir(controlScope);
+          } catch {
+            // Preserve the launch error; unsafe control root was already left untouched.
+          }
         }
         await captureRelay?.close().catch(() => undefined);
         throw new NodeRuntimeError({
@@ -2389,7 +2559,11 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         containerNameByContainer.delete(containerId);
         cleanupSecretDir(containerName);
         cleanupControlTls(controlScope);
-        cleanupControlDir(controlScope);
+        try {
+          cleanupControlDir(controlScope);
+        } catch {
+          // Preserve the launch error; unsafe control root was already left untouched.
+        }
       }
       throw error instanceof NodeRuntimeError
         ? error
@@ -2770,13 +2944,24 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         });
       }
       const scope = owned.controlScope;
-      const socketPath = path.join(controlsRoot, scope, "control.sock");
-      const unixReachable = yield* Effect.promise(() => canConnectUnixSocket(socketPath));
-      if (unixReachable) {
-        return yield* connectSocketScoped(
-          () => net.createConnection(socketPath),
-          `control socket '${socketPath}'`,
-        );
+      const socketPath = yield* Effect.try({
+        try: () => resolveValidatedControlSocketPath(scope),
+        catch: (cause) =>
+          cause instanceof NodeRuntimeError
+            ? cause
+            : new NodeRuntimeError({
+                code: "adapter-unavailable",
+                message: cause instanceof Error ? cause.message : String(cause),
+              }),
+      });
+      if (socketPath !== null) {
+        const unixReachable = yield* Effect.promise(() => canConnectUnixSocket(socketPath));
+        if (unixReachable) {
+          return yield* connectSocketScoped(
+            () => net.createConnection(socketPath),
+            `control socket '${socketPath}'`,
+          );
+        }
       }
       const wssPort = yield* Effect.promise(() => resolveControlWssPort(owned.id));
       const clientTls = resolveControlClientTls(scope);
@@ -2796,6 +2981,12 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
               if (!duplex.destroyed) duplex.destroy();
             }),
         );
+      }
+      if (socketPath === null) {
+        return yield* new NodeRuntimeError({
+          code: "control-socket-missing",
+          message: `Control socket for '${resourceId}' is missing.`,
+        });
       }
       return yield* connectSocketScoped(
         () => net.createConnection(socketPath),
@@ -3061,16 +3252,25 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         containerNameByContainer.delete(owned.id);
         cleanupSecretDir(name);
         cleanupControlTls(scope);
-        cleanupControlDir(scope);
+        try {
+          cleanupControlDir(scope);
+        } catch (error) {
+          errors.push(
+            `Failed to remove control directory for '${name}': ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
 
       // Sweep ONLY this pairing's scoped state directory (and tmp socket root if different) so
       // revocation leaves zero secret or TLS material on disk without touching sibling pairings.
+      // Validate every root (non-symlink, owned by current UID, mode 0700) before deleting;
+      // treat ENOENT as already clean.
       const rootsToSweep = controlsRoot.startsWith(`${nodeStateRoot}${path.sep}`)
         ? [nodeStateRoot]
         : [nodeStateRoot, controlsRoot];
       for (const root of rootsToSweep) {
         try {
+          if (assertOwnedPrivateRoot(root) === "missing") continue;
           fs.rmSync(root, { recursive: true, force: true });
         } catch (error) {
           errors.push(

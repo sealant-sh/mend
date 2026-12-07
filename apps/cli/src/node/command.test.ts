@@ -334,4 +334,89 @@ describe("mend node CLI command", () => {
     expect(swept).toBe(true);
     expect(fs.existsSync(configPath)).toBe(false);
   });
+
+  it("persists custom --state-dir on mend node up and sweeps it on mend node revoke without --state-dir", async () => {
+    const dir = makeTempDir();
+    const configPath = path.join(dir, "node.json");
+    const customStateDir = path.join(dir, "custom-node-state");
+    const defaultXdgState = path.join(dir, "default-xdg-state");
+    const nowIso = "2026-12-07T10:00:00.000Z";
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        serverUrl: "http://127.0.0.1:1",
+        nodeId: "node_custom_state",
+        nodeName: "custom-state-pc",
+        organizationId: "org_1",
+        nodeToken: "secret_tok_custom",
+      }),
+      { mode: 0o600 },
+    );
+
+    // 1. Run `mend node up --state-dir <customStateDir>` and immediately trigger clean shutdown.
+    const upExit = await nodeCommand(
+      ["up", "--config", configPath, "--state-dir", customStateDir],
+      {
+        env: { XDG_STATE_HOME: defaultXdgState },
+        connect: () => {
+          throw new Error("unused");
+        },
+        defaultServerUrl: () => null,
+        stdout: () => {},
+        stderr: () => {},
+        createRuntime: stubRuntime,
+        onShutdownSignal: (onStop) => {
+          queueMicrotask(onStop);
+          return () => {};
+        },
+      },
+    );
+    expect(upExit).toBe(0);
+
+    const savedAfterUp = await Effect.runPromise(readNodeConfig(configPath));
+    expect(savedAfterUp.stateDirs).toContain(path.resolve(customStateDir));
+
+    // 2. Run `mend node revoke` WITHOUT repeating `--state-dir`; it must sweep BOTH the default
+    //    state dir AND the custom state dir recorded during `up`.
+    const sweptDirs: Array<string> = [];
+    const api: ApiCall = async (method, route) => {
+      if (method === "DELETE" && route === "/nodes/node_custom_state") {
+        return JSON.parse(
+          JSON.stringify({
+            node: {
+              id: "node_custom_state",
+              ownerUserId: "user_1",
+              organizationId: "org_1",
+              name: "custom-state-pc",
+              status: "revoked",
+              connected: false,
+              capabilities: null,
+              lastSeenAt: nowIso,
+              revokedAt: nowIso,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            disconnected: false,
+          }),
+        );
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+
+    const revokeExit = await nodeCommand(["revoke", "--config", configPath], {
+      env: { XDG_STATE_HOME: defaultXdgState },
+      connect: () => ({ url: "http://127.0.0.1:1", api }),
+      defaultServerUrl: () => "http://127.0.0.1:1",
+      stdout: () => {},
+      stderr: () => {},
+      createRuntime: (opts) => {
+        sweptDirs.push(path.resolve(opts.stateDir));
+        return stubRuntime();
+      },
+    });
+    expect(revokeExit).toBe(0);
+    expect(sweptDirs).toContain(path.resolve(customStateDir));
+    expect(fs.existsSync(configPath)).toBe(false);
+  });
 });

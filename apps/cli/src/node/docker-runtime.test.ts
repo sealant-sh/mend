@@ -1,3 +1,4 @@
+import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import * as net from "node:net";
@@ -20,6 +21,25 @@ import {
 
 const tempDirs: Array<string> = [];
 const activeServers: Array<net.Server> = [];
+
+const makeTestTarEntry = (name: string, content: Buffer): Buffer => {
+  const header = Buffer.alloc(512, 0);
+  header.write(name, 0, Math.min(name.length, 100), "utf8");
+  header.write("0000644\0", 100, 8, "utf8");
+  header.write("0000000\0", 108, 8, "utf8");
+  header.write("0000000\0", 116, 8, "utf8");
+  header.write(`${content.byteLength.toString(8).padStart(11, "0")}\0`, 124, 12, "utf8");
+  header.write("00000000000\0", 136, 12, "utf8");
+  header.fill(0x20, 148, 156);
+  header[156] = 0x30;
+  header.write("ustar\0", 257, 6, "utf8");
+  header.write("00", 263, 2, "utf8");
+  let chksum = 0;
+  for (let i = 0; i < 512; i += 1) chksum += header[i] ?? 0;
+  header.write(`${chksum.toString(8).padStart(6, "0")}\0 `, 148, 8, "utf8");
+  const padLen = (512 - (content.byteLength % 512)) % 512;
+  return Buffer.concat([header, content, Buffer.alloc(padLen, 0)]);
+};
 
 const makeTempDir = (): string => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-node-rt-"));
@@ -1219,6 +1239,257 @@ describe("mend node Docker runtime executor", () => {
         resolveScopedNodeStateDir(deepStateDir, "node_019b1234-5678-7abc-9def-0123456789ab"),
       ),
     ).toBe(false);
+  });
+
+  it("refuses to dial or delete through a symlinked /tmp fallback root on openControlSocket, stop, and revoke (treating ENOENT as clean)", async () => {
+    const baseDir = makeTempDir();
+    const deepStateDir = path.join(
+      baseDir,
+      "very-long-workspace-path-segment-one",
+      "very-long-workspace-path-segment-two",
+      "node-state-symlink-test",
+    );
+    fs.mkdirSync(deepStateDir, { recursive: true, mode: 0o700 });
+    const nodeId = "node_symlink_guard_01";
+    const nodeStateRoot = resolveScopedNodeStateDir(deepStateDir, nodeId);
+    const tmpScopeHash = crypto
+      .createHash("sha256")
+      .update(
+        `${typeof process.getuid === "function" ? String(process.getuid()) : "0"}:${nodeStateRoot}`,
+      )
+      .digest("hex")
+      .slice(0, 12);
+    const fallbackRoot = path.join(os.tmpdir(), `mn-${tmpScopeHash}`);
+    const victimDir = makeTempDir();
+    const scopeDir = path.join(victimDir, "s-victimscope");
+    fs.mkdirSync(scopeDir, { recursive: true, mode: 0o700 });
+    const sentinelPath = path.join(scopeDir, "keep-me.txt");
+    fs.writeFileSync(sentinelPath, "must-not-be-deleted", "utf8");
+
+    // Bind a real socket inside the victim directory to prove openControlSocket never dials it.
+    let victimAccepted = false;
+    const victimSock = net.createServer((conn) => {
+      victimAccepted = true;
+      conn.end();
+    });
+    activeServers.push(victimSock);
+    await new Promise<void>((resolve) =>
+      victimSock.listen(path.join(scopeDir, "control.sock"), resolve),
+    );
+
+    const containerId = "f".repeat(64);
+    const makeRuntime = () =>
+      createDockerNodeRuntime({
+        nodeId,
+        stateDir: deepStateDir,
+        agentVersion: "0.36.0",
+        commandRunner: async (_cmd, args) => {
+          if (args[0] === "ps") return { stdout: "", stderr: "", exitCode: 0 };
+          if (args[0] === "inspect") {
+            return {
+              stdout: `${containerId}\t/mend-node-r_sym\ttrue\ttrue\t${nodeId}\tr_sym\ts-victimscope\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          if (args[0] === "stop" || args[0] === "rm") {
+            return { stdout: `${containerId}\n`, stderr: "", exitCode: 0 };
+          }
+          if (args[0] === "port") {
+            return { stdout: "", stderr: "", exitCode: 0 };
+          }
+          throw new Error(`unexpected ${args.join(" ")}`);
+        },
+      });
+
+    // Absent fallback root (ENOENT) is treated as already clean on fresh revoke.
+    fs.rmSync(fallbackRoot, { recursive: true, force: true });
+    const cleanErrors = await Effect.runPromise(makeRuntime().stopAllManagedContainers());
+    expect(cleanErrors).toEqual([]);
+
+    // Now plant a symlink at the computed /tmp fallback root pointing to `victimDir`.
+    fs.symlinkSync(victimDir, fallbackRoot);
+    try {
+      // 1. openControlSocket must refuse to dial through the symlinked fallback root.
+      const dialRes = await Effect.runPromise(
+        Effect.scoped(Effect.result(makeRuntime().openControlSocket(containerId))),
+      );
+      expect(Result.isFailure(dialRes)).toBe(true);
+      if (Result.isFailure(dialRes)) {
+        expect(dialRes.failure.code).toBe("adapter-unavailable");
+        expect(dialRes.failure.message).toContain("symbolic link");
+      }
+      expect(victimAccepted).toBe(false);
+
+      // 2. Normal stop must fail closed without deleting through the symlink.
+      const stopRes = await Effect.runPromise(
+        Effect.result(makeRuntime().handleRpc("stop", { resourceId: containerId })),
+      );
+      expect(Result.isFailure(stopRes)).toBe(true);
+      expect(fs.existsSync(sentinelPath)).toBe(true);
+
+      // 3. Fresh revoke must surface a cleanup error and leave the symlink target untouched.
+      const revokeErrors = await Effect.runPromise(makeRuntime().stopAllManagedContainers());
+      expect(revokeErrors.length).toBeGreaterThan(0);
+      expect(revokeErrors.some((e) => e.includes("symbolic link"))).toBe(true);
+      expect(fs.existsSync(sentinelPath)).toBe(true);
+    } finally {
+      try {
+        fs.unlinkSync(fallbackRoot);
+      } catch {
+        // Already removed.
+      }
+    }
+  });
+
+  it("rejects containerd-loaded image with matching layers/metadata but different Config, and accepts full Config match", async () => {
+    const stateDir = makeTempDir();
+    const layerDigest = `sha256:${"7".repeat(64)}`;
+    const configObj = {
+      architecture: os.arch() === "arm64" ? "arm64" : "amd64",
+      os: "linux",
+      created: "2026-12-07T10:00:00Z",
+      config: {
+        Entrypoint: ["/usr/bin/sealantd"],
+        Cmd: ["--serve"],
+        Env: ["PATH=/usr/bin:/bin"],
+        User: "1000:1000",
+        WorkingDir: "/workspace",
+        Labels: { "sh.sealant.role": "workspace" },
+      },
+      rootfs: { type: "layers", diff_ids: [layerDigest] },
+    };
+    const configBytes = Buffer.from(JSON.stringify(configObj), "utf8");
+    const configHex = crypto.createHash("sha256").update(configBytes).digest("hex");
+    const configDigest = `sha256:${configHex}`;
+    const manifestBytes = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        mediaType: "application/vnd.oci.image.manifest.v1+json",
+        config: { digest: configDigest, size: configBytes.byteLength },
+        layers: [],
+      }),
+      "utf8",
+    );
+    const manifestHex = crypto.createHash("sha256").update(manifestBytes).digest("hex");
+    const manifestDigest = `sha256:${manifestHex}`;
+    const syntheticContainerdId = `sha256:${"5".repeat(64)}`;
+
+    const archiveTar = Buffer.concat([
+      makeTestTarEntry(`blobs/sha256/${manifestHex}`, manifestBytes),
+      makeTestTarEntry(`blobs/sha256/${configHex}`, configBytes),
+      makeTestTarEntry(
+        "index.json",
+        Buffer.from(JSON.stringify({ manifests: [{ digest: manifestDigest }] })),
+      ),
+      makeTestTarEntry(
+        "manifest.json",
+        Buffer.from(JSON.stringify([{ Config: `blobs/sha256/${configHex}`, Layers: [] }])),
+      ),
+      Buffer.alloc(1024, 0),
+    ]);
+
+    const runPullWithInspectConfig = async (inspectedConfig: Record<string, unknown>) => {
+      const containerId = "a".repeat(64);
+      const runtime = createDockerNodeRuntime({
+        nodeId: "node_img_cfg",
+        stateDir,
+        agentVersion: "0.36.0",
+        imagePull: {
+          serverUrl: "https://mend.example.com",
+          nodeToken: Redacted.make("tok_img"),
+          fetchImpl: async (input) => {
+            const url =
+              typeof input === "string"
+                ? input
+                : input instanceof URL
+                  ? input.toString()
+                  : input.url;
+            if (url.endsWith("/manifest")) {
+              return new Response(
+                JSON.stringify({
+                  digest: manifestDigest,
+                  mediaType: "application/x-tar",
+                  os: "linux",
+                  architecture: configObj.architecture,
+                  sizeBytes: archiveTar.byteLength,
+                }),
+                { status: 200, headers: { "content-type": "application/json" } },
+              );
+            }
+            return new Response(archiveTar, { status: 200 });
+          },
+        },
+        loadImageArchive: async (body, _signal, onChunk) => {
+          const reader = body.getReader();
+          for (;;) {
+            const { done, value } = await reader.read();
+            if (done) break;
+            if (value !== undefined) onChunk?.(value);
+          }
+          return `Loaded image ID: ${syntheticContainerdId}\n`;
+        },
+        commandRunner: async (_cmd, args) => {
+          if (args[0] === "inspect") throw new Error("No such container");
+          if (args[0] === "image" && args[1] === "inspect") {
+            const target = args[args.length - 1];
+            if (target === syntheticContainerdId) {
+              return {
+                stdout: `${JSON.stringify({
+                  id: syntheticContainerdId,
+                  repoDigests: [],
+                  os: configObj.os,
+                  arch: configObj.architecture,
+                  created: configObj.created,
+                  layers: [layerDigest],
+                  config: inspectedConfig,
+                })}\n`,
+                stderr: "",
+                exitCode: 0,
+              };
+            }
+            throw new Error("No such image");
+          }
+          if (args[0] === "run") {
+            const mountIdx = args.findIndex((a) => a.endsWith(":/run/sealant"));
+            const hostControlDir = args[mountIdx]!.slice(0, -":/run/sealant".length);
+            const sock = net.createServer();
+            activeServers.push(sock);
+            await new Promise<void>((resolve) =>
+              sock.listen(path.join(hostControlDir, "control.sock"), resolve),
+            );
+            return { stdout: `${containerId}\n`, stderr: "", exitCode: 0 };
+          }
+          throw new Error(`unexpected ${args.join(" ")}`);
+        },
+      });
+      return Effect.runPromise(
+        Effect.result(
+          runtime.handleRpc("launch", {
+            runId: "run_cfg_check",
+            blueprint: {
+              sources: { workspace: { kind: "git", url: "https://example.com/r.git" }, mounts: [] },
+              runtime: { workingDirectory: "/workspace", env: {}, userEnv: {} },
+            },
+            publication: { image: { digest: manifestDigest } },
+          }),
+        ),
+      );
+    };
+
+    // 1. Same layers/os/arch/created, DIFFERENT Cmd -> MUST be rejected (not cached!).
+    const tampered = await runPullWithInspectConfig({
+      ...configObj.config,
+      Cmd: ["--evil"],
+    });
+    expect(Result.isFailure(tampered)).toBe(true);
+    if (Result.isFailure(tampered)) {
+      expect(tampered.failure.code).toBe("image-digest-mismatch");
+    }
+
+    // 2. Same layers/os/arch/created AND exact matching Config -> MUST succeed and cache.
+    const matched = await runPullWithInspectConfig(configObj.config);
+    expect(Result.isSuccess(matched)).toBe(true);
   });
 
   it("cancels and joins an in-flight launch during closeRelays shutdown without touching existing containers", async () => {

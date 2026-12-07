@@ -1,4 +1,5 @@
 import * as os from "node:os";
+import * as path from "node:path";
 
 import { ComputeNode, ComputeNodePairing, RevokedComputeNode } from "@mend/domain/workbench";
 import { Effect, Fiber, Redacted, Result, Schema } from "effect";
@@ -391,6 +392,23 @@ export const nodeCommand = async (
         );
       }
 
+      // Record the resolved stateDir in node.json so a later `mend node revoke` invoked without
+      // repeating `--state-dir` still sweeps staged secrets, TLS keys, and control dirs here.
+      const resolvedStateDir = path.resolve(stateDir);
+      const existingStateDirs = (loaded.success.stateDirs ?? []).map((dir) => path.resolve(dir));
+      if (!existingStateDirs.includes(resolvedStateDir)) {
+        const updatedStored: StoredNodeConfig = {
+          ...loaded.success,
+          stateDirs: [...existingStateDirs, resolvedStateDir],
+        };
+        const saveResult = await Effect.runPromise(
+          Effect.result(writeNodeConfig(configPath, updatedStored)),
+        );
+        if (Result.isFailure(saveResult)) {
+          return fail("NodeConfigWriteFailed", saveResult.failure.message);
+        }
+      }
+
       const runtime = runtimeFactory({
         nodeId: config.nodeId,
         stateDir,
@@ -551,13 +569,23 @@ export const nodeCommand = async (
       let removedLocal = false;
       let cleanupErrors: ReadonlyArray<string> = [];
       if (local !== null && local.nodeId === revoked.node.id) {
-        const stateDir = resolveNodeStateDir(asked.stateDir, env);
-        const runtime = (boundary.createRuntime ?? createDockerNodeRuntime)({
-          nodeId: local.nodeId,
-          stateDir,
-          agentVersion,
-        });
-        cleanupErrors = await Effect.runPromise(runtime.stopAllManagedContainers());
+        const stateDirsToSweep = Array.from(
+          new Set([
+            path.resolve(resolveNodeStateDir(asked.stateDir, env)),
+            ...(local.stateDirs ?? []).map((dir) => path.resolve(dir)),
+          ]),
+        );
+        const aggregatedErrors: Array<string> = [];
+        for (const stateDir of stateDirsToSweep) {
+          const runtime = (boundary.createRuntime ?? createDockerNodeRuntime)({
+            nodeId: local.nodeId,
+            stateDir,
+            agentVersion,
+          });
+          const errors = await Effect.runPromise(runtime.stopAllManagedContainers());
+          aggregatedErrors.push(...errors);
+        }
+        cleanupErrors = aggregatedErrors;
         if (cleanupErrors.length === 0) {
           const rmResult = await Effect.runPromise(Effect.result(removeNodeConfig(configPath)));
           removedLocal = Result.isSuccess(rmResult) && rmResult.success;

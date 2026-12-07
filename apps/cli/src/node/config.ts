@@ -14,6 +14,7 @@ const StoredNodeConfigJson = Schema.Struct({
   organizationId: Schema.NullOr(Schema.String),
   nodeToken: Schema.NonEmptyString,
   defaultRuntime: Schema.optionalKey(ComputeNodeRuntime),
+  stateDirs: Schema.optionalKey(Schema.Array(Schema.NonEmptyString)),
 });
 
 export class NodeConfigError extends Schema.TaggedError<NodeConfigError>()("NodeConfigError", {
@@ -30,6 +31,7 @@ export interface StoredNodeConfig {
   readonly organizationId: string | null;
   readonly nodeToken: Redacted.Redacted;
   readonly defaultRuntime?: ComputeNodeRuntime;
+  readonly stateDirs?: ReadonlyArray<string>;
 }
 
 /** Resolve the default Mend config directory (`$XDG_CONFIG_HOME/mend` or `~/.config/mend`). */
@@ -156,6 +158,7 @@ export const readNodeConfig = (
         organizationId: value.organizationId,
         nodeToken: Redacted.make(value.nodeToken),
         ...(value.defaultRuntime === undefined ? {} : { defaultRuntime: value.defaultRuntime }),
+        ...(value.stateDirs === undefined ? {} : { stateDirs: value.stateDirs }),
       } satisfies StoredNodeConfig;
     },
     catch: (cause) =>
@@ -194,6 +197,9 @@ export const writeNodeConfig = (
           organizationId: config.organizationId,
           nodeToken: Redacted.value(config.nodeToken),
           ...(config.defaultRuntime === undefined ? {} : { defaultRuntime: config.defaultRuntime }),
+          ...(config.stateDirs === undefined || config.stateDirs.length === 0
+            ? {}
+            : { stateDirs: config.stateDirs }),
         },
         null,
         2,

@@ -50,6 +50,14 @@ const sampleConfigBytes = (extra: Record<string, unknown> = {}): Buffer =>
       architecture: "amd64",
       os: "linux",
       created: "2026-12-07T10:00:00Z",
+      config: {
+        Entrypoint: ["/usr/bin/sealantd"],
+        Cmd: ["--serve"],
+        Env: ["PATH=/usr/bin:/bin"],
+        User: "1000:1000",
+        WorkingDir: "/workspace",
+        Labels: { "sh.sealant.role": "workspace" },
+      },
       rootfs: { type: "layers", diff_ids: [SAMPLE_LAYER] },
       ...extra,
     }),
@@ -82,6 +90,14 @@ describe("createTarDigestVerifier", () => {
       architecture: "amd64",
       created: "2026-12-07T10:00:00Z",
       rootFsLayers: [SAMPLE_LAYER],
+      containerConfig: {
+        entrypoint: ["/usr/bin/sealantd"],
+        cmd: ["--serve"],
+        env: ["PATH=/usr/bin:/bin"],
+        user: "1000:1000",
+        workingDir: "/workspace",
+        labels: { "sh.sealant.role": "workspace" },
+      },
     });
   });
 
@@ -191,5 +207,127 @@ describe("createTarDigestVerifier", () => {
     const verifier = createTarDigestVerifier(wantedDigest);
     verifier.feed(tar);
     expect(verifier.finish().matched).toBe(false);
+  });
+
+  it("verifies OCI manifest config.digest linkage and rejects a mismatched config blob", () => {
+    const configBytes = sampleConfigBytes();
+    const configHex = crypto.createHash("sha256").update(configBytes).digest("hex");
+    const configDigest = `sha256:${configHex}`;
+
+    const otherConfigBytes = sampleConfigBytes({ created: "2026-12-07T12:00:00Z" });
+    const otherConfigHex = crypto.createHash("sha256").update(otherConfigBytes).digest("hex");
+
+    // Matching OCI image manifest -> configDigest succeeds.
+    const matchingManifestBytes = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        mediaType: "application/vnd.oci.image.manifest.v1+json",
+        config: {
+          mediaType: "application/vnd.oci.image.config.v1+json",
+          digest: configDigest,
+          size: configBytes.byteLength,
+        },
+        layers: [],
+      }),
+      "utf8",
+    );
+    const manifestHex = crypto.createHash("sha256").update(matchingManifestBytes).digest("hex");
+    const manifestDigest = `sha256:${manifestHex}`;
+    const indexJson = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        manifests: [{ digest: manifestDigest, size: matchingManifestBytes.byteLength }],
+      }),
+      "utf8",
+    );
+    const matchingTar = makeTar([
+      [`blobs/sha256/${manifestHex}`, matchingManifestBytes],
+      [`blobs/sha256/${configHex}`, configBytes],
+      ["index.json", indexJson],
+      [
+        "manifest.json",
+        Buffer.from(JSON.stringify([{ Config: `blobs/sha256/${configHex}`, Layers: [] }])),
+      ],
+    ]);
+    const okVerifier = createTarDigestVerifier(manifestDigest);
+    okVerifier.feed(matchingTar);
+    const okResult = okVerifier.finish();
+    expect(okResult.matched).toBe(true);
+    expect(okResult.config?.configDigest).toBe(configDigest);
+
+    // Mismatched archive: verified OCI manifest points to `configDigest`, while `manifest.json`
+    // swaps in a different verified config blob (`otherConfigDigest`) -> MUST be rejected.
+    const swappedTar = makeTar([
+      [`blobs/sha256/${manifestHex}`, matchingManifestBytes],
+      [`blobs/sha256/${otherConfigHex}`, otherConfigBytes],
+      ["index.json", indexJson],
+      [
+        "manifest.json",
+        Buffer.from(JSON.stringify([{ Config: `blobs/sha256/${otherConfigHex}`, Layers: [] }])),
+      ],
+    ]);
+    const badVerifier = createTarDigestVerifier(manifestDigest);
+    badVerifier.feed(swappedTar);
+    const badResult = badVerifier.finish();
+    expect(badResult.matched).toBe(false);
+    expect(badResult.reason).toContain("does not match manifest.json Config");
+  });
+
+  it("verifies containerd OCI image index -> child manifest -> config.digest linkage (ignoring attestation entries)", () => {
+    const configBytes = sampleConfigBytes();
+    const configHex = crypto.createHash("sha256").update(configBytes).digest("hex");
+    const configDigest = `sha256:${configHex}`;
+
+    const childManifestBytes = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        mediaType: "application/vnd.oci.image.manifest.v1+json",
+        config: { digest: configDigest, size: configBytes.byteLength },
+        layers: [],
+      }),
+      "utf8",
+    );
+    const childHex = crypto.createHash("sha256").update(childManifestBytes).digest("hex");
+    const childDigest = `sha256:${childHex}`;
+
+    const ociIndexBytes = Buffer.from(
+      JSON.stringify({
+        schemaVersion: 2,
+        mediaType: "application/vnd.oci.image.index.v1+json",
+        manifests: [
+          {
+            mediaType: "application/vnd.oci.image.manifest.v1+json",
+            digest: childDigest,
+            platform: { os: "linux", architecture: "amd64" },
+          },
+          {
+            mediaType: "application/vnd.oci.image.manifest.v1+json",
+            digest: `sha256:${"f".repeat(64)}`,
+            annotations: { "vnd.docker.reference.type": "attestation-manifest" },
+            platform: { os: "unknown", architecture: "unknown" },
+          },
+        ],
+      }),
+      "utf8",
+    );
+    const ociIndexHex = crypto.createHash("sha256").update(ociIndexBytes).digest("hex");
+    const ociIndexDigest = `sha256:${ociIndexHex}`;
+
+    const tar = makeTar([
+      [`blobs/sha256/${ociIndexHex}`, ociIndexBytes],
+      [`blobs/sha256/${childHex}`, childManifestBytes],
+      [`blobs/sha256/${configHex}`, configBytes],
+      ["index.json", Buffer.from(JSON.stringify({ manifests: [{ digest: ociIndexDigest }] }))],
+      [
+        "manifest.json",
+        Buffer.from(JSON.stringify([{ Config: `blobs/sha256/${configHex}`, Layers: [] }])),
+      ],
+    ]);
+
+    const verifier = createTarDigestVerifier(ociIndexDigest);
+    verifier.feed(tar);
+    const res = verifier.finish();
+    expect(res.matched).toBe(true);
+    expect(res.config?.configDigest).toBe(configDigest);
   });
 });
