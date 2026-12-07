@@ -24,6 +24,7 @@ const TestInfra = Layer.mergeAll(
       client: "test",
       mirror: true,
       threadId: null,
+      bb: false,
       stateDirectory: os.tmpdir(),
       version: "0.0.0-test",
     }),

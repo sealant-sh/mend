@@ -61,6 +61,7 @@ const mirrorOver = (options: { readonly baseSha?: string; readonly enabled?: boo
             client: null,
             mirror: options.enabled ?? true,
             threadId: null,
+            bb: false,
             stateDirectory: os.tmpdir(),
             version: "test",
           }),

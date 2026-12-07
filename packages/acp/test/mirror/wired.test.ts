@@ -80,6 +80,7 @@ const Wired = Layer.mergeAll(AcpAgent.layerNoDeps, LiveCopyLayerNoDeps).pipe(
           client: "test",
           mirror: true,
           threadId: null,
+          bb: false,
           stateDirectory: os.tmpdir(),
           version: "0.0.0-test",
         }),
