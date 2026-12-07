@@ -200,11 +200,12 @@ export const PreviewGatewayLayer: Layer.Layer<
     const connections = yield* ConnectionRegistry;
     const bus = yield* EventBus;
     const clock = yield* Clock.Clock;
+    const identity = yield* PreviewIdentity;
     const run = Effect.runCallbackWith(yield* capturedServices<PreviewIdentity | PreviewConfig>());
     const { appUrl } = yield* PreviewConfig;
     const backOf = (preview: PreviewViewer["preview"]) =>
       `${appUrl}/projects/${encodeURIComponent(preview.projectId)}`;
-    const pools = yield* makePreviewPools(settings.limits.forwards);
+    const pools = yield* makePreviewPools(settings.limits.forwards, identity.canViewProject);
     const waves = yield* makeStartWaves(settings.startHoldMs);
     const activity = yield* makePreviewActivity(settings.idleMs, pools.closePreview);
     const { limits } = settings;
@@ -409,7 +410,7 @@ export const PreviewGatewayLayer: Layer.Layer<
           if (exchange.downstream.kind === "http" && !/Slackbot|Slack-ImgProxy/i.test(userAgent))
             activity.admitted(preview.id);
         });
-        const lease = yield* entry.lease(generation, viewerId);
+        const lease = yield* entry.lease(generation, viewerId, viewer.organizationId);
         const forward: ForwardRequest = {
           origin,
           port: generation.attempt.port,

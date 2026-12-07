@@ -251,6 +251,7 @@ import {
   WorktreeServiceRestarts,
   ProtocolHost,
   ProtocolTurns,
+  ReadOnlyPreviewAccessEnforcement,
   ReadOnlyPreviewBudget,
   ReadOnlyPreviewError,
   ReadOnlyPreviews,
@@ -1366,7 +1367,16 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     // The routes read a project's local worktrees as its previews do, from one service.
     ProjectLocalWorktrees.layer,
     ProjectPreviews.layer.pipe(Layer.provide(ProjectLocalWorktrees.layer)),
-    AccessPolicyEnforcement.layer,
+    AccessPolicyEnforcement.layer.pipe(
+      Layer.provide(
+        Layer.effect(
+          ReadOnlyPreviewAccessEnforcement,
+          Effect.map(ReadOnlyPreviews, (ro) => ({
+            stopForWorktree: ro.stopWorktreeForAccessPolicy,
+          })),
+        ),
+      ),
+    ),
   );
 
   /**

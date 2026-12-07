@@ -886,10 +886,6 @@ function Pane({
   if (!ready) return <Note>Reading this workspace's services…</Note>;
   if (serverPreview !== null) {
     if (serverPreviewBase !== null && showing !== null) {
-      const serverLine =
-        serverPreview.captureN === null
-          ? `Server preview (read-only) · ${serverPreview.serviceName}`
-          : `Server preview (read-only) · capture ${serverPreview.captureN}`;
       const serverPort =
         serverPreview.port === null ? " · read-only" : portText(serverPreview.port, false);
       return (
@@ -900,7 +896,7 @@ function Pane({
           port={serverPort}
           showing={showing}
           layout={layout}
-          line={lines[0] ?? serverLine}
+          line={lines[0] ?? null}
         />
       );
     }
@@ -1049,7 +1045,7 @@ function Note({
         <span>{children}</span>
       </p>
       {action === undefined || action === null ? null : (
-        <div className="flex flex-wrap items-center gap-2">{action}</div>
+        <div className="flex flex-wrap items-start gap-2">{action}</div>
       )}
     </div>
   );

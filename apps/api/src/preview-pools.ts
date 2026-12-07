@@ -2,7 +2,7 @@ import type { ClientRequest } from "node:http";
 import type { Duplex } from "node:stream";
 
 import type { BusSignal } from "@mend/db";
-import type { PreviewId } from "@mend/domain";
+import type { OrganizationId, PreviewId, ProjectId } from "@mend/domain";
 import { capturedServices } from "@mend/domain/captured-services";
 import type { PreviewBoundAttempt, PreviewGatewayResolution } from "@mend/domain/workbench";
 import { asSealantUser, ForwardSessionOwner } from "@mend/sealant";
@@ -48,6 +48,7 @@ export const generationOf = (bound: BoundResolution): Generation => ({
 interface Pool {
   readonly key: string;
   readonly viewerId: string;
+  readonly organizationId: OrganizationId;
   readonly generation: Generation;
   readonly open: () => ForwardSocket;
   readonly agent: ForwardAgent;
@@ -65,7 +66,7 @@ interface Pool {
 
 interface Entry {
   readonly previewId: PreviewId;
-  readonly projectId: string;
+  readonly projectId: ProjectId;
   readonly serviceName: string;
   readonly pools: Map<string, Pool>;
   readonly draining: Set<Pool>;
@@ -75,7 +76,7 @@ interface Entry {
 
 export interface PreviewOpen {
   readonly id: PreviewId;
-  readonly projectId: string;
+  readonly projectId: ProjectId;
   readonly serviceName: string;
 }
 
@@ -85,6 +86,7 @@ export interface PreviewEntry {
   readonly lease: (
     generation: Generation,
     viewerId: string,
+    organizationId: OrganizationId,
   ) => Effect.Effect<ForwardLease, never, Scope.Scope>;
   readonly closeViewerPool: (generation: Generation, viewerId: string) => void;
 }
@@ -118,7 +120,14 @@ const NOT_FOUND = refusalAnswer(new PreviewNotFound());
 const logged = (message: string, cause: Cause.Cause<unknown>) =>
   Effect.logError(message).pipe(Effect.annotateLogs({ cause: Cause.pretty(cause) }));
 
-export const makePreviewPools = (forwardCeiling: number) =>
+export const makePreviewPools = (
+  forwardCeiling: number,
+  canViewProject?: (
+    viewerId: string,
+    organizationId: OrganizationId,
+    projectId: ProjectId,
+  ) => Effect.Effect<boolean>,
+) =>
   Effect.gen(function* () {
     const targets = yield* PreviewTargets;
     const caller = yield* WorkspaceCaller;
@@ -228,7 +237,12 @@ export const makePreviewPools = (forwardCeiling: number) =>
       return socket;
     };
 
-    const poolFor = (entry: Entry, generation: Generation, viewerId: string): Pool => {
+    const poolFor = (
+      entry: Entry,
+      generation: Generation,
+      viewerId: string,
+      organizationId: OrganizationId,
+    ): Pool => {
       const key = poolKey(generation, viewerId);
       const known = entry.pools.get(key);
       if (known !== undefined && !known.closed) return known;
@@ -247,6 +261,7 @@ export const makePreviewPools = (forwardCeiling: number) =>
       const pool: Pool = {
         key,
         viewerId,
+        organizationId,
         generation,
         open,
         // The Agent's timeout destroys a socket only while it is free: an active SSE stream in a
@@ -315,10 +330,10 @@ export const makePreviewPools = (forwardCeiling: number) =>
       remember: (resolution) => {
         entry.resolution = resolution;
       },
-      lease: (generation, viewerId) =>
+      lease: (generation, viewerId, organizationId) =>
         Effect.acquireRelease(
           Effect.sync(() => {
-            const pool = poolFor(entry, generation, viewerId);
+            const pool = poolFor(entry, generation, viewerId, organizationId);
             pool.leases += 1;
             pool.idle?.();
             pool.idle = null;
@@ -394,22 +409,36 @@ export const makePreviewPools = (forwardCeiling: number) =>
         }
       });
 
+    const recheckServerPreviewAccess = (entry: Entry, pool: Pool): Effect.Effect<void> =>
+      canViewProject === undefined
+        ? Effect.sync(() => closePool(entry, pool))
+        : canViewProject(pool.viewerId, pool.organizationId, entry.projectId).pipe(
+            Effect.tap((allowed) =>
+              allowed ? Effect.void : Effect.sync(() => closePool(entry, pool)),
+            ),
+            Effect.onError((cause) =>
+              Cause.hasInterruptsOnly(cause)
+                ? Effect.void
+                : Effect.sync(() => closePool(entry, pool)),
+            ),
+            Effect.catch(() => Effect.void),
+            Effect.asVoid,
+          );
+
     const recheckLending = (
-      selected: (pool: Pool) => boolean,
-      closeServerPreviewPools = false,
+      selected: (pool: Pool, entry: Entry) => boolean,
+      recheckServerPreviews = false,
     ): Effect.Effect<void> =>
       Effect.suspend(() =>
         Effect.forEach(
           [...entries.values()].flatMap((entry) =>
             [...entry.pools.values(), ...entry.draining]
-              .filter(selected)
+              .filter((pool) => selected(pool, entry))
               .map((pool) => ({ entry, pool })),
           ),
           ({ entry, pool }) => {
             if (pool.generation.attempt.serverPreview !== undefined) {
-              return closeServerPreviewPools
-                ? Effect.sync(() => closePool(entry, pool))
-                : Effect.void;
+              return recheckServerPreviews ? recheckServerPreviewAccess(entry, pool) : Effect.void;
             }
             return asSealantUser(pool.viewerId)(
               caller.mayAct(pool.generation.attempt.workspaceId),
@@ -429,20 +458,40 @@ export const makePreviewPools = (forwardCeiling: number) =>
       );
 
     const onSignal = (signal: BusSignal): Effect.Effect<void> => {
-      if (signal.kind === "resync") return refresh([...entries.values()]);
+      if (signal.kind === "resync") {
+        return refresh([...entries.values()]).pipe(
+          Effect.andThen(recheckLending(() => true, true)),
+        );
+      }
       const { event } = signal;
       switch (event.type) {
-        case "worktree":
-        case "project": {
+        case "worktree": {
           const { projectId } = event;
           return refresh([...entries.values()].filter((entry) => entry.projectId === projectId));
+        }
+        case "project": {
+          const { projectId } = event;
+          return refresh(
+            [...entries.values()].filter((entry) => entry.projectId === projectId),
+          ).pipe(
+            Effect.andThen(
+              recheckLending(
+                (pool, entry) =>
+                  entry.projectId === projectId &&
+                  pool.generation.attempt.serverPreview !== undefined,
+                true,
+              ),
+            ),
+          );
         }
         case "user": {
           const { userId } = event;
           return recheckLending((pool) => pool.viewerId === userId, true);
         }
-        case "organization":
-          return recheckLending(() => true, true);
+        case "organization": {
+          const { organizationId } = event;
+          return recheckLending((pool) => pool.organizationId === organizationId, true);
+        }
         default:
           return Effect.void;
       }

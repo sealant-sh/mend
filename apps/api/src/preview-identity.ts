@@ -12,7 +12,7 @@ import {
   UpgradeTicketsRepo,
   EventBus,
 } from "@mend/db";
-import { PreviewId } from "@mend/domain";
+import { type OrganizationId, PreviewId, type ProjectId } from "@mend/domain";
 import { canSeeProject, type Preview, type Viewer } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
 import { logFailure, quietWhenIdle, survivePass } from "@mend/telemetry";
@@ -132,6 +132,11 @@ export class PreviewIdentity extends Context.Service<
       E | PreviewRefusal | PreviewUnavailable | PreviewAccessEnded,
       Exclude<R, Scope.Scope>
     >;
+    readonly canViewProject?: (
+      viewerId: string,
+      organizationId: OrganizationId,
+      projectId: ProjectId,
+    ) => Effect.Effect<boolean>;
   }
 >()("@mend/api-server/PreviewIdentity") {
   static readonly layer: Layer.Layer<
@@ -465,7 +470,17 @@ export class PreviewIdentity extends Context.Service<
           quietWhenIdle,
           Effect.forkScoped,
         );
-      return { issueTicket, exchangeTicket, withViewer };
+      const canViewProject = (
+        viewerId: string,
+        organizationId: OrganizationId,
+        projectId: ProjectId,
+      ): Effect.Effect<boolean> =>
+        access.projectAs({ userId: viewerId, organizationId }, projectId).pipe(
+          Effect.as(true),
+          Effect.catch(() => Effect.succeed(false)),
+        );
+
+      return { issueTicket, exchangeTicket, withViewer, canViewProject };
     }),
   );
 }

@@ -50,6 +50,24 @@ export interface WorkspaceEnforcement {
   readonly message: string | null;
 }
 
+/**
+ * Hook wired in `apps/api` to `ReadOnlyPreviews` so live policy updates and host/secret
+ * revocations also stop provisioning, active, and draining dedicated server preview workspaces
+ * (which do not have rows in `SessionListsRepo`). Defaults to a no-op for unit tests that do not
+ * run read-only server previews.
+ */
+export interface ReadOnlyPreviewAccessEnforcementShape {
+  readonly stopForWorktree: (
+    worktreeId: WorktreeId,
+  ) => Effect.Effect<ReadonlyArray<WorkspaceEnforcement>>;
+}
+
+export const ReadOnlyPreviewAccessEnforcement: Context.Reference<ReadOnlyPreviewAccessEnforcementShape> =
+  Context.Reference<ReadOnlyPreviewAccessEnforcementShape>(
+    "@mend/sessions/ReadOnlyPreviewAccessEnforcement",
+    { defaultValue: () => ({ stopForWorktree: () => Effect.succeed([]) }) },
+  );
+
 /** What "Apply updated policy" did: the new pin, and each running workspace's answer. */
 export interface AppliedAccessPolicy {
   readonly pin: WorktreeAccessPolicyPin;
@@ -160,6 +178,7 @@ export class AccessPolicyEnforcement extends Context.Service<
       const doppler = yield* DopplerRepo;
       const projects = yield* ProjectsRepo;
       const store = yield* AccessPolicyStore;
+      const readOnlyPreviewAccess = yield* ReadOnlyPreviewAccessEnforcement;
 
       /** Each running workspace of a worktree, with the harnesses and people of its sessions. */
       const runningWorkspaces = (worktreeId: WorktreeId) =>
@@ -284,12 +303,18 @@ export class AccessPolicyEnforcement extends Context.Service<
           launchNeedsNetworkPolicy(policy, brokered.secrets.length) ||
           launchNeedsNetworkPolicy(before, 0);
         const running = pushes ? yield* runningWorkspaces(worktreeId) : new Map();
-        const workspaces = yield* Effect.forEach(
+        const sessionWorkspaces = yield* Effect.forEach(
           [...running.entries()],
           ([workspaceId, who]) =>
             applyTo(workspaceId, policy, worktree.projectId, who, brokered, mirrors),
           { concurrency: 4 },
         );
+        // Stop any provisioning, active, or draining read-only server previews for this worktree
+        // before advancing its pin so none can continue running under the previous rules.
+        const previewWorkspaces = pushes
+          ? yield* readOnlyPreviewAccess.stopForWorktree(worktreeId)
+          : [];
+        const workspaces = [...sessionWorkspaces, ...previewWorkspaces];
         // A running workspace whose egress proxy did not confirm the rules (refused, not answered,
         // or no proxy runs and they would reach it only at its next start) keeps the worktree on its
         // old pin: Mend never says a worktree holds rules a running workspace does not.
@@ -348,6 +373,8 @@ export class AccessPolicyEnforcement extends Context.Service<
             );
             results.push(result);
           }
+          const previewResults = yield* readOnlyPreviewAccess.stopForWorktree(worktree.worktreeId);
+          results.push(...previewResults);
         }
         return results;
       });

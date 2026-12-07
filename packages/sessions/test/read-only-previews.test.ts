@@ -24,7 +24,12 @@ import {
   newOrganizationSettings,
 } from "@mend/domain";
 import { Project, Worktree } from "@mend/domain/workbench";
-import { SealantProcesses, SealantWorkspaceAccess, SealantWorkspaces } from "@mend/sealant";
+import {
+  SealantPlatformError,
+  SealantProcesses,
+  SealantWorkspaceAccess,
+  SealantWorkspaces,
+} from "@mend/sealant";
 import { BlobStore, DeploymentConfig, SecretCipher, type CaptureManifest } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import { Effect, Exit, Layer, Scope } from "effect";
@@ -253,6 +258,8 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
         const openedCommands: Array<{
           readonly workspaceId: string;
           readonly argv: readonly string[];
+          readonly cwd: string | undefined;
+          readonly env: Readonly<Record<string, string>> | undefined;
         }> = [];
         const publishedEvents: Array<unknown> = [];
         let workspaceCounter = 0;
@@ -304,7 +311,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           ),
         );
 
-        const mendToml = `[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\n`;
+        const mendToml = `[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\ncwd = "apps/web"\n[service.web.env]\nFOO = "bar"\n`;
 
         const deps = Layer.mergeAll(
           captureRuntimeLayer,
@@ -392,9 +399,9 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
               }),
           }),
           Layer.mock(SealantProcesses, {
-            openSession: (workspaceId, argv) =>
+            openSession: (workspaceId, argv, options) =>
               Effect.sync(() => {
-                openedCommands.push({ workspaceId, argv });
+                openedCommands.push({ workspaceId, argv, cwd: options?.cwd, env: options?.env });
                 return {
                   id: `pty-${workspaceId}`,
                   workspaceId,
@@ -540,7 +547,9 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           expect(createdWorkspaces).toHaveLength(1);
           expect(createdWorkspaces[0]?.runtime).toBe("docker");
           expect(createdWorkspaces[0]?.nodeId).toBeUndefined();
-          expect(openedCommands[0]?.argv).toEqual(["sh", "-lc", "pnpm dev"]);
+          expect(openedCommands[0]?.argv).toEqual(["sh", "-c", "pnpm dev"]);
+          expect(openedCommands[0]?.cwd).toBe("/workspace/repo/apps/web");
+          expect(openedCommands[0]?.env).toMatchObject({ FOO: "bar", PORT: "3000" });
           // Readiness probe must use the exact session-bound PTY target, not plain port-scoped.
           expect(probedTargets[0]?.binding).toEqual({ kind: "session", session: "pty-ws-ro-1" });
           expect(memory.leases.size).toBe(0);
@@ -798,7 +807,18 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           expect(ensureNamedCalls).toBe(0);
           expect(createWorkspaceCalls).toBe(0);
 
-          // 3. Per-account budget refusal rejected before createWorkspace.
+          // 3. Recipe with unsupported depends rejected before ensureNamed / createWorkspace.
+          tomlContent = `[service.db]\ncommand = "echo db"\nport = 5432\n[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\ndepends = ["db"]\n`;
+          const depRefused = yield* Effect.result(
+            ro.start({ worktreeId: WORKTREE_ID, serviceName: "web", ownerUserId: "alice" }),
+          );
+          expect(depRefused._tag).toBe("Failure");
+          if (depRefused._tag === "Failure")
+            expect(depRefused.failure.code).toBe("no-preview-service");
+          expect(ensureNamedCalls).toBe(0);
+          expect(createWorkspaceCalls).toBe(0);
+
+          // 4. Per-account budget refusal rejected before createWorkspace.
           tomlContent = `[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\n`;
           budgetRefuse = true;
           const rateLimited = yield* Effect.result(
@@ -807,6 +827,292 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           expect(rateLimited._tag).toBe("Failure");
           if (rateLimited._tag === "Failure") expect(rateLimited.failure.code).toBe("rate-limited");
           expect(createWorkspaceCalls).toBe(0);
+        }).pipe(
+          Effect.provide(ReadOnlyPreviews.layer.pipe(Layer.provideMerge(deps))),
+          Scope.provide(scope),
+          Effect.ensuring(Scope.close(scope, Exit.void)),
+        );
+      }),
+  );
+
+  it.effect(
+    "recovers after failed first boot on Refresh, bills requesting teammate, stops on access policy enforcement, and drains cleanly on shutdown",
+    () =>
+      Effect.gen(function* () {
+        const memory = makeMemoryCaptureStore();
+        seedCapture(memory, makeCaptureRow(1));
+
+        let createAttempt = 0;
+        const stoppedIds: Array<string> = [];
+        const billedUsers: Array<string> = [];
+        const listeners = new Set<(row: CaptureRow) => void>();
+
+        const mockCaptureChannel = Layer.mock(CaptureChannel, {
+          apiFor: () => {
+            throw new Error("unused");
+          },
+          standbyApiFor: () => {
+            throw new Error("unused");
+          },
+          readOnlyPreviewApiFor: () => ({
+            planGet: () => {
+              throw new Error("unused");
+            },
+            uploadUrls: () => {
+              throw new Error("unused");
+            },
+            uploadComplete: () => {
+              throw new Error("unused");
+            },
+            register: () => {
+              throw new Error("unused");
+            },
+            changeSummary: () => {
+              throw new Error("unused");
+            },
+            heartbeat: () => Effect.succeed({ expires_in_secs: 60 }),
+          }),
+          subscribeRegister: (fn) => {
+            listeners.add(fn);
+            return () => listeners.delete(fn);
+          },
+          publish: (row) => {
+            for (const fn of listeners) fn(row);
+          },
+        });
+
+        const captureRuntimeLayer = Layer.fresh(CaptureRuntime.layer).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              memory.layer,
+              mockCaptureChannel,
+              Layer.mock(BlobStore, { identity: "test" }),
+              CaptureSeals.layerNone,
+            ),
+          ),
+        );
+
+        const mendToml = `[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\n`;
+        const deps = Layer.mergeAll(
+          captureRuntimeLayer,
+          mockCaptureChannel,
+          SessionChannelRegistry.layer,
+          SessionChannelTokensRepo.layerMemory,
+          Layer.succeed(AccessPolicyStore, STANDARD_POLICY_STORE),
+          Layer.mock(ProjectSecretsRepo, {
+            sealedForLaunch: () => Effect.succeed({ revision: 1, secrets: [] }),
+          }),
+          Layer.mock(SecretCipher, { decrypt: (v) => Effect.succeed(v) }),
+          Layer.mock(SealantWorkspaceAccess, {
+            revokeAccess: () =>
+              Effect.succeed({ revocationWatermark: 1, enforcement: "enforced" as const }),
+          }),
+          Layer.mock(WorktreeReads, {
+            readFile: (_projectId, _worktreeId, relative) =>
+              Effect.succeed({
+                stamp: {
+                  source: "capture" as const,
+                  captureN: 1,
+                  captureId: "cap-1",
+                  seq: "1",
+                  kind: "checkpoint" as const,
+                  partial: false,
+                  observedAt: null,
+                },
+                value:
+                  relative === ".mend/mend.toml"
+                    ? {
+                        bytes: new TextEncoder().encode(mendToml),
+                        size: mendToml.length,
+                        truncated: false,
+                        binary: false,
+                      }
+                    : null,
+              }),
+          }),
+          Layer.succeed(ReadOnlyPreviewBudget, {
+            claim: (userId) =>
+              Effect.sync(() => {
+                billedUsers.push(userId);
+              }),
+          }),
+          Layer.succeed(DeploymentConfig, {
+            mode: "local",
+            sessionStore: "captured",
+            sessionRuntimes: { default: "docker", offered: ["docker"] },
+            sessionEndpoint: { listen: "127.0.0.1:3106", url: "http://127.0.0.1:3106" },
+          }),
+          Layer.succeed(ReadOnlyPreviewTiming, {
+            refreshDebounceMs: 20,
+            readyTimeoutMs: 5_000,
+            readyPollMs: 10,
+            livenessTimeoutMs: 500,
+            drainGraceMs: 10_000,
+            idleMs: 60_000,
+            idleSweepMs: 60_000,
+            workspaceTtl: "1h",
+          }),
+          Layer.mock(SealantWorkspaces, {
+            createWorkspace: (options, _launch, watch) =>
+              Effect.gen(function* () {
+                createAttempt += 1;
+                if (createAttempt === 1) {
+                  return yield* Effect.fail(
+                    new SealantPlatformError({
+                      code: "INTERNAL",
+                      status: 500,
+                      message: "transient create failure",
+                      cause: undefined,
+                    }),
+                  );
+                }
+                const id = `ws-retry-${createAttempt}`;
+                if (watch !== undefined) yield* watch(id);
+                return {
+                  id,
+                  name: options.name ?? id,
+                  status: "running" as const,
+                  runtime: options.runtime ?? "docker",
+                  createdAt: new Date("2026-12-07T00:00:00Z").toISOString(),
+                };
+              }),
+            fenceWorkspaceCreate: () => Effect.succeed({ kind: "unsupported" as const }),
+            stopWorkspace: (id) =>
+              Effect.sync(() => {
+                stoppedIds.push(id);
+                return { state: "stopped" as const, retained: null, completion: null };
+              }),
+          }),
+          Layer.mock(SealantProcesses, {
+            openSession: (workspaceId) =>
+              Effect.succeed({
+                id: `pty-${workspaceId}`,
+                workspaceId,
+                runId: `run-${workspaceId}`,
+                mode: "pty" as const,
+              }),
+          }),
+          Layer.mock(ForwardAdapter, {
+            probe: (target, options) =>
+              Effect.succeed({
+                kind: "ready" as const,
+                dialId: "dial-1",
+                purpose: options.purpose,
+                workspaceId: target.workspaceId,
+                port: target.port,
+                requested: target.binding,
+                lookupMs: 1,
+                attempts: [{ route: "loopback" as const, openMs: 1, outcome: "ready" as const }],
+                totalMs: 2,
+                arrival: { route: "loopback" as const, proof: target.binding },
+              }),
+          }),
+          Layer.mock(ProjectsRepo, {
+            byId: () =>
+              Effect.succeed(
+                new Project({
+                  id: PROJECT_ID,
+                  organizationId: ORG_ID,
+                  name: "demo",
+                  visibility: "shared",
+                  createdByUserId: "alice",
+                  originUrl: null,
+                  storePath: "/store/demo",
+                  defaultBranch: "main",
+                  adoptedSha: Sha.make("a".repeat(40)),
+                  autoTour: "inherit",
+                  autoName: "inherit",
+                  autoLand: "inherit",
+                  autoSuggest: "inherit",
+                  backgroundSessions: "inherit",
+                  gitAuthMode: "mend-key",
+                  workspaceImage: defaultWorkspaceImage,
+                  applyDotfiles: true,
+                  defaultShellProfile: true,
+                  inheritUserSkills: true,
+                  hotSessions: 0,
+                  installCommand: null,
+                  installEnabled: true,
+                  createdAt: new Date("2026-12-07T00:00:00Z"),
+                  updatedAt: new Date("2026-12-07T00:00:00Z"),
+                }),
+              ),
+          }),
+          Layer.mock(WorktreesRepo, {
+            byId: () =>
+              Effect.succeed(
+                new Worktree({
+                  id: WORKTREE_ID,
+                  projectId: PROJECT_ID,
+                  name: "paired-wt",
+                  directory: "paired-wt",
+                  branch: "feature/paired",
+                  baseSha: Sha.make("a".repeat(40)),
+                  baseRef: "main",
+                  handoff: null,
+                  changeOwnerUserId: "alice",
+                  changeOwnerProven: true,
+                  createdAt: new Date("2026-12-07T00:00:00Z"),
+                  updatedAt: new Date("2026-12-07T00:00:00Z"),
+                }),
+              ),
+          }),
+          Layer.mock(PreviewsRepo, {
+            readForWorktree: () => Effect.succeed([]),
+            ensureNamed: () => Effect.succeed(PREVIEW_ID),
+          }),
+          Layer.mock(ServicesRepo, { listForSession: () => Effect.succeed([]) }),
+          Layer.mock(SessionProcessesRepo, { listForService: () => Effect.succeed([]) }),
+          Layer.mock(ProjectServiceRecipesRepo, { listForProject: () => Effect.succeed([]) }),
+          Layer.mock(SessionListsRepo, { listForWorktree: () => Effect.succeed([]) }),
+          Layer.mock(ProjectEnvironmentRepo, {
+            snapshot: () => Effect.succeed({ projectId: PROJECT_ID, revision: 1, variables: [] }),
+          }),
+          Layer.mock(OrganizationSettingsRepo, {
+            get: () => Effect.succeed(newOrganizationSettings(defaultWorkspaceImage)),
+          }),
+          Layer.mock(EventPublisher, { publish: () => Effect.void }),
+        );
+
+        const scope = yield* Scope.make();
+        yield* Effect.gen(function* () {
+          const ro = yield* ReadOnlyPreviews;
+          const registry = yield* SessionChannelRegistry;
+
+          // 1. First boot fails: record enters `failed`, channel stays registered for retry.
+          yield* ro.start({ worktreeId: WORKTREE_ID, serviceName: "web", ownerUserId: "alice" });
+          yield* waitUntil(() => ro.statusOf(PREVIEW_ID)?.state === "failed", "first boot failed");
+
+          // 2. Teammate clicks Refresh preview: bills `teammate-bob` and succeeds using kept channel.
+          yield* ro.refreshForWorktree(WORKTREE_ID, "web", "teammate-bob");
+          yield* waitUntil(() => ro.statusOf(PREVIEW_ID)?.state === "running", "retry succeeded");
+          expect(billedUsers).toEqual(["alice", "teammate-bob"]);
+          const res = ro.resolutionOf(PREVIEW_ID);
+          expect(res?._tag).toBe("Bound");
+          if (res?._tag === "Bound") {
+            expect(registry.lookup(res.attempt.sessionId)).not.toBeNull();
+          }
+
+          // 3. Trigger a second refresh so ws-retry-2 enters the 10s grace drain, then enforce
+          //    policy stop BEFORE the drain elapses: BOTH active (ws-retry-3) and draining
+          //    (ws-retry-2) must be torn down and reported as `enforced`.
+          yield* ro.refreshForWorktree(WORKTREE_ID, "web", "alice");
+          yield* waitUntil(
+            () => createAttempt === 3 && ro.statusOf(PREVIEW_ID)?.state === "running",
+            "second refresh",
+          );
+          expect(stoppedIds).toEqual([]);
+
+          const enforcement = yield* ro.stopWorktreeForAccessPolicy(WORKTREE_ID);
+          expect(stoppedIds.toSorted()).toEqual(["ws-retry-2", "ws-retry-3"]);
+          expect(
+            enforcement
+              .map((e) => [e.workspaceId, e.enforcement] as const)
+              .toSorted((a, b) => a[0].localeCompare(b[0])),
+          ).toEqual([
+            ["ws-retry-2", "enforced"],
+            ["ws-retry-3", "enforced"],
+          ]);
         }).pipe(
           Effect.provide(ReadOnlyPreviews.layer.pipe(Layer.provideMerge(deps))),
           Scope.provide(scope),

@@ -7,6 +7,7 @@ import {
   SessionProcessesRepo,
 } from "@mend/db";
 import {
+  OrganizationId,
   PreviewId,
   PreviewLabel,
   ProjectId,
@@ -18,9 +19,9 @@ import {
 } from "@mend/domain";
 import type { PreviewGatewayResolution, PreviewView } from "@mend/domain/workbench";
 import { SealantPrincipal } from "@mend/sealant";
-import { ForwardAdapter, ReadOnlyPreviews } from "@mend/sessions";
+import { ForwardAdapter, ReadOnlyPreviews, WorkspaceCaller } from "@mend/sessions";
 import { describe, expect, it } from "@mend/test-ci/effect-vitest";
-import { Effect, Layer } from "effect";
+import { Effect, Exit, Layer, Scope } from "effect";
 
 import { serveFixture } from "../../test/fixtures/preview/apps.ts";
 import { localForwards } from "../../test/support/preview-forward.ts";
@@ -32,7 +33,9 @@ import {
 } from "../../test/support/preview-gateway-world.ts";
 import type { PreviewSetup } from "../preview-config.ts";
 import { PREVIEW_GATEWAY_DEFAULTS } from "../preview-gateway-settings.ts";
+import { generationOf, makePreviewPools } from "../preview-pools.ts";
 import { describeWorktreePreviews } from "../preview-reads.ts";
+import { PreviewTargets } from "../preview-targets.ts";
 
 const RO_WORKSPACE = SealantWorkspaceId.make("ws-ro-server-preview");
 
@@ -233,5 +236,98 @@ describe("read-only server previews in PreviewGateway & PreviewReads (SLNT-1586)
         expect(embedded.previews[0]?.serverPreview).toBeNull();
         expect(embedded.previews[0]?.facts.some((f) => f._tag === "ServerPreview")).toBe(false);
       }),
+  );
+
+  it.effect(
+    "scopes organization EventBus signals in PreviewPools so unrelated org events or invitations never drop authorized server preview pools",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const orgA = OrganizationId.make("org-a");
+          const orgB = OrganizationId.make("org-b");
+          const previewId = PreviewId.make("pv-pool-1");
+          const projectId = ProjectId.make("proj-pool-1");
+          const generation = generationOf({
+            _tag: "Bound",
+            revision: 1,
+            attempt: {
+              serviceId: ServiceId.make("ro-svc-pool"),
+              attemptId: SessionProcessId.make("ro-attempt-pool-1"),
+              sessionId: SessionId.make("ro-preview-pool"),
+              workspaceId: RO_WORKSPACE,
+              port: APP_PORT,
+              platformSessionId: "pty-ro-pool",
+              host: "rewrite",
+              dial: "port-scoped",
+              serverPreview: { ownerUserId: "alice", captureN: 1, autoRefresh: true },
+            },
+          });
+
+          const checked: Array<{ viewerId: string; orgId: OrganizationId }> = [];
+          let carolAllowed = true;
+          const pools = yield* makePreviewPools(16, (viewerId, orgId) =>
+            Effect.sync(() => {
+              checked.push({ viewerId, orgId });
+              return carolAllowed;
+            }),
+          ).pipe(
+            Effect.provide(
+              Layer.mergeAll(
+                Layer.mock(PreviewTargets, {}),
+                Layer.mock(WorkspaceCaller, {
+                  mayAct: () => Effect.void,
+                  observe: () => (eff) => eff,
+                  observeStream: () => (s) => s,
+                  act: () => (eff) => eff,
+                  observeRun: () => (eff) => eff,
+                  observeRunStream: () => (s) => s,
+                }),
+                Layer.mock(ForwardAdapter, {}),
+              ),
+            ),
+          );
+
+          const entry = yield* pools.enter({ id: previewId, projectId, serviceName: "web" });
+          const leaseScope = yield* Scope.make();
+          const lease = yield* entry
+            .lease(generation, "carol", orgA)
+            .pipe(Scope.provide(leaseScope));
+
+          // 1. An organization event in orgB must not even recheck orgA's server preview pool.
+          yield* pools.onSignal({
+            kind: "event",
+            seq: 1,
+            payload: "",
+            event: { type: "organization", organizationId: orgB },
+          });
+          expect(checked).toEqual([]);
+
+          // 2. An organization event in orgA (e.g. invitation created) rechecks orgA and keeps
+          //    carol's pool open because she still has project access.
+          yield* pools.onSignal({
+            kind: "event",
+            seq: 2,
+            payload: "",
+            event: { type: "organization", organizationId: orgA },
+          });
+          expect(checked).toEqual([{ viewerId: "carol", orgId: orgA }]);
+          const agentBeforeRevoke = lease.agent;
+
+          // 3. Once carol loses access in orgA, the next orgA event closes her pool so a new
+          //    lease allocates a fresh ForwardAgent.
+          carolAllowed = false;
+          yield* pools.onSignal({
+            kind: "event",
+            seq: 3,
+            payload: "",
+            event: { type: "organization", organizationId: orgA },
+          });
+          const leaseAfter = yield* entry
+            .lease(generation, "carol", orgA)
+            .pipe(Scope.provide(leaseScope));
+          expect(leaseAfter.agent).not.toBe(agentBeforeRevoke);
+          yield* Scope.close(leaseScope, Exit.void);
+        }),
+      ),
   );
 });

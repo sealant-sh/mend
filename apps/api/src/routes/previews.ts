@@ -146,8 +146,9 @@ export const PreviewsHandlers = HttpApiBuilder.group(MendApi, "previews", (handl
     .handle("refreshServerPreview", ({ params, payload }) =>
       Effect.gen(function* () {
         const worktree = yield* (yield* ProjectAccess).worktree(params.id);
+        const caller = yield* CurrentUser;
         return yield* (yield* ReadOnlyPreviews)
-          .refreshForWorktree(worktree.id, payload.serviceName)
+          .refreshForWorktree(worktree.id, payload.serviceName, caller.user.id)
           .pipe(Effect.mapError((error) => mapServerPreviewError(params.id, error)));
       }),
     )
