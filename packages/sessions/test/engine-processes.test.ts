@@ -13,6 +13,7 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import {
+  AgentTurn,
   agentProcessOutcome,
   currentAgentProcess,
   Project,
@@ -41,9 +42,11 @@ import { provisionIn } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
 import { engineServices } from "./engine/engine-services.ts";
 import {
+  completedTurnOf,
   freeLaunchSlot,
   invalidAccount,
   now,
+  recordedTurnsLayer,
   sealantLaunchLayer,
   setup,
   setupSibling,
@@ -650,6 +653,7 @@ describe("SessionEngine", () => {
         const releaseClose = yield* Deferred.make<void>();
         const runSettled = yield* Deferred.make<void>();
         const supervisionSawEnd = yield* Deferred.make<void>();
+        const turns: Array<AgentTurn> = [];
         let agentPty: string | null = null;
         yield* withPreparedEngineEffect(
           (world, tmp) => setup(tmp, world),
@@ -665,6 +669,16 @@ describe("SessionEngine", () => {
                 throw new Error("the launch recorded no agent PTY");
               }
               agentPty = agent.sealantSessionId;
+              // A terminal turn started from the composer while the PTY runs: Stop must settle it
+              // as interrupted even when Stop wins end ownership ahead of the PTY watcher.
+              turns.push(
+                new AgentTurn({
+                  ...completedTurnOf(agent, "keep running"),
+                  status: "running",
+                  providerTurnId: null,
+                  endedAt: null,
+                }),
+              );
 
               const stopping = yield* Effect.forkChild(engine.launches.stop(session.id));
               yield* Deferred.await(closeStarted);
@@ -684,15 +698,23 @@ describe("SessionEngine", () => {
               expect(endedAgent).toMatchObject({ status: "stopped", exitCode: null });
               const outcome = endedAgent === undefined ? null : agentProcessOutcome(endedAgent);
               expect(outcome).toBe("stopped");
+              const liveServices = [...world.services.values()].filter(
+                (service) =>
+                  service.sessionId === session.id &&
+                  (service.currentForwardId !== null || service.currentAttemptId !== null),
+              ).length;
+              expect(liveServices).toBe(1);
               expect(
-                servicesHoldLine({ agentLive: false, agentOutcome: outcome, liveServices: 1 }),
+                servicesHoldLine({ agentLive: false, agentOutcome: outcome, liveServices }),
               ).toBe("agent stopped · 1 service keeps the workspace up");
               const run = [...world.sessionRuns.values()].find((r) => r.sessionId === session.id);
               expect(run?.status).toBe("stopped");
+              expect(turns[0]?.status).toBe("interrupted");
               expect(stopped).toEqual([]);
             }),
           {
             prepareWorld: clock.prepareWorld,
+            conversationLayer: recordedTurnsLayer(turns),
             sealantLayer: sealantLaunchLayer(
               created,
               undefined,
@@ -715,6 +737,7 @@ describe("SessionEngine", () => {
                       workspaceId: "workspace-1",
                       status: "completed" as const,
                       exitCode: null,
+                      errorMessage: null,
                     }),
                   ),
                 aroundClose: (ptyId) =>

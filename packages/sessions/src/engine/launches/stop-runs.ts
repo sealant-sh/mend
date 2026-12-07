@@ -60,7 +60,7 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
   type ConversationRequestsRepo,
-  type ConversationTerminalTurnsRepo,
+  ConversationTerminalTurnsRepo,
   type ConversationTurnsRepo,
   type SessionRecoveryReadsRepo,
 } from "@mend/db";
@@ -178,6 +178,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionsRepo
     | ConversationAdmissionsRepo
     | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -189,6 +190,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     const sessionScopes = yield* SessionScopeRegistry;
     const conversationAdmissions = yield* ConversationAdmissionsRepo;
     const conversationDispatch = yield* ConversationDispatchRepo;
+    const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -364,6 +366,12 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
                 : yield* close;
               if (protocol && (Option.isNone(closed) ? drainEndsExecutor : closed.value)) {
                 yield* conversationDispatch.cancelOpenForProcess(agent.id).pipe(Effect.orDie);
+              }
+              if (
+                agent.kind === "agent-pty" &&
+                (Option.isNone(closed) ? drainEndsExecutor : closed.value)
+              ) {
+                yield* conversationTerminalTurns.settleTerminalTurns(agent.id);
               }
               if (Option.isNone(closed) && drainEndsExecutor) {
                 // The tail's sweep reaps it and the drain's terminate ends it with its executor.
@@ -618,6 +626,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionsRepo
     | ConversationAdmissionsRepo
     | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<

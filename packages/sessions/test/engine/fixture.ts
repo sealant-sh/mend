@@ -1186,6 +1186,26 @@ export const recordedTurnsLayer = (
           ),
         ),
     },
+    terminalTurns: {
+      settleTerminalTurns: (processId) =>
+        Effect.sync(() => {
+          for (let index = 0; index < turns.length; index += 1) {
+            const turn = turns[index];
+            if (
+              turn !== undefined &&
+              turn.processId === processId &&
+              turn.status === "running" &&
+              turn.providerTurnId === null
+            ) {
+              turns[index] = new AgentTurn({
+                ...turn,
+                status: "interrupted",
+                endedAt: now(),
+              });
+            }
+          }
+        }),
+    },
   });
 
 export const completedTurnOf = (conversation: SessionProcess, input = "say hi") =>
