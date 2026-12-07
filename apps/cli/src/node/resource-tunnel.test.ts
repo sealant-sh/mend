@@ -367,6 +367,7 @@ describe("paired-node resource tunnel client lifecycle & live WSS↔UDP datagram
     const baseRuntime = createDockerNodeRuntime({
       nodeId: "node-e2e",
       stateDir,
+      agentVersion: "0.36.0-test",
       resourceTunnelGatewayController: controller,
       commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
     });
@@ -410,8 +411,13 @@ describe("paired-node resource tunnel client lifecycle & live WSS↔UDP datagram
         const frame = decoded.frame;
         receivedFrames.push(frame);
         if (frame.kind === "event" && !sentConfigure) {
-          const event = decodeJsonPayload<{ readonly type?: string }>(frame.payload);
-          if (event?.type === "heartbeat") {
+          const event = decodeJsonPayload(frame.payload);
+          if (
+            typeof event === "object" &&
+            event !== null &&
+            "type" in event &&
+            event.type === "heartbeat"
+          ) {
             sentConfigure = true;
             ws.send(
               encodeNodeFrame({
@@ -426,8 +432,8 @@ describe("paired-node resource tunnel client lifecycle & live WSS↔UDP datagram
             );
           }
         } else if (frame.kind === "rpc-response" && frame.streamId === 11) {
-          const parsed = decodeJsonPayload<{ readonly ok?: boolean }>(frame.payload);
-          if (parsed?.ok) {
+          const parsed = decodeJsonPayload(frame.payload);
+          if (typeof parsed === "object" && parsed !== null && "ok" in parsed && parsed.ok) {
             ws.send(
               encodeNodeFrame({
                 kind: "resource-datagram",
@@ -475,14 +481,18 @@ describe("paired-node resource tunnel client lifecycle & live WSS↔UDP datagram
     const runtime = createDockerNodeRuntime({
       nodeId: "node-guard",
       stateDir: makeTempStateDir(),
+      agentVersion: "0.36.0-test",
       commandRunner: async () => ({ exitCode: 0, stdout: "", stderr: "" }),
     });
     const exit = await Effect.runPromiseExit(
-      runtime.openForwardSocket({
-        runId: "run-1",
-        host: "192.168.1.50",
-        port: 3000,
-      }),
+      Effect.scoped(
+        runtime.openForwardSocket({
+          resourceId: "c".repeat(64),
+          host: "192.168.1.50",
+          port: 3000,
+          protocol: "tcp",
+        }),
+      ),
     );
     expect(exit._tag).toBe("Failure");
   });

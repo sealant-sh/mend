@@ -185,6 +185,22 @@ describe("read-only server previews in PreviewGateway & PreviewReads (SLNT-1586)
                     error: null,
                   }
                 : null,
+            statusesForWorktree: (id) =>
+              id === worktreeId
+                ? [
+                    {
+                      previewId,
+                      worktreeId,
+                      serviceName: "web",
+                      state: "running",
+                      captureN: 3,
+                      captureId: "cap-3",
+                      autoRefresh: true,
+                      updatedAt: now,
+                      error: null,
+                    },
+                  ]
+                : [],
           }),
         );
 
