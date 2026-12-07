@@ -4,6 +4,7 @@ import { runPass, type PassOutcome } from "../../src/mirror/reconcile.ts";
 import { MirrorSource } from "../../src/mirror/source.ts";
 import { emptyState, type MirrorFrom } from "../../src/mirror/state.ts";
 import {
+  type Folding,
   loadState,
   prepareStateDir,
   saveState,
@@ -15,7 +16,7 @@ import { layerMemory, MemoryMend, SERVER, type Tree, WORKTREE } from "./memory-s
 
 export interface PassOptions {
   readonly fileBytes?: number;
-  readonly ignoresCase?: boolean;
+  readonly folding?: Folding;
   readonly stamp?: string;
 }
 
@@ -64,7 +65,7 @@ export const harness = (
             dir,
             worktreeId: WORKTREE,
             fileBytes: passOptions.fileBytes ?? 64 * 1024 * 1024,
-            ignoresCase: passOptions.ignoresCase ?? false,
+            folding: passOptions.folding ?? { case: false, unicode: false },
             stamp: passOptions.stamp ?? `pass-${stamps}`,
           },
           loaded.state,

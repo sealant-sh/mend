@@ -12,6 +12,8 @@ export type SkipReason =
   /** The folder ignores case and another listed path differs from this one only by case. */
   | { readonly _tag: "Case"; readonly other: string }
   | { readonly _tag: "TooLarge"; readonly bytes: number; readonly limit: number }
+  /** The person's own file under a name this checkout ignores; the copy never wrote it. */
+  | { readonly _tag: "Ignored" }
   /** A directory with files in it stands where the session has a file. */
   | { readonly _tag: "Directory" }
   /** Something other than a file, link or directory (a socket, a FIFO) stands there. */
@@ -77,9 +79,11 @@ const skipWords = (reason: SkipReason): string => {
         ? `${reason.parent} is a symbolic link here, and nothing is written through one`
         : `${reason.parent} is a file here, not a folder`;
     case "Case":
-      return `this folder ignores case and ${reason.other} is the same name`;
+      return `this folder's file system takes ${reason.other} as the same name, and that file stays as it is`;
     case "TooLarge":
       return `it is ${mib(reason.bytes)}, over the ${mib(reason.limit)} limit (MEND_ACP_FILE_BYTES)`;
+    case "Ignored":
+      return "this folder ignores that name and keeps its own file there, which stays as it is";
     case "Directory":
       return "a folder with files in it stands there";
     case "Special":

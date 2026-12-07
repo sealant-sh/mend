@@ -245,6 +245,7 @@ export const saveOriginal = (
   path: string,
   absolute: string,
   entry: PathEntry,
+  permissions: number | null,
 ): Effect.Effect<OriginalRecord, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -255,7 +256,8 @@ export const saveOriginal = (
       yield* copyExclusive(absolute, temp);
       yield* fs.rename(temp, files.bytes);
     }
-    const record: OriginalRecord = { path, entry };
+    const record: OriginalRecord =
+      permissions === null ? { path, entry } : { path, entry, permissions };
     yield* writeAtomically(dir, files.record, Schema.encodeSync(OriginalRecordJson)(record));
     return record;
   });
@@ -326,23 +328,43 @@ export const clearJournal = (
   });
 
 /**
- * Whether the folder's file system ignores case: a probe made under one spelling is found under
- * another. The probe lives in the state directory, never among the person's files.
+ * How the folder's file system compares names: whether it ignores case, and whether it takes
+ * two Unicode spellings of one name (composed `é`, or `e` and a combining accent) as the same
+ * file, as macOS does. Each probe is made under one spelling and looked for under another, in the
+ * state directory, never among the person's files.
  */
-export const ignoresCase = (
+export interface Folding {
+  readonly case: boolean;
+  readonly unicode: boolean;
+}
+
+export const foldingOf = (
   dir: StateDir,
-): Effect.Effect<boolean, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path> =>
+): Effect.Effect<Folding, PlatformError.PlatformError, FileSystem.FileSystem | Path.Path> =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const paths = yield* Path.Path;
-    const name = `case-probe-${process.pid}-Ab`;
-    const probe = paths.join(dir.tmp, name);
-    yield* fs.remove(probe, { force: true });
-    yield* fs.writeFileString(probe, "", { flag: "wx", mode: 0o600 });
-    const other = yield* entryAt(paths.join(dir.tmp, name.toLowerCase()));
-    yield* fs.remove(probe, { force: true });
-    return other._tag !== "Absent";
+    const probe = (made: string, sought: string) =>
+      Effect.gen(function* () {
+        const at = paths.join(dir.tmp, made);
+        yield* fs.remove(at, { force: true });
+        yield* fs.writeFileString(at, "", { flag: "wx", mode: 0o600 });
+        const other = yield* entryAt(paths.join(dir.tmp, sought));
+        yield* fs.remove(at, { force: true });
+        return other._tag !== "Absent";
+      });
+    const id = `probe-${process.pid}`;
+    return {
+      case: yield* probe(`${id}-Ab`, `${id}-ab`),
+      unicode: yield* probe(`${id}-e\u0301`, `${id}-\u00e9`),
+    };
   });
+
+/** The key two names share when this file system takes them as one file. */
+export const foldName = (folding: Folding, name: string): string => {
+  const composed = folding.unicode ? name.normalize("NFC") : name;
+  return folding.case ? composed.toLowerCase() : composed;
+};
 
 /** Moves the person's version at `absolute` to `kept/<stamp>/<path>`; returns where it went. */
 export const keepAside = (

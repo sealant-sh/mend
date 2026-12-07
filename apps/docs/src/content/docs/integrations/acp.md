@@ -109,16 +109,19 @@ While the session runs, `mend acp` copies the files it changes into the tool's f
 after the agent writes them, so the tool's file list and Diff tab show the session's change. The
 copy goes one way: an edit you make in the folder does not reach the session.
 
-- **What arrives.** Every file the session adds, changes or deletes, with its executable bit, and
-  symbolic links. A file the session returns to how it started gets your folder's version back; a
-  file it added and then deleted goes again.
+- **What arrives.** Every file the session adds, changes or deletes, and symbolic links. A file
+  keeps its permissions; its execute bit follows the session only when the session changes it, so a
+  `chmod +x` of your own stays. A new file gets what your umask gives. A file the session returns to
+  how it started gets your folder's version back; a file it added and then deleted goes again.
 - **Your edits are never lost.** Before the copy replaces or removes a file you changed, it moves
   your version to `.git/mend/kept/<time>/<path>`, and the thread says so once for that file. A file
   you change that the session does not touch again stays as you left it.
 - **What is never written.** The files the handoff left behind: ignored files, `.env` files, files
   over the handoff limit and files with a git filter. If the session changes one, the thread says so
-  and your version stays. A path that would leave the folder, name `.git`, or pass through a
-  symbolic link is refused.
+  and your version stays. The same goes for any file you have under a name the checkout ignores,
+  and, on macOS and other file systems that fold names, for a file whose name differs from the
+  session's only by case or Unicode form. A name the checkout ignores that you don't have is copied.
+  A path that would leave the folder, name `.git`, or pass through a symbolic link is refused.
 - **Limits.** A file over 64 MiB is not copied, and the thread names it; set `MEND_ACP_FILE_BYTES`
   where the tool starts `mend acp` to change the limit. When the session has changed more than
   20,000 files, the copy writes nothing and says so. Chat goes on, and the copy picks up again once

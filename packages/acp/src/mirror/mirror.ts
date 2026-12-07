@@ -21,7 +21,7 @@ import { runPass } from "./reconcile.ts";
 import { type MirrorReport, MirrorReports, reportKey } from "./report.ts";
 import { MirrorSource, type SourceEvent } from "./source.ts";
 import type { MirrorState } from "./state.ts";
-import { ignoresCase as ignoresCaseOf, type StateDir } from "./store.ts";
+import { type Folding, foldingOf, type StateDir } from "./store.ts";
 
 /**
  * The live copy of `mend acp` (ADR 0029, "The live copy"): for each session a tool drives from a
@@ -51,7 +51,7 @@ interface Folder {
   readonly worktreeId: string;
   readonly top: string;
   readonly dir: StateDir;
-  readonly ignoresCase: boolean;
+  readonly folding: Folding;
   readonly scope: Scope.Closeable;
   /** Holds at most one waiting trigger: a trigger during a pass runs exactly one more. */
   readonly wake: Queue.Queue<void>;
@@ -162,7 +162,16 @@ const make: Effect.Effect<
         return;
       case "Gone":
         yield* Ref.set(folder.stopped, true);
-        return yield* say(folder.localId, [{ _tag: "ChatOnly", reason: { _tag: "WorktreeGone" } }]);
+        yield* say(folder.localId, [{ _tag: "ChatOnly", reason: { _tag: "WorktreeGone" } }]);
+        // The copy of this folder ends: its scope closes, which lets go of the lock and stops
+        // its loop and ticker. That is this very fiber's scope, so it closes from outside it.
+        return yield* Effect.suspend(() =>
+          folders.get(folder.localId) === folder ? stop(folder.localId) : Effect.void,
+        ).pipe(
+          Effect.tapCause(logUnlessInterrupted("mirror: a gone worktree's copy could not stop")),
+          Effect.forkIn(lifetime),
+          Effect.asVoid,
+        );
       case "Unavailable":
         yield* Effect.logWarning("mirror: the listing could not be read", listing.error);
         yield* Ref.update(folder.failures, (n) => n + 1);
@@ -175,7 +184,7 @@ const make: Effect.Effect<
         dir: folder.dir,
         worktreeId: folder.worktreeId,
         fileBytes,
-        ignoresCase: folder.ignoresCase,
+        folding: folder.folding,
         stamp,
       },
       state,
@@ -185,6 +194,7 @@ const make: Effect.Effect<
       Effect.catchTags({
         SourceUnavailable: (error) => Effect.succeed({ _tag: "Unavailable", error } as const),
         PlatformError: (error) => Effect.succeed({ _tag: "Failed", error } as const),
+        CheckoutUnreadable: (error) => Effect.succeed({ _tag: "Failed", error } as const),
       }),
     );
     switch (outcome._tag) {
@@ -232,9 +242,10 @@ const make: Effect.Effect<
         yield* say(attachment.localId, [{ _tag: "ChatOnly", reason: choice.reason }]);
       return;
     }
-    const ignoresCase = yield* ignoresCaseOf(choice.dir).pipe(
+    // A probe that cannot run takes the cautious answer: names that may be one file are kept apart.
+    const folding = yield* foldingOf(choice.dir).pipe(
       Effect.provideContext(services),
-      Effect.orElseSucceed(() => false),
+      Effect.orElseSucceed((): Folding => ({ case: true, unicode: true })),
     );
     const folder: Folder = {
       localId: attachment.localId,
@@ -242,7 +253,7 @@ const make: Effect.Effect<
       worktreeId: choice.worktreeId,
       top: choice.top,
       dir: choice.dir,
-      ignoresCase,
+      folding,
       scope,
       wake: yield* Queue.dropping<void>(1),
       turnRunning: yield* Ref.make(false),

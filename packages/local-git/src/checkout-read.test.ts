@@ -5,7 +5,7 @@ import * as path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { checkoutPlaceOf, checkoutStandingOf } from "./checkout-read.ts";
+import { checkoutPlaceOf, checkoutStandingOf, ignoredOf } from "./checkout-read.ts";
 
 const made: Array<string> = [];
 afterEach(() => {
@@ -68,5 +68,37 @@ describe("reading a checkout for the live copy", () => {
     fs.writeFileSync(path.join(top, "a.txt"), "b\n");
     expect(await checkoutStandingOf(top)).toEqual({ head, clean: false });
     expect(fs.existsSync(mark)).toBe(false);
+  });
+
+  it("refuses when git cannot read the checkout's config, rather than read it with filters on", async () => {
+    const top = repo();
+    // A git that fails to list the filters (exit 2: a config it cannot parse) and runs every
+    // other command for real.
+    const real = execFileSync("sh", ["-c", "command -v git"]).toString().trim();
+    const bin = fs.mkdtempSync(path.join(os.tmpdir(), "mend-fake-git-"));
+    made.push(bin);
+    fs.writeFileSync(
+      path.join(bin, "git"),
+      `#!/bin/sh\ncase "$*" in *--get-regexp*) echo "fatal: bad config line 1" >&2; exit 2;; esac\nexec ${real} "$@"\n`,
+      { mode: 0o755 },
+    );
+    const previous = process.env["PATH"];
+    process.env["PATH"] = `${bin}${path.delimiter}${previous ?? ""}`;
+    try {
+      await expect(checkoutStandingOf(top)).rejects.toThrow("git config could not be read");
+    } finally {
+      process.env["PATH"] = previous;
+    }
+  });
+
+  it("names the paths the checkout ignores, tracked files never among them", async () => {
+    const top = repo();
+    fs.writeFileSync(path.join(top, ".gitignore"), "*.local\nbuild/\n");
+    expect(
+      [
+        ...(await ignoredOf(top, ["a.txt", "x.local", "build/out.js", "src/y.local", "z.md"])),
+      ].toSorted(),
+    ).toEqual(["build/out.js", "src/y.local", "x.local"]);
+    expect(await ignoredOf(top, [])).toEqual(new Set());
   });
 });

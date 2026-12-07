@@ -52,6 +52,8 @@ export type MirrorState = typeof MirrorState.Type;
 export const OriginalRecord = Schema.Struct({
   path: Schema.String,
   entry: PathEntry,
+  /** A file's permission bits as they were, put back with it. */
+  permissions: Schema.optionalKey(Schema.Int),
 });
 export type OriginalRecord = typeof OriginalRecord.Type;
 

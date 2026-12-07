@@ -172,6 +172,28 @@ describe("the live copy follows a session", () => {
   );
 });
 
+describe("a worktree that is gone", () => {
+  it.live("ends the folder's copy: the thread is told once and the lock is let go", () =>
+    Effect.gen(function* () {
+      const checkout = yield* makeCheckout(START);
+      const mirror = yield* Mirror;
+      const mend = yield* MemoryMend;
+      const lock = path.join(checkout.gitDir, "mend", "lock");
+      yield* mirror.handle(attached(checkout.top));
+      yield* eventually(() => expect(fs.existsSync(lock)).toBe(true));
+      yield* mend.update((w) => ({ ...w, gone: true }));
+      yield* mirror.handle({ _tag: "Resynced", localId: "local-1" });
+      yield* eventually(() => expect(fs.existsSync(lock)).toBe(false));
+      expect(yield* said).toEqual([
+        ["local-1", { _tag: "ChatOnly", reason: { _tag: "WorktreeGone" } }],
+      ]);
+      // Another session can take the folder now.
+      yield* mirror.handle(attached(checkout.top, { localId: "local-2", sessionId: "session-2" }));
+      yield* eventually(() => expect(fs.existsSync(lock)).toBe(true));
+    }).pipe(Effect.provide(mirrorOver())),
+  );
+});
+
 describe("which folders get a copy", () => {
   it.live("copies under the checkout's top when the tool opened a folder inside it", () =>
     Effect.gen(function* () {

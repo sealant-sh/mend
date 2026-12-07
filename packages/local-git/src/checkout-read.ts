@@ -24,14 +24,16 @@ const run = (
   config: ReadonlyArray<string>,
   args: ReadonlyArray<string>,
   signal: AbortSignal | undefined,
+  input?: Buffer,
+  env: NodeJS.ProcessEnv = scrubbed(process.env),
 ): Promise<Ran> =>
   new Promise((resolve, reject) => {
-    execFile(
+    const child = execFile(
       "git",
       [...config.flatMap((pair) => ["-c", pair]), ...args],
       {
         cwd,
-        env: scrubbed(process.env),
+        env,
         encoding: "buffer",
         maxBuffer: 1 << 30,
         timeout: READ_TIMEOUT_MS,
@@ -44,6 +46,7 @@ const run = (
         else resolve({ status, stdout, stderr: stderr.toString() });
       },
     );
+    child.stdin?.end(input);
   });
 
 const words = (ran: Ran): string =>
@@ -91,8 +94,10 @@ const filtersOff = async (top: string, signal: AbortSignal | undefined): Promise
     ["config", "--name-only", "--get-regexp", "^filter\\."],
     signal,
   );
-  // 1: no filter is configured.
-  if (ran.status !== 0) return [];
+  // 1: no filter is configured. Anything else is a config git cannot read: refuse rather than
+  // read the checkout with filters that may still run.
+  if (ran.status === 1) return [];
+  if (ran.status !== 0) throw new Error(`git config could not be read · ${words(ran)}`);
   const names = new Set(
     ran.stdout
       .toString()
@@ -125,4 +130,39 @@ export const checkoutStandingOf = async (
     head: head.status === 0 ? head.stdout.toString().trim() : null,
     clean: status.stdout.length === 0,
   };
+};
+
+const withoutLiteralPathspecs = (env: Readonly<Record<string, string>>): NodeJS.ProcessEnv =>
+  Object.fromEntries(Object.entries(env).filter(([key]) => key !== "GIT_LITERAL_PATHSPECS"));
+
+/**
+ * Which of `paths` (relative to the checkout's top) its ignore rules ignore: one
+ * `git check-ignore --stdin -z` for all of them. A tracked file is never ignored. Paths the
+ * copy is about to write are checked, so a file the person keeps under an ignored name (an
+ * editor's settings, a local config) is never replaced by the session's.
+ */
+export const ignoredOf = async (
+  top: string,
+  paths: ReadonlyArray<string>,
+  signal?: AbortSignal,
+): Promise<ReadonlySet<string>> => {
+  if (paths.length === 0) return new Set();
+  const ran = await run(
+    top,
+    SAFE_CONFIG,
+    ["check-ignore", "--stdin", "-z"],
+    signal,
+    Buffer.from(`${paths.join("\u0000")}\u0000`),
+    // check-ignore takes path names, not pathspecs, and refuses the literal-pathspec switch.
+    withoutLiteralPathspecs(scrubbed(process.env)),
+  );
+  // 1: none of them is ignored.
+  if (ran.status === 1) return new Set();
+  if (ran.status !== 0) throw new Error(`git check-ignore failed · ${words(ran)}`);
+  return new Set(
+    ran.stdout
+      .toString()
+      .split("\u0000")
+      .filter((name) => name !== ""),
+  );
 };

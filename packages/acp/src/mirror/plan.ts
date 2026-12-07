@@ -1,9 +1,10 @@
 import type { WorktreeChangedFile, WorktreeChangedFiles } from "@mend/api-contracts";
 
 import { algorithmOf, type BlobAlgorithm } from "./blob-id.ts";
-import { caseKey, depthOf, pathRefusal } from "./paths.ts";
+import { depthOf, pathRefusal } from "./paths.ts";
 import type { MirrorReport } from "./report.ts";
 import { type MirrorState, type OriginalRecord, type PathEntry, sameEntry } from "./state.ts";
+import { type Folding, foldName } from "./store.ts";
 
 /**
  * One pass's decisions, before it touches the folder (ADR 0029, _What it writes_). The folder's
@@ -29,7 +30,8 @@ export interface PlanInput {
   /** Paths the journal names: the copy may have written them since the last save. */
   readonly journaled: ReadonlySet<string>;
   readonly fileBytes: number;
-  readonly ignoresCase: boolean;
+  /** How the folder's file system compares names. */
+  readonly folding: Folding;
 }
 
 export type Plan =
@@ -84,7 +86,7 @@ export const planPass = (input: PlanInput): Plan => {
   const neverCopied = new Set(state.neverCopied);
   const listed = new Set<string>();
   const work: Array<Work> = [];
-  // On a file system that ignores case, the first of two names that differ only by case wins.
+  // On a file system that folds names, the first of two names it takes as one wins.
   const presentByCase = new Map<string, string>();
 
   const sorted = listing.files.toSorted((a, b) => (a.path < b.path ? -1 : a.path > b.path ? 1 : 0));
@@ -109,8 +111,8 @@ export const planPass = (input: PlanInput): Plan => {
       continue;
     }
     if (target.entry._tag !== "Absent") {
-      if (input.ignoresCase) {
-        const key = caseKey(file.path);
+      if (input.folding.case || input.folding.unicode) {
+        const key = foldName(input.folding, file.path);
         const other = presentByCase.get(key);
         if (other !== undefined) {
           reports.push({ _tag: "Skipped", path: file.path, reason: { _tag: "Case", other } });

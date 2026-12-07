@@ -1,7 +1,8 @@
 import type { WorktreeChangedFiles } from "@mend/api-contracts";
-import { Effect, FileSystem, Path, type PlatformError, Schedule, Stream } from "effect";
+import { ignoredOf } from "@mend/local-git/checkout-read";
+import { Effect, FileSystem, Path, type PlatformError, Schedule, Schema, Stream } from "effect";
 
-import type { BlobAlgorithm } from "./blob-id.ts";
+import { algorithmOf, type BlobAlgorithm } from "./blob-id.ts";
 import {
   blobOfLocal,
   checkParents,
@@ -10,10 +11,12 @@ import {
   entryAt,
   type LocalEntry,
   makeParents,
+  permissionsOf,
   pruneEmptyParents,
   removeEmptyDirectory,
   renameOver,
   tempNameIn,
+  withExecutable,
 } from "./disk.ts";
 import { type Plan, planPass, type Work } from "./plan.ts";
 import type { MirrorReport } from "./report.ts";
@@ -23,6 +26,8 @@ import {
   appendJournal,
   clearJournal,
   dropOriginal,
+  type Folding,
+  foldName,
   keepAside,
   originalBytesOf,
   readJournal,
@@ -44,6 +49,9 @@ import {
  * 4. Journal the write, so after a crash the copy knows the result as its own.
  * 5. Move what is there to `kept/<time>/<path>` unless it is the copy's own or the session's
  *    (what it last wrote, a journaled write, the listing's `previousBlob`): the person's edit.
+ *    A path the copy never wrote is not touched at all when it is the person's by another
+ *    name: a file under the checkout's ignore rules, or a name the file system takes as the same
+ *    one (case, Unicode form). Those are reported once and left.
  * 6. Rename the new file or link over the path, or remove it and prune empty folders.
  *
  * `mirror.json` is written when the pass ends, however it ends; the journal is cleared only after
@@ -62,7 +70,8 @@ export interface PassContext {
   readonly worktreeId: string;
   /** The largest file the copy writes (`MEND_ACP_FILE_BYTES`). */
   readonly fileBytes: number;
-  readonly ignoresCase: boolean;
+  /** How the folder's file system compares names. */
+  readonly folding: Folding;
   /** The folder under `kept/` for this pass. */
   readonly stamp: string;
 }
@@ -74,7 +83,13 @@ export interface PassOutcome {
   readonly incomplete: boolean;
 }
 
-export type PassError = PlatformError.PlatformError | SourceUnavailable;
+/** Git could not read the checkout's ignore rules: no path is written blind to them. */
+export class CheckoutUnreadable extends Schema.TaggedError<CheckoutUnreadable>()(
+  "CheckoutUnreadable",
+  { message: Schema.String },
+) {}
+
+export type PassError = PlatformError.PlatformError | SourceUnavailable | CheckoutUnreadable;
 
 /** The bytes a write needs, fetched before anything at the path changes. */
 type Prepared =
@@ -99,15 +114,21 @@ const entryOfLocal = (local: LocalEntry, blob: string | null): PathEntry | null 
   }
 };
 
-/** Whether the local entry is the target already. */
-const holds = (local: LocalEntry, localBlob: string | null, target: PathEntry): boolean => {
+/**
+ * Whether the local entry is the target already. For a file, `executable` is the bit the path
+ * should end with, which keeps the person's own when the session did not change its flag.
+ */
+const holds = (
+  local: LocalEntry,
+  localBlob: string | null,
+  target: PathEntry,
+  executable: boolean,
+): boolean => {
   switch (target._tag) {
     case "Absent":
       return local._tag === "Absent";
     case "File":
-      return (
-        local._tag === "File" && local.executable === target.executable && localBlob === target.blob
-      );
+      return local._tag === "File" && local.executable === executable && localBlob === target.blob;
     case "Link":
       return local._tag === "Link" && local.target === target.target;
   }
@@ -136,12 +157,29 @@ export const runPass = (
       originals,
       journaled: new Set(journal.keys()),
       fileBytes: context.fileBytes,
-      ignoresCase: context.ignoresCase,
+      folding: context.folding,
     });
     if (plan._tag === "Truncated")
       return { state, reports: plan.reports, incomplete: false } satisfies PassOutcome;
 
-    const algorithm: BlobAlgorithm | null = plan.algorithm;
+    // The listing's algorithm, or mirror.json's, or the one of any blob the copy recorded (a
+    // crash in the first pass can leave records but no saved algorithm); with none of those
+    // nothing local can match a record anyway, and git's default does.
+    const recordedBlobs = [
+      ...Object.values(state.paths),
+      ...[...journal.values()].flat(),
+      ...[...originals.values()].map((original) => original.entry),
+    ].flatMap((entry) => {
+      const blob = blobOfEntry(entry);
+      return blob === null ? [] : [blob];
+    });
+    const hasWork = plan.removals.length + plan.writes.length > 0;
+    const algorithm: BlobAlgorithm | null =
+      plan.algorithm ??
+      recordedBlobs.map(algorithmOf).find((found) => found !== null) ??
+      (hasWork ? "sha1" : null);
+    // Paths the copy has written, journaled or saved an original of: its own.
+    const owned = new Set([...Object.keys(state.paths), ...journal.keys(), ...originals.keys()]);
     const written = new Map(Object.entries(state.paths));
     for (const path of plan.forget) written.delete(path);
     const reports: Array<MirrorReport> = [...plan.reports];
@@ -154,23 +192,54 @@ export const runPass = (
       paths: Object.fromEntries(written),
     });
 
-    /** Blob ids the copy can get back, so a local entry holding one is not the person's. */
-    const recoverable = (work: Work): ReadonlySet<string> => {
-      const ids = new Set<string>();
-      const add = (id: string | null | undefined) => {
-        if (id !== null && id !== undefined) ids.add(id);
-      };
-      const last = written.get(work.path);
-      if (last !== undefined) add(blobOfEntry(last));
-      for (const entry of journal.get(work.path) ?? []) add(blobOfEntry(entry));
-      add(work.listed?.previousBlob);
-      add(blobOfEntry(work.target));
+    // The paths the checkout ignores, among those the copy has never written: one
+    // `git check-ignore` for the pass, bounded by the listing's 20,000 files.
+    const candidates = [...plan.removals, ...plan.writes]
+      .map((work) => work.path)
+      .filter((path) => !owned.has(path));
+    const ignored = yield* Effect.tryPromise({
+      try: (signal) => ignoredOf(top, candidates, signal),
+      catch: (cause) =>
+        new CheckoutUnreadable({
+          message: `git could not read this folder's ignore rules · ${String(cause)}`,
+        }),
+    });
+
+    /**
+     * Another name for `path` already in its folder, which this file system takes as the same
+     * file (another case, another Unicode form): the person's, unless the copy wrote `path`.
+     */
+    const aliasOf = (path: string) =>
+      Effect.gen(function* () {
+        const folding = context.folding;
+        if (!folding.case && !folding.unicode) return null;
+        const parent = paths.dirname(path);
+        const base = paths.basename(path);
+        const names = yield* fs
+          .readDirectory(paths.join(top, parent))
+          .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+        const key = foldName(folding, base);
+        const other = names.find((name) => name !== base && foldName(folding, name) === key);
+        return other === undefined ? null : parent === "." ? other : `${parent}/${other}`;
+      });
+
+    /**
+     * Whether a local file or link is the copy's own or the session's, so replacing it loses
+     * nothing: the same kind and blob as what the copy last wrote, a journaled write or the
+     * target, or the listing's `previousBlob` (the listing names no kind for it).
+     */
+    const isRecoverable = (work: Work, kind: "File" | "Link", blob: string): boolean => {
+      const same = (entry: PathEntry | undefined) =>
+        entry !== undefined && entry._tag === kind && entry.blob === blob;
+      if (same(written.get(work.path)) || same(work.target)) return true;
+      if ((journal.get(work.path) ?? []).some(same)) return true;
+      if (work.listed?.previousBlob === blob) return true;
       // Deliberately not the saved original. Step 3 saves the original before step 5 keeps the
       // person's edit aside, so after a crash between the two the saved original *is* that edit.
       // Counting it as the copy's own would then overwrite the edit with only a hidden copy in
       // originals/; leaving it off sends it to kept/, where the person is told to look. (The
       // crash test, after every file system change of a pass, holds this.)
-      return ids;
+      return false;
     };
 
     const fetchBytes = (
@@ -296,10 +365,37 @@ export const runPass = (
           });
         const local: LocalEntry =
           parents.missingFrom === null ? yield* entryAt(absolute) : { _tag: "Absent" };
+
+        // A path the copy never wrote that is the person's by another name stays as it is.
+        if (!owned.has(path)) {
+          if (ignored.has(path) && local._tag !== "Absent")
+            return yield* skip({ _tag: "Skipped", path, reason: { _tag: "Ignored" } });
+          const alias = yield* aliasOf(path);
+          if (alias !== null)
+            return yield* skip({ _tag: "Skipped", path, reason: { _tag: "Case", other: alias } });
+        }
+
         const localBlob = yield* blobOfLocal(absolute, local, algorithm);
+        const localFile = local._tag === "File" ? local : null;
+
+        // The execute bit the path ends with. The session's flag wins when it changed since the
+        // copy last applied this path; otherwise the bit stays as it is here, so a person's own
+        // `chmod +x` (or `-x`) is never undone by a content edit. A restore puts back the
+        // original's own bit.
+        // What the copy applied, from mirror.json: not the journal, which holds intents that a
+        // crash may have stopped before they reached the disk.
+        const recorded = written.get(path);
+        const executable =
+          target._tag === "File" &&
+          work.restore === null &&
+          localFile !== null &&
+          recorded?._tag === "File" &&
+          recorded.executable === target.executable
+            ? localFile.executable
+            : target._tag === "File" && target.executable;
 
         // 1. Already right.
-        if (holds(local, localBlob, target)) return yield* finish;
+        if (holds(local, localBlob, target, executable)) return yield* finish;
 
         if (local._tag === "Special")
           return yield* skip({ _tag: "Skipped", path, reason: { _tag: "Special" } });
@@ -330,12 +426,18 @@ export const runPass = (
         // it look recoverable, and it still goes to kept/ where the person looks for it.
         const theirs =
           (local._tag === "File" || local._tag === "Link") &&
-          (localBlob === null || !recoverable(work).has(localBlob));
+          (localBlob === null || !isRecoverable(work, local._tag, localBlob));
 
         // 3. The original, the first time the copy changes this path.
         const before = entryOfLocal(local, localBlob);
         if (!originals.has(path) && work.restore === null && before !== null) {
-          const record: OriginalRecord = yield* saveOriginal(dir, path, absolute, before);
+          const record: OriginalRecord = yield* saveOriginal(
+            dir,
+            path,
+            absolute,
+            before,
+            localFile === null ? null : localFile.mode,
+          );
           originals.set(path, record);
         }
 
@@ -363,11 +465,18 @@ export const runPass = (
           }
           case "File": {
             if (parents.missingFrom !== null) yield* makeParents(top, path, parents.missingFrom);
+            // The path keeps its permissions; only the execute bit follows `executable`. A
+            // restore puts back the original's own. A new file has what the umask gave it.
+            const restored = work.restore?.permissions;
             if (temp === null) {
               // The bytes are in place; only the executable bit differs.
-              yield* fs.chmod(absolute, target.executable ? 0o755 : 0o644);
+              if (localFile !== null) {
+                const mode = restored ?? withExecutable(localFile.mode, executable);
+                if (mode !== localFile.mode) yield* fs.chmod(absolute, mode);
+              }
             } else {
-              yield* fs.chmod(temp, target.executable ? 0o755 : 0o644);
+              const base = localFile !== null ? localFile.mode : yield* permissionsOf(temp);
+              yield* fs.chmod(temp, restored ?? withExecutable(base, executable));
               yield* renameOver(temp, absolute);
             }
             break;
@@ -400,10 +509,11 @@ export const runPass = (
       // However the pass ends early (a failure, a defect, interruption), what it did is saved.
       Effect.onError(() =>
         saveState(dir, stateNow(false)).pipe(
-          Effect.catchCause((cause) =>
+          // A typed failure to save is logged; a defect is not swallowed here.
+          Effect.catch((error) =>
             Effect.logWarning(
               "mirror: the state could not be saved after a pass that stopped",
-              cause,
+              error,
             ),
           ),
         ),

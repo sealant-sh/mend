@@ -15,7 +15,13 @@ import { segmentsOf } from "./paths.ts";
 /** What stands at a path in the folder. */
 export type LocalEntry =
   | { readonly _tag: "Absent" }
-  | { readonly _tag: "File"; readonly size: number; readonly executable: boolean }
+  | {
+      readonly _tag: "File";
+      readonly size: number;
+      readonly executable: boolean;
+      /** Its permission bits (`0o7777`), kept when the copy writes the path. */
+      readonly mode: number;
+    }
   | { readonly _tag: "Link"; readonly target: string }
   | { readonly _tag: "Directory" }
   | { readonly _tag: "Special" };
@@ -57,6 +63,7 @@ export const entryAt = (
           _tag: "File",
           size: Number(info.size),
           executable: (info.mode & 0o111) !== 0,
+          mode: info.mode & 0o7777,
         } satisfies LocalEntry;
       case "Directory":
         return { _tag: "Directory" } satisfies LocalEntry;
@@ -234,7 +241,8 @@ export const renameOver = (
           if (entry._tag === "Link") yield* fs.symlink(entry.target, temp);
           else {
             yield* copyExclusive(from, temp);
-            if (entry._tag === "File") yield* fs.chmod(temp, entry.executable ? 0o755 : 0o644);
+            // The same permissions as the file it stands for, whatever they are.
+            if (entry._tag === "File") yield* fs.chmod(temp, entry.mode);
           }
           yield* fs.rename(temp, to);
         }),
@@ -259,6 +267,21 @@ export const copyExclusive = (
     }),
   );
 
+/**
+ * `mode` with the execute bits set where it can be read (as git checks a file out), or cleared.
+ * Every other bit is left as it was: the copy never widens or narrows who may read or write.
+ */
+export const withExecutable = (mode: number, executable: boolean): number =>
+  executable ? mode | ((mode & 0o444) >> 2) : mode & ~0o111;
+
+/** A file's permission bits (`0o7777`). */
+export const permissionsOf = (
+  absolute: string,
+): Effect.Effect<number, PlatformError.PlatformError, FileSystem.FileSystem> =>
+  Effect.flatMap(FileSystem.FileSystem, (fs) => fs.stat(absolute)).pipe(
+    Effect.map((info) => info.mode & 0o7777),
+  );
+
 /** The outcome of writing downloaded bytes. */
 export type Download = { readonly _tag: "Written" } | { readonly _tag: "Mismatch" };
 
@@ -276,7 +299,9 @@ export const download = <E>(
   Effect.scoped(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const file = yield* fs.open(temp, { flag: "wx", mode: 0o600 });
+      // 0666 before the umask, as any new file: a path the copy creates gets the person's
+      // usual permissions. The temporary name sits in a 0700 folder meanwhile.
+      const file = yield* fs.open(temp, { flag: "wx", mode: 0o666 });
       const hasher = blobHasher(algorithm, size);
       let written = 0;
       let over = false;
