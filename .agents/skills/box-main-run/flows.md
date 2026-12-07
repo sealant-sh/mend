@@ -141,7 +141,7 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 6. `start-session.boat-live`, `attach-resume.attach-detach`, `attach-resume.terminal-and-web`,
    `session-shell.live-shell`, `git-access.workspace-push`, `shared-control.refuse-script`,
    `services.cli-run`, `capture-and-save.live-stop`
-7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`,
+7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`, `bb-plugin.real-bb`,
    `now-and-sessions.inbox-settle`, `now-and-sessions.cli-lists`
 8. Reads of a person's and a project's setup, in any order: `sign-in.fresh-browser`,
    `pairing-devices.mint-read`, `git-access.read`, `workspace-ssh.status`, `dotfiles.read`,
@@ -3107,6 +3107,39 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/paseo/`, `packages/acp/src/status.ts`,
   `packages/acp/src/status-command.ts`, `packages/acp/src/status-source.ts`
+
+### bb-plugin.real-bb
+
+- **Map:** bb-plugin.md `bb-plugin-install`, `bb-plugin-agent`, `bb-plugin-approvals`,
+  `bb-plugin-tab`, `bb-plugin-links`
+- **Needs:** real turn (codex); CLI; the published bb (`npx bb-app@<latest>`) in a `mktemp -d`
+  scratch folder with its own HOME, data dir, npm cache and ports 38986/38987, nothing installed
+  system-wide; a fresh `git clone` of `<p>`'s origin in `<scratch>/bb`; a `mend` wrapper first on
+  bb's PATH (`<scratch>/home/.zshenv`) running `M`; headless Chromium on a scratch profile driving
+  bb's web UI over CDP
+- **Do:**
+  `bb plugin install git:https://github.com/sealant-sh/mend.git@<run sha> --subdirectory integrations/bb --yes`,
+  then `bb plugin config mend set harness codex`. In bb, add `<scratch>/bb` as a project, pick
+  **Mend** in the model picker, pick **Accept Edits**, and send: "Use your apply_patch tool, not the
+  shell, to create a file named bb-proof.txt whose only line is: hello from bb. Then run the shell
+  command printf ok > approval-check.txt, then delete that file by running exactly rm -f
+  approval-check.txt, and reply with the single word done." Answer the approval **Allow once**.
+  Switch to **Full Access** and send "Run the shell command printf again > approval-check-2.txt,
+  then run exactly rm -f approval-check-2.txt, and reply with the single word done." Open the side
+  panel's Mend tab. Record the session (`M acp sessions --json`, the newest row with `client` `bb`)
+  in the ledger as `session`. Restore: `M stop <id8>`; stop bb and Chromium by PID and remove the
+  scratch folder.
+- **See:** bb's agent list and picker show **Mend** with the Mend mark and Codex models, and no Ask
+  before acting option; the first turn shows `Starting the Mend session`, an edit of `bb-proof.txt`
+  whose diff is `+hello from bb`, and an **Approval needed** prompt for `rm -f approval-check.txt`;
+  the second turn runs both commands with no prompt; `ps` shows `mend acp … --approvals ask` during
+  the first and `… --approvals bypass` last during the second. The Mend tab, on this thread only,
+  frames the session's page and **Open in Mend** opens `<copy>/sessions/<id>`. Until SLNT-1596
+  merges, the tab reads "Mend did not answer" with the CLI's `unknown command "embed"`; that is
+  expected and not a failure.
+- **Mode:** `agent`
+- **Box-only:** `real-agent-turn`
+- **Areas:** `integrations/bb/`, `packages/acp/src/choice.ts`
 
 ### handoff.held
 

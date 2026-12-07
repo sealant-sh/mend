@@ -24,7 +24,7 @@ folder that is a checkout of a project adopted into Mend.
 From git:
 
 ```sh
-bb plugin install git:https://github.com/sealant-sh/Mend.git@main --subdirectory integrations/bb
+bb plugin install git:https://github.com/sealant-sh/mend.git@main --subdirectory integrations/bb
 ```
 
 From a clone of this repository, after `pnpm install`:

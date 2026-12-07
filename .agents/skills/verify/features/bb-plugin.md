@@ -1,0 +1,57 @@
+# Mend for bb: the plugin
+
+`integrations/bb` (`@sealant/bb-plugin-mend`, plugin id `mend`) makes Mend one of bb's agents and
+adds a Mend tab to each Mend thread (ADR 0029, "The Mend tab"; SLNT-1597). It registers the provider
+`mend` through bb's own ACP bridge, which starts
+`mend acp --approvals bypass --client bb [--with <harness>]` on the thread's machine; bb appends
+`--approvals ask` under Accept Edits and `--approvals bypass` under Full Access (the last one wins).
+The tab asks the `mend` CLI on the thread's machine, through the plugin's server and host entry, for
+the thread's session (`mend acp sessions --thread`) and a one-use link (`mend embed`, SLNT-1596),
+and frames the page.
+
+## Sub-features
+
+- `bb-plugin-install`:
+  `bb plugin install git:https://github.com/sealant-sh/mend.git@<ref> --subdirectory integrations/bb`,
+  or `bb plugin install ./integrations/bb` after `pnpm install`, lists `mend@0.1.0 running`;
+  `bb provider list` has `mend  Mend`.
+- `bb-plugin-agent`: Mend in bb's agent list and model picker with the Mend mark (a mask, so it
+  follows bb's light and dark theme); its models are the harness's, set by the plugin's **Agent**
+  setting (`bb plugin config mend set harness codex`). The picker shows no Ask before acting option:
+  bb's permission menu is it.
+- `bb-plugin-signed-out`: with no Mend login, picking Mend says "Not signed in" and the command that
+  signs in.
+- `bb-plugin-approvals`: under Accept Edits a command that writes reaches the person as bb's
+  "Approval needed" prompt (edits inside the folder bb accepts itself); under Full Access the same
+  command runs without asking. `ps` shows `mend acp` relaunched with that mode's `--approvals` last.
+- `bb-plugin-tab`: the thread's side panel has a Mend tab (Mend mark) on Mend threads only. Its
+  states: no session yet ("Your first prompt starts a session in Mend…", with what each permission
+  mode does); opening; the page framed, with **Open in Mend** above it; the view ended (opened again
+  by itself, or **Open it again** when it ended within a minute); signed out; `mend` missing or too
+  old (the CLI's words); bb's phone app or https bb with http Mend: **Open in Mend**, no frame and
+  no link spent; a frame that never says it is ready: **Open in Mend** after 20 s.
+- `bb-plugin-links`: **Open in Mend** opens `<server>/sessions/<id>` through bb's `openUrl`.
+
+## How to get to it (user POV)
+
+- bb 0.51.0 (plugin SDK 0.6.216) or a later 0.6 SDK, with the plugin installed and a `mend` CLI
+  signed in on the thread's machine; a thread on a checkout of an adopted project, agent **Mend**.
+
+## Driving it with verify
+
+- Real bb, nothing system-wide:
+  `HOME=<scratch>/home npm_config_cache=<scratch>/npm npx bb-app@0.51.0 --data-dir <scratch>/data --server-port 38986 --host-daemon-port 38987 --no-in-app-updates`;
+  its CLI is `<data-dir>/bin/bb` with `BB_SERVER_URL`. Put a `mend` wrapper first on the daemon's
+  PATH (`<scratch>/home/.zshenv`): the worktree's CLI with the checker's XDG and `MEND_URL` of a
+  check VM copy.
+- Drive bb's web UI with headless Chromium over CDP (`page.bringToFront()` before screenshots).
+- Real turns on a copy run Codex: set the plugin's Agent to `codex`.
+
+## Gotchas
+
+- bb answers every approval itself under Full Access, its default.
+- bb's ACP health only finds `mend` and runs `mend --version`; a machine with an older `mend` reads
+  ready, and the thread or tab then shows that CLI's own words.
+- A switch between tabs in the panel remounts the Mend tab, which asks for a new link.
+- Until SLNT-1596 lands, `mend embed` does not exist: a stand-in answering its contract is needed to
+  see the framed page.

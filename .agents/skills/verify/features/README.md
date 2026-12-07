@@ -190,6 +190,7 @@ Totals: 61 features, 54 mapped, 7 not mapped.
 | live-copy               | [live-copy.md](./live-copy.md)                             | HTTP (the browser's API reads)  | mapped                                                       |
 | acp                     | [acp.md](./acp.md)                                         | ACP tools (bb, Paseo, Zed), CLI | mapped; driven by scripts/acp-client.mjs                     |
 | paseo                   | [paseo.md](./paseo.md)                                     | Paseo (plugin), CLI             | mapped; driven in real Paseo from npm                        |
+| bb-plugin               | [bb-plugin.md](./bb-plugin.md)                             | bb (agent list, Mend tab), CLI  | mapped; real bb with a stand-in `mend embed` until SLNT-1596 |
 | repositories-in-session | [repositories-in-session.md](./repositories-in-session.md) | CLI (in the workspace), web     | mapped                                                       |
 | capture-and-save        | [capture-and-save.md](./capture-and-save.md)               | web, CLI                        | mapped                                                       |
 | observed-agents         | [observed-agents.md](./observed-agents.md)                 | CLI (in the workspace), web     | mapped                                                       |
