@@ -12,8 +12,9 @@ other origin, the page shows nothing of the session.
 - `embed-mint`: `mend embed <session> --frame-origin <origin> [--client <name>] [--json]` prints
   `<APP_URL>/embed/<uuid>#mel_<43 chars>`; `--json` answers
   `{"v":1,"status":"done","data":{"url", "expiresAt"}}`. A frame origin that is not exactly
-  `http(s)://host[:port]`, or is Mend's own, answers `refused`. `--thread <id>` with no Mend session
-  for that thread answers `no-session`, exit 4.
+  `http(s)://host[:port]` (a wildcard host included), or is Mend's own, answers `refused`.
+  `--thread <id>` with no Mend session for that thread answers `no-session`, exit 4. With no login
+  it answers `signed-out` first, before the thread or the server is asked.
 - `embed-frame`: framed by the origin named at mint, the page shows a header (project `/` branch in
   mono, **Open in Mend**), and the tabs **Change** (with its `+N −M`) and **Preview**. It posts
   `mend:embed-ready` to the parent once it shows the session.
@@ -33,7 +34,13 @@ other origin, the page shows nothing of the session.
   tool hears no `mend:embed-ready`.
 - `embed-ended`: when the grant ends (12 hours, signing out, revoking the device or key, losing
   sight of the project) the page reads "This view ended. Your tool can open it again." and posts
-  `mend:embed-expired`.
+  `mend:embed-expired`. The end is terminal: focus, reconnect or a visibility change sends nothing
+  from the frame, and the session never shows again in it.
+- `embed-siblings`: a session sharing its worktree with another shows only its own previews and
+  Services in the Preview tab, and none of the other session's agent answers or record links on
+  comments.
+- `embed-dev`: `pnpm dev` (Vite) refuses every `/embed/…` load with the static refusal ("This
+  development server does not open views for other tools.").
 - `embed-other-origin`: a link minted for one origin, framed by another, does not render (the
   browser refuses the frame: `frame-ancestors <the minted origin>`), and nothing is spent.
 - `embed-audit`: each redemption writes `session.embed_opened` to the organization's audit log
@@ -69,4 +76,7 @@ other origin, the page shows nothing of the session.
   refuses a link whose origin is not the address the CLI signed in through (SLNT-1620). On a local
   stack both are the tunnel; a server signed in through loopback with the web app published
   elsewhere shows bb's Open in Mend instead of the frame.
+- Same site: once a document is the embed page, its head script makes every `fetch` omit cookies and
+  refuses WebSocket, EventSource and XHR; the web tier and the API drop `Cookie` from any request
+  whose `Authorization` attempts `meg_` (any casing or spacing).
 - A frame reload loses the grant (it lives in memory); the page then asks the tool for a new link.

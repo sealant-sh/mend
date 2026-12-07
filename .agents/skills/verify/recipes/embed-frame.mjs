@@ -81,7 +81,7 @@ const serveParent = ({ host = "127.0.0.1", tls = null } = {}) =>
 /** A link's row id, from its path. */
 const embedIdOf = (url) => new URL(url).pathname.slice("/embed/".length);
 
-export default async ({ page, web, capture, captureFrame, note, registerSecret }) => {
+export default async ({ page, web, capture, captureFrame, note, registerSecret, account }) => {
   const out = process.argv[process.argv.indexOf("--out") + 1] ?? "";
   const webOrigin = new URL(web).origin;
   const expect = (holds, what) => {
@@ -339,6 +339,69 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret }
     await settle();
     expect(await heardFromMend("mend:embed-ready"), "the https parent hears mend:embed-ready");
     await captureFrame("https-parent", "#mend");
+
+    // A frame whose view ended, left open on the same site as Mend (finding 3 of the security
+    // review): a second sign-in of the same account mints the link, the frame opens beside the
+    // browser's own cookie, that second sign-in signs out, and the view ends. Then focus,
+    // reconnect and a visibility change send nothing from the frame, cookie or not.
+    if (account === null) throw new Error("this recipe needs --account for its second sign-in");
+    const second = await page.context().browser().newContext();
+    try {
+      const signer = await second.newPage();
+      await signer.goto(`${web}/login`);
+      await signer.getByRole("button", { name: "Sign in" }).waitFor();
+      await signer.getByRole("textbox", { name: "Email" }).fill(account.email);
+      await account.typePassword(signer.getByLabel("Password", { exact: true }));
+      await signer.getByRole("button", { name: "Sign in" }).click();
+      await signer.waitForURL((url) => url.pathname !== "/login");
+      const minted2 = await signer.request.post(`${web}/api/sessions/${sessionId}/embed-links`, {
+        data: { frameOrigin: local.origin, client: "bb" },
+        headers: { origin: webOrigin },
+      });
+      if (!minted2.ok()) throw new Error(`the second sign-in's mint answered ${minted2.status()}`);
+      const { url: ending } = await minted2.json();
+      minted += 1;
+      await registerSecret(`embed-link-${minted}`, new URL(ending).hash.slice(1));
+      await openParent(local);
+      await setFrame(ending, 420);
+      await frame().getByText("Open in Mend").waitFor({ timeout: 60_000 });
+      const signedOut = await signer.request.post(`${web}/api/auth/sign-out`, {
+        data: {},
+        headers: { origin: webOrigin },
+      });
+      expect(signedOut.ok(), `the second sign-in signed out (${signedOut.status()})`);
+      await frame().getByText("This view ended").waitFor({ timeout: 30_000 });
+      expect(true, "the frame reads 'This view ended' once its sign-in signed out");
+      expect(await heardFromMend("mend:embed-expired"), "the tool heard mend:embed-expired");
+      const endedFrame = page.frames().find((each) => each.url().startsWith(`${webOrigin}/embed/`));
+      if (endedFrame === undefined) throw new Error("the ended frame is not in the page");
+      const afterEnd = [];
+      const watchEnded = (request) => {
+        if (request.frame() === endedFrame) afterEnd.push(request.url());
+      };
+      page.on("request", watchEnded);
+      for (let round = 0; round < 3; round += 1) {
+        await endedFrame.evaluate(() => {
+          window.dispatchEvent(new Event("focus"));
+          window.dispatchEvent(new Event("online"));
+          document.dispatchEvent(new Event("visibilitychange"));
+        });
+        await page.waitForTimeout(1_500);
+      }
+      page.off("request", watchEnded);
+      expect(
+        afterEnd.length === 0,
+        `the ended frame sent nothing on focus, reconnect or visibility (${afterEnd.length} requests)`,
+      );
+      expect(
+        (await frame().getByText("This view ended").count()) === 1 &&
+          (await frame().getByText("Open in Mend").count()) === 0,
+        "the frame still reads 'This view ended' and shows nothing of the session",
+      );
+      await captureFrame("ended-same-site", "#mend");
+    } finally {
+      await second.close();
+    }
 
     // What the organization's audit log says of the frames opened.
     await page.setViewportSize({ width: 1280, height: 900 });
