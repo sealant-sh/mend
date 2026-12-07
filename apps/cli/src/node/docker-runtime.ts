@@ -1,6 +1,8 @@
 import { spawn } from "node:child_process";
 import * as crypto from "node:crypto";
 import * as fs from "node:fs";
+import * as http from "node:http";
+import * as https from "node:https";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -277,6 +279,162 @@ export const rewriteContainerLoopbackUrl = (rawUrl: string): string => {
   }
 };
 
+/**
+ * True when a capture/session-channel URL points at a loopback or single-label Compose/cluster
+ * hostname (e.g. `http://mend:3106`) that a remote paired computer cannot dial directly.
+ */
+export const isPrivateCaptureEndpoint = (rawUrl: string): boolean => {
+  try {
+    const parsed = new URL(rawUrl);
+    const host = parsed.hostname.toLowerCase();
+    if (host === "localhost" || host === "127.0.0.1" || host === "[::1]" || host === "::1") {
+      return true;
+    }
+    return !host.includes(".") && !host.includes(":");
+  } catch {
+    return false;
+  }
+};
+
+interface CaptureSocketRelay {
+  readonly socketPath: string;
+  readonly close: () => Promise<void>;
+}
+
+const FORWARDED_RELAY_HEADERS = new Set([
+  "authorization",
+  "content-type",
+  "content-length",
+  "content-md5",
+  "accept",
+  "range",
+  "if-none-match",
+  "if-match",
+  "x-amz-content-sha256",
+  "x-amz-date",
+  "x-amz-security-token",
+]);
+
+/**
+ * Host-side Unix-socket HTTP relay mounted at `/run/sealant/capture.sock` inside a paired-node
+ * container. Routes `sealantd` capture requests (`Host: <captureHost>`) to
+ * `${serverUrl}/api/nodes/channel/*` and presigned object-store requests to
+ * `${serverUrl}/api/nodes/storage/*`, so single-box Mend deployments work over the single
+ * published Mend origin without exposing extra internal ports.
+ */
+export const startCaptureSocketRelay = async (input: {
+  readonly socketPath: string;
+  readonly captureHost: string;
+  readonly serverUrl: string;
+}): Promise<CaptureSocketRelay> => {
+  const targetBase = new URL(input.serverUrl);
+  const targetBasePath = targetBase.pathname.replace(/\/+$/, "");
+  const isHttps = targetBase.protocol === "https:";
+  const reqFn = isHttps ? https.request : http.request;
+  const captureHostLower = input.captureHost.toLowerCase();
+
+  if (fs.existsSync(input.socketPath)) {
+    const stat = fs.lstatSync(input.socketPath);
+    if (stat.isSymbolicLink() || stat.isDirectory()) {
+      throw new NodeRuntimeError({
+        code: "adapter-unavailable",
+        message: `Refusing to replace non-socket path '${input.socketPath}'.`,
+      });
+    }
+    fs.unlinkSync(input.socketPath);
+  }
+
+  const server = http.createServer((req, res) => {
+    const reqHost = (req.headers.host ?? "").trim().toLowerCase();
+    const routePrefix = reqHost === captureHostLower ? "/api/nodes/channel" : "/api/nodes/storage";
+    const rawUrl = req.url ?? "/";
+    const reqPath = rawUrl.startsWith("/") ? rawUrl : `/${rawUrl}`;
+
+    const forwardHeaders: Record<string, string> = {
+      host: targetBase.host,
+    };
+    for (const [key, val] of Object.entries(req.headers)) {
+      if (val === undefined) continue;
+      const lower = key.toLowerCase();
+      if (FORWARDED_RELAY_HEADERS.has(lower) || lower.startsWith("x-mend-")) {
+        forwardHeaders[lower] = Array.isArray(val) ? val.join(", ") : val;
+      }
+    }
+
+    const upstreamReq = reqFn(
+      {
+        protocol: targetBase.protocol,
+        hostname: targetBase.hostname,
+        port: targetBase.port || (isHttps ? 443 : 80),
+        method: req.method ?? "GET",
+        path: `${targetBasePath}${routePrefix}${reqPath}`,
+        headers: forwardHeaders,
+      },
+      (upstreamRes) => {
+        res.writeHead(upstreamRes.statusCode ?? 502, upstreamRes.headers);
+        upstreamRes.pipe(res);
+      },
+    );
+
+    upstreamReq.on("error", () => {
+      if (!res.headersSent) {
+        res.writeHead(502, { "content-type": "text/plain; charset=utf-8" });
+        res.end("mend node capture relay failed to reach Mend server");
+      } else if (!res.destroyed) {
+        res.destroy();
+      }
+    });
+
+    req.on("aborted", () => {
+      upstreamReq.destroy();
+    });
+    res.on("close", () => {
+      if (!res.writableEnded) upstreamReq.destroy();
+    });
+
+    if (req.method === "GET" || req.method === "HEAD") {
+      upstreamReq.end();
+    } else {
+      req.pipe(upstreamReq);
+    }
+  });
+
+  await new Promise<void>((resolve, reject) => {
+    const onError = (error: Error) => {
+      server.off("listening", onListening);
+      reject(error);
+    };
+    const onListening = () => {
+      server.off("error", onError);
+      resolve();
+    };
+    server.once("error", onError);
+    server.once("listening", onListening);
+    server.listen(input.socketPath);
+  });
+
+  // Container processes may run as a non-root UID; parent `controlDir` is mode 0700.
+  fs.chmodSync(input.socketPath, 0o666);
+
+  let closed = false;
+  return {
+    socketPath: input.socketPath,
+    close: async () => {
+      if (closed) return;
+      closed = true;
+      await new Promise<void>((resolve) => {
+        server.close(() => resolve());
+        server.closeAllConnections();
+      });
+      try {
+        fs.rmSync(input.socketPath, { force: true });
+      } catch {
+        // Ignore already-removed socket file.
+      }
+    },
+  };
+};
+
 const normalizeArch = (arch: string): string => {
   if (arch === "x64" || arch === "x86_64") return "amd64";
   if (arch === "aarch64") return "arm64";
@@ -450,6 +608,14 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const secretsRoot = path.join(options.stateDir, "secrets");
   const controlScopeByContainer = new Map<string, string>();
   const containerNameByContainer = new Map<string, string>();
+  const captureRelayByContainer = new Map<string, CaptureSocketRelay>();
+
+  const closeCaptureRelay = async (containerId: string): Promise<void> => {
+    const relay = captureRelayByContainer.get(containerId);
+    if (relay === undefined) return;
+    captureRelayByContainer.delete(containerId);
+    await relay.close().catch(() => undefined);
+  };
 
   const readContainerLogs = async (containerId: string): Promise<string | undefined> => {
     try {
@@ -990,21 +1156,54 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const rewriteIfNeeded = (value: string): string =>
       rewriteLoopback ? rewriteContainerLoopbackUrl(value) : value;
 
+    const rewriteSessionEndpoint = (value: string): string => {
+      if (options.imagePull !== undefined && isPrivateCaptureEndpoint(value)) {
+        const base = options.imagePull.serverUrl.replace(/\/+$/, "");
+        return `${rewriteIfNeeded(base)}/api/nodes/channel`;
+      }
+      return rewriteIfNeeded(value);
+    };
+
+    let captureRelay: CaptureSocketRelay | undefined;
+
     // Workspace source env (capture or git).
     if (sourceKind === "capture" && workspaceSource !== undefined) {
       const endpoint = asString(workspaceSource["endpoint"]);
       if (endpoint === undefined) {
+        cleanupSecretDir(containerName);
         throw new NodeRuntimeError({
           code: "invalid-launch",
           message: "Capture workspace source is missing endpoint.",
         });
       }
+      const useCaptureRelay = options.imagePull !== undefined && isPrivateCaptureEndpoint(endpoint);
+      if (useCaptureRelay && options.imagePull !== undefined) {
+        try {
+          const captureHost = new URL(endpoint).host;
+          captureRelay = await startCaptureSocketRelay({
+            socketPath: path.join(controlDir, "capture.sock"),
+            captureHost,
+            serverUrl: options.imagePull.serverUrl,
+          });
+        } catch (error) {
+          cleanupSecretDir(containerName);
+          throw error instanceof NodeRuntimeError
+            ? error
+            : new NodeRuntimeError({
+                code: "adapter-unavailable",
+                message: `Failed to start capture socket relay: ${error instanceof Error ? error.message : String(error)}`,
+              });
+        }
+      }
       dockerArgs.push(
         "-e",
         "SEALANT_WORKSPACE_SOURCE=capture",
         "-e",
-        `SEALANT_CAPTURE_ENDPOINT=${rewriteIfNeeded(endpoint)}`,
+        `SEALANT_CAPTURE_ENDPOINT=${useCaptureRelay ? endpoint : rewriteIfNeeded(endpoint)}`,
       );
+      if (useCaptureRelay) {
+        dockerArgs.push("-e", "SEALANT_CAPTURE_DIAL=unix:/run/sealant/capture.sock");
+      }
       if (launchId !== undefined) {
         dockerArgs.push("-e", `SEALANT_CAPTURE_LAUNCH_ID=${launchId}`);
       }
@@ -1019,7 +1218,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       const transport = isRecord(workspaceSource["transport"])
         ? workspaceSource["transport"]
         : undefined;
-      if (transport?.["plaintext"] === true) {
+      if (useCaptureRelay || transport?.["plaintext"] === true) {
         dockerArgs.push("-e", "SEALANT_CAPTURE_ALLOW_PLAINTEXT=true");
       }
       const channelCaPem = asString(transport?.["channelCaPem"]);
@@ -1077,7 +1276,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     for (const [k, v] of Object.entries(asStringRecord(runtimeCfg["env"]))) {
       if (CAPTURE_SOURCE_ONLY_ENV.has(k)) continue;
       if (captureHarnessHome !== undefined && k === "SEALANT_CAPTURE_HARNESS_HOME") continue;
-      const value = k === "MEND_SESSION_ENDPOINT" ? rewriteIfNeeded(v) : v;
+      const value = k === "MEND_SESSION_ENDPOINT" ? rewriteSessionEndpoint(v) : v;
       dockerArgs.push("-e", `${k}=${value}`);
     }
 
@@ -1096,7 +1295,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
 
     for (const [k, v] of Object.entries(asStringRecord(params["platformEnv"]))) {
-      const value = k === "MEND_SESSION_ENDPOINT" ? rewriteIfNeeded(v) : v;
+      const value = k === "MEND_SESSION_ENDPOINT" ? rewriteSessionEndpoint(v) : v;
       dockerArgs.push("-e", `${k}=${value}`);
     }
     for (const [k, v] of Object.entries(asStringRecord(params["credentialEnv"]))) {
@@ -1144,6 +1343,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           throw runError;
         }
       } catch {
+        await captureRelay?.close().catch(() => undefined);
         cleanupSecretDir(containerName);
         throw runError instanceof NodeRuntimeError
           ? runError
@@ -1156,6 +1356,9 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
 
     controlScopeByContainer.set(containerId, controlScope);
     containerNameByContainer.set(containerId, containerName);
+    if (captureRelay !== undefined) {
+      captureRelayByContainer.set(containerId, captureRelay);
+    }
 
     try {
       await awaitControlSocketReady(containerId, containerName, controlScope);
@@ -1165,6 +1368,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         await runner("docker", ["rm", "-f", "-v", containerId], { timeoutMs: 15_000 }).catch(
           () => undefined,
         );
+        await closeCaptureRelay(containerId);
         controlScopeByContainer.delete(containerId);
         containerNameByContainer.delete(containerId);
         cleanupSecretDir(containerName);
@@ -1269,6 +1473,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       }
     }
 
+    await closeCaptureRelay(resourceId);
     controlScopeByContainer.delete(resourceId);
     containerNameByContainer.delete(resourceId);
     cleanupSecretDir(name);
@@ -1321,6 +1526,40 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const containerName = containerNameByContainer.get(resourceId) ?? scope;
     if (Object.keys(secretEnv).length > 0) {
       stageSecretEnvFile(containerName, secretEnv);
+    }
+
+    if (!captureRelayByContainer.has(resourceId) && options.imagePull !== undefined) {
+      try {
+        const envRes = await runner(
+          "docker",
+          ["inspect", "--format", "{{json .Config.Env}}", resourceId],
+          { timeoutMs: 10_000 },
+        );
+        const envList: unknown = JSON.parse(envRes.stdout.trim());
+        if (Array.isArray(envList)) {
+          const dialEntry = envList.find(
+            (e): e is string =>
+              typeof e === "string" && e === "SEALANT_CAPTURE_DIAL=unix:/run/sealant/capture.sock",
+          );
+          const endpointEntry = envList.find(
+            (e): e is string => typeof e === "string" && e.startsWith("SEALANT_CAPTURE_ENDPOINT="),
+          );
+          if (dialEntry !== undefined && endpointEntry !== undefined) {
+            const captureHost = new URL(endpointEntry.slice("SEALANT_CAPTURE_ENDPOINT=".length))
+              .host;
+            const controlDir = path.join(controlsRoot, scope);
+            ensurePrivateDir(controlDir);
+            const relay = await startCaptureSocketRelay({
+              socketPath: path.join(controlDir, "capture.sock"),
+              captureHost,
+              serverUrl: options.imagePull.serverUrl,
+            });
+            captureRelayByContainer.set(resourceId, relay);
+          }
+        }
+      } catch {
+        // Best-effort relay restart; container start will report if capture is unreachable.
+      }
     }
 
     const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-node-recovery-"));
@@ -1632,9 +1871,13 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           await runner("docker", ["rm", "-f", "-v", id], { timeoutMs: 15_000 }).catch(
             () => undefined,
           );
+          await closeCaptureRelay(id);
           controlScopeByContainer.delete(id);
           containerNameByContainer.delete(id);
           cleanupSecretDir(name);
+        }
+        for (const id of Array.from(captureRelayByContainer.keys())) {
+          await closeCaptureRelay(id);
         }
       },
       catch: () => undefined,

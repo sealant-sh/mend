@@ -31,10 +31,13 @@ import { WebSocket, WebSocketServer } from "ws";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
 import {
+  DEFAULT_NODE_RELAY_TARGETS,
   DEFAULT_NODE_TRANSPORT_TIMING,
   NODE_EXCHANGE_MAX_BODY_BYTES,
   NODE_WS_MAX_FRAME_BYTES,
   NODE_WS_SUBPROTOCOL,
+  NodeRelayTargets,
+  type NodeRelayTargetsConfig,
   NodeTransportRoutes,
   NodeTransportTiming,
   type NodeTransportTimingConfig,
@@ -455,6 +458,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
     options: {
       readonly timing?: Partial<NodeTransportTimingConfig>;
       readonly imageMode?: "normal" | "slow-progressing" | "header-stall" | "mid-stream-stall";
+      readonly relayTargets?: Partial<NodeRelayTargetsConfig>;
     } = {},
   ): Promise<A> => {
     const seenUpstreamHeaders: Array<{
@@ -595,6 +599,11 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
       ...options.timing,
     };
 
+    const relayTargets: NodeRelayTargetsConfig = {
+      ...DEFAULT_NODE_RELAY_TARGETS,
+      ...options.relayTargets,
+    };
+
     const mendHttp = createServer();
     const serving = HttpRouter.serve(Layer.mergeAll(NodeTransportRoutes, NodeWsProxyRoutes), {
       disableLogger: true,
@@ -607,6 +616,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
         }),
       ),
       Layer.provide(Layer.succeed(NodeTransportTiming, timing)),
+      Layer.provide(Layer.succeed(NodeRelayTargets, relayTargets)),
       Layer.provide(
         NodeHttpServer.layer(() => mendHttp, {
           host: "127.0.0.1",
@@ -957,5 +967,142 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
         },
       },
     );
+  });
+
+  it("relays single-box capture channel and presigned storage requests while failing closed without targets or signatures", async () => {
+    const channelSeen: Array<{
+      readonly method: string | undefined;
+      readonly url: string | undefined;
+      readonly auth: string | undefined;
+      readonly body: string;
+    }> = [];
+    const storageSeen: Array<{
+      readonly method: string | undefined;
+      readonly url: string | undefined;
+      readonly host: string | undefined;
+      readonly body: string;
+    }> = [];
+
+    const channelServer = createServer((req, res) => {
+      const chunks: Array<Buffer> = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        channelSeen.push({
+          method: req.method,
+          url: req.url,
+          auth: req.headers.authorization,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        if (req.url === "/v1/captures/204") {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    const storageServer = createServer((req, res) => {
+      const chunks: Array<Buffer> = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        storageSeen.push({
+          method: req.method,
+          url: req.url,
+          host: req.headers.host,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end("stored-ok");
+      });
+    });
+
+    await new Promise<void>((resolve) => channelServer.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => storageServer.listen(0, "127.0.0.1", resolve));
+    const channelAddr = channelServer.address();
+    const storageAddr = storageServer.address();
+    if (
+      channelAddr === null ||
+      typeof channelAddr === "string" ||
+      storageAddr === null ||
+      typeof storageAddr === "string"
+    ) {
+      throw new Error("relay backend servers failed to bind");
+    }
+
+    try {
+      // Unconfigured targets fail closed with 503.
+      await withProxyServers(async ({ mendBaseUrl }) => {
+        const unconfiguredChannel = await fetch(`${mendBaseUrl}/api/nodes/channel/v1/captures`);
+        expect(unconfiguredChannel.status).toBe(503);
+        const unconfiguredStorage = await fetch(
+          `${mendBaseUrl}/api/nodes/storage/bucket/key?X-Amz-Signature=deadbeef`,
+        );
+        expect(unconfiguredStorage.status).toBe(503);
+      });
+
+      // Configured targets stream channel + presigned storage while rejecting unsigned storage.
+      await withProxyServers(
+        async ({ mendBaseUrl }) => {
+          const ch = await fetch(
+            `${mendBaseUrl}/api/nodes/channel/v1/captures/launch_1?step=init`,
+            {
+              method: "POST",
+              headers: {
+                authorization: "Bearer capture-tok",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ hello: "world" }),
+            },
+          );
+          expect(ch.status).toBe(200);
+          expect(await ch.json()).toEqual({ ok: true });
+          expect(channelSeen[0]).toEqual({
+            method: "POST",
+            url: "/v1/captures/launch_1?step=init",
+            auth: "Bearer capture-tok",
+            body: JSON.stringify({ hello: "world" }),
+          });
+
+          const ch204 = await fetch(`${mendBaseUrl}/api/nodes/channel/v1/captures/204`, {
+            method: "POST",
+          });
+          expect(ch204.status).toBe(204);
+
+          const unsigned = await fetch(`${mendBaseUrl}/api/nodes/storage/captures/blob.tar.zst`, {
+            method: "PUT",
+            body: "nope",
+          });
+          expect(unsigned.status).toBe(403);
+
+          const signed = await fetch(
+            `${mendBaseUrl}/api/nodes/storage/captures/blob.tar.zst?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc123`,
+            {
+              method: "PUT",
+              headers: { "content-type": "application/octet-stream" },
+              body: "blob-bytes",
+            },
+          );
+          expect(signed.status).toBe(200);
+          expect(await signed.text()).toBe("stored-ok");
+          expect(storageSeen[0]).toEqual({
+            method: "PUT",
+            url: "/captures/blob.tar.zst?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc123",
+            host: "garage:3900",
+            body: "blob-bytes",
+          });
+        },
+        {
+          relayTargets: {
+            sessionChannelBaseUrl: `http://127.0.0.1:${channelAddr.port}`,
+            storageBaseUrl: `http://127.0.0.1:${storageAddr.port}`,
+            storageHostHeader: "garage:3900",
+          },
+        },
+      );
+    } finally {
+      await new Promise<void>((resolve) => channelServer.close(() => resolve()));
+      await new Promise<void>((resolve) => storageServer.close(() => resolve()));
+    }
   });
 });

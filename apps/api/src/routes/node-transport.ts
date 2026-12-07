@@ -1,4 +1,5 @@
-import { IncomingMessage } from "node:http";
+import { IncomingMessage, request as httpRequest } from "node:http";
+import { request as httpsRequest } from "node:https";
 import type { Duplex } from "node:stream";
 
 import { requestOpened } from "@mend/network/http-observation";
@@ -57,6 +58,31 @@ export const DEFAULT_NODE_TRANSPORT_TIMING: NodeTransportTimingConfig = {
 export const NodeTransportTiming: Context.Reference<NodeTransportTimingConfig> =
   Context.Reference<NodeTransportTimingConfig>("@mend/api-server/NodeTransportTiming", {
     defaultValue: () => DEFAULT_NODE_TRANSPORT_TIMING,
+  });
+
+/**
+ * Internal targets for single-box paired-node capture channel and presigned object-store relays
+ * (`/api/nodes/channel/*` and `/api/nodes/storage/*`, ADR 0030 Section 4.D). Absent/null targets
+ * fail closed with 503.
+ */
+export interface NodeRelayTargetsConfig {
+  /** Local loopback URL of `SessionChannelNetworkHost` (e.g. `http://127.0.0.1:3106`). */
+  readonly sessionChannelBaseUrl: string | null;
+  /** Internal URL of the configured S3/Garage bucket endpoint (e.g. `http://garage:3900`). */
+  readonly storageBaseUrl: string | null;
+  /** Exact `Host` header signed into presigned object URLs (e.g. `garage:3900`). */
+  readonly storageHostHeader: string | null;
+}
+
+export const DEFAULT_NODE_RELAY_TARGETS: NodeRelayTargetsConfig = {
+  sessionChannelBaseUrl: null,
+  storageBaseUrl: null,
+  storageHostHeader: null,
+};
+
+export const NodeRelayTargets: Context.Reference<NodeRelayTargetsConfig> =
+  Context.Reference<NodeRelayTargetsConfig>("@mend/api-server/NodeRelayTargets", {
+    defaultValue: () => DEFAULT_NODE_RELAY_TARGETS,
   });
 
 const stripTrailingSlash = (url: string): string => url.replace(/\/+$/, "");
@@ -401,6 +427,161 @@ const awaitDownstreamDrain = (
     });
   });
 
+const ALLOWED_CHANNEL_HEADERS = new Set([
+  "authorization",
+  "content-type",
+  "content-length",
+  "accept",
+  "range",
+  "if-none-match",
+  "if-match",
+]);
+
+const ALLOWED_STORAGE_HEADERS = new Set([
+  "content-type",
+  "content-length",
+  "content-md5",
+  "range",
+  "if-none-match",
+  "if-match",
+  "x-amz-content-sha256",
+  "x-amz-date",
+  "x-amz-security-token",
+]);
+
+const CHANNEL_PREFIX = "/api/nodes/channel";
+const STORAGE_PREFIX = "/api/nodes/storage";
+const CHANNEL_METHODS = new Set(["GET", "HEAD", "POST", "PUT", "DELETE"]);
+const STORAGE_METHODS = new Set(["GET", "HEAD", "PUT"]);
+
+const resolveScopedTarget = (
+  requestUrl: string,
+  prefix: string,
+  targetBaseUrl: string,
+): URL | null => {
+  const parsed = new URL(requestUrl, "http://mend.local");
+  const rawSuffix = parsed.pathname.startsWith(prefix)
+    ? parsed.pathname.slice(prefix.length) || "/"
+    : "/";
+  if (!rawSuffix.startsWith("/") || rawSuffix.startsWith("//")) return null;
+  try {
+    const expectedOrigin = new URL(targetBaseUrl).origin;
+    const target = new URL(`${rawSuffix}${parsed.search}`, targetBaseUrl);
+    if (target.origin !== expectedOrigin) return null;
+    return target;
+  } catch {
+    return null;
+  }
+};
+
+const streamRelayHttp = (
+  request: HttpServerRequest.HttpServerRequest,
+  targetUrl: URL,
+  forwardHeaders: Record<string, string>,
+  headerTimeoutMs: number,
+): Effect.Effect<HttpServerResponse.HttpServerResponse> =>
+  Effect.callback<HttpServerResponse.HttpServerResponse>((resume) => {
+    const isHttps = targetUrl.protocol === "https:";
+    const reqFn = isHttps ? httpsRequest : httpRequest;
+    let settled = false;
+    const finish = (response: HttpServerResponse.HttpServerResponse) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      resume(Effect.succeed(response));
+    };
+
+    const upstreamReq = reqFn(
+      {
+        protocol: targetUrl.protocol,
+        hostname: targetUrl.hostname,
+        port: targetUrl.port || (isHttps ? 443 : 80),
+        method: request.method,
+        path: `${targetUrl.pathname}${targetUrl.search}`,
+        headers: forwardHeaders,
+      },
+      (upstreamRes) => {
+        const headers = new Headers();
+        for (const [key, val] of Object.entries(upstreamRes.headers)) {
+          if (val === undefined) continue;
+          const lower = key.toLowerCase();
+          if (lower === "connection" || lower === "transfer-encoding" || lower === "keep-alive") {
+            continue;
+          }
+          headers.set(key, Array.isArray(val) ? val.join(", ") : val);
+        }
+        const status = upstreamRes.statusCode ?? 502;
+        const hasNoBody =
+          request.method === "HEAD" || status === 204 || status === 205 || status === 304;
+        if (hasNoBody) {
+          upstreamRes.resume();
+        }
+        const body = hasNoBody
+          ? null
+          : new ReadableStream<Uint8Array>({
+              start(ctrl) {
+                upstreamRes.on("data", (chunk: Buffer | string) => {
+                  const bytes = Buffer.isBuffer(chunk)
+                    ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+                    : new TextEncoder().encode(chunk);
+                  ctrl.enqueue(bytes);
+                });
+                upstreamRes.once("end", () => ctrl.close());
+                upstreamRes.once("error", (err) => ctrl.error(err));
+              },
+              cancel() {
+                upstreamRes.destroy();
+              },
+            });
+        finish(
+          HttpServerResponse.fromWeb(
+            new Response(body, {
+              status,
+              headers,
+            }),
+          ),
+        );
+      },
+    );
+
+    const timer = setTimeout(() => {
+      upstreamReq.destroy(new Error("upstream relay header timeout"));
+      finish(
+        HttpServerResponse.jsonUnsafe(
+          { message: "Timed out reaching upstream relay target." },
+          { status: 504 },
+        ),
+      );
+    }, headerTimeoutMs);
+
+    upstreamReq.on("error", () => {
+      finish(
+        HttpServerResponse.jsonUnsafe(
+          { message: "Could not reach upstream relay target." },
+          { status: 502 },
+        ),
+      );
+    });
+
+    if (request.source instanceof IncomingMessage) {
+      if (request.method === "GET" || request.method === "HEAD") {
+        upstreamReq.end();
+      } else {
+        request.source.pipe(upstreamReq);
+      }
+    } else {
+      upstreamReq.end();
+    }
+
+    return Effect.sync(() => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(timer);
+        upstreamReq.destroy();
+      }
+    });
+  });
+
 /**
  * Unauthenticated / node-token-authenticated HTTP pass-through routes to Sealant's node control
  * plane (`ADR 0030`):
@@ -552,6 +733,82 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
 
     yield* registerImageRoute("manifest");
     yield* registerImageRoute("archive");
+
+    // -------------------------------------------------------------------------
+    // Paired-node single-box session-channel & presigned object-store relays
+    // -------------------------------------------------------------------------
+    const handleChannelRelay = (request: HttpServerRequest.HttpServerRequest) =>
+      Effect.gen(function* () {
+        if (!CHANNEL_METHODS.has(request.method)) {
+          return HttpServerResponse.empty({ status: 405 });
+        }
+        const targets = yield* NodeRelayTargets;
+        const timing = yield* NodeTransportTiming;
+        if (targets.sessionChannelBaseUrl === null) {
+          return HttpServerResponse.jsonUnsafe(
+            { message: "Session channel relay is not configured on this server." },
+            { status: 503 },
+          );
+        }
+        const target = resolveScopedTarget(
+          request.url,
+          CHANNEL_PREFIX,
+          targets.sessionChannelBaseUrl,
+        );
+        if (target === null) {
+          return HttpServerResponse.jsonUnsafe({ message: "Invalid relay path." }, { status: 400 });
+        }
+        const headers: Record<string, string> = {};
+        for (const [k, v] of Object.entries(request.headers)) {
+          if (v === undefined) continue;
+          const lower = k.toLowerCase();
+          if (ALLOWED_CHANNEL_HEADERS.has(lower) || lower.startsWith("x-mend-")) {
+            headers[lower] = v;
+          }
+        }
+        return yield* streamRelayHttp(request, target, headers, timing.imageHeaderTimeoutMs);
+      });
+
+    const handleStorageRelay = (request: HttpServerRequest.HttpServerRequest) =>
+      Effect.gen(function* () {
+        if (!STORAGE_METHODS.has(request.method)) {
+          return HttpServerResponse.empty({ status: 405 });
+        }
+        const targets = yield* NodeRelayTargets;
+        const timing = yield* NodeTransportTiming;
+        if (targets.storageBaseUrl === null || targets.storageHostHeader === null) {
+          return HttpServerResponse.jsonUnsafe(
+            { message: "Object storage relay is not configured on this server." },
+            { status: 503 },
+          );
+        }
+        const parsed = new URL(request.url, "http://mend.local");
+        // Strictly allow only AWS SigV4 presigned requests (cryptographically verified by S3/Garage).
+        if (!parsed.searchParams.has("X-Amz-Signature")) {
+          return HttpServerResponse.jsonUnsafe(
+            { message: "Presigned object signature required." },
+            { status: 403 },
+          );
+        }
+        const target = resolveScopedTarget(request.url, STORAGE_PREFIX, targets.storageBaseUrl);
+        if (target === null) {
+          return HttpServerResponse.jsonUnsafe({ message: "Invalid relay path." }, { status: 400 });
+        }
+        const headers: Record<string, string> = {
+          host: targets.storageHostHeader,
+        };
+        for (const [k, v] of Object.entries(request.headers)) {
+          if (v === undefined) continue;
+          const lower = k.toLowerCase();
+          if (ALLOWED_STORAGE_HEADERS.has(lower)) {
+            headers[lower] = v;
+          }
+        }
+        return yield* streamRelayHttp(request, target, headers, timing.imageHeaderTimeoutMs);
+      });
+
+    yield* router.add("*", "/api/nodes/channel/*", handleChannelRelay);
+    yield* router.add("*", "/api/nodes/storage/*", handleStorageRelay);
   }),
 ).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());
 

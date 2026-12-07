@@ -1,4 +1,5 @@
 import * as fs from "node:fs";
+import * as http from "node:http";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
@@ -9,7 +10,9 @@ import { afterEach, describe, expect, it } from "vitest";
 import {
   type CommandRunner,
   createDockerNodeRuntime,
+  isPrivateCaptureEndpoint,
   rewriteContainerLoopbackUrl,
+  startCaptureSocketRelay,
 } from "./docker-runtime.ts";
 
 const tempDirs: Array<string> = [];
@@ -278,5 +281,119 @@ describe("mend node Docker runtime executor", () => {
     );
     expect(Result.isFailure(res)).toBe(true);
     if (Result.isFailure(res)) expect(res.failure.code).toBe("image-arch-mismatch");
+  });
+
+  it("identifies single-label and loopback capture endpoints and relays capture.sock traffic to Mend channel & storage routes", async () => {
+    expect(isPrivateCaptureEndpoint("http://mend:3106")).toBe(true);
+    expect(isPrivateCaptureEndpoint("http://127.0.0.1:3106")).toBe(true);
+    expect(isPrivateCaptureEndpoint("https://sessions.mend.example.com")).toBe(false);
+
+    const seen: Array<{
+      readonly method: string | undefined;
+      readonly url: string | undefined;
+      readonly auth: string | undefined;
+      readonly body: string;
+    }> = [];
+    const upstream = http.createServer((req, res) => {
+      const chunks: Array<Buffer> = [];
+      req.on("data", (c: Buffer) => chunks.push(c));
+      req.on("end", () => {
+        seen.push({
+          method: req.method,
+          url: req.url,
+          auth: req.headers.authorization,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end(`echo:${req.url}`);
+      });
+    });
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const addr = upstream.address();
+    if (addr === null || typeof addr === "string") throw new Error("upstream failed to bind");
+    const socketPath = path.join(makeTempDir(), "capture.sock");
+    const relay = await startCaptureSocketRelay({
+      socketPath,
+      captureHost: "mend:3106",
+      serverUrl: `http://127.0.0.1:${addr.port}`,
+    });
+
+    const callUnix = (opts: {
+      readonly method: string;
+      readonly reqPath: string;
+      readonly host: string;
+      readonly auth?: string;
+      readonly body?: string;
+    }) =>
+      new Promise<{ readonly status: number; readonly text: string }>((resolve, reject) => {
+        const req = http.request(
+          {
+            socketPath,
+            method: opts.method,
+            path: opts.reqPath,
+            headers: {
+              host: opts.host,
+              ...(opts.auth === undefined ? {} : { authorization: opts.auth }),
+              ...(opts.body === undefined
+                ? {}
+                : { "content-length": String(Buffer.byteLength(opts.body)) }),
+            },
+          },
+          (res) => {
+            const chunks: Array<Buffer> = [];
+            res.on("data", (c: Buffer) => chunks.push(c));
+            res.on("end", () =>
+              resolve({
+                status: res.statusCode ?? 0,
+                text: Buffer.concat(chunks).toString("utf8"),
+              }),
+            );
+          },
+        );
+        req.on("error", reject);
+        if (opts.body !== undefined) req.write(opts.body);
+        req.end();
+      });
+
+    try {
+      const ch = await callUnix({
+        method: "POST",
+        reqPath: "/v1/captures/init",
+        host: "mend:3106",
+        auth: "Bearer cap-token",
+        body: '{"ok":true}',
+      });
+      expect(ch).toEqual({ status: 200, text: "echo:/api/nodes/channel/v1/captures/init" });
+
+      const st = await callUnix({
+        method: "PUT",
+        reqPath: "/bucket/obj?X-Amz-Signature=sig1",
+        host: "garage:3900",
+        body: "payload",
+      });
+      expect(st).toEqual({
+        status: 200,
+        text: "echo:/api/nodes/storage/bucket/obj?X-Amz-Signature=sig1",
+      });
+
+      expect(seen).toEqual([
+        {
+          method: "POST",
+          url: "/api/nodes/channel/v1/captures/init",
+          auth: "Bearer cap-token",
+          body: '{"ok":true}',
+        },
+        {
+          method: "PUT",
+          url: "/api/nodes/storage/bucket/obj?X-Amz-Signature=sig1",
+          auth: undefined,
+          body: "payload",
+        },
+      ]);
+    } finally {
+      await relay.close();
+      await new Promise<void>((resolve) => upstream.close(() => resolve()));
+    }
+    expect(fs.existsSync(socketPath)).toBe(false);
   });
 });

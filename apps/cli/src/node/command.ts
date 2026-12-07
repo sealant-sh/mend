@@ -335,7 +335,7 @@ export const nodeCommand = async (
         nodeId: exchanged.exchanged.node.id,
         nodeName: exchanged.exchanged.node.name,
         organizationId: exchanged.exchanged.node.organizationId,
-        nodeToken: Redacted.make(exchanged.exchanged.nodeToken),
+        nodeToken: Redacted.make(exchanged.exchanged.token),
       };
       const writeResult = await Effect.runPromise(
         Effect.result(writeNodeConfig(configPath, stored)),
@@ -344,7 +344,7 @@ export const nodeCommand = async (
         return fail(
           "NodeConfigWriteFailed",
           writeResult.failure.message,
-          exchanged.exchanged.nodeToken,
+          exchanged.exchanged.token,
         );
       }
 

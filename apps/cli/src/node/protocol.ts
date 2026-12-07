@@ -259,7 +259,8 @@ export const NodeExchangeResponsePayload = Schema.Struct({
     ownerUserId: Schema.NonEmptyString,
     organizationId: Schema.NullOr(Schema.String),
   }),
-  nodeToken: Schema.NonEmptyString,
+  tokenId: Schema.optionalKey(Schema.NonEmptyString),
+  token: Schema.NonEmptyString,
 });
 export type NodeExchangeResponsePayload = typeof NodeExchangeResponsePayload.Type;
 

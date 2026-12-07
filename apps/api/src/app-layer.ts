@@ -347,7 +347,11 @@ import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
 import { EventsRoutes } from "./routes/events.ts";
 import { Gh } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLayer } from "./routes/machine.ts";
-import { NODE_WS_MAX_FRAME_BYTES, NodeTransportRoutes } from "./routes/node-transport.ts";
+import {
+  NODE_WS_MAX_FRAME_BYTES,
+  NodeRelayTargets,
+  NodeTransportRoutes,
+} from "./routes/node-transport.ts";
 import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
 import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
 import { TerminalProjects, UrlBearers } from "./routes/upgrade-tickets.ts";
@@ -737,6 +741,37 @@ export const ServerPort: Config.Config<number> = Config.schema(
   "PORT",
 ).pipe(Config.withDefault(3101));
 
+const NodeRelayTargetsLayer: Layer.Layer<never, never, DeploymentConfig | BlobStoreConfig> =
+  Layer.effect(
+    NodeRelayTargets,
+    Effect.gen(function* () {
+      const deployment = yield* DeploymentConfig;
+      const blobConfig = yield* BlobStoreConfig;
+      let sessionChannelBaseUrl: string | null = null;
+      if (
+        deployment.sessionEndpoint !== undefined &&
+        deployment.sessionEndpoint.tls === undefined
+      ) {
+        const listenPort = deployment.sessionEndpoint.listen.split(":").pop();
+        if (listenPort !== undefined && /^\d+$/.test(listenPort)) {
+          sessionChannelBaseUrl = `http://127.0.0.1:${listenPort}`;
+        }
+      }
+      let storageBaseUrl: string | null = null;
+      let storageHostHeader: string | null = null;
+      if (blobConfig.target.kind === "s3" && blobConfig.target.endpoint !== undefined) {
+        storageBaseUrl = blobConfig.target.endpoint.replace(/\/+$/, "");
+        try {
+          storageHostHeader = new URL(blobConfig.publicUrl ?? blobConfig.target.endpoint).host;
+        } catch {
+          storageBaseUrl = null;
+          storageHostHeader = null;
+        }
+      }
+      return { sessionChannelBaseUrl, storageBaseUrl, storageHostHeader };
+    }),
+  );
+
 const ServerLayer = Layer.unwrap(
   Effect.gen(function* () {
     const port = yield* ServerPort;
@@ -767,6 +802,7 @@ const ServerLayer = Layer.unwrap(
       ),
     ).pipe(
       Layer.provide(sealantProviderLayer),
+      Layer.provide(NodeRelayTargetsLayer.pipe(Layer.provide(BlobStoreConfig.layer))),
       Layer.provide(McpAppRequestsLayer),
       Layer.provide(ProjectCreation.layer),
       Layer.provide(PullRequestWorkspacesLayer),

@@ -63,6 +63,9 @@ const BODY_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp, budget:
   ["PUT", /^\/api\/projects\/[^/]+\/workspace-image$/, "uploadBodyBytes"],
   ["POST", /^\/api\/projects\/[^/]+\/handoffs$/, "bundleBytes"],
   ["POST", /^\/api\/projects\/[^/]+\/conversations$/, "conversationBytes"],
+  ["POST", /^\/api\/nodes\/channel(\/|$)/, "bundleBytes"],
+  ["PUT", /^\/api\/nodes\/channel(\/|$)/, "bundleBytes"],
+  ["PUT", /^\/api\/nodes\/storage(\/|$)/, "bundleBytes"],
 ];
 
 export const bodyBudgetFor = (method: string, pathname: string): BodyBudget => {
