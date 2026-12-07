@@ -7,7 +7,6 @@ import { Schema } from "effect";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
-  EMBED_LINK_SCRIPT,
   EmbedEndedError,
   embedAuthorization,
   embedEnded,
@@ -15,10 +14,10 @@ import {
   embedGrantHeld,
   endEmbedGrant,
   holdEmbedGrant,
-  inEmbedMode,
   takeEmbedLink,
   withEmbedGrant,
 } from "./embed-grant.ts";
+import { EMBED_LINK_SCRIPT, inEmbedMode } from "./embed-mode.ts";
 import { openEmbed } from "./embed-open.ts";
 
 /** The session page another tool frames (docs/adr/0031): how it opens, and what it carries. */
@@ -184,9 +183,9 @@ describe("the grant the page holds", () => {
     expect(embedGrantHeld()).toBe(false);
     // A refetch on focus or reconnect, with or without the cookie, never leaves the page.
     await expect(send("/trpc/sessions.detail", {})).rejects.toBeInstanceOf(EmbedEndedError);
-    await expect(
-      send("/trpc/sessions.detail", { credentials: "include" }),
-    ).rejects.toBeInstanceOf(EmbedEndedError);
+    await expect(send("/trpc/sessions.detail", { credentials: "include" })).rejects.toBeInstanceOf(
+      EmbedEndedError,
+    );
     expect(sent).toHaveLength(1);
   });
 });

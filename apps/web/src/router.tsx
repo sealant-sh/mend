@@ -5,7 +5,7 @@ import { TRPCClientError } from "@trpc/client";
 import { deserialize, serialize } from "superjson";
 
 import { NotFoundScreen, PendingScreen, RouteErrorScreen } from "./components/route-screens.tsx";
-import { isEmbedPath } from "./lib/embed-grant.ts";
+import { isEmbedPath } from "./lib/embed-mode.ts";
 import { reportCaught, startTelemetry } from "./lib/telemetry.ts";
 import {
   loginWalk,

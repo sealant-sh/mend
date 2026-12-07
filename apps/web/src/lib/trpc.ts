@@ -22,7 +22,7 @@ import {
   inEmbedMode,
   isEmbedPath,
   withEmbedGrant,
-} from "./embed-grant.ts";
+} from "./embed-mode.ts";
 import { makeLoginWalk } from "./login-walk.ts";
 import { signInPath } from "./sign-in.ts";
 import { actionFetch, actionHeaders, callContext, isLive } from "./telemetry.ts";

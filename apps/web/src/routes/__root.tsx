@@ -3,7 +3,7 @@ import { createIsomorphicFn } from "@tanstack/react-start";
 import { type ReactNode, useState } from "react";
 
 import { textSize } from "#/lib/appearance";
-import { EMBED_LINK_SCRIPT } from "#/lib/embed-grant";
+import { EMBED_LINK_SCRIPT } from "#/lib/embed-mode";
 import { requireSignedIn } from "#/lib/sign-in";
 import { browserTelemetryOf, pageTelemetry, telemetryScript } from "#/lib/telemetry-config";
 import { THEME_KEY } from "#/lib/theme";
