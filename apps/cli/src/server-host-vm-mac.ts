@@ -30,10 +30,13 @@ export const MAC_MIN_DARWIN_MAJOR = 23;
  * Pinned macOS helper bundle built by `sealant-sh/sealantd`'s `macos-15` release workflow.
  * `MEND_MAC_VMD_BUNDLE` overrides this with a local `.tar.gz` path for offline / development runs.
  */
-export const MAC_VMD_RELEASE_VERSION = "0.21.0-next.223";
-export const MAC_VMD_ASSET_URL = `https://github.com/sealant-sh/sealantd/releases/download/v${MAC_VMD_RELEASE_VERSION}/sealant-vmd-darwin-arm64.tar.gz`;
-/** Empty until the first signed GitHub release asset digest is pinned; required for remote downloads. */
-export const MAC_VMD_SHA256: string = "";
+export const MAC_VMD_RELEASE_VERSION = "0.21.0-next.247";
+const macVmdAssetUrl = (version: string): string =>
+  `https://github.com/sealant-sh/sealantd/releases/download/v${version}/sealant-vmd-darwin-arm64.tar.gz`;
+export const MAC_VMD_ASSET_URL = macVmdAssetUrl(MAC_VMD_RELEASE_VERSION);
+/** Pinned SHA-256 of `sealant-vmd-darwin-arm64.tar.gz` for `MAC_VMD_RELEASE_VERSION`; required for remote downloads. */
+export const MAC_VMD_SHA256: string =
+  "e11b917e9318a7a5fd73f21706afebf144713e1171e0fce9a53f17df2cbe0bd9";
 
 /** Per-install macOS `host-vm` settings persisted in `server.json`. */
 export interface ServerMacHostVm {
@@ -333,6 +336,72 @@ export const macHostEligibilityFailure = async (
   return null;
 };
 
+const SEMVER_PATTERN =
+  /^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*))?(?:\+[0-9A-Za-z.-]+)?$/;
+
+interface ParsedSemver {
+  readonly core: readonly [bigint, bigint, bigint];
+  readonly prerelease: ReadonlyArray<string>;
+}
+
+const parseSemver = (raw: string): ParsedSemver | null => {
+  const match = SEMVER_PATTERN.exec(raw.trim());
+  if (match === null) return null;
+  const [, major, minor, patch, pre] = match;
+  if (major === undefined || minor === undefined || patch === undefined) return null;
+  const prerelease = pre === undefined ? [] : pre.split(".");
+  if (prerelease.some((part) => /^0\d+$/.test(part))) return null;
+  return {
+    core: [BigInt(major), BigInt(minor), BigInt(patch)],
+    prerelease,
+  };
+};
+
+/**
+ * Compare two SemVer 2.0.0 strings (e.g. `0.21.0-next.247` vs `0.21.0-next.223` or `0.21.0`).
+ * Returns negative, 0, or positive; null when either string is not valid SemVer.
+ */
+export const compareMacVmdVersions = (left: string, right: string): number | null => {
+  const a = parseSemver(left);
+  const b = parseSemver(right);
+  if (a === null || b === null) return null;
+  const [aMajor, aMinor, aPatch] = a.core;
+  const [bMajor, bMinor, bPatch] = b.core;
+  if (aMajor !== bMajor) return aMajor < bMajor ? -1 : 1;
+  if (aMinor !== bMinor) return aMinor < bMinor ? -1 : 1;
+  if (aPatch !== bPatch) return aPatch < bPatch ? -1 : 1;
+  if (a.prerelease.length === 0 || b.prerelease.length === 0) {
+    if (a.prerelease.length === b.prerelease.length) return 0;
+    return a.prerelease.length === 0 ? 1 : -1;
+  }
+  const len = Math.max(a.prerelease.length, b.prerelease.length);
+  for (let i = 0; i < len; i += 1) {
+    const x = a.prerelease[i];
+    const y = b.prerelease[i];
+    if (x === undefined || y === undefined) {
+      if (x === y) return 0;
+      return x === undefined ? -1 : 1;
+    }
+    if (x === y) continue;
+    const xNum = /^\d+$/.test(x);
+    const yNum = /^\d+$/.test(y);
+    if (xNum && yNum) {
+      const xb = BigInt(x);
+      const yb = BigInt(y);
+      return xb < yb ? -1 : 1;
+    }
+    if (xNum !== yNum) return xNum ? -1 : 1;
+    return x < y ? -1 : 1;
+  }
+  return 0;
+};
+
+/** Whether `installed` is valid SemVer and at least `minimum`. */
+export const isMacVmdVersionAtLeast = (installed: string, minimum: string): boolean => {
+  const order = compareMacVmdVersions(installed, minimum);
+  return order !== null && order >= 0;
+};
+
 /** Verify that a `vmd/releases/<version>` directory holds all three required artifacts. */
 const hasVmdArtifacts = (dir: string): boolean =>
   ["sealant-vmd", "sealant-vz-worker", "Image"].every((name) =>
@@ -342,27 +411,40 @@ const hasVmdArtifacts = (dir: string): boolean =>
 /** The two paths of the helper bundle every install on this Mac shares. */
 type MacVmdBundlePaths = Pick<MacHostVmPaths, "vmdReleasesDir" | "vmdCurrentLink">;
 
-/** The `current` link's target, or null when it is missing or not a link. */
+/** The `current` link's resolved target directory, or null when missing or not a link. */
 const currentReleaseDir = (paths: MacVmdBundlePaths): string | null => {
   try {
-    return fs.readlinkSync(paths.vmdCurrentLink);
+    const target = fs.readlinkSync(paths.vmdCurrentLink);
+    return path.resolve(path.dirname(paths.vmdCurrentLink), target);
   } catch {
     return null;
   }
 };
 
-/** Whether `current` already points at a complete `releases/<version>`, so setup needs no bundle. */
-const macVmdReleaseInstalled = (paths: MacVmdBundlePaths, version: string): boolean => {
-  const releaseDir = path.join(paths.vmdReleasesDir, version);
-  return hasVmdArtifacts(releaseDir) && currentReleaseDir(paths) === releaseDir;
+/**
+ * The installed release directory `current` points at when it holds all required artifacts and its
+ * release version is at least `version` (so setup neither downloads nor downgrades).
+ */
+const installedMacVmdReleaseAtLeast = (
+  paths: MacVmdBundlePaths,
+  version: string,
+): string | null => {
+  const currentDir = currentReleaseDir(paths);
+  if (currentDir === null || !hasVmdArtifacts(currentDir)) return null;
+  if (path.dirname(currentDir) !== path.resolve(paths.vmdReleasesDir)) return null;
+  const installedVersion = path.basename(currentDir);
+  if (installedVersion === version || isMacVmdVersionAtLeast(installedVersion, version)) {
+    return currentDir;
+  }
+  return null;
 };
 
 /**
  * Why setup cannot get the `sealant-vmd` helper bundle on this Mac, as it says it after
  * "Observed: "; null when it can. Setup can when `MEND_MAC_VMD_BUNDLE` names a bundle, when this
- * CLI pins the release asset's SHA-256 (so it may download it), or when the pinned release is
- * already installed. Without any of them installing the helper would fail, so host-vm is not
- * offered. `pinnedSha256` is `MAC_VMD_SHA256` outside tests.
+ * CLI pins the release asset's SHA-256 (so it may download it), or when a release at or above the
+ * pinned version is already installed. Without any of them installing the helper would fail, so
+ * host-vm is not offered. `pinnedSha256` is `MAC_VMD_SHA256` outside tests.
  */
 export const macVmdHelperFailure = (
   helper: { readonly homeDir?: string; readonly macVmdBundlePath?: string },
@@ -370,7 +452,10 @@ export const macVmdHelperFailure = (
 ): string | null => {
   if (helper.macVmdBundlePath !== undefined || pinnedSha256 !== "") return null;
   const { vmdReleasesDir, vmdCurrentLink } = macHostVmPaths(helper.homeDir ?? os.homedir(), "", "");
-  return macVmdReleaseInstalled({ vmdReleasesDir, vmdCurrentLink }, MAC_VMD_RELEASE_VERSION)
+  return installedMacVmdReleaseAtLeast(
+    { vmdReleasesDir, vmdCurrentLink },
+    MAC_VMD_RELEASE_VERSION,
+  ) !== null
     ? null
     : `the macOS host-vm helper (sealant-vmd ${MAC_VMD_RELEASE_VERSION}) is not published for download yet and is not installed on this Mac; set MEND_MAC_VMD_BUNDLE to a local bundle to use host-vm`;
 };
@@ -381,17 +466,38 @@ const sha256File = (filePath: string): string =>
 /**
  * Install or verify the pinned `sealant-vmd` helper bundle under
  * `~/Library/Application Support/Mend/vmd/releases/<version>` and atomically flip `current`.
+ * Keeps an already-installed or healthy running `sealant-vmd` at `>= version` unless
+ * `MEND_MAC_VMD_BUNDLE` explicitly overrides it.
  */
 export const ensureMacVmdBundle = async (
   runtime: MacHostVmRuntime,
   paths: MacHostVmPaths,
-  options: { readonly offline: boolean; readonly version?: string },
+  options: {
+    readonly offline: boolean;
+    readonly version?: string;
+    readonly pinnedSha256?: string;
+    readonly runningHealth?: MacVmdHealth | null;
+  },
 ): Promise<{ readonly changed: boolean; readonly releaseDir: string }> => {
   const version = options.version ?? MAC_VMD_RELEASE_VERSION;
+  const pinnedSha256 = options.pinnedSha256 ?? MAC_VMD_SHA256;
+  const assetUrl =
+    version === MAC_VMD_RELEASE_VERSION ? MAC_VMD_ASSET_URL : macVmdAssetUrl(version);
   const releaseDir = path.join(paths.vmdReleasesDir, version);
   const localOverride = runtime.macVmdBundlePath;
-  if (localOverride === undefined && macVmdReleaseInstalled(paths, version)) {
-    return { changed: false, releaseDir };
+  if (localOverride === undefined) {
+    const installedDir = installedMacVmdReleaseAtLeast(paths, version);
+    if (installedDir !== null) return { changed: false, releaseDir: installedDir };
+    const currentDir = currentReleaseDir(paths);
+    if (
+      options.runningHealth !== undefined &&
+      options.runningHealth !== null &&
+      isMacVmdVersionAtLeast(options.runningHealth.version, version) &&
+      currentDir !== null &&
+      hasVmdArtifacts(currentDir)
+    ) {
+      return { changed: false, releaseDir: currentDir };
+    }
   }
 
   fs.mkdirSync(paths.vmdReleasesDir, { recursive: true, mode: 0o700 });
@@ -408,9 +514,9 @@ export const ensureMacVmdBundle = async (
         `macOS host-vm helper (${version}) is not installed at ${releaseDir}, and --offline refuses downloads.`,
       );
     }
-    if (MAC_VMD_SHA256 === "") {
+    if (pinnedSha256 === "") {
       throw new Error(
-        `No pinned SHA-256 is configured yet for ${MAC_VMD_ASSET_URL}. Set MEND_MAC_VMD_BUNDLE to a local sealant-vmd-darwin-arm64.tar.gz bundle built from sealantd.`,
+        `No pinned SHA-256 is configured yet for ${assetUrl}. Set MEND_MAC_VMD_BUNDLE to a local sealant-vmd-darwin-arm64.tar.gz bundle built from sealantd.`,
       );
     }
     tempDownload = path.join(
@@ -419,18 +525,18 @@ export const ensureMacVmdBundle = async (
     );
     const fetched = await runtime.run(
       "curl",
-      ["-fsSL", "--retry", "3", "-o", tempDownload, MAC_VMD_ASSET_URL],
+      ["-fsSL", "--retry", "3", "-o", tempDownload, assetUrl],
       { timeoutMs: serverProcessDeadlines.pull },
     );
     if (fetched.status !== 0) {
       fs.rmSync(tempDownload, { force: true });
-      throw new Error(`Failed to download ${MAC_VMD_ASSET_URL}: ${detailOf(fetched)}`);
+      throw new Error(`Failed to download ${assetUrl}: ${detailOf(fetched)}`);
     }
     const actualSha = sha256File(tempDownload);
-    if (actualSha !== MAC_VMD_SHA256) {
+    if (actualSha !== pinnedSha256) {
       fs.rmSync(tempDownload, { force: true });
       throw new Error(
-        `SHA-256 mismatch for ${MAC_VMD_ASSET_URL}: expected ${MAC_VMD_SHA256}, got ${actualSha}`,
+        `SHA-256 mismatch for ${assetUrl}: expected ${pinnedSha256}, got ${actualSha}`,
       );
     }
     tarballPath = tempDownload;
@@ -460,6 +566,15 @@ export const ensureMacVmdBundle = async (
   } finally {
     fs.rmSync(stageDir, { recursive: true, force: true });
     if (tempDownload !== undefined) fs.rmSync(tempDownload, { force: true });
+  }
+};
+
+const readMacVmdToken = (tokenPath: string): string | null => {
+  try {
+    const token = fs.readFileSync(tokenPath, "utf8").trim();
+    return token === "" ? null : token;
+  } catch {
+    return null;
   }
 };
 
@@ -561,7 +676,6 @@ export const ensureMacHostVmInstalled = async (
   }
 
   const token = ensureMacVmdToken(runtime, paths.tokenPath);
-  const bundle = await ensureMacVmdBundle(runtime, paths, { offline: options.offline });
   const port = await chooseMacVmdPort(runtime, options.existing?.port);
   const desiredPlist = renderMacVmdLaunchAgentPlist(paths, port);
 
@@ -573,10 +687,21 @@ export const ensureMacHostVmInstalled = async (
     }
   })();
 
+  const runningHealth =
+    runtime.macVmdBundlePath === undefined &&
+    (options.existing !== undefined || existingPlist !== null)
+      ? await fetchMacVmdHealth(runtime, port, token)
+      : null;
+
+  const bundle = await ensureMacVmdBundle(runtime, paths, {
+    offline: options.offline,
+    runningHealth,
+  });
+
   const alreadyHealthy =
     !bundle.changed &&
     existingPlist === desiredPlist &&
-    (await fetchMacVmdHealth(runtime, port, token)) !== null;
+    (runningHealth ?? (await fetchMacVmdHealth(runtime, port, token))) !== null;
 
   if (!alreadyHealthy) {
     fs.writeFileSync(paths.launchAgentPlistPath, desiredPlist, { mode: 0o644 });
@@ -726,7 +851,12 @@ export const upgradeMacHostVm = async (
   if (runtime.platform !== "darwin") return;
   const homeDir = runtime.homeDir ?? os.homedir();
   const paths = macHostVmPaths(homeDir, runtime.configDir, mac.installId);
-  const bundle = await ensureMacVmdBundle(runtime, paths, { offline });
+  const token = readMacVmdToken(mac.tokenHostPath);
+  const runningHealth =
+    runtime.macVmdBundlePath === undefined && token !== null
+      ? await fetchMacVmdHealth(runtime, mac.port, token)
+      : null;
+  const bundle = await ensureMacVmdBundle(runtime, paths, { offline, runningHealth });
   if (!bundle.changed) return;
   const service = `${guiDomain(runtime)}/${paths.launchAgentLabel}`;
   const kicked = await runtime.run("launchctl", ["kickstart", "-k", service]);
@@ -757,14 +887,8 @@ export const observeMacVmdStatusLines = async (
     printed.status !== 0 || /disabled\s*=\s*(true|1)/i.test(printed.stdout)
       ? " (check System Settings -> General -> Login Items if disabled)"
       : "";
-  const token = (() => {
-    try {
-      return fs.readFileSync(mac.tokenHostPath, "utf8").trim();
-    } catch {
-      return null;
-    }
-  })();
-  if (token === null || token === "") {
+  const token = readMacVmdToken(mac.tokenHostPath);
+  if (token === null) {
     return [
       `macOS host-vm · LaunchAgent ${paths.launchAgentLabel} · token missing at ${mac.tokenHostPath}${disabledHint}`,
     ];
