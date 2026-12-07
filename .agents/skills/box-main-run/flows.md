@@ -3033,13 +3033,13 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `completed`; an `edit` tool call with a location under `<scratch>/acp`; an `execute` tool call; at
   least one `session/request_permission` answered; the first prompt `end_turn`; the cancelled prompt
   answered `cancelled` within 3000 ms of the cancel; exit `0` on stdin closed and on SIGTERM;
-  `session/load` replaying both prompts' words before its answer; both `session/list` calls listing
-  the session. `M sessions --project <p>` lists it as `codex`, `handed off from <host>`. The copy:
-  `acp-proof.txt` in `<scratch>/acp` within 5000 ms of the first prompt's last write
-  (`millisecondsAfterLastWrite`), `approval-check.txt` absent; after the local edit, the file holds
-  `changed by the session`, `.git/mend/kept/<time>/acp-proof.txt` holds `my local line` and a
-  `mend-copy:` tool call is titled `Kept your version of acp-proof.txt`; `late-proof.txt` reads
-  `late` after the killed process's session is loaded again.
+  `session/load` replaying every prompt's words, oldest first, before its answer; both
+  `session/list` calls listing the session. `M sessions --project <p>` lists it as `codex`,
+  `handed off from <host>`. The copy: `acp-proof.txt` in `<scratch>/acp` within 5000 ms of the first
+  prompt's last write (`millisecondsAfterLastWrite`), `approval-check.txt` absent; after the local
+  edit, the file holds `changed by the session`, `.git/mend/kept/<time>/acp-proof.txt` holds
+  `my local line` and a `mend-copy:` tool call is titled `Kept your version of acp-proof.txt`;
+  `late-proof.txt` reads `late` after the killed process's session is loaded again.
 - **Mode:** `scripted`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `packages/acp/`, `packages/local-git/src/checkout-read.ts`,

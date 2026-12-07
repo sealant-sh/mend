@@ -463,6 +463,7 @@ observe("killed: mend acp killed while the turn runs a command", commandSeen ===
 // A new process loads the session: the conversation replays before the answer.
 const second = start("second");
 await second.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+const loadStarted = Date.now();
 const loaded = await collect(
   second,
   second.request("session/load", { sessionId, cwd, mcpServers: [] }),
@@ -474,9 +475,9 @@ const userWords = replay
 observe(
   "session/load replays the conversation, in order, before its answer",
   loaded.result.result !== undefined &&
-    userWords.length >= 2 &&
-    userWords[0].startsWith("Use your apply_patch tool") &&
-    userWords[1].startsWith("Run the shell command `sleep 600`"),
+    // The first prompt first, the cancelled one after it (the copy's edit prompt sits between).
+    userWords[0]?.startsWith("Use your apply_patch tool") === true &&
+    userWords.findIndex((words) => words.startsWith("Run the shell command `sleep 600`")) > 0,
   {
     userMessages: userWords.map((words) => words.slice(0, 40)),
     updates: replay.length,
@@ -488,7 +489,9 @@ const lateLanded = await waitFor(() => local("late-proof.txt") === "late", 60_00
 observe(
   "copy: after the kill, the session's later write lands once the session is loaded again",
   lateLanded !== null,
-  { seconds: lateLanded === null ? null : Math.round((lateLanded - Date.now()) / 1000) },
+  {
+    millisecondsAfterLoadStarted: lateLanded === null ? null : lateLanded - loadStarted,
+  },
 );
 
 const listed = await second.request("session/list", {});
