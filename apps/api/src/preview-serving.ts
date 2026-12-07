@@ -10,6 +10,7 @@ import type {
 } from "@mend/db";
 import type {
   ForwardAdapter,
+  ReadOnlyPreviews,
   ResourceRuntime,
   WorkspaceCaller,
   ServiceActions,
@@ -27,6 +28,7 @@ import { PreviewTargets } from "./preview-targets.ts";
 
 type GatewayNeeds =
   | ResourceRuntime
+  | ReadOnlyPreviews
   | SessionsRepo
   | SessionProcessesRepo
   | PreviewIdentity
@@ -101,6 +103,7 @@ export const servePreviews = <E, R>(
   | PreviewsRepo
   | PreviewTailnetPortsRepo
   | ProjectAccess
+  | ReadOnlyPreviews
   | ResourceRuntime
   | ServiceActions
   | SessionProcessesRepo

@@ -43,6 +43,7 @@ import {
   readWorktreeBranchRefs,
   readWorktreeGitStatus,
   type RawView,
+  ReadOnlyPreviews,
   SessionCreateActions,
   ChangeActions,
 } from "@mend/sessions";
@@ -700,6 +701,7 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
             ),
           );
         const { setup } = yield* PreviewSetupConfig;
+        const readOnlyPreviews = yield* ReadOnlyPreviews;
         // A list read: a query that failed fails the request.
         // An embed grant (docs/adr/0031) reads only its own session's previews, and those of none,
         // and only its own session's preparation: a sibling session's status, open target,
@@ -720,12 +722,13 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
                 ({ sessionOf }) => sessionOf === null || sessionOf === embed.sessionId,
               );
         const now = new Date(yield* Clock.currentTimeMillis);
-        const described = previews.map(({ view, facts, open, boundTo }) => ({
+        const described = previews.map(({ view, facts, open, boundTo, serverPreview }) => ({
           ...view,
           status: facts.map((status) => previewStatusLine(status, { now })),
           facts,
           open: open._tag === "Open" ? open.target : null,
           boundTo,
+          serverPreview,
         }));
         return {
           previews: described,
@@ -738,6 +741,7 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
             setup._tag === "On"
               ? previewFrameSite(setup.routing, (yield* NetworkConfig).appUrl)
               : null,
+          serverPreviews: [...readOnlyPreviews.statusesForWorktree(worktree.id)],
         };
       }),
     )

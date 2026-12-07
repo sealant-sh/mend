@@ -39,6 +39,7 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, PreviewId, PreviewLabel } from "@mend/domain";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
+import { ReadOnlyPreviews, readOnlyPreviewsOffLayer } from "@mend/sessions";
 import {
   ConfigProvider,
   Effect,
@@ -209,6 +210,7 @@ export const previewsApi: Layer.Layer<
   | HttpRouter.Request<"Requires", PreviewsRepo>
   | HttpRouter.Request<"Requires", ProjectAccess>
   | HttpRouter.Request<"Requires", ProjectPreviews>
+  | HttpRouter.Request<"Requires", ReadOnlyPreviews>
   | HttpRouter.Request<"Requires", ServicesRepo>
 > = HttpApiBuilder.layer(HttpApi.make("mend").add(previewsGroup).prefix("/api")).pipe(
   Layer.provide(PreviewsHandlers),
@@ -238,6 +240,7 @@ export const runtime = ManagedRuntime.make(
       Layer.provide(previewTimingConfig(TIMING)),
     ),
     previewSetup,
+    readOnlyPreviewsOffLayer,
     Layer.mock(ProjectPreviews, {}),
     Auth.layer.pipe(
       Layer.provide(
@@ -549,6 +552,7 @@ export const setUpPreviewAuth = async (): Promise<People> => {
       | PreviewControlsRepo
       | PreviewTailnetPortsRepo
       | ProjectAccess
+      | ReadOnlyPreviews
       | ServicesRepo
       | PreviewPreparationsRepo
     >(),

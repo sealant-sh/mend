@@ -30,6 +30,7 @@ import {
   LaunchActions,
   ServiceActions,
   SessionCreateActions,
+  readOnlyPreviewsOffLayer,
 } from "@mend/sessions";
 import { parseMendToml, resolveDeclarations } from "@mend/sessions/recipes";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -86,6 +87,7 @@ const world = Effect.fn(function* () {
       Layer.mergeAll(
         Layer.mergeAll(
           Layer.mock(PreviewControlsRepo, {}),
+          readOnlyPreviewsOffLayer,
           Layer.mock(PreviewsRepo, {
             projectPreview: () => Effect.succeed(state.fixed),
             ensureProject: () =>

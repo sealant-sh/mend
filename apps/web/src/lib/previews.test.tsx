@@ -34,6 +34,7 @@ const shown = (
   facts,
   open: null,
   boundTo: null,
+  serverPreview: null,
 });
 
 const said = (
@@ -45,6 +46,7 @@ const said = (
   starting,
   routing: null,
   frameSite: null,
+  serverPreviews: [],
 });
 
 const setupFact: PreviewStatus = { _tag: "Starting", service: "web", phase: "setup" };

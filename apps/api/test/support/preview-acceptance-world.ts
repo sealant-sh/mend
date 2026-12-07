@@ -21,6 +21,7 @@ import {
   ChangeActions,
   TerminalActions,
   MaintenanceActions,
+  readOnlyPreviewsOffLayer,
 } from "@mend/sessions";
 import { Effect, Exit, Layer, ManagedRuntime, Redacted, Schema, Scope } from "effect";
 import { SqlClient } from "effect/sql";
@@ -201,6 +202,7 @@ export const acceptanceGateway = (
         Layer.provide(
           Layer.mergeAll(
             ResourceRuntime.layerNone,
+            readOnlyPreviewsOffLayer,
             lendingToEveryone,
             forwards.layer,
             Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),

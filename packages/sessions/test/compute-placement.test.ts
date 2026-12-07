@@ -353,6 +353,10 @@ const makePlacementLayer = (input: {
                 standbyApiFor: () => {
                   throw new Error("unused");
                 },
+                readOnlyPreviewApiFor: () => {
+                  throw new Error("unused");
+                },
+                subscribeRegister: () => () => {},
                 publish: () => {},
               }),
               Layer.mock(CaptureChainsRepo, {}),

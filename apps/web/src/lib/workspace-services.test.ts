@@ -293,12 +293,14 @@ const previewsOf = (open: string | null): WorktreePreviewsDto => ({
       facts: [],
       open,
       boundTo: null,
+      serverPreview: null,
     },
   ],
   unprepared: null,
   starting: false,
   routing: null,
   frameSite: null,
+  serverPreviews: [],
 });
 
 describe("where a Service opens", () => {

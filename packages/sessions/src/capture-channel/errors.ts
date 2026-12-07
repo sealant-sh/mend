@@ -31,6 +31,7 @@ export const CaptureRefusalReason = Schema.Literals([
   "unrestorable",
   "manifest-format",
   "manifest-features",
+  "read-only-preview",
 ]);
 export type CaptureRefusalReason = typeof CaptureRefusalReason.Type;
 

@@ -368,6 +368,8 @@ const observationHarness = () => {
         Layer.mock(CaptureChannel, {
           apiFor: unusedChannel,
           standbyApiFor: unusedChannel,
+          readOnlyPreviewApiFor: unusedChannel,
+          subscribeRegister: () => () => {},
           publish: unusedChannel,
         }),
       ),

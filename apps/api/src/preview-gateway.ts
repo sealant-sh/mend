@@ -244,6 +244,21 @@ export const PreviewGatewayLayer: Layer.Layer<
         Effect.match({ onFailure: () => false, onSuccess: () => true }),
       );
 
+    /**
+     * Read-only server preview attempts are authorized by `PreviewIdentity` on `preview.projectId`
+     * (never by `agent_sessions` lending); live workspace attempts require `WorkspaceCaller.mayAct`.
+     */
+    const mayViewAttempt = (
+      viewerId: string,
+      attempt: {
+        readonly workspaceId: SealantWorkspaceId;
+        readonly serverPreview?: unknown;
+      },
+    ) =>
+      attempt.serverPreview !== undefined
+        ? Effect.succeed(true)
+        : lent(viewerId, attempt.workspaceId);
+
     const readResolution = (id: PreviewId) =>
       targets.snapshot(id).pipe(
         Effect.map(Option.some),
@@ -370,7 +385,7 @@ export const PreviewGatewayLayer: Layer.Layer<
         if (
           status &&
           outcome._tag === "Bound" &&
-          !(yield* lent(viewerId, outcome.resolution.attempt.workspaceId))
+          !(yield* mayViewAttempt(viewerId, outcome.resolution.attempt))
         )
           return yield* reply(exchange, NOT_FOUND);
         if (status)
@@ -384,7 +399,7 @@ export const PreviewGatewayLayer: Layer.Layer<
           );
         if (outcome._tag === "Refused") return yield* reply(exchange, outcome.answer);
         const generation = generationOf(outcome.resolution);
-        if (!(yield* lent(viewerId, generation.attempt.workspaceId))) {
+        if (!(yield* mayViewAttempt(viewerId, generation.attempt))) {
           entry.closeViewerPool(generation, viewerId);
           return yield* reply(exchange, NOT_FOUND);
         }

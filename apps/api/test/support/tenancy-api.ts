@@ -206,6 +206,7 @@ import {
   ServiceActions,
   MaintenanceActions,
   WorkspaceHostUserNamespaces,
+  readOnlyPreviewsOffLayer,
 } from "@mend/sessions";
 import { SlackApi } from "@mend/slack/client";
 import {
@@ -1623,6 +1624,7 @@ export const createTenancyApi = async (
     ),
     ProjectCreation.layer,
     ProjectLocalWorktrees.layer,
+    readOnlyPreviewsOffLayer,
     Adoptions.layer,
     // Their routes only forward to the service, which queued-sessions.test.ts runs on Postgres.
     Layer.mock(QueuedSessions, {}),

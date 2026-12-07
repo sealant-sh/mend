@@ -5,7 +5,7 @@ import { PreviewId, PreviewLabel } from "@mend/domain";
 import type { Preview } from "@mend/domain/workbench";
 import { SealantPlatformError, SealantPrincipal } from "@mend/sealant";
 import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
-import { ResourceRuntime, ServiceActions } from "@mend/sessions";
+import { ResourceRuntime, ServiceActions, readOnlyPreviewsOffLayer } from "@mend/sessions";
 import {
   makeMemoryCaptureStore,
   adapterLayer,
@@ -179,6 +179,7 @@ const stagePreview = (world: World, tmp: string) =>
             sessionRows,
             processRows,
             ResourceRuntime.layerNone,
+            readOnlyPreviewsOffLayer,
           ),
         ),
       ),

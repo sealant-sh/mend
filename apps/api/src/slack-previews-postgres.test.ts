@@ -42,8 +42,7 @@ import {
 } from "@mend/domain";
 import { SlackReports } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { ResourceStatusReads } from "@mend/sessions";
-import { WorktreeReads } from "@mend/sessions";
+import { ResourceStatusReads, WorktreeReads, readOnlyPreviewsOffLayer } from "@mend/sessions";
 import { makeFakeSlack, type FakeSlackCall } from "@mend/slack/client";
 import { SecretCipher } from "@mend/store";
 import { eventually, layer } from "@mend/test-ci/effect-vitest";
@@ -147,6 +146,7 @@ const repos = Layer.mergeAll(
   WorktreeChangesRepo.layer,
 ).pipe(Layer.provideMerge(database));
 const outside = Layer.mergeAll(
+  readOnlyPreviewsOffLayer,
   slack.layer,
   Layer.succeed(SecretCipher, {
     encrypt: (plaintext) => Effect.succeed(`sealed:${plaintext}`),

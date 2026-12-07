@@ -197,7 +197,8 @@ export const makePreviewPools = (forwardCeiling: number) =>
             ? { kind: "port" }
             : { kind: "session", session: ForwardSessionOwner.make(attempt.platformSessionId) },
       };
-      const connect = Effect.runSyncWith(forwarding)(asSealantUser(viewerId)(forwardSockets));
+      const dialUserId = attempt.serverPreview?.ownerUserId ?? viewerId;
+      const connect = Effect.runSyncWith(forwarding)(asSealantUser(dialUserId)(forwardSockets));
       const open = () => dial(pool, connect, target);
       const pool: Pool = {
         key,
@@ -335,14 +336,24 @@ export const makePreviewPools = (forwardCeiling: number) =>
         }
       });
 
-    const recheckLending = (selected: (pool: Pool) => boolean): Effect.Effect<void> =>
+    const recheckLending = (
+      selected: (pool: Pool) => boolean,
+      closeServerPreviewPools = false,
+    ): Effect.Effect<void> =>
       Effect.suspend(() =>
         Effect.forEach(
           [...entries.values()].flatMap((entry) =>
             [...entry.pools.values()].filter(selected).map((pool) => ({ entry, pool })),
           ),
-          ({ entry, pool }) =>
-            asSealantUser(pool.viewerId)(caller.mayAct(pool.generation.attempt.workspaceId)).pipe(
+          ({ entry, pool }) => {
+            if (pool.generation.attempt.serverPreview !== undefined) {
+              return closeServerPreviewPools
+                ? Effect.sync(() => closePool(entry, pool))
+                : Effect.void;
+            }
+            return asSealantUser(pool.viewerId)(
+              caller.mayAct(pool.generation.attempt.workspaceId),
+            ).pipe(
               // A refusal closes the pool, and so does a defect, which still fails the recheck. An
               // interruption alone is the recheck stopping, not a reason to drop a good pool.
               Effect.onError((cause) =>
@@ -351,7 +362,8 @@ export const makePreviewPools = (forwardCeiling: number) =>
                   : Effect.sync(() => closePool(entry, pool)),
               ),
               Effect.catch(() => Effect.void),
-            ),
+            );
+          },
           { concurrency: 4, discard: true },
         ),
       );
@@ -367,10 +379,10 @@ export const makePreviewPools = (forwardCeiling: number) =>
         }
         case "user": {
           const { userId } = event;
-          return recheckLending((pool) => pool.viewerId === userId);
+          return recheckLending((pool) => pool.viewerId === userId, true);
         }
         case "organization":
-          return recheckLending(() => true);
+          return recheckLending(() => true, true);
         default:
           return Effect.void;
       }

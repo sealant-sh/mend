@@ -17,6 +17,7 @@ import { withSealantRequestPriority } from "@mend/sealant";
 import {
   type PreviewStartDeclined,
   type PreviewStartRefused,
+  ReadOnlyPreviews,
   ResourceRuntime,
   ServiceActions,
 } from "@mend/sessions";
@@ -66,6 +67,7 @@ export class PreviewTargets extends Context.Service<
     PreviewTargets,
     never,
     | ServiceActions
+    | ReadOnlyPreviews
     | ResourceRuntime
     | PreviewControlsRepo
     | PreviewsRepo
@@ -76,6 +78,7 @@ export class PreviewTargets extends Context.Service<
     Effect.gen(function* () {
       const previewControls = yield* PreviewControlsRepo;
       const previews = yield* PreviewsRepo;
+      const readOnlyPreviews = yield* ReadOnlyPreviews;
       const engineServiceActions = yield* ServiceActions;
       const serviceActions = yield* ServiceActions;
       const processes = yield* SessionProcessesRepo;
@@ -84,6 +87,7 @@ export class PreviewTargets extends Context.Service<
       return {
         resourceStopOf: (attemptId) =>
           Effect.gen(function* () {
+            if (attemptId.startsWith("ro-attempt-")) return null;
             const launch = yield* processes.launchOf(attemptId);
             if (launch === null) return null;
             const attempt = yield* processes.byId(attemptId);
@@ -99,30 +103,38 @@ export class PreviewTargets extends Context.Service<
                   launch.depends,
                 );
           }),
-        touchActivity: previewControls.touchActivity,
+        touchActivity: (stamps) =>
+          Effect.all([
+            previewControls.touchActivity(stamps),
+            readOnlyPreviews.touchActivity(stamps),
+          ]).pipe(Effect.asVoid),
         idleCandidates: previewControls.idleCandidates,
         stopIdle: engineServiceActions.stopIdlePreview,
-        snapshot: (id) =>
-          previews
+        snapshot: (id) => {
+          const override = readOnlyPreviews.resolutionOf(id);
+          if (override !== null) return Effect.succeed(override);
+          return previews
             .gatewaySnapshot(id)
             .pipe(
               Effect.map((read) =>
                 read === null || read.preview.state !== "kept" ? null : read.resolution,
               ),
-            ),
+            );
+        },
         snapshots: (ids) =>
-          previews
-            .gatewaySnapshots(ids)
-            .pipe(
-              Effect.map(
-                (read) =>
-                  new Map(
-                    [...read].flatMap(([id, found]) =>
-                      found.preview.state !== "kept" ? [] : [[id, found.resolution] as const],
-                    ),
-                  ),
-              ),
-            ),
+          previews.gatewaySnapshots(ids).pipe(
+            Effect.map((read) => {
+              const out = new Map<PreviewId, PreviewGatewayResolution>();
+              for (const [id, found] of read) {
+                if (found.preview.state === "kept") out.set(id, found.resolution);
+              }
+              for (const id of ids) {
+                const override = readOnlyPreviews.resolutionOf(id);
+                if (override !== null) out.set(id, override);
+              }
+              return out;
+            }),
+          ),
         ensureRunning: (request, claim) =>
           serviceActions.ensurePreviewRunning(request, claim).pipe(
             withSealantRequestPriority("interactive"),

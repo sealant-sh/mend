@@ -251,6 +251,7 @@ import {
   WorktreeServiceRestarts,
   ProtocolHost,
   ProtocolTurns,
+  ReadOnlyPreviews,
   type AccessPolicies,
   AccessPoliciesLayer,
   LaunchExecutorSocketsLayer,
@@ -1424,6 +1425,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       // The session engine and the store serve both the API handlers and the worker; the resource
       // runtime under it serves the routes too, as one. So does each session's live scope
       // (`SessionScopeRegistry`): the engine provides the same layer, so both hold one registry.
+      Layer.provide(ReadOnlyPreviews.layer.pipe(Layer.provide(SessionChannelRegistryLayer))),
       Layer.provide(SessionEngineLayer),
       Layer.provide(ComputePlacement.layer),
       Layer.provide(ResourceStatusReads.layer),
