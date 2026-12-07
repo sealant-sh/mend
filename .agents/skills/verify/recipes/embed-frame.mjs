@@ -10,9 +10,17 @@
 // captures the parent with the frame in it: the session at 420 and 900 px, light and dark; the
 // Preview tab; a reload and a second open of a traded link; the same link opened in a tab first
 // (refused, unspent) and then framed; a link framed by another origin (the browser refuses it,
-// nothing spent); a link with no secret; an expired link; and the audit row. Each step throws when
-// it does not see what it expects.
+// nothing spent); a link with no secret; an expired link; the same site (a parent on `localhost`
+// beside the stack's `localhost`, where the person's own Mend cookie goes with the frame's
+// requests), checking from inside the frame that every request carries the grant and no cookie and
+// that what the cookie alone would allow the grant refuses; an https parent; and the audit row.
+// Each step throws when it does not see what it expects.
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { createServer } from "node:http";
+import { createServer as createSecureServer } from "node:https";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const PARENT_PAGE = `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><title>A tool</title>
@@ -23,16 +31,50 @@ const PARENT_PAGE = `<!doctype html>
 <script>window.__heard=[];addEventListener("message",function(e){window.__heard.push({origin:e.origin,data:e.data})});</script>
 </body></html>`;
 
-/** A parent page on 127.0.0.1, at a port of its own; its origin is what a link is minted for. */
-const serveParent = () =>
+/** A throwaway certificate for 127.0.0.1, for the https parent; its directory goes at the end. */
+const selfSigned = () => {
+  const directory = mkdtempSync(join(tmpdir(), "embed-parent-"));
+  const key = join(directory, "key.pem");
+  const cert = join(directory, "cert.pem");
+  execFileSync(
+    "openssl",
+    [
+      "req",
+      "-x509",
+      "-newkey",
+      "rsa:2048",
+      "-nodes",
+      "-days",
+      "1",
+      "-subj",
+      "/CN=127.0.0.1",
+      "-addext",
+      "subjectAltName=IP:127.0.0.1",
+      "-keyout",
+      key,
+      "-out",
+      cert,
+    ],
+    { stdio: "ignore" },
+  );
+  return { directory, key: readFileSync(key), cert: readFileSync(cert) };
+};
+
+/**
+ * A parent page at a port of its own; its origin is what a link is minted for. It listens on
+ * 127.0.0.1 and is named `host` (127.0.0.1, or localhost for the same site as the stack), over
+ * https when given a certificate.
+ */
+const serveParent = ({ host = "127.0.0.1", tls = null } = {}) =>
   new Promise((resolve) => {
-    const server = createServer((_request, response) => {
+    const answer = (_request, response) => {
       response.writeHead(200, { "content-type": "text/html; charset=utf-8" });
       response.end(PARENT_PAGE);
-    });
+    };
+    const server = tls === null ? createServer(answer) : createSecureServer(tls, answer);
     server.listen(0, "127.0.0.1", () => {
       const address = server.address();
-      resolve({ server, origin: `http://127.0.0.1:${address.port}` });
+      resolve({ server, origin: `${tls === null ? "http" : "https"}://${host}:${address.port}` });
     });
   });
 
@@ -58,9 +100,19 @@ export default async ({ page, web, capture, note, registerSecret }) => {
     return row?.session.id ?? null;
   });
   expect(sessionId !== null, "the session embed-change in the inbox");
+  const otherId = await page.evaluate(async () => {
+    const trpc = window["__TSR_ROUTER__"].options.context.trpcClient;
+    const rows = await trpc.sessions.inbox.query();
+    const row = rows.find((each) => JSON.stringify(each).includes('"embed-other"'));
+    return row?.session.id ?? null;
+  });
+  expect(otherId !== null, "a second session, embed-other, the frame must not reach");
 
   const parent = await serveParent();
   const other = await serveParent();
+  const local = await serveParent({ host: "localhost" });
+  const certificate = selfSigned();
+  const secure = await serveParent({ tls: certificate });
   let minted = 0;
   const mint = async (frameOrigin) => {
     const answer = await page.request.post(`${web}/api/sessions/${sessionId}/embed-links`, {
@@ -203,6 +255,84 @@ export default async ({ page, web, capture, note, registerSecret }) => {
     await frame().getByText("This link was already used or has expired").waitFor();
     await capture("expired");
 
+    // The same site: a parent on localhost beside the stack's localhost. The browser holds the
+    // person's own Mend cookie for this site, and a same-site frame sends it.
+    const sameSite = await mint(local.origin);
+    const sent = [];
+    const watch = (request) => {
+      const path = new URL(request.url()).pathname;
+      if (
+        request.url().startsWith(webOrigin) &&
+        request.frame().url().startsWith(`${webOrigin}/embed/`) &&
+        (path.startsWith("/trpc/") || path === "/api/events")
+      )
+        sent.push(request);
+    };
+    page.on("request", watch);
+    await openParent(local);
+    await setFrame(sameSite, 420);
+    await frame().getByText("Open in Mend").waitFor({ timeout: 60_000 });
+    await settle();
+    page.off("request", watch);
+    const headers = await Promise.all(sent.map((request) => request.allHeaders()));
+    expect(headers.length > 0, `the frame made ${headers.length} calls of its own`);
+    expect(
+      headers.every((each) => (each["authorization"] ?? "").startsWith("Bearer meg_")),
+      "every call the frame makes carries its grant",
+    );
+    expect(
+      headers.every((each) => each["cookie"] === undefined),
+      "no call the frame makes carries the cookie the browser holds for this site",
+    );
+    const grant = headers[0]["authorization"].slice("Bearer ".length);
+    await registerSecret("embed-grant", grant);
+    await capture("same-site");
+    // From inside the frame, by hand: the cookie goes along (`credentials: "include"`).
+    const sameSiteFrame = page
+      .frames()
+      .find((each) => each.url().startsWith(`${webOrigin}/embed/`));
+    if (sameSiteFrame === undefined) throw new Error("the same-site frame is not in the page");
+    const call = (path, input, withGrant) =>
+      sameSiteFrame.evaluate(
+        async ([to, body, bearer]) => {
+          const answer = await fetch(to, {
+            method: "POST",
+            credentials: "include",
+            headers: {
+              "content-type": "application/json",
+              ...(bearer === null ? {} : { authorization: `Bearer ${bearer}` }),
+            },
+            body: JSON.stringify({ json: body }),
+          });
+          return answer.status;
+        },
+        [path, input, withGrant ? grant : null],
+      );
+    const own = await call("/trpc/sessions.detail", { id: sessionId }, true);
+    expect(own === 200, `the grant reads its own session (${own})`);
+    const cookieAlone = await call("/trpc/sessions.detail", { id: otherId }, false);
+    expect(cookieAlone === 200, `the cookie alone reads the other session (${cookieAlone})`);
+    const grantAndCookie = await call("/trpc/sessions.detail", { id: otherId }, true);
+    expect(
+      grantAndCookie === 404,
+      `the grant, with the cookie beside it, finds no other session (${grantAndCookie})`,
+    );
+    const projects = await call("/trpc/projects.list", null, true);
+    expect(projects === 401, `the grant, cookie beside it, lists no projects (${projects})`);
+    const land = await call("/trpc/landings.land", { id: sessionId }, true);
+    expect(land === 401, `the grant, cookie beside it, cannot land (${land})`);
+
+    // An https parent: another site, and Chromium lets it frame the stack's http://localhost.
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("Security.setIgnoreCertificateErrors", { ignore: true });
+    const overTls = await mint(secure.origin);
+    await openParent(secure);
+    await setFrame(overTls, 420);
+    await frame().getByText("Open in Mend").waitFor({ timeout: 60_000 });
+    await settle();
+    expect(await heardFromMend("mend:embed-ready"), "the https parent hears mend:embed-ready");
+    await capture("https-parent");
+
     // What the organization's audit log says of the frames opened.
     await page.setViewportSize({ width: 1280, height: 900 });
     await page.goto(`${web}/settings/organization/audit-log`);
@@ -216,5 +346,8 @@ export default async ({ page, web, capture, note, registerSecret }) => {
   } finally {
     parent.server.close();
     other.server.close();
+    local.server.close();
+    secure.server.close();
+    rmSync(certificate.directory, { recursive: true, force: true });
   }
 };

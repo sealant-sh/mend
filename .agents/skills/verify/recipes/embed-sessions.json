@@ -16,6 +16,22 @@
     ]
   },
   {
+    "name": "01b-other",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "verify-fixture",
+      "--name",
+      "embed-other",
+      "--json",
+      "--",
+      "sh",
+      "-c",
+      "printf 'another session\\n' > OTHER.md"
+    ]
+  },
+  {
     "name": "02-mint-json",
     "run": [
       "mend",
