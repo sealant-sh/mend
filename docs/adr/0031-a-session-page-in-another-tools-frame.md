@@ -184,6 +184,13 @@ session yet; exit 4), `refused` (the session cannot be seen, a budget, a bad fra
 words in the message) and `unreachable`. `--thread` finds the session through the `mend acp`
 registry. A plugin must not keep the link.
 
+The link is for an address the web app is served at: the configured web origin the CLI's request
+came through, else `APP_URL`. A tool's plugin checks the link's origin against one from the person's
+own configuration, which is the address the CLI signed in through (bb's plugin does, SLNT-1597). The
+two differ when the CLI signs in through loopback or a private name while the web app is published
+elsewhere; there the plugin refuses the link and offers Open in Mend. The fix, the server stating
+its web origin at sign-in and `mend embed` reporting it in a field of its own, is SLNT-1620.
+
 ## Threats
 
 | Threat                                                           | Answer                                                                                                                                           |

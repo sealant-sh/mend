@@ -825,6 +825,12 @@ the message:
 
 `refused` carries Mend's words in `error.message`. A mistyped command exits 2 with the code `usage`.
 
+The link is for an address the web app is served at: the configured web address you signed in
+through, or else the server's `APP_URL`. A tool's plugin compares the link's origin with the address
+the CLI signed in through, and refuses a link whose origin differs. They differ when the CLI signs
+in through loopback or a private name while the web app is published at another address; the tool
+then offers Open in Mend instead of the frame.
+
 ## Import from T3 Code
 
 ```text

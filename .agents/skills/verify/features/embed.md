@@ -65,4 +65,8 @@ other origin, the page shows nothing of the session.
 - bb over https (its tunnel) cannot frame a Mend served over plain http: mixed content.
 - The live app itself never shows inside the frame: its sign-in cookie is not sent two frames deep
   under another site. That is by design (ADR 0031), not a failure.
+- The link's origin is the web address the CLI's request came through, else `APP_URL`. bb's plugin
+  refuses a link whose origin is not the address the CLI signed in through (SLNT-1620). On a local
+  stack both are the tunnel; a server signed in through loopback with the web app published
+  elsewhere shows bb's Open in Mend instead of the frame.
 - A frame reload loses the grant (it lives in memory); the page then asks the tool for a new link.
