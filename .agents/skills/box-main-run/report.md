@@ -44,7 +44,7 @@ Check VMs:
 - Length: <h> h <m> min from the lock to the next master built (or to the save, with why it was not
   built). Wait for room: <m> min from the lock to lane A's copy. Flows: <m> min from the first
   flow's start to the last flow's end (150 min on 23 Nov), and each lane's own beside 23 Nov's and
-  the split's estimate: A <m> (115; about 121), B <m> (142; about 124), C <m> (146; about 116), each
+  the split's estimate: A <m> (115; about 121), B <m> (142; about 124), C <m> (146; about 121), each
   with its minutes between flows and its number of subagent runs. Warm-up: <SKILL.md step 6's line>.
 - Build: preview run <link>, version <version>, <n> min. Copies booted from the master
   <master version>; lanes A (copy <n>, Boat), B (copy <n>), C (copy <n>, Boat or no Boat), or the
@@ -58,6 +58,10 @@ Check VMs:
 - Instant start: `start-session.new-web-instant-start`'s session read Starting for <s> s from the
   first send (51 to 57 s on 24 Nov, SLNT-1323), from its `result.txt`; or `still Starting at 3 min`;
   or why it was not measured.
+- Words lost in a composer (SLNT-1498): each `differs · words lost in the composer` line in a flow's
+  `result.txt` (sol-task.md, "Wait for a composer before you type into it"), with its flow, the
+  words and whether the wait ended or timed out; or `none`. Comment the same on SLNT-1498 and file
+  nothing new. A flow whose See line showed after the retry is `seen`.
 - Logins: Codex <refreshed on lane A at <UTC> · held | not due (expires <UTC>) · held>, next refresh
   on the run of <date> (window opens <UTC>), from `logins.mjs` after the save; Claude <…>. While
   Claude's reads `invalid · refused`:

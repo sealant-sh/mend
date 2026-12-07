@@ -106,10 +106,11 @@ lane, groups run in the order below.
   `operator.owner-grant-restore`); then group 10, whose Boat flows are
   `start-session.new-web-instant-start` and `start-session.stop-queued` (Opus's, with
   `start-session.new-web-stream-recovers`: both restart Mend, so they run between two of the lane's
-  subagent runs, never beside one); then group 12, last.
+  subagent runs, never beside one); then group 14 (`live-copy.changed-files`, in `verify-fixture`);
+  then group 12, last.
 - **Lane C without Boat** (`BOAT_COPIES` below 2, or every Boat slot held by other checks when it
-  booted: its `copy.json` reads `"boat": false`): it runs groups 9, 10 and 12 but their Boat flows,
-  and those run on lane A after A's own groups, in their order.
+  booted: its `copy.json` reads `"boat": false`): it runs groups 9, 10, 14 and 12 but their Boat
+  flows, and those run on lane A after A's own groups, in their order. Group 14 has no Boat flow.
 
 Each lane carries about a third of the lane-minutes. On 23 Nov, the first night of three lanes of
 flows, lanes A, B and C took 115, 142 and 146 minutes against the 105, 107 and 106 planned from 22
@@ -130,6 +131,15 @@ were also why lane C warmed up the second account's image first (1.4, 5.6 and 4 
 A's saved data already holds, so that warm-up went too. On those nights' minutes (lane A's of 5 Dec
 less the 39 minutes every lane waited on the deploys) the lanes read A 127, B 121, C 113; A 124, B
 130, C 117; and A 112, B 122, C 117: each night within 15.
+
+On 7 Dec lane A ran 16 minutes longer than lane C (A 123, B 111, C 107). It also carried the new
+`live-copy.changed-files`, which was in no group, for 9 minutes: 5 for Sol's run and 4 for a second
+look. That flow became group 14, on lane C after group 10. It reads nothing another group made, it
+is no Boat flow, and lane C's data is not saved, so it never leaves a worktree name for a later
+night to trip on. Its write needs `verify-fixture`'s `README.md` (SLNT-1608). On 7 Dec's minutes,
+with its 5 minutes without a second look, the lanes read A 114, B 111, C 112. Group 7 has also
+carried `acp.chat` since #2101, which no run has timed yet. At its 10-minute cap lane A reads 124,
+13 over B. On lane B instead, the flow would leave A at up to 124 against C's 107: 17 over.
 
 **Subagent runs on a lane.** A lane's time between flows is mostly waiting for Opus. Keep it short:
 

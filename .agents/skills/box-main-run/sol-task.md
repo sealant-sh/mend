@@ -102,6 +102,48 @@ recipe stayed broken for two nights. The agent that started you sees every faile
 account popover drew its machine and exposure lines a moment after it opened). Before you capture a
 state or call a part of the See line missing, wait for that part to appear, up to 20 seconds.
 
+**Wait for a composer before you type into it.** The server draws a page's composer first, and it
+starts working a moment later. Words typed into it before then are dropped, and nothing on the page
+says so (SLNT-1498). On 6 and 7 Dec a `hi` filled in right after `page.goto` was never sent. So
+before every `fill`, `type` or `press` into a composer (a session's message field, or New session's
+`Task`), wait in your module until the page is ready:
+
+```js
+const wait = await page
+  .waitForFunction(
+    () => {
+      const fields = [...document.querySelectorAll("textarea")].filter(
+        (field) => field.getClientRects().length > 0,
+      );
+      return (
+        window.__TSR_ROUTER__ !== undefined &&
+        fields.length > 0 &&
+        fields.every((field) => Object.keys(field).some((key) => key.startsWith("__reactProps")))
+      );
+    },
+    null,
+    { timeout: 30_000 },
+  )
+  .then(
+    () => "ended",
+    () => "timed out",
+  );
+```
+
+Use it for composers only: it waits for a visible `textarea`, so before any other field it would
+wait out its 30 seconds. On a page that is already ready it ends at once, so it never delays a send
+the Do line times ("the moment the address moves"). When `wait` reads `timed out`, type anyway. Then
+check that the words went:
+
+- before you press Enter, read the field back (`inputValue()`): it holds your words;
+- after Enter, your words show in the conversation within 20 seconds.
+
+If either check fails, the words were lost. Write this line in `result.txt`:
+`differs · words lost in the composer (SLNT-1498): "<the words>" · typed <n> s after the page loaded · the wait <ended or timed out, as wait reads>`.
+Then wait as above, type the same words once more, and send them. That one retry is the only
+exception to "do not try another way": judge the See line on what follows it. The line stays in
+`result.txt`, and the run's report counts it.
+
 **Restore what a flow changed, even when it failed, and read it back.** When a flow's Do line
 restores something (removes what it made, sets a setting back), do that part before you move on,
 whatever the flow's outcome. Then read the thing back the way a person would (the CLI listing, or a
