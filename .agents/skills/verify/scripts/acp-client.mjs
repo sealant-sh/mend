@@ -58,6 +58,9 @@ const changeFolder = argv.includes("--change-folder");
 // `--resume`: the next process resumes the stopped prompt's local session (`session/resume`), as
 // bb does, and its prompt writes a file that the live copy must bring into the checkout.
 const resume = argv.includes("--resume");
+// `--refused-between "<cmd>"`: after the stop, a process of the same thread run with <cmd> (a
+// `mend` Mend refuses, signed out) prompts first; its failure must leave the attempt for the next.
+const refusedBetween = option("--refused-between")?.split(" ");
 const thread = `verify-${randomUUID()}`;
 if (cwd === undefined || out === undefined) {
   process.stderr.write(
@@ -80,7 +83,7 @@ const observe = (step, ok, seen) => {
 const arrivals = new WeakMap();
 
 /** One `mend acp` process and the JSON-RPC both ways. */
-const start = (label) => {
+const start = (label, command = mend) => {
   const args = [
     "acp",
     "--with",
@@ -89,7 +92,7 @@ const start = (label) => {
     "verify",
     ...(project === undefined ? [] : ["--project", project]),
   ];
-  const child = spawn(mend[0], [...mend.slice(1), ...args], {
+  const child = spawn(command[0], [...command.slice(1), ...args], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
     // One bb thread: a stopped first prompt's next process finds what the first left.
@@ -312,6 +315,29 @@ const stopEarly = async (afterMs) => {
     observe("the folder changed after the stop", true, { file: "acp-stop-changed.txt" });
   }
 
+  if (refusedBetween !== undefined) {
+    const refused = start("refused", refusedBetween);
+    await refused.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+    const made = await refused.request("session/new", { cwd, mcpServers: [] });
+    const answer = made.error
+      ? made
+      : await refused.request("session/prompt", {
+          sessionId: made.result?.sessionId,
+          prompt: [{ type: "text", text: "Reply with the single word refused." }],
+        });
+    const kept =
+      stopOnUpload !== undefined &&
+      readdirSync(join(stopOnUpload, "mend", "acp", "sessions")).some((name) =>
+        name.endsWith(".bundle"),
+      );
+    observe(
+      "a refused prompt in between fails and keeps the stopped prompt's attempt",
+      answer.error !== undefined && answer.result?.stopReason !== "end_turn" && kept,
+      { answer: answer.error ?? answer.result, kept },
+    );
+    refused.child.stdin.end();
+    await refused.exited;
+  }
   const next = start("next");
   await next.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
   const reopened = resume

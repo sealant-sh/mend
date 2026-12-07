@@ -3080,12 +3080,12 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `my local line` and a `mend-copy:` tool call is titled `Kept your version of acp-proof.txt`;
   `late-proof.txt` reads `late` after the killed process's session is loaded again. `M acp status`
   exits 0 with `data.state` `attached`, the same session id, `server` the box's host and no `@` in
-  any URL. Each Stop run:
-  every line `seen`, exit `0`; the next prompt `end_turn`; the sessions line says one more not
-  settled, the one the prompt ran in; with `--change-folder`, when the stopped prompt reached Mend,
-  one more besides, settled, one `Started from your folder as it is now` report, and the edited file
-  read back from the session the turn ran in; with `--sigterm-on-upload`, `mend acp` exits `0` on
-  the SIGTERM, with no SIGKILL; with `--resume`, the turn's file lands in the checkout.
+  any URL. Each Stop run: every line `seen`, exit `0`; the next prompt `end_turn`; the sessions line
+  says one more not settled, the one the prompt ran in; with `--change-folder`, when the stopped
+  prompt reached Mend, one more besides, settled, one `Started from your folder as it is now`
+  report, and the edited file read back from the session the turn ran in; with
+  `--sigterm-on-upload`, `mend acp` exits `0` on the SIGTERM, with no SIGKILL; with `--resume`, the
+  turn's file lands in the checkout.
 - **Mode:** `scripted`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `packages/acp/`, `packages/local-git/src/checkout-read.ts`,
