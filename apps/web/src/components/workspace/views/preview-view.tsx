@@ -883,22 +883,36 @@ function Pane({
   readonly owner: string;
 }) {
   if (!ready) return <Note>Reading this workspace's services…</Note>;
-  if (serverPreview !== null && serverPreviewBase !== null && showing !== null) {
-    const serverLine =
-      serverPreview.captureN === null
-        ? `Server preview (read-only) · ${serverPreview.serviceName}`
-        : `Server preview (read-only) · capture ${serverPreview.captureN}`;
-    return (
-      <Page
-        key={serverPreviewBase}
-        base={serverPreviewBase}
-        name={serverPreview.serviceName}
-        port="server"
-        showing={showing}
-        layout={layout}
-        line={lines[0] ?? serverLine}
-      />
-    );
+  if (serverPreview !== null) {
+    if (serverPreviewBase !== null && showing !== null) {
+      const serverLine =
+        serverPreview.captureN === null
+          ? `Server preview (read-only) · ${serverPreview.serviceName}`
+          : `Server preview (read-only) · capture ${serverPreview.captureN}`;
+      return (
+        <Page
+          key={serverPreviewBase}
+          base={serverPreviewBase}
+          name={serverPreview.serviceName}
+          port="server"
+          showing={showing}
+          layout={layout}
+          line={lines[0] ?? serverLine}
+        />
+      );
+    }
+    if (serverPreview.state === "starting") {
+      return <Note busy>Starting read-only server preview on server compute…</Note>;
+    }
+    if (serverPreview.state === "running" || serverPreview.state === "refreshing") {
+      return (
+        <Note busy={serverPreview.state === "refreshing"}>
+          {serverPreview.serviceName} is running as a read-only server preview
+          {serverPreview.captureN === null ? "" : ` on capture ${serverPreview.captureN}`}. Previews
+          need a preview domain or tailnet setup on this Mend server to open in a browser.
+        </Note>
+      );
+    }
   }
   if (!runs)
     return (

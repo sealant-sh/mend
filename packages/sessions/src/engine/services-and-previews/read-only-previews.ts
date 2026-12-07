@@ -714,7 +714,7 @@ export class ReadOnlyPreviews extends Context.Service<ReadOnlyPreviews, ReadOnly
         yield* channelTokens.revokeLaunch(launch.launchId).pipe(Effect.ignore);
         if (launch.workspaceId !== null) {
           yield* sealantWorkspaces
-            .stopWorkspace(launch.workspaceId)
+            .stopWorkspace(launch.workspaceId, { discardUnsaved: true })
             .pipe(asSealantUser(record.ownerUserId), Effect.ignore);
         }
         if (launchSockets !== null && launch.executorScope !== null) {
@@ -945,6 +945,7 @@ export class ReadOnlyPreviews extends Context.Service<ReadOnlyPreviews, ReadOnly
           record.stopped = true;
           records.delete(previewId);
           registry.unregister(channelSessionId);
+          yield* publishWorktree(record.projectId, record.worktreeId);
         }
         return yield* started.failure;
       }

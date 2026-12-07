@@ -233,7 +233,8 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           readonly nodeId: string | undefined;
           readonly token: string;
         }> = [];
-        const stoppedWorkspaces: Array<string> = [];
+        const stoppedWorkspaces: Array<{ readonly id: string; readonly discardUnsaved: boolean }> =
+          [];
         const openedCommands: Array<{
           readonly workspaceId: string;
           readonly argv: readonly string[];
@@ -331,9 +332,9 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
                   createdAt: new Date("2026-12-07T00:00:00Z").toISOString(),
                 };
               }),
-            stopWorkspace: (id) =>
+            stopWorkspace: (id, options) =>
               Effect.sync(() => {
-                stoppedWorkspaces.push(id);
+                stoppedWorkspaces.push({ id, discardUnsaved: options?.discardUnsaved === true });
                 return { state: "stopped" as const, retained: null, completion: null };
               }),
           }),
@@ -496,7 +497,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
                 const poll = () => {
                   if (
                     ro.statusOf(PREVIEW_ID)?.captureN === 2 &&
-                    stoppedWorkspaces.includes("ws-ro-1")
+                    stoppedWorkspaces.some((w) => w.id === "ws-ro-1")
                   ) {
                     return resolve();
                   }
@@ -510,7 +511,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           );
 
           expect(createdWorkspaces).toHaveLength(2);
-          expect(stoppedWorkspaces).toEqual(["ws-ro-1"]);
+          expect(stoppedWorkspaces).toEqual([{ id: "ws-ro-1", discardUnsaved: true }]);
           expect(ro.statusOf(PREVIEW_ID)?.captureN).toBe(2);
           const res2 = ro.resolutionOf(PREVIEW_ID);
           expect(res2?._tag).toBe("Bound");
@@ -522,9 +523,12 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           expect(yield* tokens.resolve(createdWorkspaces[0]!.token)).toBeNull();
           expect(yield* tokens.resolve(createdWorkspaces[1]!.token)).not.toBeNull();
 
-          // Explicit stop tears down the active workspace and revokes its token.
+          // Explicit stop tears down the active workspace with discardUnsaved and revokes its token.
           expect(yield* ro.stopForWorktree(WORKTREE_ID, "web")).toBe(true);
-          expect(stoppedWorkspaces).toEqual(["ws-ro-1", "ws-ro-2"]);
+          expect(stoppedWorkspaces).toEqual([
+            { id: "ws-ro-1", discardUnsaved: true },
+            { id: "ws-ro-2", discardUnsaved: true },
+          ]);
           expect(ro.resolutionOf(PREVIEW_ID)).toBeNull();
           expect(ro.statusOf(PREVIEW_ID)).toBeNull();
           expect(yield* tokens.resolve(createdWorkspaces[1]!.token)).toBeNull();
