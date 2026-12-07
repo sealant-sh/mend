@@ -2,6 +2,8 @@ packages:
   - apps/*
   - packages/*
   - tooling/*
+  # Plugins that put Mend inside other tools (ADR 0029): bb, Paseo, pi.
+  - integrations/*
 
 catalog:
   "@novnc/novnc": 1.7.0
@@ -90,6 +92,7 @@ catalog:
   qrcode: ^1.5.4
   react: 19.2.3
   react-dom: 19.2.3
+  react-native: 0.86.0
   tailwindcss: ^4.1.18
   tsx: ^4.23.12
   typescript: ^7.0.2
@@ -137,6 +140,9 @@ overrides:
   # SLNT-1036: Pagefind before 1.6.0 answers writeFiles before its writes reach disk, and Starlight
   # then kills it, so the docs build can ship empty search files. 1.6.0 flushes each file first.
   "@astrojs/starlight>pagefind": ^1.6.0
+  # SLNT-1598: Paseo's SDK brings @noble/hashes 2.5.0, and jsdom's optional peer of it (through
+  # @exodus/bytes) then resolved per package, splitting vitest into two instances. Keep it where main has it.
+  "@exodus/bytes>@noble/hashes": 2.2.0
   "@astrojs/starlight>@pagefind/default-ui": ^1.6.0
 
 # These declare a typescript peer but never load it: bun-ffi-structs has no runtime use, and tsconfck

@@ -37,25 +37,8 @@ Access** permission mode, which answers every approval without asking you. To an
 approvals yourself, turn **Ask before acting** on in the picker and pick **Accept Edits** in the
 thread's permission menu.
 
-**Paseo.** In `~/.paseo/config.json`, then run `paseo reload`:
-
-```json
-{
-  "agents": {
-    "providers": {
-      "mend": {
-        "extends": "acp",
-        "label": "Mend",
-        "command": ["mend", "acp", "--with", "codex", "--client", "paseo"],
-        "options": { "supportsMcpServers": false }
-      }
-    }
-  }
-}
-```
-
-Paseo shows Mend's Model, Thinking and Mode, but not **Ask before acting** yet, so a session you
-drive from Paseo runs without asking.
+**Paseo.** Add Mend's plugin, as [Mend in Paseo](#mend-in-paseo) says. It puts Mend in Paseo's agent
+list and adds a panel for the session; nothing in Paseo's config needs editing.
 
 **Zed.** In Zed's `settings.json`:
 
@@ -153,6 +136,51 @@ shows in a diff: `mirror.json`, the files as they were before the copy first cha
 
 A turn someone starts from the phone streams into the thread as it happens. bb shows such a turn
 once the thread has had a prompt of its own; Paseo shows it as it comes.
+
+## Mend in Paseo
+
+Mend's Paseo plugin adds Mend as an agent, labelled with its mark, and a Mend panel beside a Mend
+agent. It needs Paseo 0.19.3 or a later 0.19 release, and `mend` installed and signed in on the
+machine Paseo's daemon runs on: the plugin uses that login and holds none of its own.
+
+Until the plugin is published, add it from a checkout of Mend, or straight from its repository:
+
+```sh
+paseo plugin add /path/to/mend/integrations/paseo
+paseo plugin add git:sealant-sh/mend:integrations/paseo
+```
+
+Turn on **Enable plugins** in **Settings → Plugins** first. The first time an app loads the plugin,
+it asks you to allow it.
+
+- **The agent.** Pick **Mend** as a workspace's agent. Each thread is a Mend session, as
+  [What a thread does](#what-a-thread-does) says. The composer shows the Model, Thinking and Mode
+  for the next turn, and **Ask before acting** as an Off or On choice: Paseo 0.19 applies a plugin's
+  option changes only through that kind of choice, so it cannot be a switch there yet.
+- **Which agent a session runs.** **Settings → Plugins → Mend → Agent** picks the agent a new
+  session runs in its workspace, from the ones Mend runs as a conversation (`mend acp harnesses`
+  lists them): Claude (the default), Codex or Antigravity. The next new session uses it, and the
+  model list follows it; a session already started keeps its own.
+- **The Mend panel.** The **Mend** pill above a Mend agent's composer, or **Open the Mend session**
+  in the Command Center, opens it beside the thread. It shows the session's title and server, what
+  it is doing (`Running`, `Waiting for you` with what the agent asks, `Turn completed · observed`,
+  `Completed · observed`, `Failed` with Mend's words for why), the size of the change and its open
+  review comments, the session's previews and Services with links to open them, and **Open in
+  Mend**. An approval or question you answer in Mend; the panel links to it. The diff itself is
+  Paseo's own Diff tab, over the files the session changed
+  ([Your folder follows the session](#your-folder-follows-the-session)).
+- **Before the first prompt** the panel says there is no session yet. When `mend` is missing, signed
+  out, or the server does not answer, it says so and what to do; when Mend stops answering for a
+  moment, it keeps the last thing it read.
+- The panel reads the session again every 5 seconds while the agent works and every 30 seconds
+  otherwise, only while it is open and the app is in front. The change's size costs the server a git
+  run, so it is read at most every 30 seconds and when a turn ends.
+
+The plugin finds a thread's Mend session with `mend acp status`, which you can run yourself:
+
+```sh
+mend acp status --client paseo --thread "$PASEO_AGENT_ID" --json
+```
 
 ## Which session is this thread?
 

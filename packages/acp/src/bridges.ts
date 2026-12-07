@@ -29,7 +29,7 @@ import { DEFAULT_CHOICE } from "./choice.ts";
 import { FolderHandoff } from "./folder.ts";
 import { MendApi } from "./mend-api.ts";
 import { authRequired, RpcFailure, type SessionUpdate, unknownSession } from "./protocol.ts";
-import { Registry, registryServerOf, rowOfThread } from "./registry.ts";
+import { LOCAL_PREFIX, Registry, registryServerOf, rowOfThread } from "./registry.ts";
 import { AcpLogin, AcpSettings } from "./settings.ts";
 import { AcpWire } from "./wire.ts";
 
@@ -40,9 +40,6 @@ export interface SessionInfo {
   readonly title?: string;
   readonly updatedAt?: string;
 }
-
-/** A local id: never a Mend session id, so a load can tell the two apart. */
-const LOCAL_PREFIX = "mend-acp-";
 
 const make: Effect.Effect<
   Bridges["Service"],

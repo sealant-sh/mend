@@ -109,6 +109,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "Registry.put": ["mend.session.record_acp_session", "record acp session"],
   "Registry.get": ["mend.session.read_acp_session", "read acp session record"],
   "Registry.list": ["mend.session.list_acp_records", "list acp session records"],
+  "AcpStatus.read": ["mend.session.read_acp_status", "read acp session status"],
   "FolderHandoff.projectOf": ["mend.folder.match_project", "match folder to project"],
   "FolderHandoff.handOff": ["mend.handoff.send_folder", "hand off tool folder"],
   "MendApi.reloadLogin": ["mend.auth.reload_cli_login", "reload cli login"],

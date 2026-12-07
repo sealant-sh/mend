@@ -4,6 +4,25 @@ export type { Attachment, BridgeSignal } from "./bridge.ts";
 export { Bridges } from "./bridges.ts";
 export { Registry, type RegistryRow, RegistryError } from "./registry.ts";
 export {
+  AcpStatus,
+  AcpStatusAttached,
+  AcpStatusChange,
+  AcpStatusErrorCode,
+  AcpStatusGone,
+  AcpStatusLinks,
+  AcpStatusNoSession,
+  AcpStatusPreview,
+  AcpStatusService,
+  AcpStatusSession,
+} from "./status.ts";
+export {
+  AcpStatusError,
+  type AcpStatusQuery,
+  type AcpStatusRead,
+  readAcpStatus,
+} from "./status-command.ts";
+export { StatusSource } from "./status-source.ts";
+export {
   AcpLogin,
   AcpSettings,
   type AcpSettingsShape,

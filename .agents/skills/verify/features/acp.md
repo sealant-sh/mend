@@ -33,12 +33,24 @@ session. `mend acp sessions` lists the ACP sessions this machine opened.
 - `acp-list` lists, with `cwd`, the conversation sessions of the folder's project (Mend session ids)
   and, without, this machine's ACP sessions (local ids).
 - `acp-exit` exits 0 when stdin closes and on SIGTERM; the session goes on.
+- `acp-status`: `mend acp status <acp-session-id> [--json]` or
+  `mend acp status --client <c> --thread <id> [--json]` answers, in the v1 envelope, `no-session`
+  (no row, or a row with no Mend session yet), `gone` (the session's read is NotFound) or
+  `attached`: the session (title, status, ask, failure, activity, `turnOpen`), the change (files,
+  additions, deletions, open comments), previews and Services each with a state and an absolute
+  http(s) URL without userinfo, and links to the session page and its `/change` view. Fails
+  `signed_out`, `other_server`, `unreachable` (10 s), `refused` or `registry`. A Mend session id
+  with no row is read as an imported session. `--no-line-counts` leaves out the line counts (a git
+  run on the server) and takes `files` from Mend's last count. The plugins parse it (`paseo.md`).
+- `acp-harnesses`: `mend acp harnesses [--json]` lists what `--with` takes, Mend's
+  `CONVERSATION_HARNESSES` (claude, codex, antigravity), and the default (claude); `--with pi` or
+  `--with opencode` is refused before anything starts.
 
 ## How to get to it (user POV)
 
 - A tool's custom ACP agent whose command is `mend acp` (bb's `customAgents`, Paseo's
   `agents.providers`, Zed's `agent_servers`), opened on a checkout of an adopted project.
-- CLI: `mend acp sessions [--thread <id>] [--json]`.
+- CLI: `mend acp sessions [--thread <id>] [--json]`, `mend acp status <id> [--json]`.
 
 ## Driving it with verify
 

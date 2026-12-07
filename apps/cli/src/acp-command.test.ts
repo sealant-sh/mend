@@ -8,12 +8,13 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { describe, expect, it } from "@effect/vitest";
 import { AcpAgent, AcpLogin, CheckoutCapture } from "@mend/acp";
+import { CONVERSATION_HARNESSES } from "@mend/domain/workbench";
 import { countedCheckout, handoffWorlds } from "@mend/local-git/testing";
 import { ConfigProvider, Effect, Layer, Sink, Stream } from "effect";
 import { HttpClient } from "effect/http";
 import * as Stdio from "effect/Stdio";
 
-import { acpProcessLayer, loginOf } from "./acp-command.ts";
+import { ACP_HARNESSES, acpProcessLayer, loginOf, parseAcpArguments } from "./acp-command.ts";
 
 const world = handoffWorlds();
 
@@ -192,5 +193,139 @@ describe("loginOf", () => {
         }),
       ),
     ),
+  );
+});
+
+describe("parseAcpArguments status", () => {
+  it("names an ACP session by its id, or a thread by its tool and thread id", () => {
+    expect(parseAcpArguments(["status", "mend-acp-1", "--json"])).toEqual({
+      _tag: "Status",
+      json: true,
+      lineCounts: true,
+      query: { _tag: "Session", acpSessionId: "mend-acp-1" },
+    });
+    expect(parseAcpArguments(["status", "--client", "paseo", "--thread", "agent-7"])).toEqual({
+      _tag: "Status",
+      json: false,
+      lineCounts: true,
+      query: { _tag: "Thread", client: "paseo", threadId: "agent-7" },
+    });
+  });
+
+  it("leaves out the line counts with --no-line-counts", () => {
+    expect(parseAcpArguments(["status", "mend-acp-1", "--no-line-counts", "--json"])).toMatchObject(
+      { _tag: "Status", lineCounts: false },
+    );
+  });
+
+  it("refuses both ways at once, neither, or half a thread", () => {
+    for (const args of [
+      ["status", "mend-acp-1", "--client", "paseo", "--thread", "agent-7"],
+      ["status", "--json"],
+      ["status", "--client", "paseo"],
+      ["status", "mend-acp-1", "mend-acp-2"],
+    ])
+      expect(parseAcpArguments(args), args.join(" ")).toMatchObject({ _tag: "StatusInvalid" });
+  });
+});
+
+describe("the agents mend acp starts", () => {
+  it("are the harnesses Mend runs as a conversation, and only those", () => {
+    expect(ACP_HARNESSES).toEqual([...CONVERSATION_HARNESSES]);
+    expect(parseAcpArguments(["--with", "codex"])).toMatchObject({
+      _tag: "Serve",
+      harness: "codex",
+    });
+    // pi and opencode run only in a terminal: their first prompt would fail, so --with refuses them.
+    for (const harness of ["pi", "opencode"])
+      expect(parseAcpArguments(["--with", harness])).toMatchObject({
+        _tag: "Invalid",
+        message: expect.stringContaining(`not "${harness}"`),
+      });
+  });
+
+  it("lists them for a plugin with mend acp harnesses --json", () => {
+    expect(parseAcpArguments(["harnesses", "--json"])).toEqual({ _tag: "Harnesses", json: true });
+    expect(parseAcpArguments(["harnesses", "--all"])).toMatchObject({ _tag: "Invalid" });
+  });
+});
+
+/** `mend acp status …` run as a person or a plugin runs it, with no login and no server. */
+const runStatus = (args: ReadonlyArray<string>, env: Readonly<Record<string, string>> = {}) =>
+  Effect.promise(async () => {
+    const home = fs.mkdtempSync(path.join(os.tmpdir(), "mend-acp-status-"));
+    const entry = fileURLToPath(new URL("./main.ts", import.meta.url));
+    const child = spawn(
+      process.execPath,
+      ["--experimental-strip-types", entry, "acp", "status", ...args],
+      {
+        env: {
+          PATH: process.env["PATH"] ?? "",
+          HOME: home,
+          XDG_CONFIG_HOME: path.join(home, "config"),
+          XDG_STATE_HOME: path.join(home, "state"),
+          MEND_URL: "http://127.0.0.1:9",
+          ...env,
+        },
+        stdio: ["ignore", "pipe", "pipe"],
+      },
+    );
+    let stdout = "";
+    child.stdout.on("data", (chunk: Buffer) => (stdout += chunk.toString()));
+    const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
+    fs.rmSync(home, { recursive: true, force: true });
+    return { code, stdout };
+  });
+
+describe("mend acp status --json", () => {
+  it.live(
+    "exits 0 with no-session for a local id this machine never recorded, asking no server",
+    () =>
+      runStatus(["mend-acp-0b6c9a52", "--json"]).pipe(
+        Effect.map(({ code, stdout }) => {
+          expect(JSON.parse(stdout)).toEqual({
+            v: 1,
+            status: "done",
+            data: { state: "no-session", acpSessionId: "mend-acp-0b6c9a52" },
+          });
+          expect(code).toBe(0);
+        }),
+      ),
+    30_000,
+  );
+
+  it.live(
+    "exits 2 with needs_input when neither a session nor a thread is named",
+    () =>
+      runStatus(["--json"]).pipe(
+        Effect.map(({ code, stdout }) => {
+          expect(JSON.parse(stdout)).toMatchObject({
+            v: 1,
+            status: "usage",
+            error: { code: "needs_input" },
+          });
+          expect(code).toBe(2);
+        }),
+      ),
+    30_000,
+  );
+
+  it.live(
+    "exits 1 with unreachable when the server does not answer",
+    () =>
+      runStatus(["11111111-2222-4333-8444-555555555555", "--json"], {
+        MEND_TOKEN: "mend-test-token-9d2e",
+      }).pipe(
+        Effect.map(({ code, stdout }) => {
+          expect(JSON.parse(stdout)).toMatchObject({
+            v: 1,
+            status: "failed",
+            error: { code: "unreachable" },
+          });
+          expect(stdout).not.toContain("mend-test-token-9d2e");
+          expect(code).toBe(1);
+        }),
+      ),
+    30_000,
   );
 });

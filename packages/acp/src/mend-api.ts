@@ -2,8 +2,6 @@ import {
   type HandoffReceived,
   type HandoffTerms,
   LaunchRequest,
-  makeMendApiClient,
-  type MendApiClient,
   type RespondAgentRequest,
   type SendSessionMessageRequest,
 } from "@mend/api-contracts";
@@ -22,43 +20,20 @@ import type {
   SessionProcess,
 } from "@mend/domain/workbench";
 import { lastPermissionMode } from "@mend/domain/workbench";
-import {
-  Context,
-  Duration,
-  Effect,
-  Layer,
-  Option,
-  Predicate,
-  Redacted,
-  Ref,
-  Schema,
-  Stream,
-} from "effect";
+import { Context, Duration, Effect, Layer, Redacted, Stream } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
-import { AcpLogin, type MendLogin } from "./settings.ts";
+import {
+  baseUrlOf,
+  makeMendCaller,
+  MendAuthRequired,
+  type MendError,
+  MendRefused,
+  MendUnreachable,
+} from "./mend-client.ts";
+import type { AcpLogin } from "./settings.ts";
 
-/** Mend says this login is not signed in, or there is no login to send. */
-export class MendAuthRequired extends Schema.TaggedError<MendAuthRequired>()("MendAuthRequired", {
-  message: Schema.String,
-}) {}
-
-/** Mend answered and refused: `message` is Mend's words, or ours when it sent none. */
-export class MendRefused extends Schema.TaggedError<MendRefused>()("MendRefused", {
-  operation: Schema.String,
-  /** The contract's tag for the refusal (`NotFound`, `ProtocolSessionNotLive`), when it had one. */
-  tag: Schema.NullOr(Schema.String),
-  message: Schema.String,
-}) {}
-
-/** Mend could not be reached, or its answer could not be read. */
-export class MendUnreachable extends Schema.TaggedError<MendUnreachable>()("MendUnreachable", {
-  operation: Schema.String,
-  message: Schema.String,
-  cause: Schema.Defect(),
-}) {}
-
-export type MendError = MendAuthRequired | MendRefused | MendUnreachable;
+export { MendAuthRequired, MendRefused, MendUnreachable, type MendError };
 
 /** What `mend acp` reads of an adopted project. */
 export type ProjectFacts = Pick<Project, "id" | "name" | "originUrl" | "defaultBranch">;
@@ -176,110 +151,10 @@ export interface MendApiShape {
 /** How long a conversation stream may say nothing before it is opened again; Mend says something every 20 s. */
 const STREAM_IDLE = Duration.seconds(45);
 
-const isTagged = (value: unknown): value is { readonly _tag: string } =>
-  Predicate.hasProperty(value, "_tag") && Predicate.isString(value._tag);
-
-const messageOf = (value: unknown): string | null =>
-  Predicate.hasProperty(value, "message") &&
-  Predicate.isString(value.message) &&
-  value.message !== ""
-    ? value.message
-    : null;
-
-const statusOf = (value: unknown): number | null => {
-  if (!Predicate.hasProperty(value, "response")) return null;
-  const response = value.response;
-  return Predicate.hasProperty(response, "status") && Predicate.isNumber(response.status)
-    ? response.status
-    : null;
-};
-
-/** One typed call's failure as one of `MendError`. */
-const failureOf =
-  (operation: string, server: string) =>
-  (error: unknown): MendError => {
-    if (!isTagged(error))
-      return new MendUnreachable({
-        operation,
-        message: `Mend at ${server} did not answer`,
-        cause: error,
-      });
-    if (error._tag === "Unauthorized" || statusOf(error) === 401)
-      return new MendAuthRequired({
-        message: messageOf(error) ?? "Mend did not accept this login",
-      });
-    if (error._tag === "HttpClientError")
-      return new MendUnreachable({
-        operation,
-        message: `Mend at ${server} did not answer · is the server up, and is MEND_URL or mend login pointing at it?`,
-        cause: error,
-      });
-    if (error._tag === "SchemaError")
-      return new MendUnreachable({
-        operation,
-        message: `Mend at ${server} answered ${operation} in a shape this mend cannot read · update mend`,
-        cause: error,
-      });
-    return new MendRefused({
-      operation,
-      tag: error._tag,
-      message: messageOf(error) ?? `${operation} was refused (${error._tag})`,
-    });
-  };
-
-const baseUrlOf = (login: MendLogin): string => login.url.replace(/\/+$/, "");
-
 const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient> = Effect.gen(
   function* () {
-    const acpLogin = yield* AcpLogin;
     const http = yield* HttpClient.HttpClient;
-    const current = yield* Ref.make<Option.Option<{ login: MendLogin; client: MendApiClient }>>(
-      Option.none(),
-    );
-
-    const signIn = (login: MendLogin) =>
-      makeMendApiClient({
-        // The contract's paths begin with /api.
-        baseUrl: baseUrlOf(login),
-        transformClient: (client) =>
-          login.token === null
-            ? client
-            : HttpClient.mapRequest(
-                client,
-                HttpClientRequest.bearerToken(Redacted.value(login.token)),
-              ),
-      }).pipe(
-        Effect.provideService(HttpClient.HttpClient, http),
-        Effect.tap((client) => Ref.set(current, Option.some({ login, client }))),
-        Effect.map((client) => ({ login, client })),
-      );
-
-    const reloadLogin = Effect.fn("MendApi.reloadLogin")(function* () {
-      // A login read again replaces the last: one that fails leaves no credential to fall back on.
-      yield* Ref.set(current, Option.none());
-      const login = yield* acpLogin.read.pipe(
-        Effect.mapError((error) => new MendAuthRequired({ message: error.message })),
-      );
-      // No token is no login, whatever the server URL says and whether it answers.
-      if (login.token === null || Redacted.value(login.token).trim() === "")
-        return yield* new MendAuthRequired({ message: "this machine has no Mend login" });
-      return yield* signIn(login);
-    });
-
-    const signedIn = Effect.flatMap(Ref.get(current), (held) =>
-      Option.isSome(held) ? Effect.succeed(held.value) : reloadLogin(),
-    );
-
-    /** One typed call, its failure as `MendError`. */
-    const call = <A>(
-      operation: string,
-      run: (client: MendApiClient) => Effect.Effect<A, unknown>,
-    ): Effect.Effect<A, MendError> =>
-      signedIn.pipe(
-        Effect.flatMap(({ client, login }) =>
-          run(client).pipe(Effect.mapError(failureOf(operation, baseUrlOf(login)))),
-        ),
-      );
+    const { reloadLogin, signedIn, call } = yield* makeMendCaller;
 
     const sessionUrl = (sessionId: SessionId) =>
       signedIn.pipe(Effect.map(({ login }) => `${baseUrlOf(login)}/sessions/${sessionId}`));
@@ -339,7 +214,7 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
       );
 
     return {
-      reloadLogin: reloadLogin().pipe(Effect.asVoid),
+      reloadLogin: Effect.asVoid(reloadLogin),
       sessionUrl,
       projects: call("projects", (client) => client.projects.list()),
       projectSessions: (projectId) =>

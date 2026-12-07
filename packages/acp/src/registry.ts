@@ -32,8 +32,14 @@ export class RegistryError extends Schema.TaggedError<RegistryError>()("Registry
   cause: Schema.Defect(),
 }) {}
 
+/** A local id: never a Mend session id, so a load can tell the two apart. */
+export const LOCAL_PREFIX = "mend-acp-";
+
 /** A local id names a file: anything else in one is refused rather than escaping the folder. */
 const SAFE_ID = /^[A-Za-z0-9._-]{1,200}$/;
+
+/** Whether `id` can name a row: a row's file is named by it, so no other id has one. */
+export const isRegistryId = (id: string): boolean => SAFE_ID.test(id) && id !== "." && id !== "..";
 
 /**
  * The server a row names, without the user name or password a login URL may carry: rows are
@@ -71,7 +77,7 @@ const make: Effect.Effect<
     });
 
   const fileOf = (localId: string) =>
-    SAFE_ID.test(localId) && localId !== "." && localId !== ".."
+    isRegistryId(localId)
       ? Effect.succeed(paths.join(directory, `${localId}.json`))
       : Effect.fail(failed("name a file")(new Error(`unsafe local id ${localId}`)));
 

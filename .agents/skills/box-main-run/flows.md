@@ -141,8 +141,8 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 6. `start-session.boat-live`, `attach-resume.attach-detach`, `attach-resume.terminal-and-web`,
    `session-shell.live-shell`, `git-access.workspace-push`, `shared-control.refuse-script`,
    `services.cli-run`, `capture-and-save.live-stop`
-7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `now-and-sessions.inbox-settle`,
-   `now-and-sessions.cli-lists`
+7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`,
+   `now-and-sessions.inbox-settle`, `now-and-sessions.cli-lists`
 8. Reads of a person's and a project's setup, in any order: `sign-in.fresh-browser`,
    `pairing-devices.mint-read`, `git-access.read`, `workspace-ssh.status`, `dotfiles.read`,
    `secret-files.cli-roundtrip`, `git-author.roundtrip`, `skills.read`,
@@ -3022,13 +3022,14 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 ### acp.chat
 
 - **Map:** acp.md `acp-initialize`, `acp-new`, `acp-first-prompt`, `acp-stream`, `acp-approval`,
-  `acp-cancel`, `acp-load`, `acp-list`, `acp-exit`; live-copy.md `live-copy-acp-folder`,
-  `live-copy-kept`, `live-copy-catch-up`
+  `acp-cancel`, `acp-load`, `acp-list`, `acp-exit`, `acp-status`; live-copy.md
+  `live-copy-acp-folder`, `live-copy-kept`, `live-copy-catch-up`
 - **Needs:** real turn (codex); CLI; a fresh `git clone` of `<p>`'s origin in `<scratch>/acp`
 - **Do:**
   `node .agents/skills/verify/scripts/acp-client.mjs --cwd <scratch>/acp --out $E/acp.chat --mend "M" --project <p>`.
   Record the session `observations.json` names in the ledger as `session`. Then
-  `M sessions --project <p>`. Restore: `M stop <id8>`.
+  `M sessions --project <p>`, and `M acp status <local id> --json` with the local id
+  `observations.json` names. Restore: `M stop <id8>`.
 - **See:** every line `seen`, none `NOT SEEN`, exit `0`: `Starting the Mend session` closed
   `completed`; an `edit` tool call with a location under `<scratch>/acp`; an `execute` tool call; at
   least one `session/request_permission` answered; the first prompt `end_turn`; the cancelled prompt
@@ -3039,12 +3040,40 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   prompt's last write (`millisecondsAfterLastWrite`), `approval-check.txt` absent; after the local
   edit, the file holds `changed by the session`, `.git/mend/kept/<time>/acp-proof.txt` holds
   `my local line` and a `mend-copy:` tool call is titled `Kept your version of acp-proof.txt`;
-  `late-proof.txt` reads `late` after the killed process's session is loaded again.
+  `late-proof.txt` reads `late` after the killed process's session is loaded again. `M acp status`
+  exits 0 with `data.state` `attached`, the same session id, `server` the box's host and no `@` in
+  any URL.
 - **Mode:** `scripted`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `packages/acp/`, `packages/local-git/src/checkout-read.ts`,
   `apps/cli/src/acp-command.ts`, `packages/agent-conversation/src/file-changes.ts`,
   `packages/local-git/src/project-match.ts`
+
+### acp.paseo-panel
+
+- **Map:** paseo.md `paseo-provider`, `paseo-agent`, `paseo-panel`, `paseo-panel-states`,
+  `paseo-refresh`; acp.md `acp-status`, `acp-harnesses`
+- **Needs:** real turn (codex); CLI; Paseo (`@getpaseo/cli` at the version
+  `integrations/paseo/paseo-plugin.json` requires) from npm in `<scratch>`, run as paseo.md "Driving
+  it with verify" says, with `M` first on its PATH; a fresh `git clone` of `<p>`'s origin in
+  `<scratch>/paseo`
+- **Do:** `paseo plugin add <checkout>/integrations/paseo` and allow it in the web UI. In Settings →
+  Plugins → Mend set Agent to Codex, then open the model picker (no reload). Start a Mend agent in
+  `<scratch>/paseo` and open its panel from the `Mend` pill before the first prompt. Send "Create
+  PASEO.md with one line, then run `ls`". While it runs and after it ends, read the panel; then
+  point the daemon's `mend` at an empty login and read it again. Restore: `M stop <id8>`,
+  `paseo plugin remove mend`, stop the daemon.
+- **See:** Mend in the provider list, labelled `Mend` with its mark; Agent offering Claude, Codex
+  and Antigravity only, and after Codex the picker listing Codex's models; the composer's chips
+  `Default model` and `Default thinking`, and Ask before acting with `Off` / `On`; the panel's
+  `No session yet` before the prompt; while the turn runs, `Running` and what the agent does; after
+  it, `Turn completed · observed`, Change `1 file · +1 −0` (or what the turn wrote), the box's host
+  under the title and "Open in Mend" linking to `/sessions/<id>`; with the empty login,
+  `Signed out of Mend` and `mend login`.
+- **Mode:** `agent`
+- **Box-only:** `real-agent-turn`
+- **Areas:** `integrations/paseo/`, `packages/acp/src/status.ts`,
+  `packages/acp/src/status-command.ts`, `packages/acp/src/status-source.ts`
 
 ### handoff.held
 
