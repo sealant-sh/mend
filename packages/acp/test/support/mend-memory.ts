@@ -1,3 +1,4 @@
+import { HandoffTerms } from "@mend/api-contracts";
 import type { ConversationEvent } from "@mend/api-contracts/conversation-events";
 import {
   AgentItemId,
@@ -18,7 +19,7 @@ import {
   HarnessModelCatalog,
   type TurnSelection,
 } from "@mend/domain/workbench";
-import { Context, Deferred, Effect, Layer, PubSub, Ref, Stream } from "effect";
+import { Context, Deferred, Effect, Layer, PubSub, Ref, type Scope, Stream } from "effect";
 
 import {
   type ConversationLaunch,
@@ -132,7 +133,7 @@ export interface MendMemoryControl {
 }
 
 export class MendMemory extends Context.Service<MendMemory, MendMemoryControl>()(
-  "@mend/acp/MendApi/Test",
+  "@mend/acp/test/MendMemory",
 ) {}
 
 const catalog = new HarnessModelCatalog({
@@ -155,7 +156,11 @@ const turnsOf = (current: State, sessionId: string) => {
   return list;
 };
 
-const makeMemory = Effect.gen(function* () {
+const makeMemory: Effect.Effect<
+  { readonly api: MendApiShape; readonly control: MendMemoryControl },
+  never,
+  Scope.Scope
+> = Effect.gen(function* () {
   const state = yield* Ref.make<State>({
     signedIn: true,
     sessions: new Map(),
@@ -345,7 +350,8 @@ const makeMemory = Effect.gen(function* () {
       ]),
     ),
     projectSessions: () => Effect.map(read, (current) => [...current.sessions.values()]),
-    handoffTerms: () => Effect.die("the memory Mend takes handoffs through handOff only"),
+    handoffTerms: () =>
+      Effect.succeed(new HandoffTerms({ bundleBytes: 64 * 1024 * 1024, fileBytes: 1024 * 1024 })),
     handOff: (projectId, harness) =>
       Effect.gen(function* () {
         yield* signedIn;

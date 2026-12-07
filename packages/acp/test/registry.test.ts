@@ -23,6 +23,7 @@ const stateDirectory = Layer.effect(
         client: null,
         mirror: true,
         threadId: null,
+        bb: false,
         stateDirectory: directory,
         version: "test",
       }),

@@ -8,7 +8,7 @@ import {
   scratchParentIssue,
 } from "@mend/local-git/handoff";
 import { checkoutProjectOf } from "@mend/local-git/project-match";
-import { Clock, Context, Effect, Layer, Schema } from "effect";
+import { Clock, Context, Deferred, Effect, Layer, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 
 import { CheckoutCapture } from "./capture.ts";
@@ -19,6 +19,9 @@ import { type AcpLogin, AcpSettings } from "./settings.ts";
 export class FolderRefused extends Schema.TaggedError<FolderRefused>()("FolderRefused", {
   message: Schema.String,
 }) {}
+
+/** The person stopped the prompt before the folder's copy reached Mend: nothing was created. */
+export class HandoffStopped extends Schema.TaggedError<HandoffStopped>()("HandoffStopped", {}) {}
 
 /** What a handoff made, and what it left in the folder. */
 export interface HandedOff extends HandoffFacts {
@@ -81,7 +84,12 @@ const make: Effect.Effect<
   const handOff = Effect.fn("FolderHandoff.handOff")(function* (
     folder: FolderProject,
     harness: string,
+    stop: Deferred.Deferred<void>,
   ) {
+    const stopped = Effect.flatMap(Deferred.isDone(stop), (done) =>
+      done ? Effect.fail(new HandoffStopped()) : Effect.void,
+    );
+    yield* stopped;
     const scratch = scratchParentIssue(os.tmpdir(), folder.checkout);
     if (scratch !== null) return yield* refuse(scratch);
     const terms = yield* mend.handoffTerms(folder.project.id);
@@ -93,12 +101,22 @@ const make: Effect.Effect<
         maxFileBytes: terms.fileBytes,
         cutAt: cutAt.toISOString(),
       })
-      .pipe(Effect.mapError((refused) => refuse(refused.message)));
+      .pipe(
+        Effect.mapError((refused) => refuse(refused.message)),
+        // A stop ends the copy where it is: its child and git are killed, its folder removed.
+        Effect.raceFirst(
+          Deferred.await(stop).pipe(Effect.andThen(Effect.fail(new HandoffStopped()))),
+        ),
+      );
     if (bundle.byteLength > terms.bundleBytes)
       return yield* refuse(
         `The folder's handoff is ${sizeOf(bundle.byteLength)}, over this server's ${sizeOf(terms.bundleBytes)} limit (MEND_BUDGET_BUNDLE_BYTES) · nothing was created`,
       );
-    const received = yield* mend.handOff(folder.project.id, harness, bundle);
+    // The last moment a stop leaves nothing behind; once the upload starts it runs to its end.
+    yield* stopped;
+    const received = yield* mend
+      .handOff(folder.project.id, harness, bundle)
+      .pipe(Effect.uninterruptible);
     return { ...received, leftOut };
   });
 
@@ -116,10 +134,12 @@ export class FolderHandoff extends Context.Service<
     readonly projectOf: (cwd: string) => Effect.Effect<FolderProject, FolderRefused | MendError>;
     /** The top of the checkout `cwd` is in; `cwd` itself when it is in none. */
     readonly rootOf: (cwd: string) => Effect.Effect<string>;
+    /** `stop` done before the upload starts: `HandoffStopped`, and nothing reaches Mend. */
     readonly handOff: (
       folder: FolderProject,
       harness: string,
-    ) => Effect.Effect<HandedOff, FolderRefused | MendError>;
+      stop: Deferred.Deferred<void>,
+    ) => Effect.Effect<HandedOff, FolderRefused | HandoffStopped | MendError>;
   }
 >()("@mend/acp/FolderHandoff") {
   static readonly layerNoDeps: Layer.Layer<

@@ -60,7 +60,7 @@ const LoginFake: Layer.Layer<AcpLogin> = Layer.succeed(
 );
 
 /** One state folder per test assembly, removed with it. */
-const settingsLayer = (threadId: string | null): Layer.Layer<AcpSettings> =>
+const settingsLayer = (threadId: string | null, bb = false): Layer.Layer<AcpSettings> =>
   Layer.effect(
     AcpSettings,
     Effect.acquireRelease(
@@ -74,6 +74,7 @@ const settingsLayer = (threadId: string | null): Layer.Layer<AcpSettings> =>
           client: "test",
           mirror: true,
           threadId,
+          bb,
           stateDirectory,
           version: "0.0.0-test",
         }),
@@ -95,6 +96,8 @@ const assembly = (settings: Layer.Layer<AcpSettings>) =>
 const Plain = assembly(settingsLayer(null));
 /** A bb thread: its `session/new` after a restart joins the session it already has. */
 const Threaded = assembly(settingsLayer("bb-thread-1"));
+/** bb itself: `BB_THREAD_ID` set, so its own instructions block is known. */
+const Bb = assembly(settingsLayer("bb-thread-2", true));
 
 const Answer = Schema.Struct({
   result: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
@@ -1040,7 +1043,7 @@ describe("mend acp", () => {
       yield* mend.setTurn(turn.id, "completed");
       yield* Fiber.join(prompting);
       expect(turn.input).toBe("Fix the test");
-    }).pipe(Effect.provide(Plain)),
+    }).pipe(Effect.provide(Bb)),
   );
 
   it.effect(

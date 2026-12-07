@@ -5175,10 +5175,17 @@ const exitOnceStopped = async (stop: () => Promise<boolean>): Promise<never> =>
  * first, as on SIGHUP, and then the CLI exits without another word. A closed pipe exits the same
  * way once a foreground session exists: its stop first, never an exit ahead of it (review 2 of
  * mend#1061). Any other stream error is not swallowed.
+ *
+ * While `mend acp` serves, stdout is its ACP connection and its own: a closed pipe ends the
+ * connection through its scope, which stops the agent's local work (a checkout copy in a child
+ * process) before the process exits. An exit here would skip that.
  */
+let acpOwnsStdout = false;
+
 const onStreamError =
   (stream: NodeJS.WriteStream) =>
   (error: NodeJS.ErrnoException): void => {
+    if (acpOwnsStdout && stream === process.stdout) return;
     // A write after the pipe closed fails again (EPIPE, or the stream is destroyed): already met.
     if (readerGone) return;
     const closedTerminal = stream.isTTY && (isTerminalGone(error.code) || error.code === "EPIPE");
@@ -6734,7 +6741,8 @@ const main = async () => {
   }
   if (command === "acp") {
     // Loaded only here: the rest of the CLI never pays for Effect's platform modules.
-    const { acpCommand } = await import("./acp-command.ts");
+    const { acpCommand, parseAcpArguments } = await import("./acp-command.ts");
+    acpOwnsStdout = parseAcpArguments(rest)._tag === "Serve";
     const outcome = await acpCommand(rest, {
       loadLogin: () => loadConfig(),
       login: () => login(loadConfig(), []),

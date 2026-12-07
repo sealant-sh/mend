@@ -255,11 +255,13 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
       );
 
     const reloadLogin = Effect.fn("MendApi.reloadLogin")(function* () {
+      // A login read again replaces the last: one that fails leaves no credential to fall back on.
+      yield* Ref.set(current, Option.none());
       const login = yield* acpLogin.read.pipe(
         Effect.mapError((error) => new MendAuthRequired({ message: error.message })),
       );
       // No token is no login, whatever the server URL says and whether it answers.
-      if (login.token === null)
+      if (login.token === null || Redacted.value(login.token).trim() === "")
         return yield* new MendAuthRequired({ message: "this machine has no Mend login" });
       return yield* signIn(login);
     });

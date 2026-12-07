@@ -454,7 +454,7 @@ export const makeBridge = (
         yield* startTool.open(prompt);
         yield* startTool.step("Copying this folder's branch, with its uncommitted files, to Mend");
         const where = yield* folder.projectOf(cwd);
-        const handed = yield* folder.handOff(where, init.harness).pipe(Effect.uninterruptible);
+        const handed = yield* folder.handOff(where, init.harness, prompt.cancelled);
         const session: Attached = {
           sessionId: handed.sessionId,
           worktreeId: handed.worktreeId,
@@ -497,7 +497,13 @@ export const makeBridge = (
     const dispatch = (prompt: Active, text: string) =>
       Effect.gen(function* () {
         if (prompt.cancelRequested) return null;
-        if (attached === null) yield* handOff(prompt);
+        if (attached === null) {
+          const handedOff = yield* handOff(prompt).pipe(
+            Effect.as(true),
+            Effect.catchTag("HandoffStopped", () => Effect.succeed(false)),
+          );
+          if (!handedOff) return yield* stoppedShort(prompt);
+        }
         const session = attached;
         if (session === null)
           return yield* new RpcFailure({ code: RpcCode.internalError, message: "No session" });
@@ -584,7 +590,7 @@ export const makeBridge = (
           code: RpcCode.invalidRequest,
           message: "A prompt is already running in this session",
         });
-      const text = promptTextOf(blocks, yield* rootOfCwd);
+      const text = promptTextOf(blocks, yield* rootOfCwd, deps.settings.bb);
       if ("refused" in text) return yield* invalidParams(text.refused);
       const current: Active = {
         turnId: null,

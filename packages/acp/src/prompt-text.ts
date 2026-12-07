@@ -19,29 +19,40 @@ const nameOf = (uri: string, folder: string): string => {
 };
 
 /**
- * A tool's own instructions to its agent, framed as bb frames them: a text block of its own,
- * `<system_instructions>`, a newline, the instructions, a newline, `</system_instructions>`
- * (bb's `buildPromptContentBlocks`, provider-bridge-acp/src/bridge/bridge.ts). They describe the
- * person's machine — the tool's CLI, its skills on disk — and nothing of it is in the workspace.
+ * bb's own instructions to its agent, exactly as bb sends them: the prompt's first block, a text
+ * block of its own, `<system_instructions>`, a newline, the instructions, a newline,
+ * `</system_instructions>`, with the person's text in the blocks after it (bb's
+ * `buildPromptContentBlocks`, provider-bridge-acp/src/bridge/bridge.ts). They describe the
+ * person's machine (bb's CLI, its skills on disk) and nothing of it is in the workspace. Anything
+ * short of all of that is the person's own text.
  */
-const isToolInstructions = (text: string): boolean =>
-  text.startsWith("<system_instructions>\n") && text.endsWith("\n</system_instructions>");
+const isBbInstructions = (blocks: ReadonlyArray<PromptBlock>, index: number): boolean => {
+  const block = blocks[index];
+  return (
+    index === 0 &&
+    block?.type === "text" &&
+    block.text.startsWith("<system_instructions>\n") &&
+    block.text.endsWith("\n</system_instructions>") &&
+    blocks.slice(1).some((later) => later.type === "text")
+  );
+};
 
 /**
- * A prompt's blocks as the turn's input: a tool's own instructions left out (they never reach a
- * Mend session), other text as it is, a file the tool linked as its path
+ * A prompt's blocks as the turn's input: bb's own instructions left out when the tool is bb (they
+ * never reach a Mend session), other text as it is, a file the tool linked as its path
  * relative to the folder, and a file the tool embedded as that path with its text. Null when the
  * prompt holds something a Mend session cannot take (an image, audio), with why.
  */
 export const promptTextOf = (
   blocks: ReadonlyArray<PromptBlock>,
   folder: string,
+  bb: boolean,
 ): { readonly text: string } | { readonly refused: string } => {
   const parts: Array<string> = [];
-  for (const block of blocks) {
+  for (const [index, block] of blocks.entries()) {
     switch (block.type) {
       case "text":
-        if (!isToolInstructions(block.text)) parts.push(block.text);
+        if (!(bb && isBbInstructions(blocks, index))) parts.push(block.text);
         break;
       case "resource_link":
         parts.push(`\`${nameOf(block.uri, folder)}\``);

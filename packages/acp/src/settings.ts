@@ -34,6 +34,8 @@ export interface AcpSettingsShape {
   readonly mirror: boolean;
   /** The tool's own thread id (`BB_THREAD_ID`, `PASEO_AGENT_ID`), when it passed one. */
   readonly threadId: string | null;
+  /** The tool is bb (`--client bb`, or bb's `BB_THREAD_ID` set): it adds its own instructions. */
+  readonly bb: boolean;
   /** Where the registry lives: `$XDG_STATE_HOME/mend/acp`. */
   readonly stateDirectory: string;
   /** This `mend`'s version, for `initialize`'s `agentInfo`. */

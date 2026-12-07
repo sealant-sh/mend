@@ -3,7 +3,10 @@ import { Effect, Layer, Redacted, Ref } from "effect";
 import { HttpClient, HttpClientError, HttpClientResponse } from "effect/http";
 
 import { MendApi } from "../src/mend-api.ts";
-import { AcpLogin } from "../src/settings.ts";
+import { AcpLogin, LoginUnreadable } from "../src/settings.ts";
+
+/** Whether the person is signed in, for a login that changes under a running agent. */
+const signedIn = Ref.makeUnsafe(true);
 
 /** What a stubbed Mend answers each path with: a status and a JSON body, or no answer at all. */
 type Answer = { readonly status: number; readonly body: unknown } | "unreachable";
@@ -127,6 +130,69 @@ describe("MendApi", () => {
                 }),
               ),
               stubbedMend(() => "unreachable"),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("drops the old credential when signing in again fails", () =>
+    Effect.gen(function* () {
+      yield* Ref.set(recorded, []);
+      const mend = yield* MendApi;
+      yield* mend.projects.pipe(Effect.ignore);
+      expect(yield* Ref.get(recorded)).toHaveLength(1);
+      // The person signs out; the tool asks to authenticate again, and it fails.
+      yield* Ref.set(signedIn, false);
+      expect(yield* mend.reloadLogin.pipe(Effect.flip)).toMatchObject({ _tag: "MendAuthRequired" });
+      expect(yield* mend.projects.pipe(Effect.flip)).toMatchObject({ _tag: "MendAuthRequired" });
+      // Nothing went out with the old token after the failed sign-in.
+      expect(yield* Ref.get(recorded)).toHaveLength(1);
+    }).pipe(
+      Effect.provide(
+        MendApi.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                AcpLogin,
+                AcpLogin.of({
+                  read: Effect.flatMap(Ref.get(signedIn), (yes) =>
+                    yes
+                      ? Effect.succeed({
+                          url: "http://mend.test",
+                          token: Redacted.make("old-token"),
+                        })
+                      : Effect.fail(new LoginUnreadable({ message: "signed out" })),
+                  ),
+                }),
+              ),
+              stubbedMend(() => ({ status: 200, body: [project] })),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("reads an empty token as signed out", () =>
+    Effect.gen(function* () {
+      yield* Ref.set(recorded, []);
+      const mend = yield* MendApi;
+      expect(yield* mend.projects.pipe(Effect.flip)).toMatchObject({ _tag: "MendAuthRequired" });
+      expect(yield* Ref.get(recorded)).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        MendApi.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                AcpLogin,
+                AcpLogin.of({
+                  read: Effect.succeed({ url: "http://mend.test", token: Redacted.make("  ") }),
+                }),
+              ),
+              stubbedMend(() => ({ status: 200, body: [project] })),
             ),
           ),
         ),

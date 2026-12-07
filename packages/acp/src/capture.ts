@@ -4,7 +4,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import { captureCheckout, type LeftOut, machineName } from "@mend/local-git/handoff";
-import { Context, Effect, Layer, Schema } from "effect";
+import { Context, Duration, Effect, Layer, Option, Schema } from "effect";
 
 /** A copy of the checkout Mend could not make, in words for the tool. */
 export class CaptureRefused extends Schema.TaggedError<CaptureRefused>()("CaptureRefused", {
@@ -136,6 +136,9 @@ const withScratch =
       }),
     );
 
+/** How long a stopped capture has to end after SIGTERM, and again after SIGKILL. */
+export const KILL_AFTER = Duration.seconds(2);
+
 /** Run `command` with `input` on stdin; its stdout once it exits. Interrupting kills its group. */
 const runChild = (command: ReadonlyArray<string>, input: string) =>
   Effect.callback<string, CaptureRefused>((resume) => {
@@ -161,13 +164,23 @@ const runChild = (command: ReadonlyArray<string>, input: string) =>
       ),
     );
     child.stdin.end(input);
-    return Effect.sync(() => {
-      if (child.exitCode !== null || child.pid === undefined) return;
+    const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
+    const signal = (name: NodeJS.Signals) => {
+      if (child.pid === undefined) return;
       try {
-        process.kill(-child.pid, "SIGTERM");
+        process.kill(-child.pid, name);
       } catch {
-        child.kill("SIGTERM");
+        child.kill(name);
       }
+    };
+    const exit = Effect.promise(() => exited).pipe(Effect.timeoutOption(KILL_AFTER));
+    // A stop ends the child and its git, and waits for them: SIGTERM, then SIGKILL if they stay.
+    return Effect.gen(function* () {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      signal("SIGTERM");
+      if (Option.isSome(yield* exit)) return;
+      signal("SIGKILL");
+      yield* exit;
     });
   });
 

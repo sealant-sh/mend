@@ -32,7 +32,7 @@ export interface TestClientShape {
 }
 
 export class TestClient extends Context.Service<TestClient, TestClientShape>()(
-  "@mend/acp/AcpWire/Test",
+  "@mend/acp/test/TestClient",
 ) {}
 
 const encoder = new TextEncoder();

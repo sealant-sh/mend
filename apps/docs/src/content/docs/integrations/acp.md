@@ -68,9 +68,10 @@ kept with each session so the tool's plugins can find it.
   session's workspace and takes the prompt as its first turn. While the workspace comes up, the
   thread shows one tool call, "Starting the Mend session", with each step.
 - **Later prompts** are turns of their own; they never steer a turn someone else started.
-- **The tool's own instructions and skills stay on your machine.** What a tool adds to a prompt for
-  its own agents (bb's instructions about its CLI and skills) describes your machine, not the
-  session's workspace, so it never reaches the session: the turn holds what you typed.
+- **bb's own instructions and skills stay on your machine.** The block bb puts before your first
+  prompt, about its CLI and its skills, describes your machine, not the session's workspace, so it
+  never reaches the session: the turn holds what you typed. Text you write yourself always goes
+  through as it is.
 - **What streams back.** Replies and reasoning as the tool's own messages; each command as a tool
   call with its output; each edit as a diff, with the path under your folder. A page, a proof or a
   screen shows as a link to the session in Mend.

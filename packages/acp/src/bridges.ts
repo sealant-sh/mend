@@ -83,6 +83,8 @@ const make: Effect.Effect<
   /** A bridge in a scope of its own, so one that never attached goes without a trace. */
   const build = (localId: string, cwd: string, harness: string, createdAt: string) =>
     Effect.gen(function* () {
+      // Read before the scope is made: a login that cannot be read leaves no scope open.
+      const here = yield* server;
       const own = yield* Scope.fork(scope);
       const bridge = yield* makeBridge(
         {
@@ -91,7 +93,7 @@ const make: Effect.Effect<
           folder,
           registry,
           settings,
-          server: yield* server,
+          server: here,
           catalogOf,
           signal: (signal) => PubSub.publish(signals, signal).pipe(Effect.asVoid),
           newId: Effect.sync(() => crypto.randomUUID()),

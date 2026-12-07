@@ -122,7 +122,11 @@ export const loginOf = (boundary: AcpBoundary): Layer.Layer<AcpLogin> =>
           const config = boundary.loadLogin();
           return {
             url: config.url,
-            token: config.token === null ? null : Redacted.make(config.token),
+            // An empty token is no token: it signs nothing in.
+            token:
+              config.token === null || config.token.trim() === ""
+                ? null
+                : Redacted.make(config.token),
           };
         },
         catch: (error) =>
@@ -198,6 +202,7 @@ const serve = (
     client: options.client,
     mirror: options.mirror,
     threadId: toolThreadOf(),
+    bb: options.client === "bb" || (process.env["BB_THREAD_ID"] ?? "") !== "",
     stateDirectory: acpStateDirectory(),
     version: boundary.version,
   };
@@ -252,6 +257,7 @@ const sessions = (
           client: null,
           mirror: true,
           threadId: null,
+          bb: false,
           stateDirectory: acpStateDirectory(),
           version: boundary.version,
         }),

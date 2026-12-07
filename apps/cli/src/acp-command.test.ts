@@ -1,3 +1,7 @@
+import { spawn } from "node:child_process";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
 import { fileURLToPath } from "node:url";
 
 import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
@@ -9,7 +13,7 @@ import { Effect, Layer, Sink, Stream } from "effect";
 import { HttpClient } from "effect/http";
 import * as Stdio from "effect/Stdio";
 
-import { acpProcessLayer } from "./acp-command.ts";
+import { acpProcessLayer, loginOf } from "./acp-command.ts";
 
 const world = handoffWorlds();
 
@@ -38,6 +42,7 @@ describe("acpProcessLayer", () => {
             client: null,
             mirror: true,
             threadId: null,
+            bb: false,
             stateDirectory: "/nonexistent/mend-acp-state",
             version: "0.0.0-test",
           },
@@ -96,5 +101,64 @@ describe("mend acp capture-checkout", () => {
         expect(here.ticks).toBe(0);
       }),
     30_000,
+  );
+});
+
+describe("mend acp on a closed stdout", () => {
+  it.live(
+    "ends the connection through its own scope, saying so on stderr, and exits 0",
+    () =>
+      Effect.promise(async () => {
+        const home = fs.mkdtempSync(path.join(os.tmpdir(), "mend-acp-epipe-"));
+        const entry = fileURLToPath(new URL("./main.ts", import.meta.url));
+        const child = spawn(
+          process.execPath,
+          ["--experimental-strip-types", entry, "acp", "--with", "codex"],
+          {
+            env: {
+              PATH: process.env["PATH"] ?? "",
+              HOME: home,
+              XDG_CONFIG_HOME: path.join(home, "config"),
+              XDG_STATE_HOME: path.join(home, "state"),
+              MEND_URL: "http://127.0.0.1:9",
+            },
+            stdio: ["pipe", "pipe", "pipe"],
+          },
+        );
+        let stderr = "";
+        child.stderr.on("data", (chunk: Buffer) => (stderr += chunk.toString()));
+        // The tool stops reading: its end of the pipe is gone before the agent writes.
+        child.stdout.destroy();
+        child.stdin.write(
+          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: 1 } })}\n`,
+        );
+        const code = await new Promise<number | null>((resolve) => child.once("close", resolve));
+        fs.rmSync(home, { recursive: true, force: true });
+        return { code, stderr };
+      }).pipe(
+        Effect.map(({ code, stderr }) => {
+          expect(stderr).toContain("mend acp could not write to stdout");
+          expect(code).toBe(0);
+        }),
+      ),
+    30_000,
+  );
+});
+
+describe("loginOf", () => {
+  it.effect("reads an empty token as no token", () =>
+    Effect.gen(function* () {
+      const login = yield* AcpLogin;
+      const read = yield* login.read;
+      expect(read.token).toBeNull();
+    }).pipe(
+      Effect.provide(
+        loginOf({
+          loadLogin: () => ({ url: "http://mend.test", token: "" }),
+          login: () => Promise.resolve(),
+          version: "0.0.0-test",
+        }),
+      ),
+    ),
   );
 });
