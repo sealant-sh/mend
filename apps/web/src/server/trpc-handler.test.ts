@@ -62,6 +62,14 @@ const request = (headers: Record<string, string>, path = "git.initKey", method =
     ...(method === "POST" ? { body: JSON.stringify({ json: null }) } : {}),
   });
 
+/** A `sessions.detail` call, one of the embed page's own (docs/adr/0031). */
+const detail = (headers: Record<string, string>) =>
+  new Request("http://internal-web.invalid/trpc/sessions.detail", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ json: { id: "session-1" } }),
+  });
+
 describe("tRPC source-request trust and API forwarding", () => {
   let api: Awaited<ReturnType<typeof startApi>>;
   beforeEach(async () => {
@@ -187,12 +195,6 @@ describe("tRPC source-request trust and API forwarding", () => {
   // person's own cookie rides along with the frame's requests. It must never stand in for the grant.
   describe("a request made with an embed grant", () => {
     const grant = `Bearer meg_${"A".repeat(43)}`;
-    const detail = (headers: Record<string, string>) =>
-      new Request("http://internal-web.invalid/trpc/sessions.detail", {
-        method: "POST",
-        headers: { "content-type": "application/json", ...headers },
-        body: JSON.stringify({ json: { id: "session-1" } }),
-      });
 
     it("reaches the API with the grant alone, the cookie dropped", async () => {
       const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });

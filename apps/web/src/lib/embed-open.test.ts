@@ -1,3 +1,5 @@
+import { runInNewContext } from "node:vm";
+
 import { EmbedGrant, OrganizationView } from "@mend/api-contracts";
 import { OrganizationId, SessionId } from "@mend/domain";
 import { Organization } from "@mend/domain/workbench";
@@ -48,7 +50,7 @@ const grantBody = Schema.encodeSync(Schema.toCodecJson(EmbedGrant))(
 const mend = (answers: { readonly frame?: number; readonly redeem?: number }) => {
   const sent: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
   const fetch: typeof globalThis.fetch = (input, init) => {
-    const url = typeof input === "string" ? input : input.toString();
+    const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
     sent.push({ url, init });
     const status = url.endsWith("/redeem") ? (answers.redeem ?? 200) : (answers.frame ?? 200);
     const body = url.endsWith("/redeem") ? grantBody : { frameOrigin: FRAME };
@@ -82,7 +84,8 @@ describe("opening the embed page", () => {
     const trade = on.sent[1];
     expect(trade?.init?.credentials).toBe("omit");
     expect(trade?.init?.referrerPolicy).toBe("no-referrer");
-    expect(JSON.parse(String(trade?.init?.body))).toEqual({ embedId: ID, link: LINK });
+    const body = trade?.init?.body;
+    expect(typeof body === "string" ? JSON.parse(body) : null).toEqual({ embedId: ID, link: LINK });
     expect(trade?.url).not.toContain(LINK);
   });
 
@@ -158,12 +161,12 @@ const run = (href: string) => {
       Object.defineProperty(target === scope ? scope : target, key, descriptor),
   };
   // The script as the page runs it, with `window` and its globals in its scope.
-  new Function("window", "location", "history", "Object", EMBED_LINK_SCRIPT)(
-    scope,
+  runInNewContext(EMBED_LINK_SCRIPT, {
+    window: scope,
     location,
     history,
-    { ...Object, ...objectWithDefine },
-  );
+    Object: { ...Object, ...objectWithDefine },
+  });
   return { scope, replaced };
 };
 

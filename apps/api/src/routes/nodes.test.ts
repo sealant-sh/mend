@@ -9,6 +9,7 @@ import {
   ComputePlacementRepo,
   type NewAuditEvent,
   OrganizationMembersRepo,
+  SessionEmbedsRepo,
   UserEvents,
 } from "@mend/db";
 import { OrganizationId } from "@mend/domain";
@@ -217,7 +218,7 @@ describe("NodesHandlers", () => {
     const api = HttpApi.make("mend").add(nodesGroup).prefix("/api");
     const layer = HttpApiBuilder.layer(api).pipe(
       Layer.provide(NodesHandlers),
-      Layer.provide(AuthMiddlewareLayer),
+      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(SessionEmbedsRepo.layerMemory))),
       Layer.provide(RemovalFenceLayer),
       Layer.provideMerge(
         Layer.mergeAll(
