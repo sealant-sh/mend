@@ -20,7 +20,9 @@ import {
   UserFacts,
   UsersRepo,
   type NewAuditEvent,
-  type OrganizationMembership, SessionEmbedsRepo } from "@mend/db";
+  type OrganizationMembership,
+  SessionEmbedsRepo,
+} from "@mend/db";
 import {
   defaultSettings,
   InvitationId,
@@ -404,7 +406,12 @@ const dependencies = Layer.mergeAll(
 const api = HttpApi.make("mend").add(organizationGroup).add(invitationsGroup).prefix("/api");
 const apiLayer = HttpApiBuilder.layer(api).pipe(
   Layer.provide(Layer.mergeAll(OrganizationHandlers, InvitationsHandlers)),
-  Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
+  Layer.provide(
+    AuthMiddlewareLayer.pipe(
+      Layer.provide(authLayer),
+      Layer.provide(SessionEmbedsRepo.layerMemory),
+    ),
+  ),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),
 );

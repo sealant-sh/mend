@@ -241,7 +241,9 @@ import {
   Redacted,
   Schema,
   Scope,
-  Stream, ConfigProvider } from "effect";
+  Stream,
+  ConfigProvider,
+} from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 
 import { ProjectAccess } from "../../src/access.ts";
@@ -258,6 +260,7 @@ import {
   type ConnectionKind,
 } from "../../src/connections.ts";
 import { ConversationImport } from "../../src/conversation-import.ts";
+import { EmbedWatch } from "../../src/embed-watch.ts";
 import { errorBoundary, type ErrorDetail } from "../../src/error-boundary.ts";
 import { ExposureConfig, type ExposureOutcome } from "../../src/exposure.ts";
 import { GithubIdentity } from "../../src/github-identity.ts";
@@ -286,7 +289,6 @@ import { TerminalProjects, UrlBearers } from "../../src/routes/upgrade-tickets.t
 import { CheckpointRequestLimit } from "../../src/routes/workbench.ts";
 import { RawReadStallLimit } from "../../src/routes/worktrees.ts";
 import { ScreenRtc } from "../../src/screen-rtc.ts";
-import { EmbedWatch } from "../../src/embed-watch.ts";
 import { ScreenWatch } from "../../src/screen-watch.ts";
 import { DopplerApi } from "../../src/services/doppler.ts";
 import { GithubApi } from "../../src/services/github-api.ts";

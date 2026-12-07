@@ -42,9 +42,9 @@ An access key is a row in the same store as paired-device tokens (`device_tokens
 `kind = 'access_key'`, the `organization_id` it acts in and an optional `expires_at`. A request it
 proves carries the credential `key:<id>`, beside `session:<id>` for a sign-in and `device:<id>` for
 a paired device. Upgrade tickets, preview grants and screen watches bind to it as they bind to a
-device, and `credentialStanding` refuses them once the key is revoked or expired.
-Since [ADR 0031](0031-a-session-page-in-another-tools-frame.md) an embed grant binds to it the same
-way: a grant a key minted acts as that key, narrowed to one session, and ends with it.
+device, and `credentialStanding` refuses them once the key is revoked or expired. Since
+[ADR 0031](0031-a-session-page-in-another-tools-frame.md) an embed grant binds to it the same way: a
+grant a key minted acts as that key, narrowed to one session, and ends with it.
 
 We considered three shapes:
 

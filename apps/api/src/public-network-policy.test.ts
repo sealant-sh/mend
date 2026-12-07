@@ -29,7 +29,9 @@ import {
   ConversationItemsRepo,
   ConversationRequestsRepo,
   ConversationTerminalTurnsRepo,
-  ConversationProtocolStateRepo, SessionEmbedsRepo } from "@mend/db";
+  ConversationProtocolStateRepo,
+  SessionEmbedsRepo,
+} from "@mend/db";
 import { makePublicNetwork, PublicOrigin } from "@mend/network";
 import { SealantEnv } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";

@@ -95,7 +95,12 @@ const world = () => {
   ) {
     const apiLayer = HttpApiBuilder.layer(AccountsApi).pipe(
       Layer.provide(AccountsHandlers),
-      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
+      Layer.provide(
+        AuthMiddlewareLayer.pipe(
+          Layer.provide(authLayer),
+          Layer.provide(SessionEmbedsRepo.layerMemory),
+        ),
+      ),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),
     );

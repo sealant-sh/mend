@@ -16,7 +16,9 @@ import {
   type TicketCredential,
   UpgradeTicketsRepo,
   type BusSignal,
-  EventBus, SessionEmbedsRepo } from "@mend/db";
+  EventBus,
+  SessionEmbedsRepo,
+} from "@mend/db";
 import { ScreenId, SealantWorkspaceId, SessionProcessId, ViewerConnectionId } from "@mend/domain";
 import { DisplayNumber } from "@mend/domain/workbench";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";

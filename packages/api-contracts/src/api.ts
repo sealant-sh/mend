@@ -51,6 +51,7 @@ import { resourcesGroup } from "./resources.ts";
 import { savedLayoutsGroup } from "./saved-layouts.ts";
 import { screensGroup } from "./screens.ts";
 import { secretFilesGroup } from "./secret-files.ts";
+import { sessionEmbedExchangeGroup, sessionEmbedsGroup } from "./session-embeds.ts";
 import { sessionStartsGroup } from "./session-starts.ts";
 import { sessionsGroup } from "./sessions.ts";
 import { settingsGroup, dotfilesGroup } from "./settings.ts";
@@ -63,7 +64,6 @@ import {
   sealantGroup,
   workspaceSshGroup,
 } from "./system.ts";
-import { sessionEmbedExchangeGroup, sessionEmbedsGroup } from "./session-embeds.ts";
 import { upgradeTicketExchangeGroup, upgradeTicketsGroup } from "./upgrade-tickets.ts";
 import { RemovalFence } from "./workbench-views.ts";
 import { worktreesGroup } from "./worktrees.ts";

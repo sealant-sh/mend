@@ -4,12 +4,7 @@ import { makePublicNetwork, PublicOrigin } from "@mend/network";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
-import {
-  embedRefusal,
-  embedRequestId,
-  frameOriginOfAnswer,
-  isFrameLoad,
-} from "./embed-front.ts";
+import { embedRefusal, embedRequestId, frameOriginOfAnswer, isFrameLoad } from "./embed-front.ts";
 import { securityHeaders } from "./security-headers.ts";
 
 /** The session page another tool frames (docs/adr/0031): the front's decisions and headers. */

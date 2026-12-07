@@ -12,7 +12,9 @@ import {
   migrations,
   NotificationSettingsRepo,
   PushDevicesRepo,
-  MendDB, SessionEmbedsRepo } from "@mend/db";
+  MendDB,
+  SessionEmbedsRepo,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { pushTargets } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";

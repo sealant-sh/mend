@@ -187,11 +187,7 @@ export const requestBudgets = (input: {
           }
         }
         if (isEmbedRedeem(request.method, pathname)) {
-          const wait = budgets.embedRedeems.take(
-            address,
-            limits.addressEmbedRedeemsPerMinute,
-            at,
-          );
+          const wait = budgets.embedRedeems.take(address, limits.addressEmbedRedeemsPerMinute, at);
           if (wait !== null) {
             return budgetRefusal(
               429,

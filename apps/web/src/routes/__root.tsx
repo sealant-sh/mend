@@ -52,11 +52,7 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
       { name: "robots", content: "noindex" },
     ],
     // The embed page's link is taken from the address first, before anything else runs.
-    scripts: [
-      { children: EMBED_LINK_SCRIPT },
-      { children: THEME_SCRIPT },
-      ...telemetryScripts(),
-    ],
+    scripts: [{ children: EMBED_LINK_SCRIPT }, { children: THEME_SCRIPT }, ...telemetryScripts()],
   }),
   // The document is the shell, so the default pending, error and not-found screens render inside
   // it even when the root route itself is what failed.

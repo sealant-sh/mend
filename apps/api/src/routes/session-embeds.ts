@@ -10,12 +10,7 @@ import {
   MendApi,
   NotFound,
 } from "@mend/api-contracts";
-import {
-  AuditEventsRepo,
-  CurrentAccessKey,
-  isTicketCredential,
-  SessionEmbedsRepo,
-} from "@mend/db";
+import { AuditEventsRepo, CurrentAccessKey, isTicketCredential, SessionEmbedsRepo } from "@mend/db";
 import { embedFrameOrigin, NetworkConfig } from "@mend/network";
 import { Clock, Effect, Layer, Redacted } from "effect";
 import { HttpServerRequest } from "effect/http";
@@ -154,7 +149,9 @@ export const SessionEmbedExchangeHandlers = HttpApiBuilder.group(
               },
             })
             .pipe(Effect.provideService(CurrentAccessKey, accessKeyIdOf(scope.credential) ?? null));
-          const caller = yield* (yield* SessionEmbedsRepo).resolve(redeemed.grant).pipe(Effect.orDie);
+          const caller = yield* (yield* SessionEmbedsRepo)
+            .resolve(redeemed.grant)
+            .pipe(Effect.orDie);
           if (caller === null) return yield* new EmbedLinkRefused();
           const viewer = yield* currentOrganizationView.pipe(
             Effect.provideService(CurrentUser, {

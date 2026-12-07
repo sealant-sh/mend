@@ -56,7 +56,9 @@ import {
   UsersRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
-  EventPublisher, SessionEmbedsRepo } from "@mend/db";
+  EventPublisher,
+  SessionEmbedsRepo,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from "@mend/domain";
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";

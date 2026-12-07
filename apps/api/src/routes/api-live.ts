@@ -115,10 +115,10 @@ import { ResourcesHandlers } from "./resources.ts";
 import { SavedLayoutsHandlers } from "./saved-layouts.ts";
 import { ScreensHandlers } from "./screens.ts";
 import { SecretFilesHandlers } from "./secret-files.ts";
+import { SessionEmbedExchangeHandlers, SessionEmbedsHandlers } from "./session-embeds.ts";
 import { SessionStartsHandlers } from "./session-starts.ts";
 import { SkillsHandlers } from "./skills.ts";
 import { SlackHandlers } from "./slack.ts";
-import { SessionEmbedExchangeHandlers, SessionEmbedsHandlers } from "./session-embeds.ts";
 import { UpgradeTicketExchangeHandlers, UpgradeTicketsHandlers } from "./upgrade-tickets.ts";
 import {
   DotfilesHandlers,
@@ -172,10 +172,7 @@ const AuthenticationLayer = Layer.effect(AuthMiddleware)(
               credential: caller.scope.credential,
             }),
             Effect.provideService(SealantPrincipal, { kind: "user", userId: caller.user.id }),
-            Effect.provideService(
-              CurrentAccessKey,
-              accessKeyIdOf(caller.scope.credential) ?? null,
-            ),
+            Effect.provideService(CurrentAccessKey, accessKeyIdOf(caller.scope.credential) ?? null),
             Effect.provideService(CurrentEmbed, caller.scope),
           );
         }

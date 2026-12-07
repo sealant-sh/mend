@@ -74,7 +74,12 @@ const call = Effect.fn(function* (
   );
   const apiLayer = HttpApiBuilder.layer(GitKeysApi).pipe(
     Layer.provide(GitKeysHandlers),
-    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
+    Layer.provide(
+      AuthMiddlewareLayer.pipe(
+        Layer.provide(authLayer),
+        Layer.provide(SessionEmbedsRepo.layerMemory),
+      ),
+    ),
     Layer.provide(HttpServer.layerServices),
     Layer.provide(RemovalFenceLayer),
   );

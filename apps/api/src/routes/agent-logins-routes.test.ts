@@ -87,7 +87,12 @@ const world = () => {
   const call = Effect.fn(function* (as: string, method: "GET" | "PUT", body?: unknown) {
     const apiLayer = HttpApiBuilder.layer(AccountsApi).pipe(
       Layer.provide(AccountsHandlers),
-      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
+      Layer.provide(
+        AuthMiddlewareLayer.pipe(
+          Layer.provide(authLayer),
+          Layer.provide(SessionEmbedsRepo.layerMemory),
+        ),
+      ),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),
     );

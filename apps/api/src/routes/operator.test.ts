@@ -10,7 +10,9 @@ import {
   UserFacts,
   UsersRepo,
   type NewAuditEvent,
-  OrganizationSettingsRepo, SessionEmbedsRepo } from "@mend/db";
+  OrganizationSettingsRepo,
+  SessionEmbedsRepo,
+} from "@mend/db";
 import {
   defaultWorkspaceImage,
   InvitationId,
@@ -206,7 +208,12 @@ const operatorOnly = Layer.mock(ProjectAccess, {
 const api = HttpApi.make("mend").add(operatorGroup).prefix("/api");
 const apiLayer = HttpApiBuilder.layer(api).pipe(
   Layer.provide(OperatorHandlers),
-  Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
+  Layer.provide(
+    AuthMiddlewareLayer.pipe(
+      Layer.provide(authLayer),
+      Layer.provide(SessionEmbedsRepo.layerMemory),
+    ),
+  ),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),
 );

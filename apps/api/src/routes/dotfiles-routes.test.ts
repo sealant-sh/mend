@@ -11,7 +11,9 @@ import {
   InstanceRolesRepo,
   ProjectsRepo,
   UserDotfilesRepo,
-  UserGitAccessRepo, SessionEmbedsRepo } from "@mend/db";
+  UserGitAccessRepo,
+  SessionEmbedsRepo,
+} from "@mend/db";
 import type { DotfilesRepository } from "@mend/domain";
 import {
   DotfilesCloner,
@@ -232,7 +234,12 @@ const putRepository = Effect.fn(function* (
   );
   const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
     Layer.provide(DotfilesHandlers),
-    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
+    Layer.provide(
+      AuthMiddlewareLayer.pipe(
+        Layer.provide(authLayer),
+        Layer.provide(SessionEmbedsRepo.layerMemory),
+      ),
+    ),
     Layer.provide(HttpServer.layerServices),
     Layer.provide(RemovalFenceLayer),
   );
@@ -413,7 +420,12 @@ describe("PUT /api/dotfiles/start-after-install (docs/adr/0016, decision 11)", (
         );
         const apiLayer = HttpApiBuilder.layer(DotfilesApi).pipe(
           Layer.provide(DotfilesHandlers),
-          Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
+          Layer.provide(
+            AuthMiddlewareLayer.pipe(
+              Layer.provide(authLayer),
+              Layer.provide(SessionEmbedsRepo.layerMemory),
+            ),
+          ),
           Layer.provide(HttpServer.layerServices),
           Layer.provide(RemovalFenceLayer),
         );

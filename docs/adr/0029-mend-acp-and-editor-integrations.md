@@ -275,8 +275,8 @@ refuses frames from other sites; there the tab offers to open the page in the br
 replaces this paragraph. In short: the tab asks `mend embed` for a one-use link to one session,
 bound to the tab's own origin, and the page trades it for a grant held in memory that acts as the
 CLI's credential narrowed to that session. Only that origin may frame it. It shows the change and
-its review, and the previews and Services with their status; the preview itself and landing open
-in the browser. bb on https cannot frame a Mend served over plain http.
+its review, and the previews and Services with their status; the preview itself and landing open in
+the browser. bb on https cannot frame a Mend served over plain http.
 
 **Paseo (SLNT-1598).** A plugin, `integrations/paseo`. It registers Mend with
 `runAcpProvider({ id: "mend", label: "Mend", command: ["mend", "acp", "--client", "paseo"] })`.

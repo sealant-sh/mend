@@ -33,7 +33,9 @@ import {
   UsersRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
-  EventBus, SessionEmbedsRepo } from "@mend/db";
+  EventBus,
+  SessionEmbedsRepo,
+} from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, PreviewId, PreviewLabel } from "@mend/domain";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";

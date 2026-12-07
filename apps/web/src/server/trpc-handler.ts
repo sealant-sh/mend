@@ -9,7 +9,6 @@ import {
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 
 import { EMBED_GRANT_PREFIX } from "./embed-procedures.ts";
-
 import { appRouter } from "./routers/index.ts";
 
 /**
