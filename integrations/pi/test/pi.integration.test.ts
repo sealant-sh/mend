@@ -3,6 +3,7 @@
  * runs on this machine, and what of pi's own session changes because the extension is installed.
  */
 import { existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import * as path from "node:path";
 
 import { afterEach, describe, expect, it } from "vitest";
 
@@ -101,6 +102,33 @@ describe("a Mend call in pi", () => {
   });
 });
 
+describe("what pi keeps of a Mend turn", () => {
+  it("never holds a URL's password or a Mend token, in a command, diff, link, word or error", async () => {
+    const made = world();
+    const sessions = path.join(made.root, "sessions");
+    const running = pi(made, {
+      extensions: [EXTENSION],
+      args: ["--model", "mend/default"],
+      sessionDir: sessions,
+    });
+    const records = await running.run("show the secrets turn");
+    expect(toolEnds(records)).toEqual(["mend_bash", "mend_edit", "mend_tool"]);
+    const refused = await running.run("refuse-secret now");
+    expect(JSON.stringify(refused)).toContain("host.example/ refused: key mak_[redacted]");
+    running.child.stdin.end();
+    await running.exited;
+    const kept = readdirSync(sessions)
+      .map((file) => readFileSync(path.join(sessions, file), "utf8"))
+      .join("\n");
+    // The turn is there, with what it said; only the credentials are gone.
+    expect(kept).toContain("git clone https://host.example/repo.git");
+    expect(kept).toContain("mak_[redacted]");
+    expect(kept).toContain("host.example/ refused: key mak_[redacted]");
+    expect(kept).not.toContain("user:secret");
+    expect(kept).not.toContain("fakesecret0123");
+  });
+});
+
 describe("pi with the extension installed, on another model", () => {
   const activeTools = async (made: Scratch, extensions: ReadonlyArray<string>) => {
     // Another model selected: the probe's own, on this machine.
@@ -130,6 +158,49 @@ describe("pi with the extension installed, on another model", () => {
     expect(await activeTools(defaults, [PROBE, EXTENSION])).toEqual(
       await activeTools(defaults, [PROBE]),
     );
+  });
+});
+
+describe("Mend's tools after /tree", () => {
+  const leaf = async (running: StartedPi, made: Scratch) => {
+    await running.run("/probe-leaf");
+    const id = probeSaw(made).findLast((entry) => "leaf" in entry)?.leaf;
+    expect(typeof id).toBe("string");
+    return String(id);
+  };
+  const activeAfterTree = async (running: StartedPi, made: Scratch, id: string) => {
+    await running.run(`/probe-tree ${id}`);
+    await running.run("/probe-tools");
+    return probeSaw(made).findLast((entry) => entry.when === "command")?.active;
+  };
+  const MEND = ["mend_bash", "mend_edit", "mend_write", "mend_read", "mend_tool"];
+
+  it("are on for a Mend model on a branch made on another model, and off the other way", async () => {
+    const made = world();
+    const running = pi(made, {
+      extensions: [PROBE, EXTENSION],
+      args: ["--model", "local/echo"],
+      env: { PROBE_PROVIDER: "1" },
+      sessionDir: path.join(made.root, "sessions"),
+    });
+    await running.run("hello on the local model");
+    const localBranch = await leaf(running, made);
+    running.send({ type: "set_model", provider: "mend", modelId: "default" });
+    await running.next((record) => record.type === "response" && record.command === "set_model");
+    await running.run("make the greeting friendlier");
+    const mendBranch = await leaf(running, made);
+
+    // Still on Mend, back to the branch made on the local model.
+    expect(await activeAfterTree(running, made, localBranch)).toEqual(
+      expect.arrayContaining(["read", "bash", "edit", "write", ...MEND]),
+    );
+
+    // On the local model, back to the branch made on Mend.
+    running.send({ type: "set_model", provider: "local", modelId: "echo" });
+    await running.next((record) => record.type === "response" && record.command === "set_model");
+    const onLocal = await activeAfterTree(running, made, mendBranch);
+    expect(onLocal).toEqual(expect.arrayContaining(["read", "bash", "edit", "write"]));
+    for (const name of MEND) expect(onLocal).not.toContain(name);
   });
 });
 
@@ -188,6 +259,26 @@ describe("stopping a Mend turn from pi", () => {
     expect(sentToMend(made).filter((message) => message.method === "session/cancel")).toHaveLength(
       1,
     );
+  });
+});
+
+describe("/mend stop while the Mend session is still starting", () => {
+  it("keeps the message from ever reaching Mend", async () => {
+    const made = world();
+    const running = pi(made, {
+      extensions: [EXTENSION],
+      args: ["--model", "mend/default"],
+      env: { FAKE_MEND_SLOW_NEW_MS: "2000" },
+    });
+    const settled = running.next((record) => record.type === "agent_settled", 30_000);
+    running.send({ type: "prompt", message: "make the greeting friendlier" });
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    running.send({ type: "prompt", message: "/mend stop" });
+    await settled;
+    // Long enough for the start to finish and a prompt to go out, were one still waiting.
+    await new Promise((resolve) => setTimeout(resolve, 3_000));
+    expect(sentToMend(made).some((message) => message.method === "session/new")).toBe(true);
+    expect(promptsToMend(made)).toEqual([]);
   });
 });
 

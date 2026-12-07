@@ -3184,14 +3184,17 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 ### pi-extension.chat
 
 - **Map:** pi-extension.md `pi-models`, `pi-turn`, `pi-exit-code`, `pi-truncation`, `pi-approval`,
-  `pi-esc`, `pi-quit`, `pi-model-switch`, `pi-untouched`, `pi-resume`, `pi-commands`, `pi-troubles`
+  `pi-esc`, `pi-quit`, `pi-model-switch`, `pi-untouched`, `pi-tree`, `pi-transcript`, `pi-resume`,
+  `pi-commands`, `pi-troubles`
 - **Needs:** real turn (codex); CLI; `pi` (1.5.2 or later) on the run's machine; a fresh `git clone`
   of `<p>`'s origin in `<scratch>/pi`
 - **Do:**
   `node .agents/skills/verify/scripts/pi-client.mjs --cwd <scratch>/pi --out $E/pi-extension.chat --mend "M" --with codex`.
   pi runs with its `HOME` and agent folder under `$E/pi-extension.chat/pi-home`, never the run
   machine's own. Record the session `observations.json` names in the ledger as `session`. Restore:
-  `M stop <id8>`, then `git -C <scratch>/pi branch -D` the `mend/…` branch `/mend pull` made.
+  `M stop <id8>` for that session and for any new pi session the `tree` and `stop-at-start` steps
+  made (`M acp sessions --json`, client `pi`), then `git -C <scratch>/pi branch -D` the `mend/…`
+  branch `/mend pull` made.
 - **See:** every line `seen`, none `NOT SEEN`, exit `0`: the approved turn with at least one
   approval asked, a `mend_edit` or `mend_write` box not in error and a `mend_bash` box whose output
   holds `written from pi`, every assistant message from provider `mend`, and no `pi-proof.txt` in
@@ -3205,7 +3208,10 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   tools and their sources the same as without the extension; a `/model` switch mid-call leaving the
   other model unasked until the turn ends; a quit slowed by a second extension leaving the
   `slow-quit-done` turn `completed`; a `/new` after the `mend acp` child died leaving at most one
-  child, and none once pi quits; the pi with no login replying `Mend: not signed in. …`.
+  child, and none once pi quits; pi's saved session files holding `mak_[redacted]` and neither
+  `user:secret` nor `fakesecret0123` after the `printf` turn; after `/tree`, all five `mend_*` tools
+  on a Mend model and none on `local/echo`; `/mend stop` at start leaving every new pi row with no
+  turn; the pi with no login replying `Mend: not signed in. …`.
 - **Mode:** `scripted`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/pi/`, `.agents/skills/verify/scripts/pi-client.mjs`

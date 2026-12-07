@@ -7,6 +7,7 @@ import { type ChildProcessWithoutNullStreams, spawn } from "node:child_process";
 import { accessSync, constants } from "node:fs";
 import * as path from "node:path";
 
+import { HOST, resolveLaunch } from "./launch.ts";
 import {
   inboundOf,
   type PermissionRequest,
@@ -61,9 +62,38 @@ const USERINFO = /([a-z][a-z0-9+.-]*:\/\/)[^\s/@]+@/giu;
 /** `Bearer …` and `token=…` shapes, in case a line carries one. */
 const TOKEN = /(bearer\s+|token[=:]\s*)[A-Za-z0-9._~+/-]{8,}=*/giu;
 
+/** Mend's own token shapes: access keys, device, login and enrolment tokens. */
+const MEND_TOKEN = /\b(mak|mdt|mel|meg)_[A-Za-z0-9_-]{6,}/gu;
+
+/**
+ * Text with any URL's user name and password, and any Mend token, taken out. Everything `mend acp`
+ * sends goes through this before pi sees it, so none of it reaches pi's session file. Nothing else
+ * of what the agent ran or wrote is touched: that is the session's content.
+ */
+export const withoutSecrets = (text: string): string =>
+  text.replace(USERINFO, "$1").replace(MEND_TOKEN, "$1_[redacted]");
+
 /** Text from the child with credentials taken out, for showing or logging. */
 export const withoutCredentials = (text: string): string =>
-  text.replace(USERINFO, "$1").replace(TOKEN, "$1[redacted]");
+  withoutSecrets(text).replace(TOKEN, "$1[redacted]");
+
+/** `value` with `withoutSecrets` applied to every string in it. */
+const redacted = (value: unknown): unknown => {
+  if (typeof value === "string") return withoutSecrets(value);
+  if (Array.isArray(value)) return value.map(redacted);
+  if (typeof value === "object" && value !== null)
+    return Object.fromEntries(Object.entries(value).map(([key, item]) => [key, redacted(item)]));
+  return value;
+};
+
+/** One line from `mend acp` with every string in it redacted; a line that is not JSON as it is. */
+export const redactedLine = (line: string): string => {
+  try {
+    return JSON.stringify(redacted(JSON.parse(line)));
+  } catch {
+    return withoutSecrets(line);
+  }
+};
 
 /**
  * Whether `command` names a program that can run: a path, or a name on `PATH`. Checked before
@@ -98,25 +128,33 @@ export class AcpClient {
   #stderr = "";
   #closing = false;
   #exit: AcpFailure | null = null;
+  /** The process itself has ended, which a broken pipe alone does not mean. */
+  #gone = false;
   readonly exited: Promise<void>;
 
   constructor(launch: AcpLaunch, handlers: AcpHandlers) {
     this.#handlers = handlers;
     let exited!: () => void;
     this.exited = new Promise((resolve) => (exited = resolve));
-    if (!commandExists(launch.command, launch.env)) {
+    // Never through a shell: on Windows, npm's `mend.cmd` is run as its own script under Node.
+    const resolved = resolveLaunch(launch.command, launch.args, {
+      ...HOST,
+      env: launch.env ?? process.env,
+    });
+    if (resolved === null || !commandExists(resolved.command, launch.env)) {
       this.#child = null;
       this.#exit = { _tag: "MendMissing" };
       exited();
       return;
     }
-    const child = spawn(launch.command, [...launch.args], {
+    const child = spawn(resolved.command, [...resolved.args], {
       cwd: launch.cwd,
       env: launch.env ?? process.env,
       stdio: ["pipe", "pipe", "pipe"],
     });
     this.#child = child;
     child.on("error", (error: NodeJS.ErrnoException) => {
+      this.#gone = true;
       this.#finish(
         error.code === "ENOENT"
           ? { _tag: "MendMissing" }
@@ -125,6 +163,7 @@ export class AcpClient {
       exited();
     });
     child.on("exit", () => {
+      this.#gone = true;
       this.#finish({ _tag: "Exited", detail: this.#lastWords() });
       exited();
     });
@@ -140,17 +179,27 @@ export class AcpClient {
       this.#stderr = (this.#stderr + chunk.toString("utf8")).slice(-STDERR_TAIL);
     });
     // One JSON-RPC message per line (`\n`); `readline` would also split on U+2028 inside JSON text.
-    let pending = "";
+    // Framed in bytes and decoded per whole line, so a character split across two chunks stays whole.
+    let parts: Array<Buffer> = [];
+    let size = 0;
     child.stdout.on("data", (chunk: Buffer) => {
-      pending += chunk.toString("utf8");
-      let end = pending.indexOf("\n");
+      let start = 0;
+      let end = chunk.indexOf(0x0a);
       while (end !== -1) {
-        this.#receive(pending.slice(0, end).replace(/\r$/u, ""));
-        pending = pending.slice(end + 1);
-        end = pending.indexOf("\n");
+        parts.push(chunk.subarray(start, end));
+        this.#receive(Buffer.concat(parts).toString("utf8").replace(/\r$/u, ""));
+        parts = [];
+        size = 0;
+        start = end + 1;
+        end = chunk.indexOf(0x0a, start);
       }
-      if (Buffer.byteLength(pending) > MAX_LINE_BYTES) {
-        pending = "";
+      if (start < chunk.length) {
+        parts.push(chunk.subarray(start));
+        size += chunk.length - start;
+      }
+      if (size > MAX_LINE_BYTES) {
+        parts = [];
+        size = 0;
         this.#finish({
           _tag: "Exited",
           detail: "mend acp sent a line too long to be an ACP message",
@@ -182,7 +231,8 @@ export class AcpClient {
   }
 
   #receive(line: string): void {
-    const inbound = inboundOf(line);
+    // Redacted on decode: tool arguments, diffs, links, words and errors alike.
+    const inbound = inboundOf(redactedLine(line));
     switch (inbound._tag) {
       case "Update":
         this.#handlers.update(inbound.sessionId, inbound.update);
@@ -264,8 +314,9 @@ export class AcpClient {
   async close(): Promise<void> {
     this.#closing = true;
     const child = this.#child;
-    if (this.#exit !== null || child === null) return;
-    child.stdin.end();
+    // A child whose input broke is still a process until it exits: it is ended all the same.
+    if (this.#gone || child === null) return;
+    if (child.stdin.writable) child.stdin.end();
     const waited = (ms: number) =>
       Promise.race([
         this.exited.then(() => true),

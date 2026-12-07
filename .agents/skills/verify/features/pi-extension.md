@@ -37,7 +37,9 @@ pi-profile.md, where Mend runs pi inside a workspace.
   `Mend did not write <path>: …`).
 - `pi-esc`: Esc mid-turn (pi's `app.interrupt` key, read through `ctx.ui.onTerminalInput` in the
   same dispatch as the abort) sends one `session/cancel` at once and the turn's message ends
-  `aborted`; `/mend stop` does the same, and is the way in RPC mode; the next prompt works.
+  `aborted`; `/mend stop` does the same, and is the way in RPC mode; the next prompt works. Either
+  one while the session is still starting (`mend acp`, a reconnect, the turn's options) keeps the
+  message from reaching Mend: no `session/prompt`, no turn in `mend history`.
 - `pi-quit`: quitting pi mid-turn sends no `session/cancel`, however long the quit takes (an abort
   with no interrupt key behind it never reaches Mend); the child ends (stdin closed, then SIGTERM
   after 3 s, SIGKILL after 2 more) and the turn finishes in Mend (`completed` in `mend history`).
@@ -46,6 +48,13 @@ pi-profile.md, where Mend runs pi inside a workspace.
   to another provider.
 - `pi-untouched`: on any other model, pi's active tools and each tool's source are exactly those of
   pi without the extension (a read-only `defaultTools` stays read-only).
+- `pi-tree`: Mend's five tools are active exactly while a Mend model is selected, after `/tree`
+  (which restores a branch's tool set with no model change), a new, resumed or forked session and a
+  reload, as after `/model`; a branch's other tools, and a Mend name another extension owns, are
+  left as they are.
+- `pi-transcript`: pi's saved session file holds no URL user name or password and no Mend token
+  (`mak_`, `mdt_`, `mel_`, `meg_`), whether they came in a command, its output, a diff, a link, the
+  agent's words or an error; the rest of what the agent ran and wrote is kept as it was.
 - `pi-queue`: a message typed during a Mend turn is queued as pi's follow-up, the status line reads
   `Mend · your message is queued: it goes as its own turn when this one ends`, and it goes as its
   own turn after. Several queued messages pi hands over together go as one turn, in order, each
@@ -82,15 +91,21 @@ pi-profile.md, where Mend runs pi inside a workspace.
 - `.agents/skills/verify/scripts/pi-client.mjs --cwd <checkout> --out <dir> --mend "<CLI under test>"`
   drives pi in RPC mode with the extension through every sub-feature above that a script can see
   (approval, declined step, exit code, truncation, `/mend stop`, quit, resume, `/mend status`,
-  `open`, `pull`, signed out). It writes `transcript.jsonl` and `observations.json` and prints
-  `seen` or `NOT SEEN` per step.
+  `open`, `pull`, another extension's `bash`, the untouched tool set, a model switch mid-call, a
+  slow quit, `/new` during a reconnect, the saved transcript, `/tree`, `/mend stop` at start, signed
+  out). It writes `transcript.jsonl` and `observations.json` and prints `seen` or `NOT SEEN` per
+  step.
 - The TUI is driven in a tmux server of its own (`tmux -L <name>`) with a no-op `xdg-open` first on
   `PATH`; capture the pane after each step.
 - `integrations/pi/test/fake-mend.mjs` replays recorded turns for a run with no Mend
   (`PI_MEND_COMMAND=<path>`); `integrations/pi/test/*.test.ts` covers the mapping, the turn across
   pi's calls and the session's lifetime against it, and `pi.integration.test.ts` drives real pi
   1.8.0 (the devDependency's CLI, RPC mode) with `test/fixtures/probe.ts`, a second extension that
-  can own `bash` or `mend_bash`, slow pi's quit, add a local model and report the active tools.
+  can own `bash` or `mend_bash`, slow pi's quit, add a local model, report the active tools and move
+  around the session tree (`/probe-leaf`, `/probe-tree <id>`). `FAKE_MEND_SLOW_NEW_MS` slows the
+  fake's `session/new`, for a stop during start-up.
+- On Windows, `src/launch.ts` runs npm's `mend.cmd` as its own script under Node, with no shell; it
+  is unit-tested with a fake `PATH` and layout and has not been run on Windows.
 
 ## Gotchas
 

@@ -253,9 +253,10 @@ session's Thinking; `off` is the agent's own default.
   that wraps `bash`, works exactly as without Mend. Steps pi has no box for (a search, a fetch, an
   MCP tool, a page, a check) show as `mend` boxes with a link to the session.
 - **Esc** stops the turn, as in the other tools; so does `/mend stop`, which is the way in pi's RPC
-  mode. **Quitting pi never stops it**: the turn and the session go on in Mend. pi's own record of
-  that turn ends where you quit (its last box reads aborted); reopen the pi session or `/mend open`
-  to see how it finished.
+  mode. Either one while the session is still starting keeps your message from reaching Mend.
+  **Quitting pi never stops it**: the turn and the session go on in Mend. pi's own record of that
+  turn ends where you quit (its last box reads aborted); reopen the pi session or `/mend open` to
+  see how it finished.
 - **Approvals.** With `/mend approvals ask`, the agent asks before it acts, and each ask is a pi
   prompt. Esc on that prompt declines that one step; the turn goes on. The setting is kept, and the
   extension starts `mend acp --approvals ask` (or `bypass`) with it; a change starts `mend acp`
@@ -267,7 +268,11 @@ session's Thinking; `off` is the agent's own default.
   turn never goes to another model.
 - **Reopening a pi session** (`pi -c`, `/resume`) continues the same Mend session. `/new` starts a
   new one. Forking or going back in pi's tree does not rewind the Mend session: the next message is
-  a new turn of the same session.
+  a new turn of the same session. Mend's tools follow the model selected, whichever branch you are
+  on.
+- **What pi keeps.** What the agent says, runs and writes shows in pi and is saved in pi's session
+  file, as pi saves any conversation. A URL's user name and password and Mend's own tokens are taken
+  out first; nothing else of the session's commands or files is changed.
 - **Your folder.** The session's files are not copied into the folder by default (the extension
   starts `mend acp --no-mirror`), so the folder never changes under you. The first edit of a pi
   session says where the change is: `/mend pull` fetches it as a branch, `/mend open` shows it in
@@ -296,4 +301,6 @@ What works differently while a Mend model is selected:
 - pi's RPC mode works the same: approvals arrive as its `select` requests. Its `abort` stops pi
   following the turn, as quitting does; `/mend stop` stops the turn in Mend.
 
-Signed out, `mend` missing, or the server down, the reply is one line that says what to do.
+Signed out, `mend` missing, or the server down, the reply is one line that says what to do. On
+Windows, the extension starts the `mend` npm installs (`mend.cmd`) without a shell, by running its
+script with Node; that path has not been run on Windows yet.

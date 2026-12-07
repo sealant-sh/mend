@@ -12,6 +12,7 @@ import {
   type ToolCall,
 } from "@earendil-works/pi-ai";
 
+import { withoutSecrets } from "./acp-client.ts";
 import { piCallsOf } from "./tool-calls.ts";
 import type { RemoteTurn } from "./turn.ts";
 
@@ -49,7 +50,7 @@ export const sayOnly = (
   const message = emptyMessage(model);
   if (asError) {
     message.stopReason = "error";
-    message.errorMessage = text;
+    message.errorMessage = withoutSecrets(text);
     stream.push({ type: "error", reason: "error", error: message });
   } else {
     message.content.push({ type: "text", text });
@@ -94,6 +95,10 @@ export const streamPart = (input: PartInput): AssistantMessageEventStream => {
   const close = () => {
     if (open === null) return;
     const block = message.content[open.index];
+    // Words stream in pieces, so a URL's password or a Mend token can span two of them: the whole
+    // block is redacted as it closes, in the message pi keeps.
+    if (block?.type === "text") block.text = withoutSecrets(block.text);
+    else if (block?.type === "thinking") block.thinking = withoutSecrets(block.thinking);
     if (block?.type === "text")
       stream.push({
         type: "text_end",
@@ -121,7 +126,7 @@ export const streamPart = (input: PartInput): AssistantMessageEventStream => {
   const fail = (reason: "aborted" | "error", text: string) => {
     close();
     message.stopReason = reason;
-    message.errorMessage = text;
+    message.errorMessage = withoutSecrets(text);
     stream.push({ type: "error", reason, error: message });
     stream.end();
   };

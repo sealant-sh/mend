@@ -83,6 +83,8 @@ export class MendSession {
   #ready: Ready | null = null;
   #options: ReadonlyArray<ConfigOption> = [];
   #turn: RemoteTurn | null = null;
+  /** A prompt not sent yet, while `mend acp` starts or the turn's options are set. */
+  #startingPrompt: AbortController | null = null;
   /** Every `mend acp` child this session started and has not seen end: shutdown ends them all. */
   readonly #clients = new Set<AcpClient>();
   #shuttingDown = false;
@@ -238,6 +240,22 @@ export class MendSession {
     choice: TurnChoice,
     signal?: AbortSignal,
   ): Promise<RemoteTurn | Trouble> {
+    // Until the prompt is sent, `/mend stop` stops it here: there is no turn in Mend to cancel yet.
+    const starting = new AbortController();
+    this.#startingPrompt = starting;
+    try {
+      return await this.#send(text, choice, signal, starting.signal);
+    } finally {
+      if (this.#startingPrompt === starting) this.#startingPrompt = null;
+    }
+  }
+
+  async #send(
+    text: string,
+    choice: TurnChoice,
+    signal: AbortSignal | undefined,
+    stopped: AbortSignal,
+  ): Promise<RemoteTurn | Trouble> {
     const previous = this.#turn;
     // A turn just stopped is still ending in Mend; its last updates must not land in this one.
     if (previous !== null && previous.outcome === null)
@@ -249,7 +267,7 @@ export class MendSession {
     if (!ready.ok) return ready.trouble;
     const refused = await this.#choose(ready, choice);
     if (refused !== null) return { _tag: "Refused", message: refused };
-    if (signal?.aborted === true) return { _tag: "Stopped" };
+    if (signal?.aborted === true || stopped.aborted) return { _tag: "Stopped" };
     const turn = new RemoteTurn();
     this.#turn = turn;
     if (this.#storedId !== ready.sessionId) {
@@ -276,6 +294,13 @@ export class MendSession {
    * Nothing else calls it; an abort without one of those (pi quitting) never stops the Mend turn.
    */
   stop(): boolean {
+    if (this.#shuttingDown) return false;
+    // Still starting (`mend acp`, a reconnect, the turn's options): it is never sent.
+    const starting = this.#startingPrompt;
+    if (starting !== null) {
+      starting.abort();
+      return true;
+    }
     const turn = this.#turn;
     const ready = this.#ready;
     if (turn === null || ready === null || turn.outcome !== null || this.#shuttingDown)

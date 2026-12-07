@@ -4,6 +4,7 @@
  */
 import type { ExtensionAPI, ExtensionCommandContext } from "@earendil-works/pi-coding-agent";
 
+import { resolveLaunch } from "./launch.ts";
 import {
   type CliRunner,
   listHarnesses,
@@ -37,9 +38,11 @@ const NO_SESSION =
 const runnerOf =
   (pi: ExtensionAPI, cwd: string): CliRunner =>
   async (args) => {
-    const command = process.env["PI_MEND_COMMAND"] ?? "mend";
+    // pi.exec runs no shell, so on Windows npm's `mend.cmd` is run as its own script under Node.
+    const launch = resolveLaunch(process.env["PI_MEND_COMMAND"] ?? "mend", args);
+    if (launch === null) return { missing: true, code: 127, stdout: "", stderr: "" };
     try {
-      const result = await pi.exec(command, [...args], { cwd, timeout: 60_000 });
+      const result = await pi.exec(launch.command, [...launch.args], { cwd, timeout: 60_000 });
       // A shell reports a command it cannot find as 127; pi.exec does too.
       return {
         missing: result.code === 127,

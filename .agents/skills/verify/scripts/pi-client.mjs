@@ -577,6 +577,129 @@ await second.exited;
   observe("no-orphan-child", duringNew <= 1 && afterQuit === 0, { duringNew, afterQuit });
 }
 
+// 15. What pi keeps on disk of a turn whose command, output and file carry a URL's password and a
+// Mend token: neither. The prompt builds them with printf, so the person's own words hold neither.
+{
+  const keeper = startPi("saved-transcript", [
+    "--session-dir",
+    sessionDir,
+    "--continue",
+    "--model",
+    "mend/default",
+  ]);
+  await sleep(2000);
+  const ran = await keeper.run(
+    "Run `printf 'https://%s:%s@host.example/ mak_%s%s\\n' user secret fakeid_fake secret0123` once, then create creds-check.txt holding exactly the line it printed. Do nothing else.",
+  );
+  keeper.child.stdin.end();
+  await keeper.exited;
+  const kept = readdirSync(sessionDir)
+    .map((file) => readFileSync(join(sessionDir, file), "utf8"))
+    .join("\n");
+  observe(
+    "saved-transcript",
+    ends(ran, "mend_bash").length > 0 &&
+      kept.includes("mak_[redacted]") &&
+      !kept.includes("user:secret") &&
+      !kept.includes("fakesecret0123"),
+    {
+      tools: ends(ran).map((record) => record.toolName),
+      redactedKeyKept: kept.includes("mak_[redacted]"),
+      passwordKept: kept.includes("user:secret"),
+      keyKept: kept.includes("fakesecret0123"),
+    },
+  );
+}
+
+// 16. /tree between a branch made on another model and one made on Mend: Mend's tools follow the
+// selected model, not the branch.
+{
+  rmSync(probeLog, { force: true });
+  const treeSessions = join(out, "tree-sessions");
+  const tree = startPi(
+    "tree",
+    ["--session-dir", treeSessions, "--model", "local/echo"],
+    piEnv({ PROBE_LOG: probeLog, PROBE_PROVIDER: "1" }),
+    [probe],
+  );
+  await sleep(2000);
+  const leaf = async () => {
+    await tree.command("/probe-leaf");
+    return probeSaw().findLast((entry) => "leaf" in entry)?.leaf;
+  };
+  const activeAfterTree = async (id) => {
+    await tree.command(`/probe-tree ${id}`);
+    await tree.command("/probe-tools");
+    return probeSaw().findLast((entry) => entry.when === "command")?.active ?? [];
+  };
+  await tree.run("hello on the local model");
+  const localBranch = await leaf();
+  tree.send({ type: "set_model", provider: "mend", modelId: "default" });
+  await sleep(1000);
+  await tree.run("Reply with the word tree and nothing else.");
+  const mendBranch = await leaf();
+  const onMend = await activeAfterTree(localBranch);
+  tree.send({ type: "set_model", provider: "local", modelId: "echo" });
+  await sleep(1000);
+  const onLocal = await activeAfterTree(mendBranch);
+  const mendTools = ["mend_bash", "mend_edit", "mend_write", "mend_read", "mend_tool"];
+  observe(
+    "tree-tools",
+    mendTools.every((name) => onMend.includes(name)) &&
+      onMend.includes("bash") &&
+      onLocal.includes("bash") &&
+      !onLocal.some((name) => mendTools.includes(name)),
+    { onMendAfterTreeToLocalBranch: onMend, onLocalAfterTreeToMendBranch: onLocal },
+  );
+  tree.child.stdin.end();
+  await tree.exited;
+}
+
+// 17. /mend stop while the Mend session is still starting (the folder still being handed off):
+// the message never reaches Mend.
+{
+  const sessionsNow = () => {
+    const answer = JSON.parse(
+      execFileSync(wrapper, ["acp", "sessions", "--json"], { encoding: "utf8" }),
+    );
+    return (answer.sessions ?? answer.data?.sessions ?? []).filter((row) => row.client === "pi");
+  };
+  const before = new Set(sessionsNow().map((row) => row.localId));
+  // pi starts `mend acp` and the session as it opens: the prompt goes at once, inside that start.
+  const starting = startPi("stop-at-start", ["--no-session", "--model", "mend/default"]);
+  const settled = starting.next((record) => record.type === "agent_settled", 300_000);
+  const from = starting.records.length;
+  starting.send({ type: "prompt", message: "Reply with the word never and nothing else." });
+  await sleep(300);
+  starting.send({ type: "prompt", message: "/mend stop" });
+  await settled;
+  await sleep(20_000);
+  // A row whose Mend session was never made holds no turn; one that was must hold none either.
+  const fresh = sessionsNow().filter((row) => !before.has(row.localId));
+  const turnsOf = (id) =>
+    id === null
+      ? 0
+      : (
+          JSON.parse(execFileSync(wrapper, ["history", id, "--json"], { encoding: "utf8" })).data
+            ?.turns ?? []
+        ).length;
+  const turns = fresh.map((row) => ({ session: row.sessionId, turns: turnsOf(row.sessionId) }));
+  const stopNotes = starting.records
+    .slice(from)
+    .filter((record) => record.type === "extension_ui_request" && record.method === "notify")
+    .map((record) => record.message);
+  observe(
+    "stop-at-start",
+    turns.every((row) => row.turns === 0),
+    {
+      newSessions: turns,
+      notified: stopNotes,
+    },
+  );
+  starting.child.stdin.end();
+  await starting.exited;
+}
+
 // 9. A pi whose mend has no login: one line saying what to do.
 const emptyConfig = join(out, "no-login");
 mkdirSync(emptyConfig, { recursive: true });

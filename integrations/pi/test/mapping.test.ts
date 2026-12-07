@@ -7,7 +7,7 @@ import { catalogOf, providerModels, thoughtLevelOf } from "../src/models.ts";
 import { inboundOf } from "../src/protocol.ts";
 import { classifyRequest, type RequestMessage, withoutDelivered } from "../src/requests.ts";
 import { editOf, exitCodeOf, piCallsOf, remoteOf } from "../src/tool-calls.ts";
-import { foreignOwner } from "../src/tools.ts";
+import { foreignOwner, mendOwned, reconciledTools } from "../src/tools.ts";
 import { type CallFields, RemoteTurn } from "../src/turn.ts";
 
 const fields = (over: Partial<CallFields>): CallFields => ({
@@ -370,6 +370,28 @@ describe("whose tools Mend's calls go to", () => {
     });
     expect(foreignOwner(ours.slice(1), entry)?.name).toBe("mend_bash");
   });
+
+  it("switches only Mend's own tools, keeping the branch's others and a name another owns", () => {
+    const tools = ours.map((tool) =>
+      tool.name === "mend_read" ? { ...tool, sourceInfo: { path: "/other/ext.ts" } } : tool,
+    );
+    const owned = mendOwned(tools, entry);
+    expect(owned).toEqual(["mend_bash", "mend_edit", "mend_write", "mend_tool"]);
+    // A branch's own set, restored by /tree: pi's tools, another extension's, its mend_read.
+    const branch = ["read", "grep", "probe_tool", "mend_read"];
+    expect(reconciledTools(branch, owned, true)).toEqual([
+      "read",
+      "grep",
+      "probe_tool",
+      "mend_read",
+      "mend_bash",
+      "mend_edit",
+      "mend_write",
+      "mend_tool",
+    ]);
+    expect(reconciledTools([...branch, "mend_bash", "mend_tool"], owned, false)).toEqual(branch);
+    expect(reconciledTools(["read"], owned, false)).toEqual(["read"]);
+  });
 });
 
 const row = (server: string) => ({ localId: "l", sessionId: "s 1", server, harness: "codex" });
@@ -385,6 +407,19 @@ describe("/mend open", () => {
       "https://mend.example/&calc/sessions/s%201",
     );
     expect(sessionPageOf(row("not a url && calc"))).toBeNull();
+  });
+
+  it("keeps the server's own host when its path starts with two slashes", () => {
+    for (const server of [
+      "https://mend.example//evil.example/",
+      "https://mend.example//ops:hunter2@evil.example/",
+      "http://mend.example///evil.example",
+    ]) {
+      const page = sessionPageOf(row(server));
+      const parsed = page === null ? null : new URL(page);
+      expect(parsed?.host).toBe("mend.example");
+      expect([parsed?.username, parsed?.password]).toEqual(["", ""]);
+    }
   });
 
   it("hands the address to the platform's opener as one argument, never to cmd", () => {

@@ -75,6 +75,31 @@ export const foreignOwner = (
   return null;
 };
 
+/** Which of Mend's tool names this extension owns; one another extension took is not Mend's. */
+export const mendOwned = (
+  tools: ReadonlyArray<{ readonly name: string; readonly sourceInfo: { readonly path: string } }>,
+  entry: string = ENTRY,
+): ReadonlyArray<string> => {
+  const ours = realOf(entry);
+  return MEND_TOOL_NAMES.filter((name) => {
+    const owner = tools.find((tool) => tool.name === name);
+    return owner !== undefined && realOf(owner.sourceInfo.path) === ours;
+  });
+};
+
+/**
+ * The active tool names with Mend's own on exactly when `onMend`, everything else as it is: pi's
+ * tools, other extensions' tools and a Mend name another extension owns are never added or removed.
+ */
+export const reconciledTools = (
+  active: ReadonlyArray<string>,
+  owned: ReadonlyArray<string>,
+  onMend: boolean,
+): ReadonlyArray<string> =>
+  onMend
+    ? [...active, ...owned.filter((name) => !active.includes(name))]
+    : active.filter((name) => !owned.includes(name));
+
 type Waited = "settled" | "aborted" | "ended";
 
 /** Wait for `call` to finish in the session, telling `onChange` of each update. */

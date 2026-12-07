@@ -19,10 +19,10 @@ import { registerMendCommand } from "./commands.ts";
 import { catalogOf, providerModels, thoughtLevelOf } from "./models.ts";
 import type { PermissionRequest } from "./protocol.ts";
 import { classifyRequest, type PendingPrompts, withoutDelivered } from "./requests.ts";
-import { MendSession } from "./session.ts";
+import { MendSession, troubleOfFailure } from "./session.ts";
 import { DEFAULT_HARNESS_KEY, SettingsFile } from "./settings.ts";
 import { sayOnly, streamPart } from "./stream.ts";
-import { foreignOwner, MEND_TOOL_NAMES, registerMendTools } from "./tools.ts";
+import { foreignOwner, mendOwned, reconciledTools, registerMendTools } from "./tools.ts";
 import type { RemoteTurn } from "./turn.ts";
 import { APPROVAL_HINT, QUEUED, STALE, STRAY, WHERE_THE_CHANGE_IS, troubleLine } from "./words.ts";
 
@@ -108,13 +108,7 @@ export default function mendExtension(pi: ExtensionAPI): void {
           onAbort: aborted,
           failureText: (turn: RemoteTurn) =>
             turn.outcome?._tag === "Failed"
-              ? troubleLine(
-                  turn.outcome.failure._tag === "Rpc"
-                    ? { _tag: "Refused", message: turn.outcome.failure.error.message }
-                    : turn.outcome.failure._tag === "MendMissing"
-                      ? { _tag: "MendMissing" }
-                      : { _tag: "Unreachable", detail: turn.outcome.failure.detail },
-                )
+              ? troubleLine(troubleOfFailure(turn.outcome.failure))
               : "The Mend turn failed.",
         };
         if (kind._tag === "Continuation") return streamPart({ ...common, turn: kind.turn });
@@ -231,11 +225,20 @@ export default function mendExtension(pi: ExtensionAPI): void {
     if (interruptKey) session?.stop();
   };
 
+  /**
+   * Mend's tools on exactly while a Mend model is selected. pi restores a tool set without telling
+   * extensions of a model change (`/tree`, a new, resumed or forked session, a reload), so every one
+   * of those paths calls this, as does each model change and the start of every run.
+   */
+  const reconcileTools = (onMend: boolean) => {
+    const active = pi.getActiveTools();
+    const next = reconciledTools(active, mendOwned(pi.getAllTools()), onMend);
+    if (next.length !== active.length) pi.setActiveTools([...next]);
+  };
+
   /** A Mend model is selected: switch on Mend's own drawing tools, start `mend acp`. */
   const useMend = (ctx: ExtensionContext) => {
-    const active = pi.getActiveTools();
-    const missing = MEND_TOOL_NAMES.filter((name) => !active.includes(name));
-    if (missing.length > 0) pi.setActiveTools([...active, ...missing]);
+    reconcileTools(true);
     status(idleStatus());
     const owner = session;
     if (owner === null) return;
@@ -248,9 +251,7 @@ export default function mendExtension(pi: ExtensionAPI): void {
 
   /** Another model is selected: Mend's tools go off, and pi's tool set is as it was. */
   const leaveMend = () => {
-    const active = pi.getActiveTools();
-    if (active.some((name) => MEND_TOOL_NAMES.includes(name)))
-      pi.setActiveTools(active.filter((name) => !MEND_TOOL_NAMES.includes(name)));
+    reconcileTools(false);
     status(undefined);
   };
 
@@ -300,6 +301,14 @@ export default function mendExtension(pi: ExtensionAPI): void {
       });
   });
 
+  // `/tree` restores the branch's own tool set, whatever model is selected.
+  pi.on("session_tree", async (_event, ctx) => reconcileTools(isMend(ctx)));
+  // The last word before any run: the tools it declares match the model that runs it.
+  pi.on("before_agent_start", async (_event, ctx) => {
+    reconcileTools(isMend(ctx));
+    return undefined;
+  });
+
   pi.on("session_shutdown", async () => {
     const owner = session;
     session = null;
@@ -325,7 +334,7 @@ export default function mendExtension(pi: ExtensionAPI): void {
       return;
     }
     if (event.model.provider === PROVIDER) useMend(ctx);
-    else if (event.previousModel?.provider === PROVIDER) leaveMend();
+    else leaveMend();
   });
 
   pi.on("agent_settled", async () => {

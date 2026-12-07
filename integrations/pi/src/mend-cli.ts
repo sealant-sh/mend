@@ -102,7 +102,6 @@ export const sessionRowOf = async (run: CliRunner, localId: string): Promise<Row
     : { _tag: "Row", row };
 };
 
-/** The session's page in Mend. The registry keeps the server without any credentials. */
 /**
  * The session's page in Mend, or null when the registry's server is no plain web address: only
  * `http:` and `https:`, never a user name or password. The result is a parsed URL's own spelling, so
@@ -114,10 +113,11 @@ export const sessionPageOf = (row: SessionRow & { readonly sessionId: string }):
   if (server.protocol !== "http:" && server.protocol !== "https:") return null;
   if (server.username !== "" || server.password !== "") return null;
   if (server.search !== "" || server.hash !== "") return null;
-  const page = new URL(
-    `${server.pathname.replace(/\/+$/u, "")}/sessions/${encodeURIComponent(row.sessionId)}`,
-    server.origin,
-  );
+  // Set on the checked address itself: a path resolved against the origin, such as `//other/`,
+  // would be read as a new host.
+  const page = new URL(server.href);
+  page.pathname = `${server.pathname.replace(/\/+$/u, "")}/sessions/${encodeURIComponent(row.sessionId)}`;
+  if (page.origin !== server.origin || page.username !== "" || page.password !== "") return null;
   return page.href;
 };
 

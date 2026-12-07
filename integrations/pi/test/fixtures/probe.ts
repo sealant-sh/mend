@@ -7,7 +7,8 @@
  * - PROBE_SLOW_MS: how long its `agent_end` and `session_shutdown` handlers take.
  * - PROBE_PROVIDER=1: a provider `local` with a model `echo` that answers in words on this machine.
  *
- * It logs the active tools and where each comes from at `session_start` and on `/probe-tools`.
+ * It logs the active tools and where each comes from at `session_start` and on `/probe-tools`, and
+ * moves around the session tree with `/probe-leaf` and `/probe-tree <id>`.
  */
 import { appendFileSync } from "node:fs";
 
@@ -104,6 +105,18 @@ export default function probe(pi: ExtensionAPI): void {
   pi.registerCommand("probe-tools", {
     description: "Log the active tools",
     handler: async (_args, ctx) => tools(ctx, "command"),
+  });
+  // `/probe-leaf`: log where the session is; `/probe-tree <id>`: go there, as `/tree` does.
+  pi.registerCommand("probe-leaf", {
+    description: "Log the session's leaf entry",
+    handler: async (_args, ctx) => log({ leaf: ctx.sessionManager.getLeafId() }),
+  });
+  pi.registerCommand("probe-tree", {
+    description: "Go to an entry of the session tree",
+    handler: async (args, ctx) => {
+      await ctx.navigateTree(args.trim(), { summarize: false });
+      tools(ctx, "tree");
+    },
   });
   pi.on("model_select", async (event) =>
     log({ modelSelected: `${event.model.provider}/${event.model.id}` }),

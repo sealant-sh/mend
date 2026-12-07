@@ -56,6 +56,8 @@ export const startPi = (
     readonly extensions: ReadonlyArray<string>;
     readonly args?: ReadonlyArray<string>;
     readonly env?: Readonly<Record<string, string>>;
+    /** A folder pi keeps its session file in; without one, pi keeps none. */
+    readonly sessionDir?: string;
   },
 ): StartedPi => {
   const child = spawn(
@@ -64,7 +66,9 @@ export const startPi = (
       PI_CLI,
       "--mode",
       "rpc",
-      "--no-session",
+      ...(options.sessionDir === undefined
+        ? ["--no-session"]
+        : ["--session-dir", options.sessionDir]),
       ...options.extensions.flatMap((extension) => ["-e", extension]),
       ...(options.args ?? []),
     ],

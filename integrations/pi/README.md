@@ -33,11 +33,17 @@ Using it is described in the docs:
 | `src/tools.ts`      | Mend's own `mend_bash`, `mend_edit`, `mend_write`, `mend_read` and `mend_tool`, drawn with pi's renderers, active only on a Mend model; each waits for the same call in the session and returns its result in the built-in's shape. pi's own tools are never touched. |
 | `src/tool-calls.ts` | Which of pi's tools draws a session call, its arguments, and the result fields read from what Mend recorded.                                                                                                                                                          |
 | `src/protocol.ts`   | The ACP messages `mend acp` sends, as schemas; every line is checked before it is read.                                                                                                                                                                               |
+| `src/acp-client.ts` | The child's stdio: one JSON-RPC message per line, bounded; every string in it has URL credentials and Mend tokens taken out before anything reads it.                                                                                                                 |
+| `src/launch.ts`     | How `mend` starts with no shell; on Windows, npm's `mend.cmd` runs as its own script under Node (not run on Windows yet).                                                                                                                                             |
 
 Quitting pi never stops the Mend turn. pi aborts the running turn when it quits, and an abort says
 nothing of why, so an abort alone never reaches Mend. Only the person's interrupt key (pi's
 `app.interrupt`, Esc by default), seen in the same input dispatch as the abort, and `/mend stop`
-send `session/cancel`.
+send `session/cancel`. Either one while the session is still starting keeps the message from being
+sent.
+
+What the agent says, runs and writes is shown in pi and saved in pi's session file, as pi saves any
+conversation, with a URL's user name and password and Mend's own tokens taken out first.
 
 Settings (`/mend agent`, `/mend approvals`, `/mend copy`) and the last model list are kept in pi's
 agent folder, `mend/settings.json`.

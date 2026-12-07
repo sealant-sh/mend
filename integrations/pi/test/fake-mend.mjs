@@ -187,6 +187,9 @@ async function runCommand(sessionId, id, cmd, output, steps = 3, ms = 200, exitC
   });
 }
 
+const SECRET_URL = "https://user:secret@host.example/";
+const SECRET_KEY = "mak_fakeid_fakesecret0123";
+
 const OLD = 'export const greet = (name) => {\n  return "hi " + name;\n};\n';
 const NEW = "export const greet = (name) => {\n  return `Hello, ${name}!`;\n};\n";
 const UNIFIED =
@@ -465,6 +468,42 @@ const turns = {
     );
     await words(s, "agent_message_chunk", "Lint failed with exit code 2.", `m${t}a`);
   },
+  // A login URL with a user name and password, and a Mend access key, in each of a command, its
+  // output, an edit's diff, a link and the agent's words.
+  async secrets(s) {
+    const t = turn;
+    await runCommand(
+      s,
+      `cmd-${t}-secret`,
+      `git clone ${SECRET_URL}repo.git && echo ${SECRET_KEY}`,
+      [`Cloning from ${SECRET_URL}repo.git\n`, `${SECRET_KEY}\n`],
+      2,
+      50,
+    );
+    await edit(s, `edit-${t}-secret`, [
+      {
+        file: "config.txt",
+        oldText: "remote = none\n",
+        newText: `remote = ${SECRET_URL}\nkey = ${SECRET_KEY}\n`,
+      },
+    ]);
+    update(s, {
+      sessionUpdate: "tool_call",
+      toolCallId: `pg-${t}-secret`,
+      title: `Preview: ${SECRET_URL}`,
+      kind: "other",
+      status: "completed",
+      content: [
+        { type: "content", content: { type: "resource_link", uri: SECRET_URL, name: "Open" } },
+      ],
+    });
+    await words(
+      s,
+      "agent_message_chunk",
+      `Cloned from ${SECRET_URL} with ${SECRET_KEY}.`,
+      `m${t}a`,
+    );
+  },
   async long(s) {
     const t = turn;
     await runCommand(
@@ -490,7 +529,10 @@ const handlers = {
       agentInfo: { name: "mend", title: "Mend (fake)", version: "0.0.0" },
     },
   }),
-  "session/new": () => {
+  "session/new": async () => {
+    // A slow start: `mend acp` still handing the folder off when pi's prompt is already waiting.
+    const slow = Number(process.env.FAKE_MEND_SLOW_NEW_MS ?? "0");
+    if (slow > 0) await sleep(slow);
     if (process.env.FAKE_MEND_SIGNED_OUT === "1")
       return {
         error: {
@@ -539,6 +581,12 @@ const handlers = {
       writeState(now);
     };
     record("running");
+    if (text.includes("refuse-secret")) {
+      record("failed");
+      return {
+        error: { code: -32603, message: `Mend at ${SECRET_URL} refused: key ${SECRET_KEY}` },
+      };
+    }
     const script = Object.keys(scripted).find((key) => text.includes(key));
     const name = Object.keys(turns).find((key) => key !== "basic" && text.includes(key)) ?? "basic";
     await (script === undefined ? turns[name](sessionId) : scripted[script](sessionId));
