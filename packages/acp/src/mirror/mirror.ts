@@ -15,6 +15,7 @@ import {
   Stream,
 } from "effect";
 
+import { AcpSettings } from "../settings.ts";
 import { type AttachedHow, chooseFolder, type MirrorAttachment } from "./choose.ts";
 import { runPass } from "./reconcile.ts";
 import { type MirrorReport, MirrorReports, reportKey } from "./report.ts";
@@ -36,11 +37,6 @@ export type MirrorSignal =
   | { readonly _tag: "Resynced"; readonly localId: string };
 
 export type { AttachedHow, MirrorAttachment };
-
-/** False under `--no-mirror`: every folder gets chat only, and nothing is said about it. */
-export const MirrorEnabled = Context.Reference<boolean>("@mend/acp/mirror/MirrorEnabled", {
-  defaultValue: () => true,
-});
 
 /** The largest file the copy writes; `MEND_ACP_FILE_BYTES` changes it. */
 export const DEFAULT_FILE_BYTES = 64 * 1024 * 1024;
@@ -78,14 +74,15 @@ const logUnlessInterrupted = (message: string) => (cause: Cause.Cause<unknown>) 
 const make: Effect.Effect<
   Mirror["Service"],
   Config.ConfigError,
-  MirrorSource | MirrorReports | FileSystem.FileSystem | Path.Path | Scope.Scope
+  AcpSettings | MirrorSource | MirrorReports | FileSystem.FileSystem | Path.Path | Scope.Scope
 > = Effect.gen(function* () {
   const source = yield* MirrorSource;
   const reports = yield* MirrorReports;
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
   const lifetime = yield* Effect.scope;
-  const enabled = yield* MirrorEnabled;
+  // False under `--no-mirror`: every folder gets chat only, and nothing is said about it.
+  const enabled = (yield* AcpSettings).mirror;
   const fileBytes = yield* Config.Int("MEND_ACP_FILE_BYTES").pipe(
     Config.withDefault(DEFAULT_FILE_BYTES),
   );
@@ -313,6 +310,6 @@ export class Mirror extends Context.Service<
   static readonly layer: Layer.Layer<
     Mirror,
     Config.ConfigError,
-    MirrorSource | MirrorReports | FileSystem.FileSystem | Path.Path
+    AcpSettings | MirrorSource | MirrorReports | FileSystem.FileSystem | Path.Path
   > = Layer.effect(Mirror, make);
 }

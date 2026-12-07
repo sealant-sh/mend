@@ -1,11 +1,24 @@
-import type { MendApiClient } from "@mend/api-contracts";
+import { makeMendApiClient, type MendApiClient } from "@mend/api-contracts";
 import { MendEvent } from "@mend/api-contracts/events";
 import { SseConnectionError, type SseOpened, sseStream } from "@mend/api-contracts/sse";
 import { WorktreeId } from "@mend/domain";
-import { Duration, Effect, Predicate, Result, Schema, Stream } from "effect";
+import {
+  Duration,
+  Effect,
+  Layer,
+  Option,
+  Predicate,
+  Redacted,
+  Ref,
+  Result,
+  Schema,
+  Stream,
+} from "effect";
 import { HttpClient, HttpClientRequest, type HttpClientResponse } from "effect/http";
 
+import { AcpLogin } from "../settings.ts";
 import {
+  MirrorSource,
   type MirrorSourceShape,
   NoCaptureYet,
   RawBusy,
@@ -24,13 +37,18 @@ import {
  * `mend acp` builds it from its own signed-in client, so the copy reads with the same login as
  * the chat.
  */
-export interface HttpSourceInput {
+export interface SignedIn {
   /** The server's URL, without a trailing slash: `http://localhost:3105`. */
   readonly server: string;
-  /** The signed-in typed client. */
-  readonly client: Effect.Effect<MendApiClient, SourceUnavailable>;
-  /** The headers that sign a plain request in (`authorization`), read again for each request. */
-  readonly headers: Effect.Effect<Readonly<Record<string, string>>, SourceUnavailable>;
+  /** The headers that sign a plain request in (`authorization`). */
+  readonly headers: Readonly<Record<string, string>>;
+  /** The typed client, signed in the same way. */
+  readonly client: MendApiClient;
+}
+
+export interface HttpSourceInput {
+  /** The login as it is now: read again for each request, so a new `mend login` is picked up. */
+  readonly signIn: Effect.Effect<SignedIn, SourceUnavailable>;
   readonly http: HttpClient.HttpClient;
 }
 
@@ -87,11 +105,11 @@ const rawRefusal = (
   });
 
 export const makeHttpMirrorSource = (input: HttpSourceInput): MirrorSourceShape => {
-  const { server, http } = input;
+  const { http } = input;
 
   const changedFiles: MirrorSourceShape["changedFiles"] = (worktreeId, from) =>
-    input.client.pipe(
-      Effect.flatMap((client) =>
+    input.signIn.pipe(
+      Effect.flatMap(({ client, server }) =>
         client.worktrees
           .changedFiles({ params: { id: WorktreeId.make(worktreeId) }, query: { from } })
           .pipe(
@@ -116,8 +134,8 @@ export const makeHttpMirrorSource = (input: HttpSourceInput): MirrorSourceShape 
     );
 
   const baseSha: MirrorSourceShape["baseSha"] = (worktreeId) =>
-    input.client.pipe(
-      Effect.flatMap((client) =>
+    input.signIn.pipe(
+      Effect.flatMap(({ client, server }) =>
         client.worktrees.detail({ params: { id: WorktreeId.make(worktreeId) } }).pipe(
           Effect.map((detail) => detail.worktree.baseSha),
           Effect.catchTag("WorktreeNotFound", () => Effect.fail(new WorktreeGone({ worktreeId }))),
@@ -133,7 +151,7 @@ export const makeHttpMirrorSource = (input: HttpSourceInput): MirrorSourceShape 
   const raw: MirrorSourceShape["raw"] = (worktreeId, path, captureId) =>
     Stream.unwrap(
       Effect.gen(function* () {
-        const headers = yield* input.headers;
+        const { headers, server } = yield* input.signIn;
         const query = new URLSearchParams({ path, capture: captureId });
         const response = yield* HttpClient.withScope(http)
           .execute(
@@ -148,8 +166,8 @@ export const makeHttpMirrorSource = (input: HttpSourceInput): MirrorSourceShape 
     );
 
   const events: MirrorSourceShape["events"] = Stream.unwrap(
-    input.headers.pipe(
-      Effect.map((headers) =>
+    input.signIn.pipe(
+      Effect.map(({ headers, server }) =>
         sseStream({
           url: `${server}/api/events`,
           schema: MendEvent,
@@ -199,5 +217,51 @@ export const makeHttpMirrorSource = (input: HttpSourceInput): MirrorSourceShape 
     ),
   );
 
-  return { server, changedFiles, raw, baseSha, events };
+  return {
+    server: Effect.map(input.signIn, (signedIn) => signedIn.server),
+    changedFiles,
+    raw,
+    baseSha,
+    events,
+  };
 };
+
+/**
+ * The copy's reads with this machine's `mend` login (`AcpLogin`), read again for every request as
+ * `MendApi` does. The typed client is made once per login and kept until the login changes.
+ */
+export const layer: Layer.Layer<MirrorSource, never, AcpLogin | HttpClient.HttpClient> =
+  Layer.effect(
+    MirrorSource,
+    Effect.gen(function* () {
+      const login = yield* AcpLogin;
+      const http = yield* HttpClient.HttpClient;
+      const held = yield* Ref.make<
+        Option.Option<{ readonly key: string; readonly signedIn: SignedIn }>
+      >(Option.none());
+      const signIn = Effect.gen(function* () {
+        const read = yield* login.read.pipe(
+          Effect.mapError(
+            (error) => new SourceUnavailable({ operation: "login", message: error.message }),
+          ),
+        );
+        const server = read.url.replace(/\/+$/, "");
+        const token = read.token === null ? null : Redacted.value(read.token);
+        const key = `${server} ${token ?? ""}`;
+        const cached = yield* Ref.get(held);
+        if (Option.isSome(cached) && cached.value.key === key) return cached.value.signedIn;
+        const headers: Record<string, string> =
+          token === null ? {} : { authorization: `Bearer ${token}` };
+        const client = yield* makeMendApiClient({
+          // The contract's paths begin with /api.
+          baseUrl: server,
+          transformClient: (inner) =>
+            HttpClient.mapRequest(inner, HttpClientRequest.setHeaders(headers)),
+        }).pipe(Effect.provideService(HttpClient.HttpClient, http));
+        const signedIn: SignedIn = { server, headers, client };
+        yield* Ref.set(held, Option.some({ key, signedIn }));
+        return signedIn;
+      });
+      return MirrorSource.of(makeHttpMirrorSource({ signIn, http }));
+    }),
+  );

@@ -47,7 +47,7 @@ export type SourceEvent =
  */
 export interface MirrorSourceShape {
   /** The server the copy reads, as `mirror.json` records it. */
-  readonly server: string;
+  readonly server: Effect.Effect<string, SourceUnavailable>;
   /** `GET /worktrees/:id/changed-files?from=`. */
   readonly changedFiles: (
     worktreeId: string,

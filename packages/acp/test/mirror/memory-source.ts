@@ -151,6 +151,8 @@ const listingOf = (
 
 export interface MemoryOptions {
   readonly start: Tree;
+  /** The worktree it serves; `WORKTREE` when not given. */
+  readonly worktreeId?: string;
   readonly base?: Tree;
   readonly baseSha?: string;
 }
@@ -160,7 +162,7 @@ export const layerMemory = (options: MemoryOptions): Layer.Layer<MirrorSource | 
   Layer.effectContext(
     Effect.gen(function* () {
       const world = yield* Ref.make<World>({
-        worktreeId: WORKTREE,
+        worktreeId: options.worktreeId ?? WORKTREE,
         baseSha: options.baseSha ?? "0".repeat(40),
         start: options.start,
         base: options.base ?? options.start,
@@ -189,7 +191,7 @@ export const layerMemory = (options: MemoryOptions): Layer.Layer<MirrorSource | 
         });
 
       const source = MirrorSource.of({
-        server: SERVER,
+        server: Effect.succeed(SERVER),
         changedFiles: (worktreeId, from) =>
           Effect.gen(function* () {
             const now = yield* check(worktreeId);

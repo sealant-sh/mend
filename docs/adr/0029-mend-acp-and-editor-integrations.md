@@ -209,8 +209,9 @@ level, and there is no stream of edits to lose.
   Each parent is checked as it is created: a parent that is a symbolic link is refused, so nothing
   is written through a link. On a file system that ignores case, a second path that differs only by
   case is skipped and reported.
-- _Limits._ A file over 64 MiB is skipped and reported. A truncated listing stops the copy and says
-  so; chat goes on.
+- _Limits._ A file over 64 MiB is skipped and reported. While a listing is truncated the copy writes
+  nothing and says so once; it keeps checking and picks up again when a later listing is whole. Chat
+  goes on.
 - _Nothing runs._ The copy writes files. It never checks out, never runs a hook or a filter, and
   never starts anything from the folder. It reads the checkout with git's read-only plumbing only.
 

@@ -746,7 +746,14 @@ stdout. A thread's first prompt hands the tool's folder off into a new session, 
 does, starts the agent (`--with`, default `claude`) in conversation mode and sends the prompt as its
 first turn; later prompts are turns of their own. Closing stdin, or `SIGTERM`, ends the command and
 never stops the session. `--login` signs in as `mend login` does and exits, for a tool's terminal
-sign-in. `--no-mirror` is accepted and keeps the tool's folder as it is.
+sign-in.
+
+While the session runs, `mend acp` copies the files it changes into the tool's folder, a few seconds
+after the agent writes them, one way. A file you changed is moved to `.git/mend/kept/<time>/<path>`
+first, and the thread says so. A file over 64 MiB (`MEND_ACP_FILE_BYTES`) is not copied, and nothing
+is written while the session has changed more than 20,000 files. A session opened from the tool's
+list is copied only into a folder that already copies it or a clean checkout of its base commit.
+`--no-mirror` keeps the tool's folder as it is.
 
 `mend acp sessions` lists the ACP sessions this machine opened, from
 `$XDG_STATE_HOME/mend/acp/sessions/`: the local id, the Mend session, the tool, the tool's thread

@@ -103,12 +103,48 @@ If this machine has no Mend login, the tool is told to sign in: a tool that can 
 it (bb) offers to run the sign-in there, any other is told to run `mend login`. If the folder is not
 a checkout of an adopted project, the first prompt says which command fixes it.
 
-## What the tool does not show yet
+## Your folder follows the session
 
-The tool's file list and Diff tab read the folder on your machine, and the session changes files in
-its workspace. Until the session's files are copied back into the folder, review the change in Mend:
-the "Starting the Mend session" step links to it. `--no-mirror` keeps the folder as it is once that
-copy arrives.
+While the session runs, `mend acp` copies the files it changes into the tool's folder, a few seconds
+after the agent writes them, so the tool's file list and Diff tab show the session's change. The
+copy goes one way: an edit you make in the folder does not reach the session.
+
+- **What arrives.** Every file the session adds, changes or deletes, with its executable bit, and
+  symbolic links. A file the session returns to how it started gets your folder's version back; a
+  file it added and then deleted goes again.
+- **Your edits are never lost.** Before the copy replaces or removes a file you changed, it moves
+  your version to `.git/mend/kept/<time>/<path>`, and the thread says so once for that file. A file
+  you change that the session does not touch again stays as you left it.
+- **What is never written.** The files the handoff left behind: ignored files, `.env` files, files
+  over the handoff limit and files with a git filter. If the session changes one, the thread says so
+  and your version stays. A path that would leave the folder, name `.git`, or pass through a
+  symbolic link is refused.
+- **Limits.** A file over 64 MiB is not copied, and the thread names it; set `MEND_ACP_FILE_BYTES`
+  where the tool starts `mend acp` to change the limit. When the session has changed more than
+  20,000 files, the copy writes nothing and says so. Chat goes on, and the copy picks up again once
+  the change is smaller.
+- **Nothing runs.** The copy only writes files. It reads your checkout with git's read-only
+  commands, never checks anything out, and runs no hook or filter.
+- **Sleep and network drops.** The folder catches up by itself on the next change, or within a
+  minute once Mend answers again.
+- **When `mend acp` stops**, the files stay as they are. Opening the thread again picks up where it
+  left off.
+
+The copy keeps what it needs in `.git/mend/` (a linked worktree's own git directory), so none of it
+shows in a diff: `mirror.json`, the files as they were before the copy first changed them in
+`originals/`, and your kept versions in `kept/`.
+
+### Which folders get a copy
+
+- **A session the thread started from this folder:** always.
+- **A session opened from the tool's list** (Paseo, Zed), such as one started from the phone: the
+  copy goes on in a folder that already copies that session. Otherwise the folder must be a clean
+  checkout of the session's base commit. Any other folder gets chat only, and the thread names the
+  commit to check out.
+- **One copy per folder.** A second thread on a folder that is being copied into gets chat only.
+- **A folder that is not a git checkout**, or `mend acp --no-mirror`: chat only.
+
+## Turns from elsewhere
 
 A turn someone starts from the phone streams into the thread as it happens. bb shows such a turn
 once the thread has had a prompt of its own; Paseo shows it as it comes.

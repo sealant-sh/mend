@@ -5,8 +5,9 @@ import * as path from "node:path";
 import { describe, expect, it } from "@effect/vitest";
 import { Context, Deferred, Effect, Exit, Layer, Ref, Schedule, Scope } from "effect";
 
-import { Mirror, MirrorEnabled, type MirrorSignal } from "../../src/mirror/mirror.ts";
+import { Mirror, type MirrorSignal } from "../../src/mirror/mirror.ts";
 import { type MirrorReport, MirrorReports } from "../../src/mirror/report.ts";
+import { AcpSettings } from "../../src/settings.ts";
 import { expectedTree, folderTree, makeCheckout, NodeFiles, writeEntry } from "./folder.ts";
 import { file, layerMemory, MemoryMend, treeOf, WORKTREE } from "./memory-source.ts";
 
@@ -47,7 +48,18 @@ const mirrorOver = (options: { readonly baseSha?: string; readonly enabled?: boo
         }),
         reportsMemory,
         NodeFiles,
-        Layer.succeed(MirrorEnabled, options.enabled ?? true),
+        Layer.succeed(
+          AcpSettings,
+          AcpSettings.of({
+            harness: "codex",
+            project: null,
+            client: null,
+            mirror: options.enabled ?? true,
+            threadId: null,
+            stateDirectory: os.tmpdir(),
+            version: "test",
+          }),
+        ),
       ),
     ),
   );

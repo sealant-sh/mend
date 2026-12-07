@@ -84,9 +84,9 @@ export const chooseFolder = (
     );
     if (busy !== null) return chatOnly({ _tag: "Busy", holder: busy });
 
-    const fresh = (from: MirrorState["from"], neverCopied: ReadonlyArray<string>) =>
+    const fresh = (server: string, from: MirrorState["from"], neverCopied: ReadonlyArray<string>) =>
       emptyState({
-        server: source.server,
+        server,
         sessionId: attachment.sessionId,
         worktreeId,
         from,
@@ -94,13 +94,14 @@ export const chooseFolder = (
       });
 
     const chosen = Effect.gen(function* () {
+      const server = yield* source.server;
       yield* prepareStateDir(dir);
       const loaded = yield* loadState(dir, options.stamp);
       if (
         loaded._tag === "Loaded" &&
         loaded.state.sessionId === attachment.sessionId &&
         loaded.state.worktreeId === worktreeId &&
-        loaded.state.server === source.server
+        loaded.state.server === server
       )
         return { _tag: "Copy", top, dir, worktreeId, state: loaded.state } satisfies FolderChoice;
 
@@ -111,7 +112,8 @@ export const chooseFolder = (
           return { _tag: "Copy", top, dir, worktreeId, state } satisfies FolderChoice;
         });
 
-      if (attachment.how === "started") return yield* start(fresh("start", attachment.leftBehind));
+      if (attachment.how === "started")
+        return yield* start(fresh(server, "start", attachment.leftBehind));
 
       // A session this folder did not start: only a clean checkout of its base commit.
       const baseSha = yield* source.baseSha(worktreeId).pipe(
@@ -141,12 +143,15 @@ export const chooseFolder = (
           head: standing.head,
           clean: standing.clean,
         });
-      return yield* start(fresh("base", []));
+      return yield* start(fresh(server, "base", []));
     });
 
     return yield* chosen.pipe(
-      Effect.catchTag("PlatformError", (error) =>
-        Effect.succeed(chatOnly({ _tag: "Unreadable", words: error.message })),
-      ),
+      Effect.catchTags({
+        PlatformError: (error) =>
+          Effect.succeed(chatOnly({ _tag: "Unreadable", words: error.message })),
+        SourceUnavailable: (error) =>
+          Effect.succeed(chatOnly({ _tag: "Unreadable", words: error.message })),
+      }),
     );
   });

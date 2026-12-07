@@ -1,9 +1,10 @@
 import { describe, expect, it } from "@effect/vitest";
-import { makeMendApiClient } from "@mend/api-contracts";
-import { Effect, Stream } from "effect";
+import { Effect, Layer, Redacted, Stream } from "effect";
 import { HttpClient, HttpClientResponse } from "effect/http";
 
-import { makeHttpMirrorSource } from "../../src/mirror/source-http.ts";
+import * as HttpSource from "../../src/mirror/source-http.ts";
+import { MirrorSource } from "../../src/mirror/source.ts";
+import { AcpLogin } from "../../src/settings.ts";
 
 const SERVER = "http://mend.test";
 const CAPTURE = "c".repeat(64);
@@ -48,14 +49,23 @@ const stubMend = (answer: (url: URL) => Response) => {
     requests.push({ url: request.url, authorization: request.headers["authorization"] });
     return Effect.succeed(HttpClientResponse.fromWeb(request, answer(new URL(request.url))));
   });
-  const source = makeHttpMirrorSource({
-    server: SERVER,
-    http,
-    client: makeMendApiClient({ baseUrl: SERVER }).pipe(
-      Effect.provideService(HttpClient.HttpClient, http),
+  const login = Layer.succeed(
+    AcpLogin,
+    AcpLogin.of({
+      read: Effect.succeed({ url: `${SERVER}/`, token: Redacted.make("token-1") }),
+    }),
+  );
+  const source = Effect.runSync(
+    Effect.gen(function* () {
+      return yield* MirrorSource;
+    }).pipe(
+      Effect.provide(
+        HttpSource.layer.pipe(
+          Layer.provide(Layer.mergeAll(login, Layer.succeed(HttpClient.HttpClient, http))),
+        ),
+      ),
     ),
-    headers: Effect.succeed({ authorization: "Bearer token-1" }),
-  });
+  );
   return { source, requests };
 };
 

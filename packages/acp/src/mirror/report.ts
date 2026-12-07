@@ -1,5 +1,7 @@
-import { Context, type Effect } from "effect";
+import { Context, Effect, Layer, Ref } from "effect";
 
+import { Bridges } from "../bridges.ts";
+import type { SessionUpdate } from "../protocol.ts";
 import type { PathRefusal } from "./paths.ts";
 
 /** Why one path was not copied. */
@@ -132,6 +134,45 @@ export const reportWords = (report: MirrorReport): string => {
   }
 };
 
+/** A tool call's title for one batch of reports: what happened, short. */
+export const reportTitle = (reports: ReadonlyArray<MirrorReport>): string => {
+  const [only] = reports;
+  if (only === undefined || reports.length > 1)
+    return `The session's files here: ${reports.length} notes`;
+  switch (only._tag) {
+    case "Kept":
+      return `Kept your version of ${only.path}`;
+    case "Skipped":
+      return `Not copied: ${only.path}`;
+    case "LeftBehindChanged":
+      return `Left your ${only.path} as it is`;
+    case "Truncated":
+      return "Stopped copying the session's files";
+    case "ChatOnly":
+      return "Not copying the session's files here";
+    case "Failing":
+      return "Could not copy the session's files";
+  }
+};
+
+/** One batch of reports as the tool call the thread shows. */
+export const reportUpdate = (
+  toolCallId: string,
+  reports: ReadonlyArray<MirrorReport>,
+): SessionUpdate => ({
+  sessionUpdate: "tool_call",
+  toolCallId,
+  title: reportTitle(reports),
+  kind: "other",
+  status: "completed",
+  content: [
+    {
+      type: "content",
+      content: { type: "text", text: reports.map(reportWords).join("\n") },
+    },
+  ],
+});
+
 /**
  * Where the copy's reports go: a tool call in the tool's thread, titled for the copy (the bridge
  * in `mend acp`). Never stdout, which carries the protocol.
@@ -141,4 +182,25 @@ export class MirrorReports extends Context.Service<
   {
     readonly report: (localId: string, reports: ReadonlyArray<MirrorReport>) => Effect.Effect<void>;
   }
->()("@mend/acp/mirror/MirrorReports") {}
+>()("@mend/acp/mirror/MirrorReports") {
+  /** Each batch as one tool call in the thread of its ACP session, through the session bridge. */
+  static readonly layer: Layer.Layer<MirrorReports, never, Bridges> = Layer.effect(
+    MirrorReports,
+    Effect.gen(function* () {
+      const bridges = yield* Bridges;
+      const sent = yield* Ref.make(0);
+      return MirrorReports.of({
+        report: (localId, reports) =>
+          Ref.updateAndGet(sent, (n) => n + 1).pipe(
+            Effect.flatMap((n) =>
+              bridges.post(localId, reportUpdate(`mend-copy:${localId}:${n}`, reports)),
+            ),
+            // The thread is gone (the tool closed it): nobody is left to tell.
+            Effect.catchTag("RpcFailure", (error) =>
+              Effect.logWarning("mirror: a report found no thread to go to", error),
+            ),
+          ),
+      });
+    }),
+  );
+}
