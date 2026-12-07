@@ -179,6 +179,8 @@ describe("the grant the page holds", () => {
 
     endEmbedGrant();
     expect(embedEnded()).toBe(true);
+    // The head script's document-wide fetch reads the same end.
+    expect(Reflect.get(page, "__mendEmbedEnded")).toBe(true);
     holdEmbedGrant("meg_again");
     expect(embedGrantHeld()).toBe(false);
     // A refetch on focus or reconnect, with or without the cookie, never leaves the page.
@@ -245,7 +247,7 @@ describe("the head script that takes the link", () => {
     expect(takeEmbedLink(other.scope)).toBeNull();
   });
 
-  it("puts the embed page's every request in embed mode, and leaves other pages alone", () => {
+  it("puts the embed page's every request in embed mode, and leaves other pages alone", async () => {
     const embed = run(`https://mend.example/embed/${ID}`);
     expect(call(embed.scope, "fetch", "/trpc/a", { credentials: "include" })).toBe("sent");
     expect(call(embed.scope, "fetch", "/trpc/b")).toBe("sent");
@@ -258,6 +260,14 @@ describe("the head script that takes the link", () => {
         ? Reflect.apply(Reflect.get(navigator, "sendBeacon"), navigator, ["/x"])
         : null,
     ).toBe(false);
+
+    // Once the view ended, the document-wide fetch sends nothing at all (round 3, finding 4).
+    embed.scope["__mendEmbedEnded"] = true;
+    // The script's promise is the vm's own, so it is adopted before it is read.
+    await expect(Promise.resolve(call(embed.scope, "fetch", "/trpc/c"))).rejects.toThrow(
+      "This view ended.",
+    );
+    expect(embed.fetched).toHaveLength(2);
 
     const other = run(`https://mend.example/sessions/s`);
     expect(call(other.scope, "fetch", "/trpc/a", { credentials: "include" })).toBe("sent");

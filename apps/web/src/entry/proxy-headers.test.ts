@@ -46,6 +46,16 @@ describe("forwardHeaders for an embed's request", () => {
     expect(forwarded["authorization"]).toBe(authorization);
   });
 
+  it("never forwards the cookie of the embed page's own document", () => {
+    expect(
+      forwardHeaders({
+        headers: { cookie: "__Host-better-auth.session_token=s", "sec-fetch-dest": "iframe" },
+        remoteAddress: undefined,
+        embedDocument: true,
+      })["cookie"],
+    ).toBeUndefined();
+  });
+
   it("forwards the cookie of a request with no grant", () => {
     expect(
       forwardHeaders({

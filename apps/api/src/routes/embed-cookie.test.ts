@@ -1,3 +1,5 @@
+import { request } from "node:http";
+
 import { AuthMiddleware, MendApi } from "@mend/api-contracts";
 import { HttpApi } from "effect/http-api";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -147,5 +149,60 @@ describe("an embed bearer beside a cookie that would succeed alone", () => {
     });
     expect(late.status).toBe(401);
     await late.close();
+  });
+});
+
+// Round 3, finding 3: Node keeps the first `Authorization` and drops the rest, so a repeated one
+// is refused at the listener before anything reads a credential: in each order, upgrades included.
+describe("a repeated Authorization at the API's Node listener", () => {
+  let api: TenancyApi;
+  let grant = "";
+  beforeAll(async () => {
+    api = await createTenancyApi({}, { node: true });
+    grant = await grantOf(api, "alice", sharedA.session);
+  }, 60_000);
+  afterAll(async () => {
+    await api.dispose();
+  }, 60_000);
+
+  const statusOf = (headers: Record<string, string | ReadonlyArray<string>>) =>
+    new Promise<number>((resolve, reject) => {
+      const origin = new URL(api.nodeOrigin ?? "");
+      const sent = request(
+        {
+          host: origin.hostname,
+          port: origin.port,
+          method: "GET",
+          path: "/api/services",
+          headers: { cookie: COOKIE, ...headers },
+          // One connection per request: none is reused after a refused upgrade.
+          agent: false,
+        },
+        (answer) => {
+          answer.resume();
+          resolve(answer.statusCode ?? 0);
+        },
+      );
+      sent.on("upgrade", (answer, socket) => {
+        socket.destroy();
+        resolve(answer.statusCode ?? 0);
+      });
+      sent.on("error", reject);
+      sent.end();
+    });
+
+  it.each([
+    ["the grant, then a sign-in bearer", () => [`Bearer ${grant}`, "Bearer alice"]],
+    ["a sign-in bearer, then the grant", () => [`Bearer ${grant}`, "Bearer alice"].toReversed()],
+  ])("refuses %s, beside a cookie that works alone", async (_name, values) => {
+    expect(await statusOf({ authorization: values() })).toBe(400);
+    expect(
+      await statusOf({ authorization: values(), connection: "upgrade", upgrade: "websocket" }),
+    ).toBe(400);
+  });
+
+  it("lets the same request through the listener with one Authorization", async () => {
+    // Past the listener it is the grant's: the harness answers the read itself as it can.
+    expect(await statusOf({ authorization: `Bearer ${grant}` })).not.toBe(400);
   });
 });

@@ -113,6 +113,8 @@ export function EmbedPage({ embedId }: { readonly embedId: string }) {
  */
 function Refused({ frameOrigin }: { readonly frameOrigin: string | null }) {
   useEffect(() => {
+    // A refusal is final: the document sends nothing more, as an ended view does.
+    endEmbedGrant();
     if (frameOrigin !== null) tellTool(EMBED_EXPIRED_MESSAGE, frameOrigin);
   }, [frameOrigin]);
   return (

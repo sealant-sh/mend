@@ -7,10 +7,17 @@ import { fileURLToPath } from "node:url";
 import { constants as zlibConstants, createGzip } from "node:zlib";
 
 import { loadPreviewPlacement, loadPublicNetwork, previewFrameSource } from "@mend/network";
+import { repeatsAuthorization } from "@mend/network/embed-credential";
 import { Effect } from "effect";
 
 import { browserTelemetryOf, dsnOrigin } from "../lib/telemetry-config.ts";
-import { embedRefusal, embedRequestId, frameOriginOfAnswer, isFrameLoad } from "./embed-front.ts";
+import {
+  embedLookalike,
+  embedRefusal,
+  embedRequestId,
+  frameOriginOfAnswer,
+  isFrameLoad,
+} from "./embed-front.ts";
 import { apiTargetOf, forwardHeaders, gzipsPage } from "./proxy-headers.ts";
 import { POLICY_ONLY_HEADERS, securityHeaders } from "./security-headers.ts";
 
@@ -116,8 +123,9 @@ const proxyRequest = (
   request: http.IncomingMessage,
   response: http.ServerResponse,
   upstreamPath: string | null,
-  embedFrame: string | null = null,
+  embed: { readonly frame: string | null } | null = null,
 ): void => {
+  const embedFrame = embed?.frame ?? null;
   const upstream = http.request(
     {
       host: target.hostname,
@@ -127,6 +135,7 @@ const proxyRequest = (
       headers: forwardHeaders({
         headers: request.headers,
         remoteAddress: request.socket.remoteAddress,
+        embedDocument: embed !== null,
       }),
     },
     (upstreamResponse) => {
@@ -214,6 +223,20 @@ const embedFrameOf = (embedId: string): Promise<string | null> =>
   });
 
 const server = http.createServer((request, response) => {
+  // A repeated `Authorization` is refused before anything reads a credential (docs/adr/0031).
+  if (repeatsAuthorization(request.rawHeaders)) {
+    response.writeHead(400, { "content-type": "text/plain; charset=utf-8" });
+    response.end("One Authorization header at most.");
+    return;
+  }
+  // An address the front would read as the embed page only in its one canonical spelling: the
+  // head script and the app read the address as sent, so they and the front always agree.
+  if (embedLookalike(request.url ?? "/")) {
+    const refusal = embedRefusal(pageSecurity(request.url ?? "/"));
+    response.writeHead(refusal.status, refusal.headers);
+    response.end(request.method === "HEAD" ? undefined : refusal.body);
+    return;
+  }
   const embedId = embedRequestId(request.method, request.url ?? "/");
   if (embedId !== null) {
     // Only a frame load runs the page; anything else gets a page with no bundle, the link unspent.
@@ -224,7 +247,7 @@ const server = http.createServer((request, response) => {
       return;
     }
     void embedFrameOf(embedId).then((frame) =>
-      proxyRequest(appUrl, request, response, null, frame),
+      proxyRequest(appUrl, request, response, null, { frame }),
     );
     return;
   }
@@ -250,6 +273,10 @@ const rawHeaderBlock = (
 };
 
 server.on("upgrade", (request, socket, head) => {
+  if (repeatsAuthorization(request.rawHeaders)) {
+    socket.end("HTTP/1.1 400 Bad Request\r\nconnection: close\r\ncontent-length: 0\r\n\r\n");
+    return;
+  }
   const url = request.url ?? "/";
   if (!isApiPath(url)) {
     socket.destroy();

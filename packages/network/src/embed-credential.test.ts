@@ -1,6 +1,11 @@
 import { describe, expect, it } from "vitest";
 
-import { embedAttempted, embedGrantOf, isEmbedAttempt } from "./embed-credential.ts";
+import {
+  embedAttempted,
+  embedGrantOf,
+  isEmbedAttempt,
+  repeatsAuthorization,
+} from "./embed-credential.ts";
 
 /** An embed grant's credential on the wire (docs/adr/0031): what counts as one, and what reads. */
 const GRANT = `meg_${"B".repeat(43)}`;
@@ -64,5 +69,14 @@ describe("reading a grant", () => {
 
   it("refuses two header values", () => {
     expect(embedGrantOf([`Bearer ${GRANT}`, `Bearer ${GRANT}`])).toBeNull();
+  });
+});
+
+describe("a repeated Authorization", () => {
+  it("is seen in a raw header list in any case and either order", () => {
+    expect(repeatsAuthorization(["Authorization", "Bearer meg_x", "authorization", "Bearer a"])).toBe(true);
+    expect(repeatsAuthorization(["authorization", "Bearer a", "AUTHORIZATION", "Bearer meg_x"])).toBe(true);
+    expect(repeatsAuthorization(["authorization", "Bearer a", "cookie", "a=b"])).toBe(false);
+    expect(repeatsAuthorization([])).toBe(false);
   });
 });

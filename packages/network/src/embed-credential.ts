@@ -44,3 +44,16 @@ export const authorizationOf = (
 /** Whether a request is an embed's: its `Authorization` attempts a grant. */
 export const embedAttempted = (headers: Headers | Readonly<Record<string, HeaderValue>>): boolean =>
   isEmbedAttempt(authorizationOf(headers));
+
+/**
+ * Whether a request's raw header list names `Authorization` more than once. Node keeps the first
+ * and drops the rest before anything reads `headers`, so a second one could hide an embed attempt
+ * behind another credential, or the other way round. Both of Mend's Node listeners refuse such a
+ * request before anything reads its credentials (docs/adr/0031).
+ */
+export const repeatsAuthorization = (rawHeaders: ReadonlyArray<string>): boolean => {
+  let seen = 0;
+  for (let index = 0; index < rawHeaders.length; index += 2)
+    if (rawHeaders[index]?.toLowerCase() === "authorization") seen += 1;
+  return seen > 1;
+};

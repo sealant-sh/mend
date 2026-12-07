@@ -8,6 +8,8 @@ export interface ProxyRequestMetadata {
   readonly headers: http.IncomingHttpHeaders;
   /** Address observed on that connection. */
   readonly remoteAddress: string | undefined;
+  /** The embed page's own document: it is the grant's page, so the person's cookie never goes on. */
+  readonly embedDocument?: boolean;
 }
 
 /**
@@ -17,8 +19,9 @@ export interface ProxyRequestMetadata {
 export const forwardHeaders = (request: ProxyRequestMetadata): http.OutgoingHttpHeaders => {
   const priorFor = request.headers["x-forwarded-for"];
   const headers: http.OutgoingHttpHeaders = { ...request.headers };
-  // An embed's request is the grant's alone (docs/adr/0031): its cookie is never forwarded.
-  if (embedAttempted(request.headers)) delete headers["cookie"];
+  // An embed's request, and the embed page's document, are the grant's alone (docs/adr/0031): the
+  // cookie is never forwarded, so even the server render reads nothing of the person.
+  if (request.embedDocument === true || embedAttempted(request.headers)) delete headers["cookie"];
   delete headers["forwarded"];
   delete headers["x-forwarded-host"];
   delete headers["x-forwarded-proto"];

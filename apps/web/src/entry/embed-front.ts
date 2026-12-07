@@ -21,6 +21,23 @@ import {
 export const embedRequestId = (method: string | undefined, target: string): string | null =>
   method === "GET" || method === "HEAD" ? embedIdOfPath(routedPath(requestPathOf(target))) : null;
 
+/** The embed page's one spelling: lower case, one slash, a lower-case uuid, nothing after it. */
+const CANONICAL_EMBED_PATH =
+  /^\/embed\/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Whether a target the front or a router could read as the embed page is spelled any other way
+ * (`/Embed/…`, `/embed//…`, a trailing slash, an escape, a path parameter). The head script and
+ * the app read the address exactly as sent, so the front refuses every other spelling and the
+ * three never disagree about which document is the embed page (docs/adr/0031).
+ */
+export const embedLookalike = (target: string): boolean => {
+  const asSent = target.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, "").split(/[?#]/, 1)[0] ?? "";
+  const routed = routedPath(requestPathOf(target));
+  const readsAsEmbed = routed === "/embed" || routed.startsWith(EMBED_PAGE_PREFIX);
+  return readsAsEmbed && !CANONICAL_EMBED_PATH.test(asSent);
+};
+
 /** Whether a request target is the embed page, whatever its id. */
 export const isEmbedTarget = (target: string): boolean =>
   routedPath(requestPathOf(target)).startsWith(EMBED_PAGE_PREFIX);
