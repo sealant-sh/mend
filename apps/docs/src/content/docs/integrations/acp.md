@@ -127,8 +127,10 @@ copy goes one way: an edit you make in the folder does not reach the session.
   commands, never checks anything out, and runs no hook or filter.
 - **Sleep and network drops.** The folder catches up by itself on the next change, or within a
   minute once Mend answers again.
-- **When `mend acp` stops**, the files stay as they are. Opening the thread again picks up where it
-  left off.
+- **When `mend acp` stops**, the files stay as they are, and the copy picks up where it left off
+  once `mend acp` runs for the thread again: when the thread reopens, in a tool that starts its
+  agent then. bb starts it only when you send a prompt, so after you close bb during a turn and
+  reopen the thread, the folder catches up on your next prompt.
 
 The copy keeps what it needs in `.git/mend/` (a linked worktree's own git directory), so none of it
 shows in a diff: `mirror.json`, the files as they were before the copy first changed them in
