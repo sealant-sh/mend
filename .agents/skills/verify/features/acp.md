@@ -28,6 +28,13 @@ session. `mend acp sessions` lists the ACP sessions this machine opened.
   `POST /requests/:id/respond`. Needs Ask before acting on.
 - `acp-cancel` answers the running prompt `{ "stopReason": "cancelled" }` within 3 seconds of
   `session/cancel`.
+- `acp-stopped-start` a first prompt stopped as bb stops it (cancel, SIGTERM 4 s later, SIGKILL 1 s
+  after), at any moment of the handoff, leaves the thread's next prompt in the same folder exactly
+  one more session to run in, never a held one with no agent. With the folder changed meanwhile, the
+  session the turn runs in holds the folder as it is now, the stopped prompt's session is stopped,
+  and one tool call `Started from your folder as it is now` says so. That holds when Mend answered
+  the stopped prompt inside bb's grace too. A SIGTERM while Mend has not answered the upload ends
+  `mend acp` at once, with no SIGKILL needed.
 - `acp-load` replays the session, user messages first in each turn, before it answers
   `session/load`; `session/resume` answers with no replay.
 - `acp-list` lists, with `cwd`, the conversation sessions of the folder's project (Mend session ids)
@@ -72,8 +79,15 @@ session. `mend acp sessions` lists the ACP sessions this machine opened.
 - It needs a real agent turn, so it runs on a check VM (`real-agent-turn`):
   `node acp-client.mjs --cwd <clone of the project's origin> --out <dir> --mend "<the CLI under test>"`,
   with that CLI signed in as the box's account.
+- `--stop-at <ms>` or `--stop-on-upload <the CLI's XDG_STATE_HOME>`, with `--change-folder` or
+  `--sigterm-on-upload`, runs bb's Stop of a first prompt instead (`acp-stopped-start`): the prompt,
+  `session/cancel` after `<ms>` or as the upload starts, SIGTERM and SIGKILL as bb sends them (or
+  SIGTERM at once), then a new process of the same thread prompts again. It counts the project's
+  sessions before and after with `mend sessions --all --json`, and with `--change-folder` reads the
+  edited file back from the session the turn ran in (`mend pull`).
 - `packages/acp/test/agent.test.ts` drives the same flow against an in-memory Mend, Claude and Codex
-  item shapes included.
+  item shapes included; `packages/acp/test/kill.test.ts` SIGKILLs real `mend acp` processes at each
+  point of a first prompt's handoff.
 
 ## Gotchas
 

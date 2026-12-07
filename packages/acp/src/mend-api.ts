@@ -19,7 +19,7 @@ import type {
   SessionMessageResult,
   SessionProcess,
 } from "@mend/domain/workbench";
-import { lastPermissionMode } from "@mend/domain/workbench";
+import { isAgentProcessKind, lastPermissionMode } from "@mend/domain/workbench";
 import { Context, Duration, Effect, Layer, Redacted, Stream } from "effect";
 import { HttpClient, HttpClientRequest } from "effect/http";
 
@@ -106,17 +106,25 @@ export interface MendApiShape {
     projectId: ProjectId,
   ) => Effect.Effect<ReadonlyArray<SessionFacts>, MendError>;
   readonly handoffTerms: (projectId: ProjectId) => Effect.Effect<HandoffTerms, MendError>;
-  /** Hand a checkout's bundle off into a new session held with no agent. */
+  /**
+   * Hand a checkout's bundle off into a new session, held with no agent unless `hold` is false.
+   * The same snapshot sent again is answered with the session it made then.
+   */
   readonly handOff: (
     projectId: ProjectId,
     harness: string,
     bundle: Uint8Array,
+    hold?: boolean,
   ) => Effect.Effect<HandoffFacts, MendError>;
   readonly launchConversation: (
     sessionId: SessionId,
     launch: ConversationLaunch,
   ) => Effect.Effect<void, MendError>;
   readonly session: (sessionId: SessionId) => Effect.Effect<SessionFacts, MendError>;
+  /** Whether an agent was ever launched in the session; a workspace held with no agent is none. */
+  readonly agentLaunched: (sessionId: SessionId) => Effect.Effect<boolean, MendError>;
+  /** Stop the session as the Stop button does: its agent or hold ends and its work is saved. */
+  readonly stopSession: (sessionId: SessionId) => Effect.Effect<void, MendError>;
   /** Send a turn; a message Mend took as a steer instead is refused. */
   readonly sendTurn: (
     sessionId: SessionId,
@@ -223,11 +231,11 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
         ).pipe(Effect.map((detail) => detail.sessions.map((session) => sessionFactsOf(session)))),
       handoffTerms: (projectId) =>
         call("handoff terms", (client) => client.handoffs.terms({ params: { id: projectId } })),
-      handOff: (projectId, harness, bundle) =>
+      handOff: (projectId, harness, bundle, hold = true) =>
         call("handoff", (client) =>
           client.handoffs.receive({
             params: { id: projectId },
-            query: { harness, hold: "true" },
+            query: { harness, hold: hold ? "true" : "false" },
             payload: bundle,
           }),
         ).pipe(
@@ -258,6 +266,18 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
         call("session", (client) =>
           client.sessions.detail({ params: { id: sessionId }, query: { resources: "omit" } }),
         ).pipe(Effect.map((detail) => sessionFactsOf(detail.session, detail.processes))),
+      agentLaunched: (sessionId) =>
+        call("session", (client) =>
+          client.sessions.detail({ params: { id: sessionId }, query: { resources: "omit" } }),
+        ).pipe(
+          Effect.map((detail) =>
+            detail.processes.some((process) => isAgentProcessKind(process.kind)),
+          ),
+        ),
+      stopSession: (sessionId) =>
+        call("stop", (client) => client.sessions.stop({ params: { id: sessionId } })).pipe(
+          Effect.asVoid,
+        ),
       sendTurn: (sessionId, message) =>
         call("message", (client) =>
           client.sessions.sendMessage({ params: { id: sessionId }, payload: message }),

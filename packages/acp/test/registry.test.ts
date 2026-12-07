@@ -131,3 +131,17 @@ describe("rowOfThread", () => {
     ).toBeUndefined();
   });
 });
+
+describe("rowOfThread", () => {
+  it("never names a row whose first prompt is still open, answered or not", () => {
+    const where = { server: "http://mend.test", cwd: "/home/a/app", threadId: "t" };
+    const pending = {
+      projectId: "p",
+      cutAt: "2026-12-07T10:00:00.000Z",
+      snapshot: "0".repeat(40),
+      bundle: "x.bundle",
+    };
+    expect(rowOfThread([row("1", { threadId: "t", pending })], where)).toBeUndefined();
+    expect(rowOfThread([row("2", { threadId: "t" })], where)?.localId).toBe("2");
+  });
+});

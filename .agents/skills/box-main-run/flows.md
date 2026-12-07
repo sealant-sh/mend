@@ -3055,14 +3055,18 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 ### acp.chat
 
 - **Map:** acp.md `acp-initialize`, `acp-new`, `acp-first-prompt`, `acp-stream`, `acp-approval`,
-  `acp-cancel`, `acp-load`, `acp-list`, `acp-exit`, `acp-status`; live-copy.md
+  `acp-cancel`, `acp-load`, `acp-list`, `acp-exit`, `acp-status`, `acp-stopped-start`; live-copy.md
   `live-copy-acp-folder`, `live-copy-kept`, `live-copy-catch-up`
 - **Needs:** real turn (codex); CLI; a fresh `git clone` of `<p>`'s origin in `<scratch>/acp`
 - **Do:**
   `node .agents/skills/verify/scripts/acp-client.mjs --cwd <scratch>/acp --out $E/acp.chat --mend "M" --project <p>`.
   Record the session `observations.json` names in the ledger as `session`. Then
   `M sessions --project <p>`, and `M acp status <local id> --json` with the local id
-  `observations.json` names. Restore: `M stop <id8>`.
+  `observations.json` names. Then bb's Stop of a first prompt, three runs in the same clone:
+  `... acp-client.mjs --cwd <scratch>/acp --out $E/acp.stop-500 --mend "M" --project <p> --stop-at 500`,
+  again with `--stop-at 2000`, with `--stop-on-upload <M's XDG_STATE_HOME>` (the stop lands as the
+  upload starts), with that and `--change-folder`, and with that and `--sigterm-on-upload`. Restore:
+  `M stop <id8>` for every session the runs added that is not settled.
 - **See:** every line `seen`, none `NOT SEEN`, exit `0`: `Starting the Mend session` closed
   `completed`; an `edit` tool call with a location under `<scratch>/acp`; an `execute` tool call; at
   least one `session/request_permission` answered; the first prompt `end_turn`; the cancelled prompt
@@ -3075,7 +3079,12 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `my local line` and a `mend-copy:` tool call is titled `Kept your version of acp-proof.txt`;
   `late-proof.txt` reads `late` after the killed process's session is loaded again. `M acp status`
   exits 0 with `data.state` `attached`, the same session id, `server` the box's host and no `@` in
-  any URL.
+  any URL. Each Stop run:
+  every line `seen`, exit `0`; the next prompt `end_turn`; the sessions line says one more not
+  settled, the one the prompt ran in; with `--change-folder`, when the stopped prompt reached Mend,
+  one more besides, settled, one `Started from your folder as it is now` report, and the edited file
+  read back from the session the turn ran in; with `--sigterm-on-upload`, `mend acp` exits `0` on
+  the SIGTERM, with no SIGKILL.
 - **Mode:** `scripted`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `packages/acp/`, `packages/local-git/src/checkout-read.ts`,

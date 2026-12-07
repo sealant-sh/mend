@@ -180,6 +180,15 @@ const make: Effect.Effect<
     const row = sessionId.startsWith(LOCAL_PREFIX)
       ? yield* registry.get(sessionId).pipe(Effect.orElseSucceed(() => Option.none()))
       : Option.none();
+    // A first prompt that is not over: its next prompt decides, from the folder, whether its
+    // session goes on. Nothing ran in the thread yet, so there is nothing to replay.
+    if (Option.isSome(row) && row.value.pending !== undefined && row.value.cwd === cwd) {
+      const held = bridges.get(sessionId);
+      if (held !== undefined) return held;
+      const { bridge } = yield* build(sessionId, cwd, row.value.harness, row.value.createdAt);
+      bridges.set(sessionId, bridge);
+      return bridge;
+    }
     if (sessionId.startsWith(LOCAL_PREFIX) && (Option.isNone(row) || row.value.sessionId === null))
       return yield* unknownSession(sessionId);
     const mendSession =

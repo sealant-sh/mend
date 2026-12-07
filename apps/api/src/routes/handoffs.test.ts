@@ -857,6 +857,35 @@ describe("POST /projects/:id/handoffs", () => {
     expect(fourth.status).toBe(200);
   });
 
+  it("answers a replay of a recorded handoff while the account's handoff slots are full", async () => {
+    const seen = freshSeen();
+    api = await worldWith({ accountHandoffsInFlight: 1 }, seen);
+    const recorded = buildHandoffBundle(world.checkout);
+    const first = await post(api, "alice", recorded.bytes);
+    expect(first.status).toBe(200);
+    const made: unknown = await first.json();
+    expect(made).toMatchObject({ replayed: false, worktree: { id: "worktree-handoff-1" } });
+    // Another handoff holds the account's one slot while the first one's answer is sent again.
+    const gate = Deferred.makeUnsafe<void>();
+    seen.provisionGates.push(gate);
+    const other = post(
+      api,
+      "alice",
+      buildHandoffBundle(world.checkout, { cutAt: "2026-10-18T09:00:07.000Z" }).bytes,
+    );
+    await until(() => seen.provisions.length === 2, "the other provision");
+    const again = await post(api, "alice", recorded.bytes);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({
+      replayed: true,
+      worktree: { id: "worktree-handoff-1" },
+    });
+    Deferred.doneUnsafe(gate, Exit.void);
+    expect((await other).status).toBe(200);
+    // Two handoffs, two provisions: the replay made nothing.
+    expect(seen.provisions).toHaveLength(2);
+  });
+
   it("spends the account's origin-checks window on the admission's freshen, and says so in the refusal once it is spent", async () => {
     const seen = freshSeen();
     api = await worldWith({ accountOriginChecksPerMinute: 1 }, seen);

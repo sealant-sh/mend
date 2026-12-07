@@ -1,6 +1,24 @@
 import { Context, Effect, FileSystem, Layer, Option, Path, Schema } from "effect";
 
+import { LeftOutSchema } from "./capture.ts";
 import { AcpSettings } from "./settings.ts";
+
+/**
+ * A first prompt's handoff that began uploading and has not been answered: the process may have
+ * been killed while Mend made the session. The thread's next process finishes it (`FolderHandoff`).
+ */
+export const PendingHandoff = Schema.Struct({
+  projectId: Schema.String,
+  /** The cut time of the capture, which the next process cuts at again to compare. */
+  cutAt: Schema.String,
+  /** The snapshot commit W of the bundle sent. */
+  snapshot: Schema.String,
+  /** The bundle's file name in the registry's folder, kept until the session's first turn. */
+  bundle: Schema.String,
+  /** What the copy left in the folder: the live copy never writes over those. */
+  leftOut: Schema.optionalKey(Schema.Array(LeftOutSchema)),
+});
+export type PendingHandoff = typeof PendingHandoff.Type;
 
 /** One ACP session this machine opened: what `mend acp sessions` lists. */
 export const RegistryRow = Schema.Struct({
@@ -20,6 +38,8 @@ export const RegistryRow = Schema.Struct({
   harness: Schema.String,
   createdAt: Schema.String,
   updatedAt: Schema.String,
+  /** Set while the session's handoff is unanswered; `sessionId` is null meanwhile. */
+  pending: Schema.optionalKey(PendingHandoff),
 });
 export type RegistryRow = typeof RegistryRow.Type;
 
@@ -56,8 +76,12 @@ export const registryServerOf = (url: string): string => {
   }
 };
 
-const PRIVATE_DIRECTORY = 0o700;
-const PRIVATE_FILE = 0o600;
+export const PRIVATE_DIRECTORY = 0o700;
+export const PRIVATE_FILE = 0o600;
+
+/** The registry's folder: rows, and the bundles of handoffs not yet answered. */
+export const registryDirectoryOf = (stateDirectory: string, paths: Path.Path): string =>
+  paths.join(stateDirectory, "sessions");
 
 const make: Effect.Effect<
   Registry["Service"],
@@ -67,7 +91,7 @@ const make: Effect.Effect<
   const settings = yield* AcpSettings;
   const fs = yield* FileSystem.FileSystem;
   const paths = yield* Path.Path;
-  const directory = paths.join(settings.stateDirectory, "sessions");
+  const directory = registryDirectoryOf(settings.stateDirectory, paths);
 
   const failed = (operation: string) => (cause: unknown) =>
     new RegistryError({
@@ -122,6 +146,11 @@ const make: Effect.Effect<
     return yield* read(file).pipe(Effect.mapError(failed("read a session")));
   });
 
+  const remove = Effect.fn("Registry.remove")(function* (localId: string) {
+    const file = yield* fileOf(localId);
+    yield* fs.remove(file, { force: true }).pipe(Effect.mapError(failed("remove a session")));
+  });
+
   const list = Effect.gen(function* () {
     const exists = yield* fs.exists(directory);
     if (!exists) return [];
@@ -137,7 +166,7 @@ const make: Effect.Effect<
       .toSorted((a, b) => b.updatedAt.localeCompare(a.updatedAt));
   }).pipe(Effect.mapError(failed("list sessions")), Effect.withSpan("Registry.list"));
 
-  return Registry.of({ put, get, list });
+  return Registry.of({ put, get, remove, list });
 });
 
 /**
@@ -153,6 +182,8 @@ export class Registry extends Context.Service<
   {
     readonly put: (row: RegistryRow) => Effect.Effect<void, RegistryError>;
     readonly get: (localId: string) => Effect.Effect<Option.Option<RegistryRow>, RegistryError>;
+    /** Remove a row; one already gone is no failure. */
+    readonly remove: (localId: string) => Effect.Effect<void, RegistryError>;
     /** Every row, newest first. A file that is not a row is skipped. */
     readonly list: Effect.Effect<ReadonlyArray<RegistryRow>, RegistryError>;
   }
@@ -164,7 +195,10 @@ export class Registry extends Context.Service<
   > = Layer.effect(Registry, make);
 }
 
-/** The row of a thread that already has a Mend session in this folder on this server. */
+/**
+ * The row of a thread that already has a Mend session in this folder on this server. A row whose
+ * first prompt is not over (`pending`) is not one: the next prompt decides whether it continues.
+ */
 export const rowOfThread = (
   rows: ReadonlyArray<RegistryRow>,
   where: { readonly server: string; readonly cwd: string; readonly threadId: string },
@@ -174,5 +208,6 @@ export const rowOfThread = (
       row.threadId === where.threadId &&
       row.server === where.server &&
       row.cwd === where.cwd &&
-      row.sessionId !== null,
+      row.sessionId !== null &&
+      row.pending === undefined,
   );

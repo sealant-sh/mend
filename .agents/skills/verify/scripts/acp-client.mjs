@@ -5,6 +5,9 @@
 // step, to <out>/observations.json, and exits 1 when a step did not see what it expects.
 //
 //   node acp-client.mjs --cwd <checkout> --out <dir> [--mend "mend"] [--with codex] [--project <p>]
+//   node acp-client.mjs ... --stop-at <ms> [--change-folder]
+//   node acp-client.mjs ... --stop-on-upload <the CLI's $XDG_STATE_HOME> [--change-folder]
+//   node acp-client.mjs ... --stop-on-upload <the CLI's $XDG_STATE_HOME> --sigterm-on-upload
 //
 // <checkout> is a git clone of a project adopted into Mend (its origin fetched). The command is
 // `<mend> acp --with <harness> --client verify`; MEND_URL and MEND_TOKEN pass through as they are.
@@ -13,7 +16,16 @@
 // session's files (how long the edit takes to land in <checkout>; a local edit kept aside), cancel
 // (a long command stopped mid-turn), exit (stdin closed), a process killed mid-turn whose write
 // still lands once the session is loaded again, load (a new process replays the session), list.
-import { spawn } from "node:child_process";
+//
+// With `--stop-at <ms>` it runs bb's Stop of a thread's first prompt instead (SLNT-1609): the prompt,
+// `session/cancel` <ms> after it, SIGTERM 4 s after the cancel and SIGKILL 1 s later, as bb 0.51
+// does; with `--change-folder` a file is written in the checkout then; then a new process of the
+// same thread (`BB_THREAD_ID`) in the same folder sends a prompt that must end `end_turn`. It
+// counts the project's sessions before and after (`mend sessions --project <p> --all --json`):
+// one more that is not settled, the one the prompt ran in, and with `--change-folder` one more
+// besides, settled (the stopped prompt's, stopped).
+import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
 import {
   appendFileSync,
   existsSync,
@@ -34,6 +46,16 @@ const out = option("--out");
 const mend = option("--mend", "mend").split(" ");
 const harness = option("--with", "codex");
 const project = option("--project");
+// `--stop-on-upload <state>`: the stop lands as the upload starts, when `mend acp` keeps the bundle
+// of its unanswered handoff under <state>/mend/acp/sessions (a folder big enough to upload for
+// longer than bb's 5 s makes bb's kill land mid-upload).
+const stopOnUpload = option("--stop-on-upload");
+// `--sigterm-on-upload` (with `--stop-on-upload`): SIGTERM as the upload starts, with no cancel
+// first; mend acp must end on it while Mend has not answered.
+const sigtermOnUpload = argv.includes("--sigterm-on-upload");
+const stopAt = stopOnUpload === undefined ? option("--stop-at") : "upload";
+const changeFolder = argv.includes("--change-folder");
+const thread = `verify-${randomUUID()}`;
 if (cwd === undefined || out === undefined) {
   process.stderr.write(
     "usage: acp-client.mjs --cwd <checkout> --out <dir> [--mend <cmd>] [--with <harness>]\n",
@@ -67,6 +89,8 @@ const start = (label) => {
   const child = spawn(mend[0], [...mend.slice(1), ...args], {
     cwd,
     stdio: ["pipe", "pipe", "pipe"],
+    // One bb thread: a stopped first prompt's next process finds what the first left.
+    env: stopAt === undefined ? process.env : { ...process.env, BB_THREAD_ID: thread },
   });
   const waiting = new Map();
   const listeners = new Set();
@@ -194,6 +218,176 @@ const transcriptMessages = () =>
     .map((entry) => entry.message);
 const copyReports = (messages) =>
   updatesOf(messages).filter((update) => String(update.toolCallId ?? "").startsWith("mend-copy:"));
+
+// ─── bb's Stop of a first prompt (--stop-at) ─────────────────────────────────────
+
+/** The project's sessions, settled ones included, by id. */
+const sessionsNow = () => {
+  const printed = execFileSync(
+    mend[0],
+    [
+      ...mend.slice(1),
+      "sessions",
+      "--all",
+      "--json",
+      ...(project === undefined ? [] : ["--project", project]),
+    ],
+    { cwd, encoding: "utf8" },
+  );
+  const parsed = JSON.parse(printed);
+  const sessions = parsed.data?.sessions ?? parsed.sessions ?? [];
+  return new Map(sessions.map((session) => [session.id, session.status]));
+};
+
+const SETTLED = new Set(["completed", "stopped", "failed", "cancelled", "interrupted"]);
+
+const stopEarly = async (afterMs) => {
+  const before = sessionsNow();
+  const first = start("stopped");
+  await first.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+  const opened = await first.request("session/new", { cwd, mcpServers: [] });
+  const firstId = opened.result?.sessionId;
+  const promptedAt = Date.now();
+  const answer = first.request("session/prompt", {
+    sessionId: firstId,
+    prompt: [{ type: "text", text: "Reply with the single word stopped." }],
+  });
+  if (stopOnUpload === undefined) await new Promise((resolve) => setTimeout(resolve, afterMs));
+  else {
+    const sessions = join(stopOnUpload, "mend", "acp", "sessions");
+    const uploading = () =>
+      existsSync(sessions) && readdirSync(sessions).some((name) => name.endsWith(".bundle"));
+    while (!uploading() && Date.now() - promptedAt < 120_000)
+      await new Promise((resolve) => setTimeout(resolve, 20));
+  }
+  if (sigtermOnUpload) {
+    // SIGTERM while Mend has not answered: mend acp must end on it, never needing SIGKILL.
+    const termAt = Date.now();
+    first.child.kill("SIGTERM");
+    const ended = await Promise.race([
+      first.exited,
+      new Promise((resolve) => setTimeout(() => resolve(null), 3_000)),
+    ]);
+    if (ended === null) first.child.kill("SIGKILL");
+    observe("SIGTERM during the upload: mend acp ends on it, no SIGKILL", ended?.code === 0, {
+      exit: ended ?? (await first.exited),
+      millisecondsAfterSigterm: Date.now() - termAt,
+    });
+  } else first.send({ method: "session/cancel", params: { sessionId: firstId } });
+  const cancelledAt = Date.now();
+  const answered = sigtermOnUpload
+    ? null
+    : await Promise.race([
+        answer,
+        new Promise((resolve) => setTimeout(() => resolve(null), 4_000)),
+      ]);
+  if (!sigtermOnUpload) {
+    // bb ends the agent 4 s after the stop: SIGTERM, then SIGKILL 1 s later.
+    await new Promise((resolve) =>
+      setTimeout(resolve, Math.max(0, cancelledAt + 4_000 - Date.now())),
+    );
+    first.child.kill("SIGTERM");
+    const killed = await Promise.race([
+      first.exited,
+      new Promise((resolve) => setTimeout(() => resolve(null), 1_000)),
+    ]);
+    if (killed === null) first.child.kill("SIGKILL");
+  }
+  const firstExit = await first.exited;
+  observe(
+    `stop at ${stopOnUpload === undefined ? `${afterMs} ms` : "the upload's start"}: cancel, SIGTERM 4 s later, SIGKILL 1 s after`,
+    true,
+    {
+      cancelledAfterMs: cancelledAt - promptedAt,
+      answer: answered?.result ?? answered?.error ?? "no answer before the kill",
+      exit: firstExit,
+    },
+  );
+  const changedTo = `changed after the stop ${Date.now()}\n`;
+  if (changeFolder) {
+    writeFileSync(join(cwd, "acp-stop-changed.txt"), changedTo);
+    observe("the folder changed after the stop", true, { file: "acp-stop-changed.txt" });
+  }
+
+  const next = start("next");
+  await next.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+  const reopened = await next.request("session/new", { cwd, mcpServers: [] });
+  const nextId = reopened.result?.sessionId;
+  const prompted = await collect(
+    next,
+    next.request("session/prompt", {
+      sessionId: nextId,
+      prompt: [{ type: "text", text: "Reply with the single word done." }],
+    }),
+  );
+  const updates = updatesOf(prompted.seen);
+  const steps = updates
+    .filter((update) => update.toolCallId === `mend-start:${nextId}`)
+    .flatMap((update) => (update.content ?? []).map((block) => block.content?.text ?? ""))
+    .join("\n");
+  const ranIn = /\/sessions\/([0-9a-f-]{36})/.exec(steps)?.[1] ?? null;
+  const reports = updates.filter(
+    (update) =>
+      update.sessionUpdate === "tool_call" &&
+      update.title === "Started from your folder as it is now",
+  );
+  observe("the next prompt ends end_turn", prompted.result.result?.stopReason === "end_turn", {
+    answer: prompted.result.result ?? prompted.result.error,
+    ranIn,
+    steps: steps.split("\n").slice(-3),
+  });
+  next.child.stdin.end();
+  await next.exited;
+  if (changeFolder && ranIn !== null) {
+    // The session the turn ran in holds the folder as it was when the prompt was sent.
+    const branch = `acp-stop-${ranIn.slice(0, 8)}`;
+    let held;
+    try {
+      execFileSync(mend[0], [...mend.slice(1), "pull", ranIn, "--branch", branch], {
+        cwd,
+        encoding: "utf8",
+      });
+      held = execFileSync("git", ["show", `${branch}:acp-stop-changed.txt`], {
+        cwd,
+        encoding: "utf8",
+      });
+    } catch (error) {
+      held = `not read: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`;
+    }
+    observe("the session the turn ran in holds the edited file", held === changedTo, {
+      branch,
+      held,
+      written: changedTo,
+    });
+  }
+
+  const after = sessionsNow();
+  const added = [...after].filter(([id]) => !before.has(id));
+  const live = added.filter(([, status]) => !SETTLED.has(status));
+  const settled = added.filter(([, status]) => SETTLED.has(status));
+  observe(
+    changeFolder
+      ? "sessions: one more the prompt ran in, and the stopped prompt's, settled"
+      : "sessions: exactly one more, the one the prompt ran in",
+    live.length === 1 &&
+      live[0][0] === ranIn &&
+      settled.length === (changeFolder ? (reports.length === 1 ? 1 : 0) : 0) &&
+      reports.length === (changeFolder ? settled.length : 0),
+    {
+      before: before.size,
+      after: after.size,
+      added: Object.fromEntries(added),
+      reports: reports.map((report) => report.content?.[0]?.content?.text),
+    },
+  );
+  writeFileSync(
+    join(out, "observations.json"),
+    `${JSON.stringify({ thread, cwd, harness, stopAt: afterMs, changeFolder, observations }, null, 2)}\n`,
+  );
+  process.exit(failed ? 1 : 0);
+};
+
+if (stopAt !== undefined) await stopEarly(stopOnUpload === undefined ? Number(stopAt) : 0);
 
 // ─── A thread's life ────────────────────────────────────────────────────────────
 

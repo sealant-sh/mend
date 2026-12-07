@@ -26,7 +26,7 @@ import {
   withConfigValue,
 } from "./choice.ts";
 import { makeConversationView } from "./conversation-view.ts";
-import type { FolderHandoff } from "./folder.ts";
+import type { FolderHandoff, HandoffAttempt, Superseded } from "./folder.ts";
 import type { MendApi, MendError, TurnFacts } from "./mend-api.ts";
 import { promptTextOf } from "./prompt-text.ts";
 import {
@@ -195,6 +195,10 @@ const remember = (
       (held.value.client !== settings.client || held.value.threadId !== settings.threadId)
     )
       return;
+    // A first prompt still open on this session keeps its mark until its first turn.
+    const open =
+      Option.isSome(held) &&
+      (held.value.sessionId === null || held.value.sessionId === session.sessionId);
     const row: RegistryRow = {
       localId: init.localId,
       sessionId: session.sessionId,
@@ -206,6 +210,7 @@ const remember = (
       harness: session.harness,
       createdAt: init.createdAt,
       updatedAt: yield* deps.now,
+      ...(open && held.value.pending !== undefined ? { pending: held.value.pending } : {}),
     };
     yield* registry.put(row);
   }).pipe(
@@ -213,6 +218,72 @@ const remember = (
       Effect.logWarning("mend acp could not record the session", error.message),
     ),
   );
+
+/** Who a first prompt's handoff is for: this bridge's row, written the moment Mend answers. */
+const attemptOf = (
+  deps: BridgeDeps,
+  init: {
+    readonly localId: string;
+    readonly cwd: string;
+    readonly harness: string;
+    readonly createdAt: string;
+  },
+): HandoffAttempt => ({
+  localId: init.localId,
+  cwd: init.cwd,
+  server: deps.server,
+  harness: init.harness,
+  createdAt: init.createdAt,
+  record: (received) =>
+    remember(deps, init, {
+      sessionId: received.sessionId,
+      worktreeId: received.worktreeId,
+      harness: init.harness,
+    }),
+  superseded: (superseded) => reportSuperseded(deps, init.localId, superseded),
+});
+
+const SUPERSEDED_WORDS: Record<Superseded["outcome"], string> = {
+  stopped: "the session that prompt started was stopped",
+  "in-use": "the session that prompt started was in use, so it was left as it is",
+  "not-stopped": "the session that prompt started could not be stopped · stop it in Mend",
+};
+
+/**
+ * Say once, in the thread, that this session started from the folder as it is now, not from the
+ * copy a stopped prompt sent before the folder changed, and what became of that prompt's session.
+ */
+const reportSuperseded = (
+  deps: BridgeDeps,
+  localId: string,
+  superseded: Superseded | null,
+): Effect.Effect<void> =>
+  superseded === null
+    ? Effect.void
+    : deps.mend.sessionUrl(superseded.sessionId).pipe(
+        Effect.orElseSucceed(() => ""),
+        Effect.flatMap((url) =>
+          deps.wire.notify("session/update", {
+            sessionId: localId,
+            update: {
+              sessionUpdate: "tool_call",
+              toolCallId: `mend-superseded:${superseded.sessionId}`,
+              title: "Started from your folder as it is now",
+              kind: "other",
+              status: "completed",
+              content: [
+                {
+                  type: "content",
+                  content: {
+                    type: "text",
+                    text: `Your folder changed after the stopped prompt, so this session starts from it as it is now · ${SUPERSEDED_WORDS[superseded.outcome]}${url === "" ? "" : `: ${url}`}`,
+                  },
+                },
+              ],
+            },
+          }),
+        ),
+      );
 
 export const makeBridge = (
   deps: BridgeDeps,
@@ -235,6 +306,9 @@ export const makeBridge = (
     let active: Active | null = null;
     // False once a start stopped between the handoff and the agent: the next prompt launches it.
     let launched = true;
+    // Set while the first prompt is open (`HandedOff.started`): the next prompt checks the folder
+    // again, and the first turn sent closes it.
+    let firstTurn: Effect.Effect<void> | null = null;
     // The latest prompt's way to Mend: settled once its turn is sent, or it stopped short.
     let dispatching: Deferred.Deferred<void> | null = null;
     let following = false;
@@ -447,8 +521,8 @@ export const makeBridge = (
           prompt,
           "completed",
           attached === null
-            ? "Stopped before anything was copied"
-            : "Stopped before the agent started · the session holds your handoff, and your next prompt starts it",
+            ? "Stopped before the session started · your next prompt starts it"
+            : "Stopped before the agent started · your next prompt starts it, from your folder as it is then",
         )
         .pipe(Effect.as(null));
 
@@ -458,13 +532,7 @@ export const makeBridge = (
         yield* startTool.open(prompt);
         yield* startTool.step("Copying this folder's branch, with its uncommitted files, to Mend");
         const where = yield* folder.projectOf(cwd);
-        const handed = yield* folder.handOff(where, init.harness, prompt.cancelled, (received) =>
-          remember(deps, init, {
-            sessionId: received.sessionId,
-            worktreeId: received.worktreeId,
-            harness: init.harness,
-          }),
-        );
+        const handed = yield* folder.handOff(where, attemptOf(deps, init), prompt.cancelled);
         const session: Attached = {
           sessionId: handed.sessionId,
           worktreeId: handed.worktreeId,
@@ -472,6 +540,7 @@ export const makeBridge = (
         };
         launched = false;
         yield* attachTo(session, "started", handed.leftOut);
+        firstTurn = handed.started;
         yield* startTool.step(
           `${handed.replayed ? "Already handed off" : "Handed off"} as ${handed.worktreeName} into ${where.project.name} · your checkout is unchanged`,
         );
@@ -507,7 +576,7 @@ export const makeBridge = (
     const dispatch = (prompt: Active, text: string) =>
       Effect.gen(function* () {
         if (prompt.cancelRequested) return null;
-        if (attached === null) {
+        if (attached === null || firstTurn !== null) {
           const handedOff = yield* handOff(prompt).pipe(
             Effect.as(true),
             Effect.catchTag("HandoffStopped", () => Effect.succeed(false)),
@@ -521,7 +590,10 @@ export const makeBridge = (
         if (!launched) yield* launch(prompt, session);
         yield* ensureFollowing(session);
         if (prompt.cancelRequested) return yield* stoppedShort(prompt);
-        return yield* sendTurn(session, prompt, text);
+        const turnId = yield* sendTurn(session, prompt, text);
+        if (firstTurn !== null) yield* firstTurn;
+        firstTurn = null;
+        return turnId;
       }).pipe(Effect.tapError((error) => startTool.close(prompt, "failed", error.message)));
 
     /** Read the turn until it ends; the stream's word reads it at once, a quiet one every 5 s. */

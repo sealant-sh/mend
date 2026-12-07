@@ -22,7 +22,8 @@ export const CaptureJob = Schema.Struct({
 });
 export type CaptureJob = typeof CaptureJob.Type;
 
-const LeftOutSchema = Schema.Union([
+/** A file a handoff left in the folder, and why. */
+export const LeftOutSchema = Schema.Union([
   Schema.Struct({ path: Schema.String, reason: Schema.Literal("env") }),
   Schema.Struct({ path: Schema.String, reason: Schema.Literal("ignored-env") }),
   Schema.Struct({
@@ -37,6 +38,8 @@ const LeftOutSchema = Schema.Union([
 export const CaptureJobResult = Schema.Union([
   Schema.TaggedStruct("packed", {
     bundlePath: Schema.String,
+    /** The snapshot commit W: what Mend tells one handoff from another. */
+    snapshot: Schema.String,
     leftOut: Schema.Array(LeftOutSchema),
   }),
   Schema.TaggedStruct("refused", { message: Schema.String }),
@@ -76,6 +79,7 @@ export const runCaptureJob = (job: CaptureJob): CaptureJobResult => {
   return {
     _tag: "packed",
     bundlePath: packed.bundlePath,
+    snapshot: captured.capture.summary.worktree,
     leftOut: captured.capture.summary.leftOut,
   };
 };
@@ -97,9 +101,15 @@ export const captureChildMain = (input: string): string => {
   return JSON.stringify(result);
 };
 
-/** What the ACP process sends Mend: the bundle, and what stayed in the folder. */
+/** What the ACP process sends Mend: the bundle, its snapshot commit, and what stayed in the folder. */
 export interface CapturedBundle {
   readonly bundle: Uint8Array;
+  /**
+   * The snapshot commit W, which Mend replays a handoff by. It covers the folder's files, HEAD, the
+   * branch, the default branch's tip and the cut time: the same folder cut at the same time is the
+   * same W.
+   */
+  readonly snapshot: string;
   readonly leftOut: ReadonlyArray<LeftOut>;
 }
 
@@ -119,7 +129,11 @@ const bundleOf = (folder: string, result: CaptureJobResult) =>
         const real = fs.realpathSync(bundlePath);
         if (!real.startsWith(`${fs.realpathSync(folder)}${path.sep}`))
           throw new Error("the bundle is outside the capture's folder");
-        return { bundle: new Uint8Array(fs.readFileSync(real)), leftOut: result.leftOut };
+        return {
+          bundle: new Uint8Array(fs.readFileSync(real)),
+          snapshot: result.snapshot,
+          leftOut: result.leftOut,
+        };
       },
       catch: () => new CaptureRefused({ message: "The handoff bundle could not be read back" }),
     });
