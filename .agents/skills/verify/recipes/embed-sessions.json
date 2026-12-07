@@ -32,6 +32,22 @@
     ]
   },
   {
+    "name": "01c-own-live",
+    "run": [
+      "sh",
+      "-c",
+      "id=$(mend run --project verify-fixture --worktree embed-change --detach --json -- sleep 2400 | sed -n 's/.*\"sessionId\": *\"\\([^\"]*\\)\".*/\\1/p'); test -n \"$id\" && mend service run \"$id\" --port 8000 --name web --no-connect --wait --timeout 5m -- python3 -m http.server 8000"
+    ]
+  },
+  {
+    "name": "01d-sibling-live",
+    "run": [
+      "sh",
+      "-c",
+      "id=$(mend run --project verify-fixture --worktree embed-change --detach --json -- sleep 2400 | sed -n 's/.*\"sessionId\": *\"\\([^\"]*\\)\".*/\\1/p'); test -n \"$id\" && mend service run \"$id\" --port 8001 --name docs --no-connect --wait --timeout 5m -- python3 -m http.server 8001"
+    ]
+  },
+  {
     "name": "02-mint-json",
     "run": [
       "mend",
