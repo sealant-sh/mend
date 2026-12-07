@@ -245,4 +245,93 @@ describe("mend node CLI command", () => {
     expect(fs.existsSync(configPath)).toBe(false);
     expect(apiCalls).toEqual(["POST /nodes/pairings", "GET /nodes", "DELETE /nodes/node_live"]);
   });
+
+  it("sweeps local containers/state in offline mend node revoke and retains node.json when cleanup fails", async () => {
+    const dir = makeTempDir();
+    const configPath = path.join(dir, "node.json");
+    const stateDir = path.join(dir, "state");
+    const nowIso = "2026-12-07T10:00:00.000Z";
+    fs.writeFileSync(
+      configPath,
+      JSON.stringify({
+        version: 1,
+        serverUrl: "https://mend.example.com",
+        nodeId: "node_offline",
+        nodeName: "offline-pc",
+        organizationId: "org_1",
+        nodeToken: "secret_tok_999",
+      }),
+      { mode: 0o600 },
+    );
+
+    const api: ApiCall = async (method, route) => {
+      if (method === "DELETE" && route === "/nodes/node_offline") {
+        return JSON.parse(
+          JSON.stringify({
+            node: {
+              id: "node_offline",
+              ownerUserId: "user_1",
+              organizationId: "org_1",
+              name: "offline-pc",
+              status: "revoked",
+              connected: false,
+              capabilities: null,
+              lastSeenAt: nowIso,
+              revokedAt: nowIso,
+              createdAt: nowIso,
+              updatedAt: nowIso,
+            },
+            disconnected: false,
+          }),
+        );
+      }
+      throw new Error(`unexpected ${method} ${route}`);
+    };
+
+    // 1. Failing cleanup keeps node.json on disk and exits non-zero so the user can retry.
+    let failStderr = "";
+    const failedExit = await nodeCommand(
+      ["revoke", "--config", configPath, "--state-dir", stateDir],
+      {
+        connect: () => ({ url: "https://mend.example.com", api }),
+        defaultServerUrl: () => "https://mend.example.com",
+        stdout: () => {},
+        stderr: (t) => {
+          failStderr += t;
+        },
+        createRuntime: (opts) => {
+          expect(opts.nodeId).toBe("node_offline");
+          expect(opts.stateDir).toBe(stateDir);
+          return {
+            ...stubRuntime(),
+            stopAllManagedContainers: () =>
+              Effect.succeed(["Failed to list managed containers: docker daemon offline"]),
+          };
+        },
+      },
+    );
+    expect(failedExit).toBe(1);
+    expect(failStderr).toContain("docker daemon offline");
+    expect(fs.existsSync(configPath)).toBe(true);
+
+    // 2. Successful cleanup sweeps local runtime and removes node.json.
+    let swept = false;
+    const okExit = await nodeCommand(["revoke", "--config", configPath, "--state-dir", stateDir], {
+      connect: () => ({ url: "https://mend.example.com", api }),
+      defaultServerUrl: () => "https://mend.example.com",
+      stdout: () => {},
+      stderr: () => {},
+      createRuntime: () => ({
+        ...stubRuntime(),
+        stopAllManagedContainers: () =>
+          Effect.sync(() => {
+            swept = true;
+            return [];
+          }),
+      }),
+    });
+    expect(okExit).toBe(0);
+    expect(swept).toBe(true);
+    expect(fs.existsSync(configPath)).toBe(false);
+  });
 });

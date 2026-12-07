@@ -75,6 +75,28 @@ export const resolveNodeStateDir = (
   return path.join(base, "mend", "node");
 };
 
+const SAFE_NODE_ID_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
+
+/**
+ * Scope a pairing's runtime state under `<stateDir>/<nodeId>` so multiple pairings sharing a
+ * parent state directory never overwrite or delete each other's sockets, TLS keys, or secrets.
+ */
+export const resolveScopedNodeStateDir = (stateDir: string, nodeId: string): string => {
+  const trimmed = nodeId.trim();
+  if (
+    trimmed.length === 0 ||
+    trimmed === "." ||
+    trimmed === ".." ||
+    !SAFE_NODE_ID_SEGMENT_RE.test(trimmed)
+  ) {
+    throw new NodeConfigError({
+      reason: "invalid",
+      message: `Node id '${nodeId}' cannot be used as a state directory segment.`,
+    });
+  }
+  return path.join(path.resolve(stateDir), trimmed);
+};
+
 const ensurePrivateDir = (dirPath: string): void => {
   fs.mkdirSync(dirPath, { recursive: true, mode: 0o700 });
   const stat = fs.lstatSync(dirPath);

@@ -220,12 +220,17 @@ describe("mend node Docker runtime executor", () => {
     expect(runCall!.args).toContain("SEALANT_CAPTURE_LAUNCH_ID=launch_42");
     expect(runCall!.args).toContain("SEALANT_HARNESS_LAUNCH_COMMAND=codex");
 
-    // Verify secret env file was written mode 0600 with the exact capture token.
-    const secretFile = path.join(stateDir, "secrets", "mend-node-run_42", "env.json");
+    // Verify secret env file was written mode 0600 inside this pairing's scoped state dir,
+    // and per-container /run/sealant dir is mode 0711 (traversable for person-layout session.sock).
+    const secretFile = path.join(stateDir, "node_1", "secrets", "mend-node-run_42", "env.json");
     expect(fs.statSync(secretFile).mode & 0o777).toBe(0o600);
     expect(JSON.parse(fs.readFileSync(secretFile, "utf8"))).toEqual({
       SEALANT_CAPTURE_TOKEN: captureSecret,
     });
+    const controlsRoot = path.join(stateDir, "node_1", "controls");
+    const controlDir = path.join(controlsRoot, "mend-node-run_42");
+    expect(fs.statSync(controlsRoot).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(controlDir).mode & 0o777).toBe(0o711);
 
     // Credential file content was passed on stdin, never in argv.
     const execCall = recordedCalls.find((c) => c.args[0] === "exec");
@@ -537,6 +542,9 @@ describe("mend node Docker runtime executor", () => {
     expect(script).toContain("setpriv");
     expect(script).toContain(".codex/auth.json");
     expect(script).toContain(".claude/.credentials.json");
+    expect(script).toContain(".sealant/keys");
+    expect(script).not.toContain(".claude/sealant-keys");
+    expect(script).toContain("/nix/var/nix/profiles/default/bin");
   });
 
   it("refuses foreign containers on launch collision, stop, inspect, recover, and empty-IP forward", async () => {
@@ -666,24 +674,36 @@ describe("mend node Docker runtime executor", () => {
     expect(fetchedUrls.some((u) => u.includes(encodeURIComponent(wantedDigest)))).toBe(true);
   });
 
-  it("sweeps staged secret/TLS dirs with --no-trunc on revocation and surfaces removal errors", async () => {
+  it("sweeps only this node's scoped state dir with --no-trunc on revocation, skips foreign containers, and preserves sibling pairings", async () => {
     const stateDir = makeTempDir();
     const fullId = "9".repeat(64);
-    fs.mkdirSync(path.join(stateDir, "secrets", "mend-node-r1"), { recursive: true, mode: 0o700 });
-    fs.writeFileSync(path.join(stateDir, "secrets", "mend-node-r1", "env.json"), "{}", {
+    const foreignId = "8".repeat(64);
+    const node1Root = path.join(stateDir, "node_1");
+    const node2Root = path.join(stateDir, "node_2");
+    fs.mkdirSync(path.join(node1Root, "secrets", "mend-node-r1"), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(path.join(node1Root, "secrets", "mend-node-r1", "env.json"), "{}", {
       mode: 0o600,
     });
-    fs.mkdirSync(path.join(stateDir, "control-tls-client", "mend-node-r1"), {
+    fs.mkdirSync(path.join(node1Root, "control-tls-client", "mend-node-r1"), {
       recursive: true,
       mode: 0o700,
     });
     fs.writeFileSync(
-      path.join(stateDir, "control-tls-client", "mend-node-r1", "client.key"),
+      path.join(node1Root, "control-tls-client", "mend-node-r1", "client.key"),
       "key",
       { mode: 0o600 },
     );
+    // Sibling pairing sharing the same parent stateDir must NEVER be touched.
+    fs.mkdirSync(path.join(node2Root, "secrets", "mend-node-other"), {
+      recursive: true,
+      mode: 0o700,
+    });
+    fs.writeFileSync(path.join(node2Root, "secrets", "mend-node-other", "env.json"), "{}", {
+      mode: 0o600,
+    });
 
     const psCalls: Array<ReadonlyArray<string>> = [];
+    const rmTargets: Array<string> = [];
     const runtime = createDockerNodeRuntime({
       nodeId: "node_1",
       stateDir,
@@ -691,9 +711,17 @@ describe("mend node Docker runtime executor", () => {
       commandRunner: async (_cmd, args) => {
         if (args[0] === "ps") {
           psCalls.push([...args]);
-          return { stdout: `${fullId}\n`, stderr: "", exitCode: 0 };
+          return { stdout: `${fullId}\n${foreignId}\n`, stderr: "", exitCode: 0 };
         }
         if (args[0] === "inspect") {
+          const target = args[args.length - 1];
+          if (target === foreignId) {
+            return {
+              stdout: `${foreignId}\t/foreign-box\ttrue\ttrue\tnode_2\tr2\tmend-node-r2\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
           return {
             stdout: `${fullId}\t/mend-node-r1\ttrue\ttrue\tnode_1\tr1\tmend-node-r1\n`,
             stderr: "",
@@ -701,6 +729,7 @@ describe("mend node Docker runtime executor", () => {
           };
         }
         if (args[0] === "rm") {
+          rmTargets.push(args[args.length - 1] ?? "");
           throw new Error("permission denied removing container");
         }
         throw new Error(`unexpected ${args.join(" ")}`);
@@ -709,12 +738,16 @@ describe("mend node Docker runtime executor", () => {
 
     const errors = await Effect.runPromise(runtime.stopAllManagedContainers());
     expect(psCalls[0]).toContain("--no-trunc");
+    expect(rmTargets).toEqual([fullId]);
     expect(errors.some((e) => e.includes("permission denied removing container"))).toBe(true);
-    expect(fs.existsSync(path.join(stateDir, "secrets"))).toBe(false);
-    expect(fs.existsSync(path.join(stateDir, "control-tls-client"))).toBe(false);
+    expect(errors.some((e) => e.includes("foreign container"))).toBe(true);
+    expect(fs.existsSync(node1Root)).toBe(false);
+    expect(fs.existsSync(path.join(node2Root, "secrets", "mend-node-other", "env.json"))).toBe(
+      true,
+    );
   });
 
-  it("restores capture relays on startup reconciliation and recover, and closes them cleanly on shutdown", async () => {
+  it("restores capture relays on startup reconciliation and recover (failing closed on bind error), and closes them cleanly on shutdown", async () => {
     const stateDir = makeTempDir();
     const containerId = "b".repeat(64);
     const seenPaths: Array<string> = [];
@@ -767,8 +800,10 @@ describe("mend node Docker runtime executor", () => {
     });
 
     await Effect.runPromise(runtime.reconcileRunningContainers());
-    const sockPath = path.join(stateDir, "controls", "mend-node-r_surviving", "capture.sock");
+    const controlDir = path.join(stateDir, "node_1", "controls", "mend-node-r_surviving");
+    const sockPath = path.join(controlDir, "capture.sock");
     expect(fs.existsSync(sockPath)).toBe(true);
+    expect(fs.statSync(controlDir).mode & 0o777).toBe(0o711);
 
     // Hit the restored capture relay over the Unix socket and verify it forwards to Mend.
     const status = await new Promise<number>((resolve, reject) => {
@@ -789,20 +824,94 @@ describe("mend node Docker runtime executor", () => {
     expect(status).toBe(200);
     expect(seenPaths).toContain("/api/nodes/channel/v1/captures/after-restart");
 
-    // Closing relays removes the listener cleanly so the daemon never hangs on Ctrl-C.
+    // Create a second fresh runtime to verify handleRecover recreates capture.sock and fails closed on bind error.
     await Effect.runPromise(runtime.closeRelays());
     expect(fs.existsSync(sockPath)).toBe(false);
 
-    // handleRecover on a still-running container also recreates capture.sock before returning running.
+    const runtime2 = createDockerNodeRuntime({
+      nodeId: "node_1",
+      stateDir,
+      agentVersion: "0.36.0",
+      imagePull: { serverUrl, nodeToken: Redacted.make("tok_1") },
+      commandRunner: async (_cmd, args) => {
+        if (args[0] === "inspect") {
+          if (args[2] === "{{json .Config.Env}}") {
+            return {
+              stdout: `${JSON.stringify([
+                "SEALANT_CAPTURE_DIAL=unix:/run/sealant/capture.sock",
+                "SEALANT_CAPTURE_ENDPOINT=http://mend:3001",
+              ])}\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          if (args[2] === "{{json .State}}") {
+            return {
+              stdout: `${JSON.stringify({ Status: "running", Running: true, ExitCode: 0, Error: "" })}\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          return {
+            stdout: `${containerId}\t/mend-node-r_surviving\ttrue\ttrue\tnode_1\tr_surviving\tmend-node-r_surviving\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        throw new Error(`unexpected ${args.join(" ")}`);
+      },
+    });
     const recovered = await Effect.runPromise(
-      runtime.handleRpc("recover", { runId: "r_surviving", resourceId: containerId }),
+      runtime2.handleRpc("recover", { runId: "r_surviving", resourceId: containerId }),
     );
     expect(recovered).toEqual({ outcome: "running" });
     expect(fs.existsSync(sockPath)).toBe(true);
-    await Effect.runPromise(runtime.closeRelays());
+    await Effect.runPromise(runtime2.closeRelays());
+
+    // Blocking capture.sock with a directory must make handleRecover fail closed instead of returning running.
+    fs.mkdirSync(sockPath, { recursive: true });
+    const runtime3 = createDockerNodeRuntime({
+      nodeId: "node_1",
+      stateDir,
+      agentVersion: "0.36.0",
+      imagePull: { serverUrl, nodeToken: Redacted.make("tok_1") },
+      commandRunner: async (_cmd, args) => {
+        if (args[0] === "inspect") {
+          if (args[2] === "{{json .Config.Env}}") {
+            return {
+              stdout: `${JSON.stringify([
+                "SEALANT_CAPTURE_DIAL=unix:/run/sealant/capture.sock",
+                "SEALANT_CAPTURE_ENDPOINT=http://mend:3001",
+              ])}\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          if (args[2] === "{{json .State}}") {
+            return {
+              stdout: `${JSON.stringify({ Status: "running", Running: true, ExitCode: 0, Error: "" })}\n`,
+              stderr: "",
+              exitCode: 0,
+            };
+          }
+          return {
+            stdout: `${containerId}\t/mend-node-r_surviving\ttrue\ttrue\tnode_1\tr_surviving\tmend-node-r_surviving\n`,
+            stderr: "",
+            exitCode: 0,
+          };
+        }
+        throw new Error(`unexpected ${args.join(" ")}`);
+      },
+    });
+    const blockedRecover = await Effect.runPromise(
+      Effect.result(
+        runtime3.handleRpc("recover", { runId: "r_surviving", resourceId: containerId }),
+      ),
+    );
+    expect(Result.isFailure(blockedRecover)).toBe(true);
   });
 
-  it("relays session.sock HTTP MCP calls and CONNECT tunnels via Upgrade: mend-git", async () => {
+  it("enforces Unix relay path boundaries, restricts CONNECT to /git/transport, and tears down open CONNECT tunnels on close", async () => {
     const dir = makeTempDir();
     const captureSock = path.join(dir, "capture.sock");
     const sessionSock = path.join(dir, "session.sock");
@@ -815,7 +924,7 @@ describe("mend node Docker runtime executor", () => {
     });
     upstream.on("upgrade", (req, socket) => {
       seenPaths.push(`UPGRADE:${req.url ?? ""}`);
-      if (req.url?.includes("deny=1")) {
+      if (req.headers["x-mend-git-host"] === "deny.example") {
         socket.write(
           "HTTP/1.1 403 Forbidden\r\nx-mend-refusal: denied-branch\r\ncontent-length: 0\r\n\r\n",
         );
@@ -843,7 +952,43 @@ describe("mend node Docker runtime executor", () => {
     });
 
     try {
-      // 1. Normal HTTP call over session.sock
+      // 1. Path traversal & scheme-injection attempts on HTTP are rejected with 400 before upstream.
+      for (const badPath of ["/../admin", "/%2e%2e/admin", "//evil.example/x", "/v1/..\\admin"]) {
+        const badStatus = await new Promise<number>((resolve, reject) => {
+          const req = http.request(
+            { socketPath: sessionSock, method: "GET", path: badPath },
+            (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            },
+          );
+          req.on("error", reject);
+          req.end();
+        });
+        expect(badStatus).toBe(400);
+      }
+      expect(seenPaths).toEqual([]);
+
+      // 2. Non-/git/transport CONNECT targets are rejected with 400 before upstream.
+      for (const badConnect of ["/admin", "/git/transport?extra=1", "/../git/transport"]) {
+        const badConnectStatus = await new Promise<number>((resolve, reject) => {
+          const req = http.request({
+            socketPath: sessionSock,
+            method: "CONNECT",
+            path: badConnect,
+          });
+          req.on("connect", (res, socket) => {
+            socket.destroy();
+            resolve(res.statusCode ?? 0);
+          });
+          req.on("error", reject);
+          req.end();
+        });
+        expect(badConnectStatus).toBe(400);
+      }
+      expect(seenPaths).toEqual([]);
+
+      // 3. Valid MCP HTTP call over session.sock succeeds.
       const mcpStatus = await new Promise<number>((resolve, reject) => {
         const req = http.request(
           { socketPath: sessionSock, method: "POST", path: "/session/mcp" },
@@ -858,38 +1003,14 @@ describe("mend node Docker runtime executor", () => {
       expect(mcpStatus).toBe(200);
       expect(seenPaths).toContain("/api/nodes/channel/session/mcp");
 
-      // 2. CONNECT tunnel translated to Upgrade: mend-git
-      const echoed = await new Promise<string>((resolve, reject) => {
-        const req = http.request({
-          socketPath: sessionSock,
-          method: "CONNECT",
-          path: "/git/transport",
-          headers: { "x-mend-session-id": "s1", authorization: "Bearer tok" },
-        });
-        req.on("connect", (res, socket) => {
-          if (res.statusCode !== 200) {
-            reject(new Error(`expected 200, got ${res.statusCode}`));
-            return;
-          }
-          socket.once("data", (d: Buffer) => {
-            socket.end();
-            resolve(d.toString("utf8"));
-          });
-          socket.write("pack");
-        });
-        req.on("error", reject);
-        req.end();
-      });
-      expect(echoed).toBe("ok:pack");
-      expect(seenPaths).toContain("UPGRADE:/api/nodes/channel/git/transport");
-
-      // 3. Upstream 403 refusal preserves x-mend-refusal over CONNECT
+      // 4. Upstream 403 refusal on exact /git/transport preserves x-mend-refusal over CONNECT.
       const refusal = await new Promise<{ status: number; header: string | undefined }>(
         (resolve, reject) => {
           const req = http.request({
             socketPath: sessionSock,
             method: "CONNECT",
-            path: "/git/transport?deny=1",
+            path: "/git/transport",
+            headers: { "x-mend-git-host": "deny.example" },
           });
           req.on("connect", (res, socket) => {
             socket.destroy();
@@ -906,9 +1027,38 @@ describe("mend node Docker runtime executor", () => {
         },
       );
       expect(refusal).toEqual({ status: 403, header: "denied-branch" });
+
+      // 5. Open CONNECT tunnel MUST NOT hang relay.close(); closing destroys tunnel promptly.
+      const openTunnel = await new Promise<net.Socket>((resolve, reject) => {
+        const req = http.request({
+          socketPath: sessionSock,
+          method: "CONNECT",
+          path: "/git/transport",
+          headers: { "x-mend-session-id": "s1", authorization: "Bearer tok" },
+        });
+        req.on("connect", (res, socket) => {
+          if (res.statusCode !== 200) {
+            reject(new Error(`expected 200, got ${res.statusCode}`));
+            return;
+          }
+          socket.once("data", (d: Buffer) => {
+            expect(d.toString("utf8")).toBe("ok:pack");
+            resolve(socket);
+          });
+          socket.write("pack");
+        });
+        req.on("error", reject);
+        req.end();
+      });
+
+      const tunnelClosed = new Promise<boolean>((resolve) => {
+        openTunnel.once("close", () => resolve(true));
+      });
+      await relay.close();
+      expect(await tunnelClosed).toBe(true);
+      expect(fs.existsSync(sessionSock)).toBe(false);
     } finally {
       await relay.close();
-      expect(fs.existsSync(sessionSock)).toBe(false);
     }
   });
 
@@ -971,8 +1121,69 @@ describe("mend node Docker runtime executor", () => {
     expect(pullAborted).toBe(true);
     const launchResult = await launchPromise;
     expect(Result.isFailure(launchResult)).toBe(true);
-    expect(fs.existsSync(path.join(stateDir, "secrets"))).toBe(false);
-    expect(fs.existsSync(path.join(stateDir, "control-tls-client"))).toBe(false);
+    expect(fs.existsSync(path.join(stateDir, "node_1"))).toBe(false);
     void releasePull;
+  });
+
+  it("cancels and joins an in-flight launch during closeRelays shutdown without touching existing containers", async () => {
+    const stateDir = makeTempDir();
+    const digest = `sha256:${"d".repeat(64)}`;
+    let pullAborted = false;
+    let pullStarted!: () => void;
+    const pullStartedPromise = new Promise<void>((resolve) => {
+      pullStarted = resolve;
+    });
+    const rmCalls: Array<string> = [];
+
+    const runtime = createDockerNodeRuntime({
+      nodeId: "node_1",
+      stateDir,
+      agentVersion: "0.36.0",
+      imagePull: {
+        serverUrl: "https://mend.example.com",
+        nodeToken: Redacted.make("tok_1"),
+        fetchImpl: async (_url, init) => {
+          pullStarted();
+          return await new Promise<Response>((_resolve, reject) => {
+            if (init?.signal?.aborted) {
+              pullAborted = true;
+              reject(new Error("aborted"));
+              return;
+            }
+            init?.signal?.addEventListener("abort", () => {
+              pullAborted = true;
+              reject(new Error("aborted"));
+            });
+          });
+        },
+      },
+      commandRunner: async (_cmd, args) => {
+        if (args[0] === "rm") {
+          rmCalls.push(args.join(" "));
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
+        if (args[0] === "inspect" || args[0] === "image") throw new Error("not found");
+        throw new Error(`unexpected ${args.join(" ")}`);
+      },
+    });
+
+    const launchPromise = Effect.runPromise(
+      Effect.result(
+        runtime.handleRpc("launch", {
+          runId: "r_shutdown_pull",
+          blueprint: {
+            sources: { workspace: { kind: "git", url: "https://example.com/r.git" }, mounts: [] },
+            runtime: { workingDirectory: "/workspace", env: {}, userEnv: {} },
+          },
+          publication: { image: { digest } },
+        }),
+      ),
+    );
+
+    await pullStartedPromise;
+    await Effect.runPromise(runtime.closeRelays());
+    expect(pullAborted).toBe(true);
+    expect(Result.isFailure(await launchPromise)).toBe(true);
+    expect(rmCalls).toEqual([]);
   });
 });

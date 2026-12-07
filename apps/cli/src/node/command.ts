@@ -67,6 +67,7 @@ type NodeCommandRequest =
       readonly _tag: "Revoke";
       readonly nodeId: string | null;
       readonly configPath: string | null;
+      readonly stateDir: string | null;
       readonly json: boolean;
     }
   | { readonly _tag: "Invalid"; readonly message: string; readonly json: boolean };
@@ -169,7 +170,7 @@ const parseNodeArgs = (args: ReadonlyArray<string>): NodeCommandRequest => {
       if (second !== undefined || code !== null || runtime !== null || server !== null) {
         return { _tag: "Invalid", message: usageOf("node revoke"), json };
       }
-      return { _tag: "Revoke", nodeId: first?.trim() || null, configPath, json };
+      return { _tag: "Revoke", nodeId: first?.trim() || null, configPath, stateDir, json };
 
     default:
       return {
@@ -548,9 +549,36 @@ export const nodeCommand = async (
       }
       const revoked = decoded.success;
       let removedLocal = false;
+      let cleanupErrors: ReadonlyArray<string> = [];
       if (local !== null && local.nodeId === revoked.node.id) {
-        const rmResult = await Effect.runPromise(Effect.result(removeNodeConfig(configPath)));
-        removedLocal = Result.isSuccess(rmResult) && rmResult.success;
+        const stateDir = resolveNodeStateDir(asked.stateDir, env);
+        const runtime = (boundary.createRuntime ?? createDockerNodeRuntime)({
+          nodeId: local.nodeId,
+          stateDir,
+          agentVersion,
+        });
+        cleanupErrors = await Effect.runPromise(runtime.stopAllManagedContainers());
+        if (cleanupErrors.length === 0) {
+          const rmResult = await Effect.runPromise(Effect.result(removeNodeConfig(configPath)));
+          removedLocal = Result.isSuccess(rmResult) && rmResult.success;
+        }
+      }
+      if (cleanupErrors.length > 0) {
+        const detail = `Server revoked ${revoked.node.name} (${revoked.node.id}), but local cleanup failed (local credentials kept so you can retry 'mend node revoke'): ${cleanupErrors.join("; ")}`;
+        if (asked.json) {
+          boundary.stdout(
+            `${jsonWithoutCredentials({
+              version: 1,
+              node: revoked.node,
+              disconnected: revoked.disconnected,
+              removedLocalConfig: false,
+              cleanupErrors,
+            })}\n`,
+          );
+        } else {
+          boundary.stderr(`error: ${redactCredentials(detail)}\n`);
+        }
+        return 1;
       }
       if (asked.json) {
         boundary.stdout(

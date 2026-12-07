@@ -1143,7 +1143,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
       res.end(JSON.stringify({ ok: true }));
     });
     channelServer.on("upgrade", (req, socket) => {
-      if (req.url === "/git/transport?deny=1") {
+      if (req.headers["x-mend-git-host"] === "deny.example") {
         socket.write(
           "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nx-mend-refusal: branch-protected\r\ncontent-length: 6\r\n\r\ndenied",
         );
@@ -1218,7 +1218,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
           });
           expect(echoed).toBe("git-echo:0014git-upload-pack");
 
-          // 3. Upstream refusal on Upgrade preserves status and x-mend-refusal header
+          // 3. Upstream refusal on exact /git/transport Upgrade preserves status and x-mend-refusal header
           const refusal = await new Promise<{
             status: number;
             header: string | undefined;
@@ -1227,11 +1227,12 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
             const req = httpRequest({
               host: "127.0.0.1",
               port: mendPort,
-              path: "/api/nodes/channel/git/transport?deny=1",
+              path: "/api/nodes/channel/git/transport",
               method: "GET",
               headers: {
                 connection: "Upgrade",
                 upgrade: "mend-git",
+                "x-mend-git-host": "deny.example",
               },
             });
             req.on("response", (res) => {
@@ -1257,6 +1258,47 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
             header: "branch-protected",
             body: "denied",
           });
+
+          // 4. Upgrade: mend-git on any path other than exact /api/nodes/channel/git/transport is rejected with 400
+          const badUpgradeStatus = await new Promise<number>((resolve, reject) => {
+            const req = httpRequest({
+              host: "127.0.0.1",
+              port: mendPort,
+              path: "/api/nodes/channel/other",
+              method: "GET",
+              headers: {
+                connection: "Upgrade",
+                upgrade: "mend-git",
+              },
+            });
+            req.on("response", (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            });
+            req.on("upgrade", () => reject(new Error("expected 400, got upgrade")));
+            req.on("error", reject);
+            req.end();
+          });
+          expect(badUpgradeStatus).toBe(400);
+
+          // 5. Encoded path traversal on /api/nodes/channel/* is rejected with 400
+          const traversalStatus = await new Promise<number>((resolve, reject) => {
+            const req = httpRequest(
+              {
+                host: "127.0.0.1",
+                port: mendPort,
+                path: "/api/nodes/channel/%2e%2e/admin",
+                method: "GET",
+              },
+              (res) => {
+                res.resume();
+                resolve(res.statusCode ?? 0);
+              },
+            );
+            req.on("error", reject);
+            req.end();
+          });
+          expect(traversalStatus).toBe(400);
         },
         {
           relayTargets: {

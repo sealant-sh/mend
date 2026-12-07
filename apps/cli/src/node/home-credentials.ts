@@ -27,9 +27,10 @@ const HOME_MERGED_LOGINS: Readonly<Record<MergedLoginProvider, string>> = {
 };
 
 const COPY_REFRESH_TOKEN = "sealant-copy-cannot-refresh";
-const CLAUDE_KEY_DIR = ".claude/sealant-keys";
+const CLAUDE_KEY_DIR = ".sealant/keys";
 const HOME_STATE_DIR = "/run/sealant-homes";
-const FIXED_SYSTEM_PATH = "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin";
+const FIXED_SYSTEM_PATH =
+  "/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin:/nix/var/nix/profiles/default/bin";
 const HOME_PATTERN = /^(\/[A-Za-z0-9._-]+)+$/;
 const GENERATION_PATTERN = /^[A-Za-z0-9_-]{8,64}$/;
 const FIRST_LOGIN_FD = 3;

@@ -473,15 +473,45 @@ const resolveScopedTarget = (
   prefix: string,
   targetBaseUrl: string,
 ): URL | null => {
+  if (!requestUrl.startsWith("/") || requestUrl.startsWith("//") || requestUrl.includes("\\")) {
+    return null;
+  }
+  // Inspect the raw path before WHATWG URL dot-segment collapsing so `/api/nodes/channel/%2e%2e/x`
+  // or `/api/nodes/channel/../x` is rejected outright instead of silently collapsing.
+  const rawPathOnly = requestUrl.split(/[?#]/, 1)[0] ?? "";
+  if (rawPathOnly !== prefix && !rawPathOnly.startsWith(`${prefix}/`)) {
+    return null;
+  }
+  const rawSuffixBeforeParse = rawPathOnly.slice(prefix.length) || "/";
+  if (!rawSuffixBeforeParse.startsWith("/") || rawSuffixBeforeParse.startsWith("//")) return null;
+  for (const segment of rawSuffixBeforeParse.split("/")) {
+    let decoded = segment;
+    try {
+      decoded = decodeURIComponent(segment);
+    } catch {
+      return null;
+    }
+    if (decoded === ".." || decoded === "." || decoded.includes("/") || decoded.includes("\\")) {
+      return null;
+    }
+  }
   const parsed = new URL(requestUrl, "http://mend.local");
-  const rawSuffix = parsed.pathname.startsWith(prefix)
-    ? parsed.pathname.slice(prefix.length) || "/"
-    : "/";
-  if (!rawSuffix.startsWith("/") || rawSuffix.startsWith("//")) return null;
+  if (parsed.pathname !== prefix && !parsed.pathname.startsWith(`${prefix}/`)) {
+    return null;
+  }
+  const suffix = parsed.pathname.slice(prefix.length) || "/";
   try {
-    const expectedOrigin = new URL(targetBaseUrl).origin;
-    const target = new URL(`${rawSuffix}${parsed.search}`, targetBaseUrl);
-    if (target.origin !== expectedOrigin) return null;
+    const base = new URL(targetBaseUrl);
+    const basePath = base.pathname.replace(/\/+$/, "");
+    const target = new URL(`${basePath}${suffix}${parsed.search}`, base.origin);
+    if (target.origin !== base.origin) return null;
+    if (
+      basePath !== "" &&
+      target.pathname !== basePath &&
+      !target.pathname.startsWith(`${basePath}/`)
+    ) {
+      return null;
+    }
     return target;
   } catch {
     return null;
@@ -618,6 +648,7 @@ const relayChannelUpgrade = (
       });
       upstreamRes.once("end", () => {
         const body = Buffer.concat(chunks);
+        headers.set("connection", "close");
         finish(
           HttpServerResponse.fromWeb(
             new Response(body.byteLength > 0 ? body : null, {
@@ -1135,12 +1166,23 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
         }
         const upgradeHeader = request.headers["upgrade"]?.trim().toLowerCase();
         if (request.method === "GET" && upgradeHeader === "mend-git") {
+          const basePath = new URL(targets.sessionChannelBaseUrl).pathname.replace(/\/+$/, "");
+          const expectedGitPath = `${basePath}/git/transport`;
+          if (target.pathname !== expectedGitPath || target.search !== "") {
+            return HttpServerResponse.jsonUnsafe(
+              {
+                message:
+                  "Git tunnel upgrade is only permitted on /api/nodes/channel/git/transport.",
+              },
+              { status: 400, headers: { connection: "close" } },
+            );
+          }
           return yield* relayChannelUpgrade(request, target, headers, timing.imageHeaderTimeoutMs);
         }
         if (isUpgradeRequest(request)) {
           return HttpServerResponse.jsonUnsafe(
             { message: "Unsupported Upgrade protocol on session channel relay." },
-            { status: 400 },
+            { status: 400, headers: { connection: "close" } },
           );
         }
         return yield* streamRelayHttp(
