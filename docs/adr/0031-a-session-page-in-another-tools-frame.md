@@ -43,22 +43,27 @@ POST /api/sessions/:id/embed-links    { frameOrigin, client? }
 - **Who may ask:** any credential that can see the session: a sign-in, a paired device or an access
   key. Not an embed grant: a frame never mints, so it cannot outlive or widen itself.
 - **The frame origin** is the exact origin of the page that will hold the frame. It is accepted only
-  when `new URL(x).origin === x` and its scheme is `http:` or `https:`, so it is a scheme, a host
-  and an optional port and nothing else: no path, userinfo, space, semicolon or line break can reach
-  a header. `null`, `*`, other schemes and Mend's own origins are refused. The front checks the
-  stored value the same way again before it writes it into a header. bb's tab knows it: the tab runs
-  in bb's page, so `location.origin` is the frame's parent.
+  when `new URL(x).origin === x`, its scheme is `http:` or `https:`, and its host is DNS labels
+  (letters, digits, hyphens) or a bracketed IPv6 literal, so it is a scheme, a host and an optional
+  port and nothing else: no path, userinfo, space, semicolon or line break can reach a header, and
+  nothing CSP gives a meaning to (`*` in a host or a port, a bare scheme, a keyword) can either.
+  `null`, `*`, other schemes and Mend's own origins are refused, and `frame-ancestors` always names
+  exactly one origin. The table refuses a `*` too. The front checks the stored value the same way
+  again before it writes it into a header. bb's tab knows it: the tab runs in bb's page, so
+  `location.origin` is the frame's parent.
 - **The link** carries a row id, which is not secret, in its path, and a secret, `mel_` and 32
   random bytes, in its fragment. Mend stores only the secret's SHA-256. The link works once, within
   60 seconds.
 - **Redeeming.** The page reads the fragment before anything else on the page runs, removes it from
   the address with `history.replaceState`, and posts `{ embedId, link }` to
-  `POST /api/embed-links/redeem`. One statement marks the row redeemed only when the secret matches,
-  it is unspent, unexpired, and the credential that minted it still stands. Of racing requests
-  exactly one wins. The answer is the **grant**: `meg_` and 32 random bytes, stored hashed, living
-  12 hours from the mint and never renewed.
+  `POST /api/embed-links/redeem`. One transaction, under a lock per account, counts the account's
+  live grants and marks the row redeemed only when the count is under the ceiling (§5), the secret
+  matches, it is unspent, unexpired, and it stands (§4). Of racing requests exactly one wins, and no
+  sequence of trades passes the ceiling; a link the ceiling refuses stays unspent. The answer is the
+  **grant**: `meg_` and 32 random bytes, stored hashed, living 12 hours from the mint and never
+  renewed.
 - **Where the grant lives:** in the page's memory, sent as `Authorization: Bearer` on every request
-  the page makes, never in a cookie, storage or a URL. The page's own requests omit cookies. A
+  the page makes, never in a cookie, storage or a URL. The page's own requests omit cookies (§6). A
   reload of the frame loses it: the page then says the view ended and posts `mend:embed-expired` to
   its parent, which mints a new link.
 
@@ -84,12 +89,15 @@ The embed page alone may be framed, and only by the origin its row names:
   cannot show the frame; every browser bb runs in sends it. The page loads no script bundle, so
   nothing on it reads or redeems the fragment, and the link stays unspent; one inline statement
   removes the fragment from the address.
-- "Live" means: unredeemed and unexpired, or redeemed with a grant that is unexpired, unrevoked and
-  whose minting credential still stands. A reload of the frame after the grant was traded therefore
-  still renders, says the view ended and posts `mend:embed-expired` to that origin, instead of a
-  browser's blocked-frame error.
+- "Live" means: unredeemed and unexpired, or redeemed with a grant that is unexpired and unrevoked;
+  either way the row stands (§4). A reload of the frame after the grant was traded therefore still
+  renders, says the view ended and posts `mend:embed-expired` to that origin, instead of a browser's
+  blocked-frame error.
 - Every other Mend page keeps `frame-ancestors 'none'` and `X-Frame-Options: DENY`; `/preview-auth`
   keeps `'self'`.
+- The development server (`pnpm dev`) serves the app through Vite, with no front to make these
+  decisions, so it answers every request for the embed page with the static refusal: it opens no
+  embedded view at all.
 - The page answers `Referrer-Policy: no-referrer` and `Cache-Control: no-store`, and frames nothing
   itself (`frame-src 'none'`).
 
@@ -104,22 +112,28 @@ and refuses by default:
 - **Which rows.** Every project-scoped lookup (`ProjectAccess`) refuses, as a missing row, a session
   other than the grant's, a worktree other than its worktree, and a change, Service, process or
   preview outside them.
+- **What of a sibling session.** Two sessions may share a worktree, and so its change. The change's
+  diff, people's comments and replies and Mend's drafts are the change's, and the frame shows them.
+  What is another session's own never leaves the server: its previews and Services (their status,
+  open target and owning session), its agent's answers to comments, the session a comment was sent
+  to, record links into its runs, a tour composed from its record, and its id on the worktree's
+  checkpoints, restores and landings. A grant's landings read never fetches origin.
 - **As whom.** The request runs as the minting credential, a sign-in, device or access key, with
   every rule that credential carries: its organization, its person's visibility of the project, and
   what an access key may not do (ADR 0023). A grant never does more than its minting credential.
 
 What the page may do:
 
-| Act                                                                  | In the frame | Rule                                      |
-| -------------------------------------------------------------------- | ------------ | ----------------------------------------- |
-| Read the session, its change, review comments, previews and Services | Yes          | Anyone who can see the session.           |
-| Draft, reply to, edit or delete review comments                      | Yes          | As today: anyone who can see the project. |
-| Send review comments to the session                                  | Yes          | As today: only someone who may steer it.  |
-| Start, restart or stop the session's Services and previews           | Yes          | As today.                                 |
-| Send a turn, answer an approval, interrupt                           | No           | The tool does this through `mend acp`.    |
-| Land, push, open a pull request                                      | No           | **Land in Mend** opens the browser.       |
-| Stop, remove, rename, share or mark the session                      | No           | Session controls stay in Mend.            |
-| Mint anything: links, tickets, keys, devices                         | No           |                                           |
+| Act                                                                  | In the frame | Rule                                                                                                                     |
+| -------------------------------------------------------------------- | ------------ | ------------------------------------------------------------------------------------------------------------------------ |
+| Read the session, its change, review comments, previews and Services | Yes          | Anyone who can see the session.                                                                                          |
+| Draft, reply to, edit or delete review comments                      | Yes          | As today: anyone who can see the project.                                                                                |
+| Send review comments to the session                                  | Yes          | Only someone who may steer it; Mend writes the message from the chosen comments, and words the frame sends are not read. |
+| Start, restart or stop the session's Services and previews           | Yes          | As today.                                                                                                                |
+| Send a turn of its own words, answer an approval, interrupt          | No           | The tool does this through `mend acp`.                                                                                   |
+| Land, push, open a pull request                                      | No           | **Land in Mend** opens the browser.                                                                                      |
+| Stop, remove, rename, share or mark the session                      | No           | Session controls stay in Mend.                                                                                           |
+| Mint anything: links, tickets, keys, devices                         | No           |                                                                                                                          |
 
 The live preview is not shown inside the frame. The preview would be a frame inside the frame, and
 none of its three gates opens there: `/preview-auth` mints from Mend's cookie, the preview grant is
@@ -130,17 +144,19 @@ cannot frame a preview (ADR 0017, decision log 15).
 
 ### 4. How a grant ends
 
-At the first of: 12 hours after the mint; the minting sign-in ending, the device or key being
-revoked or expiring, or the account being deactivated (each request checks the credential's
-standing); the person leaving the organization (their devices and keys are revoked and their streams
-closed); the person losing sight of the project (each request checks it, and the open event stream
-is checked again on every access change and every 60 seconds); the session or project being removed.
-An open event stream of a grant is checked again on every access change and every 60 seconds against
-all of these, the credential's standing and the grant's own deadline included, so signing out or
-revoking the device or key closes a stream that is already open, and no stream outlives its grant. A
-grant's event stream carries only pointers of its session, its worktree and its project, never the
-organization's or the person's own. The page then says the view ended and posts `mend:embed-expired`
-to the frame origin, never to `*`.
+A row **stands** while the credential that minted it stands, its account is active, and that account
+still sees the project (a member of its organization, the project not removed, and shared or
+theirs). The frame lookup, the trade, every request and the streams' recheck all read this one rule.
+A grant ends at the first of: 12 hours after the mint; the minting sign-in ending, the device or key
+being revoked or expiring, or the account being deactivated; the person leaving the organization;
+the person losing sight of the project; the session or project being removed. Leaving the
+organization, the project turning private or changing hands, and its removal also revoke the row for
+good, so being added back, the project shared again or restored revives no link or grant. An open
+event stream of a grant ends at the grant's deadline itself; a sign-out that commits, a device or
+key revoked, and every access change on the bus check it again at once, and a sweep every 60 seconds
+is the backstop. No stream outlives its grant. A grant's event stream carries only pointers of its
+session, its worktree and its project, never the organization's or the person's own. The page then
+says the view ended and posts `mend:embed-expired` to the frame origin, never to `*`.
 
 The page posts exactly two messages to its parent, each only to the frame origin and each carrying
 its type and nothing else: `mend:embed-ready` once it has redeemed and shows the session, and
@@ -149,20 +165,38 @@ first. The page listens to no messages.
 
 ### 5. Budgets and audit
 
-Mints count per account (20 a minute) and live grants per account (50). Redeems count per client
-address (30 a minute) before any lookup. Requests with a grant count under the request budget of
-that grant, and its event stream under its person's event streams. Each redemption writes
-`session.embed_opened` to the organization's audit log, naming the session, the tool, the frame
-origin and the access key when a key minted it. A mint that nobody redeems is not audited: it dies
-within a minute.
+Mints count per account (20 a minute) and live grants per account (50): the mint refuses at the
+ceiling, and the trade holds it atomically (§1), so links minted near it never add up past it.
+Redeems count per client address (30 a minute) before any lookup. Requests with a grant count under
+the request budget of that grant, and its event stream under its person's event streams. Each
+redemption writes `session.embed_opened` to the organization's audit log, naming the session, the
+tool, the frame origin and the access key when a key minted it. A mint that nobody redeems is not
+audited: it dies within a minute.
 
-### 6. The web tier ignores the cookie of a grant's request
+### 6. No tier reads the cookie of an embed's request
 
 A grant's request may also carry the person's own Mend cookie, when Mend and the tool are on one
-site (`127.0.0.1` at two ports). The web tier removes `Cookie` from every request whose
-`Authorization` is a `meg_` bearer before any procedure or helper reads it, and the API resolves a
-`meg_` bearer before it looks at a cookie. So nothing on either tier can act through the cookie
-instead of the grant.
+site (`127.0.0.1` at two ports). The rule: a request that **attempts** a grant (any `Authorization`
+whose token starts `meg_`, after `bearer` in any case and any spacing, valid or not, expired or not)
+is an embed's, and so is every request of a document that is the embed page (by its route, never by
+whether it holds a grant). Once a request or a document is an embed's, the cookie is not sent, not
+forwarded and not read, for its whole life:
+
+- **The page.** Its head script puts the document in embed mode before anything else runs: every
+  `fetch` omits cookies, and WebSocket, EventSource, XMLHttpRequest and `sendBeacon` refuse to
+  start. When the view ends, the end is terminal: the session's views unmount, and no request leaves
+  the page again.
+- **The web tier.** One parser (`@mend/network/embed-credential`) and one ingress, shared by the
+  HTTP tRPC handler, the context a page renders its procedures in and the proxy to the API, remove
+  `Cookie` from an attempt before anything reads or forwards it.
+- **The API.** Its first middleware removes `Cookie` from an attempt before the origin policy, the
+  budgets, routing or any handler. The authentication middleware reads only the one strict shape,
+  `Bearer meg_…`; any other attempt answers 401, never the cookie's identity. `Auth.getSession` and
+  Better Auth's handler refuse every attempt. The preview sign-in refuses an attempt before it reads
+  or issues anything: a preview opens in the browser, as the person.
+
+A test walks every authenticated endpoint and every tRPC procedure with a cookie that succeeds alone
+beside a grant that is valid, expired, malformed or another session's: the cookie changes no answer.
 
 ### 7. Secrets in logs
 
@@ -205,8 +239,13 @@ its web origin at sign-in and `mend embed` reporting it in a field of its own, i
 | The secret in logs, `Referer`, history or error reports          | It rides the fragment and is removed at once; the grant rides a redacted header.                                                                 |
 | Script injected through session content                          | The page renders as the app does, under the same policy; `connect-src 'self'` keeps the grant from being sent elsewhere by `fetch`.              |
 | Removal from the project while a frame is open                   | Each request checks; the open stream is checked again.                                                                                           |
-| The person's own cookie riding along (same site)                 | The page omits cookies, the web tier drops `Cookie` from a grant's request, and the API resolves a grant before any cookie.                      |
-| A grant's open stream after sign-out, revocation or its deadline | The stream's recheck checks the credential and the deadline.                                                                                     |
+| The person's own cookie riding along (same site)                 | An attempt at a grant, or an embed document, never sends, forwards or reads the cookie, at any tier (§6).                                        |
+| A grant's open stream after sign-out, revocation or its deadline | It ends at the deadline itself; a sign-out, a revocation or an access change checks it at once (§4).                                             |
+| A sibling session's data through a shared worktree               | Previews, Services, agent answers, record links, tours and ids of another session never leave the server (§3).                                   |
+| A frame sending its own words to the agent                       | A review delivery's message is written by Mend from the chosen comments (§3).                                                                    |
+| Access lost and restored within 12 hours                         | Leaving, turning private, changing hands or removal revoke the row for good (§4).                                                                |
+| A wildcard or CSP keyword as the frame origin                    | The host is DNS labels or an IPv6 literal; `frame-ancestors` names exactly one origin (§1).                                                      |
+| The development server serving an embed unguarded                | It refuses every embed load (§2).                                                                                                                |
 
 ## Consequences
 
