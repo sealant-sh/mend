@@ -33,8 +33,7 @@ import {
   RemovalFencesRepo,
   SettingsRepo,
   makeEventPublisherMemory,
-  SessionExecutorsRepo,
-} from "@mend/db";
+  SessionExecutorsRepo, SessionEmbedsRepo } from "@mend/db";
 import {
   defaultWorkspaceImage,
   newOrganizationSettings,
@@ -534,7 +533,7 @@ const requestRoute = Effect.fn(function* (
       ),
     ),
   );
-  const authMiddlewareLayer = AuthMiddlewareLayer.pipe(Layer.provide(authLayer));
+  const authMiddlewareLayer = AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory));
   // The production error boundary, so an error body reads as a client would read it.
   const apiLayer = Layer.mergeAll(
     HttpApiBuilder.layer(ProjectsApi).pipe(

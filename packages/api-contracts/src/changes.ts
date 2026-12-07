@@ -10,7 +10,7 @@ import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 
 import { NotFound } from "./accounts.ts";
-import { AuthMiddleware } from "./common.ts";
+import { AuthMiddleware, EmbedAllowed } from "./common.ts";
 import { ChangeDiff } from "./sessions.ts";
 import {
   ChangeStats,
@@ -49,7 +49,7 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
       },
       success: ReviewDiffView,
       error: [NotFound, StoreFailure],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     HttpApiEndpoint.post("sliceComment", "/changes/:id/reviews/:sliceId/comments", {
@@ -57,7 +57,7 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
       payload: NewSliceReviewCommentRequest,
       success: ReviewComment,
       error: [NotFound, StoreFailure, RemovalInProgress],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     /** Retained temporarily for legacy clients; new Review surfaces use explicit slices. */
@@ -72,7 +72,7 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
       params: { id: ChangeId },
       success: ChangeStats,
       error: [NotFound, StoreFailure],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // The change's comments, each with its replies and the agent's answers. Replies are never
@@ -83,7 +83,7 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
       query: { sliceId: Schema.optional(ReviewSliceId) },
       success: Schema.Array(ReviewComment),
       error: [NotFound, StoreFailure],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     HttpApiEndpoint.post("reply", "/changes/:id/comments/:commentId/replies", {
@@ -91,7 +91,7 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
       payload: NewReviewReplyRequest,
       success: ReviewReply,
       error: [NotFound, RemovalInProgress, ReviewReplyRefused],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     HttpApiEndpoint.post("commentState", "/changes/:id/comments/:commentId/state", {
@@ -99,7 +99,7 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
       payload: SetCommentStateRequest,
       success: ReviewComment,
       error: [NotFound, RemovalInProgress],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // "Read this change" (plan §7.3): queue the machine pass; findings land
@@ -116,7 +116,7 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
       params: { id: ChangeId },
       success: Schema.NullOr(ChangeTour),
       error: NotFound,
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     HttpApiEndpoint.post("composeTour", "/changes/:id/tour", {
@@ -140,7 +140,7 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
       params: { id: ChangeId },
       success: Schema.Array(ChangePass),
       error: NotFound,
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .middleware(AuthMiddleware);
 

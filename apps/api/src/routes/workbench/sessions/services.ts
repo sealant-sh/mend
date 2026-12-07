@@ -24,6 +24,7 @@ import { Effect } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { ProjectAccess } from "../../../access.ts";
+import { CurrentEmbed } from "../../../embed-scope.ts";
 import { engineFailureAsStoreFailure } from "../../../engine-failure.ts";
 import { SessionSteering, requireOwnerRuns } from "../../../session-steering.ts";
 import { recordControl } from "./shared.ts";
@@ -303,11 +304,14 @@ export const listServicesHandler = HttpApiBuilder.handler(
       const forwards = yield* ServiceForwardsRepo;
       const observations = yield* ServiceObservationsRepo;
       const access = yield* ProjectAccess;
-      // Drop what the caller cannot see before any forward or observation is read.
+      // Drop what the caller cannot see before any forward or observation is read. An embed grant
+      // (docs/adr/0031) sees its own session's Services only.
       const visible = new Set<string>((yield* access.visibleProjects()).map((row) => row.id));
+      const embed = yield* CurrentEmbed;
       const all = yield* services.listAll();
       const rows: Array<(typeof all)[number]> = [];
       for (const service of all) {
+        if (embed !== null && service.sessionId !== embed.sessionId) continue;
         const owner = yield* sessions
           .byId(service.sessionId)
           .pipe(Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)));

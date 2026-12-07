@@ -65,7 +65,7 @@ import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup } from "effect/http-api";
 
 import { NotFound } from "./accounts.ts";
-import { AuthMiddleware, BudgetExceeded, ProcessLogPage } from "./common.ts";
+import { AuthMiddleware, BudgetExceeded, ProcessLogPage, EmbedAllowed } from "./common.ts";
 import {
   AgentRequestResolved,
   HandoffRequest,
@@ -698,7 +698,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       query: { resources: Schema.optional(Schema.Literals(["omit"])) },
       success: SessionDetail,
       error: NotFound,
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // The session's worktree resource lines, as the session view words them, mend.toml included.
@@ -1013,7 +1013,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
         RemovalInProgress,
         HistoryAdmissionRefusedError,
       ],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // A Stop by a Service's name that no live Service answers: it ends each start under way in
@@ -1040,7 +1040,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       params: { id: SessionId },
       success: Schema.Array(ServiceRecipe),
       error: [NotFound, StoreFailure],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // The same file read whole (ADR 0017, delivery 9): the recipes, each refused one with the key
@@ -1058,7 +1058,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
     HttpApiEndpoint.get("listServices", "/services", {
       query: { all: Schema.optional(Schema.String) },
       success: Schema.Array(ServiceView),
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // A process's recorded output — the record outlives the process AND the
@@ -1079,14 +1079,14 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       params: { id: ServiceId },
       success: ServiceView,
       error: [NotFound, SessionNotSteerable, StoreFailure, RemovalInProgress],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     HttpApiEndpoint.post("stopService", "/services/:id/stop", {
       params: { id: ServiceId },
       success: ServiceView,
       error: [NotFound, SessionNotSteerable, RemovalInProgress],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // Settled sessions only — a live one answers 409; stop it first. Removes
@@ -1374,7 +1374,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       params: { id: SessionId },
       success: Schema.NullOr(FollowUp),
       error: NotFound,
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // One server-owned operation: persist intent, launch, correlate membership,
@@ -1384,7 +1384,7 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       payload: DeliverFollowUpRequest,
       success: FollowUp,
       error: [NotFound, SessionNotSteerable, StoreFailure, RemovalInProgress],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .middleware(AuthMiddleware);
 

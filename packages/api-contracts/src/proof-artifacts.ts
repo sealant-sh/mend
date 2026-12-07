@@ -4,7 +4,7 @@ import { Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 
 import { NotFound } from "./accounts.ts";
-import { AuthMiddleware } from "./common.ts";
+import { AuthMiddleware, EmbedAllowed } from "./common.ts";
 
 export class ProofArtifactView extends Schema.Class<ProofArtifactView>("ProofArtifactView")({
   artifact: ProofArtifact,
@@ -32,7 +32,7 @@ export const proofArtifactsGroup = HttpApiGroup.make("proofArtifacts")
       params: { changeId: ChangeId },
       success: Schema.Array(ProofArtifactView),
       error: NotFound,
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     HttpApiEndpoint.get("byId", "/proof-artifacts/:id", {

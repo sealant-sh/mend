@@ -158,7 +158,8 @@ describe.skipIf(postgres.skip)("session embeds in Postgres", () => {
     const grant = Redacted.value(seen.first?.grant ?? Redacted.make(""));
     expect(isEmbedGrantSecret(grant)).toBe(true);
     expect(seen.rows).toEqual([{ link_hash: sha(link), grant_hash: sha(grant) }]);
-    expect(seen.resolved).toMatchObject({
+    expect(seen.resolved?.user).toEqual({ id: "alice", email: "alice@example.com", name: "Alice" });
+    expect(seen.resolved?.scope).toMatchObject({
       embedId: seen.minted.id,
       userId: "alice",
       sessionId: "s-1",
@@ -266,6 +267,7 @@ describe.skipIf(postgres.skip)("session embeds in Postgres", () => {
         const byKey = yield* grantOf(key.credential);
         const keyStood = yield* resolve(byKey.grant);
         if (keyStood === null) return yield* Effect.die("the key's grant did not stand");
+        const keyEmbed = keyStood.scope.embedId;
         yield* client`UPDATE device_tokens SET revoked_at = now() WHERE id = ${key.id}`;
 
         const bobDevice = yield* pairDevice("bob");
@@ -277,7 +279,7 @@ describe.skipIf(postgres.skip)("session embeds in Postgres", () => {
         const borrowedRedeem = yield* redeem(borrowed.id, borrowed.link);
 
         const standing = yield* Effect.flatMap(SessionEmbedsRepo, (embeds) =>
-          embeds.standing([bySignIn.scope.embedId, byDevice.scope.embedId, keyStood.embedId]),
+          embeds.standing([bySignIn.scope.embedId, byDevice.scope.embedId, keyEmbed]),
         );
         return {
           signIn: yield* resolve(bySignIn.grant),

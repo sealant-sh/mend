@@ -31,8 +31,7 @@ import {
   UserGitAccessRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
-  EventPublisher,
-} from "@mend/db";
+  EventPublisher, SessionEmbedsRepo } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/domain";
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
@@ -209,7 +208,7 @@ const notifyRefusing = dependencies({ search_path: "public, pg_catalog" });
 const api = Layer.mergeAll(
   HttpApiBuilder.layer(HttpApi.make("mend").add(projectsGroup).prefix("/api")).pipe(
     Layer.provide(ProjectsHandlers),
-    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
+    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
     Layer.provide(RemovalFenceLayer),
   ),
   errorBoundary({ mode: "redacted" }),

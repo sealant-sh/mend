@@ -12,8 +12,7 @@ import {
   migrations,
   NotificationSettingsRepo,
   PushDevicesRepo,
-  MendDB,
-} from "@mend/db";
+  MendDB, SessionEmbedsRepo } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { pushTargets } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
@@ -83,7 +82,7 @@ const api = HttpApiBuilder.layer(
 ).pipe(
   Layer.provide(DevicePairingHandlers.pipe(Layer.provide(ExposureConfig.layerTest))),
   Layer.provide(DevicesHandlers),
-  Layer.provide(AuthMiddlewareLayer),
+  Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(SessionEmbedsRepo.layerMemory))),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(config),
   Layer.provide(RemovalFenceLayer),

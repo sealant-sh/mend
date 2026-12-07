@@ -89,6 +89,10 @@ const SIGN_IN_PATHS: ReadonlyArray<RegExp> = [
 export const isSignInAttempt = (method: string, pathname: string): boolean =>
   method === "POST" && SIGN_IN_PATHS.some((path) => path.test(routedPath(pathname)));
 
+/** A trade of an embed link for its grant (docs/adr/0031): counted per address before any lookup. */
+export const isEmbedRedeem = (method: string, pathname: string): boolean =>
+  method === "POST" && routedPath(pathname) === "/api/embed-links/redeem";
+
 /**
  * The credentials a request presents, whatever they turn out to be worth: the bearer, and the
  * value of each cookie named exactly as Mend's session cookie. Only those: the rest of a `Cookie`
@@ -178,6 +182,21 @@ export const requestBudgets = (input: {
               429,
               "signInAttemptsPerMinute",
               limits.signInAttemptsPerMinute,
+              wait,
+            );
+          }
+        }
+        if (isEmbedRedeem(request.method, pathname)) {
+          const wait = budgets.embedRedeems.take(
+            address,
+            limits.addressEmbedRedeemsPerMinute,
+            at,
+          );
+          if (wait !== null) {
+            return budgetRefusal(
+              429,
+              "addressEmbedRedeemsPerMinute",
+              limits.addressEmbedRedeemsPerMinute,
               wait,
             );
           }

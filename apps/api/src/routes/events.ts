@@ -1,14 +1,23 @@
 import type { MendOpened, MendResync, MendResyncReason } from "@mend/api-contracts/events";
-import { Auth } from "@mend/auth";
-import { ProjectsRepo, type MendPointer, type SignIn, EventBus, type BusSignal } from "@mend/db";
+import { Auth, bearerOf, bearsEmbedGrant } from "@mend/auth";
+import {
+  ProjectsRepo,
+  type MendPointer,
+  type SignIn,
+  EventBus,
+  type BusSignal,
+  type EmbedScope,
+  SessionEmbedsRepo,
+} from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
-import { Deferred, Effect, Option, Ref, Schedule, Stream, Layer } from "effect";
+import { Deferred, Effect, Option, Redacted, Ref, Schedule, Stream, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ProjectAccess, signInOf } from "../access.ts";
 import { Budgets } from "../budgets.ts";
 import { ConnectionRegistry } from "../connections.ts";
+import { embedAdmits, EmbedWatch } from "../embed-watch.ts";
 import { connectionRefusal } from "../socket-budgets.ts";
 import { sseComment, sseFrame, sseResponse } from "./sse.ts";
 
@@ -127,6 +136,71 @@ export const EventsRoutes = HttpRouter.use((router) =>
     const projects = yield* ProjectsRepo;
     const connections = yield* ConnectionRegistry;
     const budgets = yield* Budgets;
+    const embeds = yield* SessionEmbedsRepo;
+    const embedWatch = yield* EmbedWatch;
+
+    /**
+     * An embed grant's stream (docs/adr/0031): the pointers of its session, its worktree and its
+     * project, and nothing else. It is held under `EmbedWatch`, so signing out, revoking the
+     * minting device or key, the grant's deadline or losing sight of the project closes it, and
+     * registered like any stream, so removing the member closes it at once.
+     */
+    const embedStream = (scope: EmbedScope) =>
+      Effect.gen(function* () {
+        const subject = { userId: scope.userId, credential: scope.credential };
+        const overBudget = yield* connectionRefusal(
+          budgets,
+          connections,
+          scope.userId,
+          "event-stream",
+        );
+        if (overBudget !== null) return overBudget;
+        const admitted = yield* embedWatch.admit(scope).pipe(Effect.option);
+        if (Option.isNone(admitted)) return HttpServerResponse.empty({ status: 401 });
+        const ended = yield* Deferred.make<void>();
+        const end = Deferred.succeed(ended, undefined).pipe(Effect.asVoid);
+        const events = Stream.unwrap(
+          Effect.gen(function* () {
+            yield* connections.register(
+              { ...subject, organizationId: admitted.value.organizationId },
+              end,
+              undefined,
+              "event-stream",
+            );
+            // Held for the stream's life: a recheck that refuses the grant ends the stream.
+            yield* embedWatch
+              .hold(scope, () => Effect.never)
+              .pipe(Effect.ignore, Effect.ensuring(end), Effect.forkScoped);
+            const subscription = yield* bus.subscribe;
+            return Stream.concat(
+              Stream.succeed({ kind: "opened" } as const),
+              Stream.fromSubscription(subscription),
+            );
+          }),
+        );
+        const ticks = Stream.fromSchedule(Schedule.spaced(VIEW_REFRESH)).pipe(
+          Stream.map(() => ({ kind: "tick" as const })),
+        );
+        return sseResponse(
+          Stream.merge(events, ticks).pipe(
+            Stream.interruptWhen(Deferred.await(ended)),
+            Stream.map((signal): ReadonlyArray<Outgoing> => {
+              if (signal.kind === "tick") return [{ comment: "ping" }];
+              if (signal.kind === "opened") return [{ data: OPENED_DATA }];
+              if (signal.kind === "resync") return [{ data: resyncData(signal.reason) }];
+              return embedAdmits(scope, signal.event) ? [{ data: signal.payload }] : [];
+            }),
+            Stream.flattenIterable,
+            Stream.mapAccum(
+              () => 0,
+              (sent, outgoing): readonly [number, ReadonlyArray<string>] =>
+                "comment" in outgoing
+                  ? [sent, [sseComment(outgoing.comment)]]
+                  : [sent + 1, [sseFrame(String(sent + 1), outgoing.data)]],
+            ),
+          ),
+        );
+      });
 
     const viewOf = (signIn: SignIn) =>
       Effect.gen(function* () {
@@ -155,6 +229,14 @@ export const EventsRoutes = HttpRouter.use((router) =>
     yield* router.add("GET", "/api/events", (request) =>
       Effect.gen(function* () {
         const headers = new Headers(Object.entries(request.headers));
+        // A grant is resolved before any cookie, and opens only its own narrow stream.
+        if (bearsEmbedGrant(headers)) {
+          const grant = bearerOf(headers);
+          const caller =
+            grant === null ? null : yield* embeds.resolve(Redacted.make(grant)).pipe(Effect.orDie);
+          if (caller === null) return HttpServerResponse.empty({ status: 401 });
+          return yield* embedStream(caller.scope);
+        }
         const session = yield* auth.getSession(headers);
         if (Option.isNone(session)) return HttpServerResponse.empty({ status: 401 });
         const userId = session.value.user.id;

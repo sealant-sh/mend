@@ -10,6 +10,10 @@
  */
 
 /** One event as the page reads it (the API's `AuditEntry`). */
+/** A tool's name as people write it (docs/adr/0031). */
+const toolName = (client: string): string =>
+  client === "bb" ? "bb" : client.charAt(0).toUpperCase() + client.slice(1);
+
 export interface AuditEntryView {
   readonly event: {
     readonly id: string;
@@ -207,6 +211,11 @@ export const describeAudit = (entry: AuditEntryView, names: AuditNames): string 
     }
     case "session.conversation_imported":
       return `Imported a ${text(event.data["harness"]) === "codex" ? "Codex" : "Claude"} conversation into ${sessionWords(event.subjectId)}`;
+    case "session.embed_opened": {
+      const tool = text(event.data["client"]);
+      const frame = text(event.data["frameOrigin"]);
+      return `Opened ${sessionWords(event.subjectId)} in ${tool === null || tool === "other" ? "another tool" : toolName(tool)}${frame === null ? "" : ` at ${frame}`}`;
+    }
     case "worktree.handed_off": {
       const session = text(event.data["sessionId"]);
       return `Handed off a checkout into a new session${session === null ? "" : `, ${sessionWords(session)}`}`;

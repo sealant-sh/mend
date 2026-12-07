@@ -23,6 +23,8 @@ import {
   ACCESS_KEY_PREFIX,
   accessKeySecretMatches,
   bearsAccessKey,
+  bearsEmbedGrant,
+  EMBED_GRANT_PREFIX,
   bearerOf,
   parseAccessKey,
 } from "./access-key.ts";
@@ -334,6 +336,13 @@ export class Auth extends Context.Service<
               { status: 401, headers: { "cache-control": "no-store" } },
             );
           }
+          // Nor does an embed grant (docs/adr/0031): it never reaches Better Auth either.
+          if (bearsEmbedGrant(request.headers)) {
+            return Response.json(
+              { message: "This view's grant does not sign in." },
+              { status: 401, headers: { "cache-control": "no-store" } },
+            );
+          }
           const signingOut =
             request.method === "POST" && new URL(request.url).pathname === "/api/auth/sign-out";
           const signIn = signingOut ? yield* signInOf(request.headers) : null;
@@ -475,6 +484,9 @@ export class Auth extends Context.Service<
           if (presented?.startsWith(ACCESS_KEY_PREFIX) === true) {
             return yield* accessKeySession(presented);
           }
+          // An embed grant is the API's to resolve, narrowed to one session (docs/adr/0031); here
+          // it is nobody, and a cookie beside it is never read in its place.
+          if (presented?.startsWith(EMBED_GRANT_PREFIX) === true) return Option.none<AuthSession>();
           if (staticToken !== "" && headers.get("authorization") === `Bearer ${staticToken}`) {
             // The machine token acts as the longest-standing active operator (docs/adr/0003), never
             // as whichever account happens to be oldest.

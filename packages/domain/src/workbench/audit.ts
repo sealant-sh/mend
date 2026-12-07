@@ -72,6 +72,10 @@ export const AuditAction = Schema.Literals([
   // A person imported their own Claude or Codex conversation into a session (SLNT-895). The
   // event names the session and how much arrived, never a path or a byte of the conversation.
   "session.conversation_imported",
+  // A tool opened a session's page in its own frame (docs/adr/0031): the embed link was redeemed.
+  // `data.client` names the tool, `data.frameOrigin` the page that framed it, `data.credential`
+  // the kind of credential that minted the link (`session`, `device` or `key`).
+  "session.embed_opened",
   // docs/WORKSPACE-SSH.md: a key the workspace SSH gateway accepts for an account was registered,
   // or archived so the gateway refuses it. The subject is the member who holds the key.
   "ssh_key.added",

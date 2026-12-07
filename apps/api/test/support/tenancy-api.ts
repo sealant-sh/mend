@@ -101,6 +101,8 @@ import {
   UserFacts,
   type MendPointer,
   makeUpgradeTicketsMemory,
+  makeSessionEmbedsMemory,
+  SessionEmbedsRepo,
   ScreensRepo,
   UpgradeTicketsRepo,
   CaptureChainsRepo,
@@ -285,6 +287,7 @@ import { TerminalProjects, UrlBearers } from "../../src/routes/upgrade-tickets.t
 import { CheckpointRequestLimit } from "../../src/routes/workbench.ts";
 import { RawReadStallLimit } from "../../src/routes/worktrees.ts";
 import { ScreenRtc } from "../../src/screen-rtc.ts";
+import { EmbedWatch } from "../../src/embed-watch.ts";
 import { ScreenWatch } from "../../src/screen-watch.ts";
 import { DopplerApi } from "../../src/services/doppler.ts";
 import { GithubApi } from "../../src/services/github-api.ts";
@@ -715,6 +718,10 @@ export const createTenancyApi = async (
             )
           : Effect.void;
       }),
+    ),
+    Layer.succeed(
+      SessionEmbedsRepo,
+      makeSessionEmbedsMemory(options.clock, options.revokedCredentials),
     ),
     Layer.succeed(UrlBearers, { mode: options.urlBearers ?? "accept" }),
     Layer.succeed(PageViewTokens, options.pageViewTokens ?? clearPageViewTokens),
@@ -1729,6 +1736,8 @@ export const createTenancyApi = async (
   );
   const eventsLayer = EventsRoutes.pipe(
     Layer.provide(HttpServer.layerServices),
+    // Embed grants' streams are rechecked on the same bus the routes hear (docs/adr/0031).
+    Layer.provide(EmbedWatch.layer.pipe(Layer.provide(busLayer), Layer.provide(authorization))),
     Layer.provide(busLayer),
     Layer.provide(authorization),
   );

@@ -1,6 +1,6 @@
 import { devicesGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { NotificationSettingsRepo, PushDevicesRepo } from "@mend/db";
+import { NotificationSettingsRepo, PushDevicesRepo, SessionEmbedsRepo } from "@mend/db";
 import { DEFAULT_NOTIFICATION_SETTINGS, NotificationSettings } from "@mend/domain/workbench";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer, Option } from "effect";
@@ -53,7 +53,7 @@ const world = () => {
   const call = Effect.fn(function* (as: string, method: "GET" | "PUT", body?: unknown) {
     const apiLayer = HttpApiBuilder.layer(DevicesApi).pipe(
       Layer.provide(DevicesHandlers),
-      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
+      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),
     );

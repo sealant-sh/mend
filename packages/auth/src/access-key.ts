@@ -46,3 +46,13 @@ export const bearerOf = (headers: Headers): string | null => {
 /** A request whose bearer is an access key is resolved as one and nothing else. */
 export const bearsAccessKey = (headers: Headers): boolean =>
   bearerOf(headers)?.startsWith(ACCESS_KEY_PREFIX) === true;
+
+/**
+ * An embed grant (docs/adr/0031) reads `meg_` and 32 random bytes. The API resolves it itself,
+ * narrowed to one session; Better Auth and every caller of `Auth.getSession` refuse it.
+ */
+export const EMBED_GRANT_PREFIX = "meg_";
+
+/** A request whose bearer is an embed grant is resolved as one and nothing else. */
+export const bearsEmbedGrant = (headers: Headers): boolean =>
+  bearerOf(headers)?.startsWith(EMBED_GRANT_PREFIX) === true;

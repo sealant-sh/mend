@@ -139,6 +139,7 @@ import {
   UserEvents,
   EventPublisher,
   UpgradeTicketsRepo,
+  SessionEmbedsRepo,
   EventBus,
 } from "@mend/db";
 import { builtInSettingsFor, type ChangeId, type SessionId } from "@mend/domain";
@@ -344,6 +345,7 @@ import { boundedWebRequest } from "./request-budgets.ts";
 import { type ReviewPassJob, runReviewPass } from "./review-pass-worker.ts";
 import { MendApiLayer } from "./routes/api-live.ts";
 import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
+import { EmbedWatch } from "./embed-watch.ts";
 import { EventsRoutes } from "./routes/events.ts";
 import { Gh } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLayer } from "./routes/machine.ts";
@@ -513,6 +515,7 @@ const RepositoriesLayer = Layer.mergeAll(
   ProofArtifactsRepo.layer,
   PullRequestProofUploadsRepo.layer,
   UpgradeTicketsRepo.layer,
+  SessionEmbedsRepo.layer,
 );
 
 /**
@@ -823,6 +826,8 @@ const ServerLayer = Layer.unwrap(
       // Who may watch a screen, and which viewers are open: one for the routes and the socket.
       Layer.provide(ScreenRtc.layer),
       Layer.provide(ScreenWatch.layer),
+      // Which embed grants' streams stand (docs/adr/0031): one for the events route.
+      Layer.provide(EmbedWatch.layer),
       // The machine view reads the host's user namespaces as the session engine does.
       Layer.provide(WorkspaceHostUserNamespacesLayer),
       Layer.provide(SealantEnv.layer),

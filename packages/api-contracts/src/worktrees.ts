@@ -42,7 +42,7 @@ import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 
 import { NotFound } from "./accounts.ts";
-import { AuthMiddleware, BudgetExceeded } from "./common.ts";
+import { AuthMiddleware, BudgetExceeded, EmbedAllowed } from "./common.ts";
 import { CheckpointRequest } from "./project-environment.ts";
 import { SessionNotSteerable } from "./sessions.ts";
 import {
@@ -389,7 +389,7 @@ export const worktreesGroup = HttpApiGroup.make("worktrees")
       params: { id: WorktreeId },
       success: WorktreePreviews,
       error: WorktreeNotFound,
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // The one explicit destructive act: conversations, change, chain, and review artifacts go

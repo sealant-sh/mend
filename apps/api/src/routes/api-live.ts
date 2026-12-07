@@ -27,8 +27,9 @@ import {
   TraceEntryView,
   TracePage,
   Unauthorized,
+  EmbedAllowed,
 } from "@mend/api-contracts";
-import { Auth } from "@mend/auth";
+import { Auth, bearerOf, bearsEmbedGrant } from "@mend/auth";
 import {
   BriefCommentsRepo,
   BriefsRepo,
@@ -44,6 +45,7 @@ import {
   SettleSettingsRepo,
   UserEvents,
   UsersRepo,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import type { RunId } from "@mend/domain";
 import { MessageSettings, narrowCredential, SettleSettings } from "@mend/domain/workbench";
@@ -61,11 +63,13 @@ import {
 } from "@mend/sealant";
 import { DeploymentConfig, SecretCipher, StoreConfig } from "@mend/store";
 import { Config, Effect, Layer, Option, Redacted, Schema, Stream } from "effect";
+import * as Context from "effect/Context";
 import { HttpServerRequest } from "effect/http";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { BoatKeyFullChecks } from "../boat-key-full-checks.ts";
+import { CurrentEmbed } from "../embed-scope.ts";
 import { ExposureConfig } from "../exposure.ts";
 import { loginOf } from "../github-identity.ts";
 import { instanceIdOf } from "../instance-id.ts";
@@ -114,6 +118,7 @@ import { SecretFilesHandlers } from "./secret-files.ts";
 import { SessionStartsHandlers } from "./session-starts.ts";
 import { SkillsHandlers } from "./skills.ts";
 import { SlackHandlers } from "./slack.ts";
+import { SessionEmbedExchangeHandlers, SessionEmbedsHandlers } from "./session-embeds.ts";
 import { UpgradeTicketExchangeHandlers, UpgradeTicketsHandlers } from "./upgrade-tickets.ts";
 import {
   DotfilesHandlers,
@@ -140,10 +145,40 @@ import { WorktreesHandlers } from "./worktrees.ts";
 const AuthenticationLayer = Layer.effect(AuthMiddleware)(
   Effect.gen(function* () {
     const auth = yield* Auth;
-    return (httpEffect) =>
+    const embeds = yield* SessionEmbedsRepo;
+    return (httpEffect, { endpoint }) =>
       Effect.gen(function* () {
         const request = yield* HttpServerRequest.HttpServerRequest;
         const headers = new Headers(Object.entries(request.headers));
+        // An embed grant (docs/adr/0031) is resolved before anything else, and a cookie beside it
+        // is never read. It opens only the endpoints the contract marks `EmbedAllowed`; every
+        // other one answers 401 before its handler runs. It acts as the credential that minted it,
+        // and `CurrentEmbed` narrows every lookup to its one session.
+        if (bearsEmbedGrant(headers)) {
+          if (!Context.get(endpoint.annotations, EmbedAllowed)) {
+            return yield* Effect.fail(new Unauthorized());
+          }
+          const grant = bearerOf(headers);
+          const caller =
+            grant === null ? null : yield* embeds.resolve(Redacted.make(grant)).pipe(Effect.orDie);
+          if (caller === null) return yield* Effect.fail(new Unauthorized());
+          return yield* httpEffect.pipe(
+            withSealantRequestPriority(
+              request.method === "GET" || request.method === "HEAD" ? "normal" : "interactive",
+            ),
+            Effect.provideService(CurrentUser, {
+              user: caller.user,
+              expiresAt: caller.scope.expiresAt,
+              credential: caller.scope.credential,
+            }),
+            Effect.provideService(SealantPrincipal, { kind: "user", userId: caller.user.id }),
+            Effect.provideService(
+              CurrentAccessKey,
+              accessKeyIdOf(caller.scope.credential) ?? null,
+            ),
+            Effect.provideService(CurrentEmbed, caller.scope),
+          );
+        }
         const session = yield* auth.getSession(headers);
         if (Option.isNone(session)) return yield* Effect.fail(new Unauthorized());
         // The request's platform principal is the caller; session-scoped handlers re-bind to
@@ -196,7 +231,7 @@ const OperatorPersonCredentialOnlyLayer = Layer.succeed(OperatorPersonCredential
 export const AuthMiddlewareLayer: Layer.Layer<
   AuthMiddleware | PersonCredentialOnly | OperatorPersonCredentialOnly,
   never,
-  Auth
+  Auth | SessionEmbedsRepo
 > = Layer.mergeAll(
   AuthenticationLayer,
   PersonCredentialOnlyLayer,
@@ -930,6 +965,8 @@ export const MendApiLayer = HttpApiBuilder.layer(MendApi)
         AccessKeysHandlers,
         UpgradeTicketsHandlers,
         UpgradeTicketExchangeHandlers,
+        SessionEmbedsHandlers,
+        SessionEmbedExchangeHandlers,
       ),
     ),
     Layer.provide(Layer.merge(AuthMiddlewareLayer, RemovalFenceLayer)),

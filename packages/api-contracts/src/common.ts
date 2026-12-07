@@ -88,6 +88,16 @@ export class AuthMiddleware extends HttpApiMiddleware.Service<
 }) {}
 
 /**
+ * Marks an endpoint an embed grant may call (docs/adr/0031, "What a grant can do"). The
+ * authentication middleware answers 401 to a grant on every endpoint without it, before the
+ * handler runs, so an endpoint added later is closed to grants until someone decides otherwise.
+ * `apps/api/src/routes/embed-allowlist.test.ts` pins the marked set.
+ */
+export const EmbedAllowed = Context.Reference<boolean>("@mend/api-contracts/EmbedAllowed", {
+  defaultValue: () => false,
+});
+
+/**
  * An access key cannot create or manage credentials (access keys, paired devices, CLI sign-in
  * approvals, password reset links) or act as the operator (docs/adr/0023-access-keys.md,
  * decisions 6 and 10).

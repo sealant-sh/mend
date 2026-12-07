@@ -33,8 +33,7 @@ import {
   UsersRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
-  EventBus,
-} from "@mend/db";
+  EventBus, SessionEmbedsRepo } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId, PreviewId, PreviewLabel } from "@mend/domain";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
@@ -211,7 +210,7 @@ export const previewsApi: Layer.Layer<
   | HttpRouter.Request<"Requires", ServicesRepo>
 > = HttpApiBuilder.layer(HttpApi.make("mend").add(previewsGroup).prefix("/api")).pipe(
   Layer.provide(PreviewsHandlers),
-  Layer.provide(AuthMiddlewareLayer),
+  Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(SessionEmbedsRepo.layerMemory))),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),
 );

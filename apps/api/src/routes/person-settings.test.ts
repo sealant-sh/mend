@@ -1,6 +1,6 @@
 import { personSettingsGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { PersonSettingsRepo, SessionDefaultsRepo, UserEvents } from "@mend/db";
+import { PersonSettingsRepo, SessionDefaultsRepo, UserEvents, SessionEmbedsRepo } from "@mend/db";
 import { defaultPersonSettings, PersonSettings } from "@mend/domain";
 import { NO_SESSION_DEFAULTS, SessionDefaults } from "@mend/domain/workbench";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -76,7 +76,7 @@ const world = () => {
   ) {
     const apiLayer = HttpApiBuilder.layer(PersonApi).pipe(
       Layer.provide(PersonSettingsHandlers),
-      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
+      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer), Layer.provide(SessionEmbedsRepo.layerMemory))),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),
     );

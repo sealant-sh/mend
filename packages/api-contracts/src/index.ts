@@ -32,6 +32,7 @@ export * from "./access-keys.ts";
 export * from "./devices.ts";
 export * from "./nodes.ts";
 export * from "./upgrade-tickets.ts";
+export * from "./session-embeds.ts";
 export * from "./folders.ts";
 export * from "./operator.ts";
 export * from "./organization.ts";

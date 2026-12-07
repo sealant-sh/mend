@@ -8,7 +8,7 @@ import {
   type WorktreeId,
 } from "@mend/domain";
 import { and, count, eq, gt, inArray, isNull, sql } from "drizzle-orm";
-import { Context, DateTime, Effect, Layer, Redacted, Schema } from "effect";
+import { Clock, Context, DateTime, Effect, Layer, Redacted, Schema } from "effect";
 
 import { MendDB } from "../client.ts";
 import { sessionEmbeds } from "../schema/workbench.ts";
@@ -27,7 +27,6 @@ export const EMBED_GRANT_TTL_MS = 12 * 60 * 60 * 1000;
 const LINK_PATTERN = /^mel_[A-Za-z0-9_-]{43}$/;
 const GRANT_PATTERN = /^meg_[A-Za-z0-9_-]{43}$/;
 
-export const EMBED_GRANT_PREFIX = "meg_";
 
 export const isEmbedLinkSecret = (value: string): boolean => LINK_PATTERN.test(value);
 export const isEmbedGrantSecret = (value: string): boolean => GRANT_PATTERN.test(value);
@@ -49,7 +48,15 @@ export interface EmbedScope {
   readonly sessionId: SessionId;
   readonly worktreeId: WorktreeId;
   readonly frameOrigin: string;
+  /** The tool that asked for the link, as it named itself. */
+  readonly client: string;
   readonly expiresAt: Date;
+}
+
+/** A grant that stands, and the account it acts for. */
+export interface EmbedCaller {
+  readonly scope: EmbedScope;
+  readonly user: { readonly id: string; readonly email: string; readonly name: string };
 }
 
 export interface NewEmbedLink {
@@ -103,10 +110,13 @@ export class SessionEmbedsRepo extends Context.Service<
       { readonly grant: Redacted.Redacted; readonly scope: EmbedScope } | null,
       SessionEmbedStorageError
     >;
-    /** The scope of a grant that stands now, or null. Every request with a grant asks this. */
+    /**
+     * The scope of a grant that stands now, with its account, or null. Every request with a grant
+     * asks this.
+     */
     readonly resolve: (
       grant: Redacted.Redacted,
-    ) => Effect.Effect<EmbedScope | null, SessionEmbedStorageError>;
+    ) => Effect.Effect<EmbedCaller | null, SessionEmbedStorageError>;
     /** For each id, in order, whether its grant still stands: the open streams' recheck. */
     readonly standing: (
       ids: ReadonlyArray<SessionEmbedId>,
@@ -186,11 +196,20 @@ export class SessionEmbedsRepo extends Context.Service<
         if (!isEmbedGrantSecret(Redacted.value(grant))) return null;
         const now = yield* DateTime.nowAsDate;
         const rows = yield* db
-          .select(scopeColumns)
+          .select({
+            ...scopeColumns,
+            // better-auth's table has no Drizzle declaration here; `stands` already requires the row.
+            email: sql<string>`(SELECT u.email FROM "user" u WHERE u.id = ${sessionEmbeds.userId})`,
+            name: sql<string>`(SELECT u.name FROM "user" u WHERE u.id = ${sessionEmbeds.userId})`,
+          })
           .from(sessionEmbeds)
           .where(and(eq(sessionEmbeds.grantHash, hashSecret(grant)), grantLive(now)))
           .pipe(failed("resolve"));
-        return scopeOf(rows[0]);
+        const row = rows[0];
+        const scope = scopeOf(row);
+        return scope === null || row === undefined
+          ? null
+          : { scope, user: { id: scope.userId, email: row.email, name: row.name } };
       });
 
       const standing = Effect.fnUntraced(function* (ids: ReadonlyArray<SessionEmbedId>) {
@@ -218,7 +237,109 @@ export class SessionEmbedsRepo extends Context.Service<
       return { mint, frameOrigin, redeem, resolve, standing, liveGrants };
     }),
   );
+
+  /** Rows held in memory, for route tests; every credential stands (`makeSessionEmbedsMemory`). */
+  static readonly layerMemory: Layer.Layer<SessionEmbedsRepo> = Layer.effect(
+    SessionEmbedsRepo,
+    Clock.clockWith((clock) =>
+      Effect.succeed(makeSessionEmbedsMemory(() => clock.currentTimeMillisUnsafe())),
+    ),
+  );
 }
+
+/**
+ * Embed links and grants held in memory, with the Postgres repo's rules on use, expiry and
+ * revocation. A credential stands unless `revoked` names it; accounts are named by `users`.
+ */
+export const makeSessionEmbedsMemory = (
+  clock: () => number = Date.now,
+  revoked: ReadonlySet<string> = new Set(),
+  users: ReadonlyMap<string, { readonly email: string; readonly name: string }> = new Map(),
+): SessionEmbedsRepo["Service"] => {
+  interface Row {
+    readonly input: NewEmbedLink;
+    readonly id: SessionEmbedId;
+    readonly linkHash: string;
+    readonly linkExpiresAt: number;
+    readonly grantExpiresAt: number;
+    grantHash: string | null;
+  }
+  const rows = new Map<string, Row>();
+  const stands = (row: Row) => !revoked.has(row.input.credential);
+  const grantLive = (row: Row) =>
+    row.grantHash !== null && row.grantExpiresAt > clock() && stands(row);
+  const scopeOfRow = (row: Row): EmbedScope => ({
+    embedId: row.id,
+    userId: row.input.userId,
+    credential: row.input.credential,
+    organizationId: row.input.organizationId,
+    projectId: row.input.projectId,
+    sessionId: row.input.sessionId,
+    worktreeId: row.input.worktreeId,
+    frameOrigin: row.input.frameOrigin,
+    client: row.input.client,
+    expiresAt: new Date(row.grantExpiresAt),
+  });
+  return {
+    mint: (input) =>
+      Effect.sync(() => {
+        const id = SessionEmbedId.make(randomUUID());
+        const link = mintSecret("mel_");
+        const now = clock();
+        rows.set(id, {
+          input,
+          id,
+          linkHash: hashSecret(link),
+          linkExpiresAt: now + EMBED_LINK_TTL_MS,
+          grantExpiresAt: now + EMBED_GRANT_TTL_MS,
+          grantHash: null,
+        });
+        return { id, link, expiresAt: new Date(now + EMBED_LINK_TTL_MS) };
+      }),
+    frameOrigin: (id) =>
+      Effect.sync(() => {
+        const row = rows.get(id);
+        if (row === undefined) return null;
+        const unspent = row.grantHash === null && row.linkExpiresAt > clock() && stands(row);
+        return unspent || grantLive(row) ? row.input.frameOrigin : null;
+      }),
+    redeem: ({ id, link }) =>
+      Effect.sync(() => {
+        const row = rows.get(id);
+        if (
+          row === undefined ||
+          row.grantHash !== null ||
+          row.linkHash !== hashSecret(link) ||
+          row.linkExpiresAt <= clock() ||
+          !stands(row)
+        ) {
+          return null;
+        }
+        const grant = mintSecret("meg_");
+        row.grantHash = hashSecret(grant);
+        return { grant, scope: scopeOfRow(row) };
+      }),
+    resolve: (grant) =>
+      Effect.sync(() => {
+        const hash = hashSecret(grant);
+        const row = [...rows.values()].find((candidate) => candidate.grantHash === hash);
+        if (row === undefined || !grantLive(row)) return null;
+        const user = users.get(row.input.userId) ?? { email: "", name: "" };
+        return { scope: scopeOfRow(row), user: { id: row.input.userId, ...user } };
+      }),
+    standing: (ids) =>
+      Effect.sync(() =>
+        ids.map((id) => {
+          const row = rows.get(id);
+          return row !== undefined && grantLive(row);
+        }),
+      ),
+    liveGrants: (userId) =>
+      Effect.sync(
+        () => [...rows.values()].filter((row) => row.input.userId === userId && grantLive(row)).length,
+      ),
+  };
+};
 
 const scopeColumns = {
   id: sessionEmbeds.id,
@@ -229,6 +350,7 @@ const scopeColumns = {
   sessionId: sessionEmbeds.sessionId,
   worktreeId: sessionEmbeds.worktreeId,
   frameOrigin: sessionEmbeds.frameOrigin,
+  client: sessionEmbeds.client,
   grantExpiresAt: sessionEmbeds.grantExpiresAt,
 };
 
@@ -241,6 +363,7 @@ type ScopeRow = {
   readonly sessionId: SessionId;
   readonly worktreeId: WorktreeId;
   readonly frameOrigin: string;
+  readonly client: string;
   readonly grantExpiresAt: Date;
 };
 
@@ -256,6 +379,7 @@ const scopeOf = (row: ScopeRow | undefined): EmbedScope | null =>
         sessionId: row.sessionId,
         worktreeId: row.worktreeId,
         frameOrigin: row.frameOrigin,
+        client: row.client,
         expiresAt: row.grantExpiresAt,
       };
 

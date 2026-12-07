@@ -77,9 +77,12 @@ The embed page alone may be framed, and only by the origin its row names:
 - Before it redeems, the page reads the row's frame origin (`GET /api/embed-links/:embedId`, which
   names the origin of a live row and nothing else) and checks it against `location.ancestorOrigins`
   (Chromium, Safari). It refuses to run when it is not in a frame.
-- A document request to the page whose `Sec-Fetch-Dest` is present and is not `iframe`, such as the
-  link opened in a tab, gets a static refusal page from the front with `frame-ancestors 'none'`. It
-  loads no script bundle, so nothing on it reads or redeems the fragment; one inline statement
+- A document request to the page whose `Sec-Fetch-Dest` is not `iframe` gets a static refusal page
+  from the front with `frame-ancestors 'none'`: the link opened in a tab, or handed to the system
+  browser by a tool's shell (bb's mobile shell does that with a frame it refuses). **A request with
+  no `Sec-Fetch-Dest` at all is refused the same way**, so a browser too old to send Fetch Metadata
+  cannot show the frame; every browser bb runs in sends it. The page loads no script bundle, so
+  nothing on it reads or redeems the fragment, and the link stays unspent; one inline statement
   removes the fragment from the address.
 - "Live" means: unredeemed and unexpired, or redeemed with a grant that is unexpired, unrevoked and
   whose minting credential still stands. A reload of the frame after the grant was traded therefore
@@ -137,7 +140,12 @@ seconds against all of these, the credential's standing and the grant's own dead
 signing out or revoking the device or key closes a stream that is already open, and no stream
 outlives its grant. A grant's event stream carries only pointers of its session, its worktree and
 its project, never the organization's or the person's own. The page then says the view ended and posts `mend:embed-expired` to the frame origin, never
-to `*`. The message carries nothing else, and the page listens to no messages.
+to `*`.
+
+The page posts exactly two messages to its parent, each only to the frame origin and each carrying
+its type and nothing else: `mend:embed-ready` once it has redeemed and shows the session, and
+`mend:embed-expired` when its view ends. The tool tells a slow frame from a refused one by the
+first. The page listens to no messages.
 
 ### 5. Budgets and audit
 
@@ -169,9 +177,12 @@ mend embed <session> --frame-origin <origin> [--client <name>] [--json]
 mend embed --thread <id> --client bb --frame-origin <origin> [--json]
 ```
 
-It prints the link, or `{ "url", "expiresAt" }` with `--json`. `--thread` finds the session through
-the `mend acp` registry and exits 4 when that thread has no Mend session yet. A plugin must not keep
-the link.
+It prints the link. With `--json` it answers in the CLI's command envelope, `{ "url", "expiresAt" }`
+on success, and a failure carries one of four stable codes a plugin switches on, never words it
+must match: `signed-out` (no login, or the server refused it), `no-session` (the thread has no Mend
+session yet; exit 4), `refused` (the session cannot be seen, a budget, a bad frame origin; Mend's
+words in the message) and `unreachable`. `--thread` finds the session through the `mend acp`
+registry. A plugin must not keep the link.
 
 ## Threats
 
@@ -179,7 +190,7 @@ the link.
 | --- | --- |
 | A link replayed after use | It works once. |
 | A link taken before use | It lives 60 seconds and never reaches a log. Whoever can read the CLI's output on that machine can already run `mend` as the person. |
-| A link opened outside a frame | Sent to `/embed/outside`; the page refuses to run unframed. |
+| A link opened outside a frame, by a person or a tool's shell | A static refusal unless `Sec-Fetch-Dest` is `iframe` (absent counts as not): no bundle, the link unspent. The page also refuses to run unframed. |
 | A link for one session used on another | The row names one session; the grant's scope refuses every other row. |
 | A site framing the page, with no link or a guessed one | `frame-ancestors` comes from a live row only; a guess spends nothing and redeems are budgeted. |
 | A site framing a link someone else minted | Only the row's own origin may frame it. |
