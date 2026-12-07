@@ -76,9 +76,10 @@ kept with each session so the tool's plugins can find it.
   call with its output; each edit as a diff, with the path under your folder. A page, a proof or a
   screen shows as a link to the session in Mend.
 - **Approvals.** With **Ask before acting** on, an approval the agent asks for is the tool's own
-  prompt. A question with one single-choice answer is too; any other question links to Mend, where
-  you answer it. A single-choice question you dismiss stays open in Mend, and the thread says where
-  to answer it. A request someone answers in Mend first is closed in the tool.
+  prompt. A question with one single-choice answer is too, except in bb, which shows it as a link to
+  Mend; any other question links to Mend, where you answer it. A single-choice question you dismiss
+  stays open in Mend, and the thread says where to answer it. A request someone answers in Mend
+  first is closed in the tool.
 - **Options.** Model, Thinking, Mode (Default or Plan) and Ask before acting apply to the next turn,
   the first one included. A reopened thread starts with the model, Thinking and Ask before acting
   its last turn ran with.

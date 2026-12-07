@@ -97,7 +97,7 @@ describe("FolderHandoff.handOff", () => {
         const folder = yield* FolderHandoff;
         const mend = yield* MendMemory;
         const handing = yield* folder
-          .handOff(FOLDER_PROJECT, "codex", stop)
+          .handOff(FOLDER_PROJECT, "codex", stop, () => Effect.void)
           .pipe(Effect.flip, Effect.forkChild);
         yield* Effect.yieldNow;
         yield* Deferred.succeed(stop, undefined);
@@ -120,7 +120,9 @@ describe("FolderHandoff.handOff", () => {
       const outcome = yield* Effect.gen(function* () {
         const folder = yield* FolderHandoff;
         const mend = yield* MendMemory;
-        const failed = yield* folder.handOff(FOLDER_PROJECT, "codex", stop).pipe(Effect.flip);
+        const failed = yield* folder
+          .handOff(FOLDER_PROJECT, "codex", stop, () => Effect.void)
+          .pipe(Effect.flip);
         return { failed, calls: yield* mend.calls };
       }).pipe(
         Effect.provide(
@@ -140,6 +142,43 @@ describe("FolderHandoff.handOff", () => {
       );
       expect(outcome.failed._tag).toBe("HandoffStopped");
       expect(outcome.calls).toEqual([]);
+    }),
+  );
+
+  it.effect("records the session even when the process is stopped while Mend makes it", () =>
+    Effect.gen(function* () {
+      const stop = yield* Deferred.make<void>();
+      const gate = yield* Deferred.make<void>();
+      const recorded = yield* Deferred.make<string>();
+      yield* Effect.gen(function* () {
+        const folder = yield* FolderHandoff;
+        const mend = yield* MendMemory;
+        yield* mend.holdHandoffs(gate);
+        const handing = yield* folder
+          .handOff(FOLDER_PROJECT, "codex", stop, (handed) =>
+            Deferred.succeed(recorded, handed.sessionId).pipe(Effect.asVoid),
+          )
+          .pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        // The process is told to stop while the upload is in flight.
+        const stopping = yield* Fiber.interrupt(handing).pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(gate, undefined);
+        yield* Fiber.join(stopping);
+      }).pipe(
+        Effect.provide(
+          folderWith(
+            Layer.succeed(
+              CheckoutCapture,
+              CheckoutCapture.of({
+                capture: () => Effect.succeed({ bundle: new Uint8Array([1]), leftOut: [] }),
+              }),
+            ),
+          ),
+        ),
+      );
+      expect(yield* Deferred.isDone(recorded)).toBe(true);
+      expect(yield* Deferred.await(recorded)).toBe("session-1");
     }),
   );
 });

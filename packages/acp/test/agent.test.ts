@@ -44,10 +44,11 @@ const FolderFake: Layer.Layer<FolderHandoff, never, MendApi> = Layer.effect(
                     project,
                   }),
             ),
-      handOff: (folder, harness) =>
-        mend
-          .handOff(folder.project.id, harness, new Uint8Array())
-          .pipe(Effect.map((received) => ({ ...received, leftOut: [] }))),
+      handOff: (folder, harness, _stop, record) =>
+        mend.handOff(folder.project.id, harness, new Uint8Array()).pipe(
+          Effect.tap(record),
+          Effect.map((received) => ({ ...received, leftOut: [] })),
+        ),
       // `/home/a/app/web` is a subfolder of the checkout at `/home/a/app`.
       rootOf: (cwd) => Effect.succeed(cwd.startsWith(`${FOLDER}/`) ? FOLDER : cwd),
     });
@@ -91,6 +92,23 @@ const assembly = (settings: Layer.Layer<AcpSettings>) =>
     Layer.provideMerge(layerTestClient),
     Layer.provide(Layer.mergeAll(settings, LoginFake, NodeFileSystem.layer, NodePath.layer)),
   );
+
+/** One `mend acp` process: its own wire and bridges, over the Mend and state folder it is given. */
+const connection = AcpAgent.layerNoDeps.pipe(
+  Layer.provideMerge(Bridges.layerNoDeps),
+  Layer.provide(Layer.mergeAll(AcpWire.layer, FolderFake)),
+  Layer.provideMerge(Registry.layer),
+  Layer.provideMerge(layerTestClient),
+);
+
+/** What two processes of one bb thread share: Mend, the state folder, the login. */
+const sharedByThread = Layer.mergeAll(
+  layerMendMemory,
+  settingsLayer("bb-thread-9", true),
+  LoginFake,
+  NodeFileSystem.layer,
+  NodePath.layer,
+);
 
 /** A tool with no thread id: every `session/new` is a new session. */
 const Plain = assembly(settingsLayer(null));
@@ -1168,5 +1186,139 @@ describe("mend acp", () => {
       const kept = yield* registry.get(bbRow.localId);
       expect(Option.getOrNull(kept)).toMatchObject({ client: "bb", threadId: "bb-thread-7" });
     }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("sends bb a question as a link to Mend, never as a permission it would answer", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const sessionId = yield* opened;
+      const promptId = yield* client.start("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "Go" }],
+      });
+      const turn = yield* mend.nextTurn;
+      yield* mend.ask(turn.sessionId, {
+        id: "req-bb",
+        turnId: turn.id,
+        kind: "user-input",
+        questions: [
+          {
+            id: "q1",
+            header: null,
+            question: "Which database?",
+            multiSelect: false,
+            options: [
+              { label: "Postgres", description: null },
+              { label: "SQLite", description: null },
+            ],
+          },
+        ],
+      });
+      const { message, before } = yield* client.until(
+        (written) => updatesIn([written])[0]?.["sessionUpdate"] === "agent_message_chunk",
+      );
+      expect(chunkText(updatesIn([message])[0]?.["content"])).toContain(
+        "The agent is asking: Which database?. Answer it in Mend:",
+      );
+      yield* mend.setTurn(turn.id, "completed");
+      const rest = yield* client.until((written) => written["id"] === promptId);
+      expect(
+        [...before, ...rest.before].some(
+          (written) => written["method"] === "session/request_permission",
+        ),
+      ).toBe(false);
+    }).pipe(Effect.provide(Bb)),
+  );
+
+  it.effect("says nothing more about a question when the person stops the turn", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const sessionId = yield* opened;
+      const promptId = yield* client.start("session/prompt", {
+        sessionId,
+        prompt: [{ type: "text", text: "Go" }],
+      });
+      const turn = yield* mend.nextTurn;
+      yield* mend.setTurn(turn.id, "running");
+      yield* mend.ask(turn.sessionId, {
+        id: "req-stop",
+        turnId: turn.id,
+        kind: "user-input",
+        questions: [
+          {
+            id: "q1",
+            header: null,
+            question: "Which database?",
+            multiSelect: false,
+            options: [{ label: "Postgres", description: null }],
+          },
+        ],
+      });
+      const { message: asked } = yield* client.until(
+        (written) => written["method"] === "session/request_permission",
+      );
+      // As ACP asks of a tool: the stop, then `cancelled` for every prompt still open.
+      yield* client.send({ method: "session/cancel", params: { sessionId } });
+      yield* client.send({ id: asked["id"], result: { outcome: { outcome: "cancelled" } } });
+      const { message: answer, before } = yield* client.until(
+        (written) => written["id"] === promptId,
+      );
+      expect(resultOf(answer)).toEqual({ stopReason: "cancelled" });
+      // Whatever the stop left to say is on the wire before a later answer.
+      const later = yield* client.request("session/list", {});
+      expect(JSON.stringify([...before, ...later.before])).not.toContain("still asking");
+      expect((yield* mend.calls).filter((call) => call._tag === "respond")).toEqual([]);
+    }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("joins a start stopped before its launch from bb's next process, and launches it", () =>
+    Effect.gen(function* () {
+      const mend = yield* MendMemory;
+      const gate = yield* Deferred.make<void>();
+      yield* mend.holdHandoffs(gate);
+      // The first process: the person stops the prompt while the folder is handed off.
+      yield* Effect.gen(function* () {
+        const client = yield* TestClient;
+        const agent = yield* AcpAgent;
+        yield* agent.run.pipe(Effect.forkScoped);
+        yield* client.request("initialize", { protocolVersion: 1 });
+        const created = yield* client.request("session/new", { cwd: FOLDER, mcpServers: [] });
+        const sessionId = String(resultOf(created.answer)["sessionId"]);
+        const promptId = yield* client.start("session/prompt", {
+          sessionId,
+          prompt: [{ type: "text", text: "First" }],
+        });
+        yield* client.until((written) =>
+          JSON.stringify(written).includes("Copying this folder's branch"),
+        );
+        yield* client.send({ method: "session/cancel", params: { sessionId } });
+        yield* client.until((written) => written["id"] === promptId);
+        yield* Deferred.succeed(gate, undefined);
+        yield* client.until((written) =>
+          JSON.stringify(written).includes("Stopped before the agent started"),
+        );
+      }).pipe(Effect.provide(connection));
+      yield* mend.holdHandoffs(null);
+      // bb's next process for the same thread and folder.
+      yield* Effect.gen(function* () {
+        const client = yield* TestClient;
+        const agent = yield* AcpAgent;
+        yield* agent.run.pipe(Effect.forkScoped);
+        yield* client.request("initialize", { protocolVersion: 1 });
+        const created = yield* client.request("session/new", { cwd: FOLDER, mcpServers: [] });
+        const sessionId = String(resultOf(created.answer)["sessionId"]);
+        const prompting = yield* client
+          .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Second" }] })
+          .pipe(Effect.forkScoped);
+        const turn = yield* mend.nextTurn;
+        yield* mend.setTurn(turn.id, "completed");
+        yield* Fiber.join(prompting);
+      }).pipe(Effect.provide(connection));
+      const calls = yield* mend.calls;
+      expect(calls.map((call) => call._tag)).toEqual(["handOff", "launch", "sendTurn"]);
+      expect(calls.find((call) => call._tag === "sendTurn")).toMatchObject({ input: "Second" });
+    }).pipe(Effect.provide(sharedByThread)),
   );
 });

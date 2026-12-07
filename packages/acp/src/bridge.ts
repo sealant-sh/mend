@@ -238,6 +238,8 @@ export const makeBridge = (
     // The latest prompt's way to Mend: settled once its turn is sent, or it stopped short.
     let dispatching: Deferred.Deferred<void> | null = null;
     let following = false;
+    // Turns the person stopped: the tool's `cancelled` answers to their questions are the stop.
+    const stoppedTurns = new Set<string>();
     let sessionUrl = "";
     // The checkout's top: the session's working directory mirrors it, whatever subfolder `cwd` is.
     let root: string | null = null;
@@ -283,6 +285,8 @@ export const makeBridge = (
       background,
       toolCallIdOf: (providerItemId) => view.toolCallIdOf(providerItemId),
       sessionUrl: () => sessionUrl,
+      bb: deps.settings.bb,
+      stopped: (turnId) => stoppedTurns.has(turnId),
     });
 
     // ─── Following the conversation ───────────────────────────────────────────
@@ -454,7 +458,13 @@ export const makeBridge = (
         yield* startTool.open(prompt);
         yield* startTool.step("Copying this folder's branch, with its uncommitted files, to Mend");
         const where = yield* folder.projectOf(cwd);
-        const handed = yield* folder.handOff(where, init.harness, prompt.cancelled);
+        const handed = yield* folder.handOff(where, init.harness, prompt.cancelled, (received) =>
+          remember(deps, init, {
+            sessionId: received.sessionId,
+            worktreeId: received.worktreeId,
+            harness: init.harness,
+          }),
+        );
         const session: Attached = {
           sessionId: handed.sessionId,
           worktreeId: handed.worktreeId,
@@ -618,11 +628,11 @@ export const makeBridge = (
       );
     });
 
-    const cancel = Effect.suspend(() =>
-      active === null
-        ? Effect.void
-        : Deferred.succeed(active.cancelled, undefined).pipe(Effect.asVoid),
-    );
+    const cancel = Effect.suspend(() => {
+      if (active === null) return Effect.void;
+      if (active.turnId !== null) stoppedTurns.add(active.turnId);
+      return Deferred.succeed(active.cancelled, undefined).pipe(Effect.asVoid);
+    });
 
     // ─── Options and attaching ─────────────────────────────────────────────────
 
@@ -675,7 +685,9 @@ export const makeBridge = (
       const fresh = attached === null || attached.sessionId !== target.sessionId;
       if (fresh) {
         yield* attachTo(target, how);
-        launched = true;
+        // A session handed off and held with no agent (a start stopped before its launch) is
+        // launched by the next prompt.
+        launched = session.mode !== null;
       }
       // Replayed, or taken as the tool has it, before the answer: the stream follows from here.
       yield* lock

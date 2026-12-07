@@ -56,6 +56,13 @@ export interface ApprovalsContext {
   readonly toolCallIdOf: (providerItemId: string) => string | null;
   /** The session's page in Mend, for a question the tool cannot show. */
   readonly sessionUrl: () => string;
+  /**
+   * The tool is bb: it merges permission options by kind, so a question's choices would collapse
+   * into one "Allow once". Its questions go as a link to Mend instead (SLNT-1606 brings them back).
+   */
+  readonly bb: boolean;
+  /** Whether the person stopped this turn: a `cancelled` answer then is the stop, not a dismissal. */
+  readonly stopped: (turnId: string) => boolean;
 }
 
 /** A bridge's approvals (ADR 0029, "Approvals"). */
@@ -100,6 +107,7 @@ export const makeApprovals = (context: ApprovalsContext): Approvals => {
       handled.add(request.id);
       const question = request.questions?.length === 1 ? request.questions[0] : undefined;
       const singleChoice =
+        !context.bb &&
         request.kind === "user-input" &&
         question !== undefined &&
         !question.multiSelect &&
@@ -163,6 +171,9 @@ export const makeApprovals = (context: ApprovalsContext): Approvals => {
               : singleChoice
                 ? null
                 : { decision: "cancel" };
+          // The tool answers every open prompt `cancelled` when the turn is stopped: Mend has
+          // cancelled the question itself, so there is nothing left to answer.
+          if (answer === null && context.stopped(request.turnId)) return;
           if (answer === null) {
             // A question has no "no answer" in Mend: it stays open there, and the turn waits on
             // it, so the person learns where to answer it rather than watching a stuck turn.

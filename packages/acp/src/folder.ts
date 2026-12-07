@@ -85,6 +85,7 @@ const make: Effect.Effect<
     folder: FolderProject,
     harness: string,
     stop: Deferred.Deferred<void>,
+    record: (handed: HandoffFacts) => Effect.Effect<void>,
   ) {
     const stopped = Effect.flatMap(Deferred.isDone(stop), (done) =>
       done ? Effect.fail(new HandoffStopped()) : Effect.void,
@@ -114,9 +115,11 @@ const make: Effect.Effect<
       );
     // The last moment a stop leaves nothing behind; once the upload starts it runs to its end.
     yield* stopped;
+    // The session is recorded in the same step as the upload: a process stopped while Mend makes
+    // it still leaves the row a restarted thread joins, never a session nothing names.
     const received = yield* mend
       .handOff(folder.project.id, harness, bundle)
-      .pipe(Effect.uninterruptible);
+      .pipe(Effect.tap(record), Effect.uninterruptible);
     return { ...received, leftOut };
   });
 
@@ -139,6 +142,8 @@ export class FolderHandoff extends Context.Service<
       folder: FolderProject,
       harness: string,
       stop: Deferred.Deferred<void>,
+      /** Run with the new session as soon as Mend answers, in the same uninterruptible step. */
+      record: (handed: HandoffFacts) => Effect.Effect<void>,
     ) => Effect.Effect<HandedOff, FolderRefused | HandoffStopped | MendError>;
   }
 >()("@mend/acp/FolderHandoff") {
