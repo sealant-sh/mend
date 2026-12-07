@@ -146,6 +146,7 @@ import { ProtocolLaunches } from "../launches/protocol-launch.ts";
 import { StopRuns } from "../launches/stop-runs.ts";
 import { SessionStops } from "../launches/stop.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { Retirements } from "../recovery/retirements.ts";
 import { SessionDiscards } from "../recovery/session-discards.ts";
@@ -702,6 +703,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

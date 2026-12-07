@@ -13,6 +13,7 @@ import { WorkspaceImage } from "../settings.ts";
 import { SequenceNumber, Timestamp } from "../timestamp.ts";
 import { BoatKeyChoice } from "./boat-key.ts";
 import { CaptureDrainReason } from "./capture-drain.ts";
+import { ComputeNodeRuntime, ComputePlacementTarget } from "./compute-placement.ts";
 import { EFFORT_LEVELS } from "./harness-launch.ts";
 import { SessionExtraMount } from "./mount.ts";
 import { SessionReferenceMount } from "./reference.ts";
@@ -215,6 +216,32 @@ export class Session extends Schema.Class<Session>("Session")({
    * rows from before the column.
    */
   boatKey: Schema.NullOr(BoatKeyChoice).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    Schema.withConstructorDefault(Effect.succeed(null)),
+  ),
+  /**
+   * Requested compute placement for this session (ADR 0030): `server` or a specific paired node
+   * with optional runtime and fallback preference. Null uses the device/account default (server).
+   */
+  requestedPlacement: Schema.NullOr(ComputePlacementTarget).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    Schema.withConstructorDefault(Effect.succeed(null)),
+  ),
+  /**
+   * Paired personal compute node currently hosting this session's workspace (ADR 0030). Null when
+   * running on server compute or before launch.
+   */
+  executorNodeId: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    Schema.withConstructorDefault(Effect.succeed(null)),
+  ),
+  /** Display name of `executorNodeId` observed at launch, for honest status display without extra calls. */
+  executorNodeName: Schema.NullOr(Schema.String).pipe(
+    Schema.withDecodingDefaultKey(Effect.succeed(null)),
+    Schema.withConstructorDefault(Effect.succeed(null)),
+  ),
+  /** Local runtime (`docker` or `host-vm`) the paired node launched this workspace on. */
+  executorNodeRuntime: Schema.NullOr(ComputeNodeRuntime).pipe(
     Schema.withDecodingDefaultKey(Effect.succeed(null)),
     Schema.withConstructorDefault(Effect.succeed(null)),
   ),

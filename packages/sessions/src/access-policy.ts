@@ -435,7 +435,28 @@ export const accessPolicyAdmissionRefusal = (input: {
   readonly brokeredNames: ReadonlyArray<string>;
   /** A host or `all` revocation reaches the worktree: only an egress proxy refuses a host. */
   readonly revokesHosts?: boolean;
+  /** When launching onto a paired compute node, fail closed on proxy-only policy features. */
+  readonly pairedNode?: {
+    readonly name: string;
+    readonly runtime: "docker" | "host-vm";
+  } | null;
 }): string | null => {
+  if (input.pairedNode !== undefined && input.pairedNode !== null) {
+    if (input.brokeredCount > 0 && !input.rules.allowBrokeredSecrets) {
+      return `This project's Access policy does not let Brokered secrets reach its workspaces, and ${input.brokeredNames.join(", ")} ${input.brokeredNames.length === 1 ? "is" : "are"} Brokered. An Organization Owner can assign a policy that allows them, or the secret can be made Direct.`;
+    }
+    if (input.rules.requireVmIsolation && input.pairedNode.runtime === "docker") {
+      return `This worktree's Access policy needs a VM of its own for every workspace, and paired node ${input.pairedNode.name} is set to Docker. Choose Host VM on the node or run this session on the server.`;
+    }
+    if (
+      input.rules.mode === "restricted" ||
+      input.brokeredCount > 0 ||
+      input.revokesHosts === true
+    ) {
+      return `Paired node ${input.pairedNode.name} does not run a server-side egress proxy yet, so Restricted egress, Brokered secrets, and host revocations must run on the server.`;
+    }
+    return null;
+  }
   const runtime = input.runtime ?? "docker";
   if (input.brokeredCount > 0 && !input.rules.allowBrokeredSecrets) {
     return `This project's Access policy does not let Brokered secrets reach its workspaces, and ${input.brokeredNames.join(", ")} ${input.brokeredNames.length === 1 ? "is" : "are"} Brokered. An Organization Owner can assign a policy that allows them, or the secret can be made Direct.`;

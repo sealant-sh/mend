@@ -99,6 +99,7 @@ import {
 } from "@mend/domain/workbench";
 import type {
   BoatKeyChoice,
+  ComputeNodeRuntime,
   MemoryLimitHit,
   ServiceDependency,
   UnreachableCause,
@@ -120,6 +121,7 @@ import type {
   ServiceHostPolicy,
 } from "@mend/domain/workbench";
 import {
+  ComputePlacementTarget,
   McpStoredTransport,
   TileLayout,
   ProofSource,
@@ -2045,6 +2047,12 @@ export const agentSessions = pgTable(
     dotfiles: jsonbOf(SessionDotfiles),
     // Which Boat key the session's workspace was created on (0220); NULL off Boat.
     boatKey: text().$type<BoatKeyChoice>(),
+    // Requested compute placement for this session (0245, ADR 0030): server or paired node.
+    requestedPlacement: jsonbOf(ComputePlacementTarget),
+    // Paired compute node hosting the session's current workspace (0245, ADR 0030).
+    executorNodeId: text(),
+    executorNodeName: text(),
+    executorNodeRuntime: text().$type<ComputeNodeRuntime>(),
     // Who provisioned the session — whose dotfiles apply. NULL for pre-column rows.
     ownerUserId: text(),
     // Where it was started from (0062): Mend's own surfaces, or a mention in Slack.
@@ -3660,6 +3668,22 @@ export const userSessionDefaults = pgTable("user_session_defaults", {
   byHarness: jsonbOf(SessionDefaults.fields.byHarness).notNull(),
   updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
 });
+
+/**
+ * Default compute placement per user and optional paired device (0245, ADR 0030).
+ * `deviceId = ""` holds the account-wide default; a non-empty `deviceId` overrides it for that
+ * paired device.
+ */
+export const computePlacementPreferences = pgTable(
+  "compute_placement_preferences",
+  {
+    userId: text().notNull(),
+    deviceId: text().notNull().default(""),
+    target: jsonbOf(ComputePlacementTarget).notNull(),
+    updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [primaryKey({ columns: [table.userId, table.deviceId] })],
+);
 
 export const sessionMessages = pgTable(
   "session_messages",

@@ -347,6 +347,7 @@ const createInputOf = (session: NewWorkbenchSession): CreateSessionInput => ({
   autoLand: session.autoLand,
   ...(session.purpose === undefined ? {} : { purpose: session.purpose }),
   ...(session.harnessLayout === undefined ? {} : { harnessLayout: session.harnessLayout }),
+  ...(session.placement === undefined ? {} : { placement: session.placement }),
 });
 
 const MOVED_ON: Record<QueuedSessionState, string> = {

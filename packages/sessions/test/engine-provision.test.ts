@@ -36,6 +36,7 @@ import { SealantPlatformError, PersonLayoutPlatform } from "@mend/sealant";
 import {
   AccessPoliciesStandardLayer,
   CaptureRuntime,
+  ComputePlacement,
   HarnessStateNotFoundError,
   PreviewUrls,
   SessionEngineLayer,
@@ -1201,6 +1202,7 @@ describe("SessionEngine", () => {
           ResourceStatusReads.layerNone,
           Layer.mock(WorktreeReads, {}),
           Layer.mock(SessionControlEventsRepo, {}),
+          ComputePlacement.layerServerOnly,
         ),
       ),
     );

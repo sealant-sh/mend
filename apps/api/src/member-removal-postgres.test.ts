@@ -18,6 +18,7 @@ import {
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
+import { sealantNodesEmptyLayer } from "@mend/sealant";
 import { LaunchActions, ConversationActions, MaintenanceActions } from "@mend/sessions";
 import { layer } from "@mend/test-ci/effect-vitest";
 import {
@@ -192,6 +193,7 @@ const controlledRemoval = Layer.effect(
 const removalLayer = MemberRemoval.layer.pipe(
   Layer.provide(controlledRemoval),
   Layer.provide(externalLayer),
+  Layer.provide(sealantNodesEmptyLayer),
   Layer.provideMerge(reposLayer),
 );
 const admin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

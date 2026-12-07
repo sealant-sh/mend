@@ -6,12 +6,14 @@ import { pipeline } from "node:stream/promises";
 
 import { Cause, Clock, Effect, Exit, Predicate } from "effect";
 
+import { type BlobProxySignerShape } from "./blob-proxy-signer.ts";
 import {
   type BlobBody,
   type BlobEntry,
   type BlobHead,
   BlobNotFoundError,
   BlobStoreError,
+  BlobStorePresignEndpoint,
   type BlobStoreShape,
   checkKey,
   checkPartNumber,
@@ -20,6 +22,7 @@ import {
   type MultipartPart,
   type MultipartUploadEntry,
   orderedParts,
+  type PresignMethod,
   READ_ONLY,
 } from "./blob-store-model.ts";
 
@@ -33,7 +36,10 @@ const attempt = <A>(operation: string, key: string, run: () => Promise<A>) =>
 // ─── Directory store ────────────────────────────────────────────────────────
 
 /** Build the directory-backed service value; `root` is created on first use. */
-export const makeFsBlobStore = (root: string): BlobStoreShape => {
+export const makeFsBlobStore = (
+  root: string,
+  proxy?: BlobProxySignerShape | null,
+): BlobStoreShape => {
   const tmpDir = path.join(root, ".tmp");
   /** Open multipart uploads: `.multipart/<uploadId>/{meta.json, part-<n>}`. */
   const multipartDir = path.join(root, ".multipart");
@@ -227,8 +233,24 @@ export const makeFsBlobStore = (root: string): BlobStoreShape => {
     });
   });
 
-  const presign = Effect.fnUntraced(function* (key: string) {
+  const presign = Effect.fnUntraced(function* (
+    key: string,
+    method: PresignMethod,
+    ttlSeconds: number,
+    contentLength?: number,
+    sha256?: string,
+  ) {
     yield* checkKey("presign", key);
+    const endpoint = yield* BlobStorePresignEndpoint;
+    if (endpoint === "public" && proxy !== undefined && proxy !== null) {
+      return yield* proxy.signUrl({
+        method,
+        key,
+        ttlSeconds,
+        ...(contentLength === undefined ? {} : { contentLength }),
+        ...(sha256 === undefined ? {} : { sha256 }),
+      });
+    }
     return `file://${objectPath(key)}`;
   });
 
@@ -310,10 +332,64 @@ export const makeFsBlobStore = (root: string): BlobStoreShape => {
     key: string,
     uploadId: string,
     partNumber: number,
+    ttlSeconds: number,
+    contentLength?: number,
   ) {
     yield* requireUpload("presignPart", key, uploadId);
     yield* checkPartNumber("presignPart", key, partNumber);
+    const endpoint = yield* BlobStorePresignEndpoint;
+    if (endpoint === "public" && proxy !== undefined && proxy !== null) {
+      return yield* proxy.signUrl({
+        method: "PUT",
+        key,
+        ttlSeconds,
+        ...(contentLength === undefined ? {} : { contentLength }),
+        multipart: { uploadId, partNumber },
+      });
+    }
     return `file://${partPath(uploadId, partNumber)}`;
+  });
+
+  const putPart = Effect.fnUntraced(function* (
+    key: string,
+    uploadId: string,
+    partNumber: number,
+    body: Uint8Array | BlobBody,
+  ) {
+    yield* requireUpload("putPart", key, uploadId);
+    yield* checkPartNumber("putPart", key, partNumber);
+    const target = partPath(uploadId, partNumber);
+    return yield* withTmp("putPart", key, (tmp) =>
+      Effect.gen(function* () {
+        yield* attempt("putPart", key, async () => {
+          await fsp.mkdir(tmpDir, { recursive: true });
+          await fsp.mkdir(path.dirname(target), { recursive: true });
+        });
+        const hash = crypto.createHash("sha256");
+        if (body instanceof Uint8Array) {
+          hash.update(body);
+          yield* attempt("putPart", key, () => fsp.writeFile(tmp, body));
+        } else {
+          yield* Effect.callback<void, BlobStoreError>((resume, signal) => {
+            const writeStream = fs.createWriteStream(tmp);
+            body.stream.on("data", (chunk: Buffer | Uint8Array) => {
+              hash.update(chunk);
+            });
+            const settled = pipeline(body.stream, writeStream, { signal }).then(
+              () => resume(Effect.void),
+              (cause) =>
+                resume(Effect.fail(new BlobStoreError({ operation: "putPart", key, cause }))),
+            );
+            return Effect.promise(() => settled);
+          });
+        }
+        yield* attempt("putPart", key, async () => {
+          await fsp.chmod(tmp, READ_ONLY);
+          await fsp.rename(tmp, target);
+        });
+        return { etag: `"${hash.digest("hex")}"` };
+      }),
+    );
   });
 
   const completeMultipart = Effect.fnUntraced(function* (
@@ -412,6 +488,7 @@ export const makeFsBlobStore = (root: string): BlobStoreShape => {
     remove,
     createMultipart,
     presignPart,
+    putPart,
     completeMultipart,
     abortMultipart,
     listMultipart,

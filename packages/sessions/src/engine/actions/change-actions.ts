@@ -134,6 +134,7 @@ import { SessionRollbacks } from "../deliveries/session-rollbacks.ts";
 import { WorktreeGitActions } from "../deliveries/worktree-git-actions.ts";
 import type { CapturesBehindError, SessionNotLiveError } from "../errors.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { CaptureStatusReads } from "../recovery/capture-status-reads.ts";
 import type { EngineRefusal } from "../refusals.ts";
@@ -430,6 +431,7 @@ export class ChangeActions extends Context.Service<ChangeActions, ChangeActionsS
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

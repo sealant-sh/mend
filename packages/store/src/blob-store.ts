@@ -3,11 +3,17 @@ import * as path from "node:path";
 import { type Config, Effect, Layer, Schema } from "effect";
 import * as Context from "effect/Context";
 
+import {
+  BlobProxySigner,
+  BlobStoreProxySigner,
+  type BlobProxySignerShape,
+} from "./blob-proxy-signer.ts";
 import { makeFsBlobStore } from "./blob-store-fs.ts";
 import { type BlobStoreShape, type BlobStoreTarget } from "./blob-store-model.ts";
 import { makeS3BlobStore, type S3BlobStoreOptions } from "./blob-store-s3.ts";
 import { envRecordConfig, storeRootConfig } from "./paths.ts";
 
+export * from "./blob-proxy-signer.ts";
 export * from "./blob-store-model.ts";
 export * from "./blob-store-fs.ts";
 export * from "./blob-store-s3.ts";
@@ -16,8 +22,10 @@ export class BlobStore extends Context.Service<BlobStore, BlobStoreShape>()(
   "@mend/store/BlobStore",
 ) {
   /** A store on the local filesystem under `root`. */
-  static readonly layerFs = (root: string): Layer.Layer<BlobStore> =>
-    Layer.succeed(BlobStore, makeFsBlobStore(root));
+  static readonly layerFs = (
+    root: string,
+    proxy?: BlobProxySignerShape | null,
+  ): Layer.Layer<BlobStore> => Layer.succeed(BlobStore, makeFsBlobStore(root, proxy));
 
   /** A store in an S3-compatible bucket. */
   static readonly layerS3 = (options: S3BlobStoreOptions): Layer.Layer<BlobStore> =>
@@ -27,9 +35,10 @@ export class BlobStore extends Context.Service<BlobStore, BlobStoreShape>()(
   static readonly layer: Layer.Layer<BlobStore, never, BlobStoreConfig> = Layer.unwrap(
     Effect.gen(function* () {
       const config = yield* BlobStoreConfig;
+      const proxy = yield* BlobStoreProxySigner;
       const target = config.target;
       return target.kind === "dir"
-        ? BlobStore.layerFs(target.root)
+        ? BlobStore.layerFs(target.root, proxy)
         : BlobStore.layerS3({
             bucket: target.bucket,
             endpoint: target.endpoint,
@@ -39,6 +48,28 @@ export class BlobStore extends Context.Service<BlobStore, BlobStoreShape>()(
           });
     }),
   );
+
+  /**
+   * Like `BlobStore.layer`, explicitly reading `BlobProxySigner` so the composition root
+   * binds `dir://` public presigned URLs to the session channel's `/blob/:token` proxy.
+   */
+  static readonly layerWithProxy: Layer.Layer<BlobStore, never, BlobStoreConfig | BlobProxySigner> =
+    Layer.unwrap(
+      Effect.gen(function* () {
+        const config = yield* BlobStoreConfig;
+        const proxy = yield* BlobProxySigner;
+        const target = config.target;
+        return target.kind === "dir"
+          ? BlobStore.layerFs(target.root, proxy)
+          : BlobStore.layerS3({
+              bucket: target.bucket,
+              endpoint: target.endpoint,
+              region: target.region,
+              forcePathStyle: target.forcePathStyle,
+              publicEndpoint: config.publicUrl,
+            });
+      }),
+    );
 }
 
 // ─── Configuration ──────────────────────────────────────────────────────────

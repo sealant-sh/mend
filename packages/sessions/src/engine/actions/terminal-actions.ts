@@ -131,6 +131,7 @@ import type {
 import { LaunchGating } from "../launches/gate.ts";
 import { ProcessOwnership } from "../launches/process-ownership.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import type { EngineRefusal } from "../refusals.ts";
 import { SessionShells } from "../services-and-previews/session-shells.ts";
@@ -406,6 +407,7 @@ export class TerminalActions extends Context.Service<TerminalActions, TerminalAc
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

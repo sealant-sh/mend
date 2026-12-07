@@ -6073,4 +6073,22 @@ export const migrations = {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`ALTER TABLE agent_turns ADD COLUMN IF NOT EXISTS trace_context jsonb`;
   }),
+  // Local compute placement preferences & per-session paired node metadata (SLNT-1584, ADR 0030).
+  "0245_compute_placement": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE IF NOT EXISTS compute_placement_preferences (
+      user_id text NOT NULL,
+      device_id text NOT NULL DEFAULT '',
+      target jsonb NOT NULL,
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      PRIMARY KEY (user_id, device_id)
+    )`;
+    yield* sql`ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS requested_placement jsonb`;
+    yield* sql`ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS executor_node_id text`;
+    yield* sql`ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS executor_node_name text`;
+    yield* sql`ALTER TABLE agent_sessions ADD COLUMN IF NOT EXISTS executor_node_runtime text`;
+    yield* sql`ALTER TABLE agent_sessions DROP CONSTRAINT IF EXISTS agent_sessions_executor_node_runtime_check`;
+    yield* sql`ALTER TABLE agent_sessions ADD CONSTRAINT agent_sessions_executor_node_runtime_check
+      CHECK (executor_node_runtime IS NULL OR executor_node_runtime IN ('docker', 'host-vm'))`;
+  }),
 };

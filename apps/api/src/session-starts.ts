@@ -131,12 +131,18 @@ const make: Effect.Effect<
             ...(target.session.harnessLayout === undefined
               ? {}
               : { harnessLayout: target.session.harnessLayout }),
+            ...(target.session.placement === undefined
+              ? {}
+              : { placement: target.session.placement }),
           })
         : worktree !== null && worktree.id === target.worktreeId
           ? sessionStart.createInWorktreeAs(actor, worktree, {
               harness: target.session.harness,
               label: target.session.label,
               autoLand: target.session.autoLand,
+              ...(target.session.placement === undefined
+                ? {}
+                : { placement: target.session.placement }),
             })
           : Effect.fail(new WorktreeNotFound({ id: target.worktreeId }));
     const made = yield* Deferred.make<Session, StartRefusal>();

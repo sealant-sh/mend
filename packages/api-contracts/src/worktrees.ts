@@ -19,6 +19,7 @@ import {
   AgentLaunchMode,
   Change as SessionChange,
   Checkpoint,
+  ComputePlacementTarget,
   PreReleaseMemory,
   Preview,
   PreviewBinding,
@@ -236,6 +237,8 @@ export class NewWorktreeSession extends Schema.Class<NewWorktreeSession>("NewWor
    * docs/adr/0007-landing.md). Null (and older clients, which omit the key) follows the project.
    */
   autoLand: Schema.NullOr(Schema.Boolean).pipe(Schema.withDecodingDefaultKey(Effect.succeed(null))),
+  /** Optional compute placement override (`server` or a specific paired node, ADR 0030). */
+  placement: Schema.optionalKey(Schema.NullOr(ComputePlacementTarget)),
 }) {}
 
 export class WorktreeListing extends Schema.Class<WorktreeListing>("WorktreeListing")({

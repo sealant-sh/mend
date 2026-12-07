@@ -122,6 +122,7 @@ import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LinkedProjects } from "../provisioning/linked-projects.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
@@ -530,6 +531,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

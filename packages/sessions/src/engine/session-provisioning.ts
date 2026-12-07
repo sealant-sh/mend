@@ -80,6 +80,7 @@ import {
   type Project,
   type SessionOrigin,
   type SessionPurpose,
+  type ComputePlacementTarget,
   SessionHistoryRefusedError,
   type Session,
 } from "@mend/domain/workbench";
@@ -138,6 +139,7 @@ import { HotPoolReconciles } from "./hot-pool/hot-pool-reconciles.ts";
 import { HotSessionClaims } from "./hot-pool/hot-session-claims.ts";
 import { LaunchSupervision } from "./launches/supervision.ts";
 import { memoizedLayer } from "./memoized-layer.ts";
+import { type ComputePlacement } from "./placement/index.ts";
 import { SessionPrincipals } from "./principals.ts";
 import { PersonDeliveries } from "./provisioning/person-delivery.ts";
 import { refuseUnsupportedProject } from "./provisioning/session-repositories.ts";
@@ -214,6 +216,7 @@ export interface SessionProvisioningShape {
       readonly origin?: SessionOrigin;
       readonly autoLand?: boolean | null;
       readonly purpose?: SessionPurpose | null;
+      readonly requestedPlacement?: ComputePlacementTarget | null;
     },
   ) => Effect.Effect<Session>;
   readonly attachRun: (
@@ -390,6 +393,7 @@ export class SessionProvisioning extends Context.Service<
         readonly origin?: SessionOrigin;
         readonly autoLand?: boolean | null;
         readonly purpose?: SessionPurpose | null;
+        readonly requestedPlacement?: ComputePlacementTarget | null;
       },
     ) {
       const session = yield* sessions.create({
@@ -408,6 +412,9 @@ export class SessionProvisioning extends Context.Service<
         // Legacy rows never recorded the human base name; the pinned sha is the honest stand-in.
         baseRef: worktree.baseRef ?? worktree.baseSha,
         contextSnapshotId: null,
+        ...(input.requestedPlacement === undefined
+          ? {}
+          : { requestedPlacement: input.requestedPlacement }),
       });
       yield* tryCheckpoint(session, "session-start", { sealantRunId: null, sequence: 0n });
       return session;
@@ -429,9 +436,14 @@ export class SessionProvisioning extends Context.Service<
         readonly origin?: SessionOrigin;
         readonly autoLand?: boolean | null;
         readonly purpose?: SessionPurpose | null;
+        readonly requestedPlacement?: ComputePlacementTarget | null;
       },
     ) {
-      if (project.hotSessions > 0 && input.purpose !== "setup") {
+      if (
+        project.hotSessions > 0 &&
+        input.purpose !== "setup" &&
+        input.requestedPlacement?.kind !== "node"
+      ) {
         const claimed = yield* claimHotSession(project, worktree, input).pipe(
           Effect.catch((error) =>
             Effect.logWarning("session engine: hot claim failed — cold provision").pipe(
@@ -703,6 +715,7 @@ export class SessionProvisioning extends Context.Service<
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

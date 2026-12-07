@@ -139,6 +139,7 @@ import { ConversationMessages } from "../conversations/conversation-messages.ts"
 import type { SessionTurnRefusedError, SessionNotLiveError } from "../errors.ts";
 import { Transcripts } from "../executors/transcripts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import type { EngineRefusal } from "../refusals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -406,6 +407,7 @@ export class ConversationActions extends Context.Service<
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

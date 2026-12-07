@@ -126,6 +126,7 @@ import { ExecutorPickups } from "../executors/pickups.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { PersonalMcpDelivery } from "../provisioning/personal-mcp.ts";
 import { SessionRepositoryLinks } from "../provisioning/session-repositories.ts";
@@ -669,6 +670,7 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

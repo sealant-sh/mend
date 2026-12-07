@@ -755,6 +755,7 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
           harness: payload.harness,
           label: payload.label,
           autoLand: payload.autoLand,
+          ...(payload.placement === undefined ? {} : { placement: payload.placement }),
         });
       }),
     )

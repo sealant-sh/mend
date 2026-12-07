@@ -31,6 +31,7 @@ import {
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId } from "@mend/domain";
+import { sealantNodesEmptyLayer } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
@@ -187,7 +188,7 @@ const repos = Layer.mergeAll(
 ).pipe(Layer.provideMerge(databaseLayer));
 
 const dependencies = Layer.mergeAll(ProjectAccess.layer, MemberRemoval.layer, authLayer).pipe(
-  Layer.provideMerge(Layer.mergeAll(repos, recorded)),
+  Layer.provideMerge(Layer.mergeAll(repos, recorded, sealantNodesEmptyLayer)),
 );
 
 const api = HttpApi.make("mend")

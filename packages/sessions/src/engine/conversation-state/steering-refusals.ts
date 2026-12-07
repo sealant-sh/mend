@@ -64,6 +64,7 @@ import {
   type Session,
   OPENCODE_NOT_STEERABLE,
   ANTIGRAVITY_NOT_STEERABLE,
+  personalNodeTurnRefusal,
   unchosenLoginSummary,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
@@ -266,6 +267,8 @@ export class SteeringRefusals extends Context.Service<SteeringRefusals, Steering
       sender: string,
     ): Effect.fn.Return<{ readonly words: string; readonly login?: SteererLogin } | null> {
       if (session.ownerUserId === null || sender === session.ownerUserId) return null;
+      const personalNodeRefusal = personalNodeTurnRefusal(session, sender);
+      if (personalNodeRefusal !== null) return { words: personalNodeRefusal };
       if (session.harness === "opencode") return { words: OPENCODE_NOT_STEERABLE };
       if (capture === null || !layoutSteps.personPossible()) return null;
       // No hand-over to a process on the sender's own login exists for Antigravity yet: their

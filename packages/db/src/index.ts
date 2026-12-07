@@ -21,6 +21,7 @@ export * from "./repos/capture-store/index.ts";
 export * from "./repos/change-landings.ts";
 export * from "./repos/changes.ts";
 export * from "./repos/checkpoints.ts";
+export * from "./repos/compute-placement.ts";
 export * from "./repos/devices.ts";
 export * from "./repos/session-channel-tokens.ts";
 export * from "./repos/upgrade-tickets.ts";

@@ -16,7 +16,14 @@ import {
   type ServiceBrowserScheme,
 } from "@mend/domain/workbench";
 import { redactDetail } from "@mend/network";
-import { DeploymentConfig } from "@mend/store";
+import {
+  BlobProxySigner,
+  type BlobProxySignerShape,
+  BlobStore,
+  BlobStoreConfig,
+  type BlobStoreShape,
+  DeploymentConfig,
+} from "@mend/store";
 import {
   Cause,
   Effect,
@@ -32,6 +39,11 @@ import {
 } from "effect";
 import * as Context from "effect/Context";
 
+import {
+  blobProxyTokenFromPath,
+  handleBlobProxyRequest,
+  type BlobProxyDeps,
+} from "./blob-proxy.ts";
 import { CAPTURE_ROUTES, dispatchCaptureRoute, MAX_CAPTURE_BODY_BYTES } from "./capture-channel.ts";
 import { frame, makeFrameFeed, makePushSniffer, type GitTransportPlan } from "./git-transport.ts";
 import {
@@ -1028,6 +1040,22 @@ export const tokenChannelHandlers = (
   };
 };
 
+export interface SessionChannelBlobProxyConfig {
+  readonly blobs: BlobStoreShape;
+  readonly signer: BlobProxySignerShape;
+  readonly maxPutBytes?: number;
+}
+
+/**
+ * Optional `dir://` blob proxy served on `SessionChannelNetworkHost` at `/blob/:token`.
+ * Defaults to null (fail-closed: never serves `/blob/:token` unless explicitly provided).
+ */
+export const SessionChannelBlobProxy: Context.Reference<SessionChannelBlobProxyConfig | null> =
+  Context.Reference<SessionChannelBlobProxyConfig | null>(
+    "@mend/sessions/SessionChannelBlobProxy",
+    { defaultValue: () => null },
+  );
+
 export class SessionChannelNetworkHost extends Context.Service<
   SessionChannelNetworkHost,
   {
@@ -1043,6 +1071,10 @@ export class SessionChannelNetworkHost extends Context.Service<
    * check → registry lookup (the session must be live). Failures are uniform `401` so the
    * endpoint is not an oracle for which session ids exist; a valid token for a session that is
    * no longer live is `409`.
+   *
+   * When `SessionChannelBlobProxy` is configured (`dir://` blob store with an expiry-signed
+   * capability signer, ADR 0030 Section 4.D), `GET/PUT /blob/:token` is served through the same
+   * listener, authorized solely by the single-object HMAC capability token.
    */
   static readonly layer: Layer.Layer<
     SessionChannelNetworkHost,
@@ -1054,17 +1086,56 @@ export class SessionChannelNetworkHost extends Context.Service<
       const deployment = yield* DeploymentConfig;
       const registry = yield* SessionChannelRegistry;
       const tokens = yield* SessionChannelTokensRepo;
+      const blobProxyConfig = yield* SessionChannelBlobProxy;
       const config = deployment.sessionEndpoint;
       if (config === undefined) {
         return { endpoint: undefined, address: undefined };
       }
       const runtime = yield* makeChannelRuntime;
 
-      const { onRequest, onConnect, onUpgrade } = tokenChannelHandlers(
+      const {
+        onRequest: onTokenRequest,
+        onConnect,
+        onUpgrade,
+      } = tokenChannelHandlers(
         (headers) => authenticateChannelRequest(headers, { tokens, registry, runtime }),
         registry,
         runtime,
       );
+      const blobProxyDeps: BlobProxyDeps | null =
+        blobProxyConfig === null
+          ? null
+          : {
+              blobs: blobProxyConfig.blobs,
+              signer: blobProxyConfig.signer,
+              runtime,
+              ...(blobProxyConfig.maxPutBytes === undefined
+                ? {}
+                : { maxPutBytes: blobProxyConfig.maxPutBytes }),
+            };
+      const onRequest = (request: http.IncomingMessage, response: http.ServerResponse): void => {
+        if (blobProxyDeps !== null) {
+          const pathname = new URL(request.url ?? "/", "http://mend.sock").pathname;
+          const token = blobProxyTokenFromPath(pathname);
+          if (token !== null) {
+            handleBlobProxyRequest(request, response, token, blobProxyDeps).catch(
+              (cause: unknown) => {
+                unanswered(runtime, cause);
+                if (!response.headersSent) {
+                  response.writeHead(503, { "content-type": "application/json" });
+                  response.end(
+                    JSON.stringify({ message: "blob proxy: request could not be answered now" }),
+                  );
+                } else {
+                  response.destroy();
+                }
+              },
+            );
+            return;
+          }
+        }
+        onTokenRequest(request, response);
+      };
 
       const tls = config.tls;
       const server =
@@ -1116,6 +1187,32 @@ export class SessionChannelNetworkHost extends Context.Service<
         }),
       );
       return { endpoint: config.url, address };
+    }),
+  );
+
+  /**
+   * Like `SessionChannelNetworkHost.layer`, automatically wiring the `dir://` blob proxy route
+   * (`/blob/:token`) when `BlobStoreConfig` targets `dir://` and `BlobProxySigner` is enabled.
+   */
+  static readonly layerWithBlobProxy: Layer.Layer<
+    SessionChannelNetworkHost,
+    never,
+    | DeploymentConfig
+    | SessionChannelRegistry
+    | SessionChannelTokensRepo
+    | BlobStoreConfig
+    | BlobStore
+    | BlobProxySigner
+  > = Layer.unwrap(
+    Effect.gen(function* () {
+      const blobConfig = yield* BlobStoreConfig;
+      const blobs = yield* BlobStore;
+      const signer = yield* BlobProxySigner;
+      const proxy: SessionChannelBlobProxyConfig | null =
+        blobConfig.target.kind === "dir" && signer !== null ? { blobs, signer } : null;
+      return SessionChannelNetworkHost.layer.pipe(
+        Layer.provide(Layer.succeed(SessionChannelBlobProxy, proxy)),
+      );
     }),
   );
 

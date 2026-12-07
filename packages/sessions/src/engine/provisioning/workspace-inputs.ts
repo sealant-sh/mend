@@ -21,6 +21,7 @@ import {
 import { Effect, Cause, Option } from "effect";
 
 import { type LaunchLayout } from "../../harness-layout-steps.ts";
+import { type ResolvedPairedNode } from "../placement/index.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
 
 /** Credentials ride connected accounts (references only); harness picks image behavior. */
@@ -196,6 +197,8 @@ export const linkedProjectMountPath = (name: string) => `/workspace/repos/${name
 export interface ProvisionWorkspaceInput {
   readonly project: Project;
   readonly runtime: SessionRuntime | null;
+  /** When set, launch on this resolved paired compute node instead of the server runtime. */
+  readonly pairedNode?: ResolvedPairedNode | null;
   /**
    * The worktree's Access policy pin (null: a worktree from before policies, Standard).
    * Omitted for a standby, which runs under the project's own policy and serves only a

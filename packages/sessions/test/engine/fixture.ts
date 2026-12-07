@@ -225,6 +225,7 @@ import {
   CaptureRemotes,
   CaptureSources,
   CaptureRuntime,
+  ComputePlacement,
   CaptureSeals,
   PreviewUrls,
   CaptureUploadPolicy,
@@ -4462,6 +4463,8 @@ interface EngineOptions {
   /** Each organization's choice of where its new sessions run, by id; a test may change it. */
   readonly organizationRuntimes?: Map<string, SessionRuntime>;
   readonly deploymentMode?: "local" | "kubernetes";
+  /** Compute placement layer for launches; defaults to server-only. */
+  readonly computePlacement?: Layer.Layer<ComputePlacement>;
   /** The worktree's resources (ADR 0019); none run unless a test provides a runtime. */
   readonly resourceRuntime?: Layer.Layer<ResourceRuntime, Config.ConfigError>;
   readonly resourceStatus?: Layer.Layer<ResourceStatusReads>;
@@ -4958,6 +4961,7 @@ export const withPreparedEngineEffect = <B, A, E>(
           options.harnessLayout?.platform ?? PersonLayoutPlatform.layerNone,
           options.resourceRuntime ?? ResourceRuntime.layerNone,
           options.resourceStatus ?? ResourceStatusReads.layerNone,
+          options.computePlacement ?? ComputePlacement.layerServerOnly,
           worktreeReadsLayer(world),
           Layer.succeed(HarnessLayoutConfig, {
             flag: options.harnessLayout?.flag ?? "shared",

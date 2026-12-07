@@ -116,6 +116,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
   ProjectLocalWorktreesRepo,
+  ComputePlacementRepo,
 } from "@mend/db";
 import {
   AuditEventId,
@@ -160,6 +161,7 @@ import {
   SealantRuns,
   SealantProcesses,
   SealantControlPlane,
+  sealantNodesEmptyLayer,
 } from "@mend/sealant";
 import {
   AccessPolicyEnforcement,
@@ -1502,6 +1504,12 @@ export const createTenancyApi = async (
       list: () => Effect.succeed([]),
       remove: () => Effect.void,
       ...options.implement?.proofBlobs,
+    }),
+    sealantNodesEmptyLayer,
+    Layer.mock(ComputePlacementRepo, {
+      forUser: () => Effect.succeed({ account: null, device: null, effective: null }),
+      set: () => Effect.die("ComputePlacementRepo.set not wired in tenancy-api"),
+      clear: () => Effect.void,
     }),
     world.authLayer,
     world.accessLayers,

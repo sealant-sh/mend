@@ -26,6 +26,7 @@ import { type RelaunchPlan, pickupOwedBy, planIdOf, readRelaunchPlan } from "../
 import type { ProcessWatch } from "../drains/process-watch.ts";
 import type { LegacyBenchReadOnlyError, SessionLaunchSetupError } from "../errors.ts";
 import type { CaptureHarvestsShape } from "../executors/capture-harvests.ts";
+import type { ResolvedComputePlacement } from "../placement/index.ts";
 import type { WorkspaceCreatesShape } from "../provisioning/workspace-create.ts";
 import type { platformShape } from "../provisioning/workspace-inputs.ts";
 import { LaunchRefusedError, type EngineRefusal } from "../refusals.ts";
@@ -77,6 +78,8 @@ export interface AdmittedLaunch {
   readonly ownerUserId: string;
   /** The session's socket directory, bound before the replacement executor exists. */
   readonly socketDir: string;
+  /** Where this launch runs: the server or a resolved paired compute node. */
+  readonly resolvedPlacement: ResolvedComputePlacement;
 }
 
 /** A claimed person standby's layout as its prepare found it, and its owner's dotfiles. */
@@ -203,7 +206,9 @@ export const launchEndWords = (error: unknown): string => {
   const message = error instanceof Error ? error.message : String(error);
   const refused =
     (error instanceof LaunchRefusedError &&
-      (error.reason === "person-login" || error.reason === "harness-layout")) ||
+      (error.reason === "person-login" ||
+        error.reason === "harness-layout" ||
+        error.reason === "compute-placement")) ||
     (error instanceof SealantPlatformError && BOAT_REFUSED_CODES.has(error.code));
   if (refused) return `launch refused · ${message}`;
   if (error instanceof SealantPlatformError && error.boat !== undefined) {

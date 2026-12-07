@@ -92,6 +92,7 @@ import type {
   SessionPurpose,
   PreReleaseMemory,
   WorkspaceRetirement,
+  ComputePlacementTarget,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -144,6 +145,7 @@ import type {
 import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { WorktreeCreation } from "../executors/worktree-creation.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
   refuseUnsupportedProject,
@@ -227,6 +229,7 @@ export interface SessionCreateActionsShape {
       readonly origin?: SessionOrigin;
       readonly autoLand?: boolean | null;
       readonly purpose?: SessionPurpose | null;
+      readonly requestedPlacement?: ComputePlacementTarget | null;
     },
   ) => Effect.Effect<Session, WorktreeNotFoundError | ProjectNotFoundError | GitError>;
   readonly attachRun: (
@@ -448,6 +451,7 @@ export class SessionCreateActions extends Context.Service<
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

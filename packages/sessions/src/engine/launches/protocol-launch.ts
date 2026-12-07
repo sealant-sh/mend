@@ -145,6 +145,7 @@ import { CaptureHarvests } from "../executors/capture-harvests.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import {
@@ -740,6 +741,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

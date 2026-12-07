@@ -98,6 +98,7 @@ import { SessionCreateActions } from "./engine/actions/session-create-actions.ts
 import { TerminalActions } from "./engine/actions/terminal-actions.ts";
 import { HandOvers } from "./engine/launches/hand-over.ts";
 import { SocketApis } from "./engine/launches/socket-api.ts";
+import { type ComputePlacement } from "./engine/placement/index.ts";
 import { RecoveryBootLayer } from "./engine/recovery/boot.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
 import { type ForwardAdapter } from "./forward.ts";
@@ -198,7 +199,8 @@ type SessionEngineRequirements =
   | CaptureRuntime
   | NetworkConfig
   | MessageSettingsRepo
-  | AuditEventsRepo;
+  | AuditEventsRepo
+  | ComputePlacement;
 
 /**
  * The engine services the API, the jobs and the tests yield: the verbs a person calls, each run as

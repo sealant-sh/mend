@@ -8,7 +8,7 @@ import {
   UserEvents,
 } from "@mend/db";
 import type { OrganizationId } from "@mend/domain";
-import { forkSealantBackground } from "@mend/sealant";
+import { forkSealantBackground, SealantNodes } from "@mend/sealant";
 import { MaintenanceActions } from "@mend/sessions";
 import { Cause, Duration, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
@@ -53,6 +53,7 @@ export class MemberRemoval extends Context.Service<
     | SessionControlEventsRepo
     | MaintenanceActions
     | SshKeyRevoker
+    | SealantNodes
     | UserEvents
     | ProjectsRepo
   > = Layer.effect(
@@ -64,6 +65,7 @@ export class MemberRemoval extends Context.Service<
       const revocations = yield* MemberRevocationsRepo;
       const projects = yield* ProjectsRepo;
       const revoker = yield* SshKeyRevoker;
+      const sealantNodes = yield* SealantNodes;
       const maintenanceActions = yield* MaintenanceActions;
       const userEvents = yield* UserEvents;
       const scope = yield* Effect.scope;
@@ -90,6 +92,49 @@ export class MemberRemoval extends Context.Service<
           );
         });
 
+      /**
+       * Revoke the removed member's paired compute nodes for this organization (and any unscoped
+       * nodes when this was their last organization membership, ADR 0030 Section 3).
+       */
+      const revokePairedNodes = (input: RemoveMemberInput, lastOrganization: boolean) =>
+        Effect.gen(function* () {
+          const nodes = yield* sealantNodes.list(input.userId);
+          for (const node of nodes) {
+            if (node.revokedAt !== null) continue;
+            const matchesScope =
+              node.organizationId === input.organizationId ||
+              (lastOrganization && node.organizationId === null);
+            if (!matchesScope) continue;
+            const revoked = yield* sealantNodes.revoke(input.userId, node.id).pipe(Effect.option);
+            if (revoked._tag === "None") {
+              yield* Effect.logWarning(
+                "member removal: failed to revoke paired compute node; continuing",
+              ).pipe(
+                Effect.annotateLogs({
+                  organizationId: input.organizationId,
+                  userId: input.userId,
+                  nodeId: node.id,
+                }),
+              );
+              continue;
+            }
+            yield* audit
+              .record({
+                organizationId: input.organizationId,
+                actorUserId: input.actorUserId,
+                action: "node.revoked",
+                subjectType: "compute_node",
+                subjectId: revoked.value.node.id,
+                data: {
+                  name: revoked.value.node.name,
+                  disconnected: revoked.value.disconnected,
+                  memberRemoved: true,
+                },
+              })
+              .pipe(bestEffort("node revocation audit"));
+          }
+        });
+
       const remove = Effect.fn("MemberRemoval.remove")((input: RemoveMemberInput) =>
         Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
@@ -110,6 +155,13 @@ export class MemberRemoval extends Context.Service<
             );
             yield* forkSealantBackground(
               windDown(input).pipe(bestEffort("winding down sessions"), Effect.interruptible),
+              scope,
+            );
+            yield* forkSealantBackground(
+              revokePairedNodes(input, revocationId !== null).pipe(
+                bestEffort("revoking paired compute nodes"),
+                Effect.interruptible,
+              ),
               scope,
             );
             return yield* restore(

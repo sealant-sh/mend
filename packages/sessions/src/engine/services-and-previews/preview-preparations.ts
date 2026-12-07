@@ -133,6 +133,7 @@ import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { LaunchGating } from "../launches/gate.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { PLAN_REFUSAL_WORDS, WORKSPACE_STOP } from "../service-starts.ts";
@@ -767,6 +768,7 @@ export class PreviewPreparations extends Context.Service<
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

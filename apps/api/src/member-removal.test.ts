@@ -13,8 +13,13 @@ import {
   makeEventBus,
 } from "@mend/db";
 import { OrganizationId, ProjectId, SessionId } from "@mend/domain";
-import { Organization } from "@mend/domain/workbench";
-import { SealantClients, SealantPlatformError } from "@mend/sealant";
+import { ComputeNode, Organization, RevokedComputeNode } from "@mend/domain/workbench";
+import {
+  SealantClients,
+  SealantNodes,
+  SealantPlatformError,
+  sealantNodesEmptyLayer,
+} from "@mend/sealant";
 import { LaunchActions, ConversationActions, MaintenanceActions } from "@mend/sessions";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect";
@@ -67,6 +72,8 @@ const removalWorld = (
     readonly lastOwner?: boolean;
     readonly stillElsewhere?: boolean;
     readonly keys?: number;
+    readonly nodes?: ReadonlyArray<ComputeNode>;
+    readonly expectedNodeRevocations?: number;
     readonly failDelivery?: ReadonlyArray<string>;
   } = {},
 ) => {
@@ -75,6 +82,31 @@ const removalWorld = (
   const archiveCalls: Array<string> = [];
   const removalInputs: Array<Parameters<MemberRevocationsRepo["Service"]["beginRemoval"]>[0]> = [];
   const woundDown = Effect.runSync(Deferred.make<void>());
+  const revokedNodeIds: Array<string> = [];
+  const expectedRevocations = options.expectedNodeRevocations ?? 0;
+  const nodesDone = Effect.runSync(Deferred.make<void>());
+  if (expectedRevocations === 0) Effect.runSync(Deferred.succeed(nodesDone, undefined));
+  const nodesLayer =
+    options.nodes === undefined
+      ? sealantNodesEmptyLayer
+      : Layer.succeed(SealantNodes, {
+          pair: () => Effect.die("unused"),
+          list: () => Effect.succeed(options.nodes ?? []),
+          get: () => Effect.die("unused"),
+          revoke: (_userId, nodeId) =>
+            Effect.sync(() => {
+              revokedNodeIds.push(nodeId);
+              const found = (options.nodes ?? []).find((n) => n.id === nodeId);
+              if (found === undefined) throw new Error(`missing node ${nodeId}`);
+              const revoked = new ComputeNode({
+                ...found,
+                status: "revoked",
+                connected: false,
+                revokedAt: new Date("2026-12-07T01:00:00Z"),
+              });
+              return new RevokedComputeNode({ node: revoked, disconnected: true });
+            }),
+        });
   const note = (entry: string) =>
     Effect.sync(() => void effects.push(entry)).pipe(
       Effect.andThen(
@@ -189,7 +221,18 @@ const removalWorld = (
     Layer.mock(AuditEventsRepo, {
       record: (event) =>
         note(`audit.record:${event.action}:${event.subjectId}`).pipe(
-          Effect.tap(() => Effect.sync(() => void audited.push(event))),
+          Effect.tap(() =>
+            Effect.sync(() => {
+              audited.push(event);
+              if (
+                expectedRevocations > 0 &&
+                audited.filter((entry) => entry.action === "node.revoked").length >=
+                  expectedRevocations
+              ) {
+                Deferred.doneUnsafe(nodesDone, Exit.void);
+              }
+            }),
+          ),
         ),
     }),
     Layer.mock(UserEvents, {
@@ -268,6 +311,7 @@ const removalWorld = (
           ),
       }),
     ),
+    nodesLayer,
   );
   const layer = MemberRemoval.layer.pipe(
     Layer.provideMerge(SshKeyRevoker.layer),
@@ -282,6 +326,8 @@ const removalWorld = (
     removalInputs,
     audited,
     archiveCalls,
+    revokedNodeIds,
+    nodesDone,
     platform,
     owed,
     makeDue,
@@ -289,6 +335,21 @@ const removalWorld = (
     layer,
   };
 };
+
+const samplePairedNode = (id: string, organizationId: OrganizationId | null) =>
+  new ComputeNode({
+    id,
+    ownerUserId: "carol",
+    organizationId,
+    name: id,
+    status: "online",
+    connected: true,
+    capabilities: null,
+    lastSeenAt: new Date("2026-12-07T00:00:00Z"),
+    revokedAt: null,
+    createdAt: new Date("2026-12-01T00:00:00Z"),
+    updatedAt: new Date("2026-12-07T00:00:00Z"),
+  });
 
 const CAROL = { organizationId: ACME, userId: "carol", actorUserId: "alice" };
 
@@ -300,7 +361,10 @@ const remove = (
     Effect.gen(function* () {
       const removal = yield* MemberRemoval;
       const exit = yield* removal.remove(CAROL).pipe(Effect.exit);
-      if (Exit.isSuccess(exit)) yield* Deferred.await(world.woundDown);
+      if (Exit.isSuccess(exit)) {
+        yield* Deferred.await(world.woundDown);
+        yield* Deferred.await(world.nodesDone);
+      }
       return exit;
     }).pipe(
       Effect.provideService(SshKeyFirstAttemptLimit, firstAttemptLimit),
@@ -366,6 +430,45 @@ describe("member removal (docs/adr/0003)", () => {
     );
     expect(world.archiveCalls).toEqual([]);
     expect(world.owed.size).toBe(0);
+  });
+
+  it("revokes paired compute nodes scoped to the left organization and audits node.revoked", async () => {
+    // Leaving one of two orgs revokes only org-acme nodes; other-org and unscoped stay.
+    const partial = removalWorld({
+      stillElsewhere: true,
+      expectedNodeRevocations: 1,
+      nodes: [
+        samplePairedNode("node-acme", ACME),
+        samplePairedNode("node-other", OrganizationId.make("org-other")),
+        samplePairedNode("node-unscoped", null),
+      ],
+    });
+    expect(await remove(partial)).toEqual(
+      Exit.succeed({ sshKeys: { removed: 0, outstanding: 0 } }),
+    );
+    expect(partial.revokedNodeIds).toEqual(["node-acme"]);
+    expect(partial.audited).toContainEqual(
+      expect.objectContaining({
+        organizationId: ACME,
+        actorUserId: "alice",
+        action: "node.revoked",
+        subjectType: "compute_node",
+        subjectId: "node-acme",
+      }),
+    );
+
+    // Leaving the user's last org revokes both org-acme and unscoped personal nodes.
+    const full = removalWorld({
+      stillElsewhere: false,
+      expectedNodeRevocations: 2,
+      nodes: [
+        samplePairedNode("node-acme", ACME),
+        samplePairedNode("node-other", OrganizationId.make("org-other")),
+        samplePairedNode("node-unscoped", null),
+      ],
+    });
+    expect(await remove(full)).toEqual(Exit.succeed({ sshKeys: { removed: 1, outstanding: 0 } }));
+    expect(full.revokedNodeIds).toEqual(["node-acme", "node-unscoped"]);
   });
 
   it("answers successfully and attempts each postcommit delivery when the others fail", async () => {

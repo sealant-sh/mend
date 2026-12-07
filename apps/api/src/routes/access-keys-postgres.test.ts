@@ -63,7 +63,7 @@ import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { workspaceRuntimesReportOf } from "@mend/sealant";
+import { sealantNodesEmptyLayer, workspaceRuntimesReportOf } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ResourceStatusReads,
@@ -236,7 +236,7 @@ const dependencies = Layer.mergeAll(
   SessionSteering.layer,
   ProjectCreation.layer,
   Adoptions.layer.pipe(Layer.provide(EventPublisher.layer)),
-  MemberRemoval.layer,
+  MemberRemoval.layer.pipe(Layer.provide(sealantNodesEmptyLayer)),
 ).pipe(
   Layer.provideMerge(ProjectAccess.layer),
   Layer.provideMerge(

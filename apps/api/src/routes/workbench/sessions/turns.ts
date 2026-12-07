@@ -45,6 +45,7 @@ export const createHandler = HttpApiBuilder.handler(
         autoLand: payload.autoLand,
         ...(payload.purpose === undefined ? {} : { purpose: payload.purpose }),
         ...(payload.harnessLayout === undefined ? {} : { harnessLayout: payload.harnessLayout }),
+        ...(payload.placement === undefined ? {} : { placement: payload.placement }),
       });
     }),
 );

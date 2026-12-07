@@ -24,6 +24,7 @@ export const RuntimeKind = Schema.Literals([
   "microvm",
   "boat",
   "host-vm",
+  "paired-node",
 ]);
 export type RuntimeKind = typeof RuntimeKind.Type;
 
@@ -157,6 +158,7 @@ const RUNTIME_NAMES: Readonly<Record<RuntimeKind, string>> = {
   microvm: "MicroVM",
   boat: "Boat",
   "host-vm": "this server's KVM",
+  "paired-node": "a paired computer",
 };
 
 /** Where sessions run, in plain words: "this server's Docker", "Boat". */

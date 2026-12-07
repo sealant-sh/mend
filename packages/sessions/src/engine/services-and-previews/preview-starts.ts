@@ -119,6 +119,7 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ServiceLifecycles } from "../executors/service-lifecycles.ts";
 import { ProcessOwnership } from "../launches/process-ownership.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { planKey } from "../service-starts.ts";
 import { ServiceAttempts } from "../service-starts/service-attempts.ts";
@@ -703,6 +704,7 @@ export class PreviewStarts extends Context.Service<PreviewStarts, PreviewStartsS
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

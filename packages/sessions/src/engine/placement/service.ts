@@ -1,0 +1,211 @@
+import { ComputePlacementRepo, OrganizationMembersRepo } from "@mend/db";
+import { type OrganizationId } from "@mend/domain";
+import { SERVER_COMPUTE_PLACEMENT, type Session } from "@mend/domain/workbench";
+import { asSealantUser, SealantNodes } from "@mend/sealant";
+import { DeploymentConfig } from "@mend/store";
+import { Context, Effect, Layer, Result } from "effect";
+
+import { CaptureRuntime } from "../../capture-runtime.ts";
+import { LaunchRefusedError } from "../refusals.ts";
+import { resolvePlacementFromState, type ResolvedComputePlacement } from "./resolve.ts";
+
+export interface ResolveLaunchPlacementInput {
+  readonly session: Session;
+  readonly organizationId: OrganizationId;
+  readonly launcherUserId: string;
+  readonly deviceId?: string | null;
+}
+
+/** Resolves where a session's cold executor should launch: the server or a paired compute node. */
+export interface ComputePlacementShape {
+  readonly resolveForLaunch: (
+    input: ResolveLaunchPlacementInput,
+  ) => Effect.Effect<ResolvedComputePlacement, LaunchRefusedError>;
+}
+
+/**
+ * Compute placement resolution for launches (`docs/adr/0030-local-compute-mend-node.md`).
+ * Strict single-owner v1: a paired node belongs to one person and never runs another member's
+ * launch.
+ */
+export class ComputePlacement extends Context.Service<ComputePlacement, ComputePlacementShape>()(
+  "@mend/sessions/engine/placement/ComputePlacement",
+) {
+  static readonly make: Effect.Effect<
+    ComputePlacementShape,
+    never,
+    | ComputePlacementRepo
+    | SealantNodes
+    | OrganizationMembersRepo
+    | DeploymentConfig
+    | CaptureRuntime
+  > = Effect.gen(function* () {
+    const repo = yield* ComputePlacementRepo;
+    const sealantNodes = yield* SealantNodes;
+    const organizationMembers = yield* OrganizationMembersRepo;
+    const deployment = yield* DeploymentConfig;
+    const captureRuntime = yield* CaptureRuntime;
+    const captureEnabled = captureRuntime.enabled;
+
+    const resolveForLaunch = Effect.fn("ComputePlacement.resolveForLaunch")(function* (
+      input: ResolveLaunchPlacementInput,
+    ) {
+      const { session, organizationId, launcherUserId, deviceId } = input;
+      if (session.ownerUserId === null) {
+        if (session.requestedPlacement?.kind === "node") {
+          return yield* new LaunchRefusedError({
+            reason: "compute-placement",
+            message:
+              "A paired node belongs to one person and requires an identified session owner.",
+          });
+        }
+        return { kind: "server", fallbackNote: null } satisfies ResolvedComputePlacement;
+      }
+      // Strict single-owner v1: never place another org member's launch onto someone's personal PC.
+      if (launcherUserId !== session.ownerUserId) {
+        if (session.requestedPlacement?.kind === "node") {
+          return yield* new LaunchRefusedError({
+            reason: "compute-placement",
+            message:
+              "A paired node belongs to one person and cannot run another member's launch. Move the session to the server instead.",
+          });
+        }
+        return { kind: "server", fallbackNote: null } satisfies ResolvedComputePlacement;
+      }
+
+      const preferenceTarget =
+        session.requestedPlacement !== null
+          ? null
+          : ((yield* repo.forUser(session.ownerUserId, deviceId ?? null)).effective?.target ??
+            null);
+      const effective = session.requestedPlacement ?? preferenceTarget ?? SERVER_COMPUTE_PLACEMENT;
+      if (effective.kind === "server") {
+        return { kind: "server", fallbackNote: null } satisfies ResolvedComputePlacement;
+      }
+
+      const role = yield* organizationMembers.roleOf(organizationId, session.ownerUserId);
+      const ownerIsActiveMember = role !== null;
+      const pairedNodesSupported = captureEnabled && deployment.sessionEndpoint !== undefined;
+      const unsupportedReason = !captureEnabled
+        ? "Paired nodes require capture mode, which is not enabled on this server."
+        : "Paired nodes require a published session channel endpoint (MEND_SESSION_ENDPOINT) on this server.";
+
+      // Fast refusal before touching Sealant if membership or server capability already disqualifies.
+      if (!ownerIsActiveMember || !pairedNodesSupported) {
+        const early = resolvePlacementFromState({
+          sessionTarget: session.requestedPlacement,
+          preferenceTarget,
+          nodes: [],
+          ownerIsActiveMember,
+          pairedNodesSupported,
+          unsupportedReason,
+        });
+        if (!early.ok) {
+          return yield* new LaunchRefusedError({
+            reason: "compute-placement",
+            message: early.message,
+          });
+        }
+        return early.placement;
+      }
+
+      const nodesResult = yield* sealantNodes
+        .list(session.ownerUserId)
+        .pipe(asSealantUser(session.ownerUserId), Effect.result);
+      if (Result.isFailure(nodesResult)) {
+        if (effective.fallbackToServer) {
+          yield* Effect.logWarning(
+            "compute placement: paired node list failed · falling back to server",
+          ).pipe(
+            Effect.annotateLogs({
+              sessionId: session.id,
+              organizationId,
+              nodeId: effective.nodeId,
+              error: nodesResult.failure.message,
+            }),
+          );
+          return {
+            kind: "server",
+            fallbackNote: "Paired node status could not be checked · running on server instead.",
+          } satisfies ResolvedComputePlacement;
+        }
+        return yield* new LaunchRefusedError({
+          reason: "compute-placement",
+          message: `Paired node status could not be checked: ${nodesResult.failure.message}`,
+          cause: nodesResult.failure,
+        });
+      }
+
+      const orgScopedNodes = nodesResult.success.filter(
+        (node) => node.organizationId === null || node.organizationId === organizationId,
+      );
+      const outcome = resolvePlacementFromState({
+        sessionTarget: session.requestedPlacement,
+        preferenceTarget,
+        nodes: orgScopedNodes,
+        ownerIsActiveMember,
+        pairedNodesSupported,
+        unsupportedReason,
+      });
+      if (!outcome.ok) {
+        return yield* new LaunchRefusedError({
+          reason: "compute-placement",
+          message: outcome.message,
+        });
+      }
+      return outcome.placement;
+    });
+
+    return ComputePlacement.of({ resolveForLaunch });
+  });
+
+  static readonly layerNoDeps: Layer.Layer<
+    ComputePlacement,
+    never,
+    | ComputePlacementRepo
+    | SealantNodes
+    | OrganizationMembersRepo
+    | DeploymentConfig
+    | CaptureRuntime
+  > = Layer.effect(this, this.make);
+
+  static readonly layer: Layer.Layer<
+    ComputePlacement,
+    never,
+    | ComputePlacementRepo
+    | SealantNodes
+    | OrganizationMembersRepo
+    | DeploymentConfig
+    | CaptureRuntime
+  > = this.layerNoDeps;
+
+  /**
+   * Server-only placement for tests and deployments without paired nodes: resolves to `server`
+   * unless a session explicitly demanded a node without fallback.
+   */
+  static readonly layerServerOnly: Layer.Layer<ComputePlacement> = Layer.succeed(
+    this,
+    ComputePlacement.of({
+      resolveForLaunch: ({ session }) => {
+        if (
+          session.requestedPlacement?.kind === "node" &&
+          !session.requestedPlacement.fallbackToServer
+        ) {
+          return Effect.fail(
+            new LaunchRefusedError({
+              reason: "compute-placement",
+              message: "Paired nodes are not enabled in this environment.",
+            }),
+          );
+        }
+        return Effect.succeed({
+          kind: "server",
+          fallbackNote:
+            session.requestedPlacement?.kind === "node"
+              ? "Paired nodes are not enabled here · running on server instead."
+              : null,
+        });
+      },
+    }),
+  );
+}

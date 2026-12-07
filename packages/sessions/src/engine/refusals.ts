@@ -86,6 +86,7 @@ export class LaunchRefusedError extends Schema.TaggedError<LaunchRefusedError>()
       "host-user-namespaces",
       "no-one-to-run-as",
       "terminal-owner-only",
+      "compute-placement",
     ]),
     message: Schema.String,
     cause,

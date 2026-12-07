@@ -131,6 +131,7 @@ import { LaunchRegistry } from "../capture/launch-registry.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SocketApis } from "../launches/socket-api.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LinkedProjects } from "../provisioning/linked-projects.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
@@ -700,6 +701,7 @@ export class HotWorkspaceInputs extends Context.Service<
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

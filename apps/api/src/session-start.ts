@@ -37,6 +37,7 @@ import {
   WAITING_TURN_NOT_STARTED,
   withLandingGuard,
   type HarnessLayout,
+  type ComputePlacementTarget,
   type Session,
   type SessionOrigin,
   type Worktree,
@@ -84,6 +85,8 @@ export interface CreateSessionInput {
    * 14). Refused for anyone else, and on an existing worktree whose layout differs.
    */
   readonly harnessLayout?: HarnessLayout;
+  /** Session-level compute placement override (`server` or a specific paired node, ADR 0030). */
+  readonly placement?: ComputePlacementTarget | null;
 }
 
 /**
@@ -123,6 +126,7 @@ export interface CreateInWorktreeInput {
   readonly harness: string;
   readonly label: string | null;
   readonly autoLand: boolean | null;
+  readonly placement?: ComputePlacementTarget | null;
 }
 
 /** Provision, then launch: what Slack asks for in one step. */
@@ -284,6 +288,7 @@ const make: Effect.Effect<
         autoLand: input.purpose === "setup" ? false : (input.autoLand ?? null),
         ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
         ...(input.harnessLayout === undefined ? {} : { harnessLayout: input.harnessLayout }),
+        ...(input.placement === undefined ? {} : { requestedPlacement: input.placement }),
       })
       .pipe(
         Effect.catchTag("HarnessLayoutNotAppliedError", (error) =>
@@ -331,6 +336,7 @@ const make: Effect.Effect<
         label: input.label,
         ownerUserId: actor.userId,
         autoLand: input.autoLand,
+        ...(input.placement === undefined ? {} : { requestedPlacement: input.placement }),
       })
       .pipe(
         Effect.catchTag("WorktreeNotFoundError", () =>

@@ -170,6 +170,16 @@ export interface BlobStoreShape {
     contentLength?: number,
   ) => Effect.Effect<string, BlobStoreError>;
   /**
+   * Write one part of an open multipart upload directly (used by the `dir://` blob proxy route).
+   * Returns a quoted ETag matching what `completeMultipart` expects. Undefined on S3 stores.
+   */
+  readonly putPart?: (
+    key: string,
+    uploadId: string,
+    partNumber: number,
+    body: Uint8Array | BlobBody,
+  ) => Effect.Effect<{ readonly etag: string }, BlobStoreError>;
+  /**
    * Assemble the parts into `key` with `If-None-Match: *`: `written` is false when the key
    * already existed (the upload is then discarded). Garage accepts the header silently and
    * overwrites — harmless for a content-addressed key; R2 and S3 refuse with a 412.

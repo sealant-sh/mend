@@ -30,6 +30,7 @@ export * from "./handoffs.ts";
 export * from "./github.ts";
 export * from "./access-keys.ts";
 export * from "./devices.ts";
+export * from "./nodes.ts";
 export * from "./upgrade-tickets.ts";
 export * from "./folders.ts";
 export * from "./operator.ts";

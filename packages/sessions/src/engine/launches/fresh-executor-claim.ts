@@ -1,6 +1,6 @@
 import { SessionsRepo, HotWorkspacesRepo } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
-import { type HarnessLayout, type Session } from "@mend/domain/workbench";
+import { personalNodeTurnRefusal, type HarnessLayout, type Session } from "@mend/domain/workbench";
 import type { HotWorkspace } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
 import { Effect, Duration, Clock, Context, Layer, type Scope } from "effect";
@@ -21,7 +21,7 @@ import { LinkedProjects } from "../provisioning/linked-projects.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
 import { platformShape } from "../provisioning/workspace-inputs.ts";
-import { SessionBusyError, LaunchStepFailedError } from "../refusals.ts";
+import { SessionBusyError, LaunchRefusedError, LaunchStepFailedError } from "../refusals.ts";
 import { Standbys } from "../standbys.ts";
 import type { StandbysShape } from "../standbys.ts";
 import { failureWords, onFailureOrDefect } from "../unrecorded.ts";
@@ -220,17 +220,25 @@ export class FreshExecutorClaims extends Context.Service<
       // A standby holds every login its owner connected (`platformShape("shell")`). An owner
       // who chose their selected agent's login only after the claim, before this launch, gets
       // the narrower create: the standby goes the same way (review of mend#684, round 1).
+      // A standby runs on the server, never on a paired personal compute node (ADR 0030): if
+      // compute placement resolved to a paired node after provision claimed a standby (e.g. from
+      // the user's account/device default preference), drain the standby and release its claim so
+      // the cold paired-node launch proceeds cleanly.
+      const standbyOnWrongHost = admitted.resolvedPlacement.kind === "node";
       const standbyMismatch =
         standbyLayout !== null &&
         claimedEntry !== null &&
-        (standbyLayout.layout !== claimedEntry.harnessLayout ||
+        (standbyOnWrongHost ||
+          standbyLayout.layout !== claimedEntry.harnessLayout ||
           (standbyLayout.layout === "person" && standbyLayout.source !== "flag") ||
           selectedOnly);
       if (standbyMismatch && claimedEntry !== null) {
         yield* Effect.logInfo(
-          selectedOnly
-            ? "session engine: claimed standby holds more logins than its owner now gives · cold launch"
-            : "session engine: claimed standby's layout does not serve this launch · cold launch",
+          standbyOnWrongHost
+            ? "session engine: claimed standby runs on the server while this launch targets a paired node · cold launch"
+            : selectedOnly
+              ? "session engine: claimed standby holds more logins than its owner now gives · cold launch"
+              : "session engine: claimed standby's layout does not serve this launch · cold launch",
         ).pipe(
           Effect.annotateLogs({
             sessionId,
@@ -297,13 +305,28 @@ export class FreshExecutorClaims extends Context.Service<
         if (holder.kind === "held" && joinedWorkspace !== null) {
           const joinedId = joinedWorkspace;
           const holderSessionId = SessionId.make(holder.sessionId);
+          // Whose home the join runs in (docs/adr/0010): unknown reads as another person's.
+          const holderSession = yield* sessions
+            .byId(holderSessionId)
+            .pipe(Effect.orElseSucceed(() => null));
+          const holderOwner = holderSession?.ownerUserId ?? null;
+          // Strict single-owner v1: another member cannot join an executor running on someone's
+          // personal paired node (ADR 0030).
+          const nodeJoinRefusal =
+            holderSession === null ? null : personalNodeTurnRefusal(holderSession, ownerUserId);
+          if (nodeJoinRefusal !== null) {
+            yield* leaveJoin(joinedId);
+            return yield* settleOnFailure(
+              Effect.fail(
+                new LaunchRefusedError({
+                  reason: "compute-placement",
+                  message: nodeJoinRefusal,
+                }),
+              ),
+            );
+          }
           yield* Effect.logInfo("session engine: capture mode · joining the lease holder").pipe(
             Effect.annotateLogs({ sessionId, holderSessionId: holder.sessionId }),
-          );
-          // Whose home the join runs in (docs/adr/0010): unknown reads as another person's.
-          const holderOwner = yield* sessions.byId(SessionId.make(holder.sessionId)).pipe(
-            Effect.map((held) => held.ownerUserId),
-            Effect.orElseSucceed(() => null),
           );
           // A resume through a join opens the conversation it names, as a cold one does.
           const joined = yield* launchInRetainedWorkspace(

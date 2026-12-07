@@ -138,6 +138,7 @@ import { ReplacementNotSavedError, WorkspaceReplaceRefusedError } from "../error
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { PreReleaseMigration } from "../executors/pre-release-migration.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { PersonDotfiles } from "../provisioning/person-dotfiles.ts";
 import { platformShape } from "../provisioning/workspace-inputs.ts";
@@ -730,6 +731,7 @@ export class Retirements extends Context.Service<Retirements, RetirementsShape>(
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
