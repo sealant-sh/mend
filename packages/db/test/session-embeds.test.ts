@@ -8,13 +8,13 @@ import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
+import { DevicesRepo } from "../src/repos/devices.ts";
+import { MemberRevocationsRepo } from "../src/repos/member-revocations.ts";
 import {
   isEmbedGrantSecret,
   type NewEmbedLink,
   SessionEmbedsRepo,
 } from "../src/repos/session-embeds.ts";
-import { DevicesRepo } from "../src/repos/devices.ts";
-import { MemberRevocationsRepo } from "../src/repos/member-revocations.ts";
 import { SlackLinksRepo } from "../src/repos/slack-links.ts";
 import type { TicketCredential } from "../src/repos/upgrade-tickets.ts";
 import { UsersRepo } from "../src/repos/users.ts";
@@ -36,8 +36,7 @@ const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 const run = <A, E>(
   effect: Effect.Effect<A, E, SessionEmbedsRepo | MemberRevocationsRepo | SqlClient.SqlClient>,
-) =>
-  Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
+) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 let created = false;
 
 const FRAME = "http://127.0.0.1:38886";
@@ -89,7 +88,9 @@ const linkFor = (credential: TicketCredential, overrides: Partial<NewEmbedLink> 
 const redeem = (id: SessionEmbedId, link: Redacted.Redacted, ceiling = 50) =>
   Effect.flatMap(SessionEmbedsRepo, (embeds) => embeds.redeem({ id, link, ceiling })).pipe(
     Effect.flatMap((traded) =>
-      traded === "ceiling" ? Effect.die("the account's ceiling refused the trade") : Effect.succeed(traded),
+      traded === "ceiling"
+        ? Effect.die("the account's ceiling refused the trade")
+        : Effect.succeed(traded),
     ),
   );
 const tradeUnder = (id: SessionEmbedId, link: Redacted.Redacted, ceiling: number) =>

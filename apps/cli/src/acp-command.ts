@@ -340,9 +340,9 @@ const readerSettings = (boundary: { readonly version: string }): Layer.Layer<Acp
   });
 
 /** Every ACP session this machine opened, newest first, from the registry `mend acp` writes. */
-const registryList = (
-  boundary: { readonly version: string },
-): Effect.Effect<ReadonlyArray<RegistryRow>, RegistryError> =>
+const registryList = (boundary: {
+  readonly version: string;
+}): Effect.Effect<ReadonlyArray<RegistryRow>, RegistryError> =>
   Effect.gen(function* () {
     const registry = yield* Registry;
     return yield* registry.list;

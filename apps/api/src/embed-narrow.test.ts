@@ -80,7 +80,11 @@ describe("a comment as a grant reads it", () => {
     expect(narrowed.answers?.map(({ body }) => body)).toEqual(["own answer"]);
     expect(narrowed.sentToSessionId).toBeNull();
     expect(narrowed.evidence.map(({ excerpt }) => excerpt)).toEqual(["own record"]);
-    expect(JSON.stringify(narrowed, (_key, value: unknown) => (typeof value === "bigint" ? String(value) : value))).not.toContain(SIBLING);
+    expect(
+      JSON.stringify(narrowed, (_key, value: unknown) =>
+        typeof value === "bigint" ? String(value) : value,
+      ),
+    ).not.toContain(SIBLING);
   });
 
   it("keeps the session a comment went to when it is the grant's own", () => {

@@ -194,7 +194,9 @@ describe("the grant the page holds", () => {
 const run = (href: string) => {
   const url = new URL(href);
   const fetched: Array<RequestInit | undefined> = [];
-  class Socket {}
+  class Socket {
+    readonly kind = "socket";
+  }
   const scope: Record<string, unknown> = {
     fetch: (_input: unknown, init?: RequestInit) => {
       fetched.push(init);

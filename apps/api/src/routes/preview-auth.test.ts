@@ -56,23 +56,26 @@ describe("an embed grant at the preview sign-in", () => {
     `Bearer\tmeg_${"A".repeat(43)}`,
     `bearer meg_${"A".repeat(43)}`,
     "Bearer meg_expired",
-  ])("is refused before anything is read or issued, beside a signed-in cookie: %j", async (authorization) => {
-    let issued = 0;
-    const identity = Layer.mock(PreviewIdentity, {
-      issueTicket: () => {
-        issued += 1;
-        return Effect.die("never");
-      },
-    });
-    const reply = await Effect.runPromise(
-      answerPreviewAuth({
-        method: "GET",
-        target: `/api/preview-auth?preview=${PreviewId.make("pv-1")}&path=%2F`,
-        cookie: "__Host-better-auth.session_token=s",
-        authorization,
-      }).pipe(Effect.provide(Layer.merge(signedIn, identity))),
-    );
-    expect(reply.status).toBe(401);
-    expect(issued).toBe(0);
-  });
+  ])(
+    "is refused before anything is read or issued, beside a signed-in cookie: %j",
+    async (authorization) => {
+      let issued = 0;
+      const identity = Layer.mock(PreviewIdentity, {
+        issueTicket: () => {
+          issued += 1;
+          return Effect.die("never");
+        },
+      });
+      const reply = await Effect.runPromise(
+        answerPreviewAuth({
+          method: "GET",
+          target: `/api/preview-auth?preview=${PreviewId.make("pv-1")}&path=%2F`,
+          cookie: "__Host-better-auth.session_token=s",
+          authorization,
+        }).pipe(Effect.provide(Layer.merge(signedIn, identity))),
+      );
+      expect(reply.status).toBe(401);
+      expect(issued).toBe(0);
+    },
+  );
 });

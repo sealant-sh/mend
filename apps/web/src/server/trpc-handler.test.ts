@@ -256,27 +256,37 @@ describe("tRPC source-request trust and API forwarding", () => {
       expect(procedures.length).toBeGreaterThan(200);
     });
 
-    it.each(procedures)("%s never forwards the cookie, and runs only if the page's own", async (path) => {
-      const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
-      for (const authorization of bearers) {
-        const before = api.requests.length;
-        const response = await handle(
-          request(
-            { origin: "http://localhost:3105", cookie: `${MEND_COOKIE}=signed-in`, authorization },
-            path,
-          ),
-        );
-        const sent = api.requests.slice(before);
-        expect(sent.map((each) => each.headers["cookie"])).toEqual(sent.map(() => undefined));
-        expect(sent.map((each) => each.headers["authorization"])).toEqual(
-          sent.map(() => authorization),
-        );
-        if (!EMBED_PROCEDURES.has(path)) {
-          expect({ authorization, status: response.status }).toEqual({ authorization, status: 401 });
-          expect(sent).toEqual([]);
+    it.each(procedures)(
+      "%s never forwards the cookie, and runs only if the page's own",
+      async (path) => {
+        const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
+        for (const authorization of bearers) {
+          const before = api.requests.length;
+          const response = await handle(
+            request(
+              {
+                origin: "http://localhost:3105",
+                cookie: `${MEND_COOKIE}=signed-in`,
+                authorization,
+              },
+              path,
+            ),
+          );
+          const sent = api.requests.slice(before);
+          expect(sent.map((each) => each.headers["cookie"])).toEqual(sent.map(() => undefined));
+          expect(sent.map((each) => each.headers["authorization"])).toEqual(
+            sent.map(() => authorization),
+          );
+          if (!EMBED_PROCEDURES.has(path)) {
+            expect({ authorization, status: response.status }).toEqual({
+              authorization,
+              status: 401,
+            });
+            expect(sent).toEqual([]);
+          }
         }
-      }
-    });
+      },
+    );
   });
 
   it("gives a page's own procedures, rendered on the server, the same door", () => {
@@ -290,7 +300,9 @@ describe("tRPC source-request trust and API forwarding", () => {
       expect(context.headers.get("cookie")).toBeNull();
     }
     const page = pageRequestContext(
-      new Request("http://internal-web.invalid/", { headers: { cookie: `${MEND_COOKIE}=signed-in` } }),
+      new Request("http://internal-web.invalid/", {
+        headers: { cookie: `${MEND_COOKIE}=signed-in` },
+      }),
     );
     expect(page.embed).toBe(false);
     expect(page.headers.get("cookie")).toBe(`${MEND_COOKIE}=signed-in`);

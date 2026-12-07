@@ -193,9 +193,10 @@ describe.skipIf(postgres.skip)("deactivation and password reset in migrated Post
       `bearer ${grant}`,
       "Bearer meg_expired",
     ]) {
-      expect({ authorization, as: await signedInAs(new Headers({ cookie, authorization })) }).toEqual(
-        { authorization, as: null },
-      );
+      expect({
+        authorization,
+        as: await signedInAs(new Headers({ cookie, authorization })),
+      }).toEqual({ authorization, as: null });
       const refused = await runAuth(
         Effect.gen(function* () {
           const auth = yield* Auth;

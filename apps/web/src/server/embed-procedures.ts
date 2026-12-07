@@ -25,4 +25,3 @@ export const EMBED_PROCEDURES: ReadonlySet<string> = new Set([
   "sessions.runServiceRecipe",
   "worktrees.previews",
 ]);
-

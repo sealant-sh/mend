@@ -102,7 +102,8 @@ a:hover{text-decoration:underline}
 
 /** The page a non-frame load of `/embed/<id>` gets: no bundle, no framing, no caching. */
 /** What the page says in a tab: the link is a tool's, for its frame. */
-export const EMBED_OUTSIDE_WORDS = "This view opens inside a tool, from a link the tool asks Mend for.";
+export const EMBED_OUTSIDE_WORDS =
+  "This view opens inside a tool, from a link the tool asks Mend for.";
 
 /**
  * What the development server says: it serves the app through Vite, without the front that

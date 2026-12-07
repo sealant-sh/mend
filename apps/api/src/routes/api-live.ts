@@ -30,7 +30,6 @@ import {
   EmbedAllowed,
 } from "@mend/api-contracts";
 import { Auth, bearsEmbedGrant } from "@mend/auth";
-import { embedGrantOf } from "@mend/network/embed-credential";
 import {
   BriefCommentsRepo,
   BriefsRepo,
@@ -51,6 +50,7 @@ import {
 import type { RunId } from "@mend/domain";
 import { MessageSettings, narrowCredential, SettleSettings } from "@mend/domain/workbench";
 import { JobRunner } from "@mend/jobs";
+import { embedGrantOf } from "@mend/network/embed-credential";
 import {
   asSealantUser,
   SealantClients,

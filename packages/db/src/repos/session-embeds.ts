@@ -454,7 +454,7 @@ const seesProject = sql<boolean>`EXISTS (SELECT 1 FROM projects p
     AND m.user_id = ${sessionEmbeds.userId}
   WHERE p.id = ${sessionEmbeds.projectId}
     AND p.organization_id = ${sessionEmbeds.organizationId}
-    AND p.removal_phase IS NULL
+    AND p.removed_at IS NULL
     AND (p.visibility = 'shared' OR p.created_by_user_id = ${sessionEmbeds.userId}))`;
 
 /**

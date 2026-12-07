@@ -260,8 +260,8 @@ import {
   type ConnectionKind,
 } from "../../src/connections.ts";
 import { ConversationImport } from "../../src/conversation-import.ts";
-import { EmbedWatch } from "../../src/embed-watch.ts";
 import { embedIngress } from "../../src/embed-ingress.ts";
+import { EmbedWatch } from "../../src/embed-watch.ts";
 import { errorBoundary, type ErrorDetail } from "../../src/error-boundary.ts";
 import { ExposureConfig, type ExposureOutcome } from "../../src/exposure.ts";
 import { GithubIdentity } from "../../src/github-identity.ts";

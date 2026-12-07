@@ -1,6 +1,5 @@
 import type { MendOpened, MendResync, MendResyncReason } from "@mend/api-contracts/events";
 import { Auth, bearsEmbedGrant } from "@mend/auth";
-import { embedGrantOf } from "@mend/network/embed-credential";
 import {
   ProjectsRepo,
   type MendPointer,
@@ -11,6 +10,7 @@ import {
   SessionEmbedsRepo,
 } from "@mend/db";
 import { ProjectId } from "@mend/domain";
+import { embedGrantOf } from "@mend/network/embed-credential";
 import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
 import {
   Cause,

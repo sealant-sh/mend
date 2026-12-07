@@ -70,10 +70,7 @@ const narrowRestore = (restore: CheckpointRestore, scope: EmbedScope): Checkpoin
     : new CheckpointRestore({ ...restore, sessionId: null });
 
 /** The change's landings, naming no other session as its landing session or a landing's. */
-export const narrowLandings = (
-  view: ChangeLandingsView,
-  scope: EmbedScope,
-): ChangeLandingsView =>
+export const narrowLandings = (view: ChangeLandingsView, scope: EmbedScope): ChangeLandingsView =>
   new ChangeLandingsView({
     ...view,
     sessionId: view.sessionId === scope.sessionId ? view.sessionId : null,

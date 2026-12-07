@@ -27,6 +27,7 @@ import {
   FollowUpsRepo,
   ReviewCommentsRepo,
 } from "@mend/db";
+import type { ReviewCommentId } from "@mend/domain";
 import {
   isAgentProcessKind,
   captureStatusLine,
@@ -37,7 +38,6 @@ import {
   runsInTerminal,
   followUpInstruction,
 } from "@mend/domain/workbench";
-import type { ReviewCommentId } from "@mend/domain";
 import { LaunchActions, WorktreeReads, ServiceActions, FollowUpDelivery } from "@mend/sessions";
 import { Effect, Option, Clock } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
@@ -447,9 +447,7 @@ export const followUpPendingHandler = HttpApiBuilder.handler(
 const embedInstruction = (branch: string, commentIds: ReadonlyArray<ReviewCommentId>) =>
   Effect.gen(function* () {
     const comments = yield* ReviewCommentsRepo;
-    const points = yield* Effect.forEach(commentIds, (id) =>
-      comments.byId(id).pipe(Effect.option),
-    );
+    const points = yield* Effect.forEach(commentIds, (id) => comments.byId(id).pipe(Effect.option));
     return followUpInstruction(
       branch,
       points.flatMap((point) => (Option.isSome(point) ? [point.value] : [])),
@@ -474,7 +472,9 @@ export const followUpDeliverHandler = HttpApiBuilder.handler(
       // sent are never read, so the frame is no channel for an arbitrary instruction.
       const embed = yield* CurrentEmbed;
       const instruction =
-        embed === null ? payload.instruction : yield* embedInstruction(session.branch, payload.commentIds);
+        embed === null
+          ? payload.instruction
+          : yield* embedInstruction(session.branch, payload.commentIds);
       return yield* delivery
         .deliver({
           sessionId: params.id,

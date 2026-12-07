@@ -344,11 +344,11 @@ import { RemoteCredentialCheckLayer } from "./remote-credential-check.ts";
 import { Removal, RemovedProjects } from "./removal.ts";
 import { type ReviewPassJob, runReviewPass } from "./review-pass-worker.ts";
 import { MendApiLayer } from "./routes/api-live.ts";
+import { AuthRoutes } from "./routes/auth-routes.ts";
 import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
 import { EventsRoutes } from "./routes/events.ts";
 import { Gh } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLayer } from "./routes/machine.ts";
-import { AuthRoutes } from "./routes/auth-routes.ts";
 import {
   NODE_WS_MAX_FRAME_BYTES,
   NodeRelayTargets,

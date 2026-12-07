@@ -354,36 +354,44 @@ describe("a grant's event stream", () => {
   );
 
   // Finding 9: no sweep runs in either case below (an hour apart); the stream ends anyway.
-  it("closes at the grant's deadline itself, with no sweep to wait for", { timeout: 20_000 }, async () => {
-    // Minted 12 hours less 2 seconds ago: its grant ends 2 seconds from now, on the real clock.
-    const minted = Date.now() - 12 * 60 * 60 * 1000 + 2_000;
-    const on = await world({ clock: () => minted, embedRecheckSweep: "1 hour" });
-    const { grant } = await grantFor(on, "alice");
-    const stream = await openStream(on, grant);
-    expect(stream.status).toBe(200);
-    await stream.next(500);
-    expect(stream.ended()).toBe(false);
-    await eventually("the stream ended", async () => {
-      await stream.next(50);
-      return stream.ended();
-    });
-    await stream.close();
-  });
+  it(
+    "closes at the grant's deadline itself, with no sweep to wait for",
+    { timeout: 20_000 },
+    async () => {
+      // Minted 12 hours less 2 seconds ago: its grant ends 2 seconds from now, on the real clock.
+      const minted = Date.now() - 12 * 60 * 60 * 1000 + 2_000;
+      const on = await world({ clock: () => minted, embedRecheckSweep: "1 hour" });
+      const { grant } = await grantFor(on, "alice");
+      const stream = await openStream(on, grant);
+      expect(stream.status).toBe(200);
+      await stream.next(500);
+      expect(stream.ended()).toBe(false);
+      await eventually("the stream ended", async () => {
+        await stream.next(50);
+        return stream.ended();
+      });
+      await stream.close();
+    },
+  );
 
-  it("closes on the access event a sign-out publishes, with no sweep to wait for", { timeout: 20_000 }, async () => {
-    const revoked = new Set<string>();
-    const on = await world({ revokedCredentials: revoked, embedRecheckSweep: "1 hour" });
-    const { grant } = await grantFor(on, "alice");
-    const stream = await openStream(on, grant);
-    expect(stream.status).toBe(200);
-    revoked.add("session:alice");
-    await on.notify({ type: "user", userId: "alice", facet: "access" });
-    await eventually("the stream ended", async () => {
-      await stream.next(50);
-      return stream.ended();
-    });
-    await stream.close();
-  });
+  it(
+    "closes on the access event a sign-out publishes, with no sweep to wait for",
+    { timeout: 20_000 },
+    async () => {
+      const revoked = new Set<string>();
+      const on = await world({ revokedCredentials: revoked, embedRecheckSweep: "1 hour" });
+      const { grant } = await grantFor(on, "alice");
+      const stream = await openStream(on, grant);
+      expect(stream.status).toBe(200);
+      revoked.add("session:alice");
+      await on.notify({ type: "user", userId: "alice", facet: "access" });
+      await eventually("the stream ended", async () => {
+        await stream.next(50);
+        return stream.ended();
+      });
+      await stream.close();
+    },
+  );
 });
 
 const eventually = async (what: string, holds: () => Promise<boolean>) => {
