@@ -42,6 +42,7 @@ const shards = {
     "@mend/telemetry",
     "@mend/ui",
     "@mend/workspace-ssh",
+    "@sealant/bb-plugin-mend",
     "@sealant/paseo-plugin-mend",
   ],
 };

@@ -42,10 +42,15 @@ const APPROVALS: ReadonlyArray<ConfigOptionValue> = [
   { value: "ask", name: "On", description: "The agent stops for your approval before it acts" },
 ];
 
-/** The session's config options, in the order a tool should show them. */
+/**
+ * The session's config options, in the order a tool should show them. With `approvalsPinned`,
+ * the tool's own permission setting decides Ask before acting, so the option is left out: one
+ * thing never has two controls.
+ */
 export const configOptionsOf = (
   catalog: HarnessModelCatalog | undefined,
   choice: Choice,
+  approvalsPinned: boolean,
 ): ReadonlyArray<ConfigOption> => {
   const models: ReadonlyArray<ConfigOptionValue> = [
     { value: DEFAULT_VALUE, name: "Default", description: "The harness's default model" },
@@ -81,18 +86,26 @@ export const configOptionsOf = (
       currentValue: choice.mode,
       options: MODES,
     },
-    {
-      id: "approvals",
-      name: "Ask before acting",
-      description:
-        "Whether the agent stops for your approval before it runs a command or edits a file",
-      category: "_approvals",
-      type: "select",
-      currentValue: choice.approvals,
-      options: APPROVALS,
-    },
+    ...(approvalsPinned
+      ? []
+      : [
+          {
+            id: "approvals",
+            name: "Ask before acting",
+            description:
+              "Whether the agent stops for your approval before it runs a command or edits a file",
+            category: "_approvals" as const,
+            type: "select" as const,
+            currentValue: choice.approvals,
+            options: APPROVALS,
+          },
+        ]),
   ];
 };
+
+/** The choice with Ask before acting as `--approvals` set it; unchanged when it set nothing. */
+export const withApprovalsPin = (choice: Choice, pin: Choice["approvals"] | null): Choice =>
+  pin === null ? choice : { ...choice, approvals: pin };
 
 /** The choice with one option set; a string saying why when the value is not one it offers. */
 export const withConfigValue = (

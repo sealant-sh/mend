@@ -25,17 +25,42 @@ run in the session's workspace, and the session keeps running after the tool clo
 
 ## Add Mend to the tool
 
-**bb.** Add a custom agent to bb's ACP provider, in Settings → Plugins → ACP providers, or with the
-`bb` command (Settings → General → Command line installs it):
+**bb.** Install the Mend plugin, which puts Mend in bb's agent list with its name and icon and adds
+a Mend tab to each Mend thread:
+
+```sh
+bb plugin install git:https://github.com/sealant-sh/mend.git@main --subdirectory integrations/bb
+```
+
+Pick **Mend** in a thread's model picker. The plugin's **Agent** setting picks the agent a new
+session runs (Mend's default, Claude Code, Codex or Antigravity: the agents Mend runs as a
+conversation), in Settings → Plugins → Mend or with `bb plugin config mend set harness codex`.
+
+bb's permission menu is Mend's **Ask before acting**:
+
+- **Full Access**, bb's default: nothing asks, as in Mend.
+- **Accept Edits**: the agent asks before it acts. bb accepts edits inside the thread's folder
+  itself; commands, and edits anywhere else, come to you as bb's own approval prompt.
+
+Changing the menu between prompts restarts `mend acp` on the same session.
+
+The **Mend tab** shows the thread's session in Mend: the change with its review, its previews and
+its services. Before the first prompt it says the prompt will start the session. In bb's phone app,
+or when bb is served over https and Mend over http, it offers **Open in Mend** instead, since the
+page cannot be shown inside bb there. The tab shows the page only when `mend` on that machine is
+signed in through the same address the web app is served at; signed in through another address, it
+offers **Open in Mend** instead.
+
+Without the plugin, add Mend by hand as a custom agent of bb's ACP provider, in Settings → Plugins →
+ACP providers, or with the `bb` command (Settings → General → Command line installs it):
 
 ```sh
 bb plugin config provider-acp set customAgents '[{"id":"mend","displayName":"Mend","command":"mend","args":["acp","--with","codex","--client","bb"]}]'
 ```
 
-Mend is then one of the agents in a thread's model picker. bb starts each thread in its own **Full
-Access** permission mode, which answers every approval without asking you. To answer Mend's
-approvals yourself, turn **Ask before acting** on in the picker and pick **Accept Edits** in the
-thread's permission menu.
+Added that way, Mend shows **Ask before acting** in its model picker beside bb's own permission
+menu. To answer Mend's approvals yourself, turn it on and pick **Accept Edits**: under Full Access
+bb answers every approval itself.
 
 **Paseo.** Add Mend's plugin, as [Mend in Paseo](#mend-in-paseo) says. It puts Mend in Paseo's agent
 list and adds a panel for the session; nothing in Paseo's config needs editing.
@@ -51,7 +76,9 @@ list and adds a panel for the session; nothing in Paseo's config needs editing.
 ```
 
 `--with` picks the agent a new session runs (`claude` by default). `--client` names the tool; it is
-kept with each session so the tool's plugins can find it.
+kept with each session so the tool's plugins can find it. `--approvals ask` or `--approvals bypass`
+lets the tool's own permission setting decide Ask before acting for every turn, and the tool is then
+not offered a separate option; the bb plugin uses it.
 
 ## What a thread does
 

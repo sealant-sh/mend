@@ -1,5 +1,7 @@
 import { Context, type Effect, type Redacted, Schema } from "effect";
 
+import type { Choice } from "./choice.ts";
+
 /** The Mend server this machine signs in to, and the token it signs in with, when it has one. */
 export interface MendLogin {
   /** The server's URL, as `mend login` or `MEND_URL` set it: `http://localhost:3105`. */
@@ -36,6 +38,12 @@ export interface AcpSettingsShape {
   readonly threadId: string | null;
   /** The tool is bb (`--client bb`, or bb's `BB_THREAD_ID` set): it adds its own instructions. */
   readonly bb: boolean;
+  /**
+   * `--approvals`: Ask before acting for every turn, set by the tool's own permission setting (bb
+   * starts `--approvals ask` under Accept Edits). The option is then not offered, and a reopened
+   * session takes it over what its turns ran with. Absent, the option decides.
+   */
+  readonly approvals?: Choice["approvals"];
   /** Where the registry lives: `$XDG_STATE_HOME/mend/acp`. */
   readonly stateDirectory: string;
   /** This `mend`'s version, for `initialize`'s `agentInfo`. */

@@ -58,6 +58,8 @@ export type AcpArguments =
       readonly project: string | null;
       readonly client: string | null;
       readonly mirror: boolean;
+      /** `--approvals`: Ask before acting for every turn, set by the tool; null leaves it to the option. */
+      readonly approvals: "ask" | "bypass" | null;
     }
   /** ACP terminal sign-in: the tool runs `mend acp … --login` in a terminal. */
   | { readonly _tag: "Login" }
@@ -139,14 +141,17 @@ export const parseAcpArguments = (args: ReadonlyArray<string>): AcpArguments => 
   let client: string | null = null;
   let mirror = true;
   let login = false;
+  let approvals: "ask" | "bypass" | null = null;
   for (let index = 0; index < args.length; index += 1) {
     const arg = args[index];
     const value = args[index + 1];
-    if (arg === "--with" || arg === "--project" || arg === "--client") {
+    if (arg === "--with" || arg === "--project" || arg === "--client" || arg === "--approvals") {
       if (value === undefined) return { _tag: "Invalid", message: `${arg} needs a value` };
       if (arg === "--with") harness = value;
       else if (arg === "--project") project = value;
-      else client = value;
+      else if (arg === "--client") client = value;
+      else if (value === "ask" || value === "bypass") approvals = value;
+      else return { _tag: "Invalid", message: `--approvals takes ask or bypass, not "${value}"` };
       index += 1;
     } else if (arg === "--no-mirror") mirror = false;
     else if (arg === "--login") login = true;
@@ -157,7 +162,7 @@ export const parseAcpArguments = (args: ReadonlyArray<string>): AcpArguments => 
       _tag: "Invalid",
       message: `--with takes ${ACP_HARNESSES.join(", ")}, the agents Mend runs as a conversation, not "${harness}"`,
     };
-  return login ? { _tag: "Login" } : { _tag: "Serve", harness, project, client, mirror };
+  return login ? { _tag: "Login" } : { _tag: "Serve", harness, project, client, mirror, approvals };
 };
 
 /** `$XDG_STATE_HOME/mend/acp`, `~/.local/state/mend/acp` by default. */
@@ -279,6 +284,7 @@ const serve = (
     mirror: options.mirror,
     threadId: toolThreadOf(),
     bb: options.client === "bb" || (process.env["BB_THREAD_ID"] ?? "") !== "",
+    ...(options.approvals === null ? {} : { approvals: options.approvals }),
     stateDirectory: acpStateDirectory(),
     version: boundary.version,
   };
