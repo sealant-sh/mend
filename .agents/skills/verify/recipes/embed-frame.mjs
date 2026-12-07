@@ -330,16 +330,47 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret, 
       );
     const own = await call("/trpc/sessions.detail", { id: sessionId }, true);
     expect(own === 200, `the grant reads its own session (${own})`);
-    const cookieAlone = await call("/trpc/sessions.detail", { id: otherId }, false);
+    // Inside the frame no request carries the cookie, even one that asks for it: the head script
+    // makes every fetch omit cookies (finding 1 to 3).
+    const askedForCookie = await call("/trpc/sessions.detail", { id: otherId }, false);
+    expect(
+      askedForCookie === 401,
+      `inside the frame, a fetch that asks for the cookie still goes without it (${askedForCookie})`,
+    );
+    // The same browser's own client, outside the frame, does send it: the cookie works alone.
+    const browserCall = async (path, input, withGrant) =>
+      (
+        await page.request.post(`${web}${path}`, {
+          headers: {
+            origin: webOrigin,
+            "content-type": "application/json",
+            ...(withGrant ? { authorization: `Bearer ${grant}` } : {}),
+          },
+          data: JSON.stringify({ json: input }),
+        })
+      ).status();
+    const cookieAlone = await browserCall("/trpc/sessions.detail", { id: otherId }, false);
     expect(cookieAlone === 200, `the cookie alone reads the other session (${cookieAlone})`);
-    const grantAndCookie = await call("/trpc/sessions.detail", { id: otherId }, true);
+    const grantAndCookie = await browserCall("/trpc/sessions.detail", { id: otherId }, true);
     expect(
       grantAndCookie === 404,
       `the grant, with the cookie beside it, finds no other session (${grantAndCookie})`,
     );
-    const projects = await call("/trpc/projects.list", null, true);
+    const malformed = await page.request.post(`${web}/trpc/sessions.detail`, {
+      headers: {
+        origin: webOrigin,
+        "content-type": "application/json",
+        authorization: `Bearer\t${grant}`,
+      },
+      data: JSON.stringify({ json: { id: otherId } }),
+    });
+    expect(
+      malformed.status() === 401,
+      `a malformed grant (a tab) with the cookie beside it reads nothing (${malformed.status()})`,
+    );
+    const projects = await browserCall("/trpc/projects.list", null, true);
     expect(projects === 401, `the grant, cookie beside it, lists no projects (${projects})`);
-    const land = await call("/trpc/landings.land", { id: sessionId }, true);
+    const land = await browserCall("/trpc/landings.land", { id: sessionId }, true);
     expect(land === 401, `the grant, cookie beside it, cannot land (${land})`);
 
     // What the grant reads of the worktree it shares with a sibling, straight from the API: no
