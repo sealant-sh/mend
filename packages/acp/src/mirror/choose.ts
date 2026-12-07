@@ -1,4 +1,4 @@
-import { checkoutOf, checkoutStandingOf } from "@mend/local-git/handoff";
+import { checkoutPlaceOf, checkoutStandingOf } from "@mend/local-git/checkout-read";
 import { Effect, FileSystem, Path, type Scope } from "effect";
 
 import type { ChatOnlyReason } from "./report.ts";
@@ -45,12 +45,6 @@ export type FolderChoice =
 
 const chatOnly = (reason: ChatOnlyReason | null): FolderChoice => ({ _tag: "ChatOnly", reason });
 
-/** The words git gave for a folder that is no checkout, without the handoff's advice. */
-const checkoutWords = (message: string): string =>
-  message
-    .replace(/ · run mend handoff in one · nothing was created$/, "")
-    .replace(/ · nothing was created$/, "");
-
 export const chooseFolder = (
   attachment: MirrorAttachment,
   options: { readonly enabled: boolean; readonly stamp: string },
@@ -66,16 +60,15 @@ export const chooseFolder = (
     const paths = yield* Path.Path;
     const source = yield* MirrorSource;
 
-    const found = yield* Effect.sync(() => checkoutOf(attachment.cwd));
-    if (found._tag !== "checkout")
-      return chatOnly({
-        _tag: "NotACheckout",
-        words:
-          found._tag === "refused"
-            ? checkoutWords(found.message)
-            : "Reading the folder was interrupted.",
-      });
-    const { top, gitDir } = found.checkout;
+    // Git runs as its own process and is awaited: nothing here holds up reading the protocol.
+    const found = yield* Effect.tryPromise({
+      try: (signal) => checkoutPlaceOf(attachment.cwd, signal),
+      catch: (cause) =>
+        ({ _tag: "not-a-checkout", words: `git could not run · ${String(cause)}` }) as const,
+    }).pipe(Effect.catch((refusal) => Effect.succeed(refusal)));
+    if (found._tag !== "checkout") return chatOnly({ _tag: "NotACheckout", words: found.words });
+    // Paths are the checkout's, from its top: the tool may have opened a folder inside it.
+    const { top, gitDir } = found;
     const dir = stateDirOf(paths, gitDir);
 
     const busy = yield* holdLock(dir).pipe(
@@ -127,15 +120,12 @@ export const chooseFolder = (
       if (baseSha._tag === "Gone") return chatOnly({ _tag: "WorktreeGone" });
       if (baseSha._tag === "Unavailable")
         return chatOnly({ _tag: "Unreadable", words: baseSha.message });
-      const standing = yield* Effect.sync(() => checkoutStandingOf(top));
-      if (standing._tag !== "standing")
-        return chatOnly({
-          _tag: "NotACheckout",
-          words:
-            standing._tag === "refused"
-              ? checkoutWords(standing.message)
-              : "Reading the folder was interrupted.",
-        });
+      const standing = yield* Effect.tryPromise({
+        try: (signal) => checkoutStandingOf(top, signal),
+        catch: (cause) =>
+          ({ _tag: "refused", words: `git could not run · ${String(cause)}` }) as const,
+      }).pipe(Effect.catch((refusal) => Effect.succeed(refusal)));
+      if ("_tag" in standing) return chatOnly({ _tag: "NotACheckout", words: standing.words });
       if (!standing.clean || standing.head !== baseSha.sha)
         return chatOnly({
           _tag: "FolderMismatch",

@@ -75,11 +75,13 @@ export const blobOfLocal = (
     if (entry._tag === "Link") return linkBlobIdOf(algorithm, entry.target);
     if (entry._tag !== "File") return null;
     const fs = yield* FileSystem.FileSystem;
-    // Read it whole and hash what was read: a file that changes under the read hashes to
-    // something no listing names, which counts as the person's and is kept.
-    const bytes = yield* fs.readFile(absolute);
-    const hasher = blobHasher(algorithm, bytes.byteLength);
-    hasher.update(bytes);
+    // Streamed a chunk at a time, so a large file never holds up the event loop. The header names
+    // the size `stat` gave; a file that changes under the read hashes to something no listing
+    // names, which counts as the person's and is kept.
+    const hasher = blobHasher(algorithm, entry.size);
+    yield* fs
+      .stream(absolute)
+      .pipe(Stream.runForEach((chunk) => Effect.sync(() => hasher.update(chunk))));
     return hasher.digest();
   });
 
@@ -231,7 +233,7 @@ export const renameOver = (
           const entry = yield* entryAt(from);
           if (entry._tag === "Link") yield* fs.symlink(entry.target, temp);
           else {
-            yield* fs.copyFile(from, temp);
+            yield* copyExclusive(from, temp);
             if (entry._tag === "File") yield* fs.chmod(temp, entry.executable ? 0o755 : 0o644);
           }
           yield* fs.rename(temp, to);
@@ -240,6 +242,22 @@ export const renameOver = (
     );
     yield* fs.remove(from, { force: true });
   });
+
+/**
+ * Copies a file to a new name that nothing else holds (`wx`, mode 0600), streamed. Effect's
+ * `copyFile` would overwrite whatever was at `to`.
+ */
+export const copyExclusive = (
+  from: string,
+  to: string,
+): Effect.Effect<void, PlatformError.PlatformError, FileSystem.FileSystem> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const file = yield* fs.open(to, { flag: "wx", mode: 0o600 });
+      yield* fs.stream(from).pipe(Stream.runForEach((chunk) => file.writeAll(chunk)));
+    }),
+  );
 
 /** The outcome of writing downloaded bytes. */
 export type Download = { readonly _tag: "Written" } | { readonly _tag: "Mismatch" };

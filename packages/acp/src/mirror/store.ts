@@ -12,7 +12,7 @@ import {
 } from "effect";
 
 import { pathKeyOf } from "./blob-id.ts";
-import { entryAt, renameOver, tempNameIn } from "./disk.ts";
+import { copyExclusive, entryAt, renameOver, tempNameIn } from "./disk.ts";
 import {
   JournalLineJson,
   type MirrorState,
@@ -78,7 +78,7 @@ export const holdLock = (
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     const mine = Schema.encodeSync(LockHolder)({ pid: process.pid, host: hostname() });
-    const take = fs.writeFileString(dir.lock, mine, { flag: "wx" });
+    const take = fs.writeFileString(dir.lock, mine, { flag: "wx", mode: 0o600 });
     const acquire = take.pipe(
       Effect.catchIf(
         (error) => error.reason._tag === "AlreadyExists",
@@ -105,7 +105,7 @@ export const holdLock = (
       ),
     );
     yield* fs
-      .makeDirectory(dir.root, { recursive: true })
+      .makeDirectory(dir.root, { recursive: true, mode: 0o700 })
       .pipe(
         Effect.catchTag("PlatformError", (error) =>
           Effect.fail(new MirrorBusy({ holder: `no lock could be taken: ${error.message}` })),
@@ -129,7 +129,7 @@ const writeAtomically = (
     const fs = yield* FileSystem.FileSystem;
     const paths = yield* Path.Path;
     const temp = tempNameIn(paths, dir.tmp);
-    yield* fs.writeFileString(temp, text, { flag: "wx" });
+    yield* fs.writeFileString(temp, text, { flag: "wx", mode: 0o600 });
     yield* fs.rename(temp, target);
   });
 
@@ -140,8 +140,8 @@ export const prepareStateDir = (
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
     yield* fs.remove(dir.tmp, { recursive: true, force: true });
-    yield* fs.makeDirectory(dir.tmp, { recursive: true });
-    yield* fs.makeDirectory(dir.originals, { recursive: true });
+    yield* fs.makeDirectory(dir.tmp, { recursive: true, mode: 0o700 });
+    yield* fs.makeDirectory(dir.originals, { recursive: true, mode: 0o700 });
   });
 
 /** What `mirror.json` held: a state, nothing, or something unreadable that was moved aside. */
@@ -192,12 +192,12 @@ export const retireState = (
     const fs = yield* FileSystem.FileSystem;
     const paths = yield* Path.Path;
     const aside = paths.join(dir.root, "previous", stamp);
-    yield* fs.makeDirectory(aside, { recursive: true });
+    yield* fs.makeDirectory(aside, { recursive: true, mode: 0o700 });
     for (const name of ["mirror.json", "journal.jsonl", "originals"]) {
       const from = paths.join(dir.root, name);
       if (yield* fs.exists(from)) yield* fs.rename(from, paths.join(aside, name));
     }
-    yield* fs.makeDirectory(dir.originals, { recursive: true });
+    yield* fs.makeDirectory(dir.originals, { recursive: true, mode: 0o700 });
   });
 
 /** The originals on disk, by path. */
@@ -252,7 +252,7 @@ export const saveOriginal = (
     const files = originalFiles(paths, dir, path);
     if (entry._tag === "File") {
       const temp = tempNameIn(paths, dir.tmp);
-      yield* fs.copyFile(absolute, temp);
+      yield* copyExclusive(absolute, temp);
       yield* fs.rename(temp, files.bytes);
     }
     const record: OriginalRecord = { path, entry };
@@ -312,9 +312,8 @@ export const appendJournal = (
     yield* fs.writeFileString(
       dir.journal,
       `${Schema.encodeSync(JournalLineJson)({ path, entry })}\n`,
-      {
-        flag: "a",
-      },
+      // Made 0600 the first time; appended to after.
+      { flag: "a", mode: 0o600 },
     );
   });
 
@@ -338,7 +337,8 @@ export const ignoresCase = (
     const paths = yield* Path.Path;
     const name = `case-probe-${process.pid}-Ab`;
     const probe = paths.join(dir.tmp, name);
-    yield* fs.writeFileString(probe, "", { flag: "w" });
+    yield* fs.remove(probe, { force: true });
+    yield* fs.writeFileString(probe, "", { flag: "wx", mode: 0o600 });
     const other = yield* entryAt(paths.join(dir.tmp, name.toLowerCase()));
     yield* fs.remove(probe, { force: true });
     return other._tag !== "Absent";
@@ -355,7 +355,7 @@ export const keepAside = (
     const fs = yield* FileSystem.FileSystem;
     const paths = yield* Path.Path;
     const target = paths.join(dir.kept, stamp, path);
-    yield* fs.makeDirectory(paths.dirname(target), { recursive: true });
+    yield* fs.makeDirectory(paths.dirname(target), { recursive: true, mode: 0o700 });
     yield* renameOver(absolute, target);
     return target;
   });

@@ -5,6 +5,7 @@ import type { BlobAlgorithm } from "./blob-id.ts";
 import {
   blobOfLocal,
   checkParents,
+  copyExclusive,
   download,
   entryAt,
   type LocalEntry,
@@ -314,7 +315,7 @@ export const runPass = (
         if (target._tag === "File" && temp === null) {
           if (work.restore !== null) {
             temp = tempNameIn(paths, dir.tmp);
-            yield* fs.copyFile(originalBytesOf(paths, dir, path), temp);
+            yield* copyExclusive(originalBytesOf(paths, dir, path), temp);
           } else if (!(local._tag === "File" && localBlob === target.blob)) {
             const fetched = yield* fetchBytes(work, target.blob, work.listed?.size ?? 0);
             if (fetched._tag === "Skip") {
@@ -410,7 +411,10 @@ export const runPass = (
       Effect.ensuring(
         fs
           .remove(dir.tmp, { recursive: true, force: true })
-          .pipe(Effect.andThen(fs.makeDirectory(dir.tmp, { recursive: true })), Effect.ignore),
+          .pipe(
+            Effect.andThen(fs.makeDirectory(dir.tmp, { recursive: true, mode: 0o700 })),
+            Effect.ignore,
+          ),
       ),
     );
     yield* saveState(dir, stateNow(true));

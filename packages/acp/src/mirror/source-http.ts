@@ -2,6 +2,7 @@ import { makeMendApiClient, type MendApiClient } from "@mend/api-contracts";
 import { MendEvent } from "@mend/api-contracts/events";
 import { SseConnectionError, type SseOpened, sseStream } from "@mend/api-contracts/sse";
 import { WorktreeId } from "@mend/domain";
+import { redactUrlCredentials } from "@mend/domain/workbench";
 import {
   Duration,
   Effect,
@@ -66,15 +67,17 @@ const messageOf = (error: unknown): string =>
     ? error.message
     : String(error);
 
+/** Every message names the server without its credentials, and so does any URL in an error. */
 const unavailable = (operation: string, server: string) => (error: unknown) =>
   new SourceUnavailable({
     operation,
-    message:
+    message: redactUrlCredentials(
       tagOf(error) === "HttpClientError"
         ? `Mend at ${server} did not answer`
         : tagOf(error) === "Unauthorized"
           ? "Mend did not accept this login"
           : messageOf(error),
+    ),
   });
 
 const ErrorBody = Schema.Struct({ _tag: Schema.String });
@@ -100,7 +103,7 @@ const rawRefusal = (
       message:
         response.status === 401
           ? "Mend did not accept this login"
-          : `Mend at ${server} answered a file read with ${response.status}`,
+          : redactUrlCredentials(`Mend at ${server} answered a file read with ${response.status}`),
     });
   });
 
@@ -218,7 +221,8 @@ export const makeHttpMirrorSource = (input: HttpSourceInput): MirrorSourceShape 
   );
 
   return {
-    server: Effect.map(input.signIn, (signedIn) => signedIn.server),
+    // As `mirror.json` keeps it: never with credentials in it.
+    server: Effect.map(input.signIn, (signedIn) => redactUrlCredentials(signedIn.server)),
     changedFiles,
     raw,
     baseSha,

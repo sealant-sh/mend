@@ -65,6 +65,21 @@ describe("mirror.json", () => {
   );
 });
 
+const modeOf = (file: string) => fs.statSync(file).mode & 0o777;
+
+describe("the state folder", () => {
+  it.effect("is the person's alone: folders 0700, files 0600", () =>
+    Effect.gen(function* () {
+      const dir = stateDirOf(yield* Path.Path, yield* tempGitDir);
+      yield* holdLock(dir);
+      yield* prepareStateDir(dir);
+      yield* saveState(dir, STATE);
+      expect([dir.root, dir.tmp, dir.originals].map(modeOf)).toEqual([0o700, 0o700, 0o700]);
+      expect([dir.lock, dir.mirrorJson].map(modeOf)).toEqual([0o600, 0o600]);
+    }).pipe(Effect.provide(NodeFiles)),
+  );
+});
+
 describe("the folder's lock", () => {
   it.effect("lets one copy hold it, refuses a second, and frees it when the first ends", () =>
     Effect.gen(function* () {

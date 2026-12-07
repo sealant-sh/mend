@@ -9,10 +9,19 @@
 // <checkout> is a git clone of a project adopted into Mend (its origin fetched). The command is
 // `<mend> acp --with <harness> --client verify`; MEND_URL and MEND_TOKEN pass through as they are.
 // `--project` passes on to `mend acp` when more than one adopted project has the checkout's origin.
-// Steps: initialize, new, prompt (an edit and a command, each approved), cancel (a long command
-// stopped mid-turn), exit (stdin closed), load (a new process replays the session), list.
+// Steps: initialize, new, prompt (an edit and a command, each approved), the live copy of the
+// session's files (how long the edit takes to land in <checkout>; a local edit kept aside), cancel
+// (a long command stopped mid-turn), exit (stdin closed), a process killed mid-turn whose write
+// still lands once the session is loaded again, load (a new process replays the session), list.
 import { spawn } from "node:child_process";
-import { appendFileSync, mkdirSync, writeFileSync } from "node:fs";
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  writeFileSync,
+} from "node:fs";
 import { join } from "node:path";
 
 const argv = process.argv.slice(2);
@@ -41,6 +50,9 @@ const observe = (step, ok, seen) => {
   if (!ok) failed = true;
   process.stdout.write(`${ok ? "seen" : "NOT SEEN"} · ${step} · ${JSON.stringify(seen)}\n`);
 };
+
+/** When each message from the agent arrived, for latency. */
+const arrivals = new WeakMap();
 
 /** One `mend acp` process and the JSON-RPC both ways. */
 const start = (label) => {
@@ -83,6 +95,7 @@ const start = (label) => {
         continue;
       }
       log("agent", message);
+      arrivals.set(message, Date.now());
       if ("id" in message && !("method" in message) && waiting.has(message.id)) {
         waiting.get(message.id)(message);
         waiting.delete(message.id);
@@ -139,6 +152,48 @@ const collect = async (agent, answer, approve) => {
   stop();
   return { result, seen };
 };
+
+// ─── The live copy: the checkout as the tool sees it ────────────────────────────
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const local = (path) => {
+  try {
+    return readFileSync(join(cwd, path), "utf8");
+  } catch {
+    return null;
+  }
+};
+/** Polls every 100 ms until `check` holds; the time it first held, or null after `ms`. */
+const waitFor = async (check, ms) => {
+  const until = Date.now() + ms;
+  while (Date.now() < until) {
+    if (check()) return Date.now();
+    await sleep(100);
+  }
+  return null;
+};
+/** When each tool call of a turn completed, as the stream said, in ms. */
+const completions = (messages) =>
+  updatesOf(messages)
+    .filter((update) => update.status === "completed" && typeof update.toolCallId === "string")
+    .map((update) => update.toolCallId);
+const keptFiles = () => {
+  const root = join(cwd, ".git", "mend", "kept");
+  if (!existsSync(root)) return [];
+  return readdirSync(root, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => join(entry.parentPath, entry.name));
+};
+/** Every message the agent sent so far, from the transcript. */
+const transcriptMessages = () =>
+  readFileSync(transcript, "utf8")
+    .split("\n")
+    .filter((line) => line !== "")
+    .map((line) => JSON.parse(line))
+    .filter((entry) => entry.from === "agent")
+    .map((entry) => entry.message);
+const copyReports = (messages) =>
+  updatesOf(messages).filter((update) => String(update.toolCallId ?? "").startsWith("mend-copy:"));
 
 // ─── A thread's life ────────────────────────────────────────────────────────────
 
@@ -256,6 +311,72 @@ observe("first prompt ends end_turn", prompted.result.result?.stopReason === "en
   said: said.slice(0, 400),
 });
 
+// The copy: the edit lands in the checkout, a few seconds after the turn's last write settled.
+const lastWrite = Math.max(
+  ...prompted.seen
+    .filter(
+      (message) =>
+        message.method === "session/update" &&
+        message.params.update.status === "completed" &&
+        message.params.update.sessionUpdate !== undefined,
+    )
+    .map((message) => arrivals.get(message) ?? 0),
+  promptStarted,
+);
+const landed = await waitFor(() => local("acp-proof.txt")?.trim() === "hello from acp", 30_000);
+const leftNothing = await waitFor(() => local("approval-check.txt") === null, 10_000);
+observe(
+  "copy: the session's new file lands in the checkout within 5 s of its writes settling",
+  landed !== null && landed - lastWrite <= 5_000,
+  {
+    millisecondsAfterLastWrite: landed === null ? null : landed - lastWrite,
+    millisecondsAfterPromptStart: landed === null ? null : landed - promptStarted,
+    approvalCheckAbsent: leftNothing !== null,
+    completedToolCalls: completions(prompted.seen).length,
+  },
+);
+
+// The copy: a file the person edited is kept aside before the session's version lands.
+writeFileSync(join(cwd, "acp-proof.txt"), "my local line\n");
+const keptBefore = keptFiles().length;
+const edited = await collect(
+  first,
+  first.request("session/prompt", {
+    sessionId,
+    prompt: [
+      {
+        type: "text",
+        text: "Use your apply_patch tool, not the shell, to replace the only line of acp-proof.txt with: changed by the session. Reply with the single word done.",
+      },
+    ],
+  }),
+  "allow_once",
+);
+const replaced = await waitFor(
+  () => local("acp-proof.txt")?.trim() === "changed by the session",
+  30_000,
+);
+const kept = keptFiles().slice(keptBefore);
+const keptReport = await waitFor(
+  () =>
+    copyReports(edited.seen).length > 0 ||
+    copyReports(transcriptMessages()).some((update) =>
+      String(update.title).includes("acp-proof.txt"),
+    ),
+  5_000,
+);
+observe(
+  "copy: a local edit is kept aside, and the thread says so, before the session's version lands",
+  replaced !== null &&
+    kept.some((path) => readFileSync(path, "utf8") === "my local line\n") &&
+    keptReport !== null,
+  {
+    kept: kept.map((path) => path.slice(cwd.length + 1)),
+    reports: copyReports(transcriptMessages()).map((update) => update.title),
+    answer: edited.result.result ?? edited.result.error,
+  },
+);
+
 // Stop mid-turn: the answer comes within 3 seconds of the cancel.
 let cancelledAt = 0;
 const cancelling = collect(
@@ -305,6 +426,40 @@ observe("stdin closed: mend acp exits 0", firstExit.code === 0, {
   stderr: first.stderr().slice(-400),
 });
 
+// Killed mid-turn: the session writes after the process is gone, and the folder catches up once the
+// session is loaded again (the lock the dead process left is taken over).
+const killed = start("killed");
+await killed.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+await collect(killed, killed.request("session/load", { sessionId, cwd, mcpServers: [] }));
+const killing = collect(
+  killed,
+  killed.request("session/prompt", {
+    sessionId,
+    prompt: [
+      {
+        type: "text",
+        text: "Run exactly this shell command and nothing else: sh -c 'sleep 20; printf late > late-proof.txt'. Then reply with the single word done.",
+      },
+    ],
+  }),
+  "allow_once",
+);
+await waitFor(() => false, 0);
+const commandSeen = await new Promise((resolve) => {
+  const stopKilling = killed.listen((message) => {
+    const update = message.method === "session/update" ? message.params.update : undefined;
+    if (update?.sessionUpdate === "tool_call" && update.kind === "execute") {
+      stopKilling();
+      resolve(true);
+    }
+  });
+  setTimeout(() => resolve(false), 120_000);
+});
+killed.child.kill("SIGKILL");
+await killed.exited;
+void killing;
+observe("killed: mend acp killed while the turn runs a command", commandSeen === true, {});
+
 // A new process loads the session: the conversation replays before the answer.
 const second = start("second");
 await second.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
@@ -327,6 +482,13 @@ observe(
     updates: replay.length,
     kinds: [...new Set(replay.map((update) => update.sessionUpdate))],
   },
+);
+
+const lateLanded = await waitFor(() => local("late-proof.txt") === "late", 60_000);
+observe(
+  "copy: after the kill, the session's later write lands once the session is loaded again",
+  lateLanded !== null,
+  { seconds: lateLanded === null ? null : Math.round((lateLanded - Date.now()) / 1000) },
 );
 
 const listed = await second.request("session/list", {});

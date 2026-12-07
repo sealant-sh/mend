@@ -56,15 +56,17 @@ const FolderAsIs: Layer.Layer<FolderHandoff, never, MendApi> = Layer.effect(
 );
 
 const Wired = Layer.mergeAll(AcpAgent.layerNoDeps, LiveCopyLayerNoDeps).pipe(
-  Layer.provideMerge(Mirror.layer),
-  Layer.provideMerge(MirrorReports.layer),
-  Layer.provideMerge(Bridges.layerNoDeps),
-  Layer.provideMerge(Layer.mergeAll(AcpWire.layer, FolderAsIs, Registry.layer)),
-  Layer.provideMerge(layerMendMemory),
+  Layer.provide(Mirror.layer),
+  Layer.provide(MirrorReports.layer),
+  // One set of bridges for the agent, the copy and its reports.
+  Layer.provide(Bridges.layerNoDeps),
+  Layer.provide(Layer.mergeAll(AcpWire.layer, FolderAsIs, Registry.layer)),
+  Layer.provide(layerMendMemory),
+  // The test drives the client and the copy's Mend, so those two stay in its context.
   Layer.provideMerge(layerTestClient),
   // The memory Mend of SLNT-1594 hands off into `worktree-1`; the copy's reads serve that one.
   Layer.provideMerge(layerMemory({ start: START, worktreeId: "worktree-1" })),
-  Layer.provideMerge(
+  Layer.provide(
     Layer.mergeAll(
       Layer.succeed(
         AcpSettings,

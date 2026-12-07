@@ -39,6 +39,7 @@ const reportsMemory: Layer.Layer<MirrorReports | SaidReports> = Layer.effectCont
 /** The copy over a memory Mend whose worktree starts from `START` at `baseSha`. */
 const mirrorOver = (options: { readonly baseSha?: string; readonly enabled?: boolean } = {}) =>
   Mirror.layer.pipe(
+    // The tests drive the memory Mend and read what was said, so those stay in their context.
     Layer.provideMerge(
       Layer.mergeAll(
         layerMemory({
@@ -47,6 +48,10 @@ const mirrorOver = (options: { readonly baseSha?: string; readonly enabled?: boo
           ...(options.baseSha === undefined ? {} : { baseSha: options.baseSha }),
         }),
         reportsMemory,
+      ),
+    ),
+    Layer.provide(
+      Layer.mergeAll(
         NodeFiles,
         Layer.succeed(
           AcpSettings,
@@ -167,6 +172,19 @@ describe("the live copy follows a session", () => {
 });
 
 describe("which folders get a copy", () => {
+  it.live("copies under the checkout's top when the tool opened a folder inside it", () =>
+    Effect.gen(function* () {
+      const checkout = yield* makeCheckout(START);
+      const mirror = yield* Mirror;
+      const mend = yield* MemoryMend;
+      yield* mirror.handle(attached(path.join(checkout.top, "src")));
+      yield* mend.capture(SESSION);
+      yield* eventually(() => expect(folderTree(checkout.top)).toEqual(expectedTree(SESSION)));
+      expect(fs.existsSync(path.join(checkout.top, "src", "NEW.md"))).toBe(false);
+      expect(fs.existsSync(path.join(checkout.gitDir, "mend", "mirror.json"))).toBe(true);
+    }).pipe(Effect.provide(mirrorOver())),
+  );
+
   it.live("a loaded session in a clean checkout of its base copies from the base", () =>
     Effect.gen(function* () {
       const checkout = yield* makeCheckout(START);
