@@ -14,6 +14,7 @@ import {
   personalNodeTurnRefusal,
   Project,
   Session,
+  SessionProcess,
   sessionComputeLine,
   STANDARD_ACCESS_POLICY_RULES,
 } from "@mend/domain/workbench";
@@ -340,6 +341,8 @@ const makePlacementLayer = (input: {
           sessionRuntimes: null,
           sessionEndpoint: { listen: "127.0.0.1:3106", url: "https://session.mend.example.com" },
         }),
+        // Isolated `Layer.fresh` prevents this mock `CaptureRuntime.layer` from colliding with
+        // `withPreparedEngineEffect`'s memoized `CaptureRuntime.layer` identity in engine tests (A14).
         Layer.fresh(CaptureRuntime.layer).pipe(
           Layer.provide(
             Layer.mergeAll(
@@ -873,6 +876,225 @@ describe("SessionEngine compute placement and personal node boundaries", () => {
                   }),
               },
             ),
+            computePlacement: placementLayer,
+          },
+        );
+      }),
+  );
+
+  it.effect(
+    "carries callerUserId through conversation resume and refuses teammate resume on owner's personal paired PC",
+    () =>
+      Effect.gen(function* () {
+        const created: Array<CreateOptions> = [];
+        const node = makeNode({
+          id: "node-1",
+          ownerUserId: "user-fixture",
+          organizationId: OrganizationId.make("org-test"),
+          name: "owner-pc",
+        });
+        const placementLayer = makePlacementLayer({
+          nodes: [node],
+          preference: new ComputePlacementPreference({
+            target: { kind: "node", nodeId: "node-1", fallbackToServer: false },
+            updatedAt: new Date("2026-12-07T00:00:00Z"),
+          }),
+        });
+
+        yield* withPreparedEngineEffect(
+          (world, tmp) => setup(tmp, world),
+          (world, _tmp, project) =>
+            Effect.gen(function* () {
+              const engine = yield* engineServices;
+              const session = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+                requestedPlacement: { kind: "node", nodeId: "node-1", fallbackToServer: false },
+              });
+              // Mark as a settled conversation (fresh resume path).
+              const row = world.sessions.get(session.id);
+              if (row !== undefined) {
+                world.sessions.set(
+                  session.id,
+                  new Session({
+                    ...row,
+                    mode: "conversation",
+                    status: "stopped",
+                    settledAt: new Date("2026-12-07T00:00:00Z"),
+                  }),
+                );
+              }
+
+              // Teammate calling conversation resume is refused (callerUserId is NOT dropped).
+              const teammateFreshResume = yield* engine.launches
+                .resumeSession(session.id, null, true, "teammate-bob")
+                .pipe(Effect.exit);
+              expect(Exit.isFailure(teammateFreshResume)).toBe(true);
+              expect(created.length).toBe(0);
+
+              // Owner calling resume succeeds on their paired PC.
+              yield* engine.launches.resumeSession(session.id, null, true, "user-fixture");
+              expect(created.length).toBe(1);
+              expect(created[0]?.nodeId).toBe("node-1");
+
+              // Mark agent ended while workspace stays retained, then teammate tries retained resume:
+              // refused because retained-executor-prep checks callerUserId against executorNodeId!
+              for (const [procId, proc] of world.processes.entries()) {
+                if (proc.sessionId === session.id) {
+                  world.processes.set(
+                    procId,
+                    new SessionProcess({
+                      ...proc,
+                      status: "exited",
+                    }),
+                  );
+                }
+              }
+              const liveRow = world.sessions.get(session.id);
+              if (liveRow !== undefined) {
+                world.sessions.set(
+                  session.id,
+                  new Session({
+                    ...liveRow,
+                    status: "stopped",
+                    settledAt: new Date("2026-12-07T00:01:00Z"),
+                  }),
+                );
+              }
+              const teammateRetainedResume = yield* engine.launches
+                .resumeSession(session.id, null, false, "teammate-bob")
+                .pipe(Effect.exit);
+              expect(Exit.isFailure(teammateRetainedResume)).toBe(true);
+            }),
+          {
+            captured: makeMemoryCaptureStore(),
+            protocolHostLayer: recordingProtocolHostLayer([], []),
+            sealantLayer: sealantLaunchLayer(created),
+            computePlacement: placementLayer,
+          },
+        );
+      }),
+  );
+
+  it.effect(
+    "refuses joining a live worktree when the session's explicit placement is incompatible with the holder",
+    () =>
+      Effect.gen(function* () {
+        const created: Array<CreateOptions> = [];
+        const node = makeNode({
+          id: "node-1",
+          ownerUserId: "user-fixture",
+          organizationId: OrganizationId.make("org-test"),
+          name: "owner-pc",
+        });
+        const placementLayer = makePlacementLayer({
+          nodes: [node],
+        });
+
+        yield* withPreparedEngineEffect(
+          (world, tmp) => setup(tmp, world),
+          (_world, _tmp, project) =>
+            Effect.gen(function* () {
+              const engine = yield* engineServices;
+              // 1. Holder running on paired PC (host-vm)
+              const pcHolder = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+                requestedPlacement: {
+                  kind: "node",
+                  nodeId: "node-1",
+                  runtime: "host-vm",
+                  fallbackToServer: false,
+                },
+              });
+              yield* engine.launches.launchProtocol(
+                pcHolder.id,
+                { mode: "protocol" },
+                "user-fixture",
+              );
+
+              // Explicit `server` session joining a worktree held on a paired PC -> refused!
+              const serverJoin = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "local", worktreeId: pcHolder.worktreeId },
+                requestedPlacement: { kind: "server" },
+              });
+              const serverJoinExit = yield* engine.launches
+                .launchProtocol(serverJoin.id, { mode: "protocol" }, "user-fixture")
+                .pipe(Effect.exit);
+              expect(Exit.isFailure(serverJoinExit)).toBe(true);
+
+              // Explicit `docker` runtime joining a worktree held on `host-vm` -> refused!
+              const wrongRuntimeJoin = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "local", worktreeId: pcHolder.worktreeId },
+                requestedPlacement: {
+                  kind: "node",
+                  nodeId: "node-1",
+                  runtime: "docker",
+                  fallbackToServer: false,
+                },
+              });
+              const wrongRuntimeExit = yield* engine.launches
+                .launchProtocol(wrongRuntimeJoin.id, { mode: "protocol" }, "user-fixture")
+                .pipe(Effect.exit);
+              expect(Exit.isFailure(wrongRuntimeExit)).toBe(true);
+
+              // 2. Holder running on server
+              const serverHolder = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+                requestedPlacement: { kind: "server" },
+              });
+              yield* engine.launches.launchProtocol(
+                serverHolder.id,
+                { mode: "protocol" },
+                "user-fixture",
+              );
+
+              // Node-pinned session with fallbackToServer: false joining server holder -> refused!
+              const strictNodeJoin = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "local", worktreeId: serverHolder.worktreeId },
+                requestedPlacement: {
+                  kind: "node",
+                  nodeId: "node-1",
+                  fallbackToServer: false,
+                },
+              });
+              const strictNodeExit = yield* engine.launches
+                .launchProtocol(strictNodeJoin.id, { mode: "protocol" }, "user-fixture")
+                .pipe(Effect.exit);
+              expect(Exit.isFailure(strictNodeExit)).toBe(true);
+            }),
+          {
+            captured: makeMemoryCaptureStore(),
+            protocolHostLayer: recordingProtocolHostLayer([], []),
+            sealantLayer: sealantLaunchLayer(created),
             computePlacement: placementLayer,
           },
         );

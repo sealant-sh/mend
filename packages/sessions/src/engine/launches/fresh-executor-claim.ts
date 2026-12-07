@@ -1,6 +1,11 @@
 import { SessionsRepo, HotWorkspacesRepo } from "@mend/db";
 import { SessionId, SealantWorkspaceId } from "@mend/domain";
-import { personalNodeTurnRefusal, type HarnessLayout, type Session } from "@mend/domain/workbench";
+import {
+  personalNodeTurnRefusal,
+  type ComputePlacementTarget,
+  type HarnessLayout,
+  type Session,
+} from "@mend/domain/workbench";
 import type { HotWorkspace } from "@mend/domain/workbench";
 import { forkSealantBackground } from "@mend/sealant";
 import { Effect, Duration, Clock, Context, Layer, type Scope } from "effect";
@@ -16,6 +21,7 @@ import { WorktreeLeases } from "../capture/worktree-leases.ts";
 import { ProcessWatch } from "../drains/process-watch.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
+import { type ResolvedComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LinkedProjects } from "../provisioning/linked-projects.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
@@ -33,6 +39,51 @@ import {
 } from "./fresh-launch-state.ts";
 import { savedConversationArgv } from "./launch-plan.ts";
 import { RetainedLaunches } from "./retained-launch.ts";
+
+/**
+ * Verify that joining `holder`'s already-running executor satisfies this session's requested
+ * compute placement (ADR 0030): an explicit `server` request cannot silently join a paired PC,
+ * and a node-pinned request cannot silently join the server (when fallback is off) or a different
+ * node/runtime.
+ */
+const joinPlacementRefusal = (
+  requested: ComputePlacementTarget | null,
+  resolved: ResolvedComputePlacement,
+  holder: Session,
+): string | null => {
+  const holderLabel = holder.executorNodeName ?? holder.executorNodeId;
+  if (requested?.kind === "server") {
+    if (holder.executorNodeId !== null) {
+      return `This worktree is currently running on ${holderLabel}, while this session requested the server. Stop the active session or let this session use the live worktree.`;
+    }
+    return null;
+  }
+  if (requested?.kind === "node") {
+    if (holder.executorNodeId === null) {
+      if (!requested.fallbackToServer) {
+        return "This worktree is currently running on the server, while this session requires a paired node without server fallback. Stop the active session or allow server fallback.";
+      }
+      return null;
+    }
+    if (holder.executorNodeId !== requested.nodeId) {
+      return `This worktree is currently running on ${holderLabel}, which is not the paired node requested for this session. Stop the active session first.`;
+    }
+    if (requested.runtime !== undefined && holder.executorNodeRuntime !== requested.runtime) {
+      return `This worktree is currently running on ${holderLabel} with ${holder.executorNodeRuntime ?? "an unknown runtime"}, while this session requested ${requested.runtime}. Stop the active session first.`;
+    }
+    return null;
+  }
+  // No explicit per-session override: if placement resolved to a specific paired node, do not
+  // silently attach to a different paired node.
+  if (
+    resolved.kind === "node" &&
+    holder.executorNodeId !== null &&
+    holder.executorNodeId !== resolved.node.nodeId
+  ) {
+    return `This worktree is currently running on ${holderLabel}, while your compute placement targets ${resolved.node.name}. Stop the active session or switch placement.`;
+  }
+  return null;
+};
 
 /** A claimed standby, adopted as the session's executor. */
 export type AdoptedStandby = NonNullable<
@@ -328,7 +379,12 @@ export class FreshExecutorClaims extends Context.Service<
           const senderUserId = admitted.launcherUserId ?? ownerUserId;
           const nodeJoinRefusal =
             personalNodeTurnRefusal(holderSession, senderUserId) ??
-            personalNodeTurnRefusal(holderSession, ownerUserId);
+            personalNodeTurnRefusal(holderSession, ownerUserId) ??
+            joinPlacementRefusal(
+              session.requestedPlacement,
+              admitted.resolvedPlacement,
+              holderSession,
+            );
           if (nodeJoinRefusal !== null) {
             yield* leaveJoin(joinedId);
             return yield* settleOnFailure(

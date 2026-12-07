@@ -50,7 +50,7 @@ export const DEFAULT_NODE_TRANSPORT_TIMING: NodeTransportTimingConfig = {
   wsPingEveryMs: 15_000,
   wsMaxMissedPings: 2,
   downstreamHighWaterBytes: 1024 * 1024,
-  downstreamMaxBufferedBytes: 4 * 1024 * 1024,
+  downstreamMaxBufferedBytes: 8 * 1024 * 1024,
   downstreamStallTimeoutMs: 30_000,
 };
 
@@ -346,7 +346,10 @@ const awaitDownstreamDrain = (
   timeoutMs: number,
 ): Effect.Effect<"drained" | "stalled"> =>
   Effect.callback<"drained" | "stalled">((resume) => {
-    if (tcp.destroyed || !tcp.writable || tcp.writableLength > maxBufferedBytes) {
+    // Allow at least one legal max-size node frame (+ WS framing overhead) time to drain on a
+    // slow link rather than killing a progressing connection immediately.
+    const hardCap = Math.max(maxBufferedBytes, NODE_WS_MAX_FRAME_BYTES + 1024);
+    if (tcp.destroyed || !tcp.writable || tcp.writableLength > hardCap) {
       resume(Effect.succeed("stalled"));
       return Effect.void;
     }
@@ -375,7 +378,7 @@ const awaitDownstreamDrain = (
     // Node only emits `drain` when a write returned `false`; poll lightly in case `ws.send`
     // buffered below Node's internal highWaterMark while above our proxy high-water mark.
     const checkInterval = setInterval(() => {
-      if (tcp.destroyed || !tcp.writable || tcp.writableLength > maxBufferedBytes) {
+      if (tcp.destroyed || !tcp.writable || tcp.writableLength > hardCap) {
         finish("stalled");
       } else if (tcp.writableLength <= highWaterBytes) {
         finish("drained");
@@ -609,12 +612,18 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
             );
 
             // Ordered FIFO queue from upstream Sealant WS to the client Effect Socket.
+            // `queuedBytes` tracks buffered frame bytes across BOTH `fromUpstream` and
+            // `pendingOverflow` so bursts cannot bypass the byte budget inside the 256-entry FIFO.
             const fromUpstream = yield* Queue.bounded<UpstreamEvent>(UPSTREAM_QUEUE_CAPACITY);
+            const hardQueueBytes = Math.max(
+              timing.downstreamMaxBufferedBytes * 2,
+              NODE_WS_MAX_FRAME_BYTES * 2,
+            );
             let upstreamEnded = false;
             let scopeClosed = false;
             let downstreamBackpressured = false;
             const pendingOverflow: Array<UpstreamEvent> = [];
-            let pendingOverflowBytes = 0;
+            let queuedBytes = 0;
             let pumpingOverflow = false;
             let drainImmediate: ReturnType<typeof setImmediate> | null = null;
             let drainTimeout: ReturnType<typeof setTimeout> | null = null;
@@ -635,6 +644,7 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
                 !scopeClosed &&
                 !downstreamBackpressured &&
                 pendingOverflow.length === 0 &&
+                queuedBytes < timing.downstreamHighWaterBytes &&
                 upstream.readyState === WebSocket.OPEN
               ) {
                 upstream.resume();
@@ -657,7 +667,6 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
                     return;
                   }
                   pendingOverflow.shift();
-                  if (head._tag === "frame") pendingOverflowBytes -= head.bytes;
                 }
                 pumpingOverflow = false;
                 maybeResumeUpstream();
@@ -666,24 +675,35 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
 
             const pushToQueue = (event: UpstreamEvent) => {
               if (scopeClosed) return;
+              if (event._tag === "frame") queuedBytes += event.bytes;
               if (
                 !downstreamBackpressured &&
                 pendingOverflow.length === 0 &&
                 Queue.offerUnsafe(fromUpstream, event)
               ) {
+                if (
+                  queuedBytes >= timing.downstreamHighWaterBytes &&
+                  upstream.readyState === WebSocket.OPEN
+                ) {
+                  upstream.pause();
+                }
+                if (queuedBytes > hardQueueBytes) {
+                  upstreamEnded = true;
+                  upstream.close(1008, "downstream buffer exceeded");
+                  if (tcp !== null && !tcp.destroyed) tcp.destroy();
+                }
                 return;
               }
               pendingOverflow.push(event);
-              if (event._tag === "frame") pendingOverflowBytes += event.bytes;
               if (
                 (pendingOverflow.length >= UPSTREAM_QUEUE_CAPACITY ||
-                  pendingOverflowBytes >= timing.downstreamHighWaterBytes ||
+                  queuedBytes >= timing.downstreamHighWaterBytes ||
                   downstreamBackpressured) &&
                 upstream.readyState === WebSocket.OPEN
               ) {
                 upstream.pause();
               }
-              if (pendingOverflowBytes > timing.downstreamMaxBufferedBytes * 2) {
+              if (queuedBytes > hardQueueBytes) {
                 upstreamEnded = true;
                 upstream.close(1008, "downstream buffer exceeded");
                 if (tcp !== null && !tcp.destroyed) tcp.destroy();
@@ -787,6 +807,8 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
                     );
                     return;
                   }
+                  queuedBytes = Math.max(0, queuedBytes - event.bytes);
+                  maybeResumeUpstream();
                   if (tcp !== null && tcp.writableLength > timing.downstreamHighWaterBytes) {
                     downstreamBackpressured = true;
                     if (upstream.readyState === WebSocket.OPEN) upstream.pause();

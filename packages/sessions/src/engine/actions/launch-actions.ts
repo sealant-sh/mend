@@ -318,6 +318,8 @@ export interface LaunchActionsShape {
     sessionId: SessionId,
     harness: string | null,
     fresh?: boolean,
+    callerUserId?: string | null,
+    deviceId?: string | null,
   ) => Effect.Effect<
     Session,
     | SessionNotFoundError
@@ -546,9 +548,20 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
             oneLaunch(sessionId)(wakeWorkspace(sessionId, options)),
           ),
         ).pipe(withInteractiveSealant),
-      resumeSession: (sessionId, harness, fresh) =>
+      resumeSession: (sessionId, harness, fresh, callerUserId, deviceId) =>
         detached(
-          owned(sessionId)(oneLaunch(sessionId)(resumeSession(sessionId, harness, fresh))),
+          owned(sessionId)(
+            oneLaunch(sessionId)(
+              resumeSession(
+                sessionId,
+                harness,
+                fresh,
+                null,
+                callerUserId ?? null,
+                deviceId ?? null,
+              ),
+            ),
+          ),
         ).pipe(
           Effect.catchTag("SessionBusyError", (error) =>
             Effect.fail(resumeRefusalOf(sessionId, error)),

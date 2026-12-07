@@ -199,6 +199,8 @@ export interface ProtocolLaunchesShape {
     harness: string | null,
     fresh?: boolean,
     switched?: TerminalSwitch | null,
+    callerUserId?: string | null,
+    deviceId?: string | null,
   ) => Effect.Effect<
     Session,
     | SessionNotFoundError
@@ -397,12 +399,14 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
       harness: string | null,
       fresh = false,
       switched: TerminalSwitch | null = null,
+      callerUserId: string | null = null,
+      deviceId: string | null = null,
     ) {
       const forcePty = switched !== null;
       const handedOver = switched?.retainedWorkspace ?? false;
       const requestedPermissionMode = switched?.permissionOverride;
       const session = yield* sessions.byId(sessionId);
-      yield* requireReplacementSender(session, session.ownerUserId).pipe(
+      yield* requireReplacementSender(session, callerUserId ?? session.ownerUserId).pipe(
         Effect.mapError((error) => layoutRefused(error.message)),
       );
 
@@ -464,9 +468,11 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
           sessionId,
           // No permission mode named: the relaunch keeps the one recorded (`launchProtocol`).
           { mode: "protocol" },
-          null,
+          callerUserId,
           null,
           fresh,
+          false,
+          deviceId,
         ).pipe(
           Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
             Effect.fail(
@@ -500,8 +506,14 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
         );
         yield* sessionLifecycle.reopen(sessionId, "running");
         return yield* retainCurrentWorkspace
-          ? launchInRetainedWorkspace(sessionId, agentLaunch(["bash"]))
-          : launchInternal(sessionId, agentLaunch(["bash"], { state: located }));
+          ? launchInRetainedWorkspace(
+              sessionId,
+              agentLaunch(["bash"], { protocolAuthor: callerUserId, deviceId }),
+            )
+          : launchInternal(
+              sessionId,
+              agentLaunch(["bash"], { state: located, protocolAuthor: callerUserId, deviceId }),
+            );
       }
       if (!PROMPTABLE_HARNESSES.has(target)) {
         return yield* new HarnessUnsupportedError({
@@ -615,9 +627,19 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
             agentLaunch(argv, {
               nativeImport,
               resumeId: manifest.harness === target ? manifest.providerSessionId : null,
+              protocolAuthor: callerUserId,
+              deviceId,
             }),
           )
-        : launchInternal(sessionId, agentLaunch(argv, { nativeImport, state: located }));
+        : launchInternal(
+            sessionId,
+            agentLaunch(argv, {
+              nativeImport,
+              state: located,
+              protocolAuthor: callerUserId,
+              deviceId,
+            }),
+          );
     });
 
     return ProtocolLaunches.of({ launchProtocol, resumeSession });

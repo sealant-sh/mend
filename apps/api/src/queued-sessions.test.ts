@@ -103,6 +103,7 @@ const makeProcess = Effect.fn(function* (options: { readonly refuseCreate?: bool
   const started: Started[] = [];
   /** How each launch waits for one of the account's launch slots (`LaunchAnswer.slot`). */
   const slots: Array<string> = [];
+  const deviceIds: Array<string | null> = [];
   const launched = yield* Deferred.make<SessionId>();
   const sessionStart = Layer.effect(
     SessionStart,
@@ -149,6 +150,7 @@ const makeProcess = Effect.fn(function* (options: { readonly refuseCreate?: bool
         launchAs: (_userId, session, launch, answer) =>
           Effect.gen(function* () {
             slots.push(answer?.slot ?? "now");
+            deviceIds.push(answer?.deviceId ?? null);
             const at = started.findIndex((entry) => entry.sessionId === session.id);
             const entry = started[at];
             if (entry !== undefined) started[at] = { ...entry, launch };
@@ -174,7 +176,7 @@ const makeProcess = Effect.fn(function* (options: { readonly refuseCreate?: bool
     run: (effect) => effect.pipe(Effect.provideContext(context)),
     close: () => Scope.close(scope, Exit.void),
   };
-  return { api, started, slots, launched };
+  return { api, started, slots, deviceIds, launched };
 });
 /** One API process's services, and the end of the process. */
 interface ProcessApi {
@@ -187,6 +189,7 @@ interface Process {
   readonly api: ProcessApi;
   readonly started: ReadonlyArray<Started>;
   readonly slots: ReadonlyArray<string>;
+  readonly deviceIds: ReadonlyArray<string | null>;
   readonly launched: Deferred.Deferred<SessionId>;
 }
 
@@ -331,7 +334,7 @@ describe.skipIf(postgres.skip)("sessions started while their project clones, in 
         const adoption = yield* startAdoption(process, "mobile-app");
         const asked = request(adoption.id);
 
-        const waiting = yield* call(process, (queued) => queued.queue(ADA, asked));
+        const waiting = yield* call(process, (queued) => queued.queue(ADA, asked, "dev-laptop-1"));
         expect(waiting).toMatchObject({
           state: "waiting",
           projectName: "mobile-app",
@@ -370,8 +373,9 @@ describe.skipIf(postgres.skip)("sessions started while their project clones, in 
           },
         ]);
         // Started with the sessions queued on the same clone: past the account's launches in flight,
-        // its launch waits for a slot rather than fail.
+        // its launch waits for a slot rather than fail, and preserves the originating deviceId.
         expect(process.slots).toEqual(["when-free"]);
+        expect(process.deviceIds).toEqual(["dev-laptop-1"]);
         // Started, it is a session: not in the list of ones still to start, and not to cancel.
         expect(yield* call(process, (queued) => queued.list(ADA))).toEqual([]);
         expect(yield* failureOf(process, (queued) => queued.cancel(ADA, asked.id))).toMatchObject({

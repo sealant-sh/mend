@@ -907,4 +907,55 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
       },
     );
   });
+
+  it("delivers a legal 4 MiB + 8B frame and burst backpressure cleanly without tripping stall limits", async () => {
+    await withProxyServers(
+      async ({ mendWsUrl }) => {
+        const ws = new WebSocket(`${mendWsUrl}/api/nodes/connect`, [NODE_WS_SUBPROTOCOL], {
+          headers: { authorization: "Bearer slnt_node_valid" },
+          maxPayload: NODE_WS_MAX_FRAME_BYTES,
+        });
+        await new Promise<void>((resolve, reject) => {
+          ws.once("open", () => resolve());
+          ws.once("error", reject);
+        });
+        try {
+          // 1. Send an exact legal max-size frame (4 MiB + 8B) followed by a second frame:
+          //    even with downstreamHighWaterBytes < 4 MiB, the proxy lets the legal frame drain.
+          const maxPayload = Buffer.alloc(NODE_WS_MAX_FRAME_BYTES, 0x5a);
+          const secondPayload = Buffer.from("after-max-frame");
+          const received: Array<Buffer> = [];
+          const bothReceived = new Promise<void>((resolve, reject) => {
+            ws.on("message", (data) => {
+              const buf = Buffer.isBuffer(data)
+                ? data
+                : Array.isArray(data)
+                  ? Buffer.concat(data)
+                  : Buffer.from(data);
+              received.push(buf);
+              if (received.length === 2) resolve();
+            });
+            ws.once("close", (code) =>
+              reject(new Error(`closed early with ${code} after ${received.length} frames`)),
+            );
+          });
+          ws.send(maxPayload, { binary: true });
+          ws.send(secondPayload, { binary: true });
+          await bothReceived;
+          expect(received[0]?.byteLength).toBe(NODE_WS_MAX_FRAME_BYTES);
+          expect(received[1]?.equals(secondPayload)).toBe(true);
+        } finally {
+          ws.close();
+        }
+      },
+      {
+        timing: {
+          // Intentionally lower than a single 4 MiB + 8B frame to verify drain wait succeeds.
+          downstreamHighWaterBytes: 64 * 1024,
+          downstreamMaxBufferedBytes: 4 * 1024 * 1024,
+          downstreamStallTimeoutMs: 5_000,
+        },
+      },
+    );
+  });
 });

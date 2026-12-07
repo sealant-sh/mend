@@ -179,9 +179,26 @@ const handleBlobGet = async (
           resolve();
           return;
         }
-        response.once("drain", resolve);
-        response.once("error", reject);
-        response.once("close", () => reject(new Error("response closed")));
+        const cleanup = () => {
+          response.off("drain", onDrain);
+          response.off("error", onError);
+          response.off("close", onClose);
+        };
+        const onDrain = () => {
+          cleanup();
+          resolve();
+        };
+        const onError = (err: Error) => {
+          cleanup();
+          reject(err);
+        };
+        const onClose = () => {
+          cleanup();
+          reject(new Error("response closed"));
+        };
+        response.once("drain", onDrain);
+        response.once("error", onError);
+        response.once("close", onClose);
       });
     try {
       await writeSlice(firstChunk.success);
