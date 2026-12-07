@@ -12,7 +12,7 @@ export const NODE_EXCHANGE_MAX_BODY_BYTES = 4096;
 export const NODE_IMAGE_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
 
 /** Required WebSocket subprotocol negotiated by `mend node up` and Sealant's `NodeWssHub`. */
-export const NODE_WS_SUBPROTOCOL = "slnt-node-v1";
+export const NODE_WS_SUBPROTOCOL = "sealant.node.v1";
 
 const UPSTREAM_HANDSHAKE_TIMEOUT_MS = 10_000;
 const UPSTREAM_EXCHANGE_TIMEOUT_MS = 15_000;
@@ -39,14 +39,14 @@ export const bearerAuthorizationOf = (header: string | undefined): string | null
   return token.length === 0 ? null : `Bearer ${token}`;
 };
 
-/** Verify that `Sec-WebSocket-Protocol` selects `slnt-node-v1` as the negotiated subprotocol. */
+/** Verify that `Sec-WebSocket-Protocol` selects `sealant.node.v1` as the negotiated subprotocol. */
 export const hasNodeWsSubprotocol = (header: string | undefined): boolean => {
   if (header === undefined) return false;
   const protocols = header
     .split(",")
     .map((entry) => entry.trim())
     .filter((entry) => entry.length > 0);
-  // Node's `ws` selects the first offered protocol by default, so require `slnt-node-v1` first.
+  // Node's `ws` selects the first offered protocol by default, so require `sealant.node.v1` first.
   return protocols[0] === NODE_WS_SUBPROTOCOL;
 };
 
@@ -97,7 +97,7 @@ const dialUpstreamNodeWs = (
         finish({
           ok: false,
           status: 502,
-          message: "Upstream node hub did not negotiate slnt-node-v1",
+          message: "Upstream node hub did not negotiate sealant.node.v1",
         });
         return;
       }
@@ -304,7 +304,7 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
 /**
  * Authenticated WebSocket proxy for `GET /api/nodes/connect` -> Sealant's `/v1/nodes/connect`.
  * Mounted inside `WebSocketRoutes` under `upgradeRequired`. Forwards ONLY the node's
- * `Authorization: Bearer` header and `Sec-WebSocket-Protocol: slnt-node-v1` (NEVER
+ * `Authorization: Bearer` header and `Sec-WebSocket-Protocol: sealant.node.v1` (NEVER
  * `SealantEnv.serviceKey`), preserves close codes (including `4001` revocation and `1012`
  * replacement), and drains queued upstream frames in order before closing.
  */
