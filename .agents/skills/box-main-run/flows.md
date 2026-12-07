@@ -3065,8 +3065,9 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `observations.json` names. Then bb's Stop of a first prompt, three runs in the same clone:
   `... acp-client.mjs --cwd <scratch>/acp --out $E/acp.stop-500 --mend "M" --project <p> --stop-at 500`,
   again with `--stop-at 2000`, with `--stop-on-upload <M's XDG_STATE_HOME>` (the stop lands as the
-  upload starts), with that and `--change-folder`, and with that and `--sigterm-on-upload`. Restore:
-  `M stop <id8>` for every session the runs added that is not settled.
+  upload starts), with that and `--change-folder`, with that and `--sigterm-on-upload`, and with
+  `--stop-at 2000 --resume`. Restore: `M stop <id8>` for every session the runs added that is not
+  settled.
 - **See:** every line `seen`, none `NOT SEEN`, exit `0`: `Starting the Mend session` closed
   `completed`; an `edit` tool call with a location under `<scratch>/acp`; an `execute` tool call; at
   least one `session/request_permission` answered; the first prompt `end_turn`; the cancelled prompt
@@ -3084,7 +3085,7 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   settled, the one the prompt ran in; with `--change-folder`, when the stopped prompt reached Mend,
   one more besides, settled, one `Started from your folder as it is now` report, and the edited file
   read back from the session the turn ran in; with `--sigterm-on-upload`, `mend acp` exits `0` on
-  the SIGTERM, with no SIGKILL.
+  the SIGTERM, with no SIGKILL; with `--resume`, the turn's file lands in the checkout.
 - **Mode:** `scripted`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `packages/acp/`, `packages/local-git/src/checkout-read.ts`,

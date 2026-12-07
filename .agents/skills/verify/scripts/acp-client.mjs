@@ -55,6 +55,9 @@ const stopOnUpload = option("--stop-on-upload");
 const sigtermOnUpload = argv.includes("--sigterm-on-upload");
 const stopAt = stopOnUpload === undefined ? option("--stop-at") : "upload";
 const changeFolder = argv.includes("--change-folder");
+// `--resume`: the next process resumes the stopped prompt's local session (`session/resume`), as
+// bb does, and its prompt writes a file that the live copy must bring into the checkout.
+const resume = argv.includes("--resume");
 const thread = `verify-${randomUUID()}`;
 if (cwd === undefined || out === undefined) {
   process.stderr.write(
@@ -311,13 +314,26 @@ const stopEarly = async (afterMs) => {
 
   const next = start("next");
   await next.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
-  const reopened = await next.request("session/new", { cwd, mcpServers: [] });
-  const nextId = reopened.result?.sessionId;
+  const reopened = resume
+    ? await next.request("session/resume", { sessionId: firstId, cwd, mcpServers: [] })
+    : await next.request("session/new", { cwd, mcpServers: [] });
+  const nextId = resume ? firstId : reopened.result?.sessionId;
+  if (resume)
+    observe("session/resume of the stopped prompt's local session", reopened.error === undefined, {
+      answer: reopened.result ?? reopened.error,
+    });
   const prompted = await collect(
     next,
     next.request("session/prompt", {
       sessionId: nextId,
-      prompt: [{ type: "text", text: "Reply with the single word done." }],
+      prompt: [
+        {
+          type: "text",
+          text: resume
+            ? "Use your apply_patch tool to create a file named acp-resumed.txt whose only line is: resumed. Then reply with the single word done."
+            : "Reply with the single word done.",
+        },
+      ],
     }),
   );
   const updates = updatesOf(prompted.seen);
@@ -336,6 +352,14 @@ const stopEarly = async (afterMs) => {
     ranIn,
     steps: steps.split("\n").slice(-3),
   });
+  if (resume) {
+    // The live copy follows the resumed session: the turn's file lands in the checkout.
+    const endedAt = Date.now();
+    const landed = await waitFor(() => local("acp-resumed.txt") === "resumed\n", 15_000);
+    observe("resume: the live copy brings the turn's file into the checkout", landed !== null, {
+      millisecondsAfterTurnEnded: landed === null ? null : landed - endedAt,
+    });
+  }
   next.child.stdin.end();
   await next.exited;
   if (changeFolder && ranIn !== null) {
