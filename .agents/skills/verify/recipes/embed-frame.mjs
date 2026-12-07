@@ -81,7 +81,7 @@ const serveParent = ({ host = "127.0.0.1", tls = null } = {}) =>
 /** A link's row id, from its path. */
 const embedIdOf = (url) => new URL(url).pathname.slice("/embed/".length);
 
-export default async ({ page, web, capture, note, registerSecret }) => {
+export default async ({ page, web, capture, captureFrame, note, registerSecret }) => {
   const webOrigin = new URL(web).origin;
   const expect = (holds, what) => {
     if (!holds) throw new Error(`not seen: ${what}`);
@@ -160,7 +160,7 @@ export default async ({ page, web, capture, note, registerSecret }) => {
       (await heard()).every((each) => each.origin === webOrigin),
       "every message from Mend's origin alone",
     );
-    await capture("framed-420");
+    await captureFrame("framed-420", "#mend");
     await frame()
       .getByRole("tab", { name: /Preview/ })
       .click();
@@ -168,7 +168,7 @@ export default async ({ page, web, capture, note, registerSecret }) => {
       .getByText(/A preview opens in your browser|This session has no Services yet/)
       .waitFor({ timeout: 30_000 });
     await settle();
-    await capture("preview-420");
+    await captureFrame("preview-420", "#mend");
     await frame()
       .getByRole("tab", { name: /Change/ })
       .click();
@@ -183,12 +183,12 @@ export default async ({ page, web, capture, note, registerSecret }) => {
       document.getElementById("mend").width = "900";
     });
     await settle();
-    await capture("framed-900");
+    await captureFrame("framed-900", "#mend");
     const inner = page.frames().find((each) => each.url().startsWith(`${webOrigin}/embed/`));
     if (inner === undefined) throw new Error("the embed frame is not in the page");
     await inner.evaluate(() => document.documentElement.classList.add("dark"));
     await settle();
-    await capture("framed-900-dark");
+    await captureFrame("framed-900-dark", "#mend");
     await inner.evaluate(() => document.documentElement.classList.remove("dark"));
 
     // A reload of the frame: its address no longer holds the secret, and the link is spent.
@@ -198,12 +198,12 @@ export default async ({ page, web, capture, note, registerSecret }) => {
     await frame().getByText("This link was already used or has expired").waitFor();
     await settle();
     expect(await heardFromMend("mend:embed-expired"), "mend:embed-expired after a reload");
-    await capture("reloaded");
+    await captureFrame("reloaded", "#mend");
     // The same link, secret and all, a second time.
     await openParent();
     await setFrame(first, 420);
     await frame().getByText("This link was already used or has expired").waitFor();
-    await capture("used-again");
+    await captureFrame("used-again", "#mend");
 
     // A fresh link opened in a tab first: refused, no bundle, the link unspent.
     const tabbed = await mint(parent.origin);
@@ -221,7 +221,7 @@ export default async ({ page, web, capture, note, registerSecret }) => {
     await setFrame(tabbed, 420);
     await frame().getByText("Open in Mend").waitFor({ timeout: 60_000 });
     expect(true, "the same link, framed after the tab, opens: it was not spent");
-    await capture("outside-then-framed");
+    await captureFrame("outside-then-framed", "#mend");
 
     // A link for this parent, framed by another origin: the browser refuses it, nothing is spent.
     const elsewhere = await mint(parent.origin);
@@ -244,15 +244,21 @@ export default async ({ page, web, capture, note, registerSecret }) => {
     await openParent();
     await setFrame(`${webOrigin}/embed/${embedIdOf(bare)}`, 420);
     await frame().getByText("This link was already used or has expired").waitFor();
-    await capture("no-link");
+    await captureFrame("no-link", "#mend");
 
-    // A link past its minute.
+    // A link past its minute: its row is no longer live, so the page answers `frame-ancestors
+    // 'none'` and the browser refuses the frame. The tool hears nothing, and asks for another.
     const late = await mint(parent.origin);
     note("waiting 62 s for a link to expire");
     await page.waitForTimeout(62_000);
     await openParent();
     await setFrame(late, 420);
-    await frame().getByText("This link was already used or has expired").waitFor();
+    await page.waitForTimeout(5_000);
+    expect(
+      (await frame().getByText("Open in Mend").count()) === 0,
+      "an expired link's frame shows nothing of the session",
+    );
+    expect(!(await heardFromMend("mend:embed-ready")), "an expired link's tool hears no ready");
     await capture("expired");
 
     // The same site: a parent on localhost beside the stack's localhost. The browser holds the
@@ -286,7 +292,7 @@ export default async ({ page, web, capture, note, registerSecret }) => {
     );
     const grant = headers[0]["authorization"].slice("Bearer ".length);
     await registerSecret("embed-grant", grant);
-    await capture("same-site");
+    await captureFrame("same-site", "#mend");
     // From inside the frame, by hand: the cookie goes along (`credentials: "include"`).
     const sameSiteFrame = page
       .frames()
@@ -331,7 +337,7 @@ export default async ({ page, web, capture, note, registerSecret }) => {
     await frame().getByText("Open in Mend").waitFor({ timeout: 60_000 });
     await settle();
     expect(await heardFromMend("mend:embed-ready"), "the https parent hears mend:embed-ready");
-    await capture("https-parent");
+    await captureFrame("https-parent", "#mend");
 
     // What the organization's audit log says of the frames opened.
     await page.setViewportSize({ width: 1280, height: 900 });

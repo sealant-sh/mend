@@ -11,8 +11,10 @@
 // closes that browser, and --account and --state do not apply: the app holds its own sign-in.
 //
 // --recipe is a module whose default export is
-// `async ({ page, web, capture, note, typeSecret, registerSecret, account }) => {}`:
+// `async ({ page, web, capture, captureFrame, note, typeSecret, registerSecret, account }) => {}`:
 // - `capture(name)` saves <out>/<name>.aria.yml (the body's ARIA snapshot) and <out>/<name>.png;
+// - `captureFrame(name, selector)` does the same for one frame as the page shows it: both
+//   documents' snapshots, and the frame element's pixels, guarded through the frame's own session;
 // - `note(text)` appends a line to <out>/steps.log;
 // - `typeSecret(locator, name, value)` puts a credential into a field: the value goes into the run's
 //   secret registry first (--private, secrets.mjs), then into the field by script, never through
@@ -226,8 +228,12 @@ const hasUnmaskableFrame = async (page) => {
   return false;
 };
 
-/** Closed content cannot be read or bounded safely by Playwright's text/masking locators. */
-const screenshotGuard = async (page) => {
+/**
+ * Closed content cannot be read or bounded safely by Playwright's text/masking locators. `target`
+ * is the page, or a frame in a process of its own (`captureFrame`): a frame in the page's process
+ * has no session of its own, so its inspection is unavailable and its image withheld.
+ */
+const screenshotGuard = async (target) => {
   let session;
   let closed = false;
   let unavailable = false;
@@ -284,7 +290,7 @@ const screenshotGuard = async (page) => {
           : undefined;
   };
   try {
-    session = await page.context().newCDPSession(page);
+    session = await context.newCDPSession(target);
     for (const [event, listener] of listeners) session.on(event, listener);
   } catch {
     unavailable = true;
@@ -351,7 +357,11 @@ const playwrightHome =
   process.env.MEND_VERIFY_PLAYWRIGHT ?? join(homedir(), ".cache", "mend-verify", "playwright");
 const { chromium } = createRequire(join(playwrightHome, "package.json"))("playwright-core");
 
-const browser = cdp ? await chromium.connectOverCDP(cdp) : await chromium.launch();
+// Site isolation, which the headless shell leaves off: a cross-site frame then runs in a process of
+// its own, with a session `captureFrame` can guard it through.
+const browser = cdp
+  ? await chromium.connectOverCDP(cdp)
+  : await chromium.launch({ args: ["--site-per-process"] });
 const context = cdp
   ? browser.contexts()[0]
   : await browser.newContext({ viewport, ...(storageState ? { storageState } : {}) });
@@ -455,6 +465,60 @@ const capture = async (name) => {
   }
 };
 
+/**
+ * The frame `selector` names, as a person sees it inside the page: the parent's text and fields and
+ * the frame's are inspected as `capture` inspects a page, the frame's DOM is guarded through its own
+ * session, and only the frame element's pixels are kept. A frame that holds a frame, a canvas or a
+ * video, a closed root, a credential, or that shares the page's process, withholds the image; the
+ * two snapshots, the parent's and the frame's, are kept either way.
+ */
+const captureFrame = async (name, selector = "iframe") => {
+  for (const suffix of [".png", ".png.checked", ".png.withheld"])
+    rmSync(join(out, `${name}${suffix}`), { force: true });
+  const withhold = (kinds) => {
+    writeFileSync(
+      join(out, `${name}.png.withheld`),
+      `screenshot withheld: the frame showed ${kinds.join(", ")}\n`,
+    );
+    note(`capture ${name} · frame ${selector} · screenshot withheld (${kinds.join(", ")})`);
+  };
+  const element = page.locator(selector).first();
+  const handle = await element.elementHandle();
+  const frame = await handle?.contentFrame();
+  if (handle === null || handle === undefined || frame === null || frame === undefined) {
+    await handle?.dispose().catch(() => {});
+    return withhold(["no frame at that selector"]);
+  }
+  const guard = await screenshotGuard(frame);
+  try {
+    const before = await guard.check();
+    const parent = await inspect(page);
+    const inner = await inspect(frame);
+    const kinds = [...parent.kinds, ...inner.kinds];
+    if (before) kinds.push(before);
+    writeFileSync(
+      join(out, `${name}.aria.yml`),
+      `# the page\n${parent.snapshot}\n# the frame ${selector}\n${inner.snapshot}`,
+    );
+    if (kinds.length > 0) return withhold(kinds);
+    const frames = await frame.locator(FRAMES).count();
+    const masked = await frame.locator(OPAQUE).count();
+    if (masked + frames > 0) return withhold(["opaque content requiring screenshot masking"]);
+    const png = await element.screenshot();
+    const after = await guard.check();
+    if (after) return withhold([after]);
+    writeFileSync(join(out, `${name}.png`), png);
+    writeFileSync(
+      join(out, `${name}.png.checked`),
+      `${JSON.stringify({ sha256: createHash("sha256").update(png).digest("hex"), masked: { opaqueElements: masked, frames }, frame: selector })}\n`,
+    );
+    note(`capture ${name} · frame ${selector} of ${page.url()}`);
+  } finally {
+    await guard.close();
+    await handle.dispose().catch(() => {});
+  }
+};
+
 const typeSecret = async (locator, name, value) => {
   registerSecret(name, value);
   await locator.waitFor();
@@ -516,6 +580,7 @@ try {
     page,
     web,
     capture,
+    captureFrame,
     note,
     typeSecret,
     registerSecret,

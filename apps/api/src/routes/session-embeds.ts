@@ -28,8 +28,9 @@ import { currentOrganizationView } from "./organization.ts";
  * in memory; `frame` names a live row's frame origin, for the web front's `frame-ancestors`.
  */
 
+// No example address: the API's error scrubbing reads a loopback or one-label host as internal.
 const FRAME_ORIGIN_WORDS =
-  "The frame origin must be exactly the origin of the page that holds the frame, such as http://127.0.0.1:38886, and not one of Mend's own.";
+  "The frame origin must be exactly the origin of the page that holds the frame: its scheme, host and port, with no path, and not one of Mend's own.";
 
 export const SessionEmbedsHandlers = HttpApiBuilder.group(MendApi, "sessionEmbeds", (handlers) =>
   handlers.handle("mint", ({ params, payload }) =>
