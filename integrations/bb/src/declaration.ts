@@ -28,20 +28,29 @@ export const INSTALL_URL = "https://docs.mend.run/integrations/acp/";
 
 /**
  * bb's permission picker is Mend's Ask before acting. bb starts `mend acp` again, resuming the
- * session, whenever the person picks the other mode, so each launch says which one it is:
+ * session, whenever the person picks the other mode, and appends that mode's flags to the launch:
  * Full Access asks nothing, as Mend does by default; under Accept Edits the agent asks, bb accepts
  * edits inside the folder itself, and commands reach the person.
  */
 const PERMISSION_CLI = {
   full: ["--approvals", "bypass"],
   workspaceWrite: ["--approvals", "ask"],
-  // After `acp`: the flags belong to the subcommand.
-  insertAfterArgs: 1,
 } as const;
 
-/** `mend acp --client bb`, with `--with <harness>` when the person picked one. */
-export const launchArgs = (harness: Harness): ReadonlyArray<string> =>
-  harness === "default" ? ["acp", "--client", "bb"] : ["acp", "--client", "bb", "--with", harness];
+/**
+ * `mend acp --approvals bypass --client bb`, with `--with <harness>` when the person picked one.
+ * The launch always names `--approvals`, so Mend never offers its own Ask before acting beside
+ * bb's picker, even when bb starts it only to read its models; the mode's flag comes after it, and
+ * the last `--approvals` wins.
+ */
+export const launchArgs = (harness: Harness): ReadonlyArray<string> => [
+  "acp",
+  "--approvals",
+  "bypass",
+  "--client",
+  "bb",
+  ...(harness === "default" ? [] : ["--with", harness]),
+];
 
 export const mendProviderDeclaration = (harness: Harness): PluginProviderDeclaration => ({
   id: MEND_PROVIDER_ID,
@@ -62,7 +71,7 @@ export const mendProviderDeclaration = (harness: Harness): PluginProviderDeclara
       permissionCli: {
         full: [...PERMISSION_CLI.full],
         workspaceWrite: [...PERMISSION_CLI.workspaceWrite],
-        insertAfterArgs: PERMISSION_CLI.insertAfterArgs,
+        insertAfterArgs: launchArgs(harness).length,
       },
     },
   },

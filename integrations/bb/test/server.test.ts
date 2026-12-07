@@ -28,7 +28,7 @@ describe("mendRegistration", () => {
     expect([...bb.live]).toHaveLength(1);
     expect(launchOf([...bb.live][0])).toMatchObject({
       command: "mend",
-      args: ["acp", "--client", "bb"],
+      args: ["acp", "--approvals", "bypass", "--client", "bb"],
     });
   });
 
@@ -38,7 +38,15 @@ describe("mendRegistration", () => {
     registration.pick("default");
     registration.pick("codex");
     expect([...bb.live]).toHaveLength(1);
-    expect(launchOf([...bb.live][0]).args).toEqual(["acp", "--client", "bb", "--with", "codex"]);
+    expect(launchOf([...bb.live][0]).args).toEqual([
+      "acp",
+      "--approvals",
+      "bypass",
+      "--client",
+      "bb",
+      "--with",
+      "codex",
+    ]);
     registration.release();
     expect(bb.live.size).toBe(0);
   });

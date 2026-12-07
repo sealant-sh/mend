@@ -41,6 +41,8 @@ describe("parseAcpArguments", () => {
     [["--client", "bb", "--approvals", "ask"], "ask"],
     [["--approvals", "bypass", "--with", "codex"], "bypass"],
     [["--client", "paseo"], null],
+    // bb launches with `--approvals bypass` and appends its permission mode's flag: the last wins.
+    [["--approvals", "bypass", "--client", "bb", "--approvals", "ask"], "ask"],
   ] as const)("mend acp %j pins Ask before acting to %s", (args, approvals) => {
     expect(parseAcpArguments(args)).toMatchObject({ _tag: "Serve", approvals });
   });

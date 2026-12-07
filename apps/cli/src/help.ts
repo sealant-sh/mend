@@ -1204,7 +1204,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
       },
       {
         flag: "--approvals <ask|bypass>",
-        text: "Ask before acting for every turn, set by the tool's own permission setting; the tool then offers no Ask before acting option. Default: the option decides",
+        text: "Ask before acting for every turn, set by the tool's own permission setting; the tool then offers no Ask before acting option, and the last one given wins. Default: the option decides",
       },
       {
         flag: "--no-mirror",

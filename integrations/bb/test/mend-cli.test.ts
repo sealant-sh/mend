@@ -20,16 +20,25 @@ const withFake = (answer: string) => {
   return runMend({ PATH: fake.path });
 };
 
+/** What `mend embed --json` prints (SLNT-1596): the CLI's v1 envelope. */
+const envelope = (code: number, body: Record<string, unknown>) =>
+  `return { code: ${code}, stdout: ${JSON.stringify(JSON.stringify({ v: 1, ...body }))} };`;
+const failed = (code: number, status: string, errorCode: string, message: string) =>
+  envelope(code, { status, error: { code: errorCode, message, fix: "a fix" } });
+
 describe("embedLink", () => {
   it("passes the thread and frame origin as arguments, never through a shell", async () => {
     const mend = withFake(
-      `return { stdout: JSON.stringify({ url: "http://mend.test/embed/x#secret", expiresAt: "2026-12-07T10:00:00Z" }) };`,
+      envelope(0, {
+        status: "done",
+        data: { url: "https://mend.test/embed/e1#mel_secret", expiresAt: "2026-12-07T10:00:00Z" },
+      }),
     );
     const threadId = "thr_1; touch pwned $(id)";
     const outcome = await embedLink(mend, { threadId, frameOrigin: ORIGIN });
     expect(outcome).toEqual({
       _tag: "Link",
-      url: "http://mend.test/embed/x#secret",
+      url: "https://mend.test/embed/e1#mel_secret",
       expiresAt: "2026-12-07T10:00:00Z",
     });
     expect(fake?.runs()).toEqual([
@@ -37,32 +46,40 @@ describe("embedLink", () => {
     ]);
   });
 
-  it("reads the link inside the CLI's v1 envelope", async () => {
-    const mend = withFake(
-      `return { stdout: JSON.stringify({ v: 1, status: "done", data: { url: "https://mend.test/e/1", expiresAt: "soon" } }) };`,
-    );
-    expect(await embedLink(mend, { threadId: "t", frameOrigin: ORIGIN })).toMatchObject({
-      _tag: "Link",
-      url: "https://mend.test/e/1",
-    });
-  });
-
   it.each([
-    ["exit 4: the thread has no session yet", `return { code: 4 };`, { _tag: "NoSession" }],
     [
-      "the request layer's sign-in words",
-      `return { code: 1, stderr: "mend: not signed in to http://mend.test — run: mend login\\n" };`,
-      { _tag: "SignedOut" },
+      "no-session: the thread has no session yet",
+      envelope(4, {
+        status: "not_ready",
+        data: { thread: "t" },
+        items: [],
+        error: { code: "no-session", message: "No session yet", fix: "f" },
+      }),
+      { _tag: "NoSession" },
+    ],
+    ["signed-out", failed(1, "failed", "signed-out", "Not signed in"), { _tag: "SignedOut" }],
+    [
+      "refused, in Mend's words",
+      failed(1, "failed", "refused", "You can't see this session."),
+      { _tag: "Failed", message: "You can't see this session." },
     ],
     [
-      "an envelope that says signed out",
-      `return { code: 1, stdout: JSON.stringify({ v: 1, status: "failed", error: { code: "signed_out", message: "x", fix: "y" } }) };`,
-      { _tag: "SignedOut" },
+      "unreachable after a timeout, in Mend's words",
+      failed(124, "timeout", "unreachable", "Mend did not answer in 30 s."),
+      { _tag: "Failed", message: "Mend did not answer in 30 s." },
     ],
     [
-      "any other failure, in the CLI's words",
-      `return { code: 1, stderr: "mend: cannot reach http://mend.test\\nmore\\n" };`,
-      { _tag: "Failed", message: "cannot reach http://mend.test" },
+      "usage: the plugin's own mistake",
+      failed(2, "usage", "usage", "unknown flag --frame-origin"),
+      {
+        _tag: "Failed",
+        message: "This plugin and the mend CLI disagree on mend embed; update both.",
+      },
+    ],
+    [
+      "a CLI without mend embed, in its words",
+      `return { code: 2, stderr: "mend: unknown command \\"embed\\" · mend help lists them\\n" };`,
+      { _tag: "Failed", message: 'unknown command "embed" · mend help lists them' },
     ],
     [
       "success that prints no link",

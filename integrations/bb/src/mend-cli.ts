@@ -9,16 +9,19 @@ import { execFile } from "node:child_process";
 
 import { z } from "zod";
 
-/** `mend embed … --json` (SLNT-1596): a link the Mend page trades for access, once, in a frame. */
-const EmbedLinkFields = z.object({
-  url: z.string().url(),
-  expiresAt: z.string().min(1),
-});
-
-/** The CLI's v1 envelope around it (`{ v: 1, status: "done", data }`), or the fields alone. */
-const EmbedLink = z.union([
-  z.object({ status: z.literal("done"), data: EmbedLinkFields }).transform(({ data }) => data),
-  EmbedLinkFields,
+/**
+ * `mend embed … --json` (SLNT-1596), in the CLI's v1 envelope: on success a link the Mend page
+ * trades for access, once, in a frame on the origin named; otherwise an `error.code` to switch on.
+ */
+const EmbedAnswer = z.union([
+  z.object({
+    status: z.literal("done"),
+    data: z.object({ url: z.string().url(), expiresAt: z.string().min(1) }),
+  }),
+  z.object({
+    status: z.string(),
+    error: z.object({ code: z.string(), message: z.string() }),
+  }),
 ]);
 
 /** One row of `mend acp sessions --json`: an ACP session this machine opened. */
@@ -31,11 +34,6 @@ const AcpSessionRow = z.object({
 });
 
 const AcpSessions = z.object({ sessions: z.array(AcpSessionRow) });
-
-/** The CLI's versioned failure (`{ v, status, error: { code, message, fix } }`), when it wrote one. */
-const CommandFailure = z.object({
-  error: z.object({ code: z.string(), message: z.string() }),
-});
 
 /** Why the CLI gave no answer the tab can use. */
 export type CliTrouble =
@@ -97,12 +95,6 @@ export const runMend =
 /** The CLI's documented exit code for "not ready" (`mend embed`: the thread has no session yet). */
 const NOT_READY = 4;
 
-/**
- * The envelope's codes for a login the server will not take. SLNT-1596 names `mend embed`'s
- * own; until then the request layer's words below decide.
- */
-const SIGNED_OUT_CODES = new Set(["signed_out", "not_signed_in", "unauthorized"]);
-
 const parseJson = (text: string): unknown => {
   try {
     return JSON.parse(text);
@@ -117,17 +109,29 @@ const wordsOf = (run: CliRun): string => {
   return line.replace(/^mend:\s*/u, "").slice(0, 300) || `mend exited with ${String(run.code)}`;
 };
 
-/** A run that failed, as the trouble the tab shows. */
-const troubleOf = (run: CliRun): CliTrouble => {
-  if (run.missing) return { _tag: "MendMissing" };
-  const failure = CommandFailure.safeParse(parseJson(run.stdout.trim()));
-  if (failure.success) {
-    if (SIGNED_OUT_CODES.has(failure.data.error.code)) return { _tag: "SignedOut" };
-    return { _tag: "Failed", message: failure.data.error.message };
+/** A run that gave no envelope, as the trouble the tab shows. */
+const troubleOf = (run: CliRun): CliTrouble =>
+  run.missing ? { _tag: "MendMissing" } : { _tag: "Failed", message: wordsOf(run) };
+
+/**
+ * An envelope's failure by its code. Mend's own words are shown as they are. `usage` means this
+ * plugin called `mend embed` wrongly: it is logged, without the arguments, which name the thread.
+ */
+const failureOf = (error: { readonly code: string; readonly message: string }): EmbedOutcome => {
+  switch (error.code) {
+    case "no-session":
+      return { _tag: "NoSession" };
+    case "signed-out":
+      return { _tag: "SignedOut" };
+    case "usage":
+      console.error("mend embed refused the arguments this plugin passed (usage)");
+      return {
+        _tag: "Failed",
+        message: "This plugin and the mend CLI disagree on mend embed; update both.",
+      };
+    default:
+      return { _tag: "Failed", message: error.message };
   }
-  // The CLI's request layer ends every login failure with the command that fixes it.
-  if (/not signed in|run: mend login/u.test(run.stderr)) return { _tag: "SignedOut" };
-  return { _tag: "Failed", message: wordsOf(run) };
 };
 
 /**
@@ -149,11 +153,16 @@ export const embedLink = async (
     input.frameOrigin,
     "--json",
   ]);
+  const answer = EmbedAnswer.safeParse(parseJson(result.stdout.trim()));
+  if (answer.success) {
+    if ("data" in answer.data)
+      return { _tag: "Link", url: answer.data.data.url, expiresAt: answer.data.data.expiresAt };
+    return failureOf(answer.data.error);
+  }
   if (result.code === NOT_READY) return { _tag: "NoSession" };
-  if (result.code !== 0) return troubleOf(result);
-  const link = EmbedLink.safeParse(parseJson(result.stdout.trim()));
-  if (!link.success) return { _tag: "Failed", message: "mend embed printed no link" };
-  return { _tag: "Link", url: link.data.url, expiresAt: link.data.expiresAt };
+  return result.code === 0
+    ? { _tag: "Failed", message: "mend embed printed no link" }
+    : troubleOf(result);
 };
 
 /**
