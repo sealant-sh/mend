@@ -1373,6 +1373,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
           ReadOnlyPreviewAccessEnforcement,
           Effect.map(ReadOnlyPreviews, (ro) => ({
             stopForWorktree: ro.stopWorktreeForAccessPolicy,
+            withWorktreePolicyLock: ro.withWorktreePolicyLock,
           })),
         ),
       ),

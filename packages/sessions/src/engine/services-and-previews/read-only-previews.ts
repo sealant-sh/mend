@@ -27,6 +27,7 @@ import {
   workspaceImagePackages,
 } from "@mend/domain";
 import {
+  DEFAULT_RECIPE_READY,
   type PreviewDial,
   type PreviewGatewayResolution,
   type Project,
@@ -220,12 +221,21 @@ export interface ReadOnlyPreviewsShape {
     serviceName?: string | null,
   ) => Effect.Effect<boolean>;
   /**
-   * Stop every provisioning, active, and draining read-only server preview for `worktreeId` and
-   * report workspace teardown enforcement status for Access policy updates and revocations.
+   * Stop every provisioning, active, and draining read-only server preview for `worktreeId` (and
+   * retry any previously unconfirmed stops/fences) and report workspace teardown enforcement status
+   * for Access policy updates and revocations.
    */
   readonly stopWorktreeForAccessPolicy: (
     worktreeId: WorktreeId,
   ) => Effect.Effect<ReadonlyArray<WorkspaceEnforcement>>;
+  /**
+   * Hold the per-worktree Access policy lock across preview teardown → policy pin commit so no
+   * concurrent preview admission can launch under the previous pin.
+   */
+  readonly withWorktreePolicyLock: <A, E, R>(
+    worktreeId: WorktreeId,
+    effect: Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
   /** Gateway resolution override when a read-only server preview is active for `previewId`; else null. */
   readonly resolutionOf: (previewId: PreviewId) => PreviewGatewayResolution | null;
   /** Current status for one `previewId`, or null when no read-only server preview is active. */
@@ -519,11 +529,20 @@ const resolvePreviewCommand = Effect.fnUntraced(function* (
   const declared = resolveDeclarations(toml, savedRecipes);
 
   const httpRecipes = declared.recipes.filter(
-    (r) =>
-      r.shadowedBy === null &&
-      r.command !== null &&
-      (r.browserScheme === "http" || r.browserScheme === "https"),
+    (r) => r.shadowedBy === null && r.command !== null && r.browserScheme === "http",
   );
+  const httpsRecipes = declared.recipes.filter(
+    (r) => r.shadowedBy === null && r.command !== null && r.browserScheme === "https",
+  );
+  if (requestedName !== null) {
+    const matchedHttps = httpsRecipes.find((r) => r.name === requestedName);
+    if (matchedHttps !== undefined) {
+      return yield* new ReadOnlyPreviewError({
+        code: "no-preview-service",
+        message: `${matchedHttps.name} uses HTTPS inside the workspace, which read-only server previews don't serve yet. Use an HTTP service instead.`,
+      });
+    }
+  }
   const preferredName = requestedName ?? declared.preview?.service ?? httpRecipes[0]?.name ?? null;
 
   const matchedRecipe =
@@ -546,7 +565,7 @@ const resolvePreviewCommand = Effect.fnUntraced(function* (
       port: matchedRecipe.port,
       host: launch.host,
       dial: previewDialOf(launch.address),
-      browserScheme: matchedRecipe.browserScheme === "https" ? "https" : "http",
+      browserScheme: "http",
       setup: declared.setup,
     };
   }
@@ -568,6 +587,14 @@ const resolvePreviewCommand = Effect.fnUntraced(function* (
       browserScheme: "http",
       setup: declared.setup,
     };
+  }
+
+  if (requestedName === null && httpsRecipes.length > 0) {
+    const firstHttps = httpsRecipes[0]!;
+    return yield* new ReadOnlyPreviewError({
+      code: "no-preview-service",
+      message: `${firstHttps.name} uses HTTPS inside the workspace, which read-only server previews don't serve yet. Use an HTTP service instead.`,
+    });
   }
 
   return yield* new ReadOnlyPreviewError({
@@ -660,6 +687,19 @@ const resolveReadOnlyAccessPolicy = Effect.fnUntraced(function* (
   };
 });
 
+interface UnresolvedStopWorkspace {
+  readonly worktreeId: WorktreeId;
+  readonly ownerUserId: string;
+  readonly workspaceId: SealantWorkspaceId;
+}
+
+interface UnresolvedProvisioningLaunch {
+  readonly worktreeId: WorktreeId;
+  readonly ownerUserId: string;
+  readonly launchId: string;
+  readonly executorScope: string | null;
+}
+
 interface BootDeps extends PrecheckDeps {
   readonly clock: Clock.Clock;
   readonly timing: ReadOnlyPreviewTimingConfig;
@@ -676,6 +716,7 @@ interface BootDeps extends PrecheckDeps {
   readonly worktrees: WorktreesRepo["Service"];
   readonly projectEnv: ProjectEnvironmentRepo["Service"];
   readonly orgSettings: OrganizationSettingsRepo["Service"];
+  readonly unresolvedLaunches: Map<string, UnresolvedProvisioningLaunch>;
   readonly tearDownLaunch: (
     record: ReadOnlyPreviewRecord,
     launch: {
@@ -707,6 +748,7 @@ const bootReadOnlyLaunch = Effect.fn("ReadOnlyPreviews.bootReadOnlyLaunch")(func
     worktrees,
     projectEnv,
     orgSettings,
+    unresolvedLaunches,
     tearDownLaunch,
   } = deps;
   if (!capture.enabled || deployment.sessionEndpoint === undefined) {
@@ -788,23 +830,53 @@ const bootReadOnlyLaunch = Effect.fn("ReadOnlyPreviews.bootReadOnlyLaunch")(func
   let createStarted = false;
   let createdWorkspaceId: SealantWorkspaceId | null = null;
   const cleanupOnFailure = Effect.gen(function* () {
+    let fenceUnresolved: WorkspaceEnforcement | null = null;
     if (createdWorkspaceId === null && createStarted) {
-      const fenced = yield* sealantWorkspaces.fenceWorkspaceCreate(launchId).pipe(
-        asSealantUser(record.ownerUserId),
-        logFailure("read-only previews: fencing interrupted create failed", { launchId }),
-        Effect.orElseSucceed(() => null),
-      );
-      if (fenced !== null && fenced.kind === "found") {
-        createdWorkspaceId = SealantWorkspaceId.make(fenced.workspaceId);
-        record.provisioningWorkspaceId = createdWorkspaceId;
+      const fencedResult = yield* sealantWorkspaces
+        .fenceWorkspaceCreate(launchId)
+        .pipe(asSealantUser(record.ownerUserId), Effect.result);
+      if (Result.isFailure(fencedResult)) {
+        const detail = fencedResult.failure.message;
+        yield* Effect.logWarning("read-only previews: fencing interrupted create failed").pipe(
+          Effect.annotateLogs({ launchId, detail }),
+        );
+        unresolvedLaunches.set(launchId, {
+          worktreeId: record.worktreeId,
+          ownerUserId: record.ownerUserId,
+          launchId,
+          executorScope,
+        });
+        fenceUnresolved = { workspaceId: launchId, enforcement: "failed", message: detail };
+      } else {
+        const fenced = fencedResult.success;
+        if (fenced.kind === "found") {
+          createdWorkspaceId = SealantWorkspaceId.make(fenced.workspaceId);
+          record.provisioningWorkspaceId = createdWorkspaceId;
+        } else if (fenced.kind === "open" || fenced.kind === "unknown") {
+          const detail =
+            fenced.kind === "open"
+              ? `workspace create fence is still open (${fenced.state})`
+              : fenced.detail;
+          unresolvedLaunches.set(launchId, {
+            worktreeId: record.worktreeId,
+            ownerUserId: record.ownerUserId,
+            launchId,
+            executorScope,
+          });
+          fenceUnresolved = { workspaceId: launchId, enforcement: "failed", message: detail };
+        }
       }
     }
     const result = yield* tearDownLaunch(record, {
       launchId,
-      executorScope,
+      executorScope: fenceUnresolved !== null ? null : executorScope,
       workspaceId: createdWorkspaceId,
     });
-    if (result !== null) record.lastTeardownEnforcement = result;
+    if (result !== null) {
+      record.lastTeardownEnforcement = result;
+    } else if (fenceUnresolved !== null) {
+      record.lastTeardownEnforcement = fenceUnresolved;
+    }
     if (record.provisioningWorkspaceId === createdWorkspaceId) {
       record.provisioningWorkspaceId = null;
     }
@@ -1004,7 +1076,11 @@ const bootReadOnlyLaunch = Effect.fn("ReadOnlyPreviews.bootReadOnlyLaunch")(func
         },
         null,
       );
-      const deadline = clock.currentTimeMillisUnsafe() + timing.readyTimeoutMs;
+      const readyTimeoutMs =
+        commandSpec.launch.ready.timeoutMs !== DEFAULT_RECIPE_READY.timeoutMs
+          ? commandSpec.launch.ready.timeoutMs
+          : timing.readyTimeoutMs;
+      const deadline = clock.currentTimeMillisUnsafe() + readyTimeoutMs;
       let ready = false;
       while (clock.currentTimeMillisUnsafe() <= deadline) {
         const left = Math.max(1, deadline - clock.currentTimeMillisUnsafe());
@@ -1062,9 +1138,30 @@ interface ReadOnlyPreviewRuntime {
   readonly events: EventPublisher["Service"];
   readonly runSync: <A, E>(effect: Effect.Effect<A, E>) => A;
   readonly records: Map<PreviewId, ReadOnlyPreviewRecord>;
+  readonly unresolvedWorkspaces: Map<SealantWorkspaceId, UnresolvedStopWorkspace>;
+  readonly unresolvedLaunches: Map<string, UnresolvedProvisioningLaunch>;
+  readonly worktreePolicyLocks: Map<WorktreeId, Semaphore.Semaphore>;
   readonly bootDeps: BootDeps;
   readonly nowDate: () => Date;
 }
+
+const worktreePolicyLockOf = (
+  rt: ReadOnlyPreviewRuntime,
+  worktreeId: WorktreeId,
+): Semaphore.Semaphore => {
+  let lock = rt.worktreePolicyLocks.get(worktreeId);
+  if (lock === undefined) {
+    lock = Semaphore.makeUnsafe(1);
+    rt.worktreePolicyLocks.set(worktreeId, lock);
+  }
+  return lock;
+};
+
+const withWorktreePolicyLock = <A, E, R>(
+  rt: ReadOnlyPreviewRuntime,
+  worktreeId: WorktreeId,
+  effect: Effect.Effect<A, E, R>,
+): Effect.Effect<A, E, R> => worktreePolicyLockOf(rt, worktreeId).withPermit(effect);
 
 const publishWorktree = (
   rt: ReadOnlyPreviewRuntime,
@@ -1113,6 +1210,7 @@ const makeTearDownLaunch =
     readonly channelTokens: SessionChannelTokensRepo["Service"];
     readonly sealantWorkspaces: SealantWorkspaces["Service"];
     readonly launchSockets: Context.Service.Shape<typeof LaunchExecutorSockets>;
+    readonly unresolvedWorkspaces: Map<SealantWorkspaceId, UnresolvedStopWorkspace>;
   }) =>
   (
     record: ReadOnlyPreviewRecord,
@@ -1134,6 +1232,15 @@ const makeTearDownLaunch =
           record.ownerUserId,
           launch.workspaceId,
         );
+        if (enforcement.enforcement === "enforced") {
+          deps.unresolvedWorkspaces.delete(launch.workspaceId);
+        } else {
+          deps.unresolvedWorkspaces.set(launch.workspaceId, {
+            worktreeId: record.worktreeId,
+            ownerUserId: record.ownerUserId,
+            workspaceId: launch.workspaceId,
+          });
+        }
       }
       if (deps.launchSockets !== null && launch.executorScope !== null) {
         yield* deps.launchSockets
@@ -1220,42 +1327,71 @@ const runRefreshLocked = (
 ): Effect.Effect<ReadOnlyServerPreviewStatus, ReadOnlyPreviewError> =>
   record.lock.withPermit(
     Effect.gen(function* () {
-      if (record.stopped || !rt.capture.enabled) {
-        return yield* new ReadOnlyPreviewError({
-          code: "not-running",
-          message: "Server preview is no longer active.",
-        });
-      }
-      // Keep the read-only capture scope registered across retries after a failed first boot.
-      ensureChannelRegistered(rt, record);
-      const head = (yield* rt.capture.chains.headOf(record.worktreeId))?.head ?? null;
-      if (head === null) {
-        return yield* new ReadOnlyPreviewError({
-          code: "no-capture",
-          message: "No saved capture exists for this worktree.",
-        });
-      }
-      if (record.active !== null && record.active.captureId === head.id && !options.force) {
-        if (yield* probeActiveLaunch(rt, record, record.active)) {
-          if (options.source === "viewer") record.lastAdmittedAt = rt.nowDate();
-          return statusFromRecord(record);
-        }
-      }
-
       const previous = record.active;
-      record.state = previous === null ? "starting" : "refreshing";
-      record.updatedAt = rt.nowDate();
-      record.error = null;
-      yield* publishWorktree(rt, record.projectId, record.worktreeId);
+      const attemptExit = yield* Effect.exit(
+        Effect.gen(function* () {
+          if (record.stopped || !rt.capture.enabled) {
+            return yield* new ReadOnlyPreviewError({
+              code: "not-running",
+              message: "Server preview is no longer active.",
+            });
+          }
+          // Keep the read-only capture scope registered across retries after a failed first boot.
+          ensureChannelRegistered(rt, record);
+          const head = (yield* rt.capture.chains.headOf(record.worktreeId))?.head ?? null;
+          if (head === null) {
+            return yield* new ReadOnlyPreviewError({
+              code: "no-capture",
+              message: "No saved capture exists for this worktree.",
+            });
+          }
+          if (record.active !== null && record.active.captureId === head.id && !options.force) {
+            if (yield* probeActiveLaunch(rt, record, record.active)) {
+              if (options.source === "viewer") record.lastAdmittedAt = rt.nowDate();
+              return statusFromRecord(record);
+            }
+          }
 
-      // Settle state on EVERY failure exit (typed error or unexpected defect) so the record can
-      // never remain stranded in `starting` or `refreshing`.
-      const bootedExit = yield* Effect.exit(
-        bootReadOnlyLaunch(rt.bootDeps, record, { preclaimedBudget: options.preclaimedBudget }),
+          record.state = previous === null ? "starting" : "refreshing";
+          record.updatedAt = rt.nowDate();
+          record.error = null;
+          yield* publishWorktree(rt, record.projectId, record.worktreeId);
+
+          const booted = yield* bootReadOnlyLaunch(rt.bootDeps, record, {
+            preclaimedBudget: options.preclaimedBudget,
+          });
+          if (record.stopped) {
+            const result = yield* rt.bootDeps.tearDownLaunch(record, booted);
+            if (result !== null) record.lastTeardownEnforcement = result;
+            return yield* new ReadOnlyPreviewError({
+              code: "not-running",
+              message: "Server preview was stopped while starting.",
+            });
+          }
+
+          record.active = booted;
+          record.state = "running";
+          record.revision += 1;
+          record.updatedAt = rt.nowDate();
+          if (options.source === "viewer") {
+            record.lastAdmittedAt = record.updatedAt;
+          }
+          record.error = null;
+
+          // Register the previous launch for shutdown-safe grace drain BEFORE publishing the swap.
+          if (previous !== null) {
+            yield* scheduleGraceDrain(rt, record, previous);
+          }
+          yield* publishWorktree(rt, record.projectId, record.worktreeId);
+          return statusFromRecord(record);
+        }),
       );
-      if (Exit.isFailure(bootedExit)) {
-        if (!Cause.hasInterruptsOnly(bootedExit.cause) && !record.stopped) {
-          const failure = Cause.findErrorOption(bootedExit.cause);
+
+      // Settle state on EVERY failure exit (typed error or unexpected defect in capture lookup,
+      // event publishing, or boot) so `record` can never remain stranded in `starting`/`refreshing`.
+      if (Exit.isFailure(attemptExit)) {
+        if (!Cause.hasInterruptsOnly(attemptExit.cause) && !record.stopped) {
+          const failure = Cause.findErrorOption(attemptExit.cause);
           record.error = Option.isSome(failure)
             ? failure.value.message
             : "Mend couldn't start the server preview. Try again.";
@@ -1263,34 +1399,10 @@ const runRefreshLocked = (
           record.updatedAt = rt.nowDate();
           yield* publishWorktree(rt, record.projectId, record.worktreeId);
         }
-        return yield* Effect.failCause(bootedExit.cause);
+        return yield* Effect.failCause(attemptExit.cause);
       }
 
-      const booted = bootedExit.value;
-      if (record.stopped) {
-        const result = yield* rt.bootDeps.tearDownLaunch(record, booted);
-        if (result !== null) record.lastTeardownEnforcement = result;
-        return yield* new ReadOnlyPreviewError({
-          code: "not-running",
-          message: "Server preview was stopped while starting.",
-        });
-      }
-
-      record.active = booted;
-      record.state = "running";
-      record.revision += 1;
-      record.updatedAt = rt.nowDate();
-      if (options.source === "viewer") {
-        record.lastAdmittedAt = record.updatedAt;
-      }
-      record.error = null;
-
-      // Register the previous launch for shutdown-safe grace drain BEFORE publishing the swap.
-      if (previous !== null) {
-        yield* scheduleGraceDrain(rt, record, previous);
-      }
-      yield* publishWorktree(rt, record.projectId, record.worktreeId);
-      return statusFromRecord(record);
+      return attemptExit.value;
     }),
   );
 
@@ -1358,6 +1470,12 @@ const scheduleDebouncedRefresh = (
     for (;;) {
       record.refreshQueued = false;
       if (record.stopped) return;
+      const stoppedUnderLock = yield* withWorktreePolicyLock(
+        rt,
+        record.worktreeId,
+        Effect.sync(() => record.stopped),
+      );
+      if (stoppedUnderLock) return;
       yield* runRefreshLocked(rt, record, {
         source: "auto",
         force: false,
@@ -1474,140 +1592,144 @@ const startPreview = (
   rt: ReadOnlyPreviewRuntime,
   input: StartReadOnlyPreviewInput,
 ): Effect.Effect<ReadOnlyServerPreviewStatus, ReadOnlyPreviewError> =>
-  Effect.gen(function* () {
-    if (!rt.capture.enabled || rt.deployment.sessionEndpoint === undefined) {
-      return yield* new ReadOnlyPreviewError({
-        code: "capture-unavailable",
-        message: "Server previews aren't available on this Mend server.",
-      });
-    }
-    const worktree = yield* rt.worktrees.byId(input.worktreeId).pipe(
-      Effect.mapError(
-        () =>
-          new ReadOnlyPreviewError({
-            code: "worktree-not-found",
-            message: "This worktree could not be found.",
-          }),
-      ),
-    );
-    const project = yield* rt.projects.byId(worktree.projectId).pipe(
-      Effect.mapError(
-        () =>
-          new ReadOnlyPreviewError({
-            code: "project-not-found",
-            message: "This project could not be found.",
-          }),
-      ),
-    );
-    const head = (yield* rt.capture.chains.headOf(worktree.id))?.head ?? null;
-    if (head === null) {
-      return yield* new ReadOnlyPreviewError({
-        code: "no-capture",
-        message:
-          "No saved capture exists yet for this worktree. Wait for the first capture or checkpoint before starting a server preview.",
-      });
-    }
-
-    // Validate serviceName, runnable HTTP service, depends_on, and Access policy BEFORE allocating
-    // any preview row or workspace.
-    const command = yield* resolvePreviewCommand(
-      rt.bootDeps,
-      worktree.projectId,
-      worktree.id,
-      input.serviceName,
-    );
-    const orgDefaults = yield* rt.orgSettings.get(project.organizationId);
-    yield* resolveReadOnlyAccessPolicy(
-      rt.bootDeps,
-      project,
-      worktree,
-      orgImage(project, orgDefaults),
-      pickServerRuntime(rt.deployment),
-    );
-
-    const previewId = yield* rt.previews.ensureNamed(worktree.id, command.serviceName).pipe(
-      Effect.mapError(
-        () =>
-          new ReadOnlyPreviewError({
-            code: "worktree-not-found",
-            message: "This worktree could not be found.",
-          }),
-      ),
-    );
-
-    const existing = rt.records.get(previewId);
-    if (existing !== undefined && !existing.stopped && existing.state !== "failed") {
-      if (input.autoRefresh !== undefined) existing.autoRefresh = input.autoRefresh;
-      existing.lastAdmittedAt = rt.nowDate();
-      if (existing.state === "starting" || existing.state === "refreshing") {
-        return statusFromRecord(existing);
+  withWorktreePolicyLock(
+    rt,
+    input.worktreeId,
+    Effect.gen(function* () {
+      if (!rt.capture.enabled || rt.deployment.sessionEndpoint === undefined) {
+        return yield* new ReadOnlyPreviewError({
+          code: "capture-unavailable",
+          message: "Server previews aren't available on this Mend server.",
+        });
       }
-      if (existing.active !== null && existing.active.captureId === head.id) {
-        if (yield* probeActiveLaunch(rt, existing, existing.active)) {
+      const worktree = yield* rt.worktrees.byId(input.worktreeId).pipe(
+        Effect.mapError(
+          () =>
+            new ReadOnlyPreviewError({
+              code: "worktree-not-found",
+              message: "This worktree could not be found.",
+            }),
+        ),
+      );
+      const project = yield* rt.projects.byId(worktree.projectId).pipe(
+        Effect.mapError(
+          () =>
+            new ReadOnlyPreviewError({
+              code: "project-not-found",
+              message: "This project could not be found.",
+            }),
+        ),
+      );
+      const head = (yield* rt.capture.chains.headOf(worktree.id))?.head ?? null;
+      if (head === null) {
+        return yield* new ReadOnlyPreviewError({
+          code: "no-capture",
+          message:
+            "No saved capture exists yet for this worktree. Wait for the first capture or checkpoint before starting a server preview.",
+        });
+      }
+
+      // Validate serviceName, runnable HTTP service, depends, and Access policy BEFORE allocating
+      // any preview row or workspace.
+      const command = yield* resolvePreviewCommand(
+        rt.bootDeps,
+        worktree.projectId,
+        worktree.id,
+        input.serviceName,
+      );
+      const orgDefaults = yield* rt.orgSettings.get(project.organizationId);
+      yield* resolveReadOnlyAccessPolicy(
+        rt.bootDeps,
+        project,
+        worktree,
+        orgImage(project, orgDefaults),
+        pickServerRuntime(rt.deployment),
+      );
+
+      const previewId = yield* rt.previews.ensureNamed(worktree.id, command.serviceName).pipe(
+        Effect.mapError(
+          () =>
+            new ReadOnlyPreviewError({
+              code: "worktree-not-found",
+              message: "This worktree could not be found.",
+            }),
+        ),
+      );
+
+      const existing = rt.records.get(previewId);
+      if (existing !== undefined && !existing.stopped && existing.state !== "failed") {
+        if (input.autoRefresh !== undefined) existing.autoRefresh = input.autoRefresh;
+        existing.lastAdmittedAt = rt.nowDate();
+        if (existing.state === "starting" || existing.state === "refreshing") {
           return statusFromRecord(existing);
         }
+        if (existing.active !== null && existing.active.captureId === head.id) {
+          if (yield* probeActiveLaunch(rt, existing, existing.active)) {
+            return statusFromRecord(existing);
+          }
+        }
+        yield* admitAndForkBoot(
+          rt,
+          existing,
+          input.ownerUserId,
+          () => {
+            existing.state = "refreshing";
+            existing.updatedAt = rt.nowDate();
+            existing.error = null;
+          },
+          { source: "viewer", force: true },
+        );
+        return statusFromRecord(existing);
       }
+      if (existing !== undefined) {
+        yield* stopRecordWithEnforcement(rt, previewId);
+      }
+
+      const now = rt.nowDate();
+      // Distinct per-incarnation channelSessionId prevents a stopping incarnation's cleanup from
+      // unregistering or revoking a newly started replacement.
+      const channelSessionId = SessionId.make(
+        `ro-preview-${previewId}-${crypto.randomUUID().slice(0, 8)}`,
+      );
+      const captureApis = new Map<string, SessionCaptureApi>();
+      const record: ReadOnlyPreviewRecord = {
+        previewId,
+        projectId: worktree.projectId,
+        worktreeId: worktree.id,
+        serviceName: command.serviceName,
+        ownerUserId: input.ownerUserId,
+        channelSessionId,
+        syntheticServiceId: ServiceId.make(`ro-svc-${previewId}`),
+        captureApis,
+        draining: new Set(),
+        lock: Semaphore.makeUnsafe(1),
+        state: "starting",
+        revision: 1,
+        active: null,
+        provisioningWorkspaceId: null,
+        lastTeardownEnforcement: null,
+        autoRefresh: input.autoRefresh ?? true,
+        updatedAt: now,
+        lastAdmittedAt: now,
+        error: null,
+        bootFiber: null,
+        pendingRefreshFiber: null,
+        refreshQueued: false,
+        stopped: false,
+      };
       yield* admitAndForkBoot(
         rt,
-        existing,
+        record,
         input.ownerUserId,
         () => {
-          existing.state = "refreshing";
-          existing.updatedAt = rt.nowDate();
-          existing.error = null;
+          rt.records.set(previewId, record);
+          ensureChannelRegistered(rt, record);
         },
         { source: "viewer", force: true },
       );
-      return statusFromRecord(existing);
-    }
-    if (existing !== undefined) {
-      yield* stopRecordWithEnforcement(rt, previewId);
-    }
-
-    const now = rt.nowDate();
-    // Distinct per-incarnation channelSessionId prevents a stopping incarnation's cleanup from
-    // unregistering or revoking a newly started replacement.
-    const channelSessionId = SessionId.make(
-      `ro-preview-${previewId}-${crypto.randomUUID().slice(0, 8)}`,
-    );
-    const captureApis = new Map<string, SessionCaptureApi>();
-    const record: ReadOnlyPreviewRecord = {
-      previewId,
-      projectId: worktree.projectId,
-      worktreeId: worktree.id,
-      serviceName: command.serviceName,
-      ownerUserId: input.ownerUserId,
-      channelSessionId,
-      syntheticServiceId: ServiceId.make(`ro-svc-${previewId}`),
-      captureApis,
-      draining: new Set(),
-      lock: Semaphore.makeUnsafe(1),
-      state: "starting",
-      revision: 1,
-      active: null,
-      provisioningWorkspaceId: null,
-      lastTeardownEnforcement: null,
-      autoRefresh: input.autoRefresh ?? true,
-      updatedAt: now,
-      lastAdmittedAt: now,
-      error: null,
-      bootFiber: null,
-      pendingRefreshFiber: null,
-      refreshQueued: false,
-      stopped: false,
-    };
-    yield* admitAndForkBoot(
-      rt,
-      record,
-      input.ownerUserId,
-      () => {
-        rt.records.set(previewId, record);
-        ensureChannelRegistered(rt, record);
-      },
-      { source: "viewer", force: true },
-    );
-    return statusFromRecord(record);
-  });
+      return statusFromRecord(record);
+    }),
+  );
 
 const triggerViewerRefresh = (
   rt: ReadOnlyPreviewRuntime,
@@ -1615,31 +1737,117 @@ const triggerViewerRefresh = (
   missingMessage: string,
   actorUserId?: string,
 ): Effect.Effect<ReadOnlyServerPreviewStatus, ReadOnlyPreviewError> =>
+  record === undefined
+    ? Effect.fail(new ReadOnlyPreviewError({ code: "not-running", message: missingMessage }))
+    : withWorktreePolicyLock(
+        rt,
+        record.worktreeId,
+        Effect.gen(function* () {
+          if (record.stopped) {
+            return yield* new ReadOnlyPreviewError({
+              code: "not-running",
+              message: missingMessage,
+            });
+          }
+          record.lastAdmittedAt = rt.nowDate();
+          if (record.state === "starting" || record.state === "refreshing") {
+            return statusFromRecord(record);
+          }
+          const billingUserId = actorUserId ?? record.ownerUserId;
+          yield* admitAndForkBoot(
+            rt,
+            record,
+            billingUserId,
+            () => {
+              ensureChannelRegistered(rt, record);
+              record.state = record.active === null ? "starting" : "refreshing";
+              record.updatedAt = rt.nowDate();
+              record.error = null;
+            },
+            { source: "viewer", force: true },
+          );
+          return statusFromRecord(record);
+        }),
+      );
+
+const reconcileUnresolvedForWorktree = (
+  rt: ReadOnlyPreviewRuntime,
+  worktreeId?: WorktreeId,
+): Effect.Effect<ReadonlyArray<WorkspaceEnforcement>> =>
   Effect.gen(function* () {
-    if (record === undefined || record.stopped) {
-      return yield* new ReadOnlyPreviewError({
-        code: "not-running",
-        message: missingMessage,
-      });
-    }
-    record.lastAdmittedAt = rt.nowDate();
-    if (record.state === "starting" || record.state === "refreshing") {
-      return statusFromRecord(record);
-    }
-    const billingUserId = actorUserId ?? record.ownerUserId;
-    yield* admitAndForkBoot(
-      rt,
-      record,
-      billingUserId,
-      () => {
-        ensureChannelRegistered(rt, record);
-        record.state = record.active === null ? "starting" : "refreshing";
-        record.updatedAt = rt.nowDate();
-        record.error = null;
-      },
-      { source: "viewer", force: true },
+    const results = new Map<string, WorkspaceEnforcement>();
+
+    const launches = Array.from(rt.unresolvedLaunches.values()).filter(
+      (entry) => worktreeId === undefined || entry.worktreeId === worktreeId,
     );
-    return statusFromRecord(record);
+    for (const entry of launches) {
+      const fencedResult = yield* rt.sealantWorkspaces
+        .fenceWorkspaceCreate(entry.launchId)
+        .pipe(asSealantUser(entry.ownerUserId), Effect.result);
+      if (Result.isFailure(fencedResult)) {
+        results.set(entry.launchId, {
+          workspaceId: entry.launchId,
+          enforcement: "failed",
+          message: fencedResult.failure.message,
+        });
+        continue;
+      }
+      const fenced = fencedResult.success;
+      if (fenced.kind === "cancelled" || fenced.kind === "unsupported") {
+        rt.unresolvedLaunches.delete(entry.launchId);
+        if (rt.launchSockets !== null && entry.executorScope !== null) {
+          yield* rt.launchSockets
+            .unbind(entry.executorScope)
+            .pipe(
+              logFailure("read-only previews: unbind resolved fence socket failed"),
+              Effect.ignore,
+            );
+        }
+      } else if (fenced.kind === "found") {
+        rt.unresolvedLaunches.delete(entry.launchId);
+        const wsId = SealantWorkspaceId.make(fenced.workspaceId);
+        rt.unresolvedWorkspaces.set(wsId, {
+          worktreeId: entry.worktreeId,
+          ownerUserId: entry.ownerUserId,
+          workspaceId: wsId,
+        });
+        if (rt.launchSockets !== null && entry.executorScope !== null) {
+          yield* rt.launchSockets
+            .unbind(entry.executorScope)
+            .pipe(
+              logFailure("read-only previews: unbind found fence socket failed"),
+              Effect.ignore,
+            );
+        }
+      } else {
+        const detail =
+          fenced.kind === "open"
+            ? `workspace create fence is still open (${fenced.state})`
+            : fenced.detail;
+        results.set(entry.launchId, {
+          workspaceId: entry.launchId,
+          enforcement: "failed",
+          message: detail,
+        });
+      }
+    }
+
+    const pendingStops = Array.from(rt.unresolvedWorkspaces.values()).filter(
+      (entry) => worktreeId === undefined || entry.worktreeId === worktreeId,
+    );
+    for (const entry of pendingStops) {
+      const enforcement = yield* stopWorkspaceReliably(
+        rt.sealantWorkspaces,
+        entry.ownerUserId,
+        entry.workspaceId,
+      );
+      if (enforcement.enforcement === "enforced") {
+        rt.unresolvedWorkspaces.delete(entry.workspaceId);
+      }
+      results.set(entry.workspaceId, enforcement);
+    }
+
+    return Array.from(results.values());
   });
 
 const evictIdlePass = (rt: ReadOnlyPreviewRuntime): Effect.Effect<void> =>
@@ -1656,6 +1864,7 @@ const evictIdlePass = (rt: ReadOnlyPreviewRuntime): Effect.Effect<void> =>
         yield* stopRecordWithEnforcement(rt, record.previewId).pipe(Effect.ignore);
       }
     }
+    yield* reconcileUnresolvedForWorktree(rt).pipe(Effect.asVoid);
   });
 
 const stopWorktreeForAccessPolicy = (
@@ -1663,16 +1872,23 @@ const stopWorktreeForAccessPolicy = (
   worktreeId: WorktreeId,
 ): Effect.Effect<ReadonlyArray<WorkspaceEnforcement>> =>
   Effect.gen(function* () {
+    const byWorkspace = new Map<string, WorkspaceEnforcement>();
     const matching = Array.from(rt.records.values()).filter(
       (record) => record.worktreeId === worktreeId,
     );
-    if (matching.length === 0) return [];
-    const results = yield* Effect.forEach(
-      matching,
-      (record) => stopRecordWithEnforcement(rt, record.previewId),
-      { concurrency: 4 },
-    );
-    return results.flatMap((res) => res.workspaces);
+    if (matching.length > 0) {
+      const results = yield* Effect.forEach(
+        matching,
+        (record) => stopRecordWithEnforcement(rt, record.previewId),
+        { concurrency: 4 },
+      );
+      for (const res of results) {
+        for (const ws of res.workspaces) byWorkspace.set(ws.workspaceId, ws);
+      }
+    }
+    const retried = yield* reconcileUnresolvedForWorktree(rt, worktreeId);
+    for (const ws of retried) byWorkspace.set(ws.workspaceId, ws);
+    return Array.from(byWorkspace.values());
   });
 
 /**
@@ -1745,12 +1961,16 @@ export class ReadOnlyPreviews extends Context.Service<ReadOnlyPreviews, ReadOnly
     const runSync = Effect.runSyncWith(yield* Effect.context());
 
     const records = new Map<PreviewId, ReadOnlyPreviewRecord>();
+    const unresolvedWorkspaces = new Map<SealantWorkspaceId, UnresolvedStopWorkspace>();
+    const unresolvedLaunches = new Map<string, UnresolvedProvisioningLaunch>();
+    const worktreePolicyLocks = new Map<WorktreeId, Semaphore.Semaphore>();
     const nowDate = (): Date => new Date(clock.currentTimeMillisUnsafe());
 
     const tearDownLaunch = makeTearDownLaunch({
       channelTokens,
       sealantWorkspaces,
       launchSockets,
+      unresolvedWorkspaces,
     });
 
     const bootDeps: BootDeps = {
@@ -1777,6 +1997,7 @@ export class ReadOnlyPreviews extends Context.Service<ReadOnlyPreviews, ReadOnly
       secretCipher,
       projectEnv,
       orgSettings,
+      unresolvedLaunches,
       tearDownLaunch,
     };
 
@@ -1799,6 +2020,9 @@ export class ReadOnlyPreviews extends Context.Service<ReadOnlyPreviews, ReadOnly
       events,
       runSync,
       records,
+      unresolvedWorkspaces,
+      unresolvedLaunches,
+      worktreePolicyLocks,
       bootDeps,
       nowDate,
     };
@@ -1889,7 +2113,7 @@ export class ReadOnlyPreviews extends Context.Service<ReadOnlyPreviews, ReadOnly
       Effect.forEach(Array.from(records.keys()), (id) => stop(id).pipe(Effect.ignore), {
         concurrency: 4,
         discard: true,
-      }),
+      }).pipe(Effect.andThen(reconcileUnresolvedForWorktree(rt).pipe(Effect.ignore))),
     );
 
     return ReadOnlyPreviews.of({
@@ -1899,6 +2123,8 @@ export class ReadOnlyPreviews extends Context.Service<ReadOnlyPreviews, ReadOnly
       stop,
       stopForWorktree,
       stopWorktreeForAccessPolicy: (worktreeId) => stopWorktreeForAccessPolicy(rt, worktreeId),
+      withWorktreePolicyLock: (worktreeId, effect) =>
+        withWorktreePolicyLock(rt, worktreeId, effect),
       resolutionOf: (previewId) => {
         const record = records.get(previewId);
         return record === undefined ? null : resolutionFromRecord(record);
@@ -1976,6 +2202,7 @@ export const readOnlyPreviewsOffLayer: Layer.Layer<ReadOnlyPreviews> = Layer.suc
     stop: () => Effect.succeed(false),
     stopForWorktree: () => Effect.succeed(false),
     stopWorktreeForAccessPolicy: () => Effect.succeed([]),
+    withWorktreePolicyLock: (_worktreeId, effect) => effect,
     resolutionOf: () => null,
     statusOf: () => null,
     statusesForWorktree: () => [],

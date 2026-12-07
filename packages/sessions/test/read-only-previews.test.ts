@@ -32,7 +32,7 @@ import {
 } from "@mend/sealant";
 import { BlobStore, DeploymentConfig, SecretCipher, type CaptureManifest } from "@mend/store";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
-import { Effect, Exit, Layer, Scope } from "effect";
+import { Effect, Exit, Fiber, Layer, Scope } from "effect";
 import { describe, expect } from "vitest";
 
 import {
@@ -818,7 +818,20 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           expect(ensureNamedCalls).toBe(0);
           expect(createWorkspaceCalls).toBe(0);
 
-          // 4. Per-account budget refusal rejected before createWorkspace.
+          // 4. Recipe with HTTPS browserScheme rejected before ensureNamed / createWorkspace.
+          tomlContent = `[service.secure]\ncommand = "pnpm dev"\nport = 3443\nbrowserScheme = "https"\n`;
+          const httpsRefused = yield* Effect.result(
+            ro.start({ worktreeId: WORKTREE_ID, serviceName: "secure", ownerUserId: "alice" }),
+          );
+          expect(httpsRefused._tag).toBe("Failure");
+          if (httpsRefused._tag === "Failure") {
+            expect(httpsRefused.failure.code).toBe("no-preview-service");
+            expect(httpsRefused.failure.message).toContain("HTTPS");
+          }
+          expect(ensureNamedCalls).toBe(0);
+          expect(createWorkspaceCalls).toBe(0);
+
+          // 5. Per-account budget refusal rejected before createWorkspace.
           tomlContent = `[service.web]\ncommand = "pnpm dev"\nport = 3000\nbrowserScheme = "http"\n`;
           budgetRefuse = true;
           const rateLimited = yield* Effect.result(
@@ -843,6 +856,8 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
         seedCapture(memory, makeCaptureRow(1));
 
         let createAttempt = 0;
+        let fenceResolved = false;
+        let failStopForWs3 = true;
         const stoppedIds: Array<string> = [];
         const billedUsers: Array<string> = [];
         const listeners = new Set<(row: CaptureRow) => void>();
@@ -976,9 +991,24 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
                   createdAt: new Date("2026-12-07T00:00:00Z").toISOString(),
                 };
               }),
-            fenceWorkspaceCreate: () => Effect.succeed({ kind: "unsupported" as const }),
+            fenceWorkspaceCreate: () =>
+              Effect.succeed(
+                fenceResolved
+                  ? ({ kind: "cancelled" } as const)
+                  : ({ kind: "open", state: "pending" } as const),
+              ),
             stopWorkspace: (id) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
+                if (id === "ws-retry-3" && failStopForWs3) {
+                  return yield* Effect.fail(
+                    new SealantPlatformError({
+                      code: "INTERNAL",
+                      status: 500,
+                      message: "transient stop failure",
+                      cause: undefined,
+                    }),
+                  );
+                }
                 stoppedIds.push(id);
                 return { state: "stopped" as const, retained: null, completion: null };
               }),
@@ -1090,12 +1120,14 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           const res = ro.resolutionOf(PREVIEW_ID);
           expect(res?._tag).toBe("Bound");
           if (res?._tag === "Bound") {
-            expect(registry.lookup(res.attempt.sessionId)).not.toBeNull();
+            expect(registry.lookup(res.attempt.sessionId)).toBeDefined();
           }
 
           // 3. Trigger a second refresh so ws-retry-2 enters the 10s grace drain, then enforce
-          //    policy stop BEFORE the drain elapses: BOTH active (ws-retry-3) and draining
-          //    (ws-retry-2) must be torn down and reported as `enforced`.
+          //    policy stop BEFORE the drain elapses:
+          //    - unresolved first-boot fence is still `open` -> reported as `failed`
+          //    - ws-retry-3 fails stop transiently -> retained & reported as `failed`
+          //    - ws-retry-2 (draining) stops cleanly -> `enforced`
           yield* ro.refreshForWorktree(WORKTREE_ID, "web", "alice");
           yield* waitUntil(
             () => createAttempt === 3 && ro.statusOf(PREVIEW_ID)?.state === "running",
@@ -1103,16 +1135,40 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           );
           expect(stoppedIds).toEqual([]);
 
-          const enforcement = yield* ro.stopWorktreeForAccessPolicy(WORKTREE_ID);
-          expect(stoppedIds.toSorted()).toEqual(["ws-retry-2", "ws-retry-3"]);
+          const enforceFiber1 = yield* Effect.forkChild(
+            ro.stopWorktreeForAccessPolicy(WORKTREE_ID),
+          );
+          yield* TestClock.adjust("1 second");
+          yield* TestClock.adjust("1 second");
+          const enforcement1 = yield* Fiber.join(enforceFiber1);
+          expect(stoppedIds).toEqual(["ws-retry-2"]);
           expect(
-            enforcement
-              .map((e) => [e.workspaceId, e.enforcement] as const)
-              .toSorted((a, b) => a[0].localeCompare(b[0])),
-          ).toEqual([
-            ["ws-retry-2", "enforced"],
-            ["ws-retry-3", "enforced"],
+            enforcement1.some(
+              (e) => e.workspaceId === "ws-retry-2" && e.enforcement === "enforced",
+            ),
+          ).toBe(true);
+          expect(
+            enforcement1.some((e) => e.workspaceId === "ws-retry-3" && e.enforcement === "failed"),
+          ).toBe(true);
+          expect(
+            enforcement1.some(
+              (e) =>
+                e.workspaceId !== "ws-retry-2" &&
+                e.workspaceId !== "ws-retry-3" &&
+                e.enforcement === "failed",
+            ),
+          ).toBe(true);
+
+          // 4. Once fence resolves (`cancelled`) and ws-retry-3 stop succeeds, a retry of
+          //    `stopWorktreeForAccessPolicy` confirms ws-retry-3 `enforced` and clears unresolved state.
+          fenceResolved = true;
+          failStopForWs3 = false;
+          const enforcement2 = yield* ro.stopWorktreeForAccessPolicy(WORKTREE_ID);
+          expect(stoppedIds.toSorted()).toEqual(["ws-retry-2", "ws-retry-3"]);
+          expect(enforcement2).toEqual([
+            { workspaceId: "ws-retry-3", enforcement: "enforced", message: null },
           ]);
+          expect(yield* ro.stopWorktreeForAccessPolicy(WORKTREE_ID)).toEqual([]);
         }).pipe(
           Effect.provide(ReadOnlyPreviews.layer.pipe(Layer.provideMerge(deps))),
           Scope.provide(scope),
