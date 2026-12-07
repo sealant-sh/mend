@@ -362,6 +362,9 @@ See [Exposure and the public gate](/operate/exposure/) for what each item means.
 | `MEND_BUDGET_ACCOUNT_PREVIEW_CONNECTIONS`         | `48`       |
 | `MEND_BUDGET_ACCOUNT_PREVIEW_STARTS_IN_FLIGHT`    | `4`        |
 | `MEND_BUDGET_ACCOUNT_PREVIEW_STARTS_PER_MINUTE`   | `4`        |
+| `MEND_BUDGET_ACCOUNT_EMBED_LINKS_PER_MINUTE`      | `20`       |
+| `MEND_BUDGET_ACCOUNT_EMBED_GRANTS`                | `50`       |
+| `MEND_BUDGET_ADDRESS_EMBED_REDEEMS_PER_MINUTE`    | `30`       |
 
 ## Slack
 

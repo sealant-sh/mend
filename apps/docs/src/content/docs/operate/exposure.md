@@ -471,6 +471,9 @@ a capture.
 | `MEND_BUDGET_ACCOUNT_PREVIEW_CONNECTIONS`         | `48`       | Long-lived requests one account holds open on the preview gateway: waiting for its preview to start, holding a forward to the dev server, or upgraded. A request waiting for a forward is not one.           |
 | `MEND_BUDGET_ACCOUNT_PREVIEW_STARTS_IN_FLIGHT`    | `4`        | Preview starts one account's requests have running at once. Only a request that launches a process counts; requests that wait for a start do not.                                                            |
 | `MEND_BUDGET_ACCOUNT_PREVIEW_STARTS_PER_MINUTE`   | `4`        | Preview starts one account's requests may launch per minute, so a Service that exits as it starts is not relaunched by every reload.                                                                         |
+| `MEND_BUDGET_ACCOUNT_EMBED_LINKS_PER_MINUTE`      | `20`       | Links one account asks for per minute to show a session's page inside another tool (`mend embed`).                                                                                                           |
+| `MEND_BUDGET_ACCOUNT_EMBED_GRANTS`                | `50`       | Pages one account has open inside other tools at once. A page's view ends after 12 hours.                                                                                                                    |
+| `MEND_BUDGET_ADDRESS_EMBED_REDEEMS_PER_MINUTE`    | `30`       | Times per minute one address may open a link from `mend embed`, counted before the link is checked.                                                                                                          |
 
 `0` turns one budget off. The API logs at start which are off, and the `budgets` gate item is open
 while any is.

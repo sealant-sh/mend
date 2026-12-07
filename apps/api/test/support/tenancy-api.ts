@@ -241,8 +241,7 @@ import {
   Redacted,
   Schema,
   Scope,
-  Stream,
-} from "effect";
+  Stream, ConfigProvider } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 
 import { ProjectAccess } from "../../src/access.ts";
@@ -365,6 +364,8 @@ export interface TenancyApi {
     readonly opening: string | null;
     readonly ids: ReadonlyArray<string>;
     readonly next: (timeoutMs?: number) => Promise<string | null>;
+    /** Whether the server ended the stream (a read reached its end). */
+    readonly ended: () => boolean;
     readonly close: () => Promise<void>;
   }>;
   /**
@@ -428,6 +429,7 @@ const frameReader = (response: Response) => {
   const decoder = new TextDecoder();
   const ids: Array<string> = [];
   let pending = "";
+  let ended = false;
   // One read at a time: a read that loses the timeout race stays in flight and is awaited
   // by the next call instead of being replaced (which would drop its chunk).
   let inFlight: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
@@ -441,7 +443,10 @@ const frameReader = (response: Response) => {
       ]);
       if (chunk === null) return null;
       inFlight = null;
-      if (chunk.done) return null;
+      if (chunk.done) {
+        ended = true;
+        return null;
+      }
       pending += decoder.decode(chunk.value);
     }
     const end = pending.indexOf("\n\n");
@@ -450,7 +455,13 @@ const frameReader = (response: Response) => {
     for (const line of lines) if (line.startsWith("id: ")) ids.push(line.slice(4));
     return lines.filter((line) => !line.startsWith("id: ")).join("\n");
   };
-  return { ids, next, cancel: () => reader?.cancel().catch(() => undefined) };
+  return {
+    ids,
+    next,
+    /** Whether the server ended the body: a read reached its end, not a timeout. */
+    ended: () => ended,
+    cancel: () => reader?.cancel().catch(() => undefined),
+  };
 };
 
 /**
@@ -488,6 +499,8 @@ export const createTenancyApi = async (
     readonly previews?: PreviewSetup;
     /** Credentials that no longer stand (`session:<account>`): add one to sign that account out. */
     readonly revokedCredentials?: ReadonlySet<string>;
+    /** How often embed grants' open streams are swept (docs/adr/0031); the production default else. */
+    readonly embedRecheckSweep?: string;
     /** Sessions added to the world, such as a teammate's in someone else's worktree. */
     readonly sessions?: ReadonlyArray<Session>;
     /** Processes added to the world, such as the terminal agent of one of those sessions. */
@@ -1737,7 +1750,21 @@ export const createTenancyApi = async (
   const eventsLayer = EventsRoutes.pipe(
     Layer.provide(HttpServer.layerServices),
     // Embed grants' streams are rechecked on the same bus the routes hear (docs/adr/0031).
-    Layer.provide(EmbedWatch.layer.pipe(Layer.provide(busLayer), Layer.provide(authorization))),
+    Layer.provide(
+      EmbedWatch.layer.pipe(
+        Layer.provide(busLayer),
+        Layer.provide(authorization),
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown(
+              options.embedRecheckSweep === undefined
+                ? {}
+                : { MEND_EMBED_RECHECK_SWEEP_EVERY: options.embedRecheckSweep },
+            ),
+          ),
+        ),
+      ),
+    ),
     Layer.provide(busLayer),
     Layer.provide(authorization),
   );
@@ -1821,7 +1848,7 @@ export const createTenancyApi = async (
         }),
         context,
       );
-      const { ids, next, cancel } = frameReader(response);
+      const { ids, next, ended, cancel } = frameReader(response);
       // The subscription starts when the body is first pulled. Pull, then wait until the bus has
       // handed this stream its subscription, so nothing published after `events()` returns can
       // be missed. A refused stream never subscribes and is not waited for.
@@ -1840,6 +1867,7 @@ export const createTenancyApi = async (
         opening,
         ids,
         next,
+        ended,
         close: async () => {
           controller.abort();
           await cancel();
