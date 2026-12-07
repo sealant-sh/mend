@@ -381,7 +381,11 @@ describe("a grant's event stream", () => {
     const { grant } = await grantFor(on, "alice");
     const stream = await openStream(on, grant);
     expect(stream.status).toBe(200);
+    // Past any pass the opening runs: from here only an event can recheck the stream.
+    await stream.next(1_500);
     revoked.add("session:alice");
+    await stream.next(1_500);
+    expect(stream.ended()).toBe(false);
     await on.notify({ type: "session", sessionId: sharedA.session, projectId: sharedA.project });
     await eventually("the stream ended", async () => {
       await stream.next(50);
