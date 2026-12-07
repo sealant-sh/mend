@@ -1,9 +1,21 @@
-import type { EffortLevel, ModelPicker, PermissionMode } from "@mend/domain/workbench";
+import type {
+  ComputeNode,
+  ComputePlacementTarget,
+  EffortLevel,
+  ModelPicker,
+  PermissionMode,
+} from "@mend/domain/workbench";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
 import { adoptionProgressOptions, clonePercent, useAdoptionAttempt } from "#/lib/adoptions";
 import { startSessionNow, type ProjectDto, queueSession, type SessionDefaultsDto } from "#/lib/api";
+import {
+  activeComputeNodes,
+  browserComputeDeviceId,
+  defaultPlacementLabel,
+  placementTargetLabel,
+} from "#/lib/compute-placement";
 import {
   type Agent,
   AGENTS,
@@ -91,6 +103,15 @@ export interface Composer {
   readonly setLand: (land: boolean) => void;
   readonly target: WorktreeTarget;
   readonly pickTarget: (target: WorktreeTarget) => void;
+  /** Active (non-revoked) paired computers for this user; empty hides the compute picker. */
+  readonly computeNodes: ReadonlyArray<ComputeNode>;
+  /** Label for the default compute option (e.g. "Default (Server)" or "Default (Workstation)"). */
+  readonly computeDefaultLabel: string;
+  /** Label shown on the compute picker trigger. */
+  readonly computeLabel: string;
+  /** Per-session compute override; null follows the browser/account default. */
+  readonly placementOverride: ComputePlacementTarget | null;
+  readonly pickPlacement: (target: ComputePlacementTarget | null) => void;
   readonly logins: Logins;
   /** Saving a pick for next time failed: what happened, in a sentence. */
   readonly saveFailed: string | null;
@@ -140,6 +161,31 @@ export function useComposer(place?: ComposerPlace): Composer {
     trpc.platform.sealantIdentity.queryOptions(undefined, { staleTime: 30_000, retry: false }),
   );
   const automation = useQuery(trpc.platform.automation.queryOptions());
+  const [browserDeviceId, setBrowserDeviceId] = useState<string | null>(null);
+  useEffect(() => {
+    setBrowserDeviceId(browserComputeDeviceId());
+  }, []);
+  const nodesRead = useQuery(
+    trpc.nodes.list.queryOptions(undefined, { staleTime: 30_000, retry: false }),
+  );
+  const placementRead = useQuery(
+    trpc.nodes.getPlacement.queryOptions(
+      browserDeviceId === null ? {} : { deviceId: browserDeviceId },
+      { staleTime: 30_000, retry: false },
+    ),
+  );
+  const allComputeNodes = nodesRead.isPending || nodesRead.isError ? [] : nodesRead.data;
+  const computeNodes = activeComputeNodes(allComputeNodes);
+  const effectivePlacement =
+    placementRead.isPending || placementRead.isError ? null : placementRead.data.effective;
+  const browserDevicePlacement =
+    placementRead.isPending || placementRead.isError ? null : placementRead.data.device;
+  const [placementOverride, setPlacementOverride] = useState<ComputePlacementTarget | null>(null);
+  const computeDefaultLabel = defaultPlacementLabel(effectivePlacement, allComputeNodes);
+  const computeLabel =
+    placementOverride === null
+      ? computeDefaultLabel
+      : placementTargetLabel(placementOverride, allComputeNodes);
 
   // The clone this browser started, while it runs and its project isn't listed yet.
   const viewer = useSuspenseQuery(signedInOptions(trpc)).data;
@@ -301,6 +347,11 @@ export function useComposer(place?: ComposerPlace): Composer {
     setLand: (value) => setLandFor({ key: projectId, value }),
     target,
     pickTarget: (value) => setTargetFor({ key: projectId, value }),
+    computeNodes,
+    computeDefaultLabel,
+    computeLabel,
+    placementOverride,
+    pickPlacement: setPlacementOverride,
     logins,
     saveFailed: saveDefaults.isError
       ? "Mend couldn't keep this choice for next time. It still applies to this session."
@@ -322,6 +373,7 @@ export function useComposer(place?: ComposerPlace): Composer {
     start: (text) => {
       if (queue.isPending || startingIn !== null || promptProblem(text) !== null) return;
       const autoLand = landing === null ? null : landing._tag === "pick" ? landing.land : null;
+      const effectiveOverride = placementOverride ?? browserDevicePlacement?.target ?? null;
       const spec: StartSpec = {
         agent,
         prompt: text,
@@ -330,6 +382,7 @@ export function useComposer(place?: ComposerPlace): Composer {
         speed: fast ? "fast" : null,
         permission,
         autoLand,
+        ...(effectiveOverride === null ? {} : { placement: effectiveOverride }),
       };
       if (onClone && clone !== null) {
         queue.reset();
@@ -338,6 +391,7 @@ export function useComposer(place?: ComposerPlace): Composer {
           adoptionId: clone.id,
           harness: agent,
           autoLand,
+          ...(spec.placement === undefined ? {} : { placement: spec.placement }),
           launch: launchFields(spec),
         });
         return;

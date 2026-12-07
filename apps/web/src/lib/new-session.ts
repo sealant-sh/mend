@@ -1,4 +1,5 @@
 import {
+  type ComputePlacementTarget,
   type EffortLevel,
   type HarnessModelCatalogView,
   loginChoiceOf,
@@ -196,6 +197,8 @@ export interface StartSpec {
   /** `ask`: the agent asks before it acts. Null skips its permission prompts, the default. */
   readonly permission: PermissionMode | null;
   readonly autoLand: boolean | null;
+  /** Optional compute placement override (`server` or a paired computer); null/undefined uses saved default. */
+  readonly placement?: ComputePlacementTarget | null;
 }
 
 /** Why a prompt can't be sent, in the composer's words; null when it can. */

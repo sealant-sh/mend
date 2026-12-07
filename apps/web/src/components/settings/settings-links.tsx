@@ -9,6 +9,7 @@ import {
   FolderGit2Icon,
   FolderIcon,
   KeyRoundIcon,
+  LaptopIcon,
   LayersIcon,
   LinkIcon,
   LockIcon,
@@ -54,6 +55,8 @@ export const settingsLink = (id: SettingsPageId, projectId?: string): LinkProps 
       return { to: "/settings/connected-apps" };
     case "a-devices":
       return { to: "/settings/devices" };
+    case "a-compute":
+      return { to: "/settings/compute" };
     case "a-dotfiles":
       return { to: "/settings/dotfiles" };
     case "d-appearance":
@@ -119,6 +122,7 @@ export const SETTINGS_ICONS: Partial<Record<SettingsPageId, ReactNode>> = {
   "a-profile": <CircleUserRoundIcon />,
   "a-logins": <KeyRoundIcon />,
   "a-devices": <MonitorSmartphoneIcon />,
+  "a-compute": <LaptopIcon />,
   "a-dotfiles": <FileCodeIcon />,
   "a-mcp": <PlugIcon />,
   "a-notifications": <BellIcon />,

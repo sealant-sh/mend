@@ -13,6 +13,7 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import { computeIndicatorOf } from "#/lib/compute-placement";
 import { useDesktopCloseTab } from "#/lib/desktop";
 import type { InboxRow } from "#/lib/inbox";
 import { inboxQuery } from "#/lib/inbox-live";
@@ -478,7 +479,13 @@ function SessionSheet({
       />
       <PhoneHeader
         title={facts.worktreeName}
-        sub={facts.projectName}
+        sub={(() => {
+          const indicator = computeIndicatorOf(facts.session);
+          if (indicator === null) return facts.projectName;
+          return facts.projectName === ""
+            ? indicator.label
+            : `${facts.projectName} · ${indicator.label}`;
+        })()}
         back={BACK_TO_INBOX}
         className="lg:hidden"
         actions={
@@ -678,6 +685,7 @@ function WorkspaceHeaderRow({
       projectId={facts.session.projectId}
       worktree={facts.worktreeName}
       branch={facts.session.branch}
+      compute={computeIndicatorOf(facts.session)}
       className="max-lg:hidden"
       actions={
         <>

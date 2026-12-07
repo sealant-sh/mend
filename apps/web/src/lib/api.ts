@@ -1,5 +1,6 @@
 import {
   agentProcessOutcome,
+  type ComputePlacementTarget,
   CONVERSATION_HARNESSES,
   captureStatusLine,
   servicesHoldLine,
@@ -466,8 +467,14 @@ export type StartTarget =
       /** This session's own "Land when a turn completes"; null follows the project. */
       readonly autoLand: boolean | null;
       readonly purpose?: "setup";
+      readonly placement?: ComputePlacementTarget | null;
     }
-  | { readonly _tag: "worktree"; readonly worktreeId: string; readonly autoLand: boolean | null };
+  | {
+      readonly _tag: "worktree";
+      readonly worktreeId: string;
+      readonly autoLand: boolean | null;
+      readonly placement?: ComputePlacementTarget | null;
+    };
 
 /**
  * Make a session and launch it, in one request named by `key` (SLNT-1239). Once the request has
@@ -496,6 +503,7 @@ export const startSessionNow = (
                 base: null,
                 ...(target.autoLand === null ? {} : { autoLand: target.autoLand }),
                 ...(target.purpose === undefined ? {} : { purpose: target.purpose }),
+                ...(target.placement === undefined ? {} : { placement: target.placement }),
               },
             }
           : {
@@ -506,6 +514,7 @@ export const startSessionNow = (
                 ...startMode(harness),
                 label: null,
                 ...(target.autoLand === null ? {} : { autoLand: target.autoLand }),
+                ...(target.placement === undefined ? {} : { placement: target.placement }),
               },
             },
       launch: { ...launch, ...startMode(harness) },
@@ -599,6 +608,7 @@ export const queueSession = (request: {
   readonly adoptionId: string;
   readonly harness: string;
   readonly autoLand: boolean | null;
+  readonly placement?: ComputePlacementTarget | null;
   readonly launch: LaunchStartDto;
 }) =>
   orLogin(
@@ -612,6 +622,9 @@ export const queueSession = (request: {
         name: null,
         base: null,
         ...(request.autoLand === null ? {} : { autoLand: request.autoLand }),
+        ...(request.placement === undefined || request.placement === null
+          ? {}
+          : { placement: request.placement }),
       },
       launch: { ...request.launch, ...startMode(request.harness) },
     }),

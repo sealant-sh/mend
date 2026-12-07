@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import {
   chmod,
   lchown,
@@ -455,6 +456,10 @@ export const childEnvironment = (
   if (product === "sealant") delete env.SENTRY_RELEASE;
   // The browser's DSN is the web app's to serve to the browser, and no other process's.
   if (!web) delete env.SENTRY_BROWSER_DSN;
+  // The internal node bridge token belongs only to Sealant processes unless explicitly passed in `own`.
+  if (product !== "sealant" && !("SEALANT_INTERNAL_NODE_BRIDGE_TOKEN" in own)) {
+    delete env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN;
+  }
   const daemonDsn = daemons ? container.SEALANTD_SENTRY_DSN?.trim() : undefined;
   if (daemonDsn) env.SEALANTD_SENTRY_DSN = daemonDsn;
   return dsn ? { ...env, SENTRY_DSN: dsn } : env;
@@ -480,6 +485,10 @@ const startBundle = async (supervisor) => {
     DATABASE_URL: configuration.sealantDatabaseUrl,
     SEALANT_CREDENTIALS_KEY: configuration.credentialsKey,
   };
+  // Per-boot shared secret for the internal worker <-> API paired-node bridge and OCI image proxy
+  // (ADR 0030). Both processes live on loopback inside this bundle container.
+  const internalNodeBridgeToken =
+    process.env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN?.trim() || randomBytes(32).toString("hex");
 
   console.log("[bundle] applying Sealant 0.40.0-next.1028 migrations from its published API image");
   await supervisor.run(
@@ -500,6 +509,8 @@ const startBundle = async (supervisor) => {
       WORKSPACE_SSH_GATEWAY_PORT: process.env.MEND_SSH_PORT ?? "2222",
       WORKSPACE_SSH_GATEWAY_USERNAME_PREFIX: "ws",
       SEALANT_SERVICE_KEYS: configuration.serviceKey,
+      SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: internalNodeBridgeToken,
+      SEALANT_WORKER_IMAGE_SOURCE_URL: "http://127.0.0.1:4011",
       // Where it reaches each workspace's egress proxy (proxy-admin.sock), to apply a policy change
       // or a revoked secret to a running workspace.
       WORKSPACE_CONTROL_SOCKET_HOST_DIR: SOCKET_ROOT,
@@ -518,6 +529,10 @@ const startBundle = async (supervisor) => {
         process.env,
         await readFile("/proc/net/route", "utf8").catch(() => null),
       ),
+      SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: internalNodeBridgeToken,
+      SEALANT_INTERNAL_API_URL: "http://127.0.0.1:4000",
+      SEALANT_WORKER_IMAGE_SERVER_HOST: "127.0.0.1",
+      SEALANT_WORKER_IMAGE_SERVER_PORT: "4011",
     }),
   );
   await supervisor.waitFor("Sealant API", () => httpResponds("http://127.0.0.1:4000/healthz"));

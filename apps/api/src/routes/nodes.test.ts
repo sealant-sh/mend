@@ -31,10 +31,13 @@ import { WebSocket, WebSocketServer } from "ws";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { AuthMiddlewareLayer } from "./api-live.ts";
 import {
+  DEFAULT_NODE_RELAY_TARGETS,
   DEFAULT_NODE_TRANSPORT_TIMING,
   NODE_EXCHANGE_MAX_BODY_BYTES,
   NODE_WS_MAX_FRAME_BYTES,
   NODE_WS_SUBPROTOCOL,
+  NodeRelayTargets,
+  type NodeRelayTargetsConfig,
   NodeTransportRoutes,
   NodeTransportTiming,
   type NodeTransportTimingConfig,
@@ -455,6 +458,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
     options: {
       readonly timing?: Partial<NodeTransportTimingConfig>;
       readonly imageMode?: "normal" | "slow-progressing" | "header-stall" | "mid-stream-stall";
+      readonly relayTargets?: Partial<NodeRelayTargetsConfig>;
     } = {},
   ): Promise<A> => {
     const seenUpstreamHeaders: Array<{
@@ -595,6 +599,11 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
       ...options.timing,
     };
 
+    const relayTargets: NodeRelayTargetsConfig = {
+      ...DEFAULT_NODE_RELAY_TARGETS,
+      ...options.relayTargets,
+    };
+
     const mendHttp = createServer();
     const serving = HttpRouter.serve(Layer.mergeAll(NodeTransportRoutes, NodeWsProxyRoutes), {
       disableLogger: true,
@@ -607,6 +616,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
         }),
       ),
       Layer.provide(Layer.succeed(NodeTransportTiming, timing)),
+      Layer.provide(Layer.succeed(NodeRelayTargets, relayTargets)),
       Layer.provide(
         NodeHttpServer.layer(() => mendHttp, {
           host: "127.0.0.1",
@@ -957,5 +967,489 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
         },
       },
     );
+  });
+
+  it("relays single-box capture channel and presigned storage requests while failing closed without targets or signatures", async () => {
+    const channelSeen: Array<{
+      readonly method: string | undefined;
+      readonly url: string | undefined;
+      readonly auth: string | undefined;
+      readonly body: string;
+    }> = [];
+    const storageSeen: Array<{
+      readonly method: string | undefined;
+      readonly url: string | undefined;
+      readonly host: string | undefined;
+      readonly checksum: string | undefined;
+      readonly body: string;
+    }> = [];
+
+    const channelServer = createServer((req, res) => {
+      const chunks: Array<Buffer> = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        channelSeen.push({
+          method: req.method,
+          url: req.url,
+          auth: req.headers.authorization,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        if (req.url === "/v1/captures/204") {
+          res.writeHead(204);
+          res.end();
+          return;
+        }
+        res.writeHead(200, { "content-type": "application/json" });
+        res.end(JSON.stringify({ ok: true }));
+      });
+    });
+    const storageServer = createServer((req, res) => {
+      const chunks: Array<Buffer> = [];
+      req.on("data", (chunk: Buffer) => chunks.push(chunk));
+      req.on("end", () => {
+        storageSeen.push({
+          method: req.method,
+          url: req.url,
+          host: req.headers.host,
+          checksum:
+            typeof req.headers["x-amz-checksum-sha256"] === "string"
+              ? req.headers["x-amz-checksum-sha256"]
+              : undefined,
+          body: Buffer.concat(chunks).toString("utf8"),
+        });
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        res.end("stored-ok");
+      });
+    });
+
+    await new Promise<void>((resolve) => channelServer.listen(0, "127.0.0.1", resolve));
+    await new Promise<void>((resolve) => storageServer.listen(0, "127.0.0.1", resolve));
+    const channelAddr = channelServer.address();
+    const storageAddr = storageServer.address();
+    if (
+      channelAddr === null ||
+      typeof channelAddr === "string" ||
+      storageAddr === null ||
+      typeof storageAddr === "string"
+    ) {
+      throw new Error("relay backend servers failed to bind");
+    }
+
+    try {
+      // Unconfigured targets fail closed with 503.
+      await withProxyServers(async ({ mendBaseUrl }) => {
+        const unconfiguredChannel = await fetch(`${mendBaseUrl}/api/nodes/channel/v1/captures`);
+        expect(unconfiguredChannel.status).toBe(503);
+        const unconfiguredStorage = await fetch(
+          `${mendBaseUrl}/api/nodes/storage/bucket/key?X-Amz-Signature=deadbeef`,
+        );
+        expect(unconfiguredStorage.status).toBe(503);
+      });
+
+      // Configured targets stream channel + presigned storage while rejecting unsigned storage.
+      await withProxyServers(
+        async ({ mendBaseUrl }) => {
+          const ch = await fetch(
+            `${mendBaseUrl}/api/nodes/channel/v1/captures/launch_1?step=init`,
+            {
+              method: "POST",
+              headers: {
+                authorization: "Bearer capture-tok",
+                "content-type": "application/json",
+              },
+              body: JSON.stringify({ hello: "world" }),
+            },
+          );
+          expect(ch.status).toBe(200);
+          expect(await ch.json()).toEqual({ ok: true });
+          expect(channelSeen[0]).toEqual({
+            method: "POST",
+            url: "/v1/captures/launch_1?step=init",
+            auth: "Bearer capture-tok",
+            body: JSON.stringify({ hello: "world" }),
+          });
+
+          const ch204 = await fetch(`${mendBaseUrl}/api/nodes/channel/v1/captures/204`, {
+            method: "POST",
+          });
+          expect(ch204.status).toBe(204);
+
+          const unsigned = await fetch(`${mendBaseUrl}/api/nodes/storage/captures/blob.tar.zst`, {
+            method: "PUT",
+            body: "nope",
+          });
+          expect(unsigned.status).toBe(403);
+
+          const signed = await fetch(
+            `${mendBaseUrl}/api/nodes/storage/captures/blob.tar.zst?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc123`,
+            {
+              method: "PUT",
+              headers: {
+                "content-type": "application/octet-stream",
+                "x-amz-checksum-sha256": "abc123base64==",
+              },
+              body: "blob-bytes",
+            },
+          );
+          expect(signed.status).toBe(200);
+          expect(await signed.text()).toBe("stored-ok");
+          expect(storageSeen[0]).toEqual({
+            method: "PUT",
+            url: "/captures/blob.tar.zst?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc123",
+            host: "garage:3900",
+            checksum: "abc123base64==",
+            body: "blob-bytes",
+          });
+        },
+        {
+          relayTargets: {
+            sessionChannelBaseUrl: `http://127.0.0.1:${channelAddr.port}`,
+            storageBaseUrl: `http://127.0.0.1:${storageAddr.port}`,
+            storageHostHeader: "garage:3900",
+          },
+        },
+      );
+    } finally {
+      await new Promise<void>((resolve) => channelServer.close(() => resolve()));
+      await new Promise<void>((resolve) => storageServer.close(() => resolve()));
+    }
+  });
+
+  it("relays mend-git HTTP Upgrade and MCP headers through /api/nodes/channel/*", async () => {
+    const seenMcpHeaders: Array<{
+      readonly sessionId: string | undefined;
+      readonly protocolVersion: string | undefined;
+      readonly lastEventId: string | undefined;
+    }> = [];
+    const channelServer = createServer((req, res) => {
+      seenMcpHeaders.push({
+        sessionId:
+          typeof req.headers["mcp-session-id"] === "string"
+            ? req.headers["mcp-session-id"]
+            : undefined,
+        protocolVersion:
+          typeof req.headers["mcp-protocol-version"] === "string"
+            ? req.headers["mcp-protocol-version"]
+            : undefined,
+        lastEventId:
+          typeof req.headers["last-event-id"] === "string"
+            ? req.headers["last-event-id"]
+            : undefined,
+      });
+      res.writeHead(200, {
+        "content-type": "application/json",
+        "mcp-session-id": "mcp-sess-1",
+      });
+      res.end(JSON.stringify({ ok: true }));
+    });
+    channelServer.on("upgrade", (req, socket) => {
+      if (req.headers["x-mend-git-host"] === "deny.example") {
+        socket.write(
+          "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nx-mend-refusal: branch-protected\r\ncontent-length: 6\r\n\r\ndenied",
+        );
+        socket.end();
+        return;
+      }
+      if (req.headers.upgrade?.toLowerCase() !== "mend-git") {
+        socket.write("HTTP/1.1 400 Bad Request\r\ncontent-length: 0\r\n\r\n");
+        socket.destroy();
+        return;
+      }
+      socket.write(
+        "HTTP/1.1 101 Switching Protocols\r\nConnection: Upgrade\r\nUpgrade: mend-git\r\n\r\n",
+      );
+      socket.on("data", (chunk: Buffer) => {
+        socket.write(Buffer.concat([Buffer.from("git-echo:"), chunk]));
+      });
+      socket.on("end", () => {
+        socket.end();
+      });
+    });
+
+    await new Promise<void>((resolve) => channelServer.listen(0, "127.0.0.1", resolve));
+    const addr = channelServer.address();
+    if (addr === null || typeof addr === "string") throw new Error("channel bind failed");
+
+    try {
+      await withProxyServers(
+        async ({ mendBaseUrl, mendPort }) => {
+          // 1. MCP headers pass both ways
+          const mcpRes = await fetch(`${mendBaseUrl}/api/nodes/channel/mcp`, {
+            method: "POST",
+            headers: {
+              "content-type": "application/json",
+              "mcp-session-id": "mcp-sess-1",
+              "mcp-protocol-version": "2025-03-26",
+              "last-event-id": "42",
+            },
+            body: "{}",
+          });
+          expect(mcpRes.status).toBe(200);
+          expect(mcpRes.headers.get("mcp-session-id")).toBe("mcp-sess-1");
+          expect(seenMcpHeaders[0]).toEqual({
+            sessionId: "mcp-sess-1",
+            protocolVersion: "2025-03-26",
+            lastEventId: "42",
+          });
+
+          // 2. HTTP Upgrade: mend-git tunnels raw bidirectional bytes
+          const echoed = await new Promise<string>((resolve, reject) => {
+            const req = httpRequest({
+              host: "127.0.0.1",
+              port: mendPort,
+              path: "/api/nodes/channel/git/transport",
+              method: "GET",
+              headers: {
+                connection: "Upgrade",
+                upgrade: "mend-git",
+                authorization: "Bearer git-sess-tok",
+              },
+            });
+            req.on("upgrade", (_res, socket) => {
+              socket.once("data", (chunk: Buffer) => {
+                socket.end();
+                resolve(chunk.toString("utf8"));
+              });
+              socket.write("0014git-upload-pack");
+            });
+            req.on("response", (res) => reject(new Error(`unexpected status ${res.statusCode}`)));
+            req.on("error", reject);
+            req.end();
+          });
+          expect(echoed).toBe("git-echo:0014git-upload-pack");
+
+          // 3. Upstream refusal on exact /git/transport Upgrade preserves status and x-mend-refusal header
+          const refusal = await new Promise<{
+            status: number;
+            header: string | undefined;
+            body: string;
+          }>((resolve, reject) => {
+            const req = httpRequest({
+              host: "127.0.0.1",
+              port: mendPort,
+              path: "/api/nodes/channel/git/transport",
+              method: "GET",
+              headers: {
+                connection: "Upgrade",
+                upgrade: "mend-git",
+                "x-mend-git-host": "deny.example",
+              },
+            });
+            req.on("response", (res) => {
+              const chunks: Array<Buffer> = [];
+              res.on("data", (c: Buffer) => chunks.push(c));
+              res.on("end", () =>
+                resolve({
+                  status: res.statusCode ?? 0,
+                  header:
+                    typeof res.headers["x-mend-refusal"] === "string"
+                      ? res.headers["x-mend-refusal"]
+                      : undefined,
+                  body: Buffer.concat(chunks).toString("utf8"),
+                }),
+              );
+            });
+            req.on("upgrade", () => reject(new Error("expected 403 refusal, got upgrade")));
+            req.on("error", reject);
+            req.end();
+          });
+          expect(refusal).toEqual({
+            status: 403,
+            header: "branch-protected",
+            body: "denied",
+          });
+
+          // 4. Upgrade: mend-git on any path other than exact /api/nodes/channel/git/transport is rejected with 400
+          const badUpgradeStatus = await new Promise<number>((resolve, reject) => {
+            const req = httpRequest({
+              host: "127.0.0.1",
+              port: mendPort,
+              path: "/api/nodes/channel/other",
+              method: "GET",
+              headers: {
+                connection: "Upgrade",
+                upgrade: "mend-git",
+              },
+            });
+            req.on("response", (res) => {
+              res.resume();
+              resolve(res.statusCode ?? 0);
+            });
+            req.on("upgrade", () => reject(new Error("expected 400, got upgrade")));
+            req.on("error", reject);
+            req.end();
+          });
+          expect(badUpgradeStatus).toBe(400);
+
+          // 5. Encoded path traversal on /api/nodes/channel/* is rejected with 400
+          const traversalStatus = await new Promise<number>((resolve, reject) => {
+            const req = httpRequest(
+              {
+                host: "127.0.0.1",
+                port: mendPort,
+                path: "/api/nodes/channel/%2e%2e/admin",
+                method: "GET",
+              },
+              (res) => {
+                res.resume();
+                resolve(res.statusCode ?? 0);
+              },
+            );
+            req.on("error", reject);
+            req.end();
+          });
+          expect(traversalStatus).toBe(400);
+        },
+        {
+          relayTargets: {
+            sessionChannelBaseUrl: `http://127.0.0.1:${addr.port}`,
+            storageBaseUrl: null,
+            storageHostHeader: null,
+          },
+        },
+      );
+    } finally {
+      await new Promise<void>((resolve) => channelServer.close(() => resolve()));
+    }
+  });
+
+  it("enforces streamed upload byte budget, progressing upload idle timeout, and download abort teardown on relays", async () => {
+    let upstreamReceivedBytes = 0;
+    let resolveDownloadAborted!: () => void;
+    const downloadAbortedPromise = new Promise<void>((resolve) => {
+      resolveDownloadAborted = resolve;
+    });
+    const storageServer = createServer((req, res) => {
+      if (req.method === "GET") {
+        res.writeHead(200, { "content-type": "application/octet-stream" });
+        const interval = setInterval(() => {
+          if (res.destroyed) {
+            clearInterval(interval);
+            return;
+          }
+          res.write("d".repeat(16 * 1024));
+        }, 15);
+        req.on("close", () => {
+          clearInterval(interval);
+          resolveDownloadAborted();
+        });
+        return;
+      }
+      req.on("data", (c: Buffer) => {
+        upstreamReceivedBytes += c.byteLength;
+      });
+      req.on("end", () => {
+        res.writeHead(200, { "content-type": "text/plain" });
+        res.end(`received:${upstreamReceivedBytes}`);
+      });
+    });
+
+    await new Promise<void>((resolve) => storageServer.listen(0, "127.0.0.1", resolve));
+    const addr = storageServer.address();
+    if (addr === null || typeof addr === "string") throw new Error("storage bind failed");
+
+    try {
+      await withProxyServers(
+        async ({ mendBaseUrl, mendPort }) => {
+          // 1. Chunked upload exceeding maxBodyBytes (2 KiB) returns 413 cleanly.
+          const oversizeStatus = await new Promise<number>((resolve, reject) => {
+            let seenStatus: number | undefined;
+            const req = httpRequest(
+              {
+                host: "127.0.0.1",
+                port: mendPort,
+                path: "/api/nodes/storage/bucket/big?X-Amz-Signature=sig",
+                method: "PUT",
+                headers: { "transfer-encoding": "chunked" },
+              },
+              (res) => {
+                seenStatus = res.statusCode ?? 0;
+                res.resume();
+                resolve(seenStatus);
+              },
+            );
+            req.on("error", (err) => {
+              if (seenStatus !== undefined) resolve(seenStatus);
+              else reject(err);
+            });
+            for (let i = 0; i < 4; i++) req.write("x".repeat(1024));
+            req.end();
+          });
+          expect(oversizeStatus).toBe(413);
+
+          // 2. Slow progressing upload (> imageHeaderTimeoutMs=120ms, each chunk < relayUploadIdleTimeoutMs=250ms) succeeds!
+          upstreamReceivedBytes = 0;
+          const slowResult = await new Promise<{ status: number; body: string }>(
+            (resolve, reject) => {
+              const req = httpRequest(
+                {
+                  host: "127.0.0.1",
+                  port: mendPort,
+                  path: "/api/nodes/storage/bucket/slow?X-Amz-Signature=sig",
+                  method: "PUT",
+                  headers: { "transfer-encoding": "chunked" },
+                },
+                (res) => {
+                  const chunks: Array<Buffer> = [];
+                  res.on("data", (c: Buffer) => chunks.push(c));
+                  res.on("end", () =>
+                    resolve({
+                      status: res.statusCode ?? 0,
+                      body: Buffer.concat(chunks).toString("utf8"),
+                    }),
+                  );
+                },
+              );
+              req.on("error", reject);
+              let sent = 0;
+              const sendChunk = () => {
+                sent += 1;
+                req.write("a".repeat(200));
+                if (sent >= 5) {
+                  req.end();
+                } else {
+                  setTimeout(sendChunk, 45);
+                }
+              };
+              sendChunk();
+            },
+          );
+          expect(slowResult).toEqual({ status: 200, body: "received:1000" });
+
+          // 3. Aborting a streaming download cancels the upstream response promptly.
+          const ac = new AbortController();
+          const dl = await fetch(
+            `${mendBaseUrl}/api/nodes/storage/bucket/stream?X-Amz-Signature=sig`,
+            { signal: ac.signal },
+          );
+          expect(dl.status).toBe(200);
+          const reader = dl.body?.getReader();
+          expect(reader).toBeDefined();
+          await reader!.read();
+          await reader!.cancel();
+          ac.abort();
+          const abortedWithin = await Promise.race([
+            downloadAbortedPromise.then(() => true),
+            new Promise<boolean>((resolve) => setTimeout(() => resolve(false), 2000)),
+          ]);
+          expect(abortedWithin).toBe(true);
+        },
+        {
+          timing: {
+            imageHeaderTimeoutMs: 120,
+            imageIdleTimeoutMs: 250,
+            relayUploadIdleTimeoutMs: 250,
+          },
+          relayTargets: {
+            sessionChannelBaseUrl: null,
+            storageBaseUrl: `http://127.0.0.1:${addr.port}`,
+            storageHostHeader: "garage:3900",
+            maxBodyBytes: 2048,
+          },
+        },
+      );
+    } finally {
+      await new Promise<void>((resolve) => storageServer.close(() => resolve()));
+    }
   });
 });

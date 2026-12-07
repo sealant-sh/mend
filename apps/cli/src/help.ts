@@ -2083,6 +2083,79 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     see: ["access-keys list"],
   },
   {
+    name: "node pair",
+    section: "this machine",
+    summary: "pair this computer as a personal compute node",
+    synopsis: [
+      "[name] [--json]",
+      "<server-url> <code> [--json]",
+      "--server <url> --code <code> [--json]",
+    ],
+    description: [
+      "Pairs this computer with your Mend server so your own sessions can run locally on its Docker daemon. When signed in with mend login, run mend node pair with an optional name to mint and exchange a pairing code automatically. When pairing from a code shown in Settings -> Compute, pass --server and --code (or both as positional arguments).",
+      "Saves the node token to ~/.config/mend/node.json with mode 0600 and never prints the token.",
+    ],
+    options: [
+      { flag: "--server <url>", text: "Mend server URL when pairing with a code" },
+      { flag: "--code <code>", text: "one-time pairing code minted in Settings -> Compute" },
+      { flag: "--config <path>", text: "path to save node.json instead of the default XDG path" },
+      { flag: "--json", text: "print the paired node metadata or error as JSON" },
+    ],
+    examples: [
+      { command: "mend node pair my-workstation", text: "pair this computer using your CLI login" },
+      {
+        command: "mend node pair --server https://mend.example.com --code abc123",
+        text: "pair using a one-time code from the web app",
+      },
+    ],
+    see: ["node up", "node status", "node revoke"],
+  },
+  {
+    name: "node up",
+    section: "this machine",
+    summary: "connect this paired computer to your Mend server",
+    synopsis: ["[--runtime <runtime>] [--server <url>]"],
+    description: [
+      "Connects this paired computer to your Mend server over an outbound WebSocket (sealant.node.v1) and runs workspaces assigned to it on your local Docker daemon. Reconnects automatically with backoff on transient disconnects while keeping running containers alive. Stops cleanly without reconnecting if the node is revoked.",
+    ],
+    options: [
+      { flag: "--runtime <runtime>", text: "local runtime to advertise: docker or host-vm" },
+      { flag: "--server <url>", text: "override the Mend server URL from node.json" },
+      { flag: "--config <path>", text: "path to node.json instead of the default XDG path" },
+      { flag: "--state-dir <path>", text: "directory for control sockets and staged secret files" },
+    ],
+    see: ["node pair", "node status", "node revoke"],
+  },
+  {
+    name: "node status",
+    section: "this machine",
+    summary: "show this computer's pairing and paired nodes",
+    synopsis: ["[--json]"],
+    description: [
+      "Shows this computer's local pairing configuration, observed local Docker capabilities, and (when signed in) the status of all paired computers on your Mend server.",
+    ],
+    options: [
+      { flag: "--config <path>", text: "path to node.json instead of the default XDG path" },
+      { flag: "--state-dir <path>", text: "directory for control sockets and staged secret files" },
+      { flag: "--json", text: "print the versioned status or error as JSON" },
+    ],
+    see: ["node pair", "node up", "node revoke"],
+  },
+  {
+    name: "node revoke",
+    section: "this machine",
+    summary: "revoke a paired personal compute node",
+    synopsis: ["[node-id] [--json]"],
+    description: [
+      "Revokes a paired compute node on your Mend server, immediately closing its active connection with close code 4001 and auditing node.revoked. With no id, revokes the computer saved in local node.json and removes the local credential file.",
+    ],
+    options: [
+      { flag: "--config <path>", text: "path to node.json instead of the default XDG path" },
+      { flag: "--json", text: "print the revoked node or error as JSON" },
+    ],
+    see: ["node status", "node pair"],
+  },
+  {
     name: "boat status",
     section: "organization",
     summary: "which Boat key decides your Boat sessions",

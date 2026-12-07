@@ -54,6 +54,7 @@ describe("who sees which settings pages", () => {
       "a-profile",
       "a-logins",
       "a-devices",
+      "a-compute",
       "a-dotfiles",
       "a-mcp",
       "a-notifications",

@@ -14,6 +14,7 @@ import { landingsRouter } from "./landings.ts";
 import { layoutsRouter } from "./layouts.ts";
 import { mcpServersRouter } from "./mcp-servers.ts";
 import { memoryRouter } from "./memory.ts";
+import { nodesRouter } from "./nodes.ts";
 import { operatorRouter } from "./operator.ts";
 import { organizationRouter } from "./organization.ts";
 import { organizationsRouter } from "./organizations.ts";
@@ -61,6 +62,7 @@ export const appRouter = router({
   layouts: layoutsRouter,
   mcpServers: mcpServersRouter,
   memory: memoryRouter,
+  nodes: nodesRouter,
   operator: operatorRouter,
   organization: organizationRouter,
   organizations: organizationsRouter,

@@ -1,5 +1,6 @@
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import * as fs from "node:fs";
+import * as http from "node:http";
 import * as os from "node:os";
 import * as path from "node:path";
 
@@ -105,5 +106,92 @@ describe("workspaceScriptStaging", () => {
         stdio: "pipe",
       });
     expect(run).toThrowError(/mend-git-ssh is git's transport/);
+  });
+
+  it("preserves MEND_SESSION_ENDPOINT path prefixes for both mend mcp and mend-git-ssh", async () => {
+    const dir = path.join(freshDirectory("mend-staging-"), "run");
+    execFileSync("sh", ["-c", staging(dir)]);
+
+    const seenHttpPaths: Array<string> = [];
+    const seenUpgradePaths: Array<string> = [];
+    const server = http.createServer((req, res) => {
+      seenHttpPaths.push(req.url ?? "");
+      res.writeHead(200, { "content-type": "application/json" });
+      res.end(
+        JSON.stringify({
+          jsonrpc: "2.0",
+          id: 1,
+          result: { protocolVersion: "2025-03-26", serverInfo: { name: "test", version: "1.0" } },
+        }),
+      );
+    });
+    server.on("upgrade", (req, socket) => {
+      seenUpgradePaths.push(req.url ?? "");
+      socket.write(
+        "HTTP/1.1 403 Forbidden\r\ncontent-type: text/plain\r\nx-mend-refusal: test-stop\r\ncontent-length: 9\r\n\r\ntest-stop",
+      );
+      socket.end();
+    });
+
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (addr === null || typeof addr === "string") throw new Error("server failed to bind");
+    const endpoint = `http://127.0.0.1:${addr.port}/api/nodes/channel/`;
+
+    try {
+      const mcpOut = await new Promise<string>((resolve, reject) => {
+        const child = spawn(path.join(dir, "bin", "mend"), ["mcp"], {
+          env: {
+            PATH: process.env["PATH"] ?? "",
+            MEND_SESSION_ENDPOINT: endpoint,
+            MEND_SESSION_ID: "sess_1",
+            MEND_SESSION_TOKEN: "tok_1",
+          },
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        let out = "";
+        child.stdout.on("data", (d: Buffer) => {
+          out += d.toString("utf8");
+        });
+        child.on("error", reject);
+        child.on("close", () => resolve(out));
+        child.stdin.end(
+          `${JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: {} })}\n`,
+        );
+      });
+      expect(seenHttpPaths[0]).toBe("/api/nodes/channel/session/mcp");
+      expect(JSON.parse(mcpOut.trim())).toMatchObject({
+        jsonrpc: "2.0",
+        id: 1,
+        result: { protocolVersion: "2025-03-26" },
+      });
+
+      const gitErr = await new Promise<string>((resolve, reject) => {
+        const child = spawn(
+          path.join(dir, "bin", "mend-git-ssh"),
+          ["git@github.com", "git-upload-pack 'owner/repo.git'"],
+          {
+            env: {
+              PATH: process.env["PATH"] ?? "",
+              MEND_SESSION_ENDPOINT: endpoint,
+              MEND_SESSION_ID: "sess_1",
+              MEND_SESSION_TOKEN: "tok_1",
+            },
+            stdio: ["pipe", "pipe", "pipe"],
+          },
+        );
+        let err = "";
+        child.stderr.on("data", (d: Buffer) => {
+          err += d.toString("utf8");
+        });
+        child.on("error", reject);
+        child.on("close", () => resolve(err));
+        child.stdin.end();
+      });
+      expect(seenUpgradePaths[0]).toMatch(/^\/api\/nodes\/channel\/git\//);
+      expect(gitErr).toContain("test-stop");
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

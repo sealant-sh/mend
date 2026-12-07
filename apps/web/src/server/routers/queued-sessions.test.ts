@@ -232,4 +232,42 @@ describe("queued sessions router", () => {
       { method: "DELETE", path: `/api/queued-sessions/${id}`, body: "" },
     ]);
   });
+
+  it("preserves paired-computer placement when queueing a session while a project clones", async () => {
+    const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
+    const placement = {
+      kind: "node" as const,
+      nodeId: "node_laptop",
+      runtime: "docker" as const,
+      fallbackToServer: false,
+    };
+    const response = await handle(
+      new Request("http://internal-web.invalid/trpc/queuedSessions.queue", {
+        method: "POST",
+        headers,
+        body: JSON.stringify({
+          json: {
+            id,
+            adoptionId,
+            session: {
+              harness: "codex",
+              label: null,
+              name: null,
+              base: null,
+              autoLand: null,
+              placement,
+            },
+            launch: { mode: "protocol", prompt: launch.prompt },
+          },
+        }),
+      }),
+    );
+
+    expect(response.status).toBe(200);
+    expect(JSON.parse(api.requests[0]?.body ?? "")).toMatchObject({
+      id,
+      adoptionId,
+      session: { harness: "codex", placement },
+    });
+  });
 });
