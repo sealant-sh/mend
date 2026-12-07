@@ -976,6 +976,30 @@ const CASES: ReadonlyArray<AccessCase> = [
   })("worktrees.commit"),
   child("worktree-git", "worktree", "POST", "/api/worktrees", "/pull", {})("worktrees.pull"),
   child("project-read", "worktree", "GET", "/api/worktrees", "/previews")("worktrees.previews"),
+  child(
+    "project-read",
+    "worktree",
+    "POST",
+    "/api/worktrees",
+    "/server-preview/start",
+    {},
+  )("previews.startServerPreview"),
+  child(
+    "project-read",
+    "worktree",
+    "POST",
+    "/api/worktrees",
+    "/server-preview/refresh",
+    {},
+  )("previews.refreshServerPreview"),
+  child(
+    "project-read",
+    "worktree",
+    "POST",
+    "/api/worktrees",
+    "/server-preview/stop",
+    {},
+  )("previews.stopServerPreview"),
   child("worktree-remove", "worktree", "DELETE", "/api/worktrees", "")("worktrees.remove"),
   child("project-read", "worktree", "POST", "/api/worktrees", "/sessions", {
     harness: "shell",
@@ -1588,6 +1612,23 @@ const ADMITTED: Readonly<
   "worktrees.commit": { status: 500, calls: ["engine.commitWorktree"] },
   "worktrees.pull": { status: 500, calls: ["engine.pullWorktree"] },
   "worktrees.previews": { status: 500, calls: ["previews.ensureForWorktree"] },
+  "previews.startServerPreview": {
+    status: 503,
+    calls: [],
+    body: {
+      _tag: "PreviewsUnavailable",
+      message: "Read-only server previews are not enabled in this test environment.",
+    },
+  },
+  "previews.refreshServerPreview": {
+    status: 409,
+    calls: [],
+    body: {
+      _tag: "ServerPreviewRefused",
+      message: "No active read-only server preview.",
+    },
+  },
+  "previews.stopServerPreview": { status: 200, calls: [], body: { stopped: false } },
   // Open-forward check masks capture/unlanded/disk/row removal.
   "worktrees.remove": {
     status: 500,

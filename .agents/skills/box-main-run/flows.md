@@ -174,15 +174,16 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
     `settings.new-web-agent-logins`, `organization.new-web-*` but group 12's four,
     `sign-in.new-web-*` but the two that run a real `mend login`,
     `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
-    `session-page.new-web-preview`, `session-page.new-web-checkpoint-lines`, `session-stop.*`,
-    `start-session.new-web-code-colours`, the `review-change.new-web-*` reads but the second look,
-    `land-change.new-web-land`, `skills.new-web-*`, `search.new-web-search`,
-    `agent-memory.new-web-only-you`, the `project-settings.new-web-*`,
-    `workspace-images.new-web-project` and `references-folders.new-web-project` flows, the other
-    `now-and-sessions.new-web-*`, `worktrees.new-web-*` and `resources.new-web-resources`; then
-    yours, `sign-in.new-web-setup-revisit` and `sign-in.new-web-authorize-account` (SKILL.md, step
-    5), after every flow that counts the organization's members: `setup-revisit` leaves the person
-    it joins a member of Default (a trial on 22 Nov then read `Default · 3 members`); then
+    `session-page.new-web-preview`, `session-page.new-web-server-preview`,
+    `session-page.new-web-checkpoint-lines`, `session-stop.*`, `start-session.new-web-code-colours`,
+    the `review-change.new-web-*` reads but the second look, `land-change.new-web-land`,
+    `skills.new-web-*`, `search.new-web-search`, `agent-memory.new-web-only-you`, the
+    `project-settings.new-web-*`, `workspace-images.new-web-project` and
+    `references-folders.new-web-project` flows, the other `now-and-sessions.new-web-*`,
+    `worktrees.new-web-*` and `resources.new-web-resources`; then yours,
+    `sign-in.new-web-setup-revisit` and `sign-in.new-web-authorize-account` (SKILL.md, step 5),
+    after every flow that counts the organization's members: `setup-revisit` leaves the person it
+    joins a member of Default (a trial on 22 Nov then read `Default · 3 members`); then
     `settings.new-web-agent-logins`, which replaces and disconnects the copy's logins on purpose, so
     nothing after it needs one; then `doctor.bundle-web` last.
 12. The organization's own pages, with no session, last on their lane and in this order:
@@ -993,6 +994,35 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `apps/web/src/components/workspace/views/use-workspace-services.ts`,
   `apps/web/src/lib/workspace-services.ts`, `apps/web/src/lib/previews.ts`,
   `apps/web/src/server/routers/services.ts`
+
+### session-page.new-web-server-preview
+
+- **Map:** services.md `service-run-web`, `service-recipe`, `service-observe` (ADR 0030 §6,
+  SLNT-1586 read-only server previews)
+- **Needs:** either; no turn; web and CLI; `<p>`
+- **Do:** On a captured worktree with `.mend/mend.toml` declaring an HTTP preview service (`web`)
+  whose session has stopped so no workspace is running, open `/sessions/<id>/preview`, click
+  `Preview on server`, confirm the preview renders from server compute while the stopped worktree
+  remains stopped (and a second shared-project member can open the preview URL without workspace
+  lending), record a new capture and refresh (or wait for auto-refresh), click
+  `Stop server preview`, and on a separate worktree with no saved capture yet click
+  `Preview on server` to confirm the inline refusal.
+- **See:** `"This workspace isn't running. Its services stopped when its last session stopped."`
+  with `Preview on server` beside `Resume`; clicking `Preview on server` moves through
+  `"Starting server preview…"` to the read-only hairline bar
+  `"Server preview (read-only) · capture <n>"` with `Refresh preview` and `Stop server preview` and
+  serves the app; after a new capture it advances to `"Server preview (read-only) · capture <n+1>"`
+  without dropping service; `Stop server preview` removes the bar and returns to the stopped empty
+  state; a worktree with no saved capture refuses inline under the button and leaves no server
+  preview running.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Areas:** `apps/web/src/components/workspace/views/preview-view.tsx`,
+  `apps/web/src/server/routers/previews.ts`, `apps/web/src/lib/previews.ts`,
+  `apps/api/src/routes/previews.ts`, `apps/api/src/preview-gateway.ts`,
+  `apps/api/src/preview-reads.ts`, `apps/api/src/preview-targets.ts`,
+  `packages/sessions/src/engine/services-and-previews/read-only-previews.ts`,
+  `packages/sessions/src/capture-channel/read-only-preview.ts`
 
 ### session-page.new-web-checks
 
@@ -4018,7 +4048,7 @@ No flow: every client needs a device, an app or a world the box run does not hav
 | slack                   | all                                                                                                                                                                                                                     | not drivable yet; no Slack workspace                                                                                                                              |
 | t3-gateway              | all                                                                                                                                                                                                                     | its recipe needs a local stack's gateway                                                                                                                          |
 
-Flows: 141 total (22 Nov) · 74 scripted · 67 agent · 26 box-only · 2 with a `Not on the box:` line
+Flows: 142 total (7 Dec) · 74 scripted · 68 agent · 26 box-only · 2 with a `Not on the box:` line
 (`shared-control.ask-and-grant`, `shared-control.new-web-ask-and-grant`) · 4 with a `Waiting on:`
 line (`project-settings.read`, `models.list-picker`, `review-change.web-comments`,
 `shared-control.refuse-script`). Features: 42 with a flow, 12 only in Not on the box (doppler,

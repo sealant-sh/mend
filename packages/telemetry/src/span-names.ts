@@ -696,7 +696,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SealantNodes.getTunnel": ["mend.sealant.get_node_tunnel", "read paired node resource tunnel"],
   "SealantNodes.rotateTunnelKeys": [
     "mend.sealant.rotate_node_tunnel_keys",
-    "rotate paired node resource tunnel keys",
+    "rotate paired node tunnel keys",
   ],
   "SealantNodes.closeTunnel": [
     "mend.sealant.close_node_tunnel",

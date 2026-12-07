@@ -18,7 +18,10 @@ import {
   ProjectId,
   SealantWorkspaceId,
   SessionId,
+  Sha,
   WorktreeId,
+  defaultWorkspaceImage,
+  newOrganizationSettings,
 } from "@mend/domain";
 import { Project, Worktree } from "@mend/domain/workbench";
 import { SealantProcesses, SealantWorkspaces, type WorkspaceExecSyncReading } from "@mend/sealant";
@@ -84,9 +87,12 @@ const makeCaptureRow = (n: number): CaptureRow => ({
   worktreeId: WORKTREE_ID,
   epoch: 1,
   n,
-  parentId: n > 1 ? `cap-${n - 1}` : null,
+  seq: BigInt(n),
+  parent: n > 1 ? `cap-${n - 1}` : null,
   manifestKey: `manifests/cap-${n}.json`,
   kind: n === 1 ? "checkpoint" : "turn",
+  sections: {},
+  gitFsck: "verified",
   createdAt: new Date(1_700_000_000_000 + n * 1_000),
 });
 
@@ -148,7 +154,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
 
           const plan = yield* api.planGet({
             worktree_id: WORKTREE_ID,
-            executor: "launch-ro-1",
+            launch: "launch-ro-1",
             manifest_format: 2,
           });
           expect(plan.head?.n).toBe(1);
@@ -158,12 +164,14 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           expect(memory.leases.size).toBe(leasesBefore);
 
           // Heartbeat succeeds without touching leases.
-          const hb = yield* api.heartbeat({ epoch: 1 });
+          const hb = yield* api.heartbeat({ worktree_id: WORKTREE_ID, epoch: 1 });
           expect(hb.expires_in_secs).toBeGreaterThan(0);
           expect(memory.leases.size).toBe(leasesBefore);
 
           // Every write/mutation route fails closed with 403 read-only-preview.
-          const uploadExit = yield* Effect.exit(api.uploadUrls({ epoch: 1, keys: ["k"] }));
+          const uploadExit = yield* Effect.exit(
+            api.uploadUrls({ worktree_id: WORKTREE_ID, epoch: 1, keys: ["k"] }),
+          );
           expect(uploadExit._tag).toBe("Failure");
           if (uploadExit._tag === "Failure") {
             expect(uploadExit.cause.reasons[0]).toMatchObject({
@@ -172,28 +180,35 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
           }
 
           const completeExit = yield* Effect.exit(
-            api.uploadComplete({ epoch: 1, key: "k", bytes: 1, sha256: "a".repeat(64) }),
+            api.uploadComplete({
+              worktree_id: WORKTREE_ID,
+              epoch: 1,
+              key: "k",
+              upload_id: "u1",
+              parts: [{ part_number: 1, etag: "etag-1" }],
+            }),
           );
           expect(completeExit._tag).toBe("Failure");
 
           const regExit = yield* Effect.exit(
             api.register({
+              worktree_id: WORKTREE_ID,
               epoch: 1,
               n: 2,
               capture_id: "cap-2",
-              parent_id: "cap-1",
+              parent: "cap-1",
               manifest_key: "manifests/cap-2.json",
-              kind: "turn",
+              manifest: makeTestManifest(2),
             }),
           );
           expect(regExit._tag).toBe("Failure");
 
           const sumExit = yield* Effect.exit(
             api.changeSummary({
+              worktree_id: WORKTREE_ID,
               epoch: 1,
-              n: 1,
               capture_id: "cap-1",
-              diff_summary: "",
+              summary: { files: [] },
             }),
           );
           expect(sumExit._tag).toBe("Failure");
@@ -319,6 +334,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
             stopWorkspace: (id) =>
               Effect.sync(() => {
                 stoppedWorkspaces.push(id);
+                return { state: "stopped" as const, retained: null, completion: null };
               }),
           }),
           Layer.mock(SealantProcesses, {
@@ -335,14 +351,26 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
                 openedCommands.push({ workspaceId, argv });
                 return {
                   id: `pty-${workspaceId}`,
-                  kind: "pty" as const,
-                  status: "running" as const,
-                  createdAt: new Date("2026-12-07T00:00:00Z").toISOString(),
+                  workspaceId,
+                  runId: `run-${workspaceId}`,
+                  mode: "pty" as const,
                 };
               }),
           }),
           Layer.mock(ForwardAdapter, {
-            probe: () => Effect.succeed({ kind: "ready" }),
+            probe: (target, options) =>
+              Effect.succeed({
+                kind: "ready" as const,
+                dialId: "dial-1",
+                purpose: options.purpose,
+                workspaceId: target.workspaceId,
+                port: target.port,
+                requested: target.binding,
+                lookupMs: 1,
+                attempts: [{ route: "loopback" as const, openMs: 1, outcome: "ready" as const }],
+                totalMs: 2,
+                arrival: { route: "loopback" as const, proof: target.binding },
+              }),
           }),
           Layer.mock(ProjectsRepo, {
             byId: () =>
@@ -351,12 +379,25 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
                   id: PROJECT_ID,
                   organizationId: ORG_ID,
                   name: "demo",
-                  source: null,
-                  storePath: "/store/demo",
-                  defaultBranch: "main",
                   visibility: "shared",
                   createdByUserId: "alice",
-                  workspaceImage: null,
+                  originUrl: null,
+                  storePath: "/store/demo",
+                  defaultBranch: "main",
+                  adoptedSha: Sha.make("a".repeat(40)),
+                  autoTour: "inherit",
+                  autoName: "inherit",
+                  autoLand: "inherit",
+                  autoSuggest: "inherit",
+                  backgroundSessions: "inherit",
+                  gitAuthMode: "mend-key",
+                  workspaceImage: defaultWorkspaceImage,
+                  applyDotfiles: true,
+                  defaultShellProfile: true,
+                  inheritUserSkills: true,
+                  hotSessions: 0,
+                  installCommand: null,
+                  installEnabled: true,
                   createdAt: new Date("2026-12-07T00:00:00Z"),
                   updatedAt: new Date("2026-12-07T00:00:00Z"),
                 }),
@@ -369,9 +410,11 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
                   id: WORKTREE_ID,
                   projectId: PROJECT_ID,
                   name: "paired-wt",
+                  directory: "paired-wt",
                   branch: "feature/paired",
-                  baseSha: "a".repeat(40),
-                  path: "/worktrees/paired",
+                  baseSha: Sha.make("a".repeat(40)),
+                  baseRef: "main",
+                  handoff: null,
                   changeOwnerUserId: "alice",
                   changeOwnerProven: true,
                   createdAt: new Date("2026-12-07T00:00:00Z"),
@@ -396,16 +439,7 @@ describe("ReadOnlyPreviewScope & ReadOnlyPreviews (SLNT-1586)", () => {
               }),
           }),
           Layer.mock(OrganizationSettingsRepo, {
-            get: () =>
-              Effect.succeed({
-                workspaceImage: {
-                  mode: "family",
-                  os: "ubuntu",
-                  shell: "bash",
-                  packages: [],
-                  services: [],
-                },
-              }),
+            get: () => Effect.succeed(newOrganizationSettings(defaultWorkspaceImage)),
           }),
           Layer.mock(EventPublisher, {
             publish: (event) =>

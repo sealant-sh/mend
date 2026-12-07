@@ -511,7 +511,17 @@
 # stop or session-process statement or order changed (personal-node ownership and placement
 # compatibility are outside this model's scope and covered by unit/engine tests). Full tlx run
 # at 1679a38d87: every row as expected (`code` 129,386,795 states, 119 s on eight workers).
-sync 1679a38d87439f142488d848ed99de92f204ed75
+# 8f372e3c6e is the SLNT-1586 M2.2 branch (paired-node resource tunnel client and read-only server
+# previews). Its covered hunks: capture-channel.ts adds `readOnlyPreviewApiFor` (a strictly
+# read-only scope whose `plan.get` returns head capture without reading, claiming, or mutating
+# `worktree_leases`, whose `heartbeat` succeeds without touching leases, and whose write routes all
+# fail closed with 403 `read-only-preview`) and `subscribeRegister` (in-memory listener notified
+# after a capture is registered), leaving `standbyApiFor` and `captureApiFor` untouched;
+# cold-executors.ts adds `pairedNodeLaunch` beside `boatLaunch` when passing `resources: "none"` on
+# unlinked launches. No hot-pool, claim, retire, drain, discard, stop or session-process statement
+# or order changed, so no action changes. Full tlx run at 8f372e3c6e: every row as expected (`code`
+# 129,386,795 states, 258 s on four workers).
+sync 8f372e3c6e7575252847353e2ce9e137f6b95fdf
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

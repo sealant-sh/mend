@@ -27,12 +27,14 @@ const previews = {
       facts: [{ _tag: "Starting", service: "web", phase: "setup" }],
       open: "/preview-auth?preview=pv-web&path=%2F",
       boundTo: null,
+      serverPreview: null,
     },
   ],
   unprepared: null,
   starting: true,
   routing: "tailnet-https",
   frameSite: null,
+  serverPreviews: [],
 };
 
 const startApi = async () => {
