@@ -434,6 +434,9 @@ export const makeHandoffStart: Effect.Effect<
       snapshot === null ? null : yield* worktrees.byHandoffCheckpoint(project.id, snapshot);
     if (recorded !== null && recorded.handoff !== null && recorded.handoff.ownerUserId === userId)
       return yield* replay(project, recorded, recorded.handoff, userId, query);
+    // Another receipt of the same snapshot may have begun during that read: join it, never two.
+    const begun = inFlight.get(key);
+    if (begun !== undefined) return yield* Deferred.await(begun);
     const deferred = Deferred.makeUnsafe<HandoffReceived, HandoffError>();
     inFlight.set(key, deferred);
     yield* detach(

@@ -519,6 +519,8 @@ export const createTenancyApi = async (
     readonly boatKeyRemovalWait?: RemovalWait;
     /** Runs as a removal takes its mark, before anything else it reads: for races. */
     readonly beforeTake?: Effect.Effect<void>;
+    /** Runs as a handoff's stored snapshot is looked up, before the read: for races. */
+    readonly beforeHandoffLookup?: Effect.Effect<void>;
     /** In place of the embed exchange's lifecycle read: for races after it answered. */
     readonly terminalProjects?: TerminalProjects["Service"];
     readonly implement?: {
@@ -656,6 +658,9 @@ export const createTenancyApi = async (
     options.sessions,
     options.processes,
     {
+      ...(options.beforeHandoffLookup === undefined
+        ? {}
+        : { beforeHandoffLookup: options.beforeHandoffLookup }),
       ...(options.implement?.projects === undefined
         ? {}
         : { projects: options.implement.projects }),

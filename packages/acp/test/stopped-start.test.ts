@@ -200,8 +200,76 @@ describe("the live copy and a stopped first prompt", () => {
         }).pipe(Effect.scoped, Effect.provide(processIn(state)));
         expect(ran.sessionId).toBe("session-2");
         expect(yield* memory.stopped).toEqual(["session-1"]);
-        // The copy ends on the session the turn runs in.
-        expect(seen.at(-1)?.sessionId).toBe("session-2");
+        // The copy hears of the session the turn runs in, and of none before it.
+        expect(
+          seen.map((signal) => ({
+            sessionId: signal.sessionId,
+            how: signal.how,
+            leftOut: signal.leftOut.map((left) => left.path),
+          })),
+        ).toEqual([{ sessionId: "session-2", how: "started", leftOut: [".env"] }]);
+      }).pipe(Effect.scoped, Effect.provide(layerMendMemory)),
+    30_000,
+  );
+
+  it.live(
+    "copies the session of a stopped first prompt the tool resumes, with its left-out files",
+    () =>
+      Effect.gen(function* () {
+        const state = yield* stateFolder;
+        const top = checkoutOfApp();
+        const memory = yield* MendMemory;
+        // The first process: the person stops the prompt while Mend makes the session.
+        const gate = yield* Deferred.make<void>();
+        yield* memory.holdHandoffs(gate);
+        const stopped = yield* Effect.gen(function* () {
+          const client = yield* TestClient;
+          const agent = yield* AcpAgent;
+          yield* agent.run.pipe(Effect.forkScoped);
+          yield* client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+          const created = yield* client.request("session/new", { cwd: top, mcpServers: [] });
+          const { sessionId } = Schema.decodeUnknownSync(Created)(created.answer).result;
+          yield* client
+            .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go" }] })
+            .pipe(Effect.forkScoped);
+          yield* memory.handoffsEntered.pipe(
+            Effect.repeat({
+              until: (entered) => entered === 1,
+              schedule: Schedule.spaced(Duration.millis(5)),
+            }),
+          );
+          yield* client.send({ method: "session/cancel", params: { sessionId } });
+          return sessionId;
+        }).pipe(Effect.scoped, Effect.provide(processIn(state)));
+        yield* memory.holdHandoffs(null);
+        yield* Deferred.succeed(gate, undefined);
+        // bb's next process resumes the thread's local session and prompts again.
+        const { seen, turn } = yield* Effect.gen(function* () {
+          const client = yield* TestClient;
+          const agent = yield* AcpAgent;
+          const attached = yield* attachments;
+          yield* agent.run.pipe(Effect.forkScoped);
+          yield* client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+          yield* client.request("session/resume", { sessionId: stopped, cwd: top, mcpServers: [] });
+          const answering = yield* client
+            .request("session/prompt", {
+              sessionId: stopped,
+              prompt: [{ type: "text", text: "Go on" }],
+            })
+            .pipe(Effect.forkScoped);
+          const next = yield* memory.nextTurn;
+          yield* memory.setTurn(next.id, "completed");
+          yield* Fiber.join(answering);
+          return { seen: attached, turn: next };
+        }).pipe(Effect.scoped, Effect.provide(processIn(state)));
+        expect(turn.sessionId).toBe("session-1");
+        expect(
+          seen.map((signal) => ({
+            localId: signal.localId,
+            sessionId: signal.sessionId,
+            leftOut: signal.leftOut.map((left) => left.path),
+          })),
+        ).toEqual([{ localId: stopped, sessionId: "session-1", leftOut: [".env"] }]);
       }).pipe(Effect.scoped, Effect.provide(layerMendMemory)),
     30_000,
   );

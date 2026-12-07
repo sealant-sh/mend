@@ -285,6 +285,24 @@ const reportSuperseded = (
         ),
       );
 
+/**
+ * An effect held until it is released, then run once: the copy is told of a handed-off session
+ * only when the session is the thread's, so one a later prompt supersedes is never copied.
+ */
+const heldOnce = () => {
+  let held: Effect.Effect<void> = Effect.void;
+  return {
+    hold: (effect: Effect.Effect<void>) => {
+      held = effect;
+    },
+    release: Effect.suspend(() => {
+      const now = held;
+      held = Effect.void;
+      return now;
+    }),
+  };
+};
+
 export const makeBridge = (
   deps: BridgeDeps,
   init: {
@@ -309,6 +327,8 @@ export const makeBridge = (
     // Set while the first prompt is open (`HandedOff.started`): the next prompt checks the folder
     // again, and the first turn sent closes it.
     let firstTurn: Effect.Effect<void> | null = null;
+    // The copy hears of a handed-off session when its first turn is accepted or starts.
+    const announce = heldOnce();
     // The latest prompt's way to Mend: settled once its turn is sent, or it stopped short.
     let dispatching: Deferred.Deferred<void> | null = null;
     let following = false;
@@ -396,6 +416,7 @@ export const makeBridge = (
                 yield* deps.signal({ _tag: "Resynced", localId, sessionId: session.sessionId });
                 break;
               case "turn.started":
+                yield* announce.release;
                 yield* deps.signal({ _tag: "TurnStarted", localId, sessionId: session.sessionId });
                 yield* sendAll(view.turns(yield* mend.turns(session.sessionId), true));
                 break;
@@ -473,7 +494,8 @@ export const makeBridge = (
         sessionUrl = yield* mend.sessionUrl(session.sessionId).pipe(Effect.orElseSucceed(() => ""));
         view = makeConversationView({ folder: yield* rootOfCwd, sessionUrl });
         yield* remember(deps, init, session);
-        yield* deps.signal({
+        // What the copy is told, for the caller to send when the session is the thread's.
+        return deps.signal({
           _tag: "Attached",
           localId,
           cwd,
@@ -539,7 +561,7 @@ export const makeBridge = (
           harness: init.harness,
         };
         launched = false;
-        yield* attachTo(session, "started", handed.leftOut);
+        announce.hold(yield* attachTo(session, "started", handed.leftOut));
         firstTurn = handed.started;
         yield* startTool.step(
           `${handed.replayed ? "Already handed off" : "Handed off"} as ${handed.worktreeName} into ${where.project.name} · your checkout is unchanged`,
@@ -591,7 +613,7 @@ export const makeBridge = (
         yield* ensureFollowing(session);
         if (prompt.cancelRequested) return yield* stoppedShort(prompt);
         const turnId = yield* sendTurn(session, prompt, text);
-        if (firstTurn !== null) yield* firstTurn;
+        yield* Effect.all([announce.release, firstTurn ?? Effect.void], { discard: true });
         firstTurn = null;
         return turnId;
       }).pipe(Effect.tapError((error) => startTool.close(prompt, "failed", error.message)));
@@ -756,7 +778,7 @@ export const makeBridge = (
       };
       const fresh = attached === null || attached.sessionId !== target.sessionId;
       if (fresh) {
-        yield* attachTo(target, how);
+        yield* Effect.flatten(attachTo(target, how));
         // A session handed off and held with no agent (a start stopped before its launch) is
         // launched by the next prompt.
         launched = session.mode !== null;

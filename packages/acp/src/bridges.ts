@@ -79,8 +79,8 @@ const make: Effect.Effect<
 
   /**
    * A bridge in a scope of its own, so one that never attached goes without a trace. Its signals
-   * wait until `live` runs, once it is in the map: a load that failed never starts a copy of its
-   * files, and anything the copy posts back finds the bridge.
+   * wait until `register` puts it in the map: a load that failed never starts a copy of its files,
+   * and anything the copy posts back finds the bridge.
    */
   const build = (localId: string, cwd: string, harness: string, createdAt: string) =>
     Effect.gen(function* () {
@@ -114,7 +114,12 @@ const make: Effect.Effect<
         },
         { localId, cwd, harness, choice: DEFAULT_CHOICE, createdAt },
       ).pipe(Effect.provideService(Scope.Scope, own));
-      return { bridge, own, live };
+      // The one way into the map, and it makes the bridge live: in the map means live.
+      const register = Effect.suspend(() => {
+        bridges.set(localId, bridge);
+        return live.pipe(Effect.as(bridge));
+      });
+      return { bridge, own, register };
     });
 
   /**
@@ -134,7 +139,7 @@ const make: Effect.Effect<
         yield* attach(held);
         return held;
       }
-      const { bridge, own, live } = yield* build(localId, cwd, harness, createdAt);
+      const { bridge, own, register } = yield* build(localId, cwd, harness, createdAt);
       yield* attach(bridge).pipe(Effect.onError(() => Scope.close(own, Exit.void)));
       // Another load of the same session attached first: keep that one.
       const raced = bridges.get(localId);
@@ -142,9 +147,7 @@ const make: Effect.Effect<
         yield* Scope.close(own, Exit.void);
         return raced;
       }
-      bridges.set(localId, bridge);
-      yield* live;
-      return bridge;
+      return yield* register;
     });
 
   const nowIso = Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toISOString()));
@@ -166,10 +169,8 @@ const make: Effect.Effect<
       }
     }
     const localId = `${LOCAL_PREFIX}${crypto.randomUUID()}`;
-    const { bridge, live } = yield* build(localId, cwd, settings.harness, createdAt);
-    bridges.set(localId, bridge);
-    yield* live;
-    return bridge;
+    const { register } = yield* build(localId, cwd, settings.harness, createdAt);
+    return yield* register;
   });
 
   const open = Effect.fn("Bridges.open")(function* (
@@ -185,9 +186,8 @@ const make: Effect.Effect<
     if (Option.isSome(row) && row.value.pending !== undefined && row.value.cwd === cwd) {
       const held = bridges.get(sessionId);
       if (held !== undefined) return held;
-      const { bridge } = yield* build(sessionId, cwd, row.value.harness, row.value.createdAt);
-      bridges.set(sessionId, bridge);
-      return bridge;
+      const { register } = yield* build(sessionId, cwd, row.value.harness, row.value.createdAt);
+      return yield* register;
     }
     if (sessionId.startsWith(LOCAL_PREFIX) && (Option.isNone(row) || row.value.sessionId === null))
       return yield* unknownSession(sessionId);

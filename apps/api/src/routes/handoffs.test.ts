@@ -70,6 +70,9 @@ interface Seen {
   /** Another request's row that lands under the name first, as the name's create is asked. */
   readonly landsFirst: Map<string, Worktree>;
   readonly provisionGates: Array<Deferred.Deferred<void>>;
+  /** Held lookups of a handoff's stored snapshot, one gate per lookup, in order. */
+  readonly lookupGates: Array<Deferred.Deferred<void>>;
+  lookups: number;
   readonly holdGates: Array<Deferred.Deferred<void>>;
   holdFails: boolean;
 }
@@ -156,6 +159,11 @@ const worldWith = async (
     });
   return createTenancyApi(limits, {
     sessions,
+    beforeHandoffLookup: Effect.suspend(() => {
+      seen.lookups += 1;
+      const gate = seen.lookupGates.shift();
+      return gate === undefined ? Effect.void : Deferred.await(gate);
+    }),
     implement: {
       store: {
         freshenBase: (_storePath, baseRef) =>
@@ -249,6 +257,8 @@ const freshSeen = (): Seen => ({
   namesRacing: new Set(),
   landsFirst: new Map(),
   provisionGates: [],
+  lookupGates: [],
+  lookups: 0,
   holdGates: [],
   holdFails: false,
 });
@@ -884,6 +894,36 @@ describe("POST /projects/:id/handoffs", () => {
     expect((await other).status).toBe(200);
     // Two handoffs, two provisions: the replay made nothing.
     expect(seen.provisions).toHaveLength(2);
+  });
+
+  it("joins a receipt of the same snapshot that began while this one looked up the stored one", async () => {
+    const seen = freshSeen();
+    api = await worldWith({}, seen);
+    const bundle = buildHandoffBundle(world.checkout);
+    const lookup = Deferred.makeUnsafe<void>();
+    const provision = Deferred.makeUnsafe<void>();
+    seen.lookupGates.push(lookup);
+    seen.provisionGates.push(provision);
+    // The first receipt is held in its lookup; the second passes it and starts provisioning.
+    const first = post(api, "alice", bundle.bytes);
+    await until(() => seen.lookups === 1, "the first lookup");
+    const second = post(api, "alice", bundle.bytes);
+    await until(() => seen.provisions.length === 1, "the second receipt's provision");
+    Deferred.doneUnsafe(lookup, Exit.void);
+    Deferred.doneUnsafe(provision, Exit.void);
+    const [one, two] = await Promise.all([first, second]);
+    expect(one.status).toBe(200);
+    expect(two.status).toBe(200);
+    expect(await one.json()).toMatchObject({
+      replayed: false,
+      worktree: { id: "worktree-handoff-1" },
+    });
+    expect(await two.json()).toMatchObject({
+      replayed: false,
+      worktree: { id: "worktree-handoff-1" },
+    });
+    expect(seen.provisions).toHaveLength(1);
+    expect(seen.sessionsIn).toEqual([]);
   });
 
   it("spends the account's origin-checks window on the admission's freshen, and says so in the refusal once it is spent", async () => {

@@ -101,9 +101,10 @@ they exist, the server, the folder, and the tool's own thread id when the tool p
   Mend session in the same folder joins that session; it never hands the folder off twice.
 - A first prompt records its attempt before the upload starts: the row, marked pending, with the
   snapshot and its cut time, and the packed bundle beside it (`0600`, in the `0700` folder). It
-  stays pending until the session's first turn is sent. bb's Stop ends the process 4 s later,
-  SIGKILL a second after, often while Mend is still making the session or before the turn, so the
-  thread's next prompt in the same folder finishes the attempt:
+  stays pending until the session's first turn is sent, and the live copy starts only then, so a
+  session a later prompt supersedes is never copied. bb's Stop ends the process 4 s later, SIGKILL a
+  second after, often while Mend is still making the session or before the turn, so the thread's
+  next prompt in the same folder finishes the attempt:
   - If Mend's answer is recorded and Mend says an agent ran or a turn was sent in that session
     since, it is the thread's session, as it is.
   - Otherwise the folder is cut again at the attempt's time. The same snapshot means the folder is
