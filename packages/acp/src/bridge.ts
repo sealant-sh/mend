@@ -1,12 +1,7 @@
-import { type RespondAgentRequest, SendSessionMessageRequest } from "@mend/api-contracts";
+import { SendSessionMessageRequest } from "@mend/api-contracts";
 import type { ConversationEvent } from "@mend/api-contracts/conversation-events";
-import { AgentRequestId, type AgentTurnId, type SessionId } from "@mend/domain";
-import {
-  type AgentItem,
-  type AgentRequest,
-  type HarnessModelCatalog,
-  MessageInput,
-} from "@mend/domain/workbench";
+import type { AgentTurnId, SessionId } from "@mend/domain";
+import { type AgentItem, type HarnessModelCatalog, MessageInput } from "@mend/domain/workbench";
 import {
   Cause,
   Deferred,
@@ -15,12 +10,12 @@ import {
   FiberSet,
   PubSub,
   Schedule,
-  Schema,
   type Scope,
   Semaphore,
   Stream,
 } from "effect";
 
+import { makeApprovals } from "./approvals.ts";
 import { type Choice, configOptionsOf, selectionOf, withConfigValue } from "./choice.ts";
 import { makeConversationView } from "./conversation-view.ts";
 import type { FolderHandoff } from "./folder.ts";
@@ -29,8 +24,6 @@ import { promptTextOf } from "./prompt-text.ts";
 import {
   type ConfigOption,
   invalidParams,
-  PermissionOutcome,
-  type PermissionOption,
   RpcCode,
   RpcFailure,
   type SessionUpdate,
@@ -126,15 +119,6 @@ interface Active {
   readonly done: Deferred.Deferred<StopReason, RpcFailure>;
 }
 
-/** A permission this bridge asked the tool for. */
-interface Asked {
-  readonly providerRequestId: string;
-  readonly toolCallId: string;
-  /** Not one of the session's items: a call made up to carry the question. */
-  readonly standalone: boolean;
-  resolved: boolean;
-}
-
 /** How long a cancel waits for Mend to take the interrupt: bb kills the agent 4 s after a stop. */
 const INTERRUPT_WITHIN = Duration.millis(2_500);
 /** How often a prompt reads its turn when the stream says nothing. */
@@ -143,12 +127,6 @@ const TURN_POLL = Duration.seconds(5);
 const ITEM_PAGE = 500;
 
 const TERMINAL: ReadonlySet<string> = new Set(["completed", "interrupted", "failed", "cancelled"]);
-
-const APPROVAL_OPTIONS: ReadonlyArray<PermissionOption> = [
-  { optionId: "accept", name: "Allow", kind: "allow_once" },
-  { optionId: "accept-for-session", name: "Allow for this session", kind: "allow_always" },
-  { optionId: "decline", name: "Decline", kind: "reject_once" },
-];
 
 /** A Mend failure as the JSON-RPC error a request answers with. */
 export const rpcOf = (
@@ -163,21 +141,6 @@ export const rpcOf = (
     case "MendUnreachable":
       return new RpcFailure({ code: RpcCode.internalError, message: error.message });
   }
-};
-
-/** A tool's chosen option as Mend's answer to the request; null for none it offers. */
-const answerOf = (request: AgentRequest, optionId: string): RespondAgentRequest | null => {
-  if (request.kind === "user-input") {
-    const question = request.questions?.[0];
-    const index = Number(optionId.replace(/^answer:/, ""));
-    const label = question?.options[index]?.label;
-    return question === undefined || label === undefined
-      ? null
-      : { answers: { [question.id]: [label] } };
-  }
-  return optionId === "accept" || optionId === "accept-for-session" || optionId === "decline"
-    ? { decision: optionId }
-    : null;
 };
 
 export const makeBridge = (
@@ -202,8 +165,6 @@ export const makeBridge = (
     let following = false;
     let sessionUrl = "";
     let view = makeConversationView({ folder: cwd, sessionUrl });
-    const asked = new Map<string, Asked>();
-    const handled = new Set<string>();
 
     const send = (update: SessionUpdate) =>
       wire.notify("session/update", { sessionId: localId, update });
@@ -224,6 +185,16 @@ export const makeBridge = (
         FiberSet.run(fibers),
         Effect.asVoid,
       );
+
+    const { askFor, answeredElsewhere } = makeApprovals({
+      localId,
+      wire,
+      mend,
+      send,
+      background,
+      toolCallIdOf: (providerItemId) => view.toolCallIdOf(providerItemId),
+      sessionUrl: () => sessionUrl,
+    });
 
     const rowOf = (session: Attached): RegistryRow => ({
       localId,
@@ -309,7 +280,14 @@ export const makeBridge = (
             }
           }),
         )
-        .pipe(Effect.andThen(PubSub.publish(nudges, undefined)));
+        .pipe(
+          // A prompt waiting on its turn reads it again when a turn moved, or after a gap.
+          Effect.andThen(
+            event.type === "resync" || event.type.startsWith("turn.")
+              ? PubSub.publish(nudges, undefined)
+              : Effect.void,
+          ),
+        );
 
     const follow = (session: Attached) =>
       Effect.suspend(() =>
@@ -341,124 +319,6 @@ export const makeBridge = (
         if (following) return Effect.void;
         following = true;
         return background("following the conversation", follow(session));
-      });
-
-    // ─── Approvals ─────────────────────────────────────────────────────────────
-
-    const answeredElsewhere = (providerRequestId: string) =>
-      Effect.suspend(() => {
-        for (const entry of asked.values()) {
-          if (entry.providerRequestId !== providerRequestId || entry.resolved) continue;
-          entry.resolved = true;
-          return send(
-            entry.standalone
-              ? {
-                  sessionUpdate: "tool_call_update",
-                  toolCallId: entry.toolCallId,
-                  status: "completed",
-                  content: [
-                    { type: "content", content: { type: "text", text: "Answered in Mend" } },
-                  ],
-                }
-              : {
-                  sessionUpdate: "tool_call_update",
-                  toolCallId: entry.toolCallId,
-                  status: "in_progress",
-                },
-          );
-        }
-        return Effect.void;
-      });
-
-    /** Ask the tool for a pending request, once: on the stream's word, or on a resync. */
-    const askFor = (request: AgentRequest): Effect.Effect<void> =>
-      Effect.gen(function* () {
-        if (request.status !== "pending" || handled.has(request.id)) return;
-        handled.add(request.id);
-        const question = request.questions?.length === 1 ? request.questions[0] : undefined;
-        const singleChoice =
-          request.kind === "user-input" &&
-          question !== undefined &&
-          !question.multiSelect &&
-          question.options.length > 0;
-        const approval =
-          request.kind === "command-approval" ||
-          request.kind === "file-change-approval" ||
-          request.kind === "tool-permission";
-        if (!approval && !singleChoice) {
-          const where =
-            attached === null
-              ? ""
-              : yield* mend.sessionUrl(attached.sessionId).pipe(Effect.orElseSucceed(() => ""));
-          const asking =
-            request.questions?.map((q) => q.question).join(" · ") ?? request.title ?? "a question";
-          return yield* send({
-            sessionUpdate: "agent_message_chunk",
-            content: {
-              type: "text",
-              text: `\n\nThe agent is asking: ${asking}. Answer it in Mend: ${where}\n`,
-            },
-            messageId: `request:${request.id}`,
-          });
-        }
-        const known =
-          request.providerItemId === null ? null : view.toolCallIdOf(request.providerItemId);
-        const entry: Asked = {
-          providerRequestId: request.providerRequestId,
-          toolCallId: known ?? `request:${request.id}`,
-          standalone: known === null,
-          resolved: false,
-        };
-        asked.set(request.id, entry);
-        const options: ReadonlyArray<PermissionOption> = singleChoice
-          ? question.options.map((option, index) => ({
-              optionId: `answer:${index}`,
-              name: option.label,
-              kind: "allow_once",
-            }))
-          : APPROVAL_OPTIONS;
-        const title = singleChoice
-          ? question.question
-          : (request.title ?? "The agent asks to go on");
-        yield* background(
-          "asking for an approval",
-          Effect.gen(function* () {
-            const raw = yield* wire.request("session/request_permission", {
-              sessionId: localId,
-              toolCall: {
-                toolCallId: entry.toolCallId,
-                title,
-                kind:
-                  request.kind === "command-approval"
-                    ? "execute"
-                    : request.kind === "file-change-approval"
-                      ? "edit"
-                      : "other",
-                status: "pending",
-                ...(request.detail === null ? {} : { rawInput: request.detail }),
-              },
-              options,
-            });
-            const outcome = yield* Schema.decodeUnknownEffect(PermissionOutcome)(raw);
-            // Someone answered it in Mend first: the tool's late answer goes nowhere.
-            if (entry.resolved) return;
-            entry.resolved = true;
-            const answer: RespondAgentRequest | null =
-              outcome.outcome.outcome === "selected"
-                ? answerOf(request, outcome.outcome.optionId)
-                : singleChoice
-                  ? null
-                  : { decision: "cancel" as const };
-            if (answer === null) return;
-            yield* mend
-              .respond(AgentRequestId.make(request.id), answer)
-              .pipe(
-                Effect.catchTag("MendRefused", (refused) =>
-                  Effect.logInfo("mend acp: Mend did not take the answer", refused.message),
-                ),
-              );
-          }),
-        );
       });
 
     // ─── A prompt ──────────────────────────────────────────────────────────────
