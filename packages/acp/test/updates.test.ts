@@ -71,8 +71,23 @@ describe("itemView", () => {
     });
   });
 
-  it("shows a Codex edit's unified diff as text when that is all Mend recorded", () => {
-    const diff = "@@ -1 +1 @@\n-a\n+b\n";
+  it("shows a Codex edit's unified diff as diff content bb and Paseo draw, keeping the diff", () => {
+    const diff = [
+      "diff --git a/src/a.ts b/src/a.ts",
+      "--- a/src/a.ts",
+      "+++ b/src/a.ts",
+      "@@ -1,3 +1,3 @@",
+      " one",
+      "-two",
+      "+deux",
+      " three",
+      "@@ -10,2 +10,3 @@",
+      " ten",
+      "+ten and a half",
+      " eleven",
+      "\\ No newline at end of file",
+      "",
+    ].join("\n");
     const view = itemView(
       item({
         kind: "file-change",
@@ -83,9 +98,56 @@ describe("itemView", () => {
     expect(view).toMatchObject({
       fields: {
         title: "Edit src/a.ts",
-        content: [{ type: "content", content: { type: "text", text: diff } }],
+        content: [
+          {
+            type: "diff",
+            path: "/home/a/app/src/a.ts",
+            oldText: "one\ntwo\nthree\nten\neleven",
+            newText: "one\ndeux\nthree\nten\nten and a half\neleven",
+          },
+        ],
         rawInput: { filePath: "/home/a/app/src/a.ts", unifiedDiff: diff },
       },
+    });
+  });
+
+  it("shows a file Codex added or deleted with no text on the side it lacks", () => {
+    const changes = [
+      { path: "new.ts", kind: { type: "add" }, diff: "export const a = 1;\n" },
+      { path: "made.ts", kind: { type: "add" }, diff: "@@ -0,0 +1,2 @@\n+x\n+y\n" },
+      { path: "gone.ts", kind: { type: "delete" }, diff: "old body\n" },
+    ];
+    const view = itemView(
+      item({ kind: "file-change", data: { type: "fileChange", changes } }),
+      context,
+    );
+    expect(view).toMatchObject({
+      fields: {
+        content: [
+          {
+            type: "diff",
+            path: "/home/a/app/new.ts",
+            oldText: null,
+            newText: "export const a = 1;\n",
+          },
+          { type: "diff", path: "/home/a/app/made.ts", oldText: null, newText: "x\ny" },
+          { type: "diff", path: "/home/a/app/gone.ts", oldText: "old body\n", newText: "" },
+        ],
+      },
+    });
+  });
+
+  it("falls back to the diff as text when it does not parse", () => {
+    const broken = "@@ -1,2 +1,2 @@\n-a\n+b\n";
+    const view = itemView(
+      item({
+        kind: "file-change",
+        data: { type: "fileChange", changes: [{ path: "a.ts", kind: "update", diff: broken }] },
+      }),
+      context,
+    );
+    expect(view).toMatchObject({
+      fields: { content: [{ type: "content", content: { type: "text", text: broken } }] },
     });
   });
 

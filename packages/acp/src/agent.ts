@@ -18,8 +18,11 @@ import type { CheckoutCapture } from "./capture.ts";
 import { MendApi } from "./mend-api.ts";
 import {
   ACP_PROTOCOL_VERSION,
+  AUTH_REQUIRED_MESSAGE,
+  AUTH_REQUIRED_TERMINAL_MESSAGE,
   AttachParams,
   AuthenticateParams,
+  authRequired,
   decodeParams,
   invalidParams,
   ListParams,
@@ -27,6 +30,7 @@ import {
   PromptParams,
   RpcCode,
   RpcFailure,
+  type RpcErrorObject,
   SessionRefParams,
   SetConfigOptionParams,
   SetModelParams,
@@ -77,10 +81,22 @@ const make: Effect.Effect<AcpAgent["Service"], never, AcpWire | Bridges | MendAp
     const mend = yield* MendApi;
     const settings = yield* AcpSettings;
     let initialized = false;
+    // The tool runs `mend acp … --login` itself and names that command beside our error.
+    let terminalAuth = false;
+
+    /** Our error as the tool shows it: one sign-in command, never two. */
+    const wordsOf = (error: RpcErrorObject): RpcErrorObject =>
+      terminalAuth && error.code === RpcCode.authRequired
+        ? {
+            ...error,
+            message: error.message.replace(AUTH_REQUIRED_MESSAGE, AUTH_REQUIRED_TERMINAL_MESSAGE),
+          }
+        : error;
 
     const initialize = (params: unknown) =>
       Effect.sync(() => {
         initialized = true;
+        terminalAuth = terminalAuthOf(params);
         return {
           protocolVersion: ACP_PROTOCOL_VERSION,
           agentCapabilities: {
@@ -89,7 +105,7 @@ const make: Effect.Effect<AcpAgent["Service"], never, AcpWire | Bridges | MendAp
             mcpCapabilities: { http: false, sse: false },
             sessionCapabilities: { list: {}, resume: {} },
           },
-          authMethods: terminalAuthOf(params) ? [MEND_LOGIN, MEND_LOGIN_TERMINAL] : [MEND_LOGIN],
+          authMethods: terminalAuth ? [MEND_LOGIN, MEND_LOGIN_TERMINAL] : [MEND_LOGIN],
           agentInfo: { name: "mend", title: "Mend", version: settings.version },
         };
       });
@@ -102,11 +118,7 @@ const make: Effect.Effect<AcpAgent["Service"], never, AcpWire | Bridges | MendAp
         case "authenticate":
           return decodeParams(AuthenticateParams)(params).pipe(
             Effect.andThen(
-              mend.reloadLogin.pipe(
-                Effect.mapError(
-                  (error) => new RpcFailure({ code: RpcCode.authRequired, message: error.message }),
-                ),
-              ),
+              mend.reloadLogin.pipe(Effect.mapError((error) => authRequired(error.message))),
             ),
             Effect.andThen(bridges.checkLogin),
             Effect.as({}),
@@ -192,7 +204,8 @@ const make: Effect.Effect<AcpAgent["Service"], never, AcpWire | Bridges | MendAp
           onSuccess: (result) => wire.respond(request.id, result),
           onFailure: (cause) => {
             const failure = Cause.findErrorOption(cause);
-            if (failure._tag === "Some") return wire.respondError(request.id, failure.value.wire);
+            if (failure._tag === "Some")
+              return wire.respondError(request.id, wordsOf(failure.value.wire));
             if (Cause.hasInterruptsOnly(cause)) return Effect.void;
             return Effect.logError(`mend acp: ${request.method} failed unexpectedly`, cause).pipe(
               Effect.andThen(

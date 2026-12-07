@@ -18,6 +18,7 @@ import type {
   ToolKind,
   ToolStatus,
 } from "./protocol.ts";
+import { type DiffSides, sidesOfUnifiedDiff } from "./unified-diff.ts";
 
 /** The item as the stream and the API carry it, as far as this mapping reads it. */
 export interface ItemLike {
@@ -56,7 +57,12 @@ export type ItemView =
 export type Sent =
   | { readonly _tag: "Message"; readonly text: string }
   | { readonly _tag: "Plan"; readonly key: string }
-  | { readonly _tag: "ToolCall"; readonly fields: ToolCallFields };
+  | {
+      readonly _tag: "ToolCall";
+      readonly fields: ToolCallFields;
+      /** False when recorded without sending (a resume): the tool may not have the call at all. */
+      readonly announced: boolean;
+    };
 
 /** The longest output a tool call carries; a command's end says how it finished, so it is kept. */
 const OUTPUT_LIMIT = 32_000;
@@ -175,14 +181,23 @@ const planEntriesOf = (item: ItemLike): ReadonlyArray<PlanEntry> | null => {
 
 const editView = (item: ItemLike, context: ViewContext): ItemView => {
   const changes = fileChangesOf(item);
-  const first = changes[0];
   const paths = changes.map((change) => toFolder(change.path, context.folder));
+  // Codex records a unified diff; bb and Paseo draw only `diff` content, one entry per file.
+  const sides = changes.map((change): DiffSides | null =>
+    change.newText !== null
+      ? { oldText: change.oldText, newText: change.newText }
+      : change.unifiedDiff === null
+        ? null
+        : sidesOfUnifiedDiff(change.unifiedDiff, change.operation),
+  );
   const content = changes.flatMap((change, index): ReadonlyArray<ToolCallContent> => {
     const where = paths[index] ?? change.path;
-    if (change.newText !== null)
-      return [{ type: "diff", path: where, oldText: change.oldText, newText: change.newText }];
+    const side = sides[index];
+    if (side !== null && side !== undefined)
+      return [{ type: "diff", path: where, oldText: side.oldText, newText: side.newText }];
     return change.unifiedDiff === null ? [] : [textContent(change.unifiedDiff)];
   });
+  const firstSides = sides[0] ?? null;
   const unifiedDiff = changes
     .flatMap((change) => (change.unifiedDiff === null ? [] : [change.unifiedDiff]))
     .join("\n");
@@ -198,8 +213,8 @@ const editView = (item: ItemLike, context: ViewContext): ItemView => {
       // Paseo's plugin kit draws an edit from these and ignores `content`.
       rawInput: {
         ...(paths[0] === undefined ? {} : { filePath: paths[0] }),
-        ...(first?.oldText == null ? {} : { oldString: first.oldText }),
-        ...(first?.newText == null ? {} : { newString: first.newText }),
+        ...(firstSides?.oldText == null ? {} : { oldString: firstSides.oldText }),
+        ...(firstSides === null ? {} : { newString: firstSides.newText }),
         ...(unifiedDiff === "" ? {} : { unifiedDiff }),
       },
     },
@@ -345,14 +360,20 @@ export const updatesFor = (
       if (sent?._tag !== "ToolCall")
         return {
           updates: [{ sessionUpdate: "tool_call", toolCallId: itemId, ...view.fields }],
-          sent: { _tag: "ToolCall", fields: view.fields },
+          sent: { _tag: "ToolCall", fields: view.fields, announced: true },
         };
       const changed = changedFields(sent.fields, view.fields);
-      return Object.keys(changed).length === 0
-        ? { updates: [], sent }
+      if (Object.keys(changed).length === 0) return { updates: [], sent };
+      // The first word this process sends of a call is the whole call: an update of one the tool
+      // never heard of from it draws as a nameless tool.
+      return !sent.announced
+        ? {
+            updates: [{ sessionUpdate: "tool_call", toolCallId: itemId, ...view.fields }],
+            sent: { _tag: "ToolCall", fields: view.fields, announced: true },
+          }
         : {
             updates: [{ sessionUpdate: "tool_call_update", toolCallId: itemId, ...changed }],
-            sent: { _tag: "ToolCall", fields: view.fields },
+            sent: { _tag: "ToolCall", fields: view.fields, announced: true },
           };
     }
   }

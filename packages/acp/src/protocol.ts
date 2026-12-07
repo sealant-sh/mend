@@ -54,6 +54,13 @@ export class RpcFailure extends Schema.TaggedError<RpcFailure>()("RpcFailure", {
 export const AUTH_REQUIRED_MESSAGE =
   "Authentication required: run `mend login` in a terminal, then try again";
 
+/**
+ * The same for a tool that took terminal sign-in: it names the command it runs for it
+ * (`mend acp … --login`) beside this, so this names none.
+ */
+export const AUTH_REQUIRED_TERMINAL_MESSAGE =
+  "Authentication required: sign in to Mend, then try again";
+
 export const authRequired = (detail?: string): RpcFailure =>
   new RpcFailure({
     code: RpcCode.authRequired,

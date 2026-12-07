@@ -68,14 +68,19 @@ kept with each session so the tool's plugins can find it.
   session's workspace and takes the prompt as its first turn. While the workspace comes up, the
   thread shows one tool call, "Starting the Mend session", with each step.
 - **Later prompts** are turns of their own; they never steer a turn someone else started.
+- **The tool's own instructions and skills stay on your machine.** What a tool adds to a prompt for
+  its own agents (bb's instructions about its CLI and skills) describes your machine, not the
+  session's workspace, so it never reaches the session: the turn holds what you typed.
 - **What streams back.** Replies and reasoning as the tool's own messages; each command as a tool
   call with its output; each edit as a diff, with the path under your folder. A page, a proof or a
   screen shows as a link to the session in Mend.
 - **Approvals.** With **Ask before acting** on, an approval the agent asks for is the tool's own
   prompt. A question with one single-choice answer is too; any other question links to Mend, where
-  you answer it. A request someone answers in Mend first is closed in the tool.
+  you answer it. A single-choice question you dismiss stays open in Mend, and the thread says where
+  to answer it. A request someone answers in Mend first is closed in the tool.
 - **Options.** Model, Thinking, Mode (Default or Plan) and Ask before acting apply to the next turn,
-  the first one included.
+  the first one included. A reopened thread starts with the model, Thinking and Ask before acting
+  its last turn ran with.
 - **Stop** interrupts the turn, and the tool hears so within three seconds.
 - **Closing the tool** ends `mend acp` and never stops the session. The phone, the web app and the
   CLI reach it as before.
@@ -83,8 +88,9 @@ kept with each session so the tool's plugins can find it.
   also open a folder's conversation sessions, ones started from the phone included, with their
   history.
 
-If you are not signed in, the tool is told to run `mend login`. If the folder is not a checkout of
-an adopted project, the first prompt says which command fixes it.
+If this machine has no Mend login, the tool is told to sign in: a tool that can open a terminal for
+it (bb) offers to run the sign-in there, any other is told to run `mend login`. If the folder is not
+a checkout of an adopted project, the first prompt says which command fixes it.
 
 ## What the tool does not show yet
 

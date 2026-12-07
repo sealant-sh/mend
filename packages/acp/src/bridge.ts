@@ -9,6 +9,7 @@ import {
   Duration,
   Effect,
   FiberSet,
+  Option,
   PubSub,
   Schedule,
   type Scope,
@@ -176,6 +177,43 @@ const readItems = (
     }
   });
 
+/**
+ * Record a bridge's session under its local id. A row belongs to the tool thread that made it: a
+ * load or resume from another tool (Paseo importing bb's thread) drives the session without
+ * rewriting whose it is, or that thread's restart could no longer find it.
+ */
+const remember = (
+  deps: BridgeDeps,
+  init: { readonly localId: string; readonly cwd: string; readonly createdAt: string },
+  session: Attached,
+): Effect.Effect<void> =>
+  Effect.gen(function* () {
+    const { registry, settings } = deps;
+    const held = yield* registry.get(init.localId);
+    if (
+      Option.isSome(held) &&
+      (held.value.client !== settings.client || held.value.threadId !== settings.threadId)
+    )
+      return;
+    const row: RegistryRow = {
+      localId: init.localId,
+      sessionId: session.sessionId,
+      worktreeId: session.worktreeId,
+      server: deps.server,
+      cwd: init.cwd,
+      threadId: settings.threadId,
+      client: settings.client,
+      harness: session.harness,
+      createdAt: init.createdAt,
+      updatedAt: yield* deps.now,
+    };
+    yield* registry.put(row);
+  }).pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("mend acp could not record the session", error.message),
+    ),
+  );
+
 export const makeBridge = (
   deps: BridgeDeps,
   init: {
@@ -187,7 +225,7 @@ export const makeBridge = (
   },
 ): Effect.Effect<SessionBridge, never, Scope.Scope> =>
   Effect.gen(function* () {
-    const { wire, mend, folder, registry, settings } = deps;
+    const { wire, mend, folder } = deps;
     const { localId, cwd } = init;
     const lock = yield* Semaphore.make(1);
     const fibers = yield* FiberSet.make();
@@ -246,26 +284,6 @@ export const makeBridge = (
       toolCallIdOf: (providerItemId) => view.toolCallIdOf(providerItemId),
       sessionUrl: () => sessionUrl,
     });
-
-    const rowOf = (session: Attached): RegistryRow => ({
-      localId,
-      sessionId: session.sessionId,
-      worktreeId: session.worktreeId,
-      server: deps.server,
-      cwd,
-      threadId: settings.threadId,
-      client: settings.client,
-      harness: session.harness,
-      createdAt: init.createdAt,
-      updatedAt: "",
-    });
-
-    const remember = (session: Attached) =>
-      Effect.flatMap(deps.now, (now) => registry.put({ ...rowOf(session), updatedAt: now })).pipe(
-        Effect.catch((error) =>
-          Effect.logWarning("mend acp could not record the session", error.message),
-        ),
-      );
 
     // ─── Following the conversation ───────────────────────────────────────────
 
@@ -376,7 +394,7 @@ export const makeBridge = (
         attached = session;
         sessionUrl = yield* mend.sessionUrl(session.sessionId).pipe(Effect.orElseSucceed(() => ""));
         view = makeConversationView({ folder: yield* rootOfCwd, sessionUrl });
-        yield* remember(session);
+        yield* remember(deps, init, session);
         yield* deps.signal({
           _tag: "Attached",
           localId,

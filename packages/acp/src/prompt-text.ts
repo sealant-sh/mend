@@ -19,7 +19,17 @@ const nameOf = (uri: string, folder: string): string => {
 };
 
 /**
- * A prompt's blocks as the turn's input: text as it is, a file the tool linked as its path
+ * A tool's own instructions to its agent, framed as bb frames them: a text block of its own,
+ * `<system_instructions>`, a newline, the instructions, a newline, `</system_instructions>`
+ * (bb's `buildPromptContentBlocks`, provider-bridge-acp/src/bridge/bridge.ts). They describe the
+ * person's machine — the tool's CLI, its skills on disk — and nothing of it is in the workspace.
+ */
+const isToolInstructions = (text: string): boolean =>
+  text.startsWith("<system_instructions>\n") && text.endsWith("\n</system_instructions>");
+
+/**
+ * A prompt's blocks as the turn's input: a tool's own instructions left out (they never reach a
+ * Mend session), other text as it is, a file the tool linked as its path
  * relative to the folder, and a file the tool embedded as that path with its text. Null when the
  * prompt holds something a Mend session cannot take (an image, audio), with why.
  */
@@ -31,7 +41,7 @@ export const promptTextOf = (
   for (const block of blocks) {
     switch (block.type) {
       case "text":
-        parts.push(block.text);
+        if (!isToolInstructions(block.text)) parts.push(block.text);
         break;
       case "resource_link":
         parts.push(`\`${nameOf(block.uri, folder)}\``);

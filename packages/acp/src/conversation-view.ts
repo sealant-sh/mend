@@ -53,11 +53,37 @@ export const makeConversationView = (context: ViewContext): ConversationView => 
   const byProvider = new Map<string, string>();
   const sent = new Map<string, Sent>();
   const accounted = new Set<string>();
+  // The message item each channel last spoke for in this turn: a new one starts a new paragraph.
+  const lastMessage = new Map<string, string>();
+
+  /** Two messages of one turn never run together: the second opens with a paragraph break. */
+  const separated = (itemId: string, update: SessionUpdate, opens: boolean): SessionUpdate => {
+    if (
+      update.sessionUpdate !== "agent_message_chunk" &&
+      update.sessionUpdate !== "agent_thought_chunk"
+    )
+      return update;
+    const previous = lastMessage.get(update.sessionUpdate);
+    lastMessage.set(update.sessionUpdate, itemId);
+    return opens && previous !== undefined && previous !== itemId && update.content.type === "text"
+      ? { ...update, content: { ...update.content, text: `\n\n${update.content.text}` } }
+      : update;
+  };
+
+  const newTurn = () => lastMessage.clear();
 
   const send = (item: AgentItem, emit: boolean): ReadonlyArray<SessionUpdate> => {
-    const next = updatesFor(item.id, itemView(item, context), sent.get(item.id));
+    const before = sent.get(item.id);
+    const next = updatesFor(item.id, itemView(item, context), before);
+    if (!emit) {
+      // Known without being sent: its first sent word must still be the whole call.
+      if (next.sent?._tag === "ToolCall") sent.set(item.id, { ...next.sent, announced: false });
+      else if (next.sent !== undefined) sent.set(item.id, next.sent);
+      return [];
+    }
     if (next.sent !== undefined) sent.set(item.id, next.sent);
-    return emit ? next.updates : [];
+    const opens = before === undefined || (before._tag === "Message" && before.text === "");
+    return next.updates.map((update) => separated(item.id, update, opens));
   };
 
   const item = (incoming: AgentItem, emit: boolean): ReadonlyArray<SessionUpdate> => {
@@ -95,6 +121,7 @@ export const makeConversationView = (context: ViewContext): ConversationView => 
       .toSorted((a, b) => a.ordinal - b.ordinal)
       .flatMap((turn): ReadonlyArray<SessionUpdate> => {
         accounted.add(turn.id);
+        newTurn();
         return emit && turn.origin === "request" && /\S/.test(turn.input)
           ? [
               {
@@ -143,6 +170,7 @@ export const makeConversationView = (context: ViewContext): ConversationView => 
   return {
     ownTurn: (turnId) => {
       accounted.add(turnId);
+      newTurn();
     },
     knowsTurn: (turnId) => accounted.has(turnId),
     turns,

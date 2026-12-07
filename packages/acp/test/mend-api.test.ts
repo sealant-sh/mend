@@ -107,4 +107,30 @@ describe("MendApi", () => {
       ),
     ),
   );
+
+  it.effect("reads no token as signed out, without asking a server that may not be there", () =>
+    Effect.gen(function* () {
+      yield* Ref.set(recorded, []);
+      const mend = yield* MendApi;
+      expect(yield* mend.projects.pipe(Effect.flip)).toMatchObject({ _tag: "MendAuthRequired" });
+      expect(yield* mend.reloadLogin.pipe(Effect.flip)).toMatchObject({ _tag: "MendAuthRequired" });
+      expect(yield* Ref.get(recorded)).toEqual([]);
+    }).pipe(
+      Effect.provide(
+        MendApi.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                AcpLogin,
+                AcpLogin.of({
+                  read: Effect.succeed({ url: "http://localhost:3105", token: null }),
+                }),
+              ),
+              stubbedMend(() => "unreachable"),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
 });

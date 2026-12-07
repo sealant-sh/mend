@@ -6,7 +6,7 @@ import * as NodeFileSystem from "@effect/platform-node/NodeFileSystem";
 import * as NodePath from "@effect/platform-node/NodePath";
 import { assert, describe, expect, it } from "@effect/vitest";
 import { SessionId } from "@mend/domain";
-import { Deferred, Effect, Fiber, Layer, Schema, Stream } from "effect";
+import { Deferred, Effect, Fiber, Layer, Option, Schema, Stream } from "effect";
 import { TestClock } from "effect/testing";
 
 import { AcpAgent } from "../src/agent.ts";
@@ -84,7 +84,8 @@ const settingsLayer = (threadId: string | null): Layer.Layer<AcpSettings> =>
 const assembly = (settings: Layer.Layer<AcpSettings>) =>
   AcpAgent.layerNoDeps.pipe(
     Layer.provideMerge(Bridges.layerNoDeps),
-    Layer.provide(Layer.mergeAll(AcpWire.layer, FolderFake, Registry.layer)),
+    Layer.provide(Layer.mergeAll(AcpWire.layer, FolderFake)),
+    Layer.provideMerge(Registry.layer),
     Layer.provideMerge(layerMendMemory),
     Layer.provideMerge(layerTestClient),
     Layer.provide(Layer.mergeAll(settings, LoginFake, NodeFileSystem.layer, NodePath.layer)),
@@ -723,7 +724,22 @@ describe("mend acp", () => {
       yield* mend.signOut;
       const { answer } = yield* client.request("session/new", { cwd: FOLDER, mcpServers: [] });
       expect(errorOf(answer).code).toBe(-32000);
-      expect(errorOf(answer).message.startsWith(AUTH_REQUIRED_MESSAGE.slice(0, 23))).toBe(true);
+      // bb names the command it runs for terminal sign-in beside this: ours names none.
+      expect(errorOf(answer).message).toMatch(/^Authentication required: sign in to Mend/);
+      expect(errorOf(answer).message).not.toContain("mend login");
+    }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("names mend login to a tool that cannot sign in through a terminal", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const agent = yield* AcpAgent;
+      yield* agent.run.pipe(Effect.forkScoped);
+      yield* client.request("initialize", { protocolVersion: 1 });
+      yield* mend.signOut;
+      const { answer } = yield* client.request("session/new", { cwd: FOLDER, mcpServers: [] });
+      expect(errorOf(answer).message.startsWith(AUTH_REQUIRED_MESSAGE)).toBe(true);
     }).pipe(Effect.provide(Plain)),
   );
 
@@ -1000,6 +1016,154 @@ describe("mend acp", () => {
       const sent = (yield* mend.calls).filter((call) => call._tag === "sendTurn");
       expect(sent).toHaveLength(2);
       expect(new Set(sent.map((call) => call.clientMessageId)).size).toBe(1);
+    }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("leaves bb's own instructions out of the turn it sends", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const sessionId = yield* opened;
+      const prompting = yield* client
+        .request("session/prompt", {
+          sessionId,
+          prompt: [
+            {
+              type: "text",
+              text: "<system_instructions>\nYou are working inside bb. Run `bb status`.\n</system_instructions>",
+            },
+            { type: "text", text: "Fix the test" },
+          ],
+        })
+        .pipe(Effect.forkScoped);
+      const turn = yield* mend.nextTurn;
+      yield* mend.setTurn(turn.id, "completed");
+      yield* Fiber.join(prompting);
+      expect(turn.input).toBe("Fix the test");
+    }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect(
+    "announces in full a call this process never sent, when it changes after a resume",
+    () =>
+      Effect.gen(function* () {
+        const client = yield* TestClient;
+        const mend = yield* MendMemory;
+        const agent = yield* AcpAgent;
+        yield* agent.run.pipe(Effect.forkScoped);
+        yield* client.request("initialize", { protocolVersion: 1 });
+        const sessionId = "restarted";
+        yield* mend.addSession({
+          id: SessionId.make(sessionId),
+          worktreeId: null,
+          baseSha: "0".repeat(40),
+          harness: "codex",
+          mode: "conversation",
+          label: null,
+          updatedAt: new Date(),
+          launchPermission: null,
+        });
+        yield* mend.addTurn(sessionId, { id: "t1", input: "Wait", status: "running" });
+        const command = {
+          id: "sleep",
+          turnId: "t1",
+          kind: "command-execution" as const,
+          data: { command: "sleep 30", cwd: "/workspace/repo" },
+        };
+        yield* mend.putItem(sessionId, { ...command, status: "in-progress", stream: false });
+        const { before } = yield* client.request("session/resume", {
+          sessionId,
+          cwd: FOLDER,
+          mcpServers: [],
+        });
+        expect(updatesIn(before)).toEqual([]);
+        yield* mend.putItem(sessionId, { ...command, status: "completed", text: "slept" });
+        const { message } = yield* client.until(
+          (written) => updatesIn([written])[0]?.["toolCallId"] === "sleep",
+        );
+        expect(updatesIn([message])[0]).toMatchObject({
+          sessionUpdate: "tool_call",
+          kind: "execute",
+          title: "sleep 30",
+          status: "completed",
+        });
+      }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("starts a turn's second message on a paragraph of its own", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const sessionId = yield* opened;
+      const prompting = yield* client
+        .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go" }] })
+        .pipe(Effect.forkScoped);
+      const turn = yield* mend.nextTurn;
+      const at = { turnId: turn.id, kind: "assistant-message" as const };
+      yield* mend.putItem(turn.sessionId, { ...at, id: "m1", status: "in-progress", text: "as" });
+      yield* mend.delta(turn.sessionId, "m1", 2, " provided.");
+      yield* mend.putItem(turn.sessionId, {
+        ...at,
+        id: "m1",
+        status: "completed",
+        text: "as provided.",
+      });
+      yield* mend.putItem(turn.sessionId, {
+        ...at,
+        id: "m2",
+        status: "completed",
+        text: "The command",
+      });
+      yield* mend.setTurn(turn.id, "completed");
+      const { before } = yield* Fiber.join(prompting);
+      const said = updatesIn(before)
+        .filter((update) => update["sessionUpdate"] === "agent_message_chunk")
+        .map((update) => chunkText(update["content"]) ?? "")
+        .join("");
+      expect(said).toBe("as provided.\n\nThe command");
+    }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect("drives another tool's session on load without taking over its row", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      const registry = yield* Registry;
+      const agent = yield* AcpAgent;
+      yield* agent.run.pipe(Effect.forkScoped);
+      yield* client.request("initialize", { protocolVersion: 1 });
+      yield* mend.addSession({
+        id: SessionId.make("shared"),
+        worktreeId: null,
+        baseSha: "0".repeat(40),
+        harness: "codex",
+        mode: "conversation",
+        label: null,
+        updatedAt: new Date(),
+        launchPermission: null,
+      });
+      const bbRow = {
+        localId: "mend-acp-bb-thread",
+        sessionId: "shared",
+        worktreeId: null,
+        server: "http://mend.test",
+        cwd: FOLDER,
+        threadId: "bb-thread-7",
+        client: "bb",
+        harness: "codex",
+        createdAt: "2026-12-07T09:00:00.000Z",
+        updatedAt: "2026-12-07T09:00:00.000Z",
+      };
+      yield* registry.put(bbRow);
+      // This connection is another tool (client "test", no thread) loading bb's session.
+      const loaded = yield* client.request("session/load", {
+        sessionId: bbRow.localId,
+        cwd: FOLDER,
+        mcpServers: [],
+      });
+      expect(resultOf(loaded.answer)["configOptions"]).toBeDefined();
+      const kept = yield* registry.get(bbRow.localId);
+      expect(Option.getOrNull(kept)).toMatchObject({ client: "bb", threadId: "bb-thread-7" });
     }).pipe(Effect.provide(Plain)),
   );
 });
