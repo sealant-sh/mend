@@ -283,6 +283,10 @@ describe("what a grant reaches", () => {
   });
 });
 
+/** A grant's event stream, opened as the embed page opens it. */
+const openStream = (on: TenancyApi, grant: string) =>
+  on.events(null, { headers: { authorization: `Bearer ${grant}` } });
+
 describe("a grant's event stream", () => {
   const sessionEvent = {
     type: "session",
@@ -297,13 +301,10 @@ describe("a grant's event stream", () => {
   const organizationEvent = { type: "organization", organizationId: "org-A" } as const;
   const userEvent = { type: "user", userId: "alice", facet: "accounts" } as const;
 
-  const open = (on: TenancyApi, grant: string) =>
-    on.events(null, { headers: { authorization: `Bearer ${grant}` } });
-
   it("carries its own session's pointers and nothing of the organization or the person", async () => {
     const on = await world();
     const { grant } = await grantFor(on, "alice");
-    const stream = await open(on, grant);
+    const stream = await openStream(on, grant);
     expect(stream.status).toBe(200);
     for (const event of [organizationEvent, userEvent, otherSession]) await on.notify(event);
     await on.notify(sessionEvent);
@@ -318,7 +319,7 @@ describe("a grant's event stream", () => {
   it("closes when the person is removed", { timeout: 20_000 }, async () => {
     const on = await world();
     const { grant } = await grantFor(on, "alice");
-    const stream = await open(on, grant);
+    const stream = await openStream(on, grant);
     expect(await on.closeConnectionsOf("alice")).toBeGreaterThan(0);
     await eventually("the stream ended", async () => {
       await stream.next(50);
@@ -338,7 +339,7 @@ describe("a grant's event stream", () => {
       const revoked = new Set<string>();
       const on = await world({ revokedCredentials: revoked, embedRecheckSweep: "50 millis" });
       const { grant } = await grantFor(on, bearer);
-      const stream = await open(on, grant);
+      const stream = await openStream(on, grant);
       expect(stream.status).toBe(200);
       revoked.add(credential);
       await eventually("the stream ended", async () => {
@@ -353,7 +354,7 @@ describe("a grant's event stream", () => {
     let now = Date.now();
     const on = await world({ clock: () => now, embedRecheckSweep: "50 millis" });
     const { grant } = await grantFor(on, "alice");
-    const stream = await open(on, grant);
+    const stream = await openStream(on, grant);
     expect(stream.status).toBe(200);
     now += 12 * 60 * 60 * 1000 + 1_000;
     await eventually("the stream ended", async () => {
