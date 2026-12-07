@@ -427,6 +427,16 @@ export const makeHandoffStart: Effect.Effect<
     const key = `${userId}:${project.id}:${snapshot ?? sha256Hex(bytes)}`;
     const joined = inFlight.get(key);
     if (joined !== undefined) return yield* Deferred.await(joined);
+    // A snapshot the account's handoff already recorded, and no longer receiving, makes nothing
+    // new: it is answered before the handoff slots, so a client sending it again after a lost
+    // answer is never refused for one. One still being received was joined above.
+    const recorded =
+      snapshot === null ? null : yield* worktrees.byHandoffCheckpoint(project.id, snapshot);
+    if (recorded !== null && recorded.handoff !== null && recorded.handoff.ownerUserId === userId)
+      return yield* replay(project, recorded, recorded.handoff, userId, query);
+    // Another receipt of the same snapshot may have begun during that read: join it, never two.
+    const begun = inFlight.get(key);
+    if (begun !== undefined) return yield* Deferred.await(begun);
     const deferred = Deferred.makeUnsafe<HandoffReceived, HandoffError>();
     inFlight.set(key, deferred);
     yield* detach(

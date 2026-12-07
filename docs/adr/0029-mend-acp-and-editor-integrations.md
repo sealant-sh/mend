@@ -99,6 +99,31 @@ they exist, the server, the folder, and the tool's own thread id when the tool p
 
 - bb starts a new ACP session when a resume fails. A `session/new` from a thread that already has a
   Mend session in the same folder joins that session; it never hands the folder off twice.
+- A first prompt records its attempt before the upload starts: the row, marked pending, with the
+  snapshot and its cut time, and the packed bundle beside it (`0600`, in the `0700` folder). It
+  stays pending until the session's first turn is sent, and the live copy starts only then, so a
+  session a later prompt supersedes is never copied. bb's Stop ends the process 4 s later, SIGKILL a
+  second after, often while Mend is still making the session or before the turn, so the thread's
+  next prompt in the same folder finishes the attempt:
+  - If Mend's answer is recorded and Mend says an agent ran or a turn was sent in that session
+    since, it is the thread's session, as it is.
+  - Otherwise the folder is cut again at the attempt's time. The same snapshot means the folder is
+    unchanged, and Mend's handoff replays a snapshot it has recorded as the session it made, so the
+    prompt runs in that one session.
+  - A different snapshot means the folder changed, and the session must start from it as it is now
+    (the live copy would otherwise write the old files back). The stopped prompt's session, read
+    from the row or learned by sending the kept bundle again unheld, gets the ordinary stop unless
+    something ran in it; the thread is told, with its link, before a new session is made from the
+    folder as it is. That leaves one live session and, in this case, one stopped, empty one, until
+    Mend can replace a pending handoff itself (SLNT-1613).
+
+  Only a refusal that says the snapshot was not admitted ends an attempt; any other failure, a
+  refused slot or no answer, keeps it, since Mend may have made the session. A stop or a signal cuts
+  the wait for Mend's answer and leaves the attempt pending; only writing down an answer already
+  received is never cut. A pending row past 24 hours or without its bundle is dropped, and
+  `mend acp` sweeps such rows and loose bundles at start-up; a bundle is at most the server's
+  handoff limit and is freed with the first turn.
+
 - `mend acp sessions --json` answers "which Mend session is this thread?" for the plugins.
 
 **A turn.** Each prompt is `POST /sessions/:id/messages` with `queue: true`, so it is always a turn

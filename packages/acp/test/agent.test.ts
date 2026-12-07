@@ -44,10 +44,10 @@ const FolderFake: Layer.Layer<FolderHandoff, never, MendApi> = Layer.effect(
                     project,
                   }),
             ),
-      handOff: (folder, harness, _stop, record) =>
-        mend.handOff(folder.project.id, harness, new Uint8Array()).pipe(
-          Effect.tap(record),
-          Effect.map((received) => ({ ...received, leftOut: [] })),
+      handOff: (folder, attempt) =>
+        mend.handOff(folder.project.id, attempt.harness, new Uint8Array()).pipe(
+          Effect.tap(attempt.record),
+          Effect.map((received) => ({ ...received, leftOut: [], started: null })),
         ),
       // `/home/a/app/web` is a subfolder of the checkout at `/home/a/app`.
       rootOf: (cwd) => Effect.succeed(cwd.startsWith(`${FOLDER}/`) ? FOLDER : cwd),
@@ -1392,5 +1392,62 @@ describe("mend acp", () => {
       expect(calls.map((call) => call._tag)).toEqual(["handOff", "launch", "sendTurn"]);
       expect(calls.find((call) => call._tag === "sendTurn")).toMatchObject({ input: "Second" });
     }).pipe(Effect.provide(sharedByThread)),
+  );
+});
+
+describe("mend acp, a thread whose first prompt was stopped after Mend answered", () => {
+  /** The row such a prompt leaves: the session Mend made, and the first prompt still open. */
+  const stoppedRow = Effect.flatMap(Effect.service(Registry), (registry) =>
+    registry.put({
+      localId: "mend-acp-stopped",
+      sessionId: "session-stopped",
+      worktreeId: "worktree-stopped",
+      server: "http://mend.test",
+      cwd: FOLDER,
+      threadId: "bb-thread-1",
+      client: "test",
+      harness: "codex",
+      createdAt: "2026-12-07T10:00:00.000Z",
+      updatedAt: "2026-12-07T10:00:05.000Z",
+      pending: {
+        projectId: "project-1",
+        cutAt: "2026-12-07T10:00:00.000Z",
+        snapshot: "0".repeat(40),
+        bundle: "mend-acp-stopped.kept.bundle",
+      },
+    }),
+  );
+
+  it.effect("never joins it on session/new: the next prompt decides from the folder", () =>
+    Effect.gen(function* () {
+      yield* stoppedRow;
+      const created = yield* opened;
+      expect(created).not.toBe("mend-acp-stopped");
+    }).pipe(Effect.provide(Threaded)),
+  );
+
+  it.effect("loads it with nothing attached, so its next prompt goes through the handoff", () =>
+    Effect.gen(function* () {
+      const client = yield* TestClient;
+      const mend = yield* MendMemory;
+      yield* stoppedRow;
+      yield* opened;
+      const loaded = yield* client.request("session/load", {
+        sessionId: "mend-acp-stopped",
+        cwd: FOLDER,
+        mcpServers: [],
+      });
+      expect(answerOf(loaded.answer).error).toBeUndefined();
+      const prompting = yield* client
+        .request("session/prompt", {
+          sessionId: "mend-acp-stopped",
+          prompt: [{ type: "text", text: "Go" }],
+        })
+        .pipe(Effect.forkScoped);
+      const turn = yield* mend.nextTurn;
+      yield* mend.setTurn(turn.id, "completed");
+      yield* Fiber.join(prompting);
+      expect((yield* mend.calls).filter((call) => call._tag === "handOff")).toHaveLength(1);
+    }).pipe(Effect.provide(Threaded)),
   );
 });

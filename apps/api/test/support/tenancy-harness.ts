@@ -472,6 +472,8 @@ export const createTenancyWorld = async (
       SessionExecutorEvidenceRepo["Service"]
     >;
     readonly sessionExecutors?: Layer.PartialEffectful<SessionExecutorsRepo["Service"]>;
+    /** Runs as a handoff's stored snapshot is looked up, before the read: for races. */
+    readonly beforeHandoffLookup?: Effect.Effect<void>;
   } = {},
   profiles: Partial<Record<HarnessUser, { readonly name: string; readonly email: string }>> = {},
 ): Promise<TenancyWorld> => {
@@ -1171,10 +1173,15 @@ export const createTenancyWorld = async (
             ),
           ),
         byHandoffCheckpoint: (projectId, checkpoint) =>
-          Effect.succeed(
-            [...worktrees.values()].find(
-              (row) => row.projectId === projectId && row.handoff?.checkpoint === checkpoint,
-            ) ?? null,
+          (implement.beforeHandoffLookup ?? Effect.void).pipe(
+            Effect.andThen(
+              Effect.sync(
+                () =>
+                  [...worktrees.values()].find(
+                    (row) => row.projectId === projectId && row.handoff?.checkpoint === checkpoint,
+                  ) ?? null,
+              ),
+            ),
           ),
         changeOwnerOf: (id) => Effect.succeed(worktrees.get(id)?.changeOwnerUserId ?? null),
         nestedRepositories: (id) => Effect.succeed(nestedRepositories.get(id) ?? []),

@@ -14,6 +14,8 @@ export class MendRefused extends Schema.TaggedError<MendRefused>()("MendRefused"
   operation: Schema.String,
   /** The contract's tag for the refusal (`NotFound`, `ProtocolSessionNotLive`), when it had one. */
   tag: Schema.NullOr(Schema.String),
+  /** The refusal's own reason, when it names one (`HandoffRefused`'s `base-unknown`). */
+  reason: Schema.optionalKey(Schema.String),
   message: Schema.String,
 }) {}
 
@@ -73,6 +75,9 @@ const failureOf =
     return new MendRefused({
       operation,
       tag: error._tag,
+      ...(Predicate.hasProperty(error, "reason") && Predicate.isString(error.reason)
+        ? { reason: error.reason }
+        : {}),
       message: messageOf(error) ?? `${operation} was refused (${error._tag})`,
     });
   };

@@ -34,7 +34,16 @@ import {
 
 /** One call the memory Mend took, for a test to read back. */
 export type MendCall =
-  | { readonly _tag: "handOff"; readonly projectId: string; readonly harness: string }
+  | {
+      readonly _tag: "handOff";
+      readonly projectId: string;
+      readonly harness: string;
+      readonly hold: boolean;
+      /** The bundle's snapshot commit W, when the bundle is one. */
+      readonly snapshot: string | null;
+      readonly bundle: Uint8Array;
+    }
+  | { readonly _tag: "stop"; readonly sessionId: string }
   | { readonly _tag: "launch"; readonly sessionId: string; readonly launch: ConversationLaunch }
   | {
       readonly _tag: "sendTurn";
@@ -64,7 +73,23 @@ interface State {
   handoffGate: Deferred.Deferred<void> | null;
   /** Mend refuses every read of turns: a load fails after it found the session. */
   turnsRefused: boolean;
+  /** The session each snapshot W made, as Mend replays a handoff by it. */
+  snapshots: Map<string, string>;
+  /** Sessions an agent was launched in. */
+  launched: Set<string>;
+  /** Sessions stopped, and how many stops are refused before one is taken. */
+  stopped: Set<string>;
+  refusedStops: number;
+  /** What the next handoffs meet, in order: an answer lost after Mend made it, or a refusal. */
+  handoffFaults: Array<HandoffFault>;
+  /** Handoffs that reached Mend, held or not. */
+  handoffsEntered: number;
+  /** How many launches are refused before one is taken. */
+  refusedLaunches: number;
 }
+
+/** `lost`: Mend makes the session and its answer never arrives. A refusal makes nothing. */
+export type HandoffFault = "lost" | MendRefused;
 
 const PROCESS = SessionProcessId.make("process-1");
 const AT = new Date("2026-12-07T10:00:00.000Z");
@@ -92,6 +117,16 @@ export interface MendMemoryControl {
   readonly holdHandoffs: (gate: Deferred.Deferred<void> | null) => Effect.Effect<void>;
   /** Refuse every read of turns from now on. */
   readonly refuseTurns: Effect.Effect<void>;
+  /** The next handoffs meet these, one each, in order. */
+  readonly failHandoffs: (faults: ReadonlyArray<HandoffFault>) => Effect.Effect<void>;
+  /** How many handoffs have reached Mend, held at the gate or not. */
+  readonly handoffsEntered: Effect.Effect<number>;
+  /** The next `count` launches are refused: the agent never starts. */
+  readonly refuseLaunches: (count: number) => Effect.Effect<void>;
+  /** The sessions stopped so far. */
+  readonly stopped: Effect.Effect<ReadonlyArray<string>>;
+  /** The next `count` stops are refused, as Mend refuses one while the session is busy. */
+  readonly refuseStops: (count: number) => Effect.Effect<void>;
   readonly setTurn: (
     turnId: string,
     status: AgentTurnStatus,
@@ -154,6 +189,14 @@ const catalog = new HarnessModelCatalog({
 const notFound = (what: string) =>
   new MendRefused({ operation: what, tag: "NotFound", message: `${what} not found` });
 
+/** A git bundle's first ref, the snapshot W a handoff bundle carries; null for anything else. */
+const snapshotOf = (bundle: Uint8Array): string | null => {
+  const header = new TextDecoder().decode(bundle.subarray(0, 200)).split("\n");
+  if (header[0] !== "# v2 git bundle" && header[0] !== "# v3 git bundle") return null;
+  const sha = /^([0-9a-f]{40})\s/.exec(header.find((line) => /^[0-9a-f]{40}\s/.test(line)) ?? "");
+  return sha?.[1] ?? null;
+};
+
 const turnsOf = (current: State, sessionId: string) => {
   const list = current.turns.get(sessionId) ?? [];
   current.turns.set(sessionId, list);
@@ -177,6 +220,13 @@ const makeMemory: Effect.Effect<
     lostAnswers: 0,
     handoffGate: null,
     turnsRefused: false,
+    snapshots: new Map(),
+    launched: new Set(),
+    stopped: new Set(),
+    refusedStops: 0,
+    handoffFaults: [],
+    handoffsEntered: 0,
+    refusedLaunches: 0,
   });
   const events = yield* PubSub.unbounded<{
     readonly sessionId: string;
@@ -335,10 +385,52 @@ const makeMemory: Effect.Effect<
     loseAnswers: (count) => update((current) => void (current.lostAnswers = count)),
     holdHandoffs: (gate) => update((current) => void (current.handoffGate = gate)),
     refuseTurns: update((current) => void (current.turnsRefused = true)),
+    stopped: Effect.map(read, (current) => [...current.stopped]),
+    refuseStops: (count) => update((current) => void (current.refusedStops = count)),
+    failHandoffs: (faults) => update((current) => void current.handoffFaults.push(...faults)),
+    handoffsEntered: Effect.map(read, (current) => current.handoffsEntered),
+    refuseLaunches: (count) => update((current) => void (current.refusedLaunches = count)),
     emit,
   };
 
   let handoffs = 0;
+  /** Mend's answer to a handoff: replayed by its snapshot W, as Mend does, or a new session. */
+  const answerHandoff = (harness: string, snapshot: string | null) =>
+    Effect.gen(function* () {
+      // Replayed by its snapshot W, as Mend does: the session it made the first time.
+      const earlier = snapshot === null ? undefined : (yield* read).snapshots.get(snapshot);
+      if (earlier !== undefined) {
+        const session = (yield* read).sessions.get(earlier);
+        if (session === undefined) return yield* Effect.die("a replayed session is gone");
+        return {
+          sessionId: session.id,
+          worktreeId: session.worktreeId,
+          worktreeName: `app-${earlier}`,
+          replayed: true,
+        };
+      }
+      handoffs += 1;
+      const session: SessionFacts = {
+        id: SessionId.make(`session-${handoffs}`),
+        worktreeId: `worktree-${handoffs}`,
+        baseSha: "0".repeat(40),
+        harness,
+        mode: null,
+        label: null,
+        updatedAt: AT,
+        launchPermission: null,
+      };
+      yield* control.addSession(session);
+      if (snapshot !== null)
+        yield* update((current) => void current.snapshots.set(snapshot, session.id));
+      return {
+        sessionId: session.id,
+        worktreeId: session.worktreeId,
+        worktreeName: `app-${handoffs}`,
+        replayed: false,
+      };
+    });
+
   const api: MendApiShape = {
     reloadLogin: signedIn.pipe(
       Effect.orElseSucceed(() => undefined),
@@ -358,35 +450,42 @@ const makeMemory: Effect.Effect<
     projectSessions: () => Effect.map(read, (current) => [...current.sessions.values()]),
     handoffTerms: () =>
       Effect.succeed(new HandoffTerms({ bundleBytes: 64 * 1024 * 1024, fileBytes: 1024 * 1024 })),
-    handOff: (projectId, harness) =>
+    handOff: (projectId, harness, bundle, hold = true) =>
       Effect.gen(function* () {
         yield* signedIn;
+        yield* update((current) => void (current.handoffsEntered += 1));
         const gate = (yield* read).handoffGate;
         if (gate !== null) yield* Deferred.await(gate);
-        yield* record({ _tag: "handOff", projectId, harness });
-        handoffs += 1;
-        const session: SessionFacts = {
-          id: SessionId.make(`session-${handoffs}`),
-          worktreeId: `worktree-${handoffs}`,
-          baseSha: "0".repeat(40),
-          harness,
-          mode: null,
-          label: null,
-          updatedAt: AT,
-          launchPermission: null,
-        };
-        yield* control.addSession(session);
-        return {
-          sessionId: session.id,
-          worktreeId: session.worktreeId,
-          worktreeName: `app-${handoffs}`,
-          replayed: false,
-        };
+        const snapshot = snapshotOf(bundle);
+        yield* record({ _tag: "handOff", projectId, harness, hold, snapshot, bundle });
+        const fault = (yield* read).handoffFaults.shift();
+        if (fault !== undefined && fault !== "lost") return yield* fault;
+        const made = yield* answerHandoff(harness, snapshot);
+        if (fault === "lost")
+          return yield* new MendUnreachable({
+            operation: "handoff",
+            message: "Mend did not answer",
+            cause: null,
+          });
+        return made;
       }),
+
     launchConversation: (sessionId, launch) =>
       Effect.gen(function* () {
         yield* record({ _tag: "launch", sessionId, launch });
+        const refused = yield* Ref.modify(state, (current) => {
+          if (current.refusedLaunches === 0) return [false, current] as const;
+          current.refusedLaunches -= 1;
+          return [true, current] as const;
+        });
+        if (refused)
+          return yield* new MendRefused({
+            operation: "launch",
+            tag: "StoreFailure",
+            message: "the workspace could not start",
+          });
         yield* update((current) => {
+          current.launched.add(sessionId);
           const session = current.sessions.get(sessionId);
           if (session !== undefined)
             current.sessions.set(sessionId, {
@@ -400,6 +499,26 @@ const makeMemory: Effect.Effect<
       Effect.flatMap(read, (current) => {
         const session = current.sessions.get(sessionId);
         return session === undefined ? Effect.fail(notFound("session")) : Effect.succeed(session);
+      }),
+    agentLaunched: (sessionId) =>
+      Effect.flatMap(read, (current) =>
+        current.sessions.has(sessionId)
+          ? Effect.succeed(current.launched.has(sessionId))
+          : Effect.fail(notFound("session")),
+      ),
+    stopSession: (sessionId) =>
+      Effect.gen(function* () {
+        yield* record({ _tag: "stop", sessionId });
+        const current = yield* read;
+        if (current.refusedStops > 0) {
+          current.refusedStops -= 1;
+          return yield* new MendRefused({
+            operation: "stop",
+            tag: "RemovalInProgress",
+            message: "the session is busy",
+          });
+        }
+        yield* update((latest) => void latest.stopped.add(sessionId));
       }),
     sendTurn: (sessionId, message) =>
       Effect.gen(function* () {

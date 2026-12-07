@@ -102,7 +102,10 @@ not offered a separate option; the bb plugin uses it.
 - **Options.** Model, Thinking, Mode (Default or Plan) and Ask before acting apply to the next turn,
   the first one included. A reopened thread starts with the model, Thinking and Ask before acting
   its last turn ran with.
-- **Stop** interrupts the turn, and the tool hears so within three seconds.
+- **Stop** interrupts the turn, and the tool hears so within three seconds. Stopping a thread's
+  first prompt while its folder is still being copied to Mend is safe: your next prompt in the
+  thread runs in the session that copy made. If you changed the folder in between, the next prompt
+  starts a session from the folder as it is now, and the stopped prompt's session is stopped.
 - **Closing the tool** ends `mend acp` and never stops the session. The phone, the web app and the
   CLI reach it as before.
 - **Reopening a thread** continues the same session. A tool that lists sessions (Paseo, Zed) can

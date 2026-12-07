@@ -70,6 +70,9 @@ interface Seen {
   /** Another request's row that lands under the name first, as the name's create is asked. */
   readonly landsFirst: Map<string, Worktree>;
   readonly provisionGates: Array<Deferred.Deferred<void>>;
+  /** Held lookups of a handoff's stored snapshot, one gate per lookup, in order. */
+  readonly lookupGates: Array<Deferred.Deferred<void>>;
+  lookups: number;
   readonly holdGates: Array<Deferred.Deferred<void>>;
   holdFails: boolean;
 }
@@ -156,6 +159,11 @@ const worldWith = async (
     });
   return createTenancyApi(limits, {
     sessions,
+    beforeHandoffLookup: Effect.suspend(() => {
+      seen.lookups += 1;
+      const gate = seen.lookupGates.shift();
+      return gate === undefined ? Effect.void : Deferred.await(gate);
+    }),
     implement: {
       store: {
         freshenBase: (_storePath, baseRef) =>
@@ -249,6 +257,8 @@ const freshSeen = (): Seen => ({
   namesRacing: new Set(),
   landsFirst: new Map(),
   provisionGates: [],
+  lookupGates: [],
+  lookups: 0,
   holdGates: [],
   holdFails: false,
 });
@@ -855,6 +865,65 @@ describe("POST /projects/:id/handoffs", () => {
       buildHandoffBundle(world.checkout, { cutAt: "2026-10-18T09:00:05.000Z" }).bytes,
     );
     expect(fourth.status).toBe(200);
+  });
+
+  it("answers a replay of a recorded handoff while the account's handoff slots are full", async () => {
+    const seen = freshSeen();
+    api = await worldWith({ accountHandoffsInFlight: 1 }, seen);
+    const recorded = buildHandoffBundle(world.checkout);
+    const first = await post(api, "alice", recorded.bytes);
+    expect(first.status).toBe(200);
+    const made: unknown = await first.json();
+    expect(made).toMatchObject({ replayed: false, worktree: { id: "worktree-handoff-1" } });
+    // Another handoff holds the account's one slot while the first one's answer is sent again.
+    const gate = Deferred.makeUnsafe<void>();
+    seen.provisionGates.push(gate);
+    const other = post(
+      api,
+      "alice",
+      buildHandoffBundle(world.checkout, { cutAt: "2026-10-18T09:00:07.000Z" }).bytes,
+    );
+    await until(() => seen.provisions.length === 2, "the other provision");
+    const again = await post(api, "alice", recorded.bytes);
+    expect(again.status).toBe(200);
+    expect(await again.json()).toMatchObject({
+      replayed: true,
+      worktree: { id: "worktree-handoff-1" },
+    });
+    Deferred.doneUnsafe(gate, Exit.void);
+    expect((await other).status).toBe(200);
+    // Two handoffs, two provisions: the replay made nothing.
+    expect(seen.provisions).toHaveLength(2);
+  });
+
+  it("joins a receipt of the same snapshot that began while this one looked up the stored one", async () => {
+    const seen = freshSeen();
+    api = await worldWith({}, seen);
+    const bundle = buildHandoffBundle(world.checkout);
+    const lookup = Deferred.makeUnsafe<void>();
+    const provision = Deferred.makeUnsafe<void>();
+    seen.lookupGates.push(lookup);
+    seen.provisionGates.push(provision);
+    // The first receipt is held in its lookup; the second passes it and starts provisioning.
+    const first = post(api, "alice", bundle.bytes);
+    await until(() => seen.lookups === 1, "the first lookup");
+    const second = post(api, "alice", bundle.bytes);
+    await until(() => seen.provisions.length === 1, "the second receipt's provision");
+    Deferred.doneUnsafe(lookup, Exit.void);
+    Deferred.doneUnsafe(provision, Exit.void);
+    const [one, two] = await Promise.all([first, second]);
+    expect(one.status).toBe(200);
+    expect(two.status).toBe(200);
+    expect(await one.json()).toMatchObject({
+      replayed: false,
+      worktree: { id: "worktree-handoff-1" },
+    });
+    expect(await two.json()).toMatchObject({
+      replayed: false,
+      worktree: { id: "worktree-handoff-1" },
+    });
+    expect(seen.provisions).toHaveLength(1);
+    expect(seen.sessionsIn).toEqual([]);
   });
 
   it("spends the account's origin-checks window on the admission's freshen, and says so in the refusal once it is spent", async () => {
