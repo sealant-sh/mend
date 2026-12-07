@@ -10,6 +10,7 @@ import { MendDB } from "../src/client.ts";
 import { migrations } from "../src/migrations.ts";
 import { DevicesRepo } from "../src/repos/devices.ts";
 import { MemberRevocationsRepo } from "../src/repos/member-revocations.ts";
+import { ProjectsRepo } from "../src/repos/projects/projects.ts";
 import {
   isEmbedGrantSecret,
   type NewEmbedLink,
@@ -28,6 +29,7 @@ const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
 const reposLayer = Layer.mergeAll(
   SessionEmbedsRepo.layer,
+  ProjectsRepo.layer,
   MemberRevocationsRepo.layer.pipe(
     Layer.provide(Layer.mergeAll(UsersRepo.layer, DevicesRepo.layer, SlackLinksRepo.layer)),
   ),
@@ -35,7 +37,11 @@ const reposLayer = Layer.mergeAll(
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
 const run = <A, E>(
-  effect: Effect.Effect<A, E, SessionEmbedsRepo | MemberRevocationsRepo | SqlClient.SqlClient>,
+  effect: Effect.Effect<
+    A,
+    E,
+    SessionEmbedsRepo | MemberRevocationsRepo | ProjectsRepo | SqlClient.SqlClient
+  >,
 ) => Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 let created = false;
 
@@ -468,5 +474,59 @@ describe.skipIf(postgres.skip)("session embeds in Postgres", () => {
       }),
     );
     expect(seen).toEqual({ grants: 2, ceilings: 4, stillLive: true, live: 2 });
+  });
+
+  // Round 3, finding 2: turning private and its revocation commit together or not at all.
+  it("turns a project private only together with the end of the embeds it hides", async () => {
+    const seen = await run(
+      Effect.gen(function* () {
+        const client = yield* SqlClient.SqlClient;
+        const projectsRepo = yield* ProjectsRepo;
+        yield* client`INSERT INTO "user" ("id", "name", "email", "createdAt")
+          VALUES ('frank', 'Frank', 'frank@example.com', now())`;
+        yield* client`INSERT INTO organization_members (organization_id, user_id, role)
+          VALUES ('org-a', 'frank', 'member')`;
+        const { credential } = yield* signIn("frank");
+        const traded = yield* linkFor(credential, { userId: "frank" });
+        const redeemed = yield* redeem(traded.id, traded.link);
+        if (redeemed === null) return yield* Effect.die("the link did not redeem");
+        // A failure between the two writes: the revocation's statement fails.
+        yield* client.unsafe(`CREATE FUNCTION refuse_embed_update() RETURNS trigger AS $$
+          BEGIN RAISE EXCEPTION 'refused for the test'; END $$ LANGUAGE plpgsql`);
+        yield* client.unsafe(`CREATE TRIGGER refuse_embed_update BEFORE UPDATE ON session_embeds
+          FOR EACH ROW EXECUTE FUNCTION refuse_embed_update()`);
+        const failed = yield* projectsRepo
+          .setVisibility(ProjectId.make("p-1"), "private")
+          .pipe(Effect.exit);
+        const [afterFailure] = yield* client<{ readonly visibility: string }>`
+          SELECT visibility FROM projects WHERE id = 'p-1' AND removed_at IS NULL`;
+        yield* client.unsafe(`DROP TRIGGER refuse_embed_update ON session_embeds`);
+        yield* client.unsafe(`DROP FUNCTION refuse_embed_update()`);
+        yield* projectsRepo.setVisibility(ProjectId.make("p-1"), "private");
+        yield* projectsRepo.setVisibility(ProjectId.make("p-1"), "shared");
+        return {
+          failed: failed._tag,
+          visibilityAfterFailure: afterFailure?.visibility,
+          resolvesAfterReshare: (yield* resolve(redeemed.grant)) !== null,
+        };
+      }),
+    );
+    expect(seen).toEqual({
+      failed: "Failure",
+      visibilityAfterFailure: "shared",
+      resolvesAfterReshare: false,
+    });
+  });
+
+  // Round 3, finding 7: a ceiling of 0 is off at the trade, as at the mint.
+  it("trades any number of links under a ceiling of 0", async () => {
+    const traded = await run(
+      Effect.gen(function* () {
+        const { credential } = yield* signIn("alice");
+        const links = yield* Effect.forEach([1, 2, 3], () => linkFor(credential));
+        return yield* Effect.forEach(links, (link) => tradeUnder(link.id, link.link, 0));
+      }),
+    );
+    expect(traded.every((each) => each !== null && each !== "ceiling")).toBe(true);
   });
 });

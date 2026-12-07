@@ -374,6 +374,22 @@ describe("a grant's event stream", () => {
     },
   );
 
+  // Round 3, finding 6: the session's own pointer (its removal publishes one) rechecks at once.
+  it("closes on its session's pointer, with no sweep to wait for", { timeout: 20_000 }, async () => {
+    const revoked = new Set<string>();
+    const on = await world({ revokedCredentials: revoked, embedRecheckSweep: "1 hour" });
+    const { grant } = await grantFor(on, "alice");
+    const stream = await openStream(on, grant);
+    expect(stream.status).toBe(200);
+    revoked.add("session:alice");
+    await on.notify({ type: "session", sessionId: sharedA.session, projectId: sharedA.project });
+    await eventually("the stream ended", async () => {
+      await stream.next(50);
+      return stream.ended();
+    });
+    await stream.close();
+  });
+
   it(
     "closes on the access event a sign-out publishes, with no sweep to wait for",
     { timeout: 20_000 },

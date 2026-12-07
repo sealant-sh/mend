@@ -1762,7 +1762,7 @@ export const createTenancyApi = async (
     Layer.provide(HttpServer.layerServices),
     // Embed grants' streams are rechecked on the same bus the routes hear (docs/adr/0031).
     Layer.provide(
-      EmbedWatch.layer.pipe(
+      EmbedWatch.layerNoDeps.pipe(
         Layer.provide(busLayer),
         Layer.provide(authorization),
         Layer.provide(

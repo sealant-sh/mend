@@ -107,7 +107,7 @@ export class SessionEmbedsRepo extends Context.Service<
     ) => Effect.Effect<string | null, SessionEmbedStorageError>;
     /**
      * Spend a link and answer its grant; `null` when the link does not redeem, `"ceiling"` when its
-     * account already holds `ceiling` live grants (the link stays unspent). One transaction, under
+     * account already holds `ceiling` live grants (the link stays unspent). A ceiling of 0 is off. One transaction, under
      * a lock per account, counts the account's live grants and then sets the grant only when the
      * row is this id, the secret matches, it is unspent and unexpired, and it stands: of racing
      * requests exactly one wins, no sequence of trades passes the ceiling, and a wrong guess spends
@@ -214,7 +214,9 @@ export class SessionEmbedsRepo extends Context.Service<
                 .select({ live: count() })
                 .from(sessionEmbeds)
                 .where(and(eq(sessionEmbeds.userId, row.userId), grantLive(now)));
-              if ((held?.live ?? 0) >= input.ceiling) return "ceiling" as const;
+              // A ceiling of 0 is off, as `overCeiling` reads it at the mint.
+              if (input.ceiling > 0 && (held?.live ?? 0) >= input.ceiling)
+                return "ceiling" as const;
               const rows = yield* tx
                 .update(sessionEmbeds)
                 .set({ grantHash: hashSecret(grant), redeemedAt: now })
@@ -269,20 +271,8 @@ export class SessionEmbedsRepo extends Context.Service<
         return rows[0]?.live ?? 0;
       });
 
-      const revokeUnseen = Effect.fnUntraced(function* (projectId: ProjectId) {
-        const now = yield* DateTime.nowAsDate;
-        yield* db
-          .update(sessionEmbeds)
-          .set({ revokedAt: now })
-          .where(
-            and(
-              eq(sessionEmbeds.projectId, projectId),
-              isNull(sessionEmbeds.revokedAt),
-              sql`NOT ${seesProject}`,
-            ),
-          )
-          .pipe(failed("revoke"));
-      });
+      const revokeUnseen = (projectId: ProjectId) =>
+        revokeUnseenEmbeds(projectId).pipe(Effect.provideService(MendDB, db), failed("revoke"));
 
       return { mint, frameOrigin, redeem, resolve, standing, liveGrants, revokeUnseen };
     }),
@@ -371,7 +361,7 @@ export const makeSessionEmbedsMemory = (
         const held = [...rows.values()].filter(
           (each) => each.input.userId === row.input.userId && grantLive(each),
         ).length;
-        if (held >= ceiling) return "ceiling" as const;
+        if (ceiling > 0 && held >= ceiling) return "ceiling" as const;
         const grant = mintSecret("meg_");
         row.grantHash = hashSecret(grant);
         return { grant, scope: scopeOfRow(row) };
@@ -444,6 +434,27 @@ const scopeOf = (row: ScopeRow | undefined): EmbedScope | null =>
       };
 
 /** The minting credential still stands for its own account, and that account is active. */
+/**
+ * Ends, for good, every link and grant of a project whose account no longer sees it. The access
+ * change that caused it runs this in its own transaction (a project turning private or changing
+ * hands), so the change and the revocation commit together or not at all (docs/adr/0031).
+ */
+export const revokeUnseenEmbeds = (projectId: ProjectId) =>
+  Effect.gen(function* () {
+    const db = yield* MendDB;
+    const now = yield* DateTime.nowAsDate;
+    yield* db
+      .update(sessionEmbeds)
+      .set({ revokedAt: now })
+      .where(
+        and(
+          eq(sessionEmbeds.projectId, projectId),
+          isNull(sessionEmbeds.revokedAt),
+          sql`NOT ${seesProject}`,
+        ),
+      );
+  });
+
 /**
  * The account still sees the row's project as `canSeeProject` says: a member of its organization,
  * the project not being removed, and shared or theirs. Per request, `ProjectAccess` applies the

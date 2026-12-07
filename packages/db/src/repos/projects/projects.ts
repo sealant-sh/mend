@@ -12,6 +12,7 @@ import * as Context from "effect/Context";
 import { MendDB } from "../../client.ts";
 import { notifyEvent, tryNotifyEvent } from "../../events.ts";
 import { projects, organizationMembers } from "../../schema/workbench.ts";
+import { revokeUnseenEmbeds } from "../session-embeds.ts";
 import {
   type InitializedProject,
   type NewProject,
@@ -315,32 +316,45 @@ export class ProjectsRepo extends Context.Service<ProjectsRepo, ProjectsRepoShap
         const current = yield* byId(id);
         if (visibility === "shared" && current.scratchOwnerUserId !== null)
           return yield* new ScratchProjectPrivate({});
-        const [row] = yield* db
-          .update(projects)
-          .set({ visibility, updatedAt: yield* DateTime.nowAsDate })
-          .where(and(eq(projects.id, id), projectListed))
-          .returning()
-          .pipe(Effect.orDie);
-        if (row === undefined) return yield* new ProjectNotFoundError({ projectId: id });
-        const updated = toProject(row);
+        // The change and the end of the embeds it hides commit together (docs/adr/0031): a failure
+        // between them would leave a grant that sharing the project again revives.
+        const updated = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const [row] = yield* db
+              .update(projects)
+              .set({ visibility, updatedAt: yield* DateTime.nowAsDate })
+              .where(and(eq(projects.id, id), projectListed))
+              .returning();
+            if (row === undefined) return null;
+            yield* revokeUnseenEmbeds(id).pipe(Effect.provideService(MendDB, db));
+            return toProject(row);
+          }),
+        ).pipe(Effect.orDie);
+        if (updated === null) return yield* new ProjectNotFoundError({ projectId: id });
         yield* notifyEvent(sql, { type: "project", projectId: updated.id });
         return updated;
       });
       const setCreatedBy = Effect.fnUntraced(function* (id: ProjectId, userId: string) {
         // Recovery transfers the content, not the departed person's scratch identity. A removed
         // project is taken over too: only its new creator can then Restore or purge it.
-        const [row] = yield* db
-          .update(projects)
-          .set({
-            createdByUserId: userId,
-            scratchOwnerUserId: null,
-            updatedAt: yield* DateTime.nowAsDate,
-          })
-          .where(eq(projects.id, id))
-          .returning()
-          .pipe(Effect.orDie);
-        if (row === undefined) return yield* new ProjectNotFoundError({ projectId: id });
-        const updated = toProject(row);
+        // The new hands and the end of the embeds they hide commit together (docs/adr/0031).
+        const updated = yield* sql.withTransaction(
+          Effect.gen(function* () {
+            const [row] = yield* db
+              .update(projects)
+              .set({
+                createdByUserId: userId,
+                scratchOwnerUserId: null,
+                updatedAt: yield* DateTime.nowAsDate,
+              })
+              .where(eq(projects.id, id))
+              .returning();
+            if (row === undefined) return null;
+            yield* revokeUnseenEmbeds(id).pipe(Effect.provideService(MendDB, db));
+            return toProject(row);
+          }),
+        ).pipe(Effect.orDie);
+        if (updated === null) return yield* new ProjectNotFoundError({ projectId: id });
         yield* notifyEvent(sql, { type: "project", projectId: updated.id });
         return updated;
       });

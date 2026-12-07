@@ -184,6 +184,13 @@ export const EventsRoutes = HttpRouter.use((router) =>
             const left = scope.expiresAt.getTime() - (yield* Clock.currentTimeMillis);
             yield* Effect.sleep(Duration.millis(Math.max(0, left))).pipe(
               Effect.andThen(end),
+              Effect.tapCause((cause) =>
+                Cause.hasDies(cause)
+                  ? Effect.logError("events: an embed grant's deadline timer failed").pipe(
+                      Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+                    )
+                  : Effect.void,
+              ),
               Effect.forkScoped,
             );
             // Held for the stream's life: a recheck that refuses the grant ends the stream. A

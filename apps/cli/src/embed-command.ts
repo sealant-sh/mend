@@ -263,7 +263,7 @@ export const embedCommand = async (
         },
         boundary.stdout,
       );
-    boundary.stderr(`mend: ${request.invalid} · ${usageOf("embed")}\n`);
+    boundary.stderr(`mend: ${redact(request.invalid)} · ${usageOf("embed")}\n`);
     return 2;
   }
   const result = await mint(request, boundary);

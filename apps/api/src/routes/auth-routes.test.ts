@@ -51,6 +51,17 @@ describe("signing out", () => {
     expect(published).toEqual([{ type: "user", userId: "alice", facet: "access" }]);
   });
 
+  it.each(["change-password", "revoke-session", "revoke-sessions", "revoke-other-sessions"])(
+    "publishes it for a committed %s, which ends sign-ins too",
+    async (path) => {
+      const published: Array<MendPointer> = [];
+      const { handler, dispose } = handlerFor(200, published);
+      await handler(post(`/api/auth/${path}`));
+      await dispose();
+      expect(published).toEqual([{ type: "user", userId: "alice", facet: "access" }]);
+    },
+  );
+
   it("publishes nothing for a sign-out that failed, or for anything else", async () => {
     const published: Array<MendPointer> = [];
     const failed = handlerFor(500, published);

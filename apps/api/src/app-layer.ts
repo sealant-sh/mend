@@ -811,7 +811,7 @@ const ServerLayer = Layer.unwrap(
       Layer.provide(ScreenRtc.layer),
       Layer.provide(ScreenWatch.layer),
       // Which embed grants' streams stand (docs/adr/0031): one for the events route.
-      Layer.provide(EmbedWatch.layer),
+      Layer.provide(EmbedWatch.layerNoDeps),
       // The machine view reads the host's user namespaces as the session engine does.
       Layer.provide(WorkspaceHostUserNamespacesLayer),
       Layer.provide(SealantEnv.layer),

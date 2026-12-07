@@ -51,8 +51,11 @@ export class EmbedWatch extends Context.Service<
     ) => Effect.Effect<B, E | ProjectRefusal | EmbedAccessEnded, R>;
   }
 >()("@mend/api-server/EmbedWatch") {
-  /** The recheck's timing, `MEND_EMBED_RECHECK_*`: {@link EMBED_RECHECK_TIMING} unless set. */
-  static readonly layer: Layer.Layer<
+  /**
+   * The recheck's timing, `MEND_EMBED_RECHECK_*`: {@link EMBED_RECHECK_TIMING} unless set. Its
+   * repositories, access and bus are the composition root's to provide.
+   */
+  static readonly layerNoDeps: Layer.Layer<
     EmbedWatch,
     Config.ConfigError,
     SessionEmbedsRepo | ProjectAccess | EventBus
@@ -88,6 +91,8 @@ export class EmbedWatch extends Context.Service<
         name: "embed",
         timing,
         groupOf: ({ embedId }) => embedId,
+        // A session's removal ends its grants' streams at once, not at the next sweep.
+        sessionOf: ({ sessionId }) => sessionId,
         // The grant's own standing, for the whole batch in one query: its deadline, revocation and
         // the credential that minted it.
         known: (batch) =>
