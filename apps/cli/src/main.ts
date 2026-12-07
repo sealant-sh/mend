@@ -6843,6 +6843,10 @@ const main = async () => {
     process.exitCode = await embedCommand(rest, {
       connect: () => {
         const config = loadConfig();
+        // Signed out answers signed-out before anything else is read or asked: the registry, the
+        // session's name, or the server (a plugin switches on the code).
+        if (config.token === null || config.token === "")
+          throw new Error("this computer has no Mend login");
         return {
           api: (method, route, body) => request(config, method, route, body),
           resolve: (word) =>

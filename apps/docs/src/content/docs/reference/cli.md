@@ -816,12 +816,12 @@ stderr. With `--json` it answers in the v1 command envelope:
 A failure carries one of four stable codes in `error.code`; a plugin switches on the code, never on
 the message:
 
-| Code          | When                                                                                                   | Exit |
-| ------------- | ------------------------------------------------------------------------------------------------------ | ---- |
-| `signed-out`  | No login, or the server refused it                                                                     | 1    |
-| `no-session`  | The thread has no Mend session yet: its first prompt makes one. The status is `not_ready`              | 4    |
-| `refused`     | The session does not exist or you cannot see it, a bad frame origin, a budget, a session being removed | 1    |
-| `unreachable` | The server did not answer; 124 when it accepted the request and did not answer in time                 | 1    |
+| Code          | When                                                                                                                                                     | Exit |
+| ------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------- | ---- |
+| `signed-out`  | No login, or the server refused it. Checked first, before the thread or the server is asked                                                              | 1    |
+| `no-session`  | The thread has no Mend session yet: its first prompt makes one. The status is `not_ready`                                                                | 4    |
+| `refused`     | The session does not exist or you cannot see it, a bad frame origin, a budget, a session being removed, or this machine's ACP sessions could not be read | 1    |
+| `unreachable` | The server did not answer; 124 when it accepted the request and did not answer in time                                                                   | 1    |
 
 `refused` carries Mend's words in `error.message`. A mistyped command exits 2 with the code `usage`.
 

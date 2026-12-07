@@ -9,11 +9,12 @@ import {
   commandExitCode,
   writeCommandResult,
 } from "./command-result.ts";
+import { redact } from "./doctor-bundle.ts";
 import { usageOf } from "./help.ts";
 import type { ApiCall } from "./pair.ts";
 import { isSessionId } from "./run-scripts.ts";
 import { MendRequestError } from "./server-request.ts";
-import { isFlag, redactCredentials } from "./shared.ts";
+import { isFlag } from "./shared.ts";
 
 /**
  * `mend embed`: a one-use link to one session's page, for another tool's frame (docs/adr/0031,
@@ -100,6 +101,15 @@ const embedClientOf = (client: string | null): EmbedClient =>
 
 const decodeLink = Schema.decodeUnknownOption(Schema.toCodecJson(EmbedLink));
 
+/** The link the server mints, exactly: an origin, `/embed/<uuid>`, and the secret in the fragment. */
+const LINK_SHAPE = /^https?:\/\/[^/\s?#@]+\/embed\/[0-9a-f-]{36}#mel_[A-Za-z0-9_-]{43}$/;
+
+/** A done result's link when it has exactly the minted shape; null for anything else. */
+const linkOf = (result: EmbedResult): EmbedLinkData | null =>
+  result.status === "done" && "url" in result.data && LINK_SHAPE.test(result.data.url)
+    ? { url: result.data.url, expiresAt: result.data.expiresAt }
+    : null;
+
 const failed = (code: EmbedFailureCode, message: string, fix: string): EmbedResult => ({
   status: "failed",
   error: { code, message, fix },
@@ -181,7 +191,7 @@ const mint = async (request: EmbedRequest, boundary: EmbedBoundary): Promise<Emb
   } catch (error) {
     return failed(
       "signed-out",
-      `The saved login could not be read: ${error instanceof Error ? error.message : String(error)}`,
+      `Mend has no usable login here: ${error instanceof Error ? error.message : String(error)}.`,
       SIGNED_OUT_FIX,
     );
   }
@@ -192,7 +202,13 @@ const mint = async (request: EmbedRequest, boundary: EmbedBoundary): Promise<Emb
     try {
       rows = await boundary.registryRows();
     } catch (error) {
-      return noSession(thread, error instanceof Error ? error.message : String(error));
+      // no-session (exit 4) means the registry was read and holds no session for the thread;
+      // a registry that cannot be read is a failure a plugin must not wait on.
+      return failed(
+        "refused",
+        `The ACP sessions this machine opened could not be read: ${error instanceof Error ? error.message : String(error)}`,
+        "Run mend acp sessions to see why, then ask again.",
+      );
     }
     const found = sessionOfThread(rows, thread, request.client);
     if (found === null) return noSession(thread, `Thread ${thread} has no Mend session yet.`);
@@ -251,8 +267,16 @@ export const embedCommand = async (
     return 2;
   }
   const result = await mint(request, boundary);
-  if (request.json) return writeCommandResult(result, boundary.stdout);
-  if (result.status === "done" && "url" in result.data) boundary.stdout(`${result.data.url}\n`);
-  else if ("error" in result) boundary.stderr(`mend: ${redactCredentials(result.error.message)}\n`);
+  const link = linkOf(result);
+  if (request.json) {
+    if (link === null) return writeCommandResult(result, boundary.stdout);
+    // The one place the CLI writes an embed secret: the link this command exists to print.
+    // Every other string it writes goes through the envelope's redactor (`mel_`, `meg_` and the
+    // rest of Mend's token shapes), which would blank the link too.
+    boundary.stdout(`${JSON.stringify({ v: 1, status: "done", data: link })}\n`);
+    return 0;
+  }
+  if (link !== null) boundary.stdout(`${link.url}\n`);
+  else if ("error" in result) boundary.stderr(`mend: ${redact(result.error.message)}\n`);
   return commandExitCode(result);
 };

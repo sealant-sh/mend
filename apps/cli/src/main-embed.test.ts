@@ -6,7 +6,15 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { mainTestFixtures } from "./main-test-fixtures.ts";
 
-const { json, spawning, startCli, startFakeMend } = mainTestFixtures();
+const fixtures = mainTestFixtures();
+const { json, spawning, startFakeMend } = fixtures;
+/** The CLI signed in: every case but the signed-out ones carries a token. */
+const TOKEN = { MEND_TOKEN: "mdt_test-device-token" };
+const startCli = (
+  url: string,
+  args: ReadonlyArray<string>,
+  env: Readonly<Record<string, string>> = {},
+) => fixtures.startCli(url, args, { ...TOKEN, ...env });
 
 const SESSION = "11111111-1111-4111-8111-111111111111";
 const ORIGIN = "http://127.0.0.1:38886";
@@ -235,6 +243,75 @@ describe("mend embed --thread", spawning, () => {
         error: { code: "no-session" },
       });
       expect(fake.sent).toEqual([]);
+    } finally {
+      await fake.close();
+    }
+  });
+});
+
+// Finding 11: signed out answers signed-out before the registry, the session's name or the server.
+describe("mend embed signed out", spawning, () => {
+  it.each([
+    ["a session id", ["embed", SESSION]],
+    ["a session name", ["embed", "my-worktree"]],
+    ["a thread", ["embed", "--thread", "bb-thread-7", "--client", "bb"]],
+  ])("answers signed-out for %s, and asks nothing", async (_name, target) => {
+    const state = registryWith([
+      { localId: "bb-1", sessionId: null, client: "bb", updatedAt: "2026-12-07T10:00:00Z" },
+    ]);
+    const fake = await fakeMend(200, { url: LINK, expiresAt: EXPIRES });
+    try {
+      const cli = fixtures.startCli(fake.url, [...target, "--frame-origin", ORIGIN, "--json"], {
+        XDG_STATE_HOME: state,
+      });
+      expect(await cli.exited).toEqual({ kind: "exit", code: 1 });
+      expect(envelope(cli.stdout())).toMatchObject({
+        v: 1,
+        status: "failed",
+        error: { code: "signed-out" },
+      });
+      expect(fake.sent).toEqual([]);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("answers signed-out, not unreachable, with no server to ask", async () => {
+    const cli = fixtures.startCli("http://127.0.0.1:1", [
+      "embed",
+      SESSION,
+      "--frame-origin",
+      ORIGIN,
+      "--json",
+    ]);
+    expect(await cli.exited).toEqual({ kind: "exit", code: 1 });
+    expect(envelope(cli.stdout())).toMatchObject({ error: { code: "signed-out" } });
+  });
+});
+
+// Finding 10: a secret in Mend's words never reaches stdout or stderr; the minted link does.
+describe("mend embed and the secrets it may meet", spawning, () => {
+  const words = `refused: Bearer meg_${"G".repeat(43)} and mel_${"L".repeat(43)} and mak_id_${"K".repeat(20)}`;
+
+  it.each([[["--json"]], [[]]])("redacts a refusal that quotes them (%j)", async (flags) => {
+    const fake = await fakeMend(400, { _tag: "EmbedFrameOriginRefused", message: words });
+    try {
+      const cli = startCli(fake.url, ["embed", SESSION, "--frame-origin", ORIGIN, ...flags]);
+      await cli.exited;
+      const printed = `${cli.stdout()}${cli.stderr()}`;
+      expect(printed).not.toMatch(/meg_G|mel_L|mak_id_K/);
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("prints a link only in the minted shape", async () => {
+    const odd = "http://mend.test/somewhere-else#mel_" + "Q".repeat(43);
+    const fake = await fakeMend(200, { url: odd, expiresAt: EXPIRES });
+    try {
+      const cli = startCli(fake.url, ["embed", SESSION, "--frame-origin", ORIGIN, "--json"]);
+      await cli.exited;
+      expect(cli.stdout()).not.toContain("mel_QQQ");
     } finally {
       await fake.close();
     }
