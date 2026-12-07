@@ -825,6 +825,11 @@ the message:
 
 `refused` carries Mend's words in `error.message`. A mistyped command exits 2 with the code `usage`.
 
+A tool whose page is served over plain http (bb's desktop tab, `http://127.0.0.1:38886`) needs a
+browser that tells a frame which page holds it: Chromium, Electron or Safari. Elsewhere, Firefox
+among them, the view does not open in the frame and offers Open Mend instead. A tool served over
+https works in any browser.
+
 The link is for an address the web app is served at: the configured web address you signed in
 through, or else the server's `APP_URL`. A tool's plugin compares the link's origin with the address
 the CLI signed in through, and refuses a link whose origin differs. They differ when the CLI signs
