@@ -1,4 +1,5 @@
 export * from "./feed.ts";
+export * from "./file-changes.ts";
 export * from "./items.ts";
 export * from "./pages.ts";
 export * from "./payer.ts";

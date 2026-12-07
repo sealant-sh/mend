@@ -35,6 +35,7 @@ import {
   validatePiProfile,
 } from "@mend/domain/workbench";
 import { type AgentShareHandle, shareAgent, startAgentShare } from "@mend/local-git/agent-share";
+import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
 import { tunnelListener } from "@mend/network/tunnel-client";
 import { MEND_TOML, LEGACY_MEND_TOML, selectMendToml } from "@mend/sessions/recipes";
 import { Schema } from "effect";
@@ -261,8 +262,6 @@ import {
   pasteBytes,
   trackBracketedPaste,
   sessionDisplayName,
-  matchProjectByCwd,
-  normalizeProjectName,
   jsonWithoutCredentials,
   redactCredentials,
   gitCurrentBranch,
@@ -5176,10 +5175,17 @@ const exitOnceStopped = async (stop: () => Promise<boolean>): Promise<never> =>
  * first, as on SIGHUP, and then the CLI exits without another word. A closed pipe exits the same
  * way once a foreground session exists: its stop first, never an exit ahead of it (review 2 of
  * mend#1061). Any other stream error is not swallowed.
+ *
+ * While `mend acp` serves, stdout is its ACP connection and its own: a closed pipe ends the
+ * connection through its scope, which stops the agent's local work (a checkout copy in a child
+ * process) before the process exits. An exit here would skip that.
  */
+let acpOwnsStdout = false;
+
 const onStreamError =
   (stream: NodeJS.WriteStream) =>
   (error: NodeJS.ErrnoException): void => {
+    if (acpOwnsStdout && stream === process.stdout) return;
     // A write after the pipe closed fails again (EPIPE, or the stream is destroyed): already met.
     if (readerGone) return;
     const closedTerminal = stream.isTTY && (isTerminalGone(error.code) || error.code === "EPIPE");
@@ -6726,6 +6732,25 @@ const main = async () => {
     return fail(refusal);
   }
   if (command === "help") return helpCommand(rest);
+  // ACP on stdin and stdout: dispatched before anything else here can write to stdout.
+  if (command === "acp" && rest[0] === "capture-checkout") {
+    // The child a running `mend acp` copies the folder in: never a command a person types.
+    const { acpCaptureCommand } = await import("./acp-capture.ts");
+    process.exitCode = await acpCaptureCommand();
+    return;
+  }
+  if (command === "acp") {
+    // Loaded only here: the rest of the CLI never pays for Effect's platform modules.
+    const { acpCommand, parseAcpArguments } = await import("./acp-command.ts");
+    acpOwnsStdout = parseAcpArguments(rest)._tag === "Serve";
+    const outcome = await acpCommand(rest, {
+      loadLogin: () => loadConfig(),
+      login: () => login(loadConfig(), []),
+      version: cliVersion(),
+    });
+    if (outcome !== "serving") process.exitCode = outcome;
+    return;
+  }
   if (command === "agent" && rest[0] === "install")
     return finishAgentResult(await installAgentSkill(rest.slice(1)));
   if (command === "server") {

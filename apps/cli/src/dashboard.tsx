@@ -1,5 +1,6 @@
 import { type GitAuthMode, withoutLaunchPhase } from "@mend/domain/workbench";
 import type { AgentShareHandle, ShareEvent } from "@mend/local-git/agent-share";
+import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
 import { CliRenderEvents, createCliRenderer, type ScrollBoxRenderable } from "@opentui/core";
 import { createRoot, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
 import {
@@ -110,8 +111,6 @@ import {
   HARNESS_COMMANDS,
   isPendingId,
   LIVE_STATUSES,
-  matchProjectByCwd,
-  normalizeProjectName,
   pendingId,
 } from "./shared.ts";
 import type { AttachOutcome, AttachResult } from "./shared.ts";

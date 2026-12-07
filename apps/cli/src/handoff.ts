@@ -31,7 +31,11 @@ import {
   type Refused,
   scratchParentIssue,
 } from "@mend/local-git/handoff";
-import { originMatches } from "@mend/local-git/origin";
+import {
+  checkoutProjectOf,
+  normalizeProjectName,
+  normalizeRemoteUrl,
+} from "@mend/local-git/project-match";
 import { Schema } from "effect";
 
 import { failureWords, noteRefusal } from "./failure-words.ts";
@@ -39,13 +43,7 @@ import { type Download, type Downloaded, formatBytes } from "./landing.ts";
 import { startingLineOf } from "./launch-follow.ts";
 import type { ApiCall } from "./pair.ts";
 import { askYesNo, confirmPlan } from "./shared-workspace.ts";
-import {
-  matchProjectByCwd,
-  normalizeProjectName,
-  normalizeRemoteUrl,
-  redactCredentials,
-  shellWord,
-} from "./shared.ts";
+import { redactCredentials, shellWord } from "./shared.ts";
 import { isTerminal } from "./terminal.ts";
 
 const paint = (code: string) => (text: string) =>
@@ -492,27 +490,9 @@ export const handoffTargetOf = (
   explicit: string | null,
   checkout: { readonly top: string; readonly originUrl: string | null },
 ): HandoffTarget | { readonly kind: "refused"; readonly words: string } => {
-  const found =
-    explicit === null
-      ? matchProjectByCwd(projects, {
-          cwd: checkout.top,
-          repoRoot: checkout.top,
-          originUrl: checkout.originUrl,
-        })
-      : projects.find((project) => project.name === explicit);
-  if (explicit !== null && found === undefined) {
-    return { kind: "refused", words: `no adopted project named "${explicit}"` };
-  }
+  const matched = checkoutProjectOf(projects, explicit, checkout);
+  if (matched.kind !== "none") return matched;
   const origin = checkout.originUrl;
-  if (found !== undefined) {
-    if (origin === null || !originMatches(origin, found.originUrl, checkout.top)) {
-      return {
-        kind: "refused",
-        words: `this checkout's origin is ${origin ?? "not set"} · ${found.name}'s is ${found.originUrl ?? "not set"} · nothing was created`,
-      };
-    }
-    return { kind: "project", project: found };
-  }
   if (origin === null) {
     return {
       kind: "refused",

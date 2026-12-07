@@ -141,7 +141,7 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
 6. `start-session.boat-live`, `attach-resume.attach-detach`, `attach-resume.terminal-and-web`,
    `session-shell.live-shell`, `git-access.workspace-push`, `shared-control.refuse-script`,
    `services.cli-run`, `capture-and-save.live-stop`
-7. `worktrees.web-create-remove`, `handoff.held`, `now-and-sessions.inbox-settle`,
+7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `now-and-sessions.inbox-settle`,
    `now-and-sessions.cli-lists`
 8. Reads of a person's and a project's setup, in any order: `sign-in.fresh-browser`,
    `pairing-devices.mint-read`, `git-access.read`, `workspace-ssh.status`, `dotfiles.read`,
@@ -3009,6 +3009,26 @@ never sees what another lane changed. On every lane, a verify CLI batch runs wit
 - **Areas:** `packages/store/src/tree-changes.ts`, `packages/sessions/src/worktree-reads.ts`,
   `packages/db/src/repos/capture-store/capture-chains.ts`, `apps/api/src/routes/worktrees.ts`,
   `apps/api/src/routes/events.ts`, `packages/api-contracts/src/events.ts`
+
+### acp.chat
+
+- **Map:** acp.md `acp-initialize`, `acp-new`, `acp-first-prompt`, `acp-stream`, `acp-approval`,
+  `acp-cancel`, `acp-load`, `acp-list`, `acp-exit`
+- **Needs:** real turn (codex); CLI; a fresh `git clone` of `<p>`'s origin in `<scratch>/acp`
+- **Do:**
+  `node .agents/skills/verify/scripts/acp-client.mjs --cwd <scratch>/acp --out $E/acp.chat --mend "M" --project <p>`.
+  Record the session `observations.json` names in the ledger as `session`. Then
+  `M sessions --project <p>`. Restore: `M stop <id8>`.
+- **See:** every line `seen`, none `NOT SEEN`, exit `0`: `Starting the Mend session` closed
+  `completed`; an `edit` tool call with a location under `<scratch>/acp`; an `execute` tool call; at
+  least one `session/request_permission` answered; the first prompt `end_turn`; the cancelled prompt
+  answered `cancelled` within 3000 ms of the cancel; exit `0` on stdin closed and on SIGTERM;
+  `session/load` replaying both prompts' words before its answer; both `session/list` calls listing
+  the session. `M sessions --project <p>` lists it as `codex`, `handed off from <host>`.
+- **Mode:** `scripted`
+- **Box-only:** `real-agent-turn`
+- **Areas:** `packages/acp/`, `apps/cli/src/acp-command.ts`,
+  `packages/agent-conversation/src/file-changes.ts`, `packages/local-git/src/project-match.ts`
 
 ### handoff.held
 

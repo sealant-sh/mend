@@ -1,0 +1,5 @@
+{"jsonrpc":"2.0","id":0,"method":"initialize","params":{"protocolVersion":1,"clientCapabilities":{"fs":{"readTextFile":true,"writeTextFile":true},"terminal":false,"auth":{"terminal":true},"elicitation":{"form":{}}},"clientInfo":{"name":"bb","version":"0.6.151"}}}
+{"jsonrpc":"2.0","id":1,"method":"session/new","params":{"cwd":"/home/a/app","mcpServers":[{"name":"bb-tools","command":"/opt/bb/bb-tools","args":["--stdio"],"env":[]}]}}
+{"jsonrpc":"2.0","id":2,"method":"session/prompt","params":{"sessionId":"mend-acp-1","prompt":[{"type":"text","text":"Rename the café menu ☕"}]}}
+{"jsonrpc":"2.0","id":"mend-1","result":{"outcome":{"outcome":"selected","optionId":"accept"}}}
+{"jsonrpc":"2.0","method":"session/cancel","params":{"sessionId":"mend-acp-1"}}

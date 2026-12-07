@@ -8,6 +8,7 @@
     "./agent-share": "./src/agent-share.ts",
     "./handoff": "./src/handoff.ts",
     "./origin": "./src/origin.ts",
+    "./project-match": "./src/project-match.ts",
     "./testing": "./test/testing.ts"
   },
   "scripts": {

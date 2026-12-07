@@ -1,5 +1,6 @@
 import type { ProjectWorkspaceImageSaveResult } from "@mend/api-contracts";
 import { WorkspaceImage } from "@mend/domain";
+import { matchProjectByCwd } from "@mend/local-git/project-match";
 import { Schema } from "effect";
 
 import {
@@ -10,7 +11,7 @@ import {
 } from "./command-result.ts";
 import type { ApiCall } from "./pair.ts";
 import { parseProjectRetentionArgs } from "./project-retention.ts";
-import { cwdFacts, matchProjectByCwd, takeFlagValue } from "./shared.ts";
+import { cwdFacts, takeFlagValue } from "./shared.ts";
 
 interface ListedProject {
   readonly id: string;

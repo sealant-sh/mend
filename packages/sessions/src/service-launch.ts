@@ -13,6 +13,7 @@ import {
   type ServiceHostPolicy,
   type ServiceLaunch,
   type ServiceRecipe,
+  WORKSPACE_REPO,
 } from "@mend/domain/workbench";
 import type { ForwardBytes, ForwardIoFailure, ForwardIssue } from "@mend/sealant";
 import { Cause, Duration, Effect, Exit, Layer, Option } from "effect";
@@ -49,9 +50,6 @@ export const recipeLaunch = (recipe: ServiceRecipe & { readonly command: string 
   host: recipe.host,
   address: recipe.address,
 });
-
-/** The worktree is at `/workspace/repo` in every workspace; the SDK's default when none is given. */
-export const WORKSPACE_REPO = "/workspace/repo";
 
 export const serviceCwdOf = (cwd: RepoRelativePath | null): string | undefined =>
   cwd === null ? undefined : `${WORKSPACE_REPO}/${cwd}`;

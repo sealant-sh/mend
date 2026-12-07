@@ -1176,6 +1176,62 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
   },
 
   {
+    name: "acp",
+    section: "sessions",
+    summary: "drive a Mend session from bb, Paseo or Zed (ACP)",
+    synopsis: ["[--with <harness>] [--project <p>] [--client <name>] [--no-mirror]"],
+    description: [
+      "An agent for tools that speak the Agent Client Protocol: bb, Paseo, Zed. The tool starts it and talks to it on stdin and stdout; you do not run it yourself. Add it to the tool as a custom agent whose command is mend acp. It signs in with this machine's mend login (MEND_URL and MEND_TOKEN work too); until that works the tool is told to run mend login.",
+      "A new thread creates nothing. Its first prompt copies the tool's folder into a new session, the way mend handoff does (its branch with its uncommitted and untracked files; the checkout itself is not touched), starts the agent in conversation mode in that session's workspace, and sends the prompt as its first turn. The folder must be a checkout of a project adopted into Mend. Each later prompt is a turn of its own. The agent, its files and its commands run in the Mend workspace, never on this machine.",
+      "Replies, reasoning, commands with their output and edits with their diffs stream back as the tool's own messages and tool calls, paths shown under the tool's folder. An approval the agent asks for shows as the tool's prompt; a question with one single-choice answer does too. Stop interrupts the turn. The tool's options set the next turn's model, thinking, mode (Default or Plan) and Ask before acting.",
+      "Closing the tool ends mend acp and never stops the session: it keeps running, and the phone, the web and the CLI reach it as before. Reopening the thread continues the same session; the tool can also list a folder's conversation sessions, ones started from the phone included, and open them with their history.",
+    ],
+    options: [
+      {
+        flag: "--with <harness>",
+        text: "the agent a new session runs: claude, codex, opencode, pi or antigravity. Default: claude",
+      },
+      {
+        flag: "--project <p>",
+        text: "the project by name; the folder's origin must still be its origin",
+      },
+      {
+        flag: "--client <name>",
+        text: "the tool that starts it (bb, paseo, pi), kept with each session",
+      },
+      { flag: "--no-mirror", text: "never copy the session's files into the tool's folder" },
+      {
+        flag: "--login",
+        text: "sign in, as mend login does, then exit: the tool's terminal sign-in",
+      },
+    ],
+    examples: [
+      {
+        command: "mend acp --with codex --client bb",
+        text: "the command bb runs for its Mend agent",
+      },
+    ],
+    see: ["acp sessions", "handoff", "login"],
+  },
+  {
+    name: "acp sessions",
+    section: "sessions",
+    summary: "list the ACP sessions this machine opened",
+    synopsis: ["[--thread <id>] [--json]"],
+    description: [
+      "One line per ACP session a tool opened through mend acp on this machine: its local id, the Mend session, the tool, the tool's thread and the folder. A tool's plugin reads it to find which Mend session one of its threads drives.",
+    ],
+    options: [
+      {
+        flag: "--thread <id>",
+        text: "only the sessions of one tool thread (BB_THREAD_ID, PASEO_AGENT_ID)",
+      },
+      { flag: "--json", text: "the sessions as JSON" },
+    ],
+    see: ["acp"],
+  },
+
+  {
     name: "import t3",
     section: "sessions",
     summary: "bring T3 Code's threads into Mend as sessions",

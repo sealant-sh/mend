@@ -52,7 +52,9 @@
     "yaml": "catalog:"
   },
   "devDependencies": {
+    "@effect/platform-node": "catalog:",
     "@effect/vitest": "catalog:",
+    "@mend/acp": "workspace:*",
     "@mend/api-contracts": "workspace:*",
     "@mend/client-errors": "workspace:*",
     "@mend/domain": "workspace:*",

@@ -25,6 +25,7 @@ const shards = {
     "@mend/marketing",
     "@mend/mobile",
     "mend",
+    "@mend/acp",
     "@mend/agent-conversation",
     "@mend/agent-protocol",
     "@mend/api-contracts",

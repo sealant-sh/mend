@@ -5,12 +5,13 @@ import * as path from "node:path";
 
 import { dopplerTokenIssue } from "@mend/domain/workbench";
 import { originMatches } from "@mend/local-git/origin";
+import { matchProjectByCwd } from "@mend/local-git/project-match";
 import { Redacted, Schema } from "effect";
 import { parse } from "yaml";
 
 import { usageOf } from "./help.ts";
 import type { ApiCall } from "./pair.ts";
-import { cwdFacts, matchProjectByCwd, takeFlagValue } from "./shared.ts";
+import { cwdFacts, takeFlagValue } from "./shared.ts";
 
 const Scope = Schema.Struct({
   token: Schema.optionalKey(Schema.String),

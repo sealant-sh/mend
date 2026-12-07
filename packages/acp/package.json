@@ -1,0 +1,33 @@
+{
+  "name": "@mend/acp",
+  "version": "0.0.0",
+  "private": true,
+  "description": "mend acp: a Mend session as an Agent Client Protocol agent, over stdin and stdout",
+  "type": "module",
+  "exports": {
+    ".": "./src/index.ts",
+    "./capture": "./src/capture.ts"
+  },
+  "scripts": {
+    "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware . --no-error-on-unmatched-pattern",
+    "test": "vitest run --passWithNoTests",
+    "typecheck": "tsrs -p tsconfig.json --noEmit --checkers 1"
+  },
+  "dependencies": {
+    "@mend/agent-conversation": "workspace:*",
+    "@mend/agent-protocol": "workspace:*",
+    "@mend/api-contracts": "workspace:*",
+    "@mend/domain": "workspace:*",
+    "@mend/local-git": "workspace:*",
+    "effect": "catalog:"
+  },
+  "devDependencies": {
+    "@effect/platform-node": "catalog:",
+    "@effect/vitest": "catalog:",
+    "@mend/test-ci": "workspace:*",
+    "@mend/typescript": "workspace:*",
+    "@types/node": "catalog:",
+    "typescript": "catalog:",
+    "vitest": "catalog:"
+  }
+}
