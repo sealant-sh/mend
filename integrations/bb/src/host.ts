@@ -15,7 +15,8 @@ const mend = runMend();
 export default experimental_defineHostEntry({
   contract: mendHostContract,
   handlers: {
-    embedLink: (input) => embedLink(mend, input),
-    sessionPage: (input) => sessionPage(mend, input),
+    // bb's signal ends `mend` at once when the tab stops waiting.
+    embedLink: (input, context) => embedLink(mend, input, context.signal),
+    sessionPage: (input, context) => sessionPage(mend, input, context.signal),
   },
 });

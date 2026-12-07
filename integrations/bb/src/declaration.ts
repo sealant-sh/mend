@@ -7,8 +7,14 @@ import type { PluginProviderDeclaration } from "@get-bb/plugin-sdk";
 /** Threads persist the provider id: it never changes. */
 export const MEND_PROVIDER_ID = "mend";
 
-/** The harnesses `mend acp --with` takes. `default` leaves the choice to the CLI. */
-export const HARNESSES = ["default", "claude", "codex", "antigravity", "opencode", "pi"] as const;
+/**
+ * The harnesses a bb thread can run: the ones Mend starts as a conversation
+ * (`CONVERSATION_HARNESSES` in `@mend/domain`). bb installs this plugin with npm, which cannot take
+ * a workspace dependency, so the list is written out here and `test/harnesses.test.ts` fails when
+ * it differs from Mend's. `default` leaves the choice to the CLI.
+ */
+export const CONVERSATION_HARNESSES = ["claude", "codex", "antigravity"] as const;
+export const HARNESSES = ["default", ...CONVERSATION_HARNESSES] as const;
 export type Harness = (typeof HARNESSES)[number];
 
 export const HARNESS_LABELS: Readonly<Record<Harness, string>> = {
@@ -16,8 +22,6 @@ export const HARNESS_LABELS: Readonly<Record<Harness, string>> = {
   claude: "Claude Code",
   codex: "Codex",
   antigravity: "Antigravity",
-  opencode: "OpenCode",
-  pi: "pi",
 };
 
 export const isHarness = (value: string): value is Harness =>

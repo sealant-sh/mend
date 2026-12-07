@@ -34,7 +34,8 @@ bb plugin install ./integrations/bb
 ```
 
 Then pick **Mend** in bb's agent list. The plugin's **Agent** setting picks the coding agent a new
-session runs (Mend's default, Claude Code, Codex, Antigravity, OpenCode or pi):
+session runs (Mend's default, Claude Code, Codex or Antigravity: the agents Mend runs as a
+conversation):
 
 ```sh
 bb plugin config mend set harness codex
@@ -54,9 +55,14 @@ page can be framed here does it ask
 lives only in the tab's memory: bb's plugin RPC route answers `no-store`, `useRpc().call` is a plain
 request with no query cache, and nothing in the plugin logs it. The frame is sandboxed so the page
 can never navigate bb. The page posts `mend:embed-ready` when it shows and `mend:embed-expired` when
-its view ends; the tab accepts either only from its own frame's window and the link's origin. A
-frame that says nothing within 20 seconds turns into "Open in Mend"; a view that ends asks for a new
-link, and one that ends within a minute of opening waits for you.
+its view ends; the tab accepts either only from its own frame's window and Mend's origin. A frame
+that says nothing within 20 seconds turns into "Open in Mend"; a view that ends asks for a new link,
+and one that ends within a minute of opening waits for you.
+
+The link is framed only when its origin is the origin of the server the `mend` CLI is signed in to
+(the session's registry row): a link anywhere else shows a fixed message, sets no frame and is not
+logged. What `mend` prints is never shown or logged raw: the tab shows an envelope's
+`error.message`, Mend's own words, or a fixed sentence of the plugin's.
 
 ## bb APIs it rests on
 

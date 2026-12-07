@@ -1,32 +1,43 @@
 import { describe, expect, it } from "vitest";
 
-import { viewOfLink, viewOfSession } from "../src/views.ts";
+import { type Target, viewOfLink, viewOfSession } from "../src/views.ts";
 
 const desktop = { pageProtocol: "http:", phoneApp: false };
-const SESSION = "http://mend.test/sessions/s_1";
+const MEND = "https://mend.example";
+const SESSION = `${MEND}/sessions/s_1`;
+const target: Target = { sessionUrl: SESSION, mendOrigin: MEND };
+const session = { _tag: "Session", sessionUrl: SESSION, mendOrigin: MEND } as const;
 
 describe("viewOfSession", () => {
   it("asks for a link only where the page can be framed", () => {
-    expect(viewOfSession({ _tag: "Session", sessionUrl: SESSION }, desktop)).toEqual({
-      _tag: "Opening",
-      sessionUrl: SESSION,
-      again: false,
-    });
+    expect(viewOfSession(session, desktop)).toEqual({ _tag: "Opening", target, again: false });
   });
 
   it("opens outside on bb's phone app without asking for a link", () => {
-    expect(
-      viewOfSession({ _tag: "Session", sessionUrl: SESSION }, { ...desktop, phoneApp: true }),
-    ).toEqual({ _tag: "Outside", sessionUrl: SESSION, reason: "mobile" });
+    expect(viewOfSession(session, { ...desktop, phoneApp: true })).toEqual({
+      _tag: "Outside",
+      target,
+      reason: "mobile",
+    });
   });
 
   it("opens outside when bb is on https and Mend on http", () => {
-    expect(
-      viewOfSession(
-        { _tag: "Session", sessionUrl: SESSION },
-        { ...desktop, pageProtocol: "https:" },
-      ),
-    ).toEqual({ _tag: "Outside", sessionUrl: SESSION, reason: "mixed-content" });
+    const http = {
+      _tag: "Session",
+      sessionUrl: "http://mend.test/sessions/s_1",
+      mendOrigin: "http://mend.test",
+    } as const;
+    expect(viewOfSession(http, { ...desktop, pageProtocol: "https:" })).toMatchObject({
+      _tag: "Outside",
+      reason: "mixed-content",
+    });
+  });
+
+  it.each([
+    ["on another server", "https://elsewhere.example/sessions/s_1"],
+    ["that is not http(s)", "javascript:alert(1)"],
+  ])("offers no Open in Mend for a session page %s", (_name, sessionUrl) => {
+    expect(viewOfSession({ ...session, sessionUrl }, desktop)._tag).toBe("Trouble");
   });
 
   it("waits for the first prompt while the thread has no session or machine", () => {
@@ -45,31 +56,44 @@ describe("viewOfSession", () => {
 describe("viewOfLink", () => {
   const page = { ...desktop, now: 1_000 };
 
-  it("frames the link on its own origin, not yet ready", () => {
+  it("frames a link on the CLI's server, not yet ready", () => {
     expect(
-      viewOfLink({ _tag: "Link", url: "http://mend.test/embed#k", expiresAt: "x" }, SESSION, page),
+      viewOfLink({ _tag: "Link", url: `${MEND}/embed/e1#mel_k`, expiresAt: "x" }, target, page),
     ).toEqual({
       _tag: "Shown",
-      sessionUrl: SESSION,
-      url: "http://mend.test/embed#k",
-      origin: "http://mend.test",
+      target,
+      url: `${MEND}/embed/e1#mel_k`,
       ready: false,
       shownAt: 1_000,
     });
   });
 
+  it("never frames a link to another https server, whatever the link says", () => {
+    const view = viewOfLink(
+      { _tag: "Link", url: "https://attacker.example/embed/e1#mel_k", expiresAt: "x" },
+      target,
+      page,
+    );
+    expect(view._tag).toBe("Trouble");
+    expect(JSON.stringify(view)).not.toContain("attacker.example");
+  });
+
   it("never frames a link that is not http(s)", () => {
     expect(
-      viewOfLink({ _tag: "Link", url: "javascript:alert(1)", expiresAt: "x" }, SESSION, page)._tag,
+      viewOfLink({ _tag: "Link", url: "javascript:alert(1)", expiresAt: "x" }, target, page)._tag,
     ).toBe("Trouble");
   });
 
   it("opens outside when the link itself would be mixed content", () => {
+    const http: Target = {
+      sessionUrl: "http://mend.test/sessions/s_1",
+      mendOrigin: "http://mend.test",
+    };
     expect(
-      viewOfLink({ _tag: "Link", url: "http://mend.test/embed", expiresAt: "x" }, SESSION, {
+      viewOfLink({ _tag: "Link", url: "http://mend.test/embed/e1", expiresAt: "x" }, http, {
         ...page,
         pageProtocol: "https:",
       }),
-    ).toEqual({ _tag: "Outside", sessionUrl: SESSION, reason: "mixed-content" });
+    ).toEqual({ _tag: "Outside", target: http, reason: "mixed-content" });
   });
 });

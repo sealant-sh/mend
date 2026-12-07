@@ -67,7 +67,7 @@ function MendTab({ threadId }: ExperimentalThreadTabProps): ReactNode {
   }, [visible, looking, view._tag, rpc, threadId]);
 
   // A link, asked for only once the tab is on screen and the page can be framed here.
-  const opening = view._tag === "Opening" ? view.sessionUrl : null;
+  const opening = view._tag === "Opening" ? view.target : null;
   useEffect(() => {
     if (!visible || opening === null) return;
     let current = true;
@@ -93,21 +93,21 @@ function MendTab({ threadId }: ExperimentalThreadTabProps): ReactNode {
     const onMessage = (event: MessageEvent) => {
       const signal = frameSignalOf(event, {
         window: frame.current?.contentWindow ?? null,
-        origin: shown.origin,
+        origin: shown.target.mendOrigin,
       });
       if (signal === "ready") setView({ ...shown, ready: true });
       if (signal === "expired")
         setView(
           Date.now() - shown.shownAt < QUICK_END_MS
-            ? { _tag: "Ended", sessionUrl: shown.sessionUrl }
-            : { _tag: "Opening", sessionUrl: shown.sessionUrl, again: true },
+            ? { _tag: "Ended", target: shown.target }
+            : { _tag: "Opening", target: shown.target, again: true },
         );
     };
     window.addEventListener("message", onMessage);
     const timer = shown.ready
       ? undefined
       : setTimeout(
-          () => setView({ _tag: "Outside", sessionUrl: shown.sessionUrl, reason: "silent" }),
+          () => setView({ _tag: "Outside", target: shown.target, reason: "silent" }),
           READY_TIMEOUT_MS,
         );
     return () => {
@@ -149,12 +149,10 @@ function MendTab({ threadId }: ExperimentalThreadTabProps): ReactNode {
         <Note>
           <p>{OUTSIDE_WORDS[view.reason]}</p>
           <Actions>
-            <Button onClick={openOutside(view.sessionUrl)}>Open in Mend</Button>
+            <Button onClick={openOutside(view.target.sessionUrl)}>Open in Mend</Button>
             {view.reason === "silent" ? (
               <Button
-                onClick={() =>
-                  setView({ _tag: "Opening", sessionUrl: view.sessionUrl, again: true })
-                }
+                onClick={() => setView({ _tag: "Opening", target: view.target, again: true })}
               >
                 Try again here
               </Button>
@@ -171,12 +169,10 @@ function MendTab({ threadId }: ExperimentalThreadTabProps): ReactNode {
         <Note>
           <p>The session's view ended.</p>
           <Actions>
-            <Button
-              onClick={() => setView({ _tag: "Opening", sessionUrl: view.sessionUrl, again: true })}
-            >
+            <Button onClick={() => setView({ _tag: "Opening", target: view.target, again: true })}>
               Open it again
             </Button>
-            <Button onClick={openOutside(view.sessionUrl)}>Open in Mend</Button>
+            <Button onClick={openOutside(view.target.sessionUrl)}>Open in Mend</Button>
           </Actions>
         </Note>
       );
@@ -184,7 +180,7 @@ function MendTab({ threadId }: ExperimentalThreadTabProps): ReactNode {
       return (
         <div className="flex h-full min-h-0 flex-col">
           <div className="flex items-center justify-end gap-2 border-b border-border px-3 py-1.5">
-            <Button onClick={openOutside(view.sessionUrl)}>Open in Mend</Button>
+            <Button onClick={openOutside(view.target.sessionUrl)}>Open in Mend</Button>
           </div>
           <iframe
             ref={frame}

@@ -33,8 +33,8 @@ bb plugin install git:https://github.com/sealant-sh/mend.git@main --subdirectory
 ```
 
 Pick **Mend** in a thread's model picker. The plugin's **Agent** setting picks the agent a new
-session runs (Mend's default, Claude Code, Codex, Antigravity, OpenCode or pi), in Settings →
-Plugins → Mend or with `bb plugin config mend set harness codex`.
+session runs (Mend's default, Claude Code, Codex or Antigravity: the agents Mend runs as a
+conversation), in Settings → Plugins → Mend or with `bb plugin config mend set harness codex`.
 
 bb's permission menu is Mend's **Ask before acting**:
 

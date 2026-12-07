@@ -10,22 +10,37 @@ export type Trouble =
   | { readonly _tag: "SignedOut" }
   | { readonly _tag: "Failed"; readonly message: string };
 
+/**
+ * The thread's session in Mend: its page, and the origin of the server the `mend` CLI is signed in
+ * to. That origin is the only one the tab frames or hears messages from.
+ */
+export interface Target {
+  readonly sessionUrl: string;
+  readonly mendOrigin: string;
+}
+
 /** What the tab shows. */
 export type View =
   | { readonly _tag: "Looking" }
   | { readonly _tag: "NoSession" }
   | { readonly _tag: "Trouble"; readonly trouble: Trouble }
-  | { readonly _tag: "Outside"; readonly sessionUrl: string; readonly reason: OutsideReason }
-  | { readonly _tag: "Opening"; readonly sessionUrl: string; readonly again: boolean }
+  | { readonly _tag: "Outside"; readonly target: Target; readonly reason: OutsideReason }
+  | { readonly _tag: "Opening"; readonly target: Target; readonly again: boolean }
   | {
       readonly _tag: "Shown";
-      readonly sessionUrl: string;
+      readonly target: Target;
       readonly url: string;
-      readonly origin: string;
       readonly ready: boolean;
       readonly shownAt: number;
     }
-  | { readonly _tag: "Ended"; readonly sessionUrl: string };
+  | { readonly _tag: "Ended"; readonly target: Target };
+
+/** Shown when a link points anywhere but the server the CLI is signed in to. */
+const WRONG_ORIGIN: Trouble = {
+  _tag: "Failed",
+  message:
+    "Mend answered with a link to another server than the one this machine's mend CLI is signed in to, so it was not opened.",
+};
 
 /** The tab's next view once it knows the thread's session; `phoneApp` and `pageProtocol` from bb's page. */
 export const viewOfSession = (
@@ -34,10 +49,14 @@ export const viewOfSession = (
 ): View => {
   switch (answer._tag) {
     case "Session": {
+      // "Open in Mend" opens this page, so it must be an http(s) page on the CLI's server.
+      if (frameOriginOf(answer.sessionUrl) !== answer.mendOrigin)
+        return { _tag: "Trouble", trouble: WRONG_ORIGIN };
+      const target = { sessionUrl: answer.sessionUrl, mendOrigin: answer.mendOrigin };
       const reason = outsideReason({ ...page, mendUrl: answer.sessionUrl });
       return reason === null
-        ? { _tag: "Opening", sessionUrl: answer.sessionUrl, again: false }
-        : { _tag: "Outside", sessionUrl: answer.sessionUrl, reason };
+        ? { _tag: "Opening", target, again: false }
+        : { _tag: "Outside", target, reason };
     }
     case "NoSession":
     case "NoMachine":
@@ -47,21 +66,23 @@ export const viewOfSession = (
   }
 };
 
-/** The tab's next view once it asked for a link. */
+/**
+ * The tab's next view once it asked for a link. A link is framed only on the origin the session
+ * named; its own word for where it goes is not trusted.
+ */
 export const viewOfLink = (
   answer: EmbedAnswer,
-  sessionUrl: string,
+  target: Target,
   page: { readonly pageProtocol: string; readonly phoneApp: boolean; readonly now: number },
 ): View => {
   switch (answer._tag) {
     case "Link": {
-      const origin = frameOriginOf(answer.url);
-      if (origin === null)
-        return { _tag: "Trouble", trouble: { _tag: "Failed", message: "Mend gave no web link" } };
+      if (frameOriginOf(answer.url) !== target.mendOrigin)
+        return { _tag: "Trouble", trouble: WRONG_ORIGIN };
       const reason = outsideReason({ ...page, mendUrl: answer.url });
       return reason === null
-        ? { _tag: "Shown", sessionUrl, url: answer.url, origin, ready: false, shownAt: page.now }
-        : { _tag: "Outside", sessionUrl, reason };
+        ? { _tag: "Shown", target, url: answer.url, ready: false, shownAt: page.now }
+        : { _tag: "Outside", target, reason };
     }
     case "NoSession":
     case "NoMachine":

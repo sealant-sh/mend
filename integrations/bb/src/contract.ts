@@ -38,7 +38,7 @@ export const embedOutcome = z.discriminatedUnion("_tag", [
 ]);
 
 export const sessionOutcome = z.discriminatedUnion("_tag", [
-  z.object({ _tag: z.literal("Session"), sessionUrl: z.string() }).strict(),
+  z.object({ _tag: z.literal("Session"), sessionUrl: z.string(), mendOrigin: z.string() }).strict(),
   noSession,
   ...trouble,
 ]);
