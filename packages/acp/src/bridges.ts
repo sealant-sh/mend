@@ -1,0 +1,223 @@
+import { SessionId } from "@mend/domain";
+import type { HarnessModelCatalog } from "@mend/domain/workbench";
+import {
+  Clock,
+  Context,
+  Effect,
+  type FileSystem,
+  Layer,
+  Option,
+  type Path,
+  PubSub,
+  Ref,
+  Scope,
+  Stream,
+} from "effect";
+import type { HttpClient } from "effect/http";
+import type { Stdio } from "effect/Stdio";
+
+import {
+  type Attachment,
+  type BridgeSignal,
+  makeBridge,
+  rpcOf,
+  type SessionBridge,
+} from "./bridge.ts";
+import { DEFAULT_CHOICE } from "./choice.ts";
+import { FolderHandoff } from "./folder.ts";
+import { MendApi } from "./mend-api.ts";
+import { authRequired, RpcFailure, unknownSession } from "./protocol.ts";
+import { Registry, rowOfThread } from "./registry.ts";
+import { AcpLogin, AcpSettings } from "./settings.ts";
+import { AcpWire } from "./wire.ts";
+
+/** One session `session/list` answers with. */
+export interface SessionInfo {
+  readonly sessionId: string;
+  readonly cwd: string;
+  readonly title?: string;
+  readonly updatedAt?: string;
+}
+
+/** A local id: never a Mend session id, so a load can tell the two apart. */
+const LOCAL_PREFIX = "mend-acp-";
+
+const make: Effect.Effect<
+  Bridges["Service"],
+  never,
+  AcpLogin | AcpSettings | AcpWire | MendApi | FolderHandoff | Registry | Scope.Scope
+> = Effect.gen(function* () {
+  const login = yield* AcpLogin;
+  const wire = yield* AcpWire;
+  const settings = yield* AcpSettings;
+  const mend = yield* MendApi;
+  const folder = yield* FolderHandoff;
+  const registry = yield* Registry;
+  const scope = yield* Effect.scope;
+  const signals = yield* PubSub.unbounded<BridgeSignal>();
+  const catalogs = yield* Ref.make<Option.Option<ReadonlyArray<HarnessModelCatalog>>>(Option.none());
+  const bridges = new Map<string, SessionBridge>();
+
+  const server = login.read.pipe(
+    Effect.map((read) => read.url),
+    Effect.mapError((error) => authRequired(error.message)),
+  );
+
+  const catalogOf = (harness: string) =>
+    Effect.gen(function* () {
+      const held = yield* Ref.get(catalogs);
+      const all = Option.isSome(held)
+        ? held.value
+        : yield* mend.models.pipe(
+            Effect.tap((loaded) => Ref.set(catalogs, Option.some(loaded))),
+            // Without the catalog a tool still gets the options, with the harness's defaults.
+            Effect.orElseSucceed((): ReadonlyArray<HarnessModelCatalog> => []),
+          );
+      return all.find((catalog) => catalog.harness === harness);
+    });
+
+  const bridgeFor = (localId: string, cwd: string, harness: string, createdAt: string) =>
+    Effect.gen(function* () {
+      const held = bridges.get(localId);
+      if (held !== undefined) return held;
+      const bridge = yield* makeBridge(
+        {
+          wire,
+          mend,
+          folder,
+          registry,
+          settings,
+          server: yield* server,
+          catalogOf,
+          signal: (signal) => PubSub.publish(signals, signal).pipe(Effect.asVoid),
+          newId: Effect.sync(() => crypto.randomUUID()),
+          now: Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toISOString())),
+        },
+        { localId, cwd, harness, choice: DEFAULT_CHOICE, createdAt },
+      ).pipe(Effect.provideService(Scope.Scope, scope));
+      bridges.set(localId, bridge);
+      return bridge;
+    });
+
+  const nowIso = Clock.currentTimeMillis.pipe(Effect.map((ms) => new Date(ms).toISOString()));
+
+  const checkLogin = mend.projects.pipe(Effect.asVoid, Effect.mapError(rpcOf));
+
+  const create = Effect.fn("Bridges.create")(function* (cwd: string) {
+    const createdAt = yield* nowIso;
+    const threadId = settings.threadId;
+    if (threadId !== null) {
+      const rows = yield* registry.list.pipe(Effect.orElseSucceed(() => []));
+      const row = rowOfThread(rows, { server: yield* server, cwd, threadId });
+      if (row !== undefined && row.sessionId !== null) {
+        // The thread already has a Mend session in this folder: never hand it off twice.
+        const bridge = yield* bridgeFor(row.localId, cwd, row.harness, row.createdAt);
+        yield* bridge.attach(SessionId.make(row.sessionId), "joined", false);
+        return bridge;
+      }
+    }
+    return yield* bridgeFor(`${LOCAL_PREFIX}${crypto.randomUUID()}`, cwd, settings.harness, createdAt);
+  });
+
+  const open = Effect.fn("Bridges.open")(function* (
+    sessionId: string,
+    cwd: string,
+    how: Extract<Attachment, "loaded" | "resumed">,
+  ) {
+    const row = sessionId.startsWith(LOCAL_PREFIX)
+      ? yield* registry.get(sessionId).pipe(Effect.orElseSucceed(() => Option.none()))
+      : Option.none();
+    if (sessionId.startsWith(LOCAL_PREFIX) && (Option.isNone(row) || row.value.sessionId === null))
+      return yield* unknownSession(sessionId);
+    const mendSession = Option.isSome(row) && row.value.sessionId !== null ? row.value.sessionId : sessionId;
+    const bridge = yield* bridgeFor(
+      sessionId,
+      cwd,
+      Option.isSome(row) ? row.value.harness : settings.harness,
+      Option.isSome(row) ? row.value.createdAt : yield* nowIso,
+    );
+    yield* bridge.attach(SessionId.make(mendSession), how, how === "loaded");
+    return bridge;
+  });
+
+  const get = (sessionId: string) =>
+    Effect.suspend(() => {
+      const bridge = bridges.get(sessionId);
+      return bridge === undefined ? Effect.fail(unknownSession(sessionId)) : Effect.succeed(bridge);
+    });
+
+  const list = Effect.fn("Bridges.list")(function* (cwd: string | null) {
+    if (cwd === null) {
+      const here = yield* server;
+      const rows = yield* registry.list.pipe(
+        Effect.mapError((error) => new RpcFailure({ code: -32603, message: error.message })),
+      );
+      return rows
+        .filter((row) => row.server === here && row.sessionId !== null)
+        .map((row): SessionInfo => ({ sessionId: row.localId, cwd: row.cwd, updatedAt: row.updatedAt }));
+    }
+    // A folder that is no adopted project's checkout has no sessions to import.
+    const where = yield* folder.projectOf(cwd).pipe(Effect.option);
+    if (Option.isNone(where)) return [];
+    const sessions = yield* mend.projectSessions(where.value.project.id).pipe(Effect.mapError(rpcOf));
+    return sessions
+      .filter((session) => session.mode === "conversation")
+      .map(
+        (session): SessionInfo => ({
+          sessionId: session.id,
+          cwd,
+          ...(session.label === null ? {} : { title: session.label }),
+          updatedAt: session.updatedAt.toISOString(),
+        }),
+      );
+  });
+
+  return Bridges.of({
+    create,
+    open,
+    get,
+    list,
+    checkLogin,
+    signals: Stream.fromPubSub(signals),
+  });
+});
+
+/**
+ * Every ACP session of this connection, each a `SessionBridge` in this layer's scope. `create`
+ * makes one with no Mend session yet, or joins the one this tool thread already has in the folder;
+ * `open` drives a Mend session the tool names by a local id this machine recorded, or by the Mend
+ * session id `session/list` gave it.
+ */
+export class Bridges extends Context.Service<
+  Bridges,
+  {
+    readonly create: (cwd: string) => Effect.Effect<SessionBridge, RpcFailure>;
+    readonly open: (
+      sessionId: string,
+      cwd: string,
+      how: Extract<Attachment, "loaded" | "resumed">,
+    ) => Effect.Effect<SessionBridge, RpcFailure>;
+    readonly get: (sessionId: string) => Effect.Effect<SessionBridge, RpcFailure>;
+    readonly list: (cwd: string | null) => Effect.Effect<ReadonlyArray<SessionInfo>, RpcFailure>;
+    /** Signed in, and Mend takes the login: `auth_required` otherwise. */
+    readonly checkLogin: Effect.Effect<void, RpcFailure>;
+    /** What happens to every bridge's session, for the live copy of its files to follow. */
+    readonly signals: Stream.Stream<BridgeSignal>;
+  }
+>()("@mend/acp/Bridges") {
+  static readonly layerNoDeps: Layer.Layer<
+    Bridges,
+    never,
+    AcpLogin | AcpSettings | AcpWire | MendApi | FolderHandoff | Registry
+  > = Layer.effect(Bridges, make);
+
+  /** Its own services provided; the CLI supplies stdio, HTTP, the file system and the login. */
+  static readonly layer: Layer.Layer<
+    Bridges,
+    never,
+    AcpLogin | AcpSettings | Stdio | HttpClient.HttpClient | FileSystem.FileSystem | Path.Path
+  > = Bridges.layerNoDeps.pipe(
+    Layer.provide(Layer.mergeAll(FolderHandoff.layer, Registry.layer, MendApi.layer, AcpWire.layer)),
+  );
+}
+

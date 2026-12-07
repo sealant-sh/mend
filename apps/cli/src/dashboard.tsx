@@ -11,6 +11,7 @@ import {
 } from "@tanstack/react-query";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 
+import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
 import {
   ADOPT_MODE_ORDER,
   deriveAdoptOffer,
@@ -104,16 +105,7 @@ import { ReviewScreen } from "./review.tsx";
 import { mayStillBeWorking } from "./server-request.ts";
 import type { OpenTunnel, ServiceTunnels } from "./service-tunnels.ts";
 import { workspaceReadsOf, wrapWords } from "./shared-workspace.ts";
-import {
-  captureLineOf,
-  cwdFacts,
-  HARNESS_COMMANDS,
-  isPendingId,
-  LIVE_STATUSES,
-  matchProjectByCwd,
-  normalizeProjectName,
-  pendingId,
-} from "./shared.ts";
+import { captureLineOf, cwdFacts, HARNESS_COMMANDS, isPendingId, LIVE_STATUSES, pendingId } from "./shared.ts";
 import type { AttachOutcome, AttachResult } from "./shared.ts";
 import { snakeHints, snakeKey } from "./snake-play.ts";
 import {

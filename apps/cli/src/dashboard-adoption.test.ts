@@ -5,13 +5,14 @@ import * as path from "node:path";
 
 import { describe, expect, it } from "vitest";
 
+import { matchProjectByCwd } from "@mend/local-git/project-match";
 import {
   configuredGitAuth,
   deriveAdoptOffer,
   refusedAdoptOffer,
   submitDashboardAdoption,
 } from "./dashboard-adoption.ts";
-import { cwdFacts, matchProjectByCwd } from "./shared.ts";
+import { cwdFacts } from "./shared.ts";
 
 const project = {
   id: "project-1",

@@ -10,18 +10,12 @@ import {
   validatePiProfile,
 } from "@mend/domain/workbench";
 
+import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
 import { needsInput, readinessResult, type CommandResult } from "./command-result.ts";
 import type { ApiCall } from "./pair.ts";
 import { piAgentDir, scanPiProfile } from "./pi-profile.ts";
 import { providerLogin } from "./provider-login.ts";
-import {
-  cwdFacts,
-  endpointOption,
-  gitOriginUrl,
-  matchProjectByCwd,
-  normalizeProjectName,
-  takeFlagValue,
-} from "./shared.ts";
+import { cwdFacts, endpointOption, gitOriginUrl, takeFlagValue } from "./shared.ts";
 
 interface Project {
   readonly id: string;

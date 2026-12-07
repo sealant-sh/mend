@@ -8,9 +8,10 @@ import { originMatches } from "@mend/local-git/origin";
 import { Redacted, Schema } from "effect";
 import { parse } from "yaml";
 
+import { matchProjectByCwd } from "@mend/local-git/project-match";
 import { usageOf } from "./help.ts";
 import type { ApiCall } from "./pair.ts";
-import { cwdFacts, matchProjectByCwd, takeFlagValue } from "./shared.ts";
+import { cwdFacts, takeFlagValue } from "./shared.ts";
 
 const Scope = Schema.Struct({
   token: Schema.optionalKey(Schema.String),

@@ -3,6 +3,7 @@ import * as path from "node:path";
 
 import { parseEndpointUrl } from "@mend/domain/endpoint-url";
 import { captureStatusLine, redactUrlCredentials, servicesHoldLine } from "@mend/domain/workbench";
+import { type CwdFacts, normalizeProjectName } from "@mend/local-git/project-match";
 
 /**
  * Facts both entry points need: how each harness launches and resumes, which
@@ -407,68 +408,6 @@ export const captureLineOf = (session: SessionCaptureLike): string | null => {
   });
 };
 
-export interface CwdProjectLike {
-  readonly name: string;
-  readonly originUrl: string | null;
-}
-
-/**
- * A git remote URL reduced to `host/owner/name` so https, ssh, scp-style, and
- * `.git` spellings of the same repository compare equal. Null for anything
- * that is not a URL-ish remote (a local path stays a path).
- */
-export const normalizeRemoteUrl = (raw: string | null): string | null => {
-  if (raw === null) return null;
-  const trimmed = raw.trim();
-  if (trimmed === "") return null;
-  const scp = /^(?:[^@\s/]+@)?([^:/\s]+):(?!\/)(.+)$/.exec(trimmed);
-  const url = /^[a-z][a-z0-9+.-]*:\/\/(?:[^@/]+@)?([^/\s:]+)(?::\d+)?\/(.+)$/i.exec(trimmed);
-  const parts = url ?? scp;
-  if (parts === null) return null;
-  const [, host, rest] = parts;
-  if (host === undefined || rest === undefined) return null;
-  const repoPath = rest.replace(/\/+$/, "").replace(/\.git$/i, "");
-  return `${host.toLowerCase()}/${repoPath.toLowerCase()}`;
-};
-
-/** What the cwd says about itself — the inputs the project matcher needs. */
-export interface CwdFacts {
-  readonly cwd: string;
-  /** `git rev-parse --show-toplevel`, or null outside a repository. */
-  readonly repoRoot: string | null;
-  /** `git remote get-url origin`, or null when there is none. */
-  readonly originUrl: string | null;
-}
-
-/**
- * The cwd's adopted project, in order: a project adopted from this very
- * path; a project whose origin is the same remote as the cwd repo's origin
- * (normalized, so a GitHub-adopted project matches a clone of it anywhere);
- * a project named like the repository root (through the same normalization
- * adopt uses, so a checkout called "Mend" matches the project "mend").
- */
-export const matchProjectByCwd = <P extends CwdProjectLike>(
-  projects: ReadonlyArray<P>,
-  facts: CwdFacts,
-): P | undefined => {
-  const root = facts.repoRoot ?? facts.cwd;
-  const byPath = projects.find(
-    (p) =>
-      p.originUrl !== null &&
-      !p.originUrl.includes("://") &&
-      (root === p.originUrl ||
-        facts.cwd === p.originUrl ||
-        facts.cwd.startsWith(`${p.originUrl}/`)),
-  );
-  if (byPath !== undefined) return byPath;
-  const remote = normalizeRemoteUrl(facts.originUrl);
-  const byRemote =
-    remote === null ? undefined : projects.find((p) => normalizeRemoteUrl(p.originUrl) === remote);
-  if (byRemote !== undefined) return byRemote;
-  const name = normalizeProjectName(path.basename(root));
-  return projects.find((p) => p.name === name);
-};
-
 /** Read the cwd's facts from git once; callers pass them to the matcher. */
 export const cwdFacts = (cwd: string): CwdFacts => ({
   cwd,
@@ -496,19 +435,6 @@ export const gitTopLevel = (cwd: string): string | null => {
   return result.status === 0 ? result.stdout.trim() : null;
 };
 
-/**
- * The store's name charset is /^[a-z0-9][a-z0-9._-]{0,63}$/ (server-enforced).
- * Derived defaults (a directory called "Mend") get normalized instead of
- * bounced; an explicit --name is sent as typed so the server's rule teaches.
- */
-export const normalizeProjectName = (raw: string): string => {
-  const slug = raw
-    .toLowerCase()
-    .replace(/[^a-z0-9._-]+/g, "-")
-    .replace(/^[^a-z0-9]+/, "")
-    .replace(/-+$/, "");
-  return slug === "" ? "project" : slug.slice(0, 64);
-};
 
 /**
  * One kitty-keyboard-protocol key report (`CSI code[:alt...] ; mods[:event] [; text] u`),

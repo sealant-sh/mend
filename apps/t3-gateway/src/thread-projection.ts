@@ -1,3 +1,4 @@
+import { fileChangesOf } from "@mend/agent-conversation";
 import { isShownAsPage } from "@mend/agent-conversation/pages";
 import { proposedPlanContentOf, ProofRef } from "@mend/domain/workbench";
 import {
@@ -390,28 +391,13 @@ const turnItemOfMendItem = (item: MendItem, base: Base): OrchestrationV2TurnItem
       };
     }
     case "file-change": {
-      const changes = at(data, "changes");
-      const details = Array.isArray(changes)
-        ? changes.flatMap((change) => {
-            const path = text(at(change, "path"));
-            if (path === undefined) return [];
-            const kind = at(change, "kind");
-            const operation = text(kind) ?? text(at(kind, "type")) ?? "update";
-            return [{ operation, path }];
-          })
-        : [];
-      const diff =
-        Array.isArray(changes) && changes.length === 1 ? text(at(changes[0], "diff")) : undefined;
+      const changes = fileChangesOf(item);
+      const details = changes.map(({ operation, path }) => ({ operation, path }));
+      const diff = changes.length === 1 ? (changes[0]?.unifiedDiff ?? undefined) : undefined;
       return {
         ...base,
         type: "file_change",
-        fileName: nonEmpty(
-          text(at(data, "input", "file_path")) ??
-            text(at(data, "path")) ??
-            details[0]?.path ??
-            item.title,
-          "file",
-        ),
+        fileName: nonEmpty(details[0]?.path ?? text(at(data, "path")) ?? item.title, "file"),
         ...(diff === undefined ? {} : { diffStr: diff }),
         ...(details.length === 0 ? {} : { changes: details }),
       };
