@@ -1,4 +1,4 @@
-import { fileChangesOf } from "@mend/agent-conversation";
+import { fileChangesOf } from "@mend/agent-conversation/file-changes";
 import { isShownAsPage } from "@mend/agent-conversation/pages";
 import { proposedPlanContentOf, ProofRef } from "@mend/domain/workbench";
 import {

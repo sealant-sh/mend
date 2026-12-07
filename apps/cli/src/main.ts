@@ -41,7 +41,6 @@ import { MEND_TOML, LEGACY_MEND_TOML, selectMendToml } from "@mend/sessions/reci
 import { Schema } from "effect";
 
 import { accessKeysCommand } from "./access-keys.ts";
-import { acpCommand } from "./acp-command.ts";
 import {
   conversationHistory,
   interruptConversation,
@@ -6728,6 +6727,8 @@ const main = async () => {
   if (command === "help") return helpCommand(rest);
   // ACP on stdin and stdout: dispatched before anything else here can write to stdout.
   if (command === "acp") {
+    // Loaded only here: the rest of the CLI never pays for Effect's platform modules.
+    const { acpCommand } = await import("./acp-command.ts");
     const outcome = await acpCommand(rest, {
       loadLogin: () => loadConfig(),
       login: () => login(loadConfig(), []),

@@ -5,7 +5,7 @@
  */
 import * as path from "node:path";
 
-import { fileChangesOf } from "@mend/agent-conversation";
+import { fileChangesOf } from "@mend/agent-conversation/file-changes";
 import { WORKSPACE_REPO } from "@mend/domain/workbench";
 import { Predicate } from "effect";
 

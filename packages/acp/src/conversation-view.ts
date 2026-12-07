@@ -1,4 +1,4 @@
-import { buildAgentConversation } from "@mend/agent-conversation";
+import { buildAgentConversation } from "@mend/agent-conversation/feed";
 import { applyItemDelta } from "@mend/api-contracts/conversation-events";
 import type { AgentItem } from "@mend/domain/workbench";
 
