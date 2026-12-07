@@ -11,7 +11,7 @@ import {
 } from "@mend/db";
 import { ProjectId } from "@mend/domain";
 import { currentOrigin, inOwnTrace, traced, untraced } from "@mend/telemetry";
-import { Deferred, Effect, Option, Redacted, Ref, Schedule, Stream, Layer } from "effect";
+import { Cause, Deferred, Effect, Option, Redacted, Ref, Schedule, Stream, Layer } from "effect";
 import { HttpRouter, HttpServerResponse } from "effect/http";
 
 import { ProjectAccess, signInOf } from "../access.ts";
@@ -167,10 +167,22 @@ export const EventsRoutes = HttpRouter.use((router) =>
               undefined,
               "event-stream",
             );
-            // Held for the stream's life: a recheck that refuses the grant ends the stream.
+            // Held for the stream's life: a recheck that refuses the grant ends the stream. A
+            // refusal is the expected end; anything else is logged before it ends the stream too.
             yield* embedWatch
               .hold(scope, () => Effect.never)
-              .pipe(Effect.ignore, Effect.ensuring(end), Effect.forkScoped);
+              .pipe(
+                Effect.tapCause((cause) =>
+                  Cause.hasDies(cause)
+                    ? Effect.logError("events: an embed grant's stream watch failed").pipe(
+                        Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+                      )
+                    : Effect.void,
+                ),
+                Effect.ignore,
+                Effect.ensuring(end),
+                Effect.forkScoped,
+              );
             const subscription = yield* bus.subscribe;
             return Stream.concat(
               Stream.succeed({ kind: "opened" } as const),
