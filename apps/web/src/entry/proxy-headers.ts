@@ -1,5 +1,7 @@
 import type * as http from "node:http";
 
+import { embedAttempted } from "@mend/network/embed-credential";
+
 /** Request facts the web proxy forwards to its internal app and API servers. */
 export interface ProxyRequestMetadata {
   /** Headers received from the client-facing connection. */
@@ -15,6 +17,8 @@ export interface ProxyRequestMetadata {
 export const forwardHeaders = (request: ProxyRequestMetadata): http.OutgoingHttpHeaders => {
   const priorFor = request.headers["x-forwarded-for"];
   const headers: http.OutgoingHttpHeaders = { ...request.headers };
+  // An embed's request is the grant's alone (docs/adr/0031): its cookie is never forwarded.
+  if (embedAttempted(request.headers)) delete headers["cookie"];
   delete headers["forwarded"];
   delete headers["x-forwarded-host"];
   delete headers["x-forwarded-proto"];

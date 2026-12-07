@@ -261,6 +261,7 @@ import {
 } from "../../src/connections.ts";
 import { ConversationImport } from "../../src/conversation-import.ts";
 import { EmbedWatch } from "../../src/embed-watch.ts";
+import { embedIngress } from "../../src/embed-ingress.ts";
 import { errorBoundary, type ErrorDetail } from "../../src/error-boundary.ts";
 import { ExposureConfig, type ExposureOutcome } from "../../src/exposure.ts";
 import { GithubIdentity } from "../../src/github-identity.ts";
@@ -1656,6 +1657,8 @@ export const createTenancyApi = async (
   );
   const apiLayer = Layer.mergeAll(
     MendApiLayer,
+    // As in production (http-middleware.ts): an embed's request loses its cookie first.
+    embedIngress,
     options.browserHeaders ? apiResponseHeaders : Layer.empty,
     options.errorDetail === undefined ? Layer.empty : errorBoundary(options.errorDetail),
   ).pipe(Layer.provide(authorization), Layer.provide(HttpServer.layerServices));
@@ -1709,7 +1712,7 @@ export const createTenancyApi = async (
         ),
       )
     : undefined;
-  const rawLayer = Layer.merge(TtyRoutes, ServiceTunnelRoutes).pipe(
+  const rawLayer = Layer.mergeAll(TtyRoutes, ServiceTunnelRoutes, embedIngress).pipe(
     Layer.provide(HttpServer.layerServices),
     Layer.provide(authorization),
   );
@@ -1749,7 +1752,7 @@ export const createTenancyApi = async (
       }),
     ),
   );
-  const eventsLayer = EventsRoutes.pipe(
+  const eventsLayer = Layer.merge(EventsRoutes, embedIngress).pipe(
     Layer.provide(HttpServer.layerServices),
     // Embed grants' streams are rechecked on the same bus the routes hear (docs/adr/0031).
     Layer.provide(
@@ -1774,7 +1777,7 @@ export const createTenancyApi = async (
   // live process would.
   const scopesScope = Effect.runSync(Scope.make());
   const scopes = Effect.runSync(SessionScopeRegistry.make.pipe(Scope.provide(scopesScope)));
-  const conversationLayer = ConversationStreamRoutes.pipe(
+  const conversationLayer = Layer.merge(ConversationStreamRoutes, embedIngress).pipe(
     Layer.provide(HttpServer.layerServices),
     Layer.provide(Layer.succeed(SessionScopeRegistry, scopes)),
     Layer.provide(authorization),

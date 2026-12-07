@@ -29,7 +29,8 @@ import {
   Unauthorized,
   EmbedAllowed,
 } from "@mend/api-contracts";
-import { Auth, bearerOf, bearsEmbedGrant } from "@mend/auth";
+import { Auth, bearsEmbedGrant } from "@mend/auth";
+import { embedGrantOf } from "@mend/network/embed-credential";
 import {
   BriefCommentsRepo,
   BriefsRepo,
@@ -158,7 +159,8 @@ const AuthenticationLayer = Layer.effect(AuthMiddleware)(
           if (!Context.get(endpoint.annotations, EmbedAllowed)) {
             return yield* Effect.fail(new Unauthorized());
           }
-          const grant = bearerOf(headers);
+          // Strict: an attempt that is not exactly `Bearer meg_…` answers 401, never the cookie.
+          const grant = embedGrantOf(request.headers["authorization"]);
           const caller =
             grant === null ? null : yield* embeds.resolve(Redacted.make(grant)).pipe(Effect.orDie);
           if (caller === null) return yield* Effect.fail(new Unauthorized());

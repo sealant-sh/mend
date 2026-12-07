@@ -7,6 +7,9 @@ import { FetchHttpClient } from "effect/http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { apiClientFor } from "./api/run.ts";
+import { pageRequestContext } from "./embed-ingress.ts";
+import { EMBED_PROCEDURES } from "./embed-procedures.ts";
+import { appRouter } from "./routers/index.ts";
 import { createTrpcHandler } from "./trpc-handler.ts";
 
 const network = makePublicNetwork(PublicOrigin.make("http://localhost:3105"), [
@@ -233,6 +236,64 @@ describe("tRPC source-request trust and API forwarding", () => {
       );
       expect(signedIn.status).toBe(200);
     });
+  });
+
+  describe("every procedure, with a cookie that works alone beside an embed bearer", () => {
+    const procedures: ReadonlyArray<string> = Object.keys(
+      Reflect.get(Reflect.get(appRouter, "_def"), "procedures"),
+    );
+    const grant = `meg_${"A".repeat(43)}`;
+    const bearers = [
+      `Bearer ${grant}`,
+      `bearer ${grant}`,
+      `Bearer\t${grant}`,
+      `Bearer  ${grant}`,
+      `Bearer${grant}`,
+      "Bearer meg_expired",
+    ];
+
+    it("walks the whole router", () => {
+      expect(procedures.length).toBeGreaterThan(200);
+    });
+
+    it.each(procedures)("%s never forwards the cookie, and runs only if the page's own", async (path) => {
+      const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
+      for (const authorization of bearers) {
+        const before = api.requests.length;
+        const response = await handle(
+          request(
+            { origin: "http://localhost:3105", cookie: `${MEND_COOKIE}=signed-in`, authorization },
+            path,
+          ),
+        );
+        const sent = api.requests.slice(before);
+        expect(sent.map((each) => each.headers["cookie"])).toEqual(sent.map(() => undefined));
+        expect(sent.map((each) => each.headers["authorization"])).toEqual(
+          sent.map(() => authorization),
+        );
+        if (!EMBED_PROCEDURES.has(path)) {
+          expect({ authorization, status: response.status }).toEqual({ authorization, status: 401 });
+          expect(sent).toEqual([]);
+        }
+      }
+    });
+  });
+
+  it("gives a page's own procedures, rendered on the server, the same door", () => {
+    for (const authorization of [`Bearer\tmeg_${"A".repeat(43)}`, "Bearer meg_expired"]) {
+      const context = pageRequestContext(
+        new Request("http://internal-web.invalid/embed/x", {
+          headers: { cookie: `${MEND_COOKIE}=signed-in`, authorization },
+        }),
+      );
+      expect(context.embed).toBe(true);
+      expect(context.headers.get("cookie")).toBeNull();
+    }
+    const page = pageRequestContext(
+      new Request("http://internal-web.invalid/", { headers: { cookie: `${MEND_COOKIE}=signed-in` } }),
+    );
+    expect(page.embed).toBe(false);
+    expect(page.headers.get("cookie")).toBe(`${MEND_COOKIE}=signed-in`);
   });
 
   it("answers a query sent as a POST from an allowed Origin, so its input can travel in the body", async () => {

@@ -4,12 +4,18 @@ import { EmbedGrant, OrganizationView } from "@mend/api-contracts";
 import { OrganizationId, SessionId } from "@mend/domain";
 import { Organization } from "@mend/domain/workbench";
 import { Schema } from "effect";
-import { describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 
 import {
   EMBED_LINK_SCRIPT,
+  EmbedEndedError,
   embedAuthorization,
+  embedEnded,
+  embedFetch,
+  embedGrantHeld,
+  endEmbedGrant,
   holdEmbedGrant,
+  inEmbedMode,
   takeEmbedLink,
   withEmbedGrant,
 } from "./embed-grant.ts";
@@ -129,10 +135,26 @@ describe("opening the embed page", () => {
 });
 
 describe("the grant the page holds", () => {
-  it("rides every request as its bearer, with the cookie left out, once held", () => {
-    holdEmbedGrant(null);
+  // The page's address, as `inEmbedMode` reads it (Node has no `window` of its own).
+  const page = { location: { pathname: "/" } };
+  beforeAll(() => vi.stubGlobal("window", page));
+  afterAll(() => vi.unstubAllGlobals());
+
+  it("leaves a request outside the embed page as it was", () => {
+    expect(inEmbedMode()).toBe(false);
     expect(withEmbedGrant({ headers: { "x-a": "1" } })).toEqual({ headers: { "x-a": "1" } });
+  });
+
+  it("omits cookies on the embed page from the first request, with or without a grant", () => {
+    page.location.pathname = `/embed/${ID}`;
+    expect(inEmbedMode()).toBe(true);
+    const before: RequestInit | undefined = withEmbedGrant<RequestInit>({
+      headers: { authorization: "Bearer other" },
+    });
+    expect(before?.credentials).toBe("omit");
+    expect(new Headers(before?.headers).get("authorization")).toBeNull();
     expect(embedAuthorization()).toEqual({});
+
     holdEmbedGrant("meg_grant");
     const init: RequestInit | undefined = withEmbedGrant<RequestInit>({
       headers: { "x-a": "1", authorization: "Bearer other" },
@@ -141,14 +163,49 @@ describe("the grant the page holds", () => {
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer meg_grant");
     expect(new Headers(init?.headers).get("x-a")).toBe("1");
     expect(embedAuthorization()).toEqual({ authorization: "Bearer meg_grant" });
-    holdEmbedGrant(null);
+
+    // A navigation inside the frame leaves embed mode on: it is the document's, not the route's.
+    page.location.pathname = "/sessions/other";
+    expect(withEmbedGrant<RequestInit>({})?.credentials).toBe("omit");
+  });
+
+  it("ends for good: no grant is held again, and no request leaves", async () => {
+    const sent: Array<RequestInit | undefined> = [];
+    const send = embedFetch((_input, init) => {
+      sent.push(init);
+      return Promise.resolve(new Response("{}"));
+    });
+    await send("/trpc/sessions.detail", {});
+    expect(new Headers(sent[0]?.headers).get("authorization")).toBe("Bearer meg_grant");
+
+    endEmbedGrant();
+    expect(embedEnded()).toBe(true);
+    holdEmbedGrant("meg_again");
+    expect(embedGrantHeld()).toBe(false);
+    // A refetch on focus or reconnect, with or without the cookie, never leaves the page.
+    await expect(send("/trpc/sessions.detail", {})).rejects.toBeInstanceOf(EmbedEndedError);
+    await expect(
+      send("/trpc/sessions.detail", { credentials: "include" }),
+    ).rejects.toBeInstanceOf(EmbedEndedError);
+    expect(sent).toHaveLength(1);
   });
 });
 
 /** Runs the head script as the page does, with `window` and its globals in its scope. */
 const run = (href: string) => {
   const url = new URL(href);
-  const scope: Record<string, unknown> = {};
+  const fetched: Array<RequestInit | undefined> = [];
+  class Socket {}
+  const scope: Record<string, unknown> = {
+    fetch: (_input: unknown, init?: RequestInit) => {
+      fetched.push(init);
+      return "sent";
+    },
+    WebSocket: Socket,
+    EventSource: Socket,
+    XMLHttpRequest: Socket,
+    navigator: { sendBeacon: () => true },
+  };
   const replaced: Array<string> = [];
   const location = {
     pathname: url.pathname,
@@ -156,18 +213,22 @@ const run = (href: string) => {
     hash: url.hash,
   };
   const history = { replaceState: (_s: unknown, _t: string, to: string) => replaced.push(to) };
-  const objectWithDefine = {
-    defineProperty: (target: object, key: string, descriptor: PropertyDescriptor) =>
-      Object.defineProperty(target === scope ? scope : target, key, descriptor),
-  };
   // The script as the page runs it, with `window` and its globals in its scope.
-  runInNewContext(EMBED_LINK_SCRIPT, {
-    window: scope,
-    location,
-    history,
-    Object: { ...Object, ...objectWithDefine },
-  });
-  return { scope, replaced };
+  runInNewContext(EMBED_LINK_SCRIPT, { window: scope, location, history, Object, Error });
+  return { scope, replaced, fetched, Socket };
+};
+
+/** Calls one of the scope's globals the way the page would, through `Reflect`. */
+const call = (scope: Record<string, unknown>, name: string, ...args: Array<unknown>): unknown => {
+  const target: unknown = scope[name];
+  if (typeof target !== "function") throw new Error(`${name} is not a function`);
+  return Reflect.apply(target, scope, args);
+};
+
+const construct = (scope: Record<string, unknown>, name: string): unknown => {
+  const target: unknown = scope[name];
+  if (typeof target !== "function") throw new Error(`${name} is not a function`);
+  return Reflect.construct(target, ["/api/events"]);
 };
 
 describe("the head script that takes the link", () => {
@@ -181,5 +242,25 @@ describe("the head script that takes the link", () => {
     const other = run(`https://mend.example/sessions/s#checkpoint-3`);
     expect(other.replaced).toEqual([]);
     expect(takeEmbedLink(other.scope)).toBeNull();
+  });
+
+  it("puts the embed page's every request in embed mode, and leaves other pages alone", () => {
+    const embed = run(`https://mend.example/embed/${ID}`);
+    expect(call(embed.scope, "fetch", "/trpc/a", { credentials: "include" })).toBe("sent");
+    expect(call(embed.scope, "fetch", "/trpc/b")).toBe("sent");
+    expect(embed.fetched.map((init) => init?.credentials)).toEqual(["omit", "omit"]);
+    for (const name of ["WebSocket", "EventSource", "XMLHttpRequest"])
+      expect(() => construct(embed.scope, name)).toThrow("Not in this view.");
+    const navigator: unknown = embed.scope["navigator"];
+    expect(
+      typeof navigator === "object" && navigator !== null
+        ? Reflect.apply(Reflect.get(navigator, "sendBeacon"), navigator, ["/x"])
+        : null,
+    ).toBe(false);
+
+    const other = run(`https://mend.example/sessions/s`);
+    expect(call(other.scope, "fetch", "/trpc/a", { credentials: "include" })).toBe("sent");
+    expect(other.fetched[0]?.credentials).toBe("include");
+    expect(other.scope["WebSocket"]).toBe(other.Socket);
   });
 });

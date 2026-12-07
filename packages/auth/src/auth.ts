@@ -24,7 +24,6 @@ import {
   accessKeySecretMatches,
   bearsAccessKey,
   bearsEmbedGrant,
-  EMBED_GRANT_PREFIX,
   bearerOf,
   parseAccessKey,
 } from "./access-key.ts";
@@ -480,13 +479,14 @@ export class Auth extends Context.Service<
         });
 
         const getSession = Effect.fn("Auth.getSession")(function* (headers: Headers) {
+          // An embed grant is the API's to resolve, narrowed to one session (docs/adr/0031); here
+          // any attempt at one, well-formed or not, is nobody, and a cookie beside it is never
+          // read in its place.
+          if (bearsEmbedGrant(headers)) return Option.none<AuthSession>();
           const presented = bearerOf(headers);
           if (presented?.startsWith(ACCESS_KEY_PREFIX) === true) {
             return yield* accessKeySession(presented);
           }
-          // An embed grant is the API's to resolve, narrowed to one session (docs/adr/0031); here
-          // it is nobody, and a cookie beside it is never read in its place.
-          if (presented?.startsWith(EMBED_GRANT_PREFIX) === true) return Option.none<AuthSession>();
           if (staticToken !== "" && headers.get("authorization") === `Bearer ${staticToken}`) {
             // The machine token acts as the longest-standing active operator (docs/adr/0003), never
             // as whichever account happens to be oldest.

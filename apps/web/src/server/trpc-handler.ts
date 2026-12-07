@@ -8,7 +8,7 @@ import {
 } from "@mend/network";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 
-import { EMBED_GRANT_PREFIX } from "./embed-procedures.ts";
+import { embedIngress } from "./embed-ingress.ts";
 import { appRouter } from "./routers/index.ts";
 
 /**
@@ -23,12 +23,14 @@ export const createTrpcHandler =
     readonly apiUrl: string;
   }): ((request: Request) => Promise<Response>) =>
   async (request) => {
-    const origin = request.headers.get("origin");
+    // An embed's request loses its cookie here, before the checks below read it (docs/adr/0031).
+    const { embed, headers } = embedIngress(request.headers);
+    const origin = headers.get("origin");
     // The app sends its queries as POSTs. A cookie-bearing GET with no Origin still passes, for a
     // tab that loaded the app before 0.37 and sends a query's input in `?input=`; 0.38 refuses it.
     if (
       origin === null
-        ? request.method !== "GET" && request.headers.has("cookie")
+        ? request.method !== "GET" && headers.has("cookie")
         : !isAllowedOrigin(options.network, origin)
     ) {
       return new Response("Origin not allowed", { status: 403 });
@@ -36,21 +38,20 @@ export const createTrpcHandler =
     if (
       siblingSiteRefused(options.network, {
         method: request.method,
-        upgrade: request.headers.has("upgrade"),
+        upgrade: headers.has("upgrade"),
         origin: origin ?? undefined,
         sessionCookie:
           cookieValues(
-            request.headers.get("cookie") ?? undefined,
+            headers.get("cookie") ?? undefined,
             sessionCookieName(options.network.appUrl),
           ).length > 0,
-        fetchSite: request.headers.get("sec-fetch-site") ?? undefined,
-        fetchMode: request.headers.get("sec-fetch-mode") ?? undefined,
-        fetchDest: request.headers.get("sec-fetch-dest") ?? undefined,
+        fetchSite: headers.get("sec-fetch-site") ?? undefined,
+        fetchMode: headers.get("sec-fetch-mode") ?? undefined,
+        fetchDest: headers.get("sec-fetch-dest") ?? undefined,
       })
     ) {
       return new Response(SIBLING_SITE_REFUSAL, { status: 403 });
     }
-    const embed = bearsEmbedGrant(request.headers);
     return gzipped(
       request,
       await fetchRequestHandler({
@@ -58,32 +59,12 @@ export const createTrpcHandler =
         req: request,
         router: appRouter,
         allowMethodOverride: true,
-        createContext: () => ({
-          // A grant's request is the grant's alone (docs/adr/0031): the person's own cookie, which
-          // rides along when Mend and the tool share a site, is dropped before anything reads it.
-          headers: embed ? withoutCookie(request.headers) : request.headers,
-          apiUrl: options.apiUrl,
-          embed,
-        }),
+        // A grant's request is the grant's alone (docs/adr/0031): the person's own cookie, which
+        // rides along when Mend and the tool share a site, never reaches a procedure.
+        createContext: () => ({ headers, apiUrl: options.apiUrl, embed }),
       }),
     );
   };
-
-/** Whether a request's bearer is an embed grant (docs/adr/0031). */
-export const bearsEmbedGrant = (headers: Headers): boolean => {
-  const authorization = headers.get("authorization");
-  return (
-    authorization !== null &&
-    authorization.slice(0, 7).toLowerCase() === "bearer " &&
-    authorization.slice(7).trim().startsWith(EMBED_GRANT_PREFIX)
-  );
-};
-
-const withoutCookie = (headers: Headers): Headers => {
-  const kept = new Headers(headers);
-  kept.delete("cookie");
-  return kept;
-};
 
 /**
  * The answer gzipped when the browser takes it. A list's JSON compresses to a twentieth or less

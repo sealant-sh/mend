@@ -1,5 +1,6 @@
 import type { MendOpened, MendResync, MendResyncReason } from "@mend/api-contracts/events";
-import { Auth, bearerOf, bearsEmbedGrant } from "@mend/auth";
+import { Auth, bearsEmbedGrant } from "@mend/auth";
+import { embedGrantOf } from "@mend/network/embed-credential";
 import {
   ProjectsRepo,
   type MendPointer,
@@ -243,7 +244,8 @@ export const EventsRoutes = HttpRouter.use((router) =>
         const headers = new Headers(Object.entries(request.headers));
         // A grant is resolved before any cookie, and opens only its own narrow stream.
         if (bearsEmbedGrant(headers)) {
-          const grant = bearerOf(headers);
+          // Strict: an attempt that is not exactly `Bearer meg_…` answers 401, never the cookie.
+          const grant = embedGrantOf(request.headers["authorization"]);
           const caller =
             grant === null ? null : yield* embeds.resolve(Redacted.make(grant)).pipe(Effect.orDie);
           if (caller === null) return HttpServerResponse.empty({ status: 401 });

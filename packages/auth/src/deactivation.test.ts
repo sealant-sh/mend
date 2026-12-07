@@ -185,18 +185,27 @@ describe.skipIf(postgres.skip)("deactivation and password reset in migrated Post
     const cookie = set.slice(0, set.indexOf(";"));
     expect(await signedInAs(new Headers({ cookie }))).toBe(operator.email);
     const grant = `meg_${"A".repeat(43)}`;
-    expect(await signedInAs(new Headers({ cookie, authorization: `Bearer ${grant}` }))).toBeNull();
-    const refused = await runAuth(
-      Effect.gen(function* () {
-        const auth = yield* Auth;
-        return yield* auth.handler(
-          new Request(`${origin}/api/auth/get-session`, {
-            headers: { cookie, authorization: `Bearer ${grant}` },
-          }),
-        );
-      }),
-    );
-    expect(refused.status).toBe(401);
+    // Any attempt at a grant, well-formed or not, and the cookie beside it is never read.
+    for (const authorization of [
+      `Bearer ${grant}`,
+      `Bearer\t${grant}`,
+      `Bearer  ${grant}`,
+      `bearer ${grant}`,
+      "Bearer meg_expired",
+    ]) {
+      expect({ authorization, as: await signedInAs(new Headers({ cookie, authorization })) }).toEqual(
+        { authorization, as: null },
+      );
+      const refused = await runAuth(
+        Effect.gen(function* () {
+          const auth = yield* Auth;
+          return yield* auth.handler(
+            new Request(`${origin}/api/auth/get-session`, { headers: { cookie, authorization } }),
+          );
+        }),
+      );
+      expect({ authorization, status: refused.status }).toEqual({ authorization, status: 401 });
+    }
   });
 
   it("a deactivated account is refused on every path", async () => {

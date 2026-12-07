@@ -7,7 +7,7 @@ import { cn } from "@mend/ui/lib/utils";
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { TRPCClientError } from "@trpc/client";
 import { ArrowUpRightIcon } from "lucide-react";
-import { type ReactNode, useEffect, useMemo, useState } from "react";
+import { type ReactNode, useEffect, useMemo, useState, useSyncExternalStore } from "react";
 
 import { ChangeBody } from "#/components/change/change-view";
 import { useChangeFacts } from "#/components/workspace/view-facts";
@@ -18,9 +18,12 @@ import {
   type EmbedMessage,
   EmbedContext,
   embedAuthorization,
+  embedEnded,
+  embedFetch,
+  endEmbedGrant,
   holdEmbedGrant,
+  subscribeEmbedEnd,
   takeEmbedLink,
-  withEmbedGrant,
 } from "#/lib/embed-grant";
 import { ancestorOrigin, type Opened, openEmbed } from "#/lib/embed-open";
 import { sessionDetailQuery } from "#/lib/session-queries";
@@ -42,8 +45,8 @@ const tellTool = (message: EmbedMessage, frameOrigin: string) => {
   if (window.parent !== window) window.parent.postMessage(message, frameOrigin);
 };
 
-/** Requests made with the grant, and never with a cookie (docs/adr/0031). */
-const grantFetch: typeof fetch = (input, init) => fetch(input, withEmbedGrant(init));
+/** Requests made with the grant, and never with a cookie; none once the view ended (ADR 0031). */
+const grantFetch: typeof fetch = (input, init) => embedFetch(fetch)(input, init);
 
 /** Opening spends the link: it runs once, and only a person's Try again runs it again. */
 const openEmbedQuery = (embedId: string) =>
@@ -73,7 +76,11 @@ const refusedByServer = (error: unknown): boolean =>
 
 export function EmbedPage({ embedId }: { readonly embedId: string }) {
   const opened = useQuery(openEmbedQuery(embedId));
+  // The end is terminal: once the view ended, the session's views unmount, so nothing they read
+  // refetches on focus or reconnect, and the page never shows the session again.
+  const ended = useSyncExternalStore(subscribeEmbedEnd, embedEnded, embedEnded);
 
+  if (ended && opened.data?.kind === "ready") return <Ended grant={opened.data.grant} />;
   if (opened.isPending) return <Notice>Opening the session…</Notice>;
   if (opened.isError)
     return (
@@ -115,6 +122,20 @@ function Refused({ frameOrigin }: { readonly frameOrigin: string | null }) {
   );
 }
 
+/** The view ended: the tool hears it once, and every grant-bound read was cancelled. */
+function Ended({ grant }: { readonly grant: EmbedGrant }) {
+  const queryClient = useQueryClient();
+  useEffect(() => {
+    void queryClient.cancelQueries();
+    tellTool(EMBED_EXPIRED_MESSAGE, grant.frameOrigin);
+  }, [queryClient, grant.frameOrigin]);
+  return (
+    <Notice open={`/sessions/${grant.sessionId}`}>
+      This view ended. Your tool can open it again.
+    </Notice>
+  );
+}
+
 /** The page once the link was traded: the session, for as long as the grant stands. */
 function EmbedSession({ grant }: { readonly grant: EmbedGrant }) {
   const trpc = useTRPC();
@@ -134,6 +155,7 @@ function EmbedSession({ grant }: { readonly grant: EmbedGrant }) {
   });
   const detail = useQuery(sessionDetailQuery(trpc, grant.sessionId));
   const streamEnded = useEmbedStream();
+  // A refused read or a closed stream ends the view, for good (`Ended` then replaces this).
   const ended = streamEnded || (detail.isError && refusedByServer(detail.error));
   const appOrigin = window.location.origin;
   const embed = useMemo(
@@ -147,17 +169,10 @@ function EmbedSession({ grant }: { readonly grant: EmbedGrant }) {
     if (shown) tellTool(EMBED_READY_MESSAGE, grant.frameOrigin);
   }, [shown, grant.frameOrigin]);
   useEffect(() => {
-    if (!ended) return;
-    holdEmbedGrant(null);
-    tellTool(EMBED_EXPIRED_MESSAGE, grant.frameOrigin);
-  }, [ended, grant.frameOrigin]);
+    if (ended) endEmbedGrant();
+  }, [ended]);
 
-  if (ended)
-    return (
-      <Notice open={`/sessions/${grant.sessionId}`}>
-        This view ended. Your tool can open it again.
-      </Notice>
-    );
+  if (ended) return <Notice>This view ended. Your tool can open it again.</Notice>;
   if (detail.isPending) return <Notice>Opening the session…</Notice>;
   if (detail.isError)
     return (

@@ -26,5 +26,3 @@ export const EMBED_PROCEDURES: ReadonlySet<string> = new Set([
   "worktrees.previews",
 ]);
 
-/** An embed grant's bearer, as the API mints it. */
-export const EMBED_GRANT_PREFIX = "meg_";
