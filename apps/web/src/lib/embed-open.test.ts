@@ -52,13 +52,20 @@ const grantBody = Schema.encodeSync(Schema.toCodecJson(EmbedGrant))(
 );
 
 /** A fake Mend: the frame lookup and the trade, recording every request it was sent. */
-const mend = (answers: { readonly frame?: number; readonly redeem?: number }) => {
+const mend = (answers: {
+  readonly frame?: number;
+  readonly redeem?: number;
+  /** The row's frame origin; FRAME, a plain-http tool's, unless set. */
+  readonly frameOrigin?: string;
+}) => {
   const sent: Array<{ readonly url: string; readonly init: RequestInit | undefined }> = [];
   const fetch: typeof globalThis.fetch = (input, init) => {
     const url = input instanceof Request ? input.url : input instanceof URL ? input.href : input;
     sent.push({ url, init });
     const status = url.endsWith("/redeem") ? (answers.redeem ?? 200) : (answers.frame ?? 200);
-    const body = url.endsWith("/redeem") ? grantBody : { frameOrigin: FRAME };
+    const body = url.endsWith("/redeem")
+      ? grantBody
+      : { frameOrigin: answers.frameOrigin ?? FRAME };
     return Promise.resolve(new Response(JSON.stringify(body), { status }));
   };
   return { sent, fetch };
@@ -111,8 +118,28 @@ describe("opening the embed page", () => {
     expect(on.sent.map((each) => each.url)).toEqual([`/api/embed-links/${ID}`]);
   });
 
-  it("trades the link where the browser cannot name the parent, as Firefox cannot", async () => {
-    expect((await open(mend({}), { ancestor: undefined })).kind).toBe("ready");
+  // Round 3, finding 5: `frame-ancestors http://host` also admits `https://host`, so a link bound
+  // to plain http trades only when the browser names the parent, and names it exactly.
+  it("never trades a plain-http tool's link where the browser cannot name the parent", async () => {
+    const on = mend({});
+    expect(await open(on, { ancestor: undefined })).toEqual({ kind: "unverified" });
+    expect(on.sent.map((each) => each.url)).toEqual([`/api/embed-links/${ID}`]);
+  });
+
+  it("never trades a plain-http tool's link under the https page of the same host", async () => {
+    const on = mend({});
+    expect(await open(on, { ancestor: FRAME.replace("http:", "https:") })).toEqual({
+      kind: "refused",
+      frameOrigin: null,
+    });
+    expect(on.sent.map((each) => each.url)).toEqual([`/api/embed-links/${ID}`]);
+  });
+
+  it("trades an https tool's link where the browser cannot name the parent, as Firefox cannot", async () => {
+    const opened = await open(mend({ frameOrigin: "https://tool.example" }), {
+      ancestor: undefined,
+    });
+    expect(opened.kind).toBe("ready");
   });
 
   // A reload of a frame whose link was already traded: the address no longer holds the secret,

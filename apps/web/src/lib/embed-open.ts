@@ -9,6 +9,12 @@ import { Option, Schema } from "effect";
 export type Opened =
   | { readonly kind: "not-framed" }
   /**
+   * The link is bound to a plain-http origin and this browser does not name the page that holds
+   * the frame: CSP lets `frame-ancestors http://host` admit `https://host` too, so nothing else can
+   * say the parent is the one the link was minted for. The link is not traded.
+   */
+  | { readonly kind: "unverified" }
+  /**
    * No link, or a refused one. `frameOrigin` is the origin the row names when it is still live
    * (a reload of a frame whose link was already traded: the address no longer holds the secret),
    * so the page can tell that tool its view ended.
@@ -39,8 +45,8 @@ export const openEmbed = async (input: {
   readonly framed: boolean;
   /**
    * The origin of the page that frames this one, where the browser tells it
-   * (`location.ancestorOrigins`: Chromium, Safari); undefined where it cannot (Firefox), and then
-   * the frame-ancestors header alone holds the origin.
+   * (`location.ancestorOrigins`: Chromium, Electron, Safari); undefined where it cannot (Firefox).
+   * Then the frame-ancestors header alone holds an https origin, and an http one is refused.
    */
   readonly ancestor: string | undefined;
   readonly fetch: typeof globalThis.fetch;
@@ -58,6 +64,11 @@ export const openEmbed = async (input: {
     onSome: ({ frameOrigin: origin }) =>
       input.ancestor === undefined || input.ancestor === origin ? origin : null,
   });
+  // A link bound to plain http trades only when the browser names the parent, exactly: the header
+  // alone would also admit the https page of the same host (docs/adr/0031). Nothing the parent
+  // says about itself counts; the page listens to no messages.
+  if (frameOrigin?.startsWith("http:") === true && input.ancestor === undefined)
+    return { kind: "unverified" };
   if (input.link === null) return { kind: "no-link", frameOrigin };
   if (frameOrigin === null) return REFUSED;
   const traded = await input.fetch("/api/embed-links/redeem", {

@@ -99,6 +99,8 @@ export function EmbedPage({ embedId }: { readonly embedId: string }) {
       return (
         <Notice open="/">This view opens inside a tool, from a link the tool asks Mend for.</Notice>
       );
+    case "unverified":
+      return <Unverified />;
     case "no-link":
     case "refused":
       return <Refused frameOrigin={opened.data.frameOrigin} />;
@@ -120,6 +122,23 @@ function Refused({ frameOrigin }: { readonly frameOrigin: string | null }) {
   return (
     <Notice open="/">
       This link was already used or has expired. Your tool can ask Mend for another.
+    </Notice>
+  );
+}
+
+/**
+ * A link for a plain-http tool, in a browser that does not say which page holds the frame: the
+ * link is not traded, the tool is told nothing (its page is the one not confirmed), and the
+ * session opens in Mend instead.
+ */
+function Unverified() {
+  useEffect(() => {
+    endEmbedGrant();
+  }, []);
+  return (
+    <Notice open="/">
+      This browser does not say which page holds this view, so Mend can't show it here. Open it in
+      Mend instead.
     </Notice>
   );
 }

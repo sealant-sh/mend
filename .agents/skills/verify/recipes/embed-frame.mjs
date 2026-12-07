@@ -488,6 +488,25 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret, 
     expect(await heardFromMend("mend:embed-ready"), "the https parent hears mend:embed-ready");
     await captureFrame("https-parent", "#mend");
 
+    // A link bound to plain http, framed by the https page of the same host and port (round 3,
+    // finding 5): `frame-ancestors http://…` lets the browser frame it, and the page refuses to
+    // trade, since the parent the browser names is not the one the link was minted for.
+    const httpBound = await mint(secure.origin.replace("https:", "http:"));
+    await openParent(secure);
+    await setFrame(httpBound, 420);
+    await frame()
+      .getByText("This link was already used or has expired")
+      .waitFor({ timeout: 60_000 });
+    expect(
+      (await frame().getByText("Open in Mend").count()) === 0,
+      "an https page cannot trade a link bound to the http origin of its host",
+    );
+    expect(
+      !(await heardFromMend("mend:embed-ready")),
+      "the https page hears no ready for the http-bound link",
+    );
+    await captureFrame("http-bound-under-https", "#mend");
+
     // A frame whose view ended, left open on the same site as Mend (finding 3 of the security
     // review): a second sign-in of the same account mints the link, the frame opens beside the
     // browser's own cookie, that second sign-in signs out, and the view ends. Then focus,
