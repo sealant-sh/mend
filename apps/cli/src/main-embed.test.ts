@@ -317,3 +317,18 @@ describe("mend embed and the secrets it may meet", spawning, () => {
     }
   });
 });
+
+// Round 3, one-liner: an unknown option quoting a secret is redacted in the plain usage error,
+// by the CLI's flag gate and by mend embed's own parse alike.
+describe("mend embed's usage error", spawning, () => {
+  const secret = `meg_${"S".repeat(43)}`;
+  it.each([
+    ["an unknown flag", ["embed", SESSION, `--grant=${secret}`]],
+    ["a flag with no value", ["embed", SESSION, "--frame-origin", `--${secret}`]],
+  ])("never repeats a secret in %s", async (_name, args) => {
+    const cli = startCli("http://127.0.0.1:1", args);
+    expect((await cli.exited).code).not.toBe(0);
+    expect(cli.stderr()).toContain("mend:");
+    expect(cli.stderr()).not.toContain(secret);
+  });
+});
