@@ -617,6 +617,9 @@ const runOneConnection = (
             }
             break;
           }
+          case "resource-datagram":
+            options.runtime.deliverResourceDatagram?.(frame.streamId, frame.payload);
+            break;
           default:
             break;
         }
@@ -645,11 +648,35 @@ const runOneConnection = (
         }),
       );
 
-      // Start container exit watcher and immediate + periodic capability heartbeats.
+      // Bind outbound WireGuard resource-tunnel datagrams to this live WSS connection.
+      const detachResourceSender = options.runtime.attachResourceDatagramSender?.(
+        (streamId, payload) => {
+          if (
+            connectionClosed ||
+            ws.readyState !== WS_READY_STATE_OPEN ||
+            ws.bufferedAmount > WS_SEND_HIGH_WATER_BYTES
+          ) {
+            return;
+          }
+          void sendWsFrame(ws, {
+            kind: "resource-datagram",
+            streamId,
+            payload,
+          });
+        },
+      );
+      if (detachResourceSender !== undefined) {
+        yield* Effect.addFinalizer(() => Effect.sync(detachResourceSender));
+      }
+
+      // Start container exit watcher, sidecar restart watcher, and immediate + periodic capability heartbeats.
       yield* options.runtime.watchExits((exitEvent) => {
         if (connectionClosed) return;
         runFiber(sendEvent(exitEvent));
       });
+      if (options.runtime.watchSidecarRestarts !== undefined) {
+        yield* options.runtime.watchSidecarRestarts();
+      }
       yield* sendHeartbeat;
       yield* Effect.forkScoped(
         Effect.forever(

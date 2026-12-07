@@ -741,7 +741,13 @@ describe("mend node Docker runtime executor", () => {
       commandRunner: async (_cmd, args) => {
         if (args[0] === "ps") {
           psCalls.push([...args]);
+          if (args.includes("label=mend.node.resource-tunnel=true")) {
+            return { stdout: "", stderr: "", exitCode: 0 };
+          }
           return { stdout: `${fullId}\n${foreignId}\n`, stderr: "", exitCode: 0 };
+        }
+        if (args[0] === "network" && args[1] === "ls") {
+          return { stdout: "", stderr: "", exitCode: 0 };
         }
         if (args[0] === "inspect") {
           const target = args[args.length - 1];
@@ -1130,7 +1136,9 @@ describe("mend node Docker runtime executor", () => {
         },
       },
       commandRunner: async (_cmd, args) => {
-        if (args[0] === "ps") return { stdout: "", stderr: "", exitCode: 0 };
+        if (args[0] === "ps" || (args[0] === "network" && args[1] === "ls")) {
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
         if (args[0] === "inspect" || args[0] === "image") throw new Error("not found");
         throw new Error(`unexpected ${args.join(" ")}`);
       },
@@ -1188,7 +1196,9 @@ describe("mend node Docker runtime executor", () => {
         nodeToken: Redacted.make("tok_deep"),
       },
       commandRunner: async (_cmd, args) => {
-        if (args[0] === "ps") return { stdout: "", stderr: "", exitCode: 0 };
+        if (args[0] === "ps" || (args[0] === "network" && args[1] === "ls")) {
+          return { stdout: "", stderr: "", exitCode: 0 };
+        }
         if (args[0] === "image" && args[1] === "inspect") {
           return { stdout: `sha256:${"e".repeat(64)}\n`, stderr: "", exitCode: 0 };
         }
@@ -1284,7 +1294,9 @@ describe("mend node Docker runtime executor", () => {
         stateDir: deepStateDir,
         agentVersion: "0.36.0",
         commandRunner: async (_cmd, args) => {
-          if (args[0] === "ps") return { stdout: "", stderr: "", exitCode: 0 };
+          if (args[0] === "ps" || (args[0] === "network" && args[1] === "ls")) {
+            return { stdout: "", stderr: "", exitCode: 0 };
+          }
           if (args[0] === "inspect") {
             return {
               stdout: `${containerId}\t/mend-node-r_sym\ttrue\ttrue\t${nodeId}\tr_sym\ts-victimscope\n`,

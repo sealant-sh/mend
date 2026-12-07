@@ -302,10 +302,12 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 
 ### settings.new-web-compute
 
-- **Map:** paired-compute (`ADR 0030` / `SLNT-1584`): pairing a personal computer, connecting
-  `mend node up`, configuring account/browser compute placement defaults, picking compute in the New
-  session composer, launching on a paired computer with a header compute badge, offline fallback or
-  refusal, and revoking a paired computer
+- **Map:** paired-compute (`ADR 0030` / `SLNT-1584` / `SLNT-1632`): pairing a personal computer,
+  connecting `mend node up`, configuring account/browser compute placement defaults, picking compute
+  in the New session composer, launching on a paired computer with a header compute badge (including
+  WireGuard-over-WSS resource tunnel reachability with exact-QNAME split DNS, live key rotation, and
+  clean teardown when linked to server resources), offline fallback or refusal, and revoking a
+  paired computer
 - **Needs:** local Docker daemon; no turn; web + CLI
 - **Do:** On `/settings/compute`, verify the empty state (`No paired computers yet`,
   `Pair computer…`, `Account default` on `Server`, and no Compute picker on `/`). Mint a pairing
@@ -315,8 +317,11 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `Account default`, and open `/` to verify the Compute picker beside Project/Agent/Worktree. Launch
   a `run` session targeting that paired computer, verify the container runs on the local Docker
   daemon, captured files round-trip back to Mend, and `/sessions/<id>` shows `<name> · docker` in
-  the header (and `Server · paired computer offline` on fallback when offline). Revoke the computer
-  in `/settings/compute` (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes on `4001`
+  the header (and `Server · paired computer offline` on fallback when offline). When linked to a
+  server resource, verify the paired-node workspace resolves the bare resource alias over its
+  WireGuard sidecar (without hijacking subdomains), completes a TCP read/write, survives key
+  rotation and workspace restart, and fails closed on teardown. Revoke the computer in
+  `/settings/compute` (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes on `4001`
   and exits cleanly without reconnecting, while the row shows `Revoked`.
 - **See:** Compute settings empty, online, and revoked states (light, dark, and 390px phone); New
   session Compute picker; session header `<name> · docker`; captured worktree file round-trip; clean

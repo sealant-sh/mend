@@ -32,7 +32,16 @@ import {
   type NodeCapabilitiesPayload,
   type NodeEventPayload,
   NodeImageManifestPayload,
+  NodeLaunchResourceTunnelMetadata,
 } from "./protocol.ts";
+import {
+  type ActiveWorkspaceTunnelInfo,
+  createResourceTunnelManager,
+  type OutboundResourceDatagramSender,
+  RESOURCE_TUNNEL_GATEWAY_IP_LABEL,
+  RESOURCE_TUNNEL_NETWORK_LABEL,
+  RESOURCE_TUNNEL_REACH_SUBNET_LABEL,
+} from "./resource-tunnel.ts";
 import {
   createNodeWebSocket,
   createWebSocketDuplex,
@@ -115,6 +124,8 @@ export interface DockerNodeRuntimeOptions {
   readonly readinessTimeoutMs?: number;
   readonly containerNamePrefix?: string;
   readonly rewriteLoopbackToHostGateway?: boolean;
+  readonly resourceGatewayImage?: string;
+  readonly resourceTunnelPlatform?: NodeJS.Platform;
 }
 
 export interface DockerNodeRuntime {
@@ -135,6 +146,9 @@ export interface DockerNodeRuntime {
   readonly watchExits: (
     onExit: (event: Extract<NodeEventPayload, { readonly type: "runtime-exit" }>) => void,
   ) => Effect.Effect<void, never, Scope.Scope>;
+  readonly watchSidecarRestarts?: () => Effect.Effect<void, never, Scope.Scope>;
+  readonly deliverResourceDatagram?: (streamId: number, payload: Uint8Array) => void;
+  readonly attachResourceDatagramSender?: (sender: OutboundResourceDatagramSender) => () => void;
   readonly reconcileRunningContainers: () => Effect.Effect<void>;
   readonly closeRelays: () => Effect.Effect<void>;
   readonly stopAllManagedContainers: () => Effect.Effect<ReadonlyArray<string>>;
@@ -1051,6 +1065,18 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const captureRelayByContainer = new Map<string, CaptureSocketRelay>();
   const controlWssPortByContainer = new Map<string, number>();
   const controlClientTlsByScope = new Map<string, ControlClientTls>();
+  const resourceTunnel = createResourceTunnelManager({
+    nodeId: options.nodeId,
+    nodeStateRoot,
+    runner,
+    ...(options.resourceGatewayImage === undefined
+      ? {}
+      : { gatewayImage: options.resourceGatewayImage }),
+    ...(options.resourceTunnelPlatform === undefined
+      ? {}
+      : { platform: options.resourceTunnelPlatform }),
+  });
+  const decodeLaunchResourceTunnel = Schema.decodeUnknownResult(NodeLaunchResourceTunnelMetadata);
   let revoked = false;
   let shuttingDown = false;
   const inFlightLaunches = new Set<{
@@ -1140,6 +1166,32 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       });
     }
     return check;
+  };
+
+  const inspectWorkspaceTunnelRouteLabels = async (
+    containerId: string,
+  ): Promise<{ readonly gatewayIp: string; readonly reachSubnet: string } | undefined> => {
+    try {
+      const res = await runner(
+        "docker",
+        [
+          "inspect",
+          "--format",
+          `{{index .Config.Labels "${RESOURCE_TUNNEL_GATEWAY_IP_LABEL}"}}\t{{index .Config.Labels "${RESOURCE_TUNNEL_REACH_SUBNET_LABEL}"}}`,
+          "--",
+          containerId,
+        ],
+        { timeoutMs: 10_000, allowNonZero: true },
+      );
+      if (res.exitCode !== 0) return undefined;
+      const [gwRaw, subnetRaw] = res.stdout.trim().split("\t");
+      const gatewayIp = normalizeInspectField(gwRaw);
+      const reachSubnet = normalizeInspectField(subnetRaw);
+      if (gatewayIp.length === 0 || reachSubnet.length === 0) return undefined;
+      return { gatewayIp, reachSubnet };
+    } catch {
+      return undefined;
+    }
   };
 
   const closeCaptureRelay = async (containerId: string): Promise<void> => {
@@ -2174,6 +2226,37 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       ? CAPTURE_STOP_GRACE_SECONDS
       : DEFAULT_STOP_GRACE_SECONDS;
 
+    // Resolve optional resource tunnel metadata (fail closed if linked launch lacks a configured tunnel).
+    let activeTunnel: ActiveWorkspaceTunnelInfo | undefined;
+    if (params["resourceTunnel"] !== undefined) {
+      const decodedTunnel = decodeLaunchResourceTunnel(params["resourceTunnel"]);
+      if (decodedTunnel._tag === "Failure") {
+        throw new NodeRuntimeError({
+          code: "invalid-launch",
+          message: "Launch RPC contains malformed resourceTunnel metadata.",
+        });
+      }
+      if (runId === undefined) {
+        throw new NodeRuntimeError({
+          code: "invalid-launch",
+          message: "Launch RPC with resourceTunnel requires runId.",
+        });
+      }
+      const tunnelMeta = decodedTunnel.success;
+      const found = resourceTunnel.getActiveForRun(runId);
+      if (
+        found === undefined ||
+        found.streamId !== tunnelMeta.streamId ||
+        found.reachSubnet !== tunnelMeta.reachSubnet
+      ) {
+        throw new NodeRuntimeError({
+          code: "resource-tunnel-unavailable",
+          message: `Resource tunnel for run '${runId}' is not configured on this paired node.`,
+        });
+      }
+      activeTunnel = found;
+    }
+
     // Check for an existing container BEFORE regenerating TLS keys or staging secrets.
     if (runId !== undefined) {
       const existing = await verifyOwnedContainer(containerName, runId, signal);
@@ -2185,6 +2268,13 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       }
       if (existing.status === "owned") {
         if (existing.running) {
+          if (activeTunnel !== undefined) {
+            await resourceTunnel.installWorkspaceRoutes(
+              existing.id,
+              { gatewayIp: activeTunnel.sidecarIp, reachSubnet: activeTunnel.reachSubnet },
+              signal,
+            );
+          }
           await ensureCaptureRelayForContainer(existing.id, existing.controlScope);
           await awaitControlSocketReady(existing.id, existing.name, existing.controlScope, signal);
           await injectCredentialFiles(
@@ -2280,6 +2370,23 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
 
     if (ociRuntime !== "runc") {
       dockerArgs.push("--runtime", ociRuntime);
+    }
+
+    if (activeTunnel !== undefined) {
+      dockerArgs.push(
+        "--network",
+        activeTunnel.networkName,
+        "--dns",
+        activeTunnel.sidecarIp,
+        "--cap-drop",
+        "NET_RAW",
+        "--label",
+        `${RESOURCE_TUNNEL_NETWORK_LABEL}=${activeTunnel.networkName}`,
+        "--label",
+        `${RESOURCE_TUNNEL_GATEWAY_IP_LABEL}=${activeTunnel.sidecarIp}`,
+        "--label",
+        `${RESOURCE_TUNNEL_REACH_SUBNET_LABEL}=${activeTunnel.reachSubnet}`,
+      );
     }
 
     // Caller userEnv FIRST so platform-owned env emitted later always wins.
@@ -2546,6 +2653,13 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
 
     try {
+      if (activeTunnel !== undefined) {
+        await resourceTunnel.installWorkspaceRoutes(
+          containerId,
+          { gatewayIp: activeTunnel.sidecarIp, reachSubnet: activeTunnel.reachSubnet },
+          signal,
+        );
+      }
       await awaitControlSocketReady(containerId, containerName, controlScope, signal);
       await injectCredentialFiles(containerId, containerName, params["credentialFiles"], signal);
     } catch (error) {
@@ -2689,6 +2803,9 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     cleanupSecretDir(name);
     cleanupControlTls(scope);
     cleanupControlDir(scope);
+    if (owned.runId !== undefined) {
+      await resourceTunnel.cleanupNetworkIfUnused(owned.runId).catch(() => undefined);
+    }
     return { outcome };
   };
 
@@ -2763,6 +2880,15 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     try {
       controlWssPortByContainer.delete(owned.id);
       await runner("docker", ["start", owned.id], { timeoutMs: 30_000 });
+      const activeForRun =
+        owned.runId === undefined ? undefined : resourceTunnel.getActiveForRun(owned.runId);
+      const routeTarget =
+        activeForRun !== undefined
+          ? { gatewayIp: activeForRun.sidecarIp, reachSubnet: activeForRun.reachSubnet }
+          : await inspectWorkspaceTunnelRouteLabels(owned.id);
+      if (routeTarget !== undefined) {
+        await resourceTunnel.installWorkspaceRoutes(owned.id, routeTarget);
+      }
       await awaitControlSocketReady(owned.id, containerName, scope);
       return { outcome: "restarted" };
     } catch (error) {
@@ -2872,6 +2998,26 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           });
         case "fence-notice":
           return { acknowledged: true };
+        case "resource-tunnel.configure":
+          return yield* resourceTunnel.configure(params).pipe(
+            Effect.mapError(
+              (error) =>
+                new NodeRuntimeError({
+                  code: error.code,
+                  message: error.message,
+                }),
+            ),
+          );
+        case "resource-tunnel.teardown":
+          return yield* resourceTunnel.teardown(params).pipe(
+            Effect.mapError(
+              (error) =>
+                new NodeRuntimeError({
+                  code: error.code,
+                  message: error.message,
+                }),
+            ),
+          );
         default:
           return yield* new NodeRuntimeError({
             code: "unknown-method",
@@ -3107,18 +3253,21 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     ).pipe(Effect.asVoid);
 
   const closeRelays: DockerNodeRuntime["closeRelays"] = () =>
-    Effect.promise(async () => {
-      shuttingDown = true;
-      // Abort and join any in-flight launches first so no cold pull can finish and register a new
-      // relay after our snapshot; already-completed running containers are left untouched.
-      const pending = Array.from(inFlightLaunches);
-      for (const entry of pending) entry.abort();
-      if (pending.length > 0) {
-        await Promise.allSettled(pending.map((entry) => entry.settled));
-      }
-      for (const id of Array.from(captureRelayByContainer.keys())) {
-        await closeCaptureRelay(id);
-      }
+    Effect.gen(function* () {
+      yield* Effect.promise(async () => {
+        shuttingDown = true;
+        // Abort and join any in-flight launches first so no cold pull can finish and register a new
+        // relay after our snapshot; already-completed running containers are left untouched.
+        const pending = Array.from(inFlightLaunches);
+        for (const entry of pending) entry.abort();
+        if (pending.length > 0) {
+          await Promise.allSettled(pending.map((entry) => entry.settled));
+        }
+        for (const id of Array.from(captureRelayByContainer.keys())) {
+          await closeCaptureRelay(id);
+        }
+      });
+      yield* resourceTunnel.closeRelays();
     });
 
   const reconcileRunningContainers: DockerNodeRuntime["reconcileRunningContainers"] = () =>
@@ -3176,110 +3325,120 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           );
         }
       }
+      yield* resourceTunnel.reconcileOnStartup();
     });
 
   const stopAllManagedContainers: DockerNodeRuntime["stopAllManagedContainers"] = () =>
-    Effect.promise(async (): Promise<ReadonlyArray<string>> => {
+    Effect.gen(function* () {
       const errors: Array<string> = [];
-      revoked = true;
-      shuttingDown = true;
-      // Abort and join every in-flight launch before sweeping containers and staged material.
-      const pending = Array.from(inFlightLaunches);
-      for (const entry of pending) entry.abort();
-      if (pending.length > 0) {
-        await Promise.allSettled(pending.map((entry) => entry.settled));
-      }
+      yield* Effect.promise(async () => {
+        revoked = true;
+        shuttingDown = true;
+        // Abort and join every in-flight launch before sweeping containers and staged material.
+        const pending = Array.from(inFlightLaunches);
+        for (const entry of pending) entry.abort();
+        if (pending.length > 0) {
+          await Promise.allSettled(pending.map((entry) => entry.settled));
+        }
 
-      for (const id of Array.from(captureRelayByContainer.keys())) {
-        await closeCaptureRelay(id);
-      }
+        for (const id of Array.from(captureRelayByContainer.keys())) {
+          await closeCaptureRelay(id);
+        }
 
-      let ids: ReadonlyArray<string> = [];
-      try {
-        const res = await runner(
-          "docker",
-          [
-            "ps",
-            "-aq",
-            "--no-trunc",
-            "--filter",
-            `label=${NODE_MANAGED_LABEL}=true`,
-            "--filter",
-            `label=${NODE_ID_LABEL}=${options.nodeId}`,
-          ],
-          { timeoutMs: 10_000 },
-        );
-        ids = res.stdout
-          .split(/\r?\n/)
-          .map((line) => line.trim())
-          .filter((line) => line.length > 0);
-      } catch (error) {
-        errors.push(
-          `Failed to list managed containers: ${error instanceof Error ? error.message : String(error)}`,
-        );
-      }
-
-      for (const id of ids) {
-        let owned: OwnedContainerCheck;
+        let ids: ReadonlyArray<string> = [];
         try {
-          owned = await verifyOwnedContainer(id);
+          const res = await runner(
+            "docker",
+            [
+              "ps",
+              "-aq",
+              "--no-trunc",
+              "--filter",
+              `label=${NODE_MANAGED_LABEL}=true`,
+              "--filter",
+              `label=${NODE_ID_LABEL}=${options.nodeId}`,
+            ],
+            { timeoutMs: 10_000 },
+          );
+          ids = res.stdout
+            .split(/\r?\n/)
+            .map((line) => line.trim())
+            .filter((line) => line.length > 0);
         } catch (error) {
           errors.push(
-            `Failed to verify ownership of container '${id}' before removal: ${error instanceof Error ? error.message : String(error)}`,
+            `Failed to list managed containers: ${error instanceof Error ? error.message : String(error)}`,
           );
-          continue;
         }
-        if (owned.status === "missing") continue;
-        if (owned.status === "foreign") {
-          errors.push(
-            `Refusing to remove foreign container '${owned.name || id}' during revocation of node '${options.nodeId}'.`,
-          );
-          continue;
-        }
-        const name = owned.name;
-        const scope = owned.controlScope;
-        try {
-          await runner("docker", ["rm", "-f", "-v", owned.id], { timeoutMs: 15_000 });
-        } catch (error) {
-          const msg = error instanceof Error ? error.message : String(error);
-          if (!isNoSuchContainer(msg)) {
-            errors.push(`Failed to remove managed container '${name}': ${msg}`);
+
+        for (const id of ids) {
+          let owned: OwnedContainerCheck;
+          try {
+            owned = await verifyOwnedContainer(id);
+          } catch (error) {
+            errors.push(
+              `Failed to verify ownership of container '${id}' before removal: ${error instanceof Error ? error.message : String(error)}`,
+            );
+            continue;
+          }
+          if (owned.status === "missing") continue;
+          if (owned.status === "foreign") {
+            errors.push(
+              `Refusing to remove foreign container '${owned.name || id}' during revocation of node '${options.nodeId}'.`,
+            );
+            continue;
+          }
+          const name = owned.name;
+          const scope = owned.controlScope;
+          try {
+            await runner("docker", ["rm", "-f", "-v", owned.id], { timeoutMs: 15_000 });
+          } catch (error) {
+            const msg = error instanceof Error ? error.message : String(error);
+            if (!isNoSuchContainer(msg)) {
+              errors.push(`Failed to remove managed container '${name}': ${msg}`);
+            }
+          }
+          await closeCaptureRelay(owned.id);
+          controlWssPortByContainer.delete(owned.id);
+          controlScopeByContainer.delete(owned.id);
+          containerNameByContainer.delete(owned.id);
+          cleanupSecretDir(name);
+          cleanupControlTls(scope);
+          try {
+            cleanupControlDir(scope);
+          } catch (error) {
+            errors.push(
+              `Failed to remove control directory for '${name}': ${error instanceof Error ? error.message : String(error)}`,
+            );
           }
         }
-        await closeCaptureRelay(owned.id);
-        controlWssPortByContainer.delete(owned.id);
-        controlScopeByContainer.delete(owned.id);
-        containerNameByContainer.delete(owned.id);
-        cleanupSecretDir(name);
-        cleanupControlTls(scope);
-        try {
-          cleanupControlDir(scope);
-        } catch (error) {
-          errors.push(
-            `Failed to remove control directory for '${name}': ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
-      }
+      });
 
-      // Sweep ONLY this pairing's scoped state directory (and tmp socket root if different) so
-      // revocation leaves zero secret or TLS material on disk without touching sibling pairings.
-      // Validate every root (non-symlink, owned by current UID, mode 0700) before deleting;
-      // treat ENOENT as already clean.
-      const rootsToSweep = controlsRoot.startsWith(`${nodeStateRoot}${path.sep}`)
-        ? [nodeStateRoot]
-        : [nodeStateRoot, controlsRoot];
-      for (const root of rootsToSweep) {
-        try {
-          if (assertOwnedPrivateRoot(root) === "missing") continue;
-          fs.rmSync(root, { recursive: true, force: true });
-        } catch (error) {
-          errors.push(
-            `Failed to remove node state directory '${root}': ${error instanceof Error ? error.message : String(error)}`,
-          );
+      // Tear down all resource tunnel sidecars, per-run networks (now that workspaces detached),
+      // and staged tunnel directories BEFORE sweeping nodeStateRoot.
+      const tunnelErrors = yield* resourceTunnel.revokeAll();
+      errors.push(...tunnelErrors);
+
+      yield* Effect.sync(() => {
+        // Sweep ONLY this pairing's scoped state directory (and tmp socket root if different) so
+        // revocation leaves zero secret or TLS material on disk without touching sibling pairings.
+        // Validate every root (non-symlink, owned by current UID, mode 0700) before deleting;
+        // treat ENOENT as already clean.
+        const rootsToSweep = controlsRoot.startsWith(`${nodeStateRoot}${path.sep}`)
+          ? [nodeStateRoot]
+          : [nodeStateRoot, controlsRoot];
+        for (const root of rootsToSweep) {
+          try {
+            if (assertOwnedPrivateRoot(root) === "missing") continue;
+            fs.rmSync(root, { recursive: true, force: true });
+          } catch (error) {
+            errors.push(
+              `Failed to remove node state directory '${root}': ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
         }
-      }
-      verifiedImageIdByDigest.clear();
-      controlClientTlsByScope.clear();
+        verifiedImageIdByDigest.clear();
+        controlClientTlsByScope.clear();
+      });
       return errors;
     });
 
@@ -3289,6 +3448,9 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     openControlSocket,
     openForwardSocket,
     watchExits,
+    watchSidecarRestarts: resourceTunnel.watchSidecarRestarts,
+    deliverResourceDatagram: resourceTunnel.deliverInboundDatagram,
+    attachResourceDatagramSender: resourceTunnel.attachOutboundSender,
     reconcileRunningContainers,
     closeRelays,
     stopAllManagedContainers,

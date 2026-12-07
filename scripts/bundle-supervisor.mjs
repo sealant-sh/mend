@@ -490,7 +490,7 @@ const startBundle = async (supervisor) => {
   const internalNodeBridgeToken =
     process.env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN?.trim() || randomBytes(32).toString("hex");
 
-  console.log("[bundle] applying Sealant 0.40.0-next.1029 migrations from its published API image");
+  console.log("[bundle] applying Sealant 0.40.0-next.1030 migrations from its published API image");
   await supervisor.run(
     baseSpecification("sealant-migrate", ["node", "/opt/sealant/api/dist/migrate.js"], {
       DATABASE_URL: configuration.sealantDatabaseUrl,
