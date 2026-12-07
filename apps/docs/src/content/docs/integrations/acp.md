@@ -25,13 +25,19 @@ run in the session's workspace, and the session keeps running after the tool clo
 
 ## Add Mend to the tool
 
-**bb.** Add a custom agent to bb's ACP provider:
+**bb.** Add a custom agent to bb's ACP provider, in Settings → Plugins → ACP providers, or with the
+`bb` command (Settings → General → Command line installs it):
 
 ```sh
 bb plugin config provider-acp set customAgents '[{"id":"mend","displayName":"Mend","command":"mend","args":["acp","--with","codex","--client","bb"]}]'
 ```
 
-**Paseo.** In `~/.paseo/config.json`:
+Mend is then one of the agents in a thread's model picker. bb starts each thread in its own **Full
+Access** permission mode, which answers every approval without asking you. To answer Mend's
+approvals yourself, turn **Ask before acting** on in the picker and pick **Accept Edits** in the
+thread's permission menu.
+
+**Paseo.** In `~/.paseo/config.json`, then run `paseo reload`:
 
 ```json
 {
@@ -47,6 +53,9 @@ bb plugin config provider-acp set customAgents '[{"id":"mend","displayName":"Men
   }
 }
 ```
+
+Paseo shows Mend's Model, Thinking and Mode, but not **Ask before acting** yet, so a session you
+drive from Paseo runs without asking.
 
 **Zed.** In Zed's `settings.json`:
 
