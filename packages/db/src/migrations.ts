@@ -6105,4 +6105,31 @@ export const migrations = {
     )`;
     yield* sql`CREATE INDEX IF NOT EXISTS node_revocations_next_attempt_at ON node_revocations (next_attempt_at)`;
   }),
+  // docs/adr/0031: an embed link and the grant it is traded for. Hashes only; a row is one link
+  // and at most one grant, bound to the credential that minted it and to one frame origin.
+  "0246_session_embeds": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE IF NOT EXISTS session_embeds (
+      id text PRIMARY KEY,
+      user_id text NOT NULL REFERENCES "user" (id) ON DELETE CASCADE,
+      credential text NOT NULL CHECK (credential ~ '^(session|device|key):.+$'),
+      organization_id text NOT NULL REFERENCES organizations (id) ON DELETE CASCADE,
+      project_id text NOT NULL REFERENCES projects (id) ON DELETE CASCADE,
+      session_id text NOT NULL REFERENCES agent_sessions (id) ON DELETE CASCADE,
+      worktree_id text NOT NULL,
+      frame_origin text NOT NULL CHECK (frame_origin ~ '^https?://[^/?#@[:space:];,]+$'),
+      client text NOT NULL,
+      link_hash text NOT NULL UNIQUE CHECK (link_hash ~ '^[0-9a-f]{64}$'),
+      link_expires_at timestamptz NOT NULL,
+      grant_hash text UNIQUE CHECK (grant_hash ~ '^[0-9a-f]{64}$'),
+      grant_expires_at timestamptz NOT NULL,
+      redeemed_at timestamptz,
+      revoked_at timestamptz,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      CHECK ((grant_hash IS NULL) = (redeemed_at IS NULL))
+    )`;
+    yield* sql`CREATE INDEX IF NOT EXISTS session_embeds_user_idx
+      ON session_embeds (user_id, grant_expires_at)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS session_embeds_session_idx ON session_embeds (session_id)`;
+  }),
 };

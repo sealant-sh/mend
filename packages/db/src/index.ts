@@ -98,6 +98,7 @@ export * from "./repos/previews.ts";
 export * from "./repos/previews/index.ts";
 export * from "./repos/preview-preparations.ts";
 export * from "./repos/preview-grants.ts";
+export * from "./repos/session-embeds.ts";
 export * from "./repos/unique-violation.ts";
 export * from "./repos/harness-layouts.ts";
 export * from "./repos/harness-layouts/index.ts";

@@ -271,11 +271,12 @@ thread has, then shows that session's page in a frame. bb plugins run unsandboxe
 content security policy, so a frame works in the desktop app and in a browser. bb's mobile shell
 refuses frames from other sites; there the tab offers to open the page in the browser.
 
-**The page in a frame (SLNT-1596).** Mend's sign-in cookie does not work in a frame on another site.
-The CLI asks the server for a short-lived link to one session (`POST /sessions/:id/embed-links`).
-The page it opens trades the link's one-use secret for access to that session, held in memory, and
-only those pages may be framed. It shows the preview, the services, the change and review. Landing
-from inside the frame is off; its button opens Mend in the browser (see "Open to the owner").
+**The page in a frame (SLNT-1596).** [ADR 0031](0031-a-session-page-in-another-tools-frame.md)
+replaces this paragraph. In short: the tab asks `mend embed` for a one-use link to one session,
+bound to the tab's own origin, and the page trades it for a grant held in memory that acts as the
+CLI's credential narrowed to that session. Only that origin may frame it. It shows the change and
+its review, and the previews and Services with their status; the preview itself and landing open
+in the browser. bb on https cannot frame a Mend served over plain http.
 
 **Paseo (SLNT-1598).** A plugin, `integrations/paseo`. It registers Mend with
 `runAcpProvider({ id: "mend", label: "Mend", command: ["mend", "acp", "--client", "paseo"] })`.
@@ -343,7 +344,8 @@ it cannot, the extension takes over input instead and draws the turn as its own 
 
 Each has a default this record takes; say if it should be otherwise.
 
-- Landing from inside the bb frame: off, the button opens the browser.
+- Landing from inside the bb frame: off, the button opens the browser. Confirmed 2026-12-07 (ADR
+  0031).
 - The plugins' package names (`@sealant/bb-plugin-mend`, `@sealant/paseo-plugin-mend`,
   `@sealant/pi-mend`). Publishing them is a release step that waits for the owner.
 - `claude` as the default harness of `mend acp`.
