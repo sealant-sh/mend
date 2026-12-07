@@ -1,0 +1,64 @@
+# Drive a session from an ACP tool
+
+`mend acp` is an Agent Client Protocol agent: bb, Paseo and Zed start it and speak JSON-RPC to it on
+stdin and stdout. A thread's first prompt hands the tool's folder off into a new session (as
+`mend handoff` does, held), starts the agent in conversation mode with no prompt and sends the
+prompt as its first turn; later prompts are turns of their own (`queue: true`, a `clientMessageId`
+each). Items stream back as ACP updates, approvals as `session/request_permission`, and
+`session/cancel` interrupts the turn. Closing stdin or SIGTERM ends the process and never stops the
+session. `mend acp sessions` lists the ACP sessions this machine opened.
+
+## Sub-features
+
+- `acp-initialize` answers protocol version 1, `loadSession`, `sessionCapabilities.list` and
+  `.resume`, one sign-in method `mend-login` ("Run `mend login` in a terminal") and, when the client
+  says it can run the agent in a terminal, `mend-login-terminal` with `args: ["--login"]`.
+- `acp-new` creates nothing on the server and answers a local id `mend-acp-<uuid>` with four config
+  options: Model, Thinking, Mode (`default`, `plan`) and Ask before acting (`bypass`, `ask`).
+- `acp-first-prompt` shows one tool call `Starting the Mend session` (`toolCallId`
+  `mend-start:<local id>`), its steps as text, closed `completed` once the turn runs; the session
+  appears in `mend sessions` as `handed off from <host>`.
+- `acp-stream` turns items into updates: words as `agent_message_chunk`, reasoning as
+  `agent_thought_chunk`, a command as a `tool_call` of kind `execute` titled with the command and
+  its output as text, an edit as kind `edit` with its path under the tool's folder as a location, a
+  `diff` or the unified diff as text, and `rawInput.filePath` / `oldString` / `newString` /
+  `unifiedDiff`.
+- `acp-approval` asks a pending approval as `session/request_permission` on the item's tool call,
+  options `allow_once`, `allow_always`, `reject_once`; the answer reaches
+  `POST /requests/:id/respond`. Needs Ask before acting on.
+- `acp-cancel` answers the running prompt `{ "stopReason": "cancelled" }` within 3 seconds of
+  `session/cancel`.
+- `acp-load` replays the session, user messages first in each turn, before it answers
+  `session/load`; `session/resume` answers with no replay.
+- `acp-list` lists, with `cwd`, the conversation sessions of the folder's project (Mend session ids)
+  and, without, this machine's ACP sessions (local ids).
+- `acp-exit` exits 0 when stdin closes and on SIGTERM; the session goes on.
+
+## How to get to it (user POV)
+
+- A tool's custom ACP agent whose command is `mend acp` (bb's `customAgents`, Paseo's
+  `agents.providers`, Zed's `agent_servers`), opened on a checkout of an adopted project.
+- CLI: `mend acp sessions [--thread <id>] [--json]`.
+
+## Driving it with verify
+
+- `.agents/skills/verify/scripts/acp-client.mjs` is a scripted ACP client: it starts
+  `<mend> acp --with codex --client verify` in a checkout and runs initialize, new, Ask before
+  acting on, a prompt that writes a file and runs a command (approving each request), a second
+  prompt stopped mid-command by `session/cancel`, stdin closed, then a new process that loads the
+  session, lists it both ways and is stopped with SIGTERM. It writes `transcript.jsonl` (every line,
+  both ways) and `observations.json` into `--out`, prints `seen · <step>` or `NOT SEEN · <step>` per
+  step, and exits 1 when a step did not see what it expects.
+- It needs a real agent turn, so it runs on a check VM (`real-agent-turn`):
+  `node acp-client.mjs --cwd <clone of the project's origin> --out <dir> --mend "<the CLI under test>"`,
+  with that CLI signed in as the box's account.
+- `packages/acp/test/agent.test.ts` drives the same flow against an in-memory Mend, Claude and Codex
+  item shapes included.
+
+## Gotchas
+
+- The folder must be a checkout whose origin is an adopted project's origin, with
+  `origin/<default branch>` fetched: a fresh `git clone` of the origin is one.
+- Approvals only appear with Ask before acting on; Mend's conversations run without asking by
+  default.
+- The first prompt waits for the workspace to start: on Boat the turn can take minutes to begin.
