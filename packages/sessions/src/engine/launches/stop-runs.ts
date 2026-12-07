@@ -60,7 +60,7 @@ import {
   type SessionCaptureObservationsRepo,
   type SessionExecutorEvidenceRepo,
   type ConversationRequestsRepo,
-  type ConversationTerminalTurnsRepo,
+  ConversationTerminalTurnsRepo,
   type ConversationTurnsRepo,
   type SessionRecoveryReadsRepo,
 } from "@mend/db";
@@ -178,6 +178,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionsRepo
     | ConversationAdmissionsRepo
     | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     // Capture the layer's clock for synchronous protocol callbacks as well as engine effects.
@@ -189,6 +190,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     const sessionScopes = yield* SessionScopeRegistry;
     const conversationAdmissions = yield* ConversationAdmissionsRepo;
     const conversationDispatch = yield* ConversationDispatchRepo;
+    const conversationTerminalTurns = yield* ConversationTerminalTurnsRepo;
     const protocolHost = yield* ProtocolHost;
     const sessions = yield* SessionsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -338,48 +340,62 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
       // Agents the platform would not close: still live, so this stop ends nothing more.
       const notEnded: Array<SessionProcess> = [];
       for (const agent of rows.filter(isLiveAgentProcess)) {
-        const ptyId = agent.sealantSessionId;
-        const protocol = agent.kind === "agent-protocol";
-        if (protocol && ptyId === null) {
-          yield* protocolHost.detach(agent.id);
-          yield* conversationDispatch.cancelOpenForProcess(agent.id).pipe(Effect.orDie);
-        }
-        if (ptyId !== null) {
-          const close = closeProcessPty(agent.sealantWorkspaceId, ptyId).pipe(
-            Effect.timeoutOption(STOP_CLOSE_DEADLINE),
-          );
-          // A protocol agent stays hosted until its close is observed, or until the drain that
-          // ends its executor is what ends it (`detachAfter`): one the platform would not close
-          // still runs, and the host still manages it.
-          const closed = protocol
-            ? yield* protocolHost.detachAfter(agent.id, close, (answer) =>
-                Option.isNone(answer) ? drainEndsExecutor : answer.value,
-              )
-            : yield* close;
-          if (protocol && (Option.isNone(closed) ? drainEndsExecutor : closed.value)) {
-            yield* conversationDispatch.cancelOpenForProcess(agent.id).pipe(Effect.orDie);
-          }
-          if (Option.isNone(closed) && drainEndsExecutor) {
-            // The tail's sweep reaps it and the drain's terminate ends it with its executor.
-            yield* Effect.logWarning(
-              "session engine: a stop's close did not answer · the drain ends the executor",
-            ).pipe(Effect.annotateLogs({ sessionId, processId: agent.id }));
-            continue;
-          }
-          if (Option.isNone(closed) || !closed.value) {
-            yield* notStopped(agent);
-            notEnded.push(agent);
-            continue;
-          }
-        }
+        // Hold the process's end across its close and record: closing the PTY kills the process
+        // with a signal before the close RPC answers, and without this hold the PTY watcher or
+        // run supervisor records the exit first as `exited` / `failed` (SLNT-1610). If the close
+        // is refused, releasing the hold lets the watcher record a real exit normally.
+        yield* endOwnership.stopping(agent.id, (authority) =>
+          Effect.gen(function* () {
+            const ptyId = agent.sealantSessionId;
+            const protocol = agent.kind === "agent-protocol";
+            if (protocol && ptyId === null) {
+              yield* protocolHost.detach(agent.id);
+              yield* conversationDispatch.cancelOpenForProcess(agent.id).pipe(Effect.orDie);
+            }
+            if (ptyId !== null) {
+              const close = closeProcessPty(agent.sealantWorkspaceId, ptyId).pipe(
+                Effect.timeoutOption(STOP_CLOSE_DEADLINE),
+              );
+              // A protocol agent stays hosted until its close is observed, or until the drain that
+              // ends its executor is what ends it (`detachAfter`): one the platform would not close
+              // still runs, and the host still manages it.
+              const closed = protocol
+                ? yield* protocolHost.detachAfter(agent.id, close, (answer) =>
+                    Option.isNone(answer) ? drainEndsExecutor : answer.value,
+                  )
+                : yield* close;
+              if (protocol && (Option.isNone(closed) ? drainEndsExecutor : closed.value)) {
+                yield* conversationDispatch.cancelOpenForProcess(agent.id).pipe(Effect.orDie);
+              }
+              if (
+                agent.kind === "agent-pty" &&
+                (Option.isNone(closed) ? drainEndsExecutor : closed.value)
+              ) {
+                yield* conversationTerminalTurns.settleTerminalTurns(agent.id);
+              }
+              if (Option.isNone(closed) && drainEndsExecutor) {
+                // The tail's sweep reaps it and the drain's terminate ends it with its executor.
+                yield* Effect.logWarning(
+                  "session engine: a stop's close did not answer · the drain ends the executor",
+                ).pipe(Effect.annotateLogs({ sessionId, processId: agent.id }));
+                return;
+              }
+              if (Option.isNone(closed) || !closed.value) {
+                yield* notStopped(agent);
+                notEnded.push(agent);
+                return;
+              }
+            }
 
-        const recorded = yield* endAgentProcess(
-          agent,
-          { how: "stopped", exitCode: null, outcome: "stopped", summary },
-          { kind: "stop" },
+            const recorded = yield* endAgentProcess(
+              agent,
+              { how: "stopped", exitCode: null, outcome: "stopped", summary },
+              authority,
+            );
+            if (recorded === "recorded") ended.push(agent);
+            else if (agent.sealantSessionId !== null) closedHere.push(agent);
+          }),
         );
-        if (recorded === "recorded") ended.push(agent);
-        else if (agent.sealantSessionId !== null) closedHere.push(agent);
       }
       // A refused close whose process ended meanwhile anyway (a replacement's terminate reaped
       // it) is not a refusal: its words come off, and this stop goes on as one that ended it
@@ -610,6 +626,7 @@ export class StopRuns extends Context.Service<StopRuns, StopRunsShape>()(
     | SessionsRepo
     | ConversationAdmissionsRepo
     | ConversationDispatchRepo
+    | ConversationTerminalTurnsRepo
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<

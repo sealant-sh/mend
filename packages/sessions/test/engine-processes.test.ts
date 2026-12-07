@@ -13,12 +13,15 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import {
+  AgentTurn,
+  agentProcessOutcome,
   currentAgentProcess,
   Project,
   Session,
   SessionProcess,
   SessionRun,
   serviceStartCorrelation,
+  servicesHoldLine,
 } from "@mend/domain/workbench";
 import { SealantPlatformError, type SealantPlatformServices } from "@mend/sealant";
 import { sealantPlatform, sealantPlatformFrom } from "@mend/sealant/test-client";
@@ -30,7 +33,7 @@ import {
 } from "@mend/sessions";
 import { it, TestClock } from "@mend/test-ci/effect-vitest";
 import type { CreateOptions } from "@sealant/sdk";
-import { Deferred, Effect, Fiber, Layer, Result } from "effect";
+import { Deferred, Effect, Fiber, Layer, Result, Stream } from "effect";
 import { describe, expect } from "vitest";
 
 import { promptCommandOf } from "../src/agent-command.ts";
@@ -39,9 +42,11 @@ import { provisionIn } from "./engine/capture-fixture.ts";
 import { makeEngineClock } from "./engine/clock-fixture.ts";
 import { engineServices } from "./engine/engine-services.ts";
 import {
+  completedTurnOf,
   freeLaunchSlot,
   invalidAccount,
   now,
+  recordedTurnsLayer,
   sealantLaunchLayer,
   setup,
   setupSibling,
@@ -542,13 +547,14 @@ describe("SessionEngine", () => {
   );
 
   it.effect(
-    "a stop keeps the shells when the watcher records the agent's end its close caused",
+    "a stop records stopped and keeps shells when the watcher sees the close's exit first",
     () =>
       Effect.gen(function* () {
-        // Box, 0.37.0-next.1689 and .1696, 2026-11-20 (SLNT-1205): `mend stop` closed a `sleep`
-        // agent's terminal, the process ended at once, and the PTY watcher recorded that end
-        // before the stop did. The stop then read "no agent to close" and took the person's
-        // detached shell with it, about one stop in three.
+        // Box, 0.37.0-next.1689 and .1696, 2026-11-20 (SLNT-1205) and daily run, 7 Dec 2026
+        // (SLNT-1610): `mend stop` closed a `sleep` agent's terminal, the process ended at once
+        // with signal exit code -1, and the PTY watcher saw that exit before the close RPC
+        // returned. Holding end ownership across the close keeps the watcher from recording the
+        // requested stop as `exited` / `failed`, so the agent records `stopped` and shells stay.
         const created: CreateOptions[] = [];
         const clock = yield* makeProcessClock;
         const stopped = clock.watched<string>();
@@ -572,19 +578,23 @@ describe("SessionEngine", () => {
               agentPty = agent.sealantSessionId;
 
               const stopping = yield* Effect.forkChild(engine.launches.stop(session.id));
-              // The close is under way and the process it closes has ended.
+              // The close is under way and the process it closes has ended with signal exit -1.
               yield* Deferred.await(closeStarted);
               yield* clock.nextLook(
                 agent.sealantSessionId,
                 () => world.processes.get(agent.id)?.exitedAt === null,
               );
-              yield* clock.untilChanged(
-                () => world.processes.get(agent.id)?.exitedAt !== null,
-                "the watcher records the agent's end",
-              );
+              // The watcher observed the exit, but waits for the Stop instead of recording failure.
+              yield* Effect.yieldNow;
+              expect(world.processes.get(agent.id)?.exitedAt).toBeNull();
               yield* Deferred.succeed(releaseClose, undefined);
               yield* Fiber.join(stopping);
 
+              const endedAgent = world.processes.get(agent.id);
+              expect(endedAgent).toMatchObject({ status: "stopped", exitCode: null });
+              expect(endedAgent === undefined ? null : agentProcessOutcome(endedAgent)).toBe(
+                "stopped",
+              );
               expect(world.processes.get(shell.id)?.exitedAt).toBeNull();
               expect(world.sessions.get(session.id)?.status).toBe("idle");
               expect(world.sessions.get(session.id)?.settledAt).toBeNull();
@@ -614,11 +624,223 @@ describe("SessionEngine", () => {
                     : Effect.gen(function* () {
                         ptyStates.set(ptyId, {
                           status: "exited",
-                          exitCode: 0,
+                          exitCode: -1,
                           outputHighWater: 0n,
                         });
                         yield* Deferred.succeed(closeStarted, ptyId);
                         yield* Deferred.await(releaseClose);
+                      }),
+              },
+            ),
+          },
+        );
+      }),
+  );
+
+  it.effect(
+    "stopping a running command reads agent stopped even when run supervision and the PTY watcher see the close first (SLNT-1610)",
+    () =>
+      Effect.gen(function* () {
+        // Daily run of main, 7 Dec 2026 (SLNT-1610): `mend stop` on `mend run -- sleep 1800` with
+        // a live Service printed `agent failed · 1 service keeps the workspace up` and the run
+        // watcher exited with `exited · code -1 · recorded` because `LaunchSupervision` saw
+        // `waitRun` settle (exitCode null -> -1) while `closeProcessPty` was still in flight.
+        const created: CreateOptions[] = [];
+        const clock = yield* makeProcessClock;
+        const stopped = clock.watched<string>();
+        const { ptyStates } = clock;
+        const closeStarted = yield* Deferred.make<string>();
+        const releaseClose = yield* Deferred.make<void>();
+        const runSettled = yield* Deferred.make<void>();
+        const supervisionSawEnd = yield* Deferred.make<void>();
+        const turns: Array<AgentTurn> = [];
+        let agentPty: string | null = null;
+        yield* withPreparedEngineEffect(
+          (world, tmp) => setup(tmp, world),
+          (world, _tmp, project) =>
+            Effect.gen(function* () {
+              const { engine, session } = yield* provisionIn(project);
+              yield* engine.launches.launch(session.id, ["sleep", "1800"]);
+              yield* engine.services.addService(session.id, 8000, "web");
+              const agent = [...world.processes.values()].find(
+                (process) => process.kind === "agent-pty",
+              );
+              if (agent === undefined || agent.sealantSessionId === null) {
+                throw new Error("the launch recorded no agent PTY");
+              }
+              agentPty = agent.sealantSessionId;
+              // A terminal turn started from the composer while the PTY runs: Stop must settle it
+              // as interrupted even when Stop wins end ownership ahead of the PTY watcher.
+              turns.push(
+                new AgentTurn({
+                  ...completedTurnOf(agent, "keep running"),
+                  status: "running",
+                  providerTurnId: null,
+                  endedAt: null,
+                }),
+              );
+
+              const stopping = yield* Effect.forkChild(engine.launches.stop(session.id));
+              yield* Deferred.await(closeStarted);
+              // Both LaunchSupervision (waitRun -> exitCode null => -1) and ProcessWatch observe
+              // the close's exit before closeProcessPty returns.
+              yield* Deferred.await(supervisionSawEnd);
+              yield* clock.nextLook(
+                agent.sealantSessionId,
+                () => world.processes.get(agent.id)?.exitedAt === null,
+              );
+              yield* Effect.yieldNow;
+              expect(world.processes.get(agent.id)?.exitedAt).toBeNull();
+              yield* Deferred.succeed(releaseClose, undefined);
+              yield* Fiber.join(stopping);
+
+              const endedAgent = world.processes.get(agent.id);
+              expect(endedAgent).toMatchObject({ status: "stopped", exitCode: null });
+              const outcome = endedAgent === undefined ? null : agentProcessOutcome(endedAgent);
+              expect(outcome).toBe("stopped");
+              const liveServices = [...world.services.values()].filter(
+                (service) =>
+                  service.sessionId === session.id &&
+                  (service.currentForwardId !== null || service.currentAttemptId !== null),
+              ).length;
+              expect(liveServices).toBe(1);
+              expect(
+                servicesHoldLine({ agentLive: false, agentOutcome: outcome, liveServices }),
+              ).toBe("agent stopped · 1 service keeps the workspace up");
+              const run = [...world.sessionRuns.values()].find((r) => r.sessionId === session.id);
+              expect(run?.status).toBe("stopped");
+              expect(turns[0]?.status).toBe("interrupted");
+              expect(stopped).toEqual([]);
+            }),
+          {
+            prepareWorld: clock.prepareWorld,
+            conversationLayer: recordedTurnsLayer(turns),
+            sealantLayer: sealantLaunchLayer(
+              created,
+              undefined,
+              stopped,
+              undefined,
+              undefined,
+              undefined,
+              ptyStates,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              {
+                record: () => Stream.fromEffect(Deferred.await(runSettled)).pipe(Stream.drain),
+                waitRun: () =>
+                  Deferred.await(runSettled).pipe(
+                    Effect.tap(() => Deferred.succeed(supervisionSawEnd, undefined)),
+                    Effect.as({
+                      id: "run-1",
+                      workspaceId: "workspace-1",
+                      status: "completed" as const,
+                      exitCode: null,
+                      errorMessage: null,
+                    }),
+                  ),
+                aroundClose: (ptyId) =>
+                  ptyId !== agentPty
+                    ? Effect.void
+                    : Effect.gen(function* () {
+                        ptyStates.set(ptyId, {
+                          status: "exited",
+                          exitCode: -1,
+                          outputHighWater: 0n,
+                        });
+                        yield* Deferred.succeed(runSettled, undefined);
+                        yield* Deferred.succeed(closeStarted, ptyId);
+                        yield* Deferred.await(releaseClose);
+                      }),
+              },
+            ),
+          },
+        );
+      }),
+  );
+
+  it.effect(
+    "when a stop's close is refused, the watcher still records the process's real exit once the stop releases",
+    () =>
+      Effect.gen(function* () {
+        const created: CreateOptions[] = [];
+        const clock = yield* makeProcessClock;
+        const { ptyStates } = clock;
+        const closeStarted = yield* Deferred.make<string>();
+        const releaseClose = yield* Deferred.make<void>();
+        let agentPty: string | null = null;
+        yield* withPreparedEngineEffect(
+          (world, tmp) => setup(tmp, world),
+          (world, _tmp, project) =>
+            Effect.gen(function* () {
+              const { engine, session } = yield* provisionIn(project);
+              yield* engine.launches.launch(session.id, ["codex"]);
+              const agent = [...world.processes.values()].find(
+                (process) => process.kind === "agent-pty",
+              );
+              if (agent === undefined || agent.sealantSessionId === null) {
+                throw new Error("the launch recorded no agent PTY");
+              }
+              agentPty = agent.sealantSessionId;
+
+              const stopping = yield* Effect.forkChild(engine.launches.stop(session.id));
+              yield* Deferred.await(closeStarted);
+              yield* clock.nextLook(
+                agent.sealantSessionId,
+                () => world.processes.get(agent.id)?.exitedAt === null,
+              );
+              // Held while the close is in flight.
+              yield* Effect.yieldNow;
+              expect(world.processes.get(agent.id)?.exitedAt).toBeNull();
+              yield* Deferred.succeed(releaseClose, undefined);
+              // Let PTY_CLOSE_RETRY exhaust and the close fail cleanly.
+              yield* TestClock.adjust("10 seconds");
+              yield* Fiber.join(stopping);
+
+              yield* clock.untilChanged(
+                () => world.processes.get(agent.id)?.exitedAt !== null,
+                "the watcher records the real exit after a refused close",
+              );
+              expect(world.processes.get(agent.id)).toMatchObject({
+                status: "exited",
+                exitCode: 7,
+              });
+            }),
+          {
+            prepareWorld: clock.prepareWorld,
+            sealantLayer: sealantLaunchLayer(
+              created,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              ptyStates,
+              undefined,
+              undefined,
+              undefined,
+              undefined,
+              {
+                aroundClose: (ptyId) =>
+                  ptyId !== agentPty
+                    ? Effect.void
+                    : Effect.gen(function* () {
+                        ptyStates.set(ptyId, {
+                          status: "exited",
+                          exitCode: 7,
+                          outputHighWater: 0n,
+                        });
+                        yield* Deferred.succeed(closeStarted, ptyId);
+                        yield* Deferred.await(releaseClose);
+                        return yield* Effect.fail(
+                          new SealantPlatformError({
+                            code: "daemon_unreachable",
+                            status: 502,
+                            message: "daemon unreachable",
+                            cause: null,
+                          }),
+                        );
                       }),
               },
             ),

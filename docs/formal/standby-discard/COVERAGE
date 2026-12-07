@@ -489,7 +489,14 @@
 # only). No hot-pool, claim, retire, drain, discard, stop or session-process statement or order
 # changed. No action changes. Full tlx run at 6c50ab323c: every row as expected (`code` 129,386,795
 # states, 254 s on four workers).
-sync 6c50ab323c272a91742513f5ad6b94fc9fda5558
+# caed91bc73 is the SLNT-1610 branch (stop holds end ownership). Its only covered hunk wraps each
+# live agent's close + endAgentProcess in stop-runs.ts inside endOwnership.stopping so the PTY
+# watcher and run supervisor wait for the stop instead of recording a signal exit as failed, and
+# calls conversationTerminalTurns.settleTerminalTurns beside cancelOpenForProcess when an agent-pty
+# close succeeds or drains. No hot-pool, claim, retire, drain or discard statement or order
+# changed. No action changes. Full tlx run on the branch: every row as expected (`code` 129,386,795
+# states, 91 s).
+sync caed91bc738f821b4807bbcdd363c87890c67e69
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

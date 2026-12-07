@@ -13,7 +13,7 @@ export interface Continuation extends EndHolder {
 
 export type Observed<A> =
   | { readonly kind: "observed"; readonly value: A }
-  | { readonly kind: "held"; readonly by: "observer" | "continuation" };
+  | { readonly kind: "held"; readonly by: "observer" | "continuation" | "stopping" };
 
 export type Continued<A> =
   | { readonly kind: "continued"; readonly value: A }
@@ -24,15 +24,21 @@ export type Grant = "unowned" | "granted" | "refused";
 
 /**
  * Who records an agent process's end. An observer of its exit holds it until its end has run,
- * harvest and sweep included. A continuation (a hand-over or a mode switch) holds it from before
- * its stop until its next process exists, with the workspaces it ran in held in use. Only a Stop
- * records over a continuation, and it never waits for one: that continuation is stopped at once.
+ * harvest and sweep included. A Stop holds it while closing the process and recording it stopped,
+ * so a watcher that sees the close's exit first waits instead of recording the requested stop as a
+ * failure (SLNT-1610). A continuation (a hand-over or a mode switch) holds it from before its stop
+ * until its next process exists, with the workspaces it ran in held in use. Only a Stop records
+ * over a continuation, and it never waits for one: that continuation is stopped at once.
  */
 export interface EndOwnership<W> {
   readonly observe: <A, E, R>(
     processId: string,
     use: (holder: EndHolder) => Effect.Effect<A, E, R>,
   ) => Effect.Effect<Observed<A>, E, R>;
+  readonly stopping: <A, E, R>(
+    processId: string,
+    use: (authority: EndAuthority) => Effect.Effect<A, E, R>,
+  ) => Effect.Effect<A, E, R>;
   readonly continueFrom: <A, E, R>(
     agents: ReadonlyArray<{ readonly id: string; readonly sealantWorkspaceId: W }>,
     waitingOn: ReadonlyArray<string>,
@@ -55,6 +61,7 @@ interface ContinuationEntry<W> {
 
 type Owner<W> =
   | { readonly kind: "observer"; readonly token: symbol; readonly done: Deferred.Deferred<void> }
+  | { readonly kind: "stopping"; readonly token: symbol; readonly done: Deferred.Deferred<void> }
   | { readonly kind: "continuation"; readonly entry: ContinuationEntry<W> };
 
 export const makeEndOwnership = <W>(holds: {
@@ -114,6 +121,53 @@ export const makeEndOwnership = <W>(holds: {
         }),
     );
 
+  const stopping = <A, E, R>(
+    processId: string,
+    use: (authority: EndAuthority) => Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Effect.gen(function* () {
+      for (;;) {
+        const outcome = yield* Effect.acquireUseRelease(
+          Effect.sync(() => {
+            const owner = owners.get(processId);
+            if (owner?.kind === "continuation") stopEntry(owner.entry);
+            if (owner?.kind === "observer") return { kind: "observer" } as const;
+            if (owner?.kind === "stopping") return { kind: "wait", done: owner.done } as const;
+            const claim = {
+              kind: "stopping",
+              token: Symbol("stopping"),
+              done: Deferred.makeUnsafe<void>(),
+            } as const;
+            owners.set(processId, claim);
+            return { kind: "claimed", claim } as const;
+          }),
+          (
+            acquired,
+          ): Effect.Effect<
+            | { readonly kind: "wait"; readonly done: Deferred.Deferred<void> }
+            | { readonly kind: "done"; readonly value: A },
+            E,
+            R
+          > =>
+            acquired.kind === "wait"
+              ? Effect.succeed(acquired)
+              : use(
+                  acquired.kind === "claimed"
+                    ? { kind: "holder", token: acquired.claim.token }
+                    : { kind: "stop" },
+                ).pipe(Effect.map((value) => ({ kind: "done", value }) as const)),
+          (acquired) =>
+            Effect.sync(() => {
+              if (acquired.kind !== "claimed") return;
+              if (owners.get(processId) === acquired.claim) owners.delete(processId);
+              Deferred.doneUnsafe(acquired.claim.done, Exit.void);
+            }),
+        );
+        if (outcome.kind === "done") return outcome.value;
+        yield* Deferred.await(outcome.done);
+      }
+    });
+
   const continueFrom = <A, E, R>(
     agents: ReadonlyArray<{ readonly id: string; readonly sealantWorkspaceId: W }>,
     waitingOn: ReadonlyArray<string>,
@@ -130,7 +184,9 @@ export const makeEndOwnership = <W>(holds: {
         if (current.some((owner) => owner.kind === "continuation")) {
           return { kind: "held" } as const;
         }
-        const done = current.flatMap((owner) => (owner.kind === "observer" ? [owner.done] : []));
+        const done = current.flatMap((owner) =>
+          owner.kind === "observer" || owner.kind === "stopping" ? [owner.done] : [],
+        );
         if (done.length > 0) {
           return {
             kind: "ending",
@@ -167,7 +223,7 @@ export const makeEndOwnership = <W>(holds: {
   const grant = (processId: string, authority: EndAuthority): Grant => {
     const owner = owners.get(processId);
     if (owner === undefined) return "unowned";
-    if (owner.kind === "observer") {
+    if (owner.kind === "observer" || owner.kind === "stopping") {
       return authority.kind === "holder" && authority.token === owner.token ? "granted" : "refused";
     }
     const { entry } = owner;
@@ -182,6 +238,7 @@ export const makeEndOwnership = <W>(holds: {
 
   return {
     observe,
+    stopping,
     continueFrom,
     release: (continuation) =>
       Effect.sync(() => {
@@ -203,7 +260,9 @@ export const makeEndOwnership = <W>(holds: {
     released: (processId) =>
       Effect.suspend(() => {
         const owner = owners.get(processId);
-        return owner?.kind === "continuation" ? Deferred.await(owner.entry.released) : Effect.void;
+        if (owner?.kind === "continuation") return Deferred.await(owner.entry.released);
+        if (owner?.kind === "stopping") return Deferred.await(owner.done);
+        return Effect.void;
       }),
   };
 };
