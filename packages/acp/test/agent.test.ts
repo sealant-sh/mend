@@ -885,7 +885,9 @@ describe("mend acp", () => {
         });
         const options = resultOf(answer)["configOptions"];
         expect(options).toEqual(
-          expect.arrayContaining([expect.objectContaining({ id: "model", currentValue: "gpt-6.1-sol" })]),
+          expect.arrayContaining([
+            expect.objectContaining({ id: "model", currentValue: "gpt-6.1-sol" }),
+          ]),
         );
         expect(options).not.toEqual(
           expect.arrayContaining([expect.objectContaining({ id: "approvals" })]),

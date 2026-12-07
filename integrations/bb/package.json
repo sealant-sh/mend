@@ -1,0 +1,56 @@
+{
+  "name": "@sealant/bb-plugin-mend",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Mend as an agent in bb, and a Mend tab on each Mend thread: the session's change, review, previews and services.",
+  "keywords": [
+    "bb-plugin"
+  ],
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/sealant-sh/Mend.git",
+    "directory": "integrations/bb"
+  },
+  "type": "module",
+  "scripts": {
+    "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware . --no-error-on-unmatched-pattern",
+    "test": "vitest run",
+    "typecheck": "tsrs -p tsconfig.json --noEmit --checkers 1"
+  },
+  "dependencies": {
+    "@get-bb/plugin-sdk": "0.6.216",
+    "zod": "^4.1.12"
+  },
+  "devDependencies": {
+    "@types/node": "^22.10.2",
+    "@types/react": "^19.2.0",
+    "react": "19.2.3",
+    "vitest": "5.0.1",
+    "yaml": "2.9.0"
+  },
+  "engines": {
+    "bbPluginSdk": "^0.6.216"
+  },
+  "bb": {
+    "name": "Mend",
+    "description": "Run bb threads as Mend sessions: the agent works in a Mend workspace, and a Mend tab shows the session's change, review, previews and services.",
+    "branding": {
+      "icon": "./icons/mend.svg",
+      "experimental_icons": {
+        "mend": "./icons/mend.svg"
+      }
+    },
+    "server": "./src/server.ts",
+    "host": "./src/host.ts",
+    "app": "./src/app.tsx",
+    "skills": [],
+    "experimental_providers": [
+      {
+        "kind": "agent",
+        "id": "mend",
+        "displayName": "Mend"
+      }
+    ]
+  }
+}
