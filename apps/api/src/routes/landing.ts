@@ -42,7 +42,7 @@ import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { budgetMessage, Budgets } from "../budgets.ts";
-import { embedProbe, narrowLandings } from "../embed-narrow.ts";
+import { embedProbe, narrowLandings, readsProofs } from "../embed-narrow.ts";
 import { CurrentEmbed } from "../embed-scope.ts";
 import {
   auditAdoption,
@@ -128,11 +128,17 @@ const originCheckRefusal = (userId: string) =>
 const embedLandings = (change: Change | null, session: Session | null, probe: boolean) =>
   Effect.gen(function* () {
     const embed = yield* CurrentEmbed;
-    const view = yield* landingsView(change, session, embedProbe(embed, probe));
+    const view = yield* landingsView(change, session, embedProbe(embed, probe), readsProofs(embed));
     return embed === null ? view : narrowLandings(view, embed);
   });
 
-const landingsView = (change: Change | null, session: Session | null, probe: boolean) =>
+const landingsView = (
+  change: Change | null,
+  session: Session | null,
+  probe: boolean,
+  /** The change-wide proof list: captures of every session of the worktree. Never for a grant. */
+  proofs = true,
+) =>
   Effect.gen(function* () {
     const caller = yield* CurrentUser;
     const worktreeId = change?.worktreeId ?? session?.worktreeId ?? null;
@@ -163,11 +169,12 @@ const landingsView = (change: Change | null, session: Session | null, probe: boo
       probeAs: probe && refused === null ? caller.user.id : null,
     });
     const availability = pullRequestAvailability(project.originUrl);
-    const media = availability.available
-      ? yield* (yield* PullRequests)
-          .proofItems(change.id, availability.repository)
-          .pipe(Effect.orElseSucceed(() => []))
-      : [];
+    const media =
+      availability.available && proofs
+        ? yield* (yield* PullRequests)
+            .proofItems(change.id, availability.repository)
+            .pipe(Effect.orElseSucceed(() => []))
+        : [];
     return new ChangeLandingsView({
       media,
       changeId: change.id,

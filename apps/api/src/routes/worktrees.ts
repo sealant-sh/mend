@@ -701,12 +701,18 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
           );
         const { setup } = yield* PreviewSetupConfig;
         // A list read: a query that failed fails the request.
-        const read = yield* describeWorktreePreviews(worktree.id, views, setup).pipe(Effect.orDie);
-        const { unprepared } = read;
-        // An embed grant (docs/adr/0031) reads only its own session's previews, and those of none:
-        // a sibling session's status, open target and Service never leave the server, and the
-        // aggregate below is computed from what it may see.
+        // An embed grant (docs/adr/0031) reads only its own session's previews, and those of none,
+        // and only its own session's preparation: a sibling session's status, open target,
+        // Service and failed preparation never leave the server, and the aggregate below is
+        // computed from what it may see.
         const embed = yield* CurrentEmbed;
+        const read = yield* describeWorktreePreviews(
+          worktree.id,
+          views,
+          setup,
+          embed?.sessionId ?? null,
+        ).pipe(Effect.orDie);
+        const { unprepared } = read;
         const previews =
           embed === null
             ? read.previews

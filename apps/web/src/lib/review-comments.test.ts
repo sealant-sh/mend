@@ -3,13 +3,12 @@ import { describe, expect, it } from "vitest";
 
 import type { FollowUpDto, ReviewCommentDto } from "./api.ts";
 import {
-  type AnchorFile,
   anchorFor,
   assembleInstruction,
   commentGroups,
   deliveryOf,
+  isUnsent,
   parseAnchor,
-  type PassFacts,
   passWords,
   placeLongWords,
   placeWords,
@@ -18,6 +17,9 @@ import {
   stateActions,
   stateWords,
   toolbarNoteWords,
+  type AnchorFile,
+  type PassFacts,
+  wasSent,
 } from "./review-comments.ts";
 
 const SESSION = SessionId.make("session-1");
@@ -308,5 +310,23 @@ describe("what Mend's passes did", () => {
 describe("a comment's one-line preview", () => {
   it("drops code marks and line breaks", () => {
     expect(plainLine("Keep `chargeWithRetry`\nas it is.")).toBe("Keep chargeWithRetry as it is.");
+  });
+});
+
+// Round 3, finding 1: in another tool's frame, a comment sent to another session of the worktree
+// carries `sent` and no session id; it is sent all the same, and Send never offers it again.
+describe("a comment sent to a session the reader is not shown", () => {
+  const elsewhere = comment({ state: "open", sentToSessionId: null, sent: true });
+
+  it("reads as sent, and Send leaves it out", () => {
+    expect(wasSent(elsewhere)).toBe(true);
+    expect(isUnsent(elsewhere)).toBe(false);
+    expect(commentGroups([elsewhere]).unsent).toEqual([]);
+    expect(stateWords(elsewhere)).toBe("Sent");
+  });
+
+  it("reads an older server's comment by its session id alone", () => {
+    expect(wasSent(comment({ sentToSessionId: SessionId.make("s-1") }))).toBe(true);
+    expect(wasSent(comment({ sentToSessionId: null }))).toBe(false);
   });
 });

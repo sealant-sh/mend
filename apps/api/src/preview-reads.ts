@@ -58,6 +58,11 @@ export const describeWorktreePreviews = (
   worktreeId: WorktreeId,
   views: ReadonlyArray<PreviewView>,
   setup: PreviewSetup,
+  /**
+   * An embed grant's session (docs/adr/0031): the worktree's preview preparation is read only when
+   * it is that session's, so another session's failed preparation names nothing in the frame.
+   */
+  onlySession: SessionId | null = null,
 ): Effect.Effect<DescribedPreviews, PreviewReadError, PreviewReads> =>
   Effect.gen(function* () {
     const previews = yield* PreviewsRepo;
@@ -66,7 +71,8 @@ export const describeWorktreePreviews = (
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
     const snapshots = yield* previews.gatewaySnapshots(views.map(({ preview }) => preview.id));
-    const preparation = yield* (yield* PreviewPreparationsRepo).latestForWorktree(worktreeId);
+    const latest = yield* (yield* PreviewPreparationsRepo).latestForWorktree(worktreeId);
+    const preparation = onlySession === null || latest?.sessionId === onlySession ? latest : null;
     const described = yield* Effect.forEach(views, (view) =>
       Effect.gen(function* () {
         const resolution = snapshots.get(view.preview.id)?.resolution ?? null;

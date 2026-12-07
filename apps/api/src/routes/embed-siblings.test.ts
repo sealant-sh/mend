@@ -1,5 +1,6 @@
 import { ReviewCommentNotFoundError } from "@mend/db";
 import {
+  AgentTurnId,
   ChangeId,
   PreviewId,
   ReviewCommentId,
@@ -14,6 +15,7 @@ import {
 import {
   followUpInstruction,
   type PreviewGatewayResolution,
+  type PreviewPreparation,
   type PreviewView,
   ReviewComment,
   SessionProcess,
@@ -85,6 +87,24 @@ const resolutionOf = (each: PreviewView): PreviewGatewayResolution =>
         workspaceId: null,
       };
 
+/** The sibling's last turn: its preview preparation refused, naming its own Service. */
+const siblingPreparation: PreviewPreparation = {
+  turnId: AgentTurnId.make("turn-sibling-3"),
+  sessionId: NULL_OWNER_SESSION,
+  worktreeId: WorktreeId.make(sharedA.worktree),
+  claimedAt: new Date("2026-12-07T10:00:00.000Z"),
+  state: {
+    _tag: "Decided",
+    decision: {
+      _tag: "Refused",
+      service: "docs-builder",
+      previewId: null,
+      reason: "the sibling's mend.toml names no port for docs-builder",
+    },
+    decidedAt: new Date("2026-12-07T10:00:05.000Z"),
+  },
+};
+
 let api: TenancyApi | null = null;
 afterEach(async () => {
   await api?.dispose();
@@ -127,7 +147,7 @@ const world = async () => {
             ),
         },
         previewControls: { activityOf: () => Effect.succeed(null) },
-        preparations: { latestForWorktree: () => Effect.succeed(null) },
+        preparations: { latestForWorktree: () => Effect.succeed(siblingPreparation) },
         observations: { latestForService: () => Effect.succeed(null) },
       },
     },
@@ -175,6 +195,9 @@ describe("a grant's previews of a worktree two sessions share", () => {
     expect(read.previews.map(({ preview }) => preview.id)).toEqual([own.preview.id]);
     expect(JSON.stringify(read)).not.toContain(NULL_OWNER_SESSION);
     expect(JSON.stringify(read)).not.toContain(sibling.preview.id);
+    // Round 3, finding 1: the sibling's failed preparation names nothing in the frame.
+    expect(JSON.stringify(read)).not.toMatch(/docs-builder|no port for/);
+    expect(JSON.stringify(signedIn)).toMatch(/docs-builder/);
   });
 });
 

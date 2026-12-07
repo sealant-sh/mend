@@ -15,7 +15,7 @@ import type { ReviewCommentDto } from "#/lib/api";
 import { clearSentDraft, useDraft } from "#/lib/drafts";
 import { focusWhenShown } from "#/lib/focus-when-shown";
 import { failureWords } from "#/lib/refusal";
-import { linesWords, plainLine, stateActions, stateWords } from "#/lib/review-comments";
+import { linesWords, plainLine, stateActions, stateWords, wasSent } from "#/lib/review-comments";
 import { answerEnded, latestAnswer, outcomeWords, sentWords, threadOf } from "#/lib/review-range";
 import { harnessName } from "#/lib/session-view";
 import { useTRPC, useTRPCClient } from "#/lib/trpc";
@@ -252,7 +252,7 @@ function ReplyEntry({ reply, touch }: { readonly reply: Reply; readonly touch: b
   const { buttons, said } = useCommentActions(
     { ...reply, parentId: reply.parentId },
     touch,
-    reply.state === "open" && reply.sentToSessionId === null ? "reply" : "none",
+    reply.state === "open" && !wasSent(reply) ? "reply" : "none",
   );
   if (reply.state === "dismissed") return null;
   return (
@@ -261,7 +261,7 @@ function ReplyEntry({ reply, touch }: { readonly reply: Reply; readonly touch: b
         <Mark comment={reply} />
         <b className="font-semibold">{reply.authorName}</b>
         <span className="text-meta text-muted-foreground">
-          {reply.sentToSessionId === null ? "Not sent" : "Sent"}
+          {wasSent(reply) ? "Sent" : "Not sent"}
         </span>
         <span className="ml-auto flex items-center gap-1">{buttons}</span>
       </div>

@@ -36,6 +36,7 @@ import { useEmbed } from "#/lib/embed-grant";
 import { inboxQuery } from "#/lib/inbox-live";
 import { AGENTS } from "#/lib/new-session";
 import { usePhone } from "#/lib/phone";
+import { wasSent } from "#/lib/review-comments";
 import {
   openReviewQuery,
   opensCurrentChange,
@@ -522,9 +523,7 @@ function ReviewBody({
     rangeKind === "whole"
       ? finishedWords(all, opened.lastReview ?? null, latest, harnessName)
       : null;
-  const resolvedAny = all.some(
-    (comment) => comment.state === "addressed" && comment.sentToSessionId !== null,
-  );
+  const resolvedAny = all.some((comment) => comment.state === "addressed" && wasSent(comment));
   const rangeNote = resolvedAny
     ? null
     : rangeNoteWords(

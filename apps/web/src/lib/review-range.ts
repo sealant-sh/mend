@@ -1,6 +1,6 @@
 import type { OpenReviewResultDto, ReviewCommentDto } from "./api.ts";
 import { TRIGGER_WORDS } from "./record-rows.ts";
-import { countWords } from "./review-comments.ts";
+import { countWords, wasSent } from "./review-comments.ts";
 
 /**
  * Second look (Doop page 4; SLNT-1176): which checkpoints a review covers, and what the agent did
@@ -201,10 +201,13 @@ export const threadOf = (
  * written on (an edit rewrote or moved them).
  */
 export const sentWords = (
-  comment: Pick<ReviewCommentDto, "sentToSessionId" | "sentInTurn" | "placement" | "line">,
+  comment: Pick<
+    ReviewCommentDto,
+    "sentToSessionId" | "sent" | "sentInTurn" | "placement" | "line"
+  >,
 ): ReadonlyArray<string> => {
   const parts: Array<string> = [];
-  if (comment.sentToSessionId !== null)
+  if (wasSent(comment))
     parts.push(
       comment.sentInTurn === null || comment.sentInTurn === undefined
         ? "Sent"
@@ -255,7 +258,7 @@ export const placedLines = (
 export const unsentReplies = (comments: ReadonlyArray<ReviewCommentDto>): ReadonlyArray<Reply> =>
   comments.flatMap((comment) =>
     (comment.replies ?? []).filter(
-      (reply) => reply.state === "open" && reply.sentToSessionId === null,
+      (reply) => reply.state === "open" && !wasSent(reply),
     ),
   );
 

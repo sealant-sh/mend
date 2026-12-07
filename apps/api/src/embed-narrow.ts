@@ -7,8 +7,9 @@ import {
   Checkpoint,
   CheckpointRestore,
   ReviewComment,
+  ReviewReply,
 } from "@mend/domain/workbench";
-import { Effect } from "effect";
+import { Effect, Struct } from "effect";
 
 /**
  * What an embed grant (docs/adr/0031) reads of a change it shares with sibling sessions. The
@@ -29,19 +30,59 @@ export const embedRuns = (scope: EmbedScope) =>
     );
   });
 
+/**
+ * A comment or a reply as a grant reads it: what is another session's own stays on the server.
+ * Sent to another session, it says it was sent (`sent`) without saying where, or in which of that
+ * session's turns; its record links into other sessions' runs, and their agents' answers, go.
+ */
+const narrowSentFields = <T extends ReviewComment | ReviewReply>(
+  item: T,
+  scope: EmbedScope,
+  runs: ReadonlySet<string>,
+) => {
+  const sentElsewhere = item.sentToSessionId !== null && item.sentToSessionId !== scope.sessionId;
+  return {
+    sentToSessionId: sentElsewhere ? null : item.sentToSessionId,
+    sent: item.sentToSessionId !== null,
+    evidence: item.evidence.filter(({ sealantRunId }) => runs.has(sealantRunId)),
+    sentElsewhere,
+  };
+};
+
+export const narrowReply = (
+  reply: ReviewReply,
+  scope: EmbedScope,
+  runs: ReadonlySet<string>,
+): ReviewReply => {
+  const narrowed = narrowSentFields(reply, scope, runs);
+  return new ReviewReply({
+    ...reply,
+    sentToSessionId: narrowed.sentToSessionId,
+    sent: narrowed.sent,
+    evidence: narrowed.evidence,
+  });
+};
+
 export const narrowComment = (
   comment: ReviewComment,
   scope: EmbedScope,
   runs: ReadonlySet<string>,
-): ReviewComment =>
-  new ReviewComment({
-    ...comment,
+): ReviewComment => {
+  const narrowed = narrowSentFields(comment, scope, runs);
+  return new ReviewComment({
+    // The turn it went out in is a turn of the session it went to.
+    ...(narrowed.sentElsewhere ? Struct.omit(comment, ["sentInTurn"]) : comment),
+    sentToSessionId: narrowed.sentToSessionId,
+    sent: narrowed.sent,
+    evidence: narrowed.evidence,
     ...(comment.answers === undefined
       ? {}
       : { answers: comment.answers.filter(({ sessionId }) => sessionId === scope.sessionId) }),
-    sentToSessionId: comment.sentToSessionId === scope.sessionId ? comment.sentToSessionId : null,
-    evidence: comment.evidence.filter(({ sealantRunId }) => runs.has(sealantRunId)),
+    ...(comment.replies === undefined
+      ? {}
+      : { replies: comment.replies.map((reply) => narrowReply(reply, scope, runs)) }),
   });
+};
 
 /** A tour is the record of the session that composed it: another session's is not shown. */
 export const narrowTour = (tour: ChangeTour | null, scope: EmbedScope): ChangeTour | null =>
@@ -53,11 +94,19 @@ export const narrowChange = (change: Change, scope: EmbedScope): Change =>
     ? change
     : new Change({ ...change, sessionId: null });
 
-/** A checkpoint of the worktree's chain, without the id and run of another session. */
-export const narrowCheckpoint = (checkpoint: Checkpoint, scope: EmbedScope): Checkpoint =>
-  checkpoint.sessionId === null || checkpoint.sessionId === scope.sessionId
-    ? checkpoint
-    : new Checkpoint({ ...checkpoint, sessionId: null, sealantRunId: null });
+/**
+ * A checkpoint of the worktree's chain, without another session's id, run or turn, and without a
+ * legacy ref that names that session (new refs name only the worktree and the ordinal).
+ */
+export const narrowCheckpoint = (checkpoint: Checkpoint, scope: EmbedScope): Checkpoint => {
+  if (checkpoint.sessionId === null || checkpoint.sessionId === scope.sessionId) return checkpoint;
+  return new Checkpoint({
+    ...Struct.omit(checkpoint, ["turnId"]),
+    sessionId: null,
+    sealantRunId: null,
+    ref: `refs/mend/checkpoints/${checkpoint.worktreeId}/${checkpoint.ordinal}`,
+  });
+};
 
 const narrowLanding = (landing: ChangeLanding, scope: EmbedScope): ChangeLanding =>
   landing.sessionId === null || landing.sessionId === scope.sessionId
@@ -97,3 +146,9 @@ export const narrowDetail = (detail: SessionDetail, scope: EmbedScope): SessionD
  */
 export const embedProbe = (embed: EmbedScope | null, requested: boolean): boolean =>
   embed === null && requested;
+
+/**
+ * Whether a landings read lists the change's proofs: the change-wide list names every session's
+ * captures (their labels and addresses), so never for a grant.
+ */
+export const readsProofs = (embed: EmbedScope | null): boolean => embed === null;

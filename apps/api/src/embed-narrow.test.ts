@@ -1,18 +1,29 @@
 import type { EmbedScope } from "@mend/db";
 import {
+  AgentTurnId,
   ChangeId,
+  CheckpointId,
   FollowUpId,
   OrganizationId,
   ProjectId,
   ReviewCommentId,
   SessionEmbedId,
+  SealantRunId,
+  SequenceNumber,
   SessionId,
+  Sha,
   WorktreeId,
 } from "@mend/domain";
-import { AgentAnswer, RecordLink, ReviewComment } from "@mend/domain/workbench";
+import {
+  AgentAnswer,
+  Checkpoint,
+  RecordLink,
+  ReviewComment,
+  ReviewReply,
+} from "@mend/domain/workbench";
 import { describe, expect, it } from "vitest";
 
-import { embedProbe, narrowComment } from "./embed-narrow.ts";
+import { embedProbe, narrowCheckpoint, narrowComment, readsProofs } from "./embed-narrow.ts";
 
 /**
  * What an embed grant reads of a change its session shares with a sibling (docs/adr/0031,
@@ -69,7 +80,34 @@ const comment = new ReviewComment({
   sentToSessionId: SIBLING,
   createdAt: AT,
   updatedAt: AT,
-  replies: [],
+  sentInTurn: 7,
+  replies: [
+    new ReviewReply({
+      id: ReviewCommentId.make("reply-1"),
+      changeId: ChangeId.make("change-1"),
+      file: "src/retry.ts",
+      line: 3,
+      endLine: null,
+      anchor: null,
+      authorKind: "reviewer",
+      authorName: "Bob",
+      body: "Agreed.",
+      kind: "note",
+      suggestion: null,
+      state: "open",
+      evidence: [
+        new RecordLink({
+          sealantRunId: "run-sibling",
+          sequence: 11n,
+          excerpt: "sibling reply record",
+        }),
+      ],
+      sentToSessionId: SIBLING,
+      createdAt: AT,
+      updatedAt: AT,
+      parentId: ReviewCommentId.make("comment-1"),
+    }),
+  ],
   answers: [answerOf(OWN, "own answer"), answerOf(SIBLING, "the sibling agent's words")],
 });
 
@@ -87,6 +125,31 @@ describe("a comment as a grant reads it", () => {
     ).not.toContain(SIBLING);
   });
 
+  // Round 3, finding 1: replies, turn provenance and "already sent" (populated).
+  it("narrows its replies too, drops the sibling's turn, and still says it was sent", () => {
+    const narrowed = narrowComment(comment, scope, new Set(["run-own"]));
+    expect(narrowed.sent).toBe(true);
+    expect(narrowed.sentInTurn).toBeUndefined();
+    expect(
+      narrowed.replies?.map((reply) => [reply.body, reply.sentToSessionId, reply.sent]),
+    ).toEqual([["Agreed.", null, true]]);
+    expect(narrowed.replies?.[0]?.evidence).toEqual([]);
+    expect(
+      JSON.stringify(narrowed, (_key, value: unknown) =>
+        typeof value === "bigint" ? String(value) : value,
+      ),
+    ).not.toMatch(/session-sibling|run-sibling|sibling reply record/);
+  });
+
+  it("keeps its own turn and its own session", () => {
+    const own = narrowComment(
+      new ReviewComment({ ...comment, sentToSessionId: OWN }),
+      scope,
+      new Set(["run-own"]),
+    );
+    expect([own.sentToSessionId, own.sent, own.sentInTurn]).toEqual([OWN, true, 7]);
+  });
+
   it("keeps the session a comment went to when it is the grant's own", () => {
     const sentHere = new ReviewComment({ ...comment, sentToSessionId: OWN });
     expect(narrowComment(sentHere, scope, new Set()).sentToSessionId).toBe(OWN);
@@ -94,9 +157,43 @@ describe("a comment as a grant reads it", () => {
 });
 
 describe("a landings read with a probe", () => {
+  it("never lists the change's proofs for a grant, and does for the person", () => {
+    expect(readsProofs(scope)).toBe(false);
+    expect(readsProofs(null)).toBe(true);
+  });
+
   it("never asks origin for a grant, and does for the person when asked", () => {
     expect(embedProbe(scope, true)).toBe(false);
     expect(embedProbe(null, true)).toBe(true);
     expect(embedProbe(null, false)).toBe(false);
+  });
+});
+
+describe("a checkpoint of a sibling session, as a grant reads it", () => {
+  it("names no session, run, turn or legacy ref of the sibling", () => {
+    const checkpoint = new Checkpoint({
+      id: CheckpointId.make("checkpoint-4"),
+      worktreeId: WorktreeId.make("worktree-a"),
+      sessionId: SIBLING,
+      ordinal: 4,
+      ref: `refs/mend/sessions/${SIBLING}/checkpoints/4`,
+      sha: Sha.make("a".repeat(40)),
+      sealantRunId: SealantRunId.make("run-sibling"),
+      seq: SequenceNumber.make(12n),
+      trigger: "turn-boundary",
+      createdAt: AT,
+      turnId: AgentTurnId.make("turn-sibling-7"),
+    });
+    const narrowed = narrowCheckpoint(checkpoint, scope);
+    expect([narrowed.sessionId, narrowed.sealantRunId, narrowed.turnId]).toEqual([
+      null,
+      null,
+      undefined,
+    ]);
+    expect(narrowed.ref).toBe("refs/mend/checkpoints/worktree-a/4");
+    expect(narrowed.sha).toBe(checkpoint.sha);
+    expect(narrowCheckpoint(new Checkpoint({ ...checkpoint, sessionId: OWN }), scope).turnId).toBe(
+      "turn-sibling-7",
+    );
   });
 });

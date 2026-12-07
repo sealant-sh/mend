@@ -44,11 +44,12 @@ import {
   passOf,
   passWords,
   placeLongWords,
-  plainLine,
   placeWords,
+  plainLine,
   sendRuleOf,
   stateWords,
   toolbarNoteWords,
+  wasSent,
 } from "#/lib/review-comments";
 import { answerNoteWords, placedLines, unsentReplies } from "#/lib/review-range";
 import { harnessName } from "#/lib/session-view";
@@ -647,7 +648,7 @@ export function useChangeComments({
       const answered = answerNoteWords(comment, agent);
       if (answered !== null) return answered;
     }
-    if (comment.sentToSessionId !== null || comment.state !== "open") return stateWords(comment);
+    if (wasSent(comment) || comment.state !== "open") return stateWords(comment);
     if (comment.placement?.mapping === "not-found") return "Not in this range";
     return null;
   };
