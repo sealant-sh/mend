@@ -8,15 +8,22 @@ name: Receipt recheck
 # other failure would fail `checks` again. When `receipt` has not started yet, it reads the new body
 # itself and nothing is re-run.
 #
-# pull_request_target runs this file, and the checkout below, from main, with a token that may
-# re-run jobs. Nothing from the pull request's branch is checked out or run: tooling/verify/recheck.mjs
-# reads the PR, its CI run and that run's jobs through the API, and asks for a re-run.
+# pull_request, not pull_request_target: since 3 Dec 2026 GitHub's default policy blocks
+# pull_request_target on public repositories, and every run ended startup_failure. A pull_request
+# run takes this file from the pull request's merge commit, so the checkout below names the base
+# commit: the script that runs, tooling/verify/recheck.mjs, is always the base branch's, never the
+# head's. It reads the PR, its CI run and that run's jobs through the API, and asks for a re-run.
+# A branch in this repository gets the token below, which may re-run jobs; its author can push to
+# the repository already. A fork's pull request gets a read-only token, so its re-run is refused
+# and the author re-runs `receipt` and `checks` by hand. GitHub starts no pull_request run while
+# the pull request has a merge conflict; it cannot merge until that is resolved anyway.
 on:
-  pull_request_target:
+  pull_request:
     types: [edited, labeled, unlabeled]
 
 permissions:
   actions: write
+  contents: read
   pull-requests: read
 
 # The newest edit wins: an older one's wait is cancelled.
@@ -31,9 +38,10 @@ jobs:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:
-      # The base branch, as pull_request_target checks out by default; never the PR's head.
+      # The base commit, never the PR's head or its merge commit.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
+          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
