@@ -27,7 +27,6 @@ export const EMBED_GRANT_TTL_MS = 12 * 60 * 60 * 1000;
 const LINK_PATTERN = /^mel_[A-Za-z0-9_-]{43}$/;
 const GRANT_PATTERN = /^meg_[A-Za-z0-9_-]{43}$/;
 
-
 export const isEmbedLinkSecret = (value: string): boolean => LINK_PATTERN.test(value);
 export const isEmbedGrantSecret = (value: string): boolean => GRANT_PATTERN.test(value);
 
@@ -247,6 +246,29 @@ export class SessionEmbedsRepo extends Context.Service<
   );
 }
 
+/** One row of the memory repo. */
+interface MemoryRow {
+  readonly input: NewEmbedLink;
+  readonly id: SessionEmbedId;
+  readonly linkHash: string;
+  readonly linkExpiresAt: number;
+  readonly grantExpiresAt: number;
+  grantHash: string | null;
+}
+
+const scopeOfRow = (row: MemoryRow): EmbedScope => ({
+  embedId: row.id,
+  userId: row.input.userId,
+  credential: row.input.credential,
+  organizationId: row.input.organizationId,
+  projectId: row.input.projectId,
+  sessionId: row.input.sessionId,
+  worktreeId: row.input.worktreeId,
+  frameOrigin: row.input.frameOrigin,
+  client: row.input.client,
+  expiresAt: new Date(row.grantExpiresAt),
+});
+
 /**
  * Embed links and grants held in memory, with the Postgres repo's rules on use, expiry and
  * revocation. A credential stands unless `revoked` names it; accounts are named by `users`.
@@ -256,30 +278,10 @@ export const makeSessionEmbedsMemory = (
   revoked: ReadonlySet<string> = new Set(),
   users: ReadonlyMap<string, { readonly email: string; readonly name: string }> = new Map(),
 ): SessionEmbedsRepo["Service"] => {
-  interface Row {
-    readonly input: NewEmbedLink;
-    readonly id: SessionEmbedId;
-    readonly linkHash: string;
-    readonly linkExpiresAt: number;
-    readonly grantExpiresAt: number;
-    grantHash: string | null;
-  }
-  const rows = new Map<string, Row>();
-  const stands = (row: Row) => !revoked.has(row.input.credential);
-  const grantLive = (row: Row) =>
+  const rows = new Map<string, MemoryRow>();
+  const stands = (row: MemoryRow) => !revoked.has(row.input.credential);
+  const grantLive = (row: MemoryRow) =>
     row.grantHash !== null && row.grantExpiresAt > clock() && stands(row);
-  const scopeOfRow = (row: Row): EmbedScope => ({
-    embedId: row.id,
-    userId: row.input.userId,
-    credential: row.input.credential,
-    organizationId: row.input.organizationId,
-    projectId: row.input.projectId,
-    sessionId: row.input.sessionId,
-    worktreeId: row.input.worktreeId,
-    frameOrigin: row.input.frameOrigin,
-    client: row.input.client,
-    expiresAt: new Date(row.grantExpiresAt),
-  });
   return {
     mint: (input) =>
       Effect.sync(() => {
@@ -336,7 +338,8 @@ export const makeSessionEmbedsMemory = (
       ),
     liveGrants: (userId) =>
       Effect.sync(
-        () => [...rows.values()].filter((row) => row.input.userId === userId && grantLive(row)).length,
+        () =>
+          [...rows.values()].filter((row) => row.input.userId === userId && grantLive(row)).length,
       ),
   };
 };
