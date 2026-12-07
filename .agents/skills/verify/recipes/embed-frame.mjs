@@ -514,21 +514,26 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret, 
     await captureFrame("https-parent", "#mend");
 
     // A link bound to plain http, framed by the https page of the same host and port (round 3,
-    // finding 5): `frame-ancestors http://…` lets the browser frame it, and the page refuses to
-    // trade, since the parent the browser names is not the one the link was minted for.
+    // finding 5). CSP3 lets `frame-ancestors http://…` match the https origin too; Chromium may
+    // still refuse the frame itself, and where it does not, the page refuses to trade, since the
+    // parent the browser names is not the one the link was minted for. Either way the session
+    // never shows and the tool hears no ready.
     const httpBound = await mint(secure.origin.replace("https:", "http:"));
     await openParent(secure);
     await setFrame(httpBound, 420);
-    await frame()
-      .getByText("This link was already used or has expired")
-      .waitFor({ timeout: 60_000 });
+    await page.waitForTimeout(6_000);
     expect(
       (await frame().getByText("Open in Mend").count()) === 0,
-      "an https page cannot trade a link bound to the http origin of its host",
+      "an https page cannot show a link bound to the http origin of its host",
     );
     expect(
       !(await heardFromMend("mend:embed-ready")),
       "the https page hears no ready for the http-bound link",
+    );
+    note(
+      (await frame().getByText("This link was already used or has expired").count()) > 0
+        ? "the page refused to trade it"
+        : "the browser refused the frame itself",
     );
     await captureFrame("http-bound-under-https", "#mend");
 
