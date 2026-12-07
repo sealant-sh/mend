@@ -72,7 +72,9 @@ const make: Effect.Effect<AcpWire["Service"], never, Stdio | Scope.Scope> = Effe
       const answer = yield* Deferred.make<unknown, AcpPeerError>();
       pending.set(id, answer);
       yield* send({ id, method, params });
-      return yield* Deferred.await(answer).pipe(Effect.ensuring(Effect.sync(() => pending.delete(id))));
+      return yield* Deferred.await(answer).pipe(
+        Effect.ensuring(Effect.sync(() => pending.delete(id))),
+      );
     });
 
     const settle = (incoming: Extract<Incoming, { readonly _tag: "Response" }>) =>

@@ -72,7 +72,11 @@ export interface MendMemoryControl {
     sessionId: string,
     turn: { readonly id: string; readonly input: string; readonly status: AgentTurnStatus },
   ) => Effect.Effect<void>;
-  readonly setTurn: (turnId: string, status: AgentTurnStatus, error?: string) => Effect.Effect<void>;
+  readonly setTurn: (
+    turnId: string,
+    status: AgentTurnStatus,
+    error?: string,
+  ) => Effect.Effect<void>;
   /** Store an item and say so on the stream (`item.upsert`, or `item.completed` once it ends). */
   readonly putItem: (
     sessionId: string,
@@ -88,7 +92,12 @@ export interface MendMemoryControl {
       readonly stream?: boolean;
     },
   ) => Effect.Effect<void>;
-  readonly delta: (sessionId: string, itemId: string, offset: number, delta: string) => Effect.Effect<void>;
+  readonly delta: (
+    sessionId: string,
+    itemId: string,
+    offset: number,
+    delta: string,
+  ) => Effect.Effect<void>;
   readonly ask: (
     sessionId: string,
     request: {
@@ -142,12 +151,16 @@ const makeMemory = Effect.gen(function* () {
     seq: 0,
     interruptDelay: 0,
   });
-  const events = yield* PubSub.unbounded<{ readonly sessionId: string; readonly event: ConversationEvent }>();
+  const events = yield* PubSub.unbounded<{
+    readonly sessionId: string;
+    readonly event: ConversationEvent;
+  }>();
   const sent = yield* PubSub.unbounded<TurnFacts & { readonly sessionId: string }>();
   const sentQueue = yield* PubSub.subscribe(sent);
 
   const read = Ref.get(state);
-  const update = (f: (current: State) => void) => Ref.update(state, (current) => (f(current), current));
+  const update = (f: (current: State) => void) =>
+    Ref.update(state, (current) => (f(current), current));
   const record = (call: MendCall) => update((current) => void current.calls.push(call));
   const emit = (sessionId: string, event: ConversationEvent) =>
     PubSub.publish(events, { sessionId, event }).pipe(Effect.asVoid);
@@ -255,7 +268,8 @@ const makeMemory = Effect.gen(function* () {
           turnId: AgentTurnId.make(input.turnId),
           kind: input.kind,
           providerRequestId: `provider-${input.id}`,
-          providerItemId: input.providerItemId === undefined ? null : `provider-${input.providerItemId}`,
+          providerItemId:
+            input.providerItemId === undefined ? null : `provider-${input.providerItemId}`,
           title: input.title ?? null,
           detail: { command: "pnpm test" },
           questions: input.questions ?? null,
@@ -278,7 +292,9 @@ const makeMemory = Effect.gen(function* () {
         yield* update((current) => {
           const request = current.requests.get(sessionId)?.get(requestId);
           if (request !== undefined)
-            current.requests.get(sessionId)?.set(requestId, new AgentRequest({ ...request, status: "resolved" }));
+            current.requests
+              .get(sessionId)
+              ?.set(requestId, new AgentRequest({ ...request, status: "resolved" }));
         });
         yield* emit(sessionId, {
           type: "approval.resolved",
@@ -293,15 +309,22 @@ const makeMemory = Effect.gen(function* () {
 
   let handoffs = 0;
   const api: MendApiShape = {
-    reloadLogin: signedIn.pipe(Effect.orElseSucceed(() => undefined), Effect.asVoid),
+    reloadLogin: signedIn.pipe(
+      Effect.orElseSucceed(() => undefined),
+      Effect.asVoid,
+    ),
     sessionUrl: (sessionId) => Effect.succeed(`http://mend.test/sessions/${sessionId}`),
     projects: signedIn.pipe(
       Effect.as([
-        { id: ProjectId.make("project-1"), name: "app", originUrl: "https://github.com/acme/app", defaultBranch: "main" },
+        {
+          id: ProjectId.make("project-1"),
+          name: "app",
+          originUrl: "https://github.com/acme/app",
+          defaultBranch: "main",
+        },
       ]),
     ),
-    projectSessions: () =>
-      Effect.map(read, (current) => [...current.sessions.values()]),
+    projectSessions: () => Effect.map(read, (current) => [...current.sessions.values()]),
     handoffTerms: () => Effect.die("the memory Mend takes handoffs through handOff only"),
     handOff: (projectId, harness) =>
       Effect.gen(function* () {
@@ -317,14 +340,20 @@ const makeMemory = Effect.gen(function* () {
           updatedAt: AT,
         };
         yield* control.addSession(session);
-        return { sessionId: session.id, worktreeId: session.worktreeId, worktreeName: `app-${handoffs}`, replayed: false };
+        return {
+          sessionId: session.id,
+          worktreeId: session.worktreeId,
+          worktreeName: `app-${handoffs}`,
+          replayed: false,
+        };
       }),
     launchConversation: (sessionId, launch) =>
       Effect.gen(function* () {
         yield* record({ _tag: "launch", sessionId, launch });
         yield* update((current) => {
           const session = current.sessions.get(sessionId);
-          if (session !== undefined) current.sessions.set(sessionId, { ...session, mode: "conversation" });
+          if (session !== undefined)
+            current.sessions.set(sessionId, { ...session, mode: "conversation" });
         });
       }),
     session: (sessionId) =>

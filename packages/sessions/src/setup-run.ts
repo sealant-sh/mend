@@ -1,6 +1,11 @@
 import { type SetupClaimRequest, type SetupRunAgain, SetupRunsRepo } from "@mend/db";
 import type { WorktreeId } from "@mend/domain";
-import { ServiceStartSetup, type SetupDeclaration, SetupStepFailure, WORKSPACE_REPO } from "@mend/domain/workbench";
+import {
+  ServiceStartSetup,
+  type SetupDeclaration,
+  SetupStepFailure,
+  WORKSPACE_REPO,
+} from "@mend/domain/workbench";
 import {
   type ProcessUser,
   type SealantPlatformError,

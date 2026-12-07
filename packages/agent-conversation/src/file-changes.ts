@@ -35,7 +35,9 @@ const textAt = (value: unknown, key: string): string | null => {
  * and `edits` of old and new strings for a MultiEdit. Anything else that names a `path` is one
  * update with no text. Empty for an item that is not a file change or names no file.
  */
-export const fileChangesOf = (item: Pick<AgentItemDto, "kind" | "data">): ReadonlyArray<FileChange> => {
+export const fileChangesOf = (
+  item: Pick<AgentItemDto, "kind" | "data">,
+): ReadonlyArray<FileChange> => {
   if (item.kind !== "file-change") return [];
   const data = objectOf(item.data);
   const changes = data?.["changes"];
@@ -44,9 +46,10 @@ export const fileChangesOf = (item: Pick<AgentItemDto, "kind" | "data">): Readon
       const path = textAt(change, "path");
       if (path === null) return [];
       const kind = objectOf(change)?.["kind"];
-      const operation =
-        (typeof kind === "string" ? kind : textAt(kind, "type")) ?? "update";
-      return [{ path, operation, oldText: null, newText: null, unifiedDiff: textAt(change, "diff") }];
+      const operation = (typeof kind === "string" ? kind : textAt(kind, "type")) ?? "update";
+      return [
+        { path, operation, oldText: null, newText: null, unifiedDiff: textAt(change, "diff") },
+      ];
     });
   }
   const input = objectOf(data?.["input"]);

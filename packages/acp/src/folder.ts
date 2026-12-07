@@ -140,4 +140,3 @@ export class FolderHandoff extends Context.Service<
     AcpSettings | AcpLogin | HttpClient.HttpClient
   > = FolderHandoff.layerNoDeps.pipe(Layer.provide(MendApi.layer));
 }
-

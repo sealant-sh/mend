@@ -35,7 +35,12 @@ const FolderFake: Layer.Layer<FolderHandoff, never, MendApi> = Layer.effect(
               project === undefined
                 ? Effect.die("the memory Mend has one project")
                 : Effect.succeed({
-                    checkout: { top: cwd, gitDir: `${cwd}/.git`, commonDir: `${cwd}/.git`, originUrl: null },
+                    checkout: {
+                      top: cwd,
+                      gitDir: `${cwd}/.git`,
+                      commonDir: `${cwd}/.git`,
+                      originUrl: null,
+                    },
                     project,
                   }),
             ),
@@ -158,7 +163,12 @@ describe("mend acp", () => {
         kind: "command-execution",
         status: "completed",
         text: "1 passed",
-        data: { type: "commandExecution", command: "pnpm test", cwd: "/workspace/repo", exitCode: 0 },
+        data: {
+          type: "commandExecution",
+          command: "pnpm test",
+          cwd: "/workspace/repo",
+          exitCode: 0,
+        },
       });
       yield* mend.putItem(turn.sessionId, {
         ...at,
@@ -167,12 +177,30 @@ describe("mend acp", () => {
         status: "completed",
         data: {
           type: "fileChange",
-          changes: [{ path: "/workspace/repo/src/a.ts", kind: { type: "update" }, diff: "@@ -1 +1 @@\n-a\n+b\n" }],
+          changes: [
+            {
+              path: "/workspace/repo/src/a.ts",
+              kind: { type: "update" },
+              diff: "@@ -1 +1 @@\n-a\n+b\n",
+            },
+          ],
         },
       });
-      yield* mend.putItem(turn.sessionId, { ...at, id: "msg", kind: "assistant-message", status: "in-progress", text: "Fixed" });
+      yield* mend.putItem(turn.sessionId, {
+        ...at,
+        id: "msg",
+        kind: "assistant-message",
+        status: "in-progress",
+        text: "Fixed",
+      });
       yield* mend.delta(turn.sessionId, "msg", 5, " it.");
-      yield* mend.putItem(turn.sessionId, { ...at, id: "msg", kind: "assistant-message", status: "completed", text: "Fixed it." });
+      yield* mend.putItem(turn.sessionId, {
+        ...at,
+        id: "msg",
+        kind: "assistant-message",
+        status: "completed",
+        text: "Fixed it.",
+      });
       yield* mend.setTurn(turn.id, "completed");
 
       const { answer, before } = yield* Fiber.join(prompting);
@@ -190,7 +218,9 @@ describe("mend acp", () => {
         expect.objectContaining({ toolCallId: `mend-start:${sessionId}`, status: "completed" }),
       );
 
-      const command = updates.find((update) => update["toolCallId"] === "cmd" && update["sessionUpdate"] === "tool_call");
+      const command = updates.find(
+        (update) => update["toolCallId"] === "cmd" && update["sessionUpdate"] === "tool_call",
+      );
       expect(command).toMatchObject({
         kind: "execute",
         title: "pnpm test",
@@ -318,7 +348,13 @@ describe("mend acp", () => {
         status: "in-progress",
         data: { command: "pnpm test" },
       });
-      yield* mend.ask(turn.sessionId, { id: "req-1", turnId: turn.id, kind: "command-approval", providerItemId: "cmd", title: "Run pnpm test?" });
+      yield* mend.ask(turn.sessionId, {
+        id: "req-1",
+        turnId: turn.id,
+        kind: "command-approval",
+        providerItemId: "cmd",
+        title: "Run pnpm test?",
+      });
       const { message: asked } = yield* client.until(
         (message) => message["method"] === "session/request_permission",
       );
@@ -331,7 +367,10 @@ describe("mend acp", () => {
           { optionId: "decline", kind: "reject_once" },
         ],
       });
-      yield* client.send({ id: asked["id"], result: { outcome: { outcome: "selected", optionId: "accept-for-session" } } });
+      yield* client.send({
+        id: asked["id"],
+        result: { outcome: { outcome: "selected", optionId: "accept-for-session" } },
+      });
       yield* mend.setTurn(turn.id, "completed");
       yield* client.until((message) => message["id"] === promptId);
       expect((yield* mend.calls).filter((call) => call._tag === "respond")).toEqual([
@@ -350,7 +389,11 @@ describe("mend acp", () => {
         prompt: [{ type: "text", text: "Go" }],
       });
       const turn = yield* mend.nextTurn;
-      yield* mend.ask(turn.sessionId, { id: "req-2", turnId: turn.id, kind: "file-change-approval" });
+      yield* mend.ask(turn.sessionId, {
+        id: "req-2",
+        turnId: turn.id,
+        kind: "file-change-approval",
+      });
       const { message: asked } = yield* client.until(
         (message) => message["method"] === "session/request_permission",
       );
@@ -358,8 +401,14 @@ describe("mend acp", () => {
       const { message: closing } = yield* client.until(
         (message) => updatesIn([message])[0]?.["toolCallId"] === "request:req-2",
       );
-      expect(updatesIn([closing])[0]).toMatchObject({ sessionUpdate: "tool_call_update", status: "completed" });
-      yield* client.send({ id: asked["id"], result: { outcome: { outcome: "selected", optionId: "decline" } } });
+      expect(updatesIn([closing])[0]).toMatchObject({
+        sessionUpdate: "tool_call_update",
+        status: "completed",
+      });
+      yield* client.send({
+        id: asked["id"],
+        result: { outcome: { outcome: "selected", optionId: "decline" } },
+      });
       yield* mend.setTurn(turn.id, "completed");
       yield* client.until((message) => message["id"] === promptId);
       expect((yield* mend.calls).filter((call) => call._tag === "respond")).toEqual([]);
@@ -403,7 +452,10 @@ describe("mend acp", () => {
           { optionId: "answer:1", name: "SQLite" },
         ],
       });
-      yield* client.send({ id: asked["id"], result: { outcome: { outcome: "selected", optionId: "answer:1" } } });
+      yield* client.send({
+        id: asked["id"],
+        result: { outcome: { outcome: "selected", optionId: "answer:1" } },
+      });
       yield* mend.setTurn(turn.id, "completed");
       yield* client.until((message) => message["id"] === promptId);
       expect((yield* mend.calls).filter((call) => call._tag === "respond")).toEqual([
@@ -445,13 +497,25 @@ describe("mend acp", () => {
         turnId: "t1",
         kind: "file-change",
         status: "completed",
-        data: { name: "Edit", input: { file_path: "/workspace/repo/a.ts", old_string: "x", new_string: "y" } },
+        data: {
+          name: "Edit",
+          input: { file_path: "/workspace/repo/a.ts", old_string: "x", new_string: "y" },
+        },
         at: new Date("2026-12-07T10:00:30.000Z"),
         stream: false,
       });
-      const { answer, before } = yield* client.request("session/load", { sessionId, cwd: FOLDER, mcpServers: [] });
+      const { answer, before } = yield* client.request("session/load", {
+        sessionId,
+        cwd: FOLDER,
+        mcpServers: [],
+      });
       expect(resultOf(answer)["configOptions"]).toBeDefined();
-      expect(updatesIn(before).map((update) => [update["sessionUpdate"], update["toolCallId"] ?? chunkText(update["content"])])).toEqual([
+      expect(
+        updatesIn(before).map((update) => [
+          update["sessionUpdate"],
+          update["toolCallId"] ?? chunkText(update["content"]),
+        ]),
+      ).toEqual([
         ["user_message_chunk", "First ask"],
         ["tool_call", "a"],
         ["user_message_chunk", "Second ask"],
@@ -472,10 +536,28 @@ describe("mend acp", () => {
       yield* agent.run.pipe(Effect.forkScoped);
       yield* client.request("initialize", { protocolVersion: 1 });
       const sessionId = "resumed";
-      yield* mend.addSession({ id: SessionId.make(sessionId), worktreeId: null, harness: "codex", mode: "conversation", label: null, updatedAt: new Date() });
+      yield* mend.addSession({
+        id: SessionId.make(sessionId),
+        worktreeId: null,
+        harness: "codex",
+        mode: "conversation",
+        label: null,
+        updatedAt: new Date(),
+      });
       yield* mend.addTurn(sessionId, { id: "old", input: "Old ask", status: "completed" });
-      yield* mend.putItem(sessionId, { id: "old-msg", turnId: "old", kind: "assistant-message", status: "completed", text: "Old answer", stream: false });
-      const { before } = yield* client.request("session/resume", { sessionId, cwd: FOLDER, mcpServers: [] });
+      yield* mend.putItem(sessionId, {
+        id: "old-msg",
+        turnId: "old",
+        kind: "assistant-message",
+        status: "completed",
+        text: "Old answer",
+        stream: false,
+      });
+      const { before } = yield* client.request("session/resume", {
+        sessionId,
+        cwd: FOLDER,
+        mcpServers: [],
+      });
       expect(updatesIn(before)).toEqual([]);
       // Someone sends a turn from the phone: the tool sees it as it happens.
       yield* mend.addTurn(sessionId, { id: "new", input: "From the phone", status: "running" });
@@ -519,11 +601,30 @@ describe("mend acp", () => {
       const client = yield* TestClient;
       const mend = yield* MendMemory;
       const sessionId = yield* opened;
-      yield* mend.addSession({ id: SessionId.make("convo"), worktreeId: null, harness: "codex", mode: "conversation", label: "Phone work", updatedAt: new Date("2026-12-07T08:00:00.000Z") });
-      yield* mend.addSession({ id: SessionId.make("term"), worktreeId: null, harness: "codex", mode: "terminal", label: null, updatedAt: new Date() });
+      yield* mend.addSession({
+        id: SessionId.make("convo"),
+        worktreeId: null,
+        harness: "codex",
+        mode: "conversation",
+        label: "Phone work",
+        updatedAt: new Date("2026-12-07T08:00:00.000Z"),
+      });
+      yield* mend.addSession({
+        id: SessionId.make("term"),
+        worktreeId: null,
+        harness: "codex",
+        mode: "terminal",
+        label: null,
+        updatedAt: new Date(),
+      });
       const byFolder = yield* client.request("session/list", { cwd: FOLDER });
       expect(resultOf(byFolder.answer)["sessions"]).toEqual([
-        { sessionId: "convo", cwd: FOLDER, title: "Phone work", updatedAt: "2026-12-07T08:00:00.000Z" },
+        {
+          sessionId: "convo",
+          cwd: FOLDER,
+          title: "Phone work",
+          updatedAt: "2026-12-07T08:00:00.000Z",
+        },
       ]);
       const prompting = yield* client
         .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go" }] })
@@ -565,7 +666,10 @@ describe("mend acp", () => {
         clientCapabilities: { auth: { terminal: true } },
       });
       expect(resultOf(init.answer)["authMethods"]).toEqual([
-        expect.objectContaining({ id: "mend-login", description: "Run `mend login` in a terminal" }),
+        expect.objectContaining({
+          id: "mend-login",
+          description: "Run `mend login` in a terminal",
+        }),
         expect.objectContaining({ id: "mend-login-terminal", type: "terminal", args: ["--login"] }),
       ]);
       yield* mend.signOut;
@@ -575,20 +679,22 @@ describe("mend acp", () => {
     }).pipe(Effect.provide(Plain)),
   );
 
-  it.effect("answers an unknown method, survives a malformed line, and ends when stdin closes", () =>
-    Effect.gen(function* () {
-      const client = yield* TestClient;
-      const agent = yield* AcpAgent;
-      const running = yield* agent.run.pipe(Effect.forkScoped);
-      const early = yield* client.request("session/new", { cwd: FOLDER });
-      expect(errorOf(early.answer).code).toBe(-32600);
-      yield* client.request("initialize", { protocolVersion: 1 });
-      yield* client.sendRaw("{not json\n");
-      expect(errorOf(yield* client.next).code).toBe(-32700);
-      const unknown = yield* client.request("session/fork", { sessionId: "x" });
-      expect(errorOf(unknown.answer).code).toBe(-32601);
-      yield* client.close;
-      yield* Fiber.join(running);
-    }).pipe(Effect.provide(Plain)),
+  it.effect(
+    "answers an unknown method, survives a malformed line, and ends when stdin closes",
+    () =>
+      Effect.gen(function* () {
+        const client = yield* TestClient;
+        const agent = yield* AcpAgent;
+        const running = yield* agent.run.pipe(Effect.forkScoped);
+        const early = yield* client.request("session/new", { cwd: FOLDER });
+        expect(errorOf(early.answer).code).toBe(-32600);
+        yield* client.request("initialize", { protocolVersion: 1 });
+        yield* client.sendRaw("{not json\n");
+        expect(errorOf(yield* client.next).code).toBe(-32700);
+        const unknown = yield* client.request("session/fork", { sessionId: "x" });
+        expect(errorOf(unknown.answer).code).toBe(-32601);
+        yield* client.close;
+        yield* Fiber.join(running);
+      }).pipe(Effect.provide(Plain)),
   );
 });

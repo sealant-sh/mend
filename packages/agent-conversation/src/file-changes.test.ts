@@ -44,15 +44,29 @@ describe("fileChangesOf", () => {
         }),
       ),
     ).toEqual([
-      { path: "/workspace/repo/a.ts", operation: "update", oldText: "a", newText: "b", unifiedDiff: null },
+      {
+        path: "/workspace/repo/a.ts",
+        operation: "update",
+        oldText: "a",
+        newText: "b",
+        unifiedDiff: null,
+      },
     ]);
   });
 
   it("reads a Claude Write as a whole new text with nothing before it", () => {
     expect(
-      fileChangesOf(edit({ name: "Write", input: { file_path: "/workspace/repo/b.md", content: "# B\n" } })),
+      fileChangesOf(
+        edit({ name: "Write", input: { file_path: "/workspace/repo/b.md", content: "# B\n" } }),
+      ),
     ).toEqual([
-      { path: "/workspace/repo/b.md", operation: "add", oldText: null, newText: "# B\n", unifiedDiff: null },
+      {
+        path: "/workspace/repo/b.md",
+        operation: "add",
+        oldText: null,
+        newText: "# B\n",
+        unifiedDiff: null,
+      },
     ]);
   });
 

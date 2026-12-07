@@ -72,11 +72,19 @@ export const configOptionsOf = (
       currentValue: choice.effort ?? DEFAULT_VALUE,
       options: efforts,
     },
-    { id: "mode", name: "Mode", category: "mode", type: "select", currentValue: choice.mode, options: MODES },
+    {
+      id: "mode",
+      name: "Mode",
+      category: "mode",
+      type: "select",
+      currentValue: choice.mode,
+      options: MODES,
+    },
     {
       id: "approvals",
       name: "Ask before acting",
-      description: "Whether the agent stops for your approval before it runs a command or edits a file",
+      description:
+        "Whether the agent stops for your approval before it runs a command or edits a file",
       category: "_approvals",
       type: "select",
       currentValue: choice.approvals,
@@ -106,7 +114,9 @@ export const withConfigValue = (
         : `This harness takes no ${value} thinking`;
     }
     case "mode":
-      return value === "default" || value === "plan" ? { ...choice, mode: value } : `No mode ${value}`;
+      return value === "default" || value === "plan"
+        ? { ...choice, mode: value }
+        : `No mode ${value}`;
     case "approvals":
       return value === "bypass" || value === "ask"
         ? { ...choice, approvals: value }

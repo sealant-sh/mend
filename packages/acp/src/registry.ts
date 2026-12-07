@@ -59,7 +59,9 @@ const make: Effect.Effect<
 
   const put = Effect.fn("Registry.put")(function* (row: RegistryRow) {
     const file = yield* fileOf(row.localId);
-    yield* fs.makeDirectory(directory, { recursive: true }).pipe(Effect.mapError(failed("create its folder")));
+    yield* fs
+      .makeDirectory(directory, { recursive: true })
+      .pipe(Effect.mapError(failed("create its folder")));
     const temporary = paths.join(
       directory,
       `.${row.localId}.${process.pid}.${Math.random().toString(36).slice(2)}.tmp`,

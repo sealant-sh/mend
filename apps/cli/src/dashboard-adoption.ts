@@ -3,8 +3,8 @@ import {
   repositoryCloneUrlIssue,
   type GitAuthMode,
 } from "@mend/domain/workbench";
-
 import { type CwdFacts, normalizeProjectName } from "@mend/local-git/project-match";
+
 import type { ProjectDto } from "./dashboard-model.ts";
 
 /** A network origin offered for adoption, never the checkout's local path. */

@@ -3,7 +3,6 @@ import { applyItemDelta } from "@mend/api-contracts/conversation-events";
 import type { AgentItem } from "@mend/domain/workbench";
 
 import type { TurnFacts } from "./mend-api.ts";
-
 import type { SessionUpdate } from "./protocol.ts";
 import { itemView, type Sent, updatesFor, type ViewContext } from "./updates.ts";
 
@@ -34,7 +33,10 @@ export interface ConversationView {
   readonly delta: (delta: ItemDelta) => ReadonlyArray<SessionUpdate>;
   /** Everything Mend holds, in conversation order: by turn, then by when each item began. */
   readonly replay: (
-    conversation: { readonly turns: ReadonlyArray<TurnFacts>; readonly items: ReadonlyArray<AgentItem> },
+    conversation: {
+      readonly turns: ReadonlyArray<TurnFacts>;
+      readonly items: ReadonlyArray<AgentItem>;
+    },
     emit: boolean,
   ) => ReadonlyArray<SessionUpdate>;
   /** The tool call id of the item the harness calls `providerItemId`, when this view holds it. */
@@ -87,10 +89,7 @@ export const makeConversationView = (context: ViewContext): ConversationView => 
     return send(grown, true);
   };
 
-  const turns = (
-    list: ReadonlyArray<TurnFacts>,
-    emit: boolean,
-  ): ReadonlyArray<SessionUpdate> =>
+  const turns = (list: ReadonlyArray<TurnFacts>, emit: boolean): ReadonlyArray<SessionUpdate> =>
     list
       .filter((turn) => !accounted.has(turn.id))
       .toSorted((a, b) => a.ordinal - b.ordinal)
@@ -109,7 +108,11 @@ export const makeConversationView = (context: ViewContext): ConversationView => 
 
   const replay: ConversationView["replay"] = (conversation, emit) => {
     const entries = buildAgentConversation({
-      turns: conversation.turns.map((turn) => ({ ...turn, createdAt: iso(turn.createdAt), steers: [] })),
+      turns: conversation.turns.map((turn) => ({
+        ...turn,
+        createdAt: iso(turn.createdAt),
+        steers: [],
+      })),
       items: conversation.items.map((entry) => ({
         ...entry,
         createdAt: iso(entry.createdAt),
@@ -133,8 +136,7 @@ export const makeConversationView = (context: ViewContext): ConversationView => 
   };
 
   const toolCallIdOf = (providerItemId: string): string | null => {
-    for (const [key, id] of byProvider)
-      if (key.endsWith(`\u0000${providerItemId}`)) return id;
+    for (const [key, id] of byProvider) if (key.endsWith(`\u0000${providerItemId}`)) return id;
     return null;
   };
 

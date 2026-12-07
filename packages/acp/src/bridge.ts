@@ -151,7 +151,9 @@ const APPROVAL_OPTIONS: ReadonlyArray<PermissionOption> = [
 ];
 
 /** A Mend failure as the JSON-RPC error a request answers with. */
-export const rpcOf = (error: MendError | { readonly _tag: "FolderRefused"; readonly message: string }): RpcFailure => {
+export const rpcOf = (
+  error: MendError | { readonly _tag: "FolderRefused"; readonly message: string },
+): RpcFailure => {
   switch (error._tag) {
     case "MendAuthRequired":
       return authRequired(error.message);
@@ -177,7 +179,6 @@ const answerOf = (request: AgentRequest, optionId: string): RespondAgentRequest 
     ? { decision: optionId }
     : null;
 };
-
 
 export const makeBridge = (
   deps: BridgeDeps,
@@ -262,9 +263,12 @@ export const makeBridge = (
     /** Bring the tool level with everything Mend holds; `ask` asks the pending approvals too. */
     const reconcile = (session: Attached, emit: boolean, ask: boolean) =>
       Effect.gen(function* () {
-        const [turns, items] = yield* Effect.all([mend.turns(session.sessionId), readItems(session.sessionId)], {
-          concurrency: "unbounded",
-        });
+        const [turns, items] = yield* Effect.all(
+          [mend.turns(session.sessionId), readItems(session.sessionId)],
+          {
+            concurrency: "unbounded",
+          },
+        );
         yield* sendAll(view.replay({ turns, items }, emit));
         if (ask) {
           const requests = yield* mend.requests(session.sessionId);
@@ -273,52 +277,59 @@ export const makeBridge = (
       });
 
     const onEvent = (session: Attached, event: ConversationEvent) =>
-      lock.withPermit(
-        Effect.gen(function* () {
-          switch (event.type) {
-            case "resync":
-              yield* reconcile(session, true, true);
-              yield* deps.signal({ _tag: "Resynced", localId, sessionId: session.sessionId });
-              break;
-            case "turn.started":
-            case "turn.completed":
-            case "turn.failed":
-            case "turn.cancelled":
-              yield* sendAll(view.turns(yield* mend.turns(session.sessionId), true));
-              break;
-            case "item.delta":
-              yield* sendAll(view.delta(event));
-              break;
-            case "item.upsert":
-            case "item.completed":
-              if (!view.knowsTurn(event.item.turnId))
+      lock
+        .withPermit(
+          Effect.gen(function* () {
+            switch (event.type) {
+              case "resync":
+                yield* reconcile(session, true, true);
+                yield* deps.signal({ _tag: "Resynced", localId, sessionId: session.sessionId });
+                break;
+              case "turn.started":
+              case "turn.completed":
+              case "turn.failed":
+              case "turn.cancelled":
                 yield* sendAll(view.turns(yield* mend.turns(session.sessionId), true));
-              yield* sendAll(view.item(event.item, true));
-              break;
-            case "approval.requested":
-              yield* askFor(event.request);
-              break;
-            case "approval.resolved":
-              yield* answeredElsewhere(event.providerRequestId);
-              break;
-          }
-        }),
-      ).pipe(Effect.andThen(PubSub.publish(nudges, undefined)));
+                break;
+              case "item.delta":
+                yield* sendAll(view.delta(event));
+                break;
+              case "item.upsert":
+              case "item.completed":
+                if (!view.knowsTurn(event.item.turnId))
+                  yield* sendAll(view.turns(yield* mend.turns(session.sessionId), true));
+                yield* sendAll(view.item(event.item, true));
+                break;
+              case "approval.requested":
+                yield* askFor(event.request);
+                break;
+              case "approval.resolved":
+                yield* answeredElsewhere(event.providerRequestId);
+                break;
+            }
+          }),
+        )
+        .pipe(Effect.andThen(PubSub.publish(nudges, undefined)));
 
     const follow = (session: Attached) =>
       Effect.suspend(() =>
-        mend.conversation(session.sessionId).pipe(
-          Stream.runForEach((event) =>
-            onEvent(session, event).pipe(
-              Effect.catch((error) =>
-                Effect.logWarning("mend acp could not read the conversation", error.message),
+        mend
+          .conversation(session.sessionId)
+          .pipe(
+            Stream.runForEach((event) =>
+              onEvent(session, event).pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("mend acp could not read the conversation", error.message),
+                ),
               ),
             ),
           ),
-        ),
       ).pipe(
         Effect.tapError((error) =>
-          Effect.logWarning("mend acp: the conversation stream stopped · following again", error.message),
+          Effect.logWarning(
+            "mend acp: the conversation stream stopped · following again",
+            error.message,
+          ),
         ),
         // The stream ends only when Mend refuses it (signed out, a restart); the session goes on.
         Effect.retry(Schedule.spaced("5 seconds")),
@@ -345,9 +356,15 @@ export const makeBridge = (
                   sessionUpdate: "tool_call_update",
                   toolCallId: entry.toolCallId,
                   status: "completed",
-                  content: [{ type: "content", content: { type: "text", text: "Answered in Mend" } }],
+                  content: [
+                    { type: "content", content: { type: "text", text: "Answered in Mend" } },
+                  ],
                 }
-              : { sessionUpdate: "tool_call_update", toolCallId: entry.toolCallId, status: "in_progress" },
+              : {
+                  sessionUpdate: "tool_call_update",
+                  toolCallId: entry.toolCallId,
+                  status: "in_progress",
+                },
           );
         }
         return Effect.void;
@@ -369,15 +386,23 @@ export const makeBridge = (
           request.kind === "file-change-approval" ||
           request.kind === "tool-permission";
         if (!approval && !singleChoice) {
-          const where = attached === null ? "" : yield* mend.sessionUrl(attached.sessionId).pipe(Effect.orElseSucceed(() => ""));
-          const asking = request.questions?.map((q) => q.question).join(" · ") ?? request.title ?? "a question";
+          const where =
+            attached === null
+              ? ""
+              : yield* mend.sessionUrl(attached.sessionId).pipe(Effect.orElseSucceed(() => ""));
+          const asking =
+            request.questions?.map((q) => q.question).join(" · ") ?? request.title ?? "a question";
           return yield* send({
             sessionUpdate: "agent_message_chunk",
-            content: { type: "text", text: `\n\nThe agent is asking: ${asking}. Answer it in Mend: ${where}\n` },
+            content: {
+              type: "text",
+              text: `\n\nThe agent is asking: ${asking}. Answer it in Mend: ${where}\n`,
+            },
             messageId: `request:${request.id}`,
           });
         }
-        const known = request.providerItemId === null ? null : view.toolCallIdOf(request.providerItemId);
+        const known =
+          request.providerItemId === null ? null : view.toolCallIdOf(request.providerItemId);
         const entry: Asked = {
           providerRequestId: request.providerRequestId,
           toolCallId: known ?? `request:${request.id}`,
@@ -392,7 +417,9 @@ export const makeBridge = (
               kind: "allow_once",
             }))
           : APPROVAL_OPTIONS;
-        const title = singleChoice ? question.question : (request.title ?? "The agent asks to go on");
+        const title = singleChoice
+          ? question.question
+          : (request.title ?? "The agent asks to go on");
         yield* background(
           "asking for an approval",
           Effect.gen(function* () {
@@ -401,7 +428,12 @@ export const makeBridge = (
               toolCall: {
                 toolCallId: entry.toolCallId,
                 title,
-                kind: request.kind === "command-approval" ? "execute" : request.kind === "file-change-approval" ? "edit" : "other",
+                kind:
+                  request.kind === "command-approval"
+                    ? "execute"
+                    : request.kind === "file-change-approval"
+                      ? "edit"
+                      : "other",
                 status: "pending",
                 ...(request.detail === null ? {} : { rawInput: request.detail }),
               },
@@ -418,11 +450,13 @@ export const makeBridge = (
                   ? null
                   : { decision: "cancel" as const };
             if (answer === null) return;
-            yield* mend.respond(AgentRequestId.make(request.id), answer).pipe(
-              Effect.catchTag("MendRefused", (refused) =>
-                Effect.logInfo("mend acp: Mend did not take the answer", refused.message),
-              ),
-            );
+            yield* mend
+              .respond(AgentRequestId.make(request.id), answer)
+              .pipe(
+                Effect.catchTag("MendRefused", (refused) =>
+                  Effect.logInfo("mend acp: Mend did not take the answer", refused.message),
+                ),
+              );
           }),
         );
       });
@@ -527,9 +561,7 @@ export const makeBridge = (
         yield* startStep(`Starting ${session.harness} in the session's workspace · ${sessionUrl}`);
         yield* ensureFollowing(session);
         return yield* sendTurn(session, prompt, text);
-      }).pipe(
-        Effect.tapError((error) => closeStartTool(prompt, "failed", error.message)),
-      );
+      }).pipe(Effect.tapError((error) => closeStartTool(prompt, "failed", error.message)));
 
     /** Read the turn until it ends; the stream's word reads it at once, a quiet one every 5 s. */
     const waitTurn = (session: Attached, prompt: Active, turnId: AgentTurnId) =>
@@ -551,9 +583,12 @@ export const makeBridge = (
       Effect.gen(function* () {
         const session = attached;
         const turnId =
-          session === null ? yield* startSession(prompt, text) : yield* sendTurn(session, prompt, text);
+          session === null
+            ? yield* startSession(prompt, text)
+            : yield* sendTurn(session, prompt, text);
         const current = attached;
-        if (current === null) return yield* new RpcFailure({ code: RpcCode.internalError, message: "No session" });
+        if (current === null)
+          return yield* new RpcFailure({ code: RpcCode.internalError, message: "No session" });
         yield* ensureFollowing(current);
         // A cancel that came before the turn had an id interrupts it now.
         if (prompt.cancelRequested) {
@@ -583,12 +618,16 @@ export const makeBridge = (
         if (prompt.turnId !== null)
           yield* mend.interruptTurn(prompt.turnId).pipe(
             Effect.timeout(INTERRUPT_WITHIN),
-            Effect.catch((error) => Effect.logWarning("mend acp: the interrupt was not confirmed", error)),
+            Effect.catch((error) =>
+              Effect.logWarning("mend acp: the interrupt was not confirmed", error),
+            ),
           );
         return "cancelled" as const;
       });
 
-    const prompt = Effect.fn("SessionBridge.prompt")(function* (blocks: ReadonlyArray<PromptBlock>) {
+    const prompt = Effect.fn("SessionBridge.prompt")(function* (
+      blocks: ReadonlyArray<PromptBlock>,
+    ) {
       if (active !== null)
         return yield* new RpcFailure({
           code: RpcCode.invalidRequest,
@@ -619,7 +658,9 @@ export const makeBridge = (
     });
 
     const cancel = Effect.suspend(() =>
-      active === null ? Effect.void : Deferred.succeed(active.cancelled, undefined).pipe(Effect.asVoid),
+      active === null
+        ? Effect.void
+        : Deferred.succeed(active.cancelled, undefined).pipe(Effect.asVoid),
     );
 
     // ─── Options and attaching ─────────────────────────────────────────────────
@@ -640,7 +681,10 @@ export const makeBridge = (
       };
     });
 
-    const setConfig = Effect.fn("SessionBridge.setConfig")(function* (configId: string, value: string) {
+    const setConfig = Effect.fn("SessionBridge.setConfig")(function* (
+      configId: string,
+      value: string,
+    ) {
       const catalog = yield* deps.catalogOf(harness());
       const next = withConfigValue(choice, configId, value, catalog);
       if (typeof next === "string") return yield* invalidParams(next);
@@ -667,7 +711,8 @@ export const makeBridge = (
         worktreeId: session.worktreeId,
         harness: session.harness,
       };
-      if (attached === null || attached.sessionId !== target.sessionId) yield* attachTo(target, how);
+      if (attached === null || attached.sessionId !== target.sessionId)
+        yield* attachTo(target, how);
       // Replayed, or taken as the tool has it, before the answer: the stream follows from here.
       yield* lock.withPermit(reconcile(target, replay, false)).pipe(Effect.mapError(rpcOf));
       yield* ensureFollowing(target);
@@ -675,4 +720,3 @@ export const makeBridge = (
 
     return { localId, cwd, state, prompt, cancel, setConfig, attach };
   });
-

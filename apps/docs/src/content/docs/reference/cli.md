@@ -733,6 +733,25 @@ is refused before it is sent, with its size. A connection that ends without an a
 502, 503 or 504, sends the same bundle again, twice at most. A server older than handoffs is named
 with its version, and nothing is created. Read [Hand off local work](/guides/hand-off-local-work/).
 
+## ACP command
+
+```text
+mend acp [--with <harness>] [--project <name>] [--client <name>] [--no-mirror]
+mend acp sessions [--thread <id>] [--json]
+```
+
+`mend acp` is an agent for tools that speak the Agent Client Protocol (bb, Paseo, Zed): the tool
+starts it and exchanges JSON-RPC with it on stdin and stdout, and nothing but ACP messages reach
+stdout. A thread's first prompt hands the tool's folder off into a new session, as `mend handoff`
+does, starts the agent (`--with`, default `claude`) in conversation mode and sends the prompt as its
+first turn; later prompts are turns of their own. Closing stdin, or `SIGTERM`, ends the command and
+never stops the session. `--login` signs in as `mend login` does and exits, for a tool's terminal
+sign-in. `--no-mirror` is accepted and keeps the tool's folder as it is.
+
+`mend acp sessions` lists the ACP sessions this machine opened, from
+`$XDG_STATE_HOME/mend/acp/sessions/`: the local id, the Mend session, the tool, the tool's thread
+and the folder. Read [bb, Paseo and Zed](/integrations/acp/).
+
 ## Import from T3 Code
 
 ```text

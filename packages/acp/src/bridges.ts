@@ -55,7 +55,9 @@ const make: Effect.Effect<
   const registry = yield* Registry;
   const scope = yield* Effect.scope;
   const signals = yield* PubSub.unbounded<BridgeSignal>();
-  const catalogs = yield* Ref.make<Option.Option<ReadonlyArray<HarnessModelCatalog>>>(Option.none());
+  const catalogs = yield* Ref.make<Option.Option<ReadonlyArray<HarnessModelCatalog>>>(
+    Option.none(),
+  );
   const bridges = new Map<string, SessionBridge>();
 
   const server = login.read.pipe(
@@ -116,7 +118,12 @@ const make: Effect.Effect<
         return bridge;
       }
     }
-    return yield* bridgeFor(`${LOCAL_PREFIX}${crypto.randomUUID()}`, cwd, settings.harness, createdAt);
+    return yield* bridgeFor(
+      `${LOCAL_PREFIX}${crypto.randomUUID()}`,
+      cwd,
+      settings.harness,
+      createdAt,
+    );
   });
 
   const open = Effect.fn("Bridges.open")(function* (
@@ -129,7 +136,8 @@ const make: Effect.Effect<
       : Option.none();
     if (sessionId.startsWith(LOCAL_PREFIX) && (Option.isNone(row) || row.value.sessionId === null))
       return yield* unknownSession(sessionId);
-    const mendSession = Option.isSome(row) && row.value.sessionId !== null ? row.value.sessionId : sessionId;
+    const mendSession =
+      Option.isSome(row) && row.value.sessionId !== null ? row.value.sessionId : sessionId;
     const bridge = yield* bridgeFor(
       sessionId,
       cwd,
@@ -154,12 +162,20 @@ const make: Effect.Effect<
       );
       return rows
         .filter((row) => row.server === here && row.sessionId !== null)
-        .map((row): SessionInfo => ({ sessionId: row.localId, cwd: row.cwd, updatedAt: row.updatedAt }));
+        .map(
+          (row): SessionInfo => ({
+            sessionId: row.localId,
+            cwd: row.cwd,
+            updatedAt: row.updatedAt,
+          }),
+        );
     }
     // A folder that is no adopted project's checkout has no sessions to import.
     const where = yield* folder.projectOf(cwd).pipe(Effect.option);
     if (Option.isNone(where)) return [];
-    const sessions = yield* mend.projectSessions(where.value.project.id).pipe(Effect.mapError(rpcOf));
+    const sessions = yield* mend
+      .projectSessions(where.value.project.id)
+      .pipe(Effect.mapError(rpcOf));
     return sessions
       .filter((session) => session.mode === "conversation")
       .map(
@@ -217,7 +233,8 @@ export class Bridges extends Context.Service<
     never,
     AcpLogin | AcpSettings | Stdio | HttpClient.HttpClient | FileSystem.FileSystem | Path.Path
   > = Bridges.layerNoDeps.pipe(
-    Layer.provide(Layer.mergeAll(FolderHandoff.layer, Registry.layer, MendApi.layer, AcpWire.layer)),
+    Layer.provide(
+      Layer.mergeAll(FolderHandoff.layer, Registry.layer, MendApi.layer, AcpWire.layer),
+    ),
   );
 }
-

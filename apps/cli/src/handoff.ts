@@ -31,13 +31,13 @@ import {
   type Refused,
   scratchParentIssue,
 } from "@mend/local-git/handoff";
-import { Schema } from "effect";
-
 import {
   checkoutProjectOf,
   normalizeProjectName,
   normalizeRemoteUrl,
 } from "@mend/local-git/project-match";
+import { Schema } from "effect";
+
 import { failureWords, noteRefusal } from "./failure-words.ts";
 import { type Download, type Downloaded, formatBytes } from "./landing.ts";
 import { startingLineOf } from "./launch-follow.ts";

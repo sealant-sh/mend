@@ -1,10 +1,6 @@
 import { describe, expect, it } from "vitest";
 
-import {
-  checkoutProjectOf,
-  matchProjectByCwd,
-  normalizeRemoteUrl,
-} from "../src/project-match.ts";
+import { checkoutProjectOf, matchProjectByCwd, normalizeRemoteUrl } from "../src/project-match.ts";
 
 describe("normalizeRemoteUrl", () => {
   it("reduces every spelling of a remote to host/owner/name", () => {

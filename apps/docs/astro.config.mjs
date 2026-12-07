@@ -94,6 +94,7 @@ export default defineConfig({
             { label: "Slack", slug: "integrations/slack" },
             { label: "Executor", slug: "integrations/executor" },
             { label: "t3code", slug: "integrations/t3code" },
+            { label: "bb, Paseo and Zed", slug: "integrations/acp" },
           ],
         },
         {

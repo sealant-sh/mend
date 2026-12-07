@@ -59,17 +59,17 @@ already speaks ACP from the other side; Mend takes no ACP library.
 
 **What it answers.**
 
-| Method                      | What `mend acp` does                                                                                                      |
-| --------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
-| `initialize`                | Version 1. `loadSession`, `sessionCapabilities.list` and `.resume`, embedded context in prompts. No images, no MCP.       |
-| `authenticate`              | Reads the login again and checks it against the server.                                                                   |
-| `session/new`               | Checks the login and that `cwd` is a checkout of an adopted project. Creates nothing yet. Returns a local session id.     |
-| `session/prompt`            | The first one creates the Mend session and starts its agent on the prompt. Later ones send a turn. Resolves when it ends. |
-| `session/cancel`            | Interrupts the turn.                                                                                                      |
-| `session/load`              | Replays the session's conversation as updates, then follows it.                                                           |
-| `session/resume`            | Follows the session without replaying.                                                                                    |
-| `session/list`              | With `cwd`: the conversation sessions of that folder's project. Without: the sessions this machine has opened.            |
-| `session/set_config_option` | Model, effort and mode (`default` or `plan`) for the next turn. `session/set_model` and `session/set_mode` do the same.   |
+| Method                      | What `mend acp` does                                                                                                                                                                             |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `initialize`                | Version 1. `loadSession`, `sessionCapabilities.list` and `.resume`, embedded context in prompts. No images, no MCP.                                                                              |
+| `authenticate`              | Reads the login again and checks it against the server.                                                                                                                                          |
+| `session/new`               | Checks the login. Creates nothing yet. Returns a local session id, or the one of the session this thread already has in this folder.                                                             |
+| `session/prompt`            | The first one creates the Mend session and starts its agent on the prompt. Later ones send a turn. Resolves when it ends.                                                                        |
+| `session/cancel`            | Interrupts the turn.                                                                                                                                                                             |
+| `session/load`              | Replays the session's conversation as updates, then follows it.                                                                                                                                  |
+| `session/resume`            | Follows the session without replaying.                                                                                                                                                           |
+| `session/list`              | With `cwd`: the conversation sessions of that folder's project. Without: the sessions this machine has opened.                                                                                   |
+| `session/set_config_option` | Model, effort, mode (`default` or `plan`) and Ask before acting (`approvals`, off by default) for the next turn, the first one included. `session/set_model` and `session/set_mode` do the same. |
 
 It never calls the tool's `fs/*` or `terminal/*` methods, and it ignores the MCP servers the tool
 passes: they would run on the person's machine. A session uses the MCP servers Mend already gives it
@@ -77,49 +77,55 @@ passes: they would run on the person's machine. A session uses the MCP servers M
 
 **Signing in.** `initialize` offers one method, `mend-login`, described as "Run `mend login` in a
 terminal", with the terminal-auth hint for tools that can run it. Until the login works,
-`session/new`, `session/load` and `session/list` fail with ACP's `auth_required` error.
+`session/new`, `session/load`, `session/resume` and `session/list` fail with ACP's `auth_required`
+error, whose message starts "Authentication required" as bb looks for.
 
 **Starting a session.** Tools create ACP sessions freely, some only to read options, so
 `session/new` creates nothing on the server. The first `session/prompt` does what `mend handoff`
 does: it copies the folder's branch, with its uncommitted and untracked files, into a new session
-(`POST /projects/:id/handoffs`, held), then starts the agent in conversation mode on the prompt
-(`POST /sessions/:id/launch` with `mode: "protocol"`). The checkout's index and refs are not
-touched. While the workspace starts, one tool call titled "Starting the Mend session" shows the
+(`POST /projects/:id/handoffs`, held), then starts the agent in conversation mode with no prompt
+(`POST /sessions/:id/launch` with `mode: "protocol"`) and sends the prompt as its first turn, the
+way every later prompt is sent, so that turn carries the model, thinking, mode and Ask before acting
+the person chose: a first prompt in plan mode runs in plan mode. The checkout's index and refs are
+not touched. While the workspace starts, one tool call titled "Starting the Mend session" shows the
 steps. A folder that is not a checkout of an adopted project fails the prompt with the command that
 fixes it.
 
-**The registry.** `$XDG_STATE_HOME/mend/acp/sessions.json` holds one row per ACP session: its local
-id, the Mend session and worktree once they exist, the server, the folder, and the tool's own thread
-id when the tool passes one (`BB_THREAD_ID`, `PASEO_AGENT_ID`). Two uses:
+**The registry.** `$XDG_STATE_HOME/mend/acp/sessions/` holds one file per ACP session, each written
+whole (a temporary file renamed over it), so several `mend acp` processes write at once with no lock
+to wait on or leave behind. A row holds the session's local id, the Mend session and worktree once
+they exist, the server, the folder, and the tool's own thread id when the tool passes one
+(`BB_THREAD_ID`, `PASEO_AGENT_ID`). Two uses:
 
 - bb starts a new ACP session when a resume fails. A `session/new` from a thread that already has a
   Mend session in the same folder joins that session; it never hands the folder off twice.
 - `mend acp sessions --json` answers "which Mend session is this thread?" for the plugins.
 
-**A turn.** Each later prompt is `POST /sessions/:id/messages` with `queue: true`, so it is always a
-turn of its own and never steers someone else's, and with a `clientMessageId` minted per request, so
-a retry cannot send it twice. The prompt resolves with `end_turn` when the turn completes and
+**A turn.** Each prompt is `POST /sessions/:id/messages` with `queue: true`, so it is always a turn
+of its own and never steers someone else's, and with a `clientMessageId` minted per request, so a
+retry cannot send it twice. The prompt resolves with `end_turn` when the turn completes and
 `cancelled` when it was interrupted or cancelled; a failed turn is a JSON-RPC error carrying Mend's
 words for the failure. Text blocks are sent as they are. A file the tool attaches is sent as its
 path relative to the folder, with its text when the tool embedded it.
 
 **What streams back.** `mend acp` follows `GET /api/sessions/:id/stream` and resumes it by cursor;
-on `resync` it reads the items again. Each item becomes one ACP update, keyed by its
-`providerItemId`:
+on `resync` it reads the items again. Each item becomes one ACP update, keyed by Mend's id for the
+item, which stays one across the agent's restarts (a delta names its item by `providerItemId`):
 
 | Mend item                          | ACP update                                                                |
 | ---------------------------------- | ------------------------------------------------------------------------- |
 | `assistant-message`, by delta      | `agent_message_chunk`                                                     |
 | `reasoning`, by delta              | `agent_thought_chunk`                                                     |
-| `user-message` from another client | `user_message_chunk`                                                      |
-| `plan`                             | `plan`                                                                    |
+| a turn another client sent         | its words as `user_message_chunk`                                         |
+| `plan`                             | `plan`; a proposed plan, which is prose, as `agent_message_chunk`         |
 | `command-execution`                | `tool_call`, kind `execute`, the command as title, its output as text     |
 | `file-change`                      | `tool_call`, kind `edit`, the path as a location, a `diff`                |
 | `tool-call`, `web-search`, `task`  | `tool_call`, kind `read`, `search`, `fetch` or `other` by the tool's name |
 | `page`, `proof`, `screen`, `other` | `tool_call`, kind `other`, with a link to the session                     |
 | `error`                            | `agent_message_chunk` with the error's words                              |
 
-Paths inside the session's working directory are rewritten to the same path under the tool's folder.
+Paths inside the session's working directory (`/workspace/repo`), or relative to it, are rewritten
+to the same path under the tool's folder; any other path is left as it is.
 
 An edit's `diff` comes from what Mend recorded. Claude records the tool's input: `old_string` and
 `new_string` for an edit, `content` for a write. Codex records the app-server item, whose `changes`
@@ -129,17 +135,20 @@ unified diff as text when that is all there is. The same facts also go in `rawIn
 input and ignores the content.
 
 A turn someone starts from the phone or Slack streams to the tool as it happens. ACP version 1 does
-not say whether a tool must show updates that arrive outside a prompt, so the first build checks bb
-and Paseo; a tool that drops them still gets the whole conversation on the next `session/load`.
+not say whether a tool must show updates that arrive outside a prompt. bb shows them once the thread
+has had a prompt of its own, as a turn the agent started that ends after 5 seconds of quiet, and
+drops what arrives before; Paseo shows them as they come, without a turn status. A tool that drops
+them still gets the whole conversation on the next `session/load`.
 
-**Approvals.** A pending `command-approval`, `file-change-approval` or `tool-permission` request
-becomes `session/request_permission` on that item's tool call, with `accept` as allow once,
-`accept-for-session` as allow always and `decline` as reject once. The answer goes to
-`POST /requests/:id/respond`; the tool's `cancelled` outcome sends `cancel`. A request someone
-answered elsewhere first is closed with a tool call update, and a late answer from the tool is
-dropped. A `user-input` request with one single-choice question is shown the same way, its choices
-as the options. Any other question is shown as a message with a link to the session, where it can be
-answered.
+**Approvals.** The agent asks only when Ask before acting is on: Mend's conversations run without
+asking by default, since a workspace is isolated. A pending `command-approval`,
+`file-change-approval` or `tool-permission` request becomes `session/request_permission` on that
+item's tool call, with `accept` as allow once, `accept-for-session` as allow always and `decline` as
+reject once. The answer goes to `POST /requests/:id/respond`; the tool's `cancelled` outcome sends
+`cancel`. A request someone answered elsewhere first is closed with a tool call update, and a late
+answer from the tool is dropped. A `user-input` request with one single-choice question is shown the
+same way, its choices as the options. Any other question is shown as a message with a link to the
+session, where it can be answered.
 
 **Stop.** `session/cancel` interrupts the turn this prompt started (`POST /turns/:id/interrupt`) and
 resolves the prompt as `cancelled` once Mend accepts the interrupt, within 3 seconds: bb kills the

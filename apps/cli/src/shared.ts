@@ -435,7 +435,6 @@ export const gitTopLevel = (cwd: string): string | null => {
   return result.status === 0 ? result.stdout.trim() : null;
 };
 
-
 /**
  * One kitty-keyboard-protocol key report (`CSI code[:alt...] ; mods[:event] [; text] u`),
  * as the terminal sends it once the inner TUI pushed the protocol. `mods` is

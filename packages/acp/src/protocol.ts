@@ -92,7 +92,12 @@ const decodeRpcError = Schema.decodeUnknownOption(RpcErrorWire);
 
 /** One message a client sent, classified. */
 export type Incoming =
-  | { readonly _tag: "Request"; readonly id: RpcId; readonly method: string; readonly params: unknown }
+  | {
+      readonly _tag: "Request";
+      readonly id: RpcId;
+      readonly method: string;
+      readonly params: unknown;
+    }
   | { readonly _tag: "Notification"; readonly method: string; readonly params: unknown }
   | {
       readonly _tag: "Response";
@@ -118,7 +123,11 @@ export const incomingOf = (line: string): Incoming => {
     } catch {
       parses = false;
     }
-    return { _tag: "Malformed", id: null, code: parses ? RpcCode.invalidRequest : RpcCode.parseError };
+    return {
+      _tag: "Malformed",
+      id: null,
+      code: parses ? RpcCode.invalidRequest : RpcCode.parseError,
+    };
   }
   const envelope = decoded.value;
   const id = isRpcId(envelope.id) ? envelope.id : null;
@@ -153,7 +162,10 @@ export const SessionRefParams = Schema.Struct({ sessionId: Schema.String });
 export const AttachParams = Schema.Struct({ sessionId: Schema.String, cwd: Schema.String });
 export type AttachParams = typeof AttachParams.Type;
 
-export const ListParams = Schema.Struct({ cwd: loose(Schema.String), cursor: loose(Schema.String) });
+export const ListParams = Schema.Struct({
+  cwd: loose(Schema.String),
+  cursor: loose(Schema.String),
+});
 
 export const AuthenticateParams = Schema.Struct({ methodId: Schema.String });
 

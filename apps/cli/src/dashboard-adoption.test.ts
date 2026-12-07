@@ -3,9 +3,9 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
+import { matchProjectByCwd } from "@mend/local-git/project-match";
 import { describe, expect, it } from "vitest";
 
-import { matchProjectByCwd } from "@mend/local-git/project-match";
 import {
   configuredGitAuth,
   deriveAdoptOffer,

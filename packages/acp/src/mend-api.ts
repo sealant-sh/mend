@@ -140,7 +140,9 @@ export interface MendApiShape {
     after: number,
     limit: number,
   ) => Effect.Effect<ReadonlyArray<AgentItem>, MendError>;
-  readonly requests: (sessionId: SessionId) => Effect.Effect<ReadonlyArray<AgentRequest>, MendError>;
+  readonly requests: (
+    sessionId: SessionId,
+  ) => Effect.Effect<ReadonlyArray<AgentRequest>, MendError>;
   readonly respond: (
     requestId: AgentRequestId,
     answer: RespondAgentRequest,
@@ -163,7 +165,9 @@ const isTagged = (value: unknown): value is { readonly _tag: string } =>
   Predicate.hasProperty(value, "_tag") && Predicate.isString(value._tag);
 
 const messageOf = (value: unknown): string | null =>
-  Predicate.hasProperty(value, "message") && Predicate.isString(value.message) && value.message !== ""
+  Predicate.hasProperty(value, "message") &&
+  Predicate.isString(value.message) &&
+  value.message !== ""
     ? value.message
     : null;
 
@@ -177,16 +181,28 @@ const statusOf = (value: unknown): number | null => {
 
 /** One typed call's failure as one of `MendError`. */
 const failureOf =
-  (operation: string) =>
+  (operation: string, server: string) =>
   (error: unknown): MendError => {
     if (!isTagged(error))
-      return new MendUnreachable({ operation, message: `${operation}: no answer`, cause: error });
-    if (error._tag === "Unauthorized" || statusOf(error) === 401)
-      return new MendAuthRequired({ message: messageOf(error) ?? "Mend did not accept this login" });
-    if (error._tag === "HttpClientError" || error._tag === "SchemaError")
       return new MendUnreachable({
         operation,
-        message: `${operation}: ${messageOf(error) ?? error._tag}`,
+        message: `Mend at ${server} did not answer`,
+        cause: error,
+      });
+    if (error._tag === "Unauthorized" || statusOf(error) === 401)
+      return new MendAuthRequired({
+        message: messageOf(error) ?? "Mend did not accept this login",
+      });
+    if (error._tag === "HttpClientError")
+      return new MendUnreachable({
+        operation,
+        message: `Mend at ${server} did not answer · is the server up, and is MEND_URL or mend login pointing at it?`,
+        cause: error,
+      });
+    if (error._tag === "SchemaError")
+      return new MendUnreachable({
+        operation,
+        message: `Mend at ${server} answered ${operation} in a shape this mend cannot read · update mend`,
         cause: error,
       });
     return new MendRefused({
@@ -200,189 +216,199 @@ const baseUrlOf = (login: MendLogin): string => login.url.replace(/\/+$/, "");
 
 const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient> = Effect.gen(
   function* () {
-  const acpLogin = yield* AcpLogin;
-  const http = yield* HttpClient.HttpClient;
-  const current = yield* Ref.make<Option.Option<{ login: MendLogin; client: MendApiClient }>>(
-    Option.none(),
-  );
-
-  const signIn = (login: MendLogin) =>
-    makeMendApiClient({
-      baseUrl: `${baseUrlOf(login)}/api`,
-      transformClient: (client) =>
-        login.token === null
-          ? client
-          : HttpClient.mapRequest(
-              client,
-              HttpClientRequest.bearerToken(Redacted.value(login.token)),
-            ),
-    }).pipe(
-      Effect.provideService(HttpClient.HttpClient, http),
-      Effect.tap((client) => Ref.set(current, Option.some({ login, client }))),
-      Effect.map((client) => ({ login, client })),
+    const acpLogin = yield* AcpLogin;
+    const http = yield* HttpClient.HttpClient;
+    const current = yield* Ref.make<Option.Option<{ login: MendLogin; client: MendApiClient }>>(
+      Option.none(),
     );
 
-  const reloadLogin = Effect.fn("MendApi.reloadLogin")(function* () {
-    const login = yield* acpLogin.read.pipe(
-      Effect.mapError((error) => new MendAuthRequired({ message: error.message })),
+    const signIn = (login: MendLogin) =>
+      makeMendApiClient({
+        // The contract's paths begin with /api.
+        baseUrl: baseUrlOf(login),
+        transformClient: (client) =>
+          login.token === null
+            ? client
+            : HttpClient.mapRequest(
+                client,
+                HttpClientRequest.bearerToken(Redacted.value(login.token)),
+              ),
+      }).pipe(
+        Effect.provideService(HttpClient.HttpClient, http),
+        Effect.tap((client) => Ref.set(current, Option.some({ login, client }))),
+        Effect.map((client) => ({ login, client })),
+      );
+
+    const reloadLogin = Effect.fn("MendApi.reloadLogin")(function* () {
+      const login = yield* acpLogin.read.pipe(
+        Effect.mapError((error) => new MendAuthRequired({ message: error.message })),
+      );
+      return yield* signIn(login);
+    });
+
+    const signedIn = Effect.flatMap(Ref.get(current), (held) =>
+      Option.isSome(held) ? Effect.succeed(held.value) : reloadLogin(),
     );
-    return yield* signIn(login);
-  });
 
-  const signedIn = Effect.flatMap(Ref.get(current), (held) =>
-    Option.isSome(held) ? Effect.succeed(held.value) : reloadLogin(),
-  );
-
-  /** One typed call, its failure as `MendError`. */
-  const call = <A>(
-    operation: string,
-    run: (client: MendApiClient) => Effect.Effect<A, unknown>,
-  ): Effect.Effect<A, MendError> =>
-    signedIn.pipe(
-      Effect.flatMap(({ client }) => run(client)),
-      Effect.mapError((error) =>
-        error instanceof MendAuthRequired ? error : failureOf(operation)(error),
-      ),
-    );
-
-  const sessionUrl = (sessionId: SessionId) =>
-    signedIn.pipe(Effect.map(({ login }) => `${baseUrlOf(login)}/sessions/${sessionId}`));
-
-  const conversation = (sessionId: SessionId) =>
-    Stream.unwrap(
+    /** One typed call, its failure as `MendError`. */
+    const call = <A>(
+      operation: string,
+      run: (client: MendApiClient) => Effect.Effect<A, unknown>,
+    ): Effect.Effect<A, MendError> =>
       signedIn.pipe(
-        Effect.map(({ login }) =>
-          sseStream({
-            url: `${baseUrlOf(login)}/api/sessions/${encodeURIComponent(sessionId)}/stream`,
-            schema: ConversationEvent,
-            headers:
-              login.token === null
-                ? {}
-                : { authorization: `Bearer ${Redacted.value(login.token)}` },
-            idleTimeout: STREAM_IDLE,
-            connect: (request) =>
-              http.execute(HttpClientRequest.get(request.url).pipe(
-                HttpClientRequest.setHeaders(request.headers),
-              )).pipe(
-                Effect.map(
-                  (response): SseOpened => ({
-                    status: response.status,
-                    body: response.stream.pipe(
-                      Stream.mapError((cause) => new SseConnectionError({ cause })),
+        Effect.flatMap(({ client, login }) =>
+          run(client).pipe(Effect.mapError(failureOf(operation, baseUrlOf(login)))),
+        ),
+      );
+
+    const sessionUrl = (sessionId: SessionId) =>
+      signedIn.pipe(Effect.map(({ login }) => `${baseUrlOf(login)}/sessions/${sessionId}`));
+
+    const conversation = (sessionId: SessionId) =>
+      Stream.unwrap(
+        signedIn.pipe(
+          Effect.map(({ login }) =>
+            sseStream({
+              url: `${baseUrlOf(login)}/api/sessions/${encodeURIComponent(sessionId)}/stream`,
+              schema: ConversationEvent,
+              headers:
+                login.token === null
+                  ? {}
+                  : { authorization: `Bearer ${Redacted.value(login.token)}` },
+              idleTimeout: STREAM_IDLE,
+              connect: (request) =>
+                http
+                  .execute(
+                    HttpClientRequest.get(request.url).pipe(
+                      HttpClientRequest.setHeaders(request.headers),
                     ),
+                  )
+                  .pipe(
+                    Effect.map(
+                      (response): SseOpened => ({
+                        status: response.status,
+                        body: response.stream.pipe(
+                          Stream.mapError((cause) => new SseConnectionError({ cause })),
+                        ),
+                      }),
+                    ),
+                    Effect.mapError((cause) => new SseConnectionError({ cause })),
+                  ),
+            }),
+          ),
+        ),
+      ).pipe(
+        Stream.map((message) => message.data),
+        Stream.mapError((error) =>
+          error instanceof MendAuthRequired
+            ? error
+            : error._tag === "SseRefusedError" && error.status === 401
+              ? new MendAuthRequired({ message: "Mend did not accept this login" })
+              : error._tag === "SseRefusedError"
+                ? new MendRefused({
+                    operation: "conversation stream",
+                    tag: null,
+                    message: `Mend refused the conversation stream (${error.status})`,
+                  })
+                : new MendRefused({
+                    operation: "conversation stream",
+                    tag: null,
+                    message: "The conversation stream sent a frame too large to read",
+                  }),
+        ),
+      );
+
+    return {
+      reloadLogin: reloadLogin().pipe(Effect.asVoid),
+      sessionUrl,
+      projects: call("projects", (client) => client.projects.list()),
+      projectSessions: (projectId) =>
+        call("project detail", (client) =>
+          client.projects.detail({ params: { id: projectId }, query: {} }),
+        ).pipe(Effect.map((detail) => detail.sessions.map(sessionFactsOf))),
+      handoffTerms: (projectId) =>
+        call("handoff terms", (client) => client.handoffs.terms({ params: { id: projectId } })),
+      handOff: (projectId, harness, bundle) =>
+        call("handoff", (client) =>
+          client.handoffs.receive({
+            params: { id: projectId },
+            query: { harness, hold: "true" },
+            payload: bundle,
+          }),
+        ).pipe(
+          Effect.map(
+            (received: HandoffReceived): HandoffFacts => ({
+              sessionId: received.session.id,
+              worktreeId: received.worktree.id,
+              worktreeName: received.worktree.name,
+              replayed: received.replayed,
+            }),
+          ),
+        ),
+      launchConversation: (sessionId, launch) =>
+        call("launch", (client) =>
+          client.sessions.launch({
+            params: { id: sessionId },
+            payload: new LaunchRequest({
+              mode: "protocol",
+              ...(launch.model === null ? {} : { model: launch.model }),
+              ...(launch.effort === null ? {} : { effort: launch.effort }),
+              ...(launch.permissionMode === undefined
+                ? {}
+                : { permissionMode: launch.permissionMode }),
+            }),
+          }),
+        ).pipe(Effect.asVoid),
+      session: (sessionId) =>
+        call("session", (client) =>
+          client.sessions.detail({ params: { id: sessionId }, query: { resources: "omit" } }),
+        ).pipe(Effect.map((detail) => sessionFactsOf(detail.session))),
+      sendTurn: (sessionId, message) =>
+        call("message", (client) =>
+          client.sessions.sendMessage({ params: { id: sessionId }, payload: message }),
+        ).pipe(
+          Effect.flatMap((result: SessionMessageResult) =>
+            result._tag === "Turn"
+              ? Effect.succeed(result.turn)
+              : Effect.fail(
+                  new MendRefused({
+                    operation: "message",
+                    tag: "Steer",
+                    message: result.explanation,
                   }),
                 ),
-                Effect.mapError((cause) => new SseConnectionError({ cause })),
-              ),
+          ),
+        ),
+      interruptTurn: (turnId) =>
+        call("interrupt", (client) => client.sessions.interruptTurn({ params: { id: turnId } })),
+      turns: (sessionId) =>
+        call("turns", (client) => client.sessions.listTurns({ params: { id: sessionId } })),
+      items: (sessionId, after, limit) =>
+        call("items", (client) =>
+          client.sessions.listItems({
+            params: { id: sessionId },
+            query: { after: String(after), limit: String(limit) },
           }),
         ),
-      ),
-    ).pipe(
-      Stream.map((message) => message.data),
-      Stream.mapError((error) =>
-        error instanceof MendAuthRequired
-          ? error
-          : error._tag === "SseRefusedError" && error.status === 401
-            ? new MendAuthRequired({ message: "Mend did not accept this login" })
-            : error._tag === "SseRefusedError"
-              ? new MendRefused({
-                  operation: "conversation stream",
-                  tag: null,
-                  message: `Mend refused the conversation stream (${error.status})`,
-                })
-              : new MendRefused({
-                  operation: "conversation stream",
-                  tag: null,
-                  message: "The conversation stream sent a frame too large to read",
-                }),
-      ),
-    );
-
-  return {
-    reloadLogin: reloadLogin().pipe(Effect.asVoid),
-    sessionUrl,
-    projects: call("projects", (client) => client.projects.list()),
-    projectSessions: (projectId) =>
-      call("project detail", (client) =>
-        client.projects.detail({ params: { id: projectId }, query: {} }),
-      ).pipe(Effect.map((detail) => detail.sessions.map(sessionFactsOf))),
-    handoffTerms: (projectId) =>
-      call("handoff terms", (client) => client.handoffs.terms({ params: { id: projectId } })),
-    handOff: (projectId, harness, bundle) =>
-      call("handoff", (client) =>
-        client.handoffs.receive({
-          params: { id: projectId },
-          query: { harness, hold: "true" },
-          payload: bundle,
-        }),
-      ).pipe(
-        Effect.map(
-          (received: HandoffReceived): HandoffFacts => ({
-            sessionId: received.session.id,
-            worktreeId: received.worktree.id,
-            worktreeName: received.worktree.name,
-            replayed: received.replayed,
-          }),
+      requests: (sessionId) =>
+        call("requests", (client) =>
+          client.sessions.listAgentRequests({ params: { id: sessionId }, query: {} }),
         ),
-      ),
-    launchConversation: (sessionId, launch) =>
-      call("launch", (client) =>
-        client.sessions.launch({
-          params: { id: sessionId },
-          payload: new LaunchRequest({
-            mode: "protocol",
-            ...(launch.model === null ? {} : { model: launch.model }),
-            ...(launch.effort === null ? {} : { effort: launch.effort }),
-            ...(launch.permissionMode === undefined ? {} : { permissionMode: launch.permissionMode }),
-          }),
-        }),
-      ).pipe(Effect.asVoid),
-    session: (sessionId) =>
-      call("session", (client) =>
-        client.sessions.detail({ params: { id: sessionId }, query: { resources: "omit" } }),
-      ).pipe(Effect.map((detail) => sessionFactsOf(detail.session))),
-    sendTurn: (sessionId, message) =>
-      call("message", (client) =>
-        client.sessions.sendMessage({ params: { id: sessionId }, payload: message }),
-      ).pipe(
-        Effect.flatMap((result: SessionMessageResult) =>
-          result._tag === "Turn"
-            ? Effect.succeed(result.turn)
-            : Effect.fail(
-                new MendRefused({ operation: "message", tag: "Steer", message: result.explanation }),
-              ),
+      respond: (requestId, answer) =>
+        call("respond", (client) =>
+          "decision" in answer
+            ? client.sessions.respondAgentRequest({
+                params: { id: requestId },
+                payload: { decision: answer.decision },
+              })
+            : client.sessions.respondAgentRequest({
+                params: { id: requestId },
+                payload: { answers: answer.answers },
+              }),
         ),
-      ),
-    interruptTurn: (turnId) =>
-      call("interrupt", (client) => client.sessions.interruptTurn({ params: { id: turnId } })),
-    turns: (sessionId) =>
-      call("turns", (client) => client.sessions.listTurns({ params: { id: sessionId } })),
-    items: (sessionId, after, limit) =>
-      call("items", (client) =>
-        client.sessions.listItems({
-          params: { id: sessionId },
-          query: { after: String(after), limit: String(limit) },
-        }),
-      ),
-    requests: (sessionId) =>
-      call("requests", (client) =>
-        client.sessions.listAgentRequests({ params: { id: sessionId }, query: {} }),
-      ),
-    respond: (requestId, answer) =>
-      call("respond", (client) =>
-        "decision" in answer
-          ? client.sessions.respondAgentRequest({
-              params: { id: requestId },
-              payload: { decision: answer.decision },
-            })
-          : client.sessions.respondAgentRequest({
-              params: { id: requestId },
-              payload: { answers: answer.answers },
-            }),
-      ),
-    models: call("models", (client) => client.harnessModels.list()),
-    conversation,
-  } satisfies MendApiShape;
+      models: call("models", (client) => client.harnessModels.list()),
+      conversation,
+    } satisfies MendApiShape;
   },
 );
 
@@ -390,4 +416,3 @@ export class MendApi extends Context.Service<MendApi, MendApiShape>()("@mend/acp
   static readonly layer: Layer.Layer<MendApi, never, AcpLogin | HttpClient.HttpClient> =
     Layer.effect(MendApi, make);
 }
-

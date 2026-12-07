@@ -9,8 +9,8 @@ import {
   parseDuration,
   validatePiProfile,
 } from "@mend/domain/workbench";
-
 import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
+
 import { needsInput, readinessResult, type CommandResult } from "./command-result.ts";
 import type { ApiCall } from "./pair.ts";
 import { piAgentDir, scanPiProfile } from "./pi-profile.ts";

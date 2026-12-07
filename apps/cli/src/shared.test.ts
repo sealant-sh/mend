@@ -1,6 +1,18 @@
 import { describe, expect, it } from "vitest";
 
-import { firstPositional, csiUKeysOf, captureLineOf, isDetachChunk, isPasteChunk, parseLaunchArgs, pasteBytes, jsonWithoutCredentials, redactCredentials, takeFlagValue, trackBracketedPaste } from "./shared.ts";
+import {
+  firstPositional,
+  csiUKeysOf,
+  captureLineOf,
+  isDetachChunk,
+  isPasteChunk,
+  parseLaunchArgs,
+  pasteBytes,
+  jsonWithoutCredentials,
+  redactCredentials,
+  takeFlagValue,
+  trackBracketedPaste,
+} from "./shared.ts";
 
 describe("isDetachChunk", () => {
   it("matches Ctrl+] in both wire encodings", () => {

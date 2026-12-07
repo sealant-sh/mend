@@ -69,7 +69,9 @@ describe("Registry", () => {
         { concurrency: "unbounded" },
       );
       const kept = yield* registry.get("1");
-      expect(Option.map(kept, (entry) => entry.worktreeId).pipe(Option.getOrNull)).toMatch(/^[ab]$/);
+      expect(Option.map(kept, (entry) => entry.worktreeId).pipe(Option.getOrNull)).toMatch(
+        /^[ab]$/,
+      );
     }).pipe(Effect.provide(RegistryTest)),
   );
 
@@ -104,7 +106,11 @@ describe("rowOfThread", () => {
       row("2", { threadId: "t", sessionId: null }),
       row("3", { threadId: "t" }),
     ];
-    expect(rowOfThread(rows, { server: "http://mend.test", cwd: "/home/a/app", threadId: "t" })?.localId).toBe("3");
-    expect(rowOfThread(rows, { server: "http://other", cwd: "/home/a/app", threadId: "t" })).toBeUndefined();
+    expect(
+      rowOfThread(rows, { server: "http://mend.test", cwd: "/home/a/app", threadId: "t" })?.localId,
+    ).toBe("3");
+    expect(
+      rowOfThread(rows, { server: "http://other", cwd: "/home/a/app", threadId: "t" }),
+    ).toBeUndefined();
   });
 });

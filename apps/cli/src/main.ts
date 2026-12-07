@@ -35,12 +35,13 @@ import {
   validatePiProfile,
 } from "@mend/domain/workbench";
 import { type AgentShareHandle, shareAgent, startAgentShare } from "@mend/local-git/agent-share";
+import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
 import { tunnelListener } from "@mend/network/tunnel-client";
 import { MEND_TOML, LEGACY_MEND_TOML, selectMendToml } from "@mend/sessions/recipes";
 import { Schema } from "effect";
 
-import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
 import { accessKeysCommand } from "./access-keys.ts";
+import { acpCommand } from "./acp-command.ts";
 import {
   conversationHistory,
   interruptConversation,
@@ -249,7 +250,32 @@ import {
   type MemberNameDto,
   type WorkspaceRetirementDto,
 } from "./shared-workspace.ts";
-import { agentIsLive, type AgentProcessLike, cwdFacts, gitOriginUrl, gitTopLevel, HARNESS_COMMANDS, isDetachChunk, isPasteChunk, LIVE_STATUSES, pasteBytes, trackBracketedPaste, sessionDisplayName, jsonWithoutCredentials, redactCredentials, gitCurrentBranch, parseLaunchArgs, servicesHoldOf, captureLineOf, serviceViewAttempt, serviceViewStatus, type SessionCaptureLike, firstPositional, takeFlagValue, endpointOption } from "./shared.ts";
+import {
+  agentIsLive,
+  type AgentProcessLike,
+  cwdFacts,
+  gitOriginUrl,
+  gitTopLevel,
+  HARNESS_COMMANDS,
+  isDetachChunk,
+  isPasteChunk,
+  LIVE_STATUSES,
+  pasteBytes,
+  trackBracketedPaste,
+  sessionDisplayName,
+  jsonWithoutCredentials,
+  redactCredentials,
+  gitCurrentBranch,
+  parseLaunchArgs,
+  servicesHoldOf,
+  captureLineOf,
+  serviceViewAttempt,
+  serviceViewStatus,
+  type SessionCaptureLike,
+  firstPositional,
+  takeFlagValue,
+  endpointOption,
+} from "./shared.ts";
 import { type AttachOutcome, type AttachResult } from "./shared.ts";
 import { DEFAULT_SKILLS_DIR, scanSkillLibrary } from "./skills.ts";
 import { removeThisMachineKey, sshCommand } from "./ssh-setup.ts";
@@ -6700,6 +6726,16 @@ const main = async () => {
     return fail(refusal);
   }
   if (command === "help") return helpCommand(rest);
+  // ACP on stdin and stdout: dispatched before anything else here can write to stdout.
+  if (command === "acp") {
+    const outcome = await acpCommand(rest, {
+      loadLogin: () => loadConfig(),
+      login: () => login(loadConfig(), []),
+      version: cliVersion(),
+    });
+    if (outcome !== "serving") process.exitCode = outcome;
+    return;
+  }
   if (command === "agent" && rest[0] === "install")
     return finishAgentResult(await installAgentSkill(rest.slice(1)));
   if (command === "server") {

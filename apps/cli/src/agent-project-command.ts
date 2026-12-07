@@ -1,8 +1,8 @@
 import type { ProjectWorkspaceImageSaveResult } from "@mend/api-contracts";
 import { WorkspaceImage } from "@mend/domain";
+import { matchProjectByCwd } from "@mend/local-git/project-match";
 import { Schema } from "effect";
 
-import { matchProjectByCwd } from "@mend/local-git/project-match";
 import {
   CommandInputError,
   needsInput,
