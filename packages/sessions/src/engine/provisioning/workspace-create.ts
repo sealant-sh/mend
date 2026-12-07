@@ -199,8 +199,9 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
       // The Boat account this workspace runs in and is billed to, for its whole life: the
       // owner's own key in the organization (SLNT-797), else the organization's (SLNT-790), else
       // none (the server's). A standby asks as its owner, the person whose launch claims it.
+      const pairedNode = input.pairedNode ?? null;
       const boatKey =
-        input.runtime === "boat"
+        pairedNode === null && input.runtime === "boat"
           ? yield* boatKeys.launchKey(project.organizationId, ownerUserId)
           : null;
       const boatAccountId = boatKey?.sealantBoatAccountId ?? null;
@@ -284,9 +285,19 @@ export class WorkspaceCreates extends Context.Service<WorkspaceCreates, Workspac
           Effect.andThen(
             sealantWorkspaces.createWorkspace(
               withLayoutOptions({
-                ...(input.runtime === null ? {} : { runtime: input.runtime }),
+                ...(pairedNode !== null
+                  ? {
+                      runtime: "paired-node" as const,
+                      nodeId: pairedNode.nodeId,
+                      nodeRuntime: pairedNode.runtime,
+                    }
+                  : input.runtime === null
+                    ? {}
+                    : { runtime: input.runtime }),
                 ...(boatAccountId === null ? {} : { boatAccountId }),
-                ...(input.resources === undefined ? {} : { resources: input.resources }),
+                ...(pairedNode !== null || input.resources === undefined
+                  ? {}
+                  : { resources: input.resources }),
                 // Standby (ADR-0001, sealantd ADR-0014): the ROOT is mounted, hidden; /workspace/repo
                 // does not exist until the launch binds it to one worktree. Neither Docker nor
                 // Kubernetes can add a mount later, and this is what lets a pooled workspace serve

@@ -1,5 +1,6 @@
 import {
   type BudgetExceeded,
+  deviceIdOf,
   type HarnessLayoutRefused,
   type NotFound,
   type RemovalInProgress,
@@ -131,12 +132,18 @@ const make: Effect.Effect<
             ...(target.session.harnessLayout === undefined
               ? {}
               : { harnessLayout: target.session.harnessLayout }),
+            ...(target.session.placement === undefined
+              ? {}
+              : { placement: target.session.placement }),
           })
         : worktree !== null && worktree.id === target.worktreeId
           ? sessionStart.createInWorktreeAs(actor, worktree, {
               harness: target.session.harness,
               label: target.session.label,
               autoLand: target.session.autoLand,
+              ...(target.session.placement === undefined
+                ? {}
+                : { placement: target.session.placement }),
             })
           : Effect.fail(new WorktreeNotFound({ id: target.worktreeId }));
     const made = yield* Deferred.make<Session, StartRefusal>();
@@ -165,6 +172,10 @@ const make: Effect.Effect<
         sessionStart
           .launchAs(owner, session, request.launch, {
             onAdmitted: Deferred.succeed(underWay, undefined).pipe(Effect.asVoid),
+            deviceId:
+              "credential" in actor && actor.credential !== null
+                ? (deviceIdOf(actor.credential) ?? null)
+                : null,
           })
           .pipe(
             // A launch refused once the session is made never leaves it reading Starting.

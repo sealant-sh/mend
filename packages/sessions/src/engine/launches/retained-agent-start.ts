@@ -479,6 +479,7 @@ export class RetainedAgentStarts extends Context.Service<
               sessionId,
               records.recordsRun ? sealantRunId : null,
               SealantWorkspaceId.make(workspace.id),
+              prepared.executorNode,
             );
             yield* sessionLaunchRecords.setSealantSessionId(sessionId, pty.id);
             return yield* unrecorded.record(

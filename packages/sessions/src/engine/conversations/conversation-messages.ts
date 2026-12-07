@@ -148,6 +148,7 @@ import { TERMINAL_TRANSCRIPT_HARNESSES } from "../launches/mode-switch.ts";
 import { ProtocolLaunches } from "../launches/protocol-launch.ts";
 import { RetainedLaunches } from "../launches/retained-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
   SessionBusyError,
@@ -619,6 +620,7 @@ export class ConversationMessages extends Context.Service<
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

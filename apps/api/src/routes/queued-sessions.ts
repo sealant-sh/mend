@@ -1,4 +1,4 @@
-import { CurrentUser, MendApi } from "@mend/api-contracts";
+import { CurrentUser, deviceIdOf, MendApi } from "@mend/api-contracts";
 import { Effect, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
@@ -11,7 +11,11 @@ export const QueuedSessionsHandlers = HttpApiBuilder.group(MendApi, "queuedSessi
     .handle("queue", ({ payload }) =>
       Effect.gen(function* () {
         const caller = yield* CurrentUser;
-        return yield* (yield* QueuedSessions).queue(signInOf(caller), payload);
+        return yield* (yield* QueuedSessions).queue(
+          signInOf(caller),
+          payload,
+          deviceIdOf(caller.credential) ?? null,
+        );
       }),
     )
     .handle("list", () =>

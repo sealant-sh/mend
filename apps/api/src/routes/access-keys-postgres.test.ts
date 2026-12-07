@@ -63,7 +63,7 @@ import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
 import { JobRunner } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
-import { workspaceRuntimesReportOf } from "@mend/sealant";
+import { sealantNodesEmptyLayer, workspaceRuntimesReportOf } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ResourceStatusReads,
@@ -104,6 +104,7 @@ import { errorBoundary } from "../error-boundary.ts";
 import { ExposureConfig } from "../exposure.ts";
 import { GithubIdentity } from "../github-identity.ts";
 import { MemberRemoval } from "../member-removal.ts";
+import { NodeRevoker } from "../node-revocation.ts";
 import { ProjectCreation } from "../project-creation.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { Removal, RemovedProjects } from "../removal.ts";
@@ -197,6 +198,7 @@ const unused = Layer.mergeAll(
     closeForMembership: () => Effect.succeed(0),
   }),
   Layer.mock(SshKeyRevoker, { attempt: () => Effect.succeed({ removed: 0, outstanding: 0 }) }),
+  Layer.mock(NodeRevoker, { attempt: () => Effect.succeed({ revoked: 0, outstanding: 0 }) }),
   Layer.mock(ResourceArchivesRepo, {}),
   Layer.mock(OrganizationSettingsRepo, {}),
   Layer.mock(SettingsRepo, {}),
@@ -236,7 +238,7 @@ const dependencies = Layer.mergeAll(
   SessionSteering.layer,
   ProjectCreation.layer,
   Adoptions.layer.pipe(Layer.provide(EventPublisher.layer)),
-  MemberRemoval.layer,
+  MemberRemoval.layer.pipe(Layer.provide(sealantNodesEmptyLayer)),
 ).pipe(
   Layer.provideMerge(ProjectAccess.layer),
   Layer.provideMerge(

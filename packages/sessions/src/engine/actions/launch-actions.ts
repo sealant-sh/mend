@@ -146,6 +146,7 @@ import { ProtocolLaunches } from "../launches/protocol-launch.ts";
 import { StopRuns } from "../launches/stop-runs.ts";
 import { SessionStops } from "../launches/stop.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { Retirements } from "../recovery/retirements.ts";
 import { SessionDiscards } from "../recovery/session-discards.ts";
@@ -317,6 +318,8 @@ export interface LaunchActionsShape {
     sessionId: SessionId,
     harness: string | null,
     fresh?: boolean,
+    callerUserId?: string | null,
+    deviceId?: string | null,
   ) => Effect.Effect<
     Session,
     | SessionNotFoundError
@@ -485,7 +488,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
               // The agent runs in a terminal: what waited for a conversation never goes to it.
               conversations
                 .endWaitingTurns(sessionId, { status: "failed", error: WAITING_TURN_IN_TERMINAL })
-                .pipe(Effect.andThen(launch(sessionId, argv))),
+                .pipe(Effect.andThen(launch(sessionId, argv, admission?.deviceId ?? null))),
             ),
           ),
         ).pipe(withInteractiveSealant),
@@ -502,7 +505,17 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
             admittedLaunch(
               sessionId,
               admission,
-            )(launchProtocol(sessionId, start, author, launchCorrelationId, forceFreshWorkspace)),
+            )(
+              launchProtocol(
+                sessionId,
+                start,
+                author,
+                launchCorrelationId,
+                forceFreshWorkspace,
+                false,
+                admission?.deviceId ?? null,
+              ),
+            ),
           ),
         ).pipe(withInteractiveSealant),
       launchFollowUp: (sessionId, instruction, launchCorrelationId, author) =>
@@ -535,9 +548,20 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
             oneLaunch(sessionId)(wakeWorkspace(sessionId, options)),
           ),
         ).pipe(withInteractiveSealant),
-      resumeSession: (sessionId, harness, fresh) =>
+      resumeSession: (sessionId, harness, fresh, callerUserId, deviceId) =>
         detached(
-          owned(sessionId)(oneLaunch(sessionId)(resumeSession(sessionId, harness, fresh))),
+          owned(sessionId)(
+            oneLaunch(sessionId)(
+              resumeSession(
+                sessionId,
+                harness,
+                fresh,
+                null,
+                callerUserId ?? null,
+                deviceId ?? null,
+              ),
+            ),
+          ),
         ).pipe(
           Effect.catchTag("SessionBusyError", (error) =>
             Effect.fail(resumeRefusalOf(sessionId, error)),
@@ -702,6 +726,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

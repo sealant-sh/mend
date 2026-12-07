@@ -143,6 +143,7 @@ import { ExecutorWiring } from "../executors/wiring.ts";
 import { interactiveShellArgv } from "../launches/launch-plan.ts";
 import { ModeSwitches } from "../launches/mode-switch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { WorkspaceRetiringError, type EngineRefusal } from "../refusals.ts";
@@ -536,6 +537,7 @@ export class SessionShells extends Context.Service<SessionShells, SessionShellsS
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

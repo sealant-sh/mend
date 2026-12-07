@@ -53,6 +53,7 @@ import {
   ScreensRepo,
   WorktreeChangesRepo,
   BuiltInSettings,
+  ComputePlacementRepo,
   HarnessLayoutReposLayer,
   UsersRepo,
   type SessionNotFoundError,
@@ -104,6 +105,7 @@ import {
   DopplerRepo,
   GithubLoginsRepo,
   ExecutorInstancesRepo,
+  NodeRevocationsRepo,
   SshKeyRevocationsRepo,
   HarnessModelsRepo,
   PushDevicesRepo,
@@ -221,6 +223,7 @@ import {
   CaptureRuntime,
   CaptureUploadPolicy,
   CaptureSeals,
+  ComputePlacement,
   DotfilesCloner,
   FollowUpDelivery,
   ForwardAdapter,
@@ -278,6 +281,7 @@ import { SlackApi } from "@mend/slack/client";
 import { SlackSocket } from "@mend/slack/socket";
 import {
   AgentBridge,
+  BlobProxySigner,
   BlobStore,
   DeploymentConfig,
   DeploymentConfigError,
@@ -317,6 +321,8 @@ import { apiMiddleware } from "./http-middleware.ts";
 import { TourRequestsLayer } from "./landing-tours.ts";
 import { MachineBoatReport } from "./machine-boat.ts";
 import { MemberRemoval } from "./member-removal.ts";
+import { NodeRevocationScheduleLayer } from "./node-revocation-schedule.ts";
+import { NodeRevoker } from "./node-revocation.ts";
 import { OwnerLanding } from "./owner-landing.ts";
 import { PageViewTokens } from "./page-view-tokens.ts";
 import { PreviewSetupConfig, type PreviewConfigRefused } from "./preview-config.ts";
@@ -341,6 +347,7 @@ import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
 import { EventsRoutes } from "./routes/events.ts";
 import { Gh } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLayer } from "./routes/machine.ts";
+import { NODE_WS_MAX_FRAME_BYTES, NodeTransportRoutes } from "./routes/node-transport.ts";
 import { PreviewAuthRoutes } from "./routes/preview-auth.ts";
 import { ProcessLogStreamRoutes } from "./routes/process-log-stream.ts";
 import { TerminalProjects, UrlBearers } from "./routes/upgrade-tickets.ts";
@@ -424,6 +431,7 @@ const RepositoriesLayer = Layer.mergeAll(
   SetupRunsRepo.layer,
   SessionRunsRepo.layer,
   CheckpointsRepo.layer,
+  ComputePlacementRepo.layer,
   AccessPoliciesRepo.layer,
   AuditEventsRepo.layer,
   SessionControlEventsRepo.layer,
@@ -480,6 +488,7 @@ const RepositoriesLayer = Layer.mergeAll(
   GithubLoginsRepo.layer,
   ExecutorReposLayer,
   ExecutorInstancesRepo.layer,
+  NodeRevocationsRepo.layer,
   SshKeyRevocationsRepo.layer,
   HarnessModelsRepo.layer,
   PushDevicesRepo.layer,
@@ -552,9 +561,10 @@ const SessionSocketHostLayer = SessionSocketHost.layer.pipe(
   Layer.provide(DeploymentConfig.layer),
   Layer.provide(SessionChannelRegistryLayer),
 );
-const SessionChannelNetworkLayer = SessionChannelNetworkHost.layer.pipe(
+const SessionChannelNetworkLayer = SessionChannelNetworkHost.layerWithBlobProxy.pipe(
   Layer.provide(DeploymentConfig.layer),
   Layer.provide(SessionChannelRegistryLayer),
+  Layer.provide(BlobStoreConfig.layer),
 );
 // `src/page-check-worker.ts` from source, `dist/page-check-worker.js` once bundled.
 const PAGE_CHECK_WORKER = new URL(
@@ -657,7 +667,7 @@ const SessionEngineLayer = SessionEngineBaseLayer.pipe(
 // over it, plus the pointer repositories. Built for every install except one that opted back
 // into the deprecated co-located store. The runner is given the same bucket const the layers
 // above read, so both are one bucket.
-const BlobStoreLayer = BlobStore.layer.pipe(Layer.provide(BlobStoreConfig.layer));
+const BlobStoreLayer = BlobStore.layerWithProxy.pipe(Layer.provide(BlobStoreConfig.layer));
 const CaptureStoreLayer: Layer.Layer<
   | BlobStore
   | GitOpsRunner
@@ -668,7 +678,7 @@ const CaptureStoreLayer: Layer.Layer<
   | CaptureRetentionRepo
   | StoreRefsRepo,
   Config.ConfigError | BlobStoreConfigError,
-  StoreServices | StoreConfig | MendDB | PgClient.PgClient
+  StoreServices | StoreConfig | MendDB | PgClient.PgClient | BlobProxySigner
 > = Layer.mergeAll(
   BlobStoreLayer,
   GitOpsRunner.layer.pipe(Layer.provide(BlobStoreLayer)),
@@ -743,6 +753,7 @@ const ServerLayer = Layer.unwrap(
         ConversationStreamRoutes,
         ProcessLogStreamRoutes,
         WebSocketRoutes,
+        NodeTransportRoutes,
         PreviewAuthRoutes,
         // Headers, origin policy, the error boundary and the budgets, in the order they promise
         // (http-middleware.ts; MEND-05, MEND-11).
@@ -772,7 +783,15 @@ const ServerLayer = Layer.unwrap(
       Layer.provide(ScreenWatch.layer),
       // The machine view reads the host's user namespaces as the session engine does.
       Layer.provide(WorkspaceHostUserNamespacesLayer),
-      Layer.provide(NodeHttpServer.layer(createServer, { port })),
+      Layer.provide(SealantEnv.layer),
+      Layer.provide(
+        NodeHttpServer.layer(createServer, {
+          port,
+          websocket: {
+            maxPayload: Math.max(NODE_WS_MAX_FRAME_BYTES, budgets.limits.frameBytes),
+          },
+        }),
+      ),
     );
     const served = servePreviews(router, {
       setup: previews,
@@ -785,6 +804,7 @@ const ServerLayer = Layer.unwrap(
       Layer.provide(
         MemberRemoval.layer.pipe(
           Layer.provide(SshKeyRevoker.layer),
+          Layer.provide(NodeRevoker.layer),
           Layer.provide(MemberRevocationsRepo.layer),
         ),
       ),
@@ -980,6 +1000,9 @@ const WorkerLayer = Layer.mergeAll(
   // Archives a removed member's workspace SSH keys the platform did not take at removal, until
   // none of theirs is active (docs/WORKSPACE-SSH.md).
   SshKeyRevocationScheduleLayer.pipe(Layer.provide(SshKeyRevoker.layer)),
+  // Revokes a removed member's paired compute nodes that Sealant did not take at removal, until
+  // none matching is active (ADR 0030 Section 3).
+  NodeRevocationScheduleLayer.pipe(Layer.provide(NodeRevoker.layer)),
   // Stops a protocol agent idle past MEND_PROTOCOL_IDLE_STOP_MINUTES, once across workers.
   ProtocolIdleStopScheduleLayer.pipe(Layer.provide(ProtocolIdleStop.layer)),
   // On Boat, stops a terminal session whose terminals have been quiet as long, the same way.
@@ -1103,6 +1126,7 @@ const IdentityLayer = Layer.mergeAll(
  */
 const DeploymentLayer = Layer.mergeAll(
   DeploymentConfig.layer,
+  BlobProxySigner.layer.pipe(Layer.provide(DeploymentConfig.layer)),
   SourcePolicy.layer,
   DotfilesCloner.layer,
   HarnessLayoutConfig.layer,
@@ -1370,6 +1394,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       // runtime under it serves the routes too, as one. So does each session's live scope
       // (`SessionScopeRegistry`): the engine provides the same layer, so both hold one registry.
       Layer.provide(SessionEngineLayer),
+      Layer.provide(ComputePlacement.layer),
       Layer.provide(ResourceStatusReads.layer),
       Layer.provide(ResourceRuntimeLayer),
       Layer.provide(SessionScopeRegistry.layer),

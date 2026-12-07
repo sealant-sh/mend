@@ -49,6 +49,7 @@ export {
   type StandbyDrain,
   type StopSessionReach,
 } from "./engine/service.ts";
+export * from "./engine/placement/index.ts";
 export { SessionEngineLayer, type SessionEngineServices } from "./engine.ts";
 export { ChangeActions, type ChangeActionsShape } from "./engine/actions/change-actions.ts";
 export {
@@ -151,6 +152,7 @@ export * from "./recipes.ts";
 export * from "./setup.ts";
 export * from "./session-socket.ts";
 export * from "./session-channel.ts";
+export * from "./blob-proxy.ts";
 export * from "./executor-sockets.ts";
 export * from "./launch-executor-sockets.ts";
 export { SCRIPT_TRANSPORT_PRELUDE } from "./script-transport.ts";

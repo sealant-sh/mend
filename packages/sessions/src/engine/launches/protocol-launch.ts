@@ -145,6 +145,7 @@ import { CaptureHarvests } from "../executors/capture-harvests.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { ConversationStarts } from "../provisioning/conversation-start.ts";
 import {
@@ -176,6 +177,7 @@ export interface ProtocolLaunchesShape {
     launchCorrelationId?: string | null,
     forceFreshWorkspace?: boolean,
     handedOver?: boolean,
+    deviceId?: string | null,
   ) => Effect.Effect<
     Session,
     | ProtocolHarnessUnsupportedError
@@ -197,6 +199,8 @@ export interface ProtocolLaunchesShape {
     harness: string | null,
     fresh?: boolean,
     switched?: TerminalSwitch | null,
+    callerUserId?: string | null,
+    deviceId?: string | null,
   ) => Effect.Effect<
     Session,
     | SessionNotFoundError
@@ -275,6 +279,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
        * successor starts there (one live agent process at a time, same executor).
        */
       handedOver = false,
+      deviceId: string | null = null,
     ) {
       const session = yield* sessions.byId(sessionId);
       yield* requireReplacementSender(session, author).pipe(
@@ -372,6 +377,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
                 resumeId: providerSessionId ?? null,
                 protocolStart: start,
                 protocolAuthor: author,
+                deviceId,
               });
               const launchFresh = () =>
                 launchInternal(sessionId, { ...launchPlan, state: located });
@@ -393,12 +399,14 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
       harness: string | null,
       fresh = false,
       switched: TerminalSwitch | null = null,
+      callerUserId: string | null = null,
+      deviceId: string | null = null,
     ) {
       const forcePty = switched !== null;
       const handedOver = switched?.retainedWorkspace ?? false;
       const requestedPermissionMode = switched?.permissionOverride;
       const session = yield* sessions.byId(sessionId);
-      yield* requireReplacementSender(session, session.ownerUserId).pipe(
+      yield* requireReplacementSender(session, callerUserId ?? session.ownerUserId).pipe(
         Effect.mapError((error) => layoutRefused(error.message)),
       );
 
@@ -460,9 +468,11 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
           sessionId,
           // No permission mode named: the relaunch keeps the one recorded (`launchProtocol`).
           { mode: "protocol" },
-          null,
+          callerUserId,
           null,
           fresh,
+          false,
+          deviceId,
         ).pipe(
           Effect.catchTag("ProtocolHarnessUnsupportedError", (error) =>
             Effect.fail(
@@ -496,8 +506,14 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
         );
         yield* sessionLifecycle.reopen(sessionId, "running");
         return yield* retainCurrentWorkspace
-          ? launchInRetainedWorkspace(sessionId, agentLaunch(["bash"]))
-          : launchInternal(sessionId, agentLaunch(["bash"], { state: located }));
+          ? launchInRetainedWorkspace(
+              sessionId,
+              agentLaunch(["bash"], { protocolAuthor: callerUserId, deviceId }),
+            )
+          : launchInternal(
+              sessionId,
+              agentLaunch(["bash"], { state: located, protocolAuthor: callerUserId, deviceId }),
+            );
       }
       if (!PROMPTABLE_HARNESSES.has(target)) {
         return yield* new HarnessUnsupportedError({
@@ -611,9 +627,19 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
             agentLaunch(argv, {
               nativeImport,
               resumeId: manifest.harness === target ? manifest.providerSessionId : null,
+              protocolAuthor: callerUserId,
+              deviceId,
             }),
           )
-        : launchInternal(sessionId, agentLaunch(argv, { nativeImport, state: located }));
+        : launchInternal(
+            sessionId,
+            agentLaunch(argv, {
+              nativeImport,
+              state: located,
+              protocolAuthor: callerUserId,
+              deviceId,
+            }),
+          );
     });
 
     return ProtocolLaunches.of({ launchProtocol, resumeSession });
@@ -740,6 +766,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

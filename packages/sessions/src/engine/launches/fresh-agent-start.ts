@@ -345,6 +345,13 @@ export class FreshAgentStarts extends Context.Service<FreshAgentStarts, FreshAge
               sessionId,
               records.recordsRun ? sealantRunId : null,
               SealantWorkspaceId.make(workspace.id),
+              admitted.resolvedPlacement.kind === "node"
+                ? {
+                    nodeId: admitted.resolvedPlacement.node.nodeId,
+                    nodeName: admitted.resolvedPlacement.node.name,
+                    runtime: admitted.resolvedPlacement.node.runtime,
+                  }
+                : null,
             );
             if (capture === null) {
               yield* sessionExecutors.recordAcceptedWorkspace(

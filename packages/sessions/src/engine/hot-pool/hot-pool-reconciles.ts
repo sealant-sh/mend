@@ -122,6 +122,7 @@ import { ExecutorWiring } from "../executors/wiring.ts";
 import { settleWaiters, type LeavingBoatAccount, type HotReconcileState } from "../hot-pool.ts";
 import { SocketApis } from "../launches/socket-api.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type BoatAccountStandbys } from "../service.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -658,6 +659,7 @@ export class HotPoolReconciles extends Context.Service<HotPoolReconciles, HotPoo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

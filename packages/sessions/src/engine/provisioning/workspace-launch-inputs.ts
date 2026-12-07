@@ -436,6 +436,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
         brokeredCount: brokeredNames.length,
         brokeredNames,
         revokesHosts: launchPolicy.revokedAll || launchPolicy.revokedHosts.length > 0,
+        pairedNode: input.pairedNode ?? null,
       });
       if (admissionRefusal !== null) {
         return yield* new DotfilesResolveError({ message: admissionRefusal }).pipe(report);
@@ -521,8 +522,12 @@ export class WorkspaceLaunchInputs extends Context.Service<
       // A worktree with no recorded runtime (made before the choice) runs on this server's
       // Docker, as `workspaceOnThisServersDocker` reads it; where Mend serves the control root
       // there is no other runtime with no name.
+      const isPairedNode = input.pairedNode !== undefined && input.pairedNode !== null;
       const scopeRuntime = input.runtime ?? "docker";
+      // Paired nodes run on the owner's PC and reach Mend over the published network session
+      // channel (`MEND_SESSION_ENDPOINT`), never over this server's local Unix socket scope.
       const executorScope =
+        !isPairedNode &&
         launchSockets !== null &&
         capture !== null &&
         (scopeRuntime === "docker" || scopeRuntime === "host-vm")
@@ -546,6 +551,12 @@ export class WorkspaceLaunchInputs extends Context.Service<
         channel.secretEnv,
         executorScope !== null,
       );
+      if (isPairedNode && captureSource === null) {
+        return yield* new DotfilesResolveError({
+          message:
+            "Paired nodes require capture mode and a published session channel endpoint; nothing was created.",
+        }).pipe(report);
+      }
       const unbindScope =
         launchSockets === null || executorScope === null
           ? Effect.void

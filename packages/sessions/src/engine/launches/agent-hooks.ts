@@ -109,6 +109,7 @@ import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { TerminalTurns } from "../workspace-services/terminal-turns.ts";
@@ -354,6 +355,7 @@ export class AgentHooks extends Context.Service<AgentHooks, AgentHooksShape>()(
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

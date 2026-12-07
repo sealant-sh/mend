@@ -17,6 +17,7 @@ import {
   SPEED_MODES,
   ChangeLanding,
   Checkpoint,
+  ComputePlacementTarget,
   DiffDigest,
   HarnessLayout,
   LaunchAdmissionRule,
@@ -382,6 +383,8 @@ export class NewWorkbenchSession extends Schema.Class<NewWorkbenchSession>("NewW
    * operator, and on an existing worktree whose layout differs. Older clients omit it.
    */
   harnessLayout: Schema.optionalKey(HarnessLayout),
+  /** Optional compute placement override (`server` or a specific paired node, ADR 0030). */
+  placement: Schema.optionalKey(Schema.NullOr(ComputePlacementTarget)),
 }) {}
 
 /** What the caller may do with a session (docs/adr/0003), so clients show only real controls. */

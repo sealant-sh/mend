@@ -145,6 +145,7 @@ import {
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { Harvests } from "../executors/harvests.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type TakenAhead, TakenAheadRef } from "../provisioning/conversation-start.ts";
 import { ModeSwitchFailedError, launchUnderWayError, type EngineRefusal } from "../refusals.ts";
@@ -815,6 +816,7 @@ export class ModeSwitches extends Context.Service<ModeSwitches, ModeSwitchesShap
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

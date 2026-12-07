@@ -18,6 +18,7 @@ import {
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { OrganizationId } from "@mend/domain";
+import { sealantNodesEmptyLayer } from "@mend/sealant";
 import { LaunchActions, ConversationActions, MaintenanceActions } from "@mend/sessions";
 import { layer } from "@mend/test-ci/effect-vitest";
 import {
@@ -36,6 +37,7 @@ import { afterAll, beforeAll, describe, expect } from "vitest";
 
 import { ConnectionRegistry } from "./connections.ts";
 import { MemberRemoval } from "./member-removal.ts";
+import { NodeRevoker } from "./node-revocation.ts";
 import { SshKeyRevoker } from "./ssh-key-revocation.ts";
 
 const postgres = postgresTestConfig();
@@ -108,6 +110,7 @@ const externalLayer = Layer.mergeAll(
     closeForUser: (userId) => recordDispatch(`close:${userId}`).pipe(Effect.as(0)),
   }),
   Layer.mock(SshKeyRevoker, { attempt: () => Effect.succeed({ removed: 0, outstanding: 0 }) }),
+  Layer.mock(NodeRevoker, { attempt: () => Effect.succeed({ revoked: 0, outstanding: 0 }) }),
   Layer.unwrap(
     Effect.gen(function* () {
       const conversationTurns = yield* ConversationTurnsRepo;
@@ -192,6 +195,7 @@ const controlledRemoval = Layer.effect(
 const removalLayer = MemberRemoval.layer.pipe(
   Layer.provide(controlledRemoval),
   Layer.provide(externalLayer),
+  Layer.provide(sealantNodesEmptyLayer),
   Layer.provideMerge(reposLayer),
 );
 const admin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>

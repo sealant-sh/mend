@@ -107,6 +107,8 @@ export const AuditAction = Schema.Literals([
   // back to Direct. The subject is the project; `data.secret` the secret's name, never its value.
   "project.secret_brokered",
   "project.secret_unbrokered",
+  // Paired personal compute nodes (ADR 0030): owner or member removal revoked a paired node.
+  "node.revoked",
 ]);
 export type AuditAction = typeof AuditAction.Type;
 

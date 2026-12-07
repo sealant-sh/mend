@@ -7,6 +7,7 @@ import {
 } from "@mend/domain";
 import {
   type BoatKeyChoice,
+  type ComputeNodeRuntime,
   type EffortLevel,
   SessionDotfiles,
   type NativeIngestCursor,
@@ -30,6 +31,11 @@ export interface SessionLaunchRecordsRepoShape {
     id: SessionId,
     sealantRunId: SealantRunId | null,
     workspaceId: SealantWorkspaceId,
+    executorNode?: {
+      readonly nodeId: string;
+      readonly nodeName: string | null;
+      readonly runtime: ComputeNodeRuntime | null;
+    } | null,
   ) => Effect.Effect<void>;
   /** Persist the platform-returned expiry only if this is still the session's workspace. */
   readonly recordWorkspaceTtlRenewal: (
@@ -105,9 +111,16 @@ export class SessionLaunchRecordsRepo extends Context.Service<
       id: SessionId,
       sealantRunId: SealantRunId | null,
       workspaceId: SealantWorkspaceId,
+      executorNode?: {
+        readonly nodeId: string;
+        readonly nodeName: string | null;
+        readonly runtime: ComputeNodeRuntime | null;
+      } | null,
     ) {
       // The launch and runtime recorded for the executor stay only while the row still names
-      // its workspace: a session that joins another's executor names none of its own.
+      // its workspace: a session that joins another's executor names none of its own, unless
+      // joining a paired-node executor (whose node identity propagates so single-owner guards
+      // and UI badges remain accurate on every joined conversation).
       const sameExecutor = sql`${agentSessions.sealantWorkspaceId} IS NOT DISTINCT FROM ${workspaceId}`;
       yield* db
         .update(agentSessions)
@@ -116,6 +129,17 @@ export class SessionLaunchRecordsRepo extends Context.Service<
           sealantWorkspaceId: workspaceId,
           executorLaunchId: sql`CASE WHEN ${sameExecutor} THEN ${agentSessions.executorLaunchId} END`,
           executorResourceId: sql`CASE WHEN ${sameExecutor} THEN ${agentSessions.executorResourceId} END`,
+          ...(executorNode === undefined
+            ? {
+                executorNodeId: sql`CASE WHEN ${sameExecutor} THEN ${agentSessions.executorNodeId} END`,
+                executorNodeName: sql`CASE WHEN ${sameExecutor} THEN ${agentSessions.executorNodeName} END`,
+                executorNodeRuntime: sql`CASE WHEN ${sameExecutor} THEN ${agentSessions.executorNodeRuntime} END`,
+              }
+            : {
+                executorNodeId: executorNode?.nodeId ?? null,
+                executorNodeName: executorNode?.nodeName ?? null,
+                executorNodeRuntime: executorNode?.runtime ?? null,
+              }),
           workspaceExpiresAt: null,
           workspaceTtlRenewedAt: null,
           workspaceTtlRenewalFailedAt: null,

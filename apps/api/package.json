@@ -33,7 +33,8 @@
     "@mend/ui-old": "workspace:*",
     "effect": "catalog:",
     "mediabunny": "catalog:",
-    "werift": "^0.25.2"
+    "werift": "^0.25.2",
+    "ws": "catalog:"
   },
   "devDependencies": {
     "@effect/vitest": "catalog:",
@@ -48,7 +49,6 @@
     "playwright-core": "catalog:",
     "tsx": "catalog:",
     "vite": "catalog:start",
-    "vitest": "catalog:",
-    "ws": "catalog:"
+    "vitest": "catalog:"
   }
 }

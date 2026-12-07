@@ -25,7 +25,11 @@ import { type AdoptionEnd, Adoptions, type WatchedAdoption } from "./adoptions.t
 import { type CreateSessionInput, SessionStart } from "./session-start.ts";
 
 /** What a queued session asked for, as its row keeps it. */
-const QueuedRequest = Schema.Struct({ session: NewWorkbenchSession, launch: LaunchRequest });
+const QueuedRequest = Schema.Struct({
+  session: NewWorkbenchSession,
+  launch: LaunchRequest,
+  deviceId: Schema.optional(Schema.NullOr(Schema.String)),
+});
 type QueuedRequest = typeof QueuedRequest.Type;
 const encodeRequest = Schema.encodeEffect(QueuedRequest);
 const decodeRequest = Schema.decodeUnknownEffect(QueuedRequest);
@@ -116,6 +120,7 @@ const make: Effect.Effect<
       yield* sessionStart.launchAs(row.ownerUserId, session, request.launch, {
         within: Duration.zero,
         slot: "when-free",
+        deviceId: request.deviceId ?? null,
       });
     },
     (effect, row) =>
@@ -174,7 +179,11 @@ const make: Effect.Effect<
     return row;
   });
 
-  const queue = Effect.fnUntraced(function* (caller: SignIn, request: QueueSessionRequest) {
+  const queue = Effect.fnUntraced(function* (
+    caller: SignIn,
+    request: QueueSessionRequest,
+    deviceId: string | null = null,
+  ) {
     const notFound = new NotFound({ id: request.adoptionId });
     const watched = yield* adoptions.watch(caller.userId, request.adoptionId.toLowerCase());
     if (watched === null) return yield* notFound;
@@ -187,9 +196,11 @@ const make: Effect.Effect<
       adoptionId: request.adoptionId.toLowerCase(),
       projectName: watched.progress.name,
       projectId: watched.projectId,
-      request: yield* encodeRequest({ session: request.session, launch: request.launch }).pipe(
-        Effect.orDie,
-      ),
+      request: yield* encodeRequest({
+        session: request.session,
+        launch: request.launch,
+        ...(deviceId === null ? {} : { deviceId }),
+      }).pipe(Effect.orDie),
     });
     // The same request again answers what the first one queued; another account's id is not
     // this caller's to read.
@@ -312,6 +323,7 @@ export class QueuedSessions extends Context.Service<
     readonly queue: (
       caller: SignIn,
       request: QueueSessionRequest,
+      deviceId?: string | null,
     ) => Effect.Effect<QueuedSession, ProjectRefusal>;
     readonly list: (caller: SignIn) => Effect.Effect<ReadonlyArray<QueuedSession>>;
     readonly read: (
@@ -347,6 +359,7 @@ const createInputOf = (session: NewWorkbenchSession): CreateSessionInput => ({
   autoLand: session.autoLand,
   ...(session.purpose === undefined ? {} : { purpose: session.purpose }),
   ...(session.harnessLayout === undefined ? {} : { harnessLayout: session.harnessLayout }),
+  ...(session.placement === undefined ? {} : { placement: session.placement }),
 });
 
 const MOVED_ON: Record<QueuedSessionState, string> = {

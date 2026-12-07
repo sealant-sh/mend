@@ -112,6 +112,7 @@ import type { WorktreeReads } from "../../worktree-reads.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import type { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { LaunchHooksLink } from "./hooks-link.ts";
@@ -385,6 +386,7 @@ export class SocketApis extends Context.Service<SocketApis, SocketApisShape>()(
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

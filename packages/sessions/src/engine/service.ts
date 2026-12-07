@@ -5,6 +5,7 @@ import {
   type HarnessLayout,
   type Session,
   type CaptureDiscardFacts,
+  type ComputePlacementTarget,
   type Service,
   WORKSPACE_REPO,
 } from "@mend/domain/workbench";
@@ -40,6 +41,8 @@ export interface ProvisionInput {
    * instance flag. Refused on an existing worktree whose layout differs. Callers check the role.
    */
   readonly harnessLayout?: HarnessLayout;
+  /** Session-level compute placement override (server or a specific paired node). */
+  readonly requestedPlacement?: ComputePlacementTarget | null;
 }
 
 /** The worktree's `mend.toml` as a workspace sees it. */

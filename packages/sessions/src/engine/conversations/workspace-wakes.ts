@@ -125,6 +125,7 @@ import { LegacyBenchReadOnlyError, type SessionLaunchSetupError } from "../error
 import { launchEndWords } from "../launches/fresh-launch-state.ts";
 import { FreshLaunches } from "../launches/fresh-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
 import { type EngineRefusal } from "../refusals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -388,6 +389,7 @@ export class WorkspaceWakes extends Context.Service<WorkspaceWakes, WorkspaceWak
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(Layer.mergeAll(FreshLaunches.layer, ProcessWatch.layer, WorkspaceFiles.layer)),

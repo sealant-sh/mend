@@ -168,6 +168,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   ],
   "RetainedAgentStarts.start": ["mend.agent.start_retained", "start agent in kept executor"],
   "FreshLaunchAdmissions.admit": ["mend.session.admit_launch", "admit fresh launch"],
+  "ComputePlacement.resolveForLaunch": [
+    "mend.session.resolve_compute_placement",
+    "resolve session compute placement",
+  ],
   "FreshExecutorClaims.claim": ["mend.session.claim_launch_executor", "claim executor for launch"],
   "ClaimedStandbyStarts.startClaimedStandby": [
     "mend.session.start_claimed_standby",
@@ -641,6 +645,8 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "make first account owner",
   ],
   "MemberRemoval.remove": ["mend.member.remove", "remove organization member"],
+  "NodeRevoker.attempt": ["mend.member.revoke_nodes", "revoke member compute nodes"],
+  "NodeRevoker.sweep": ["mend.member.sweep_node_revocations", "sweep due compute node revocations"],
   "SshKeyRevoker.attempt": ["mend.member.revoke_ssh_keys", "revoke member ssh keys"],
   "SshKeyRevoker.sweep": ["mend.member.sweep_ssh_revocations", "sweep due ssh revocations"],
   // signer
@@ -663,6 +669,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "check sealant connection",
   ],
   "SealantClients.connect": ["mend.sealant.connect_account", "connect agent login account"],
+  "SealantNodes.pair": ["mend.sealant.create_node_pairing", "create compute node pairing"],
+  "SealantNodes.list": ["mend.sealant.list_nodes", "list paired compute nodes"],
+  "SealantNodes.get": ["mend.sealant.get_node", "read paired compute node"],
+  "SealantNodes.revoke": ["mend.sealant.revoke_node", "revoke paired compute node"],
   "SealantWorkspaces.createWorkspace": [
     "mend.sealant.create_workspace",
     "create sealant workspace",

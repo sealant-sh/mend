@@ -74,6 +74,7 @@ import {
 } from "@mend/db";
 import { SessionId } from "@mend/domain";
 import {
+  type ComputePlacementTarget,
   type Project,
   type Worktree,
   type SessionOrigin,
@@ -122,6 +123,7 @@ import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { LinkedProjects } from "../provisioning/linked-projects.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
@@ -154,6 +156,7 @@ export interface HotSessionClaimsShape {
       readonly origin?: SessionOrigin;
       readonly autoLand?: boolean | null;
       readonly purpose?: SessionPurpose | null;
+      readonly requestedPlacement?: ComputePlacementTarget | null;
     },
   ) => Effect.Effect<Session | null, ProjectNotFoundError | ProjectEnvironmentCorruptRecordError>;
   /**
@@ -234,6 +237,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
         readonly origin?: SessionOrigin;
         readonly autoLand?: boolean | null;
         readonly purpose?: SessionPurpose | null;
+        readonly requestedPlacement?: ComputePlacementTarget | null;
       },
     ) {
       // Capture mode: one executor per worktree (ADR-0002). A worktree another session's
@@ -335,6 +339,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
         origin: input.origin ?? "mend",
         autoLand: input.autoLand ?? null,
         purpose: input.purpose ?? null,
+        requestedPlacement: input.requestedPlacement ?? null,
         worktree: worktree.directory,
         branch: worktree.branch,
         baseSha: worktree.baseSha,
@@ -530,6 +535,7 @@ export class HotSessionClaims extends Context.Service<HotSessionClaims, HotSessi
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

@@ -139,6 +139,7 @@ import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
 import { ExecutorWiring } from "../executors/wiring.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { AgentMemoryDelivery } from "../provisioning/agent-memory-delivery.ts";
 import { ConversationCarries } from "../provisioning/conversation-carry.ts";
@@ -238,6 +239,7 @@ export interface FreshLaunchesShape {
   readonly launch: (
     sessionId: SessionId,
     argv: ReadonlyArray<string>,
+    deviceId?: string | null,
   ) => Effect.Effect<
     Session,
     | SessionNotFoundError
@@ -491,6 +493,17 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
       if (importedDelivery !== undefined) yield* importedConversations.markDelivered(sessionId);
       if (onScreen !== null) yield* screenBesideAgent(sessionId);
       yield* clearStaleStartSummary(sessionId);
+      if (
+        admitted.resolvedPlacement.kind === "server" &&
+        admitted.resolvedPlacement.fallbackNote !== null
+      ) {
+        yield* noteLaunchWords(sessionId, admitted.resolvedPlacement.fallbackNote).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: note launch words failed; skipped",
+          }),
+        );
+      }
       // After the stale words go, as the setup line does: said before, it went with them.
       if (opencodeAtLaunch === null && session.harness === "opencode" && !interactiveShell) {
         yield* noteLaunchWords(sessionId, OPENCODE_SNAPSHOT_MISSING).pipe(
@@ -624,8 +637,11 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
         ),
       );
 
-    const launch = (sessionId: SessionId, argv: ReadonlyArray<string>) =>
-      launchInternal(sessionId, agentLaunch(argv));
+    const launch = (
+      sessionId: SessionId,
+      argv: ReadonlyArray<string>,
+      deviceId: string | null = null,
+    ) => launchInternal(sessionId, agentLaunch(argv, { deviceId }));
 
     return FreshLaunches.of({ launchInternal, launchInternalBody, launch });
   });
@@ -759,6 +775,7 @@ export class FreshLaunches extends Context.Service<FreshLaunches, FreshLaunchesS
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       // The launch's phases, then what the standby and setup phases yield of each other.

@@ -128,6 +128,7 @@ import { WorkspaceLookups } from "../capture/workspace-lookups.ts";
 import { rollbackRefused } from "../executors.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
 import { RollbackRuns } from "./rollback-runs.ts";
@@ -861,6 +862,7 @@ export class SessionRollbacks extends Context.Service<SessionRollbacks, SessionR
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

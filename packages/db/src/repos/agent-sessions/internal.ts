@@ -2,6 +2,7 @@ import { PgClient } from "@effect/sql-pg";
 import { SessionId, WorkspaceImage } from "@mend/domain";
 import {
   captureAnswerReplaces,
+  decodeOptionalComputePlacementTarget,
   OrganizationRole,
   LivePerson,
   Session,
@@ -122,6 +123,10 @@ export const toSession = (row: typeof agentSessions.$inferSelect): Session =>
     ...row,
     workspaceImage: row.workspaceImage === null ? null : decodeWorkspaceImage(row.workspaceImage),
     dotfiles: row.dotfiles === null ? null : decodeSessionDotfiles(row.dotfiles),
+    requestedPlacement:
+      row.requestedPlacement === null
+        ? null
+        : decodeOptionalComputePlacementTarget(row.requestedPlacement),
   });
 
 /**
@@ -149,6 +154,10 @@ export const toSessionView = (
     workspaceImage:
       session.workspaceImage === null ? null : decodeWorkspaceImage(session.workspaceImage),
     dotfiles: session.dotfiles === null ? null : decodeSessionDotfiles(session.dotfiles),
+    requestedPlacement:
+      session.requestedPlacement === null
+        ? null
+        : decodeOptionalComputePlacementTarget(session.requestedPlacement),
     // Nobody live is the common case: no decode at all.
     livePeople:
       Array.isArray(livePeople) && livePeople.length === 0 ? [] : decodeLivePeople(livePeople),

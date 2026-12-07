@@ -122,6 +122,7 @@ import { WorkspaceTermination } from "../drains/workspace-termination.ts";
 import { ExecutorEnds } from "../executors/executor-ends.ts";
 import { ExecutorCreates } from "../launches/executor-create.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -618,6 +619,7 @@ export class CaptureReaper extends Context.Service<CaptureReaper, CaptureReaperS
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

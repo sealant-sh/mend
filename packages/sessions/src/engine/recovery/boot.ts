@@ -119,6 +119,7 @@ import { ExecutorWiring } from "../executors/wiring.ts";
 import { HotPoolReconciles } from "../hot-pool/hot-pool-reconciles.ts";
 import { HotSessionClaims } from "../hot-pool/hot-session-claims.ts";
 import { TERMINAL_RETURN_GRACE, ModeSwitches } from "../launches/mode-switch.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { ACCESS_RECONCILE_MS } from "../recovery.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
@@ -559,6 +560,7 @@ export const RecoveryBootLayer: Layer.Layer<
   | SessionProcessesRepo
   | SessionProcessObservationsRepo
   | SessionRecoveryReadsRepo
+  | ComputePlacement
 > = Layer.effectDiscard(boot).pipe(
   Layer.provide(
     Layer.mergeAll(

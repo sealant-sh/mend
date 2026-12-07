@@ -46,6 +46,7 @@ export * from "./capture-drain.ts";
 export * from "./change.ts";
 export * from "./checkpoint.ts";
 export * from "./checkpoint-restore.ts";
+export * from "./compute-placement.ts";
 export * from "./connected-credential.ts";
 export * from "./default-login.ts";
 export * from "./login-words.ts";

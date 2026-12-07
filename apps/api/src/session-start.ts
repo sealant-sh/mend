@@ -1,5 +1,6 @@
 import {
   BudgetExceeded,
+  deviceIdOf,
   HarnessLayoutRefused,
   LaunchRequest,
   NotFound,
@@ -37,6 +38,7 @@ import {
   WAITING_TURN_NOT_STARTED,
   withLandingGuard,
   type HarnessLayout,
+  type ComputePlacementTarget,
   type Session,
   type SessionOrigin,
   type Worktree,
@@ -84,6 +86,8 @@ export interface CreateSessionInput {
    * 14). Refused for anyone else, and on an existing worktree whose layout differs.
    */
   readonly harnessLayout?: HarnessLayout;
+  /** Session-level compute placement override (`server` or a specific paired node, ADR 0030). */
+  readonly placement?: ComputePlacementTarget | null;
 }
 
 /**
@@ -105,6 +109,8 @@ export interface LaunchAnswer {
    * for the launch to end, whatever it takes (Slack, which reports through its own messages).
    */
   readonly within?: Duration.Duration;
+  /** Paired device id of the calling credential, for per-device compute placement defaults. */
+  readonly deviceId?: string | null;
   /**
    * Run once the launch is admitted, before it awaits anything: the opening turn is being
    * recorded then (SLNT-1237). A start that answers as soon as its launch is under way waits on it.
@@ -123,6 +129,7 @@ export interface CreateInWorktreeInput {
   readonly harness: string;
   readonly label: string | null;
   readonly autoLand: boolean | null;
+  readonly placement?: ComputePlacementTarget | null;
 }
 
 /** Provision, then launch: what Slack asks for in one step. */
@@ -284,6 +291,7 @@ const make: Effect.Effect<
         autoLand: input.purpose === "setup" ? false : (input.autoLand ?? null),
         ...(input.purpose === undefined ? {} : { purpose: input.purpose }),
         ...(input.harnessLayout === undefined ? {} : { harnessLayout: input.harnessLayout }),
+        ...(input.placement === undefined ? {} : { requestedPlacement: input.placement }),
       })
       .pipe(
         Effect.catchTag("HarnessLayoutNotAppliedError", (error) =>
@@ -331,6 +339,7 @@ const make: Effect.Effect<
         label: input.label,
         ownerUserId: actor.userId,
         autoLand: input.autoLand,
+        ...(input.placement === undefined ? {} : { requestedPlacement: input.placement }),
       })
       .pipe(
         Effect.catchTag("WorktreeNotFoundError", () =>
@@ -492,10 +501,11 @@ const make: Effect.Effect<
             userId,
             undefined,
             undefined,
-            { over, onAdmitted: nameOnAdmission },
+            { over, onAdmitted: nameOnAdmission, deviceId: answer.deviceId ?? null },
           )
         : launchActions.launch(session.id, argv, {
             over,
+            deviceId: answer.deviceId ?? null,
             onAdmitted: Effect.suspend(() =>
               sessionLaunchRecords.setLaunchOptions(
                 session.id,
@@ -626,7 +636,11 @@ const make: Effect.Effect<
 
   const startAs = Effect.fnUntraced(function* (actor: Actor, input: StartSessionInput) {
     const session = yield* createAs(actor, input.projectId, input.session);
-    return yield* launchAs(actor.userId, session, input.launch);
+    const deviceId =
+      "credential" in actor && actor.credential !== null
+        ? (deviceIdOf(actor.credential) ?? null)
+        : null;
+    return yield* launchAs(actor.userId, session, input.launch, { deviceId });
   });
 
   return SessionStart.of({

@@ -30,6 +30,7 @@ import { LegacyBenchReadOnlyError } from "../errors.ts";
 import { CaptureHarvests } from "../executors/capture-harvests.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { SessionRunWrites } from "../executors/session-runs.ts";
+import { ComputePlacement, type ResolvedComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { platformShape } from "../provisioning/workspace-inputs.ts";
 import {
@@ -90,6 +91,7 @@ export class FreshLaunchAdmissions extends Context.Service<
     | CaptureHarvests
     | ProcessWatch
     | SessionReconciles
+    | ComputePlacement
   > = Effect.gen(function* () {
     const { socketApiFor } = yield* LaunchHooksLink;
     const { resolveExecutorCreate } = yield* ExecutorCreates;
@@ -115,6 +117,7 @@ export class FreshLaunchAdmissions extends Context.Service<
     const { harnessStateFor } = yield* CaptureHarvests;
     const { settleSession } = yield* ProcessWatch;
     const { stopWorkspaceQuietly } = yield* SessionReconciles;
+    const computePlacement = yield* ComputePlacement;
 
     const admit = Effect.fn("FreshLaunchAdmissions.admit")(function* (
       sessionId: SessionId,
@@ -176,15 +179,40 @@ export class FreshLaunchAdmissions extends Context.Service<
       // A launch over a settled row (a failed first attempt retried) records a new run: one
       // the settle left open takes the session's words first.
       yield* settleRunsOfSettled(sessionId);
+      const project = yield* projects.byId(session.projectId);
+      const launcherUserId = plan.protocolAuthor ?? session.ownerUserId;
+      const resolvedPlacement: ResolvedComputePlacement =
+        launcherUserId === null
+          ? session.requestedPlacement?.kind === "node"
+            ? yield* settleOnFailure(
+                Effect.fail(
+                  new LaunchRefusedError({
+                    reason: "compute-placement",
+                    message:
+                      "A paired node belongs to one person and requires an identified session owner.",
+                  }),
+                ),
+              )
+            : { kind: "server", fallbackNote: null }
+          : yield* computePlacement
+              .resolveForLaunch({
+                session,
+                organizationId: project.organizationId,
+                launcherUserId,
+                deviceId: plan.deviceId ?? null,
+              })
+              .pipe(settleOnFailure);
       // A host that refuses unprivileged user namespaces stops every workspace's rootless
       // Docker service, after minutes of image build and a workspace created for nothing: the
       // launch fails here instead, before anything is built or created or any earlier workspace
       // is replaced, in doctor's words and with the fix. Read now, so a host the operator just
       // fixed launches without a restart. Only a workspace on this server's Docker runs on this
-      // host's kernel; one elsewhere (a Boat VM) brings its own.
-      const onThisHost = workspaceOnThisServersDocker(
-        (yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie)).sessionRuntime,
-      );
+      // host's kernel; one elsewhere (a Boat VM or a paired node) brings its own.
+      const onThisHost =
+        resolvedPlacement.kind === "server" &&
+        workspaceOnThisServersDocker(
+          (yield* worktreesRepo.byId(session.worktreeId).pipe(Effect.orDie)).sessionRuntime,
+        );
       const userNamespaces = onThisHost ? yield* hostUserNamespaces.observe() : null;
       if (userNamespaces !== null && !userNamespaces.allowed) {
         const error = new LaunchRefusedError({
@@ -196,7 +224,6 @@ export class FreshLaunchAdmissions extends Context.Service<
         );
         return yield* error;
       }
-      const project = yield* projects.byId(session.projectId);
       const worktree = worktreePathOf(project.storePath, session.worktree);
       // A bash launch (shell session, shell resume) is an open workbench:
       // shape by what actually launches, not the session's harness identity.
@@ -346,7 +373,9 @@ export class FreshLaunchAdmissions extends Context.Service<
         reusedCreateKey,
         correlationId,
         ownerUserId,
+        launcherUserId,
         socketDir,
+        resolvedPlacement,
       } satisfies AdmittedLaunch;
     });
 
@@ -375,5 +404,6 @@ export class FreshLaunchAdmissions extends Context.Service<
     | CaptureHarvests
     | ProcessWatch
     | SessionReconciles
+    | ComputePlacement
   > = Layer.effect(this, this.make);
 }

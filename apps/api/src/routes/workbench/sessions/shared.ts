@@ -1,4 +1,10 @@
-import { StoreFailure, NotFound, SessionNotSteerable, CurrentUser } from "@mend/api-contracts";
+import {
+  StoreFailure,
+  NotFound,
+  SessionNotSteerable,
+  CurrentUser,
+  deviceIdOf,
+} from "@mend/api-contracts";
 import { SessionsRepo, SessionControlEventsRepo } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import { runsInTerminal, type SessionControlKind } from "@mend/domain/workbench";
@@ -67,18 +73,27 @@ export const asStoreFailure = (error: { readonly message: string }) =>
  */
 export const resumeAgent = (sessionId: SessionId, harness: string | null, fresh: boolean) =>
   Effect.gen(function* () {
+    const caller = yield* CurrentUser;
     const launchActions = yield* LaunchActions;
-    return yield* launchActions.resumeSession(sessionId, harness, fresh).pipe(
-      Effect.catchTag("SessionNotFoundError", () => Effect.fail(new NotFound({ id: sessionId }))),
-      Effect.catchTag("LegacyBenchReadOnlyError", () =>
-        Effect.fail(new StoreFailure({ message: "Legacy bench sessions are review-only." })),
-      ),
-      Effect.catchTag("ProjectNotFoundError", () => Effect.fail(new NotFound({ id: sessionId }))),
-      Effect.catchTag("SessionNotLiveError", () =>
-        Effect.fail(new StoreFailure({ message: "The retained workspace is not reachable." })),
-      ),
-      engineFailureAsStoreFailure,
-    );
+    return yield* launchActions
+      .resumeSession(
+        sessionId,
+        harness,
+        fresh,
+        caller.user.id,
+        deviceIdOf(caller.credential) ?? null,
+      )
+      .pipe(
+        Effect.catchTag("SessionNotFoundError", () => Effect.fail(new NotFound({ id: sessionId }))),
+        Effect.catchTag("LegacyBenchReadOnlyError", () =>
+          Effect.fail(new StoreFailure({ message: "Legacy bench sessions are review-only." })),
+        ),
+        Effect.catchTag("ProjectNotFoundError", () => Effect.fail(new NotFound({ id: sessionId }))),
+        Effect.catchTag("SessionNotLiveError", () =>
+          Effect.fail(new StoreFailure({ message: "The retained workspace is not reachable." })),
+        ),
+        engineFailureAsStoreFailure,
+      );
   });
 
 /** A refused turn as the API says it: the sender's own login named when it refused. */

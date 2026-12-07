@@ -15,6 +15,11 @@ import * as Context from "effect/Context";
 
 import { ConnectionRegistry } from "./connections.ts";
 import {
+  NodeFirstAttemptLimit,
+  type NodeRevocationOutcome,
+  NodeRevoker,
+} from "./node-revocation.ts";
+import {
   SSH_KEY_REVOCATION_LEASE,
   SshKeyFirstAttemptLimit,
   type SshKeyRevocationOutcome,
@@ -53,6 +58,7 @@ export class MemberRemoval extends Context.Service<
     | SessionControlEventsRepo
     | MaintenanceActions
     | SshKeyRevoker
+    | NodeRevoker
     | UserEvents
     | ProjectsRepo
   > = Layer.effect(
@@ -64,6 +70,7 @@ export class MemberRemoval extends Context.Service<
       const revocations = yield* MemberRevocationsRepo;
       const projects = yield* ProjectsRepo;
       const revoker = yield* SshKeyRevoker;
+      const nodeRevoker = yield* NodeRevoker;
       const maintenanceActions = yield* MaintenanceActions;
       const userEvents = yield* UserEvents;
       const scope = yield* Effect.scope;
@@ -99,7 +106,7 @@ export class MemberRemoval extends Context.Service<
               ...input,
               revocationLeaseMs: Duration.toMillis(SSH_KEY_REVOCATION_LEASE),
             });
-            const { revocationId, requestedAt } = removed;
+            const { revocationId, nodeRevocationId, requestedAt } = removed;
             const closing =
               revocationId === null
                 ? connections.closeForMembership(input.userId, input.organizationId)
@@ -157,6 +164,38 @@ export class MemberRemoval extends Context.Service<
                     })
                     .pipe(bestEffort("Slack link audit"));
                 }
+                // Revoke paired compute nodes owed for this removal (ADR 0030 Section 3). The
+                // obligation row (`node_revocations`) is already durable; any node not revoked
+                // within `NodeFirstAttemptLimit` stays owed for the worker sweep. Defects are not
+                // swallowed.
+                const nodeFirstAttemptLimit = yield* NodeFirstAttemptLimit;
+                yield* nodeRevoker
+                  .attempt({
+                    id: nodeRevocationId,
+                    userId: input.userId,
+                    organizationId: input.organizationId,
+                    lastOrganization: revocationId !== null,
+                    actorUserId: input.actorUserId,
+                    requestedAt,
+                    attempts: 0,
+                    outstanding: null,
+                    lastError: null,
+                  })
+                  .pipe(
+                    Effect.timeoutOrElse({
+                      duration: nodeFirstAttemptLimit,
+                      orElse: () =>
+                        Effect.logWarning(
+                          "member removal: paired node revocation still running at the limit; the sweep takes it",
+                        ).pipe(
+                          Effect.annotateLogs({
+                            organizationId: input.organizationId,
+                            userId: input.userId,
+                          }),
+                          Effect.as<NodeRevocationOutcome>({ revoked: 0, outstanding: null }),
+                        ),
+                    }),
+                  );
                 if (revocationId === null) {
                   const kept: MemberRemovalOutcome = { sshKeys: { removed: 0, outstanding: 0 } };
                   return kept;

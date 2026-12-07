@@ -5,6 +5,7 @@ import { Context, Effect, Layer } from "effect";
 import type { ProtocolTurns } from "../../protocol-host/turns.ts";
 import { HotPoolReconciles } from "../hot-pool/hot-pool-reconciles.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { AccessWindDown } from "../recovery/access-wind-down.ts";
 import { CaptureReaper } from "../recovery/capture-reaper.ts";
 import { ExternalAgentObserver } from "../recovery/external-agents.ts";
@@ -213,6 +214,7 @@ export class MaintenanceActions extends Context.Service<
     | import("@mend/db").SessionProcessObservationsRepo
     | ProtocolTurns
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

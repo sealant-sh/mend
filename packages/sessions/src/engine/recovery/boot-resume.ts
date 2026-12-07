@@ -117,6 +117,7 @@ import { ProcessOwnership } from "../launches/process-ownership.ts";
 import { SocketApis } from "../launches/socket-api.ts";
 import { LaunchSupervision } from "../launches/supervision.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { SessionProvisioning } from "../session-provisioning.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
@@ -743,6 +744,7 @@ export class BootResume extends Context.Service<BootResume, BootResumeShape>()(
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

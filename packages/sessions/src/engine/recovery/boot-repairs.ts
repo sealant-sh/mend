@@ -117,6 +117,7 @@ import { LaunchGating } from "../launches/gate.ts";
 import { HandOvers } from "../launches/hand-over.ts";
 import { ProtocolLaunches } from "../launches/protocol-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { accessStopReason } from "../recovery.ts";
 import type { LaunchCancelledError } from "../refusals.ts";
@@ -587,6 +588,7 @@ export class BootRepairs extends Context.Service<BootRepairs, BootRepairsShape>(
     | ProjectsRepo
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

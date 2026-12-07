@@ -31,6 +31,7 @@ import {
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId } from "@mend/domain";
+import { sealantNodesEmptyLayer } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import { LaunchActions, MaintenanceActions } from "@mend/sessions";
 import { DeploymentConfig } from "@mend/store";
@@ -44,6 +45,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect } from "vitest";
 import { ProjectAccess } from "../access.ts";
 import { ConnectionRegistry } from "../connections.ts";
 import { MemberRemoval } from "../member-removal.ts";
+import { NodeRevoker } from "../node-revocation.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { SshKeyRevoker } from "../ssh-key-revocation.ts";
 import { TenancyConfig } from "../tenancy.ts";
@@ -145,6 +147,9 @@ const recorded = Layer.mergeAll(
         Effect.as({ removed: 0, outstanding: 0 }),
       ),
   }),
+  Layer.mock(NodeRevoker, {
+    attempt: () => Effect.succeed({ revoked: 0, outstanding: 0 }),
+  }),
   Layer.mock(ResourceArchivesRepo, {}),
   Layer.mock(SettingsRepo, {}),
   // A new organization reads its settings once, which writes its copy of the server's image.
@@ -187,7 +192,7 @@ const repos = Layer.mergeAll(
 ).pipe(Layer.provideMerge(databaseLayer));
 
 const dependencies = Layer.mergeAll(ProjectAccess.layer, MemberRemoval.layer, authLayer).pipe(
-  Layer.provideMerge(Layer.mergeAll(repos, recorded)),
+  Layer.provideMerge(Layer.mergeAll(repos, recorded, sealantNodesEmptyLayer)),
 );
 
 const api = HttpApi.make("mend")

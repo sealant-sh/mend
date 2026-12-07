@@ -80,6 +80,7 @@ const SIGN_IN_PATHS: ReadonlyArray<RegExp> = [
   /^\/api\/auth\/sign-up(\/|$)/,
   /^\/api\/auth\/(request-password-reset|reset-password|forget-password)(\/|$)/,
   /^\/api\/invitations\/[^/]+(\/|$)/,
+  /^\/api\/nodes\/pairings\/exchange(\/|$)/,
 ];
 
 export const isSignInAttempt = (method: string, pathname: string): boolean =>

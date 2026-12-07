@@ -2,6 +2,7 @@ import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
 
 import { KeysBridgeRoutes } from "./keys-bridge.ts";
+import { NodeWsProxyRoutes } from "./node-transport.ts";
 import { ScreenSocketRoutes } from "./screens.ts";
 import { ServiceTunnelRoutes } from "./service-tunnel.ts";
 import { TtyRoutes } from "./tty.ts";
@@ -23,6 +24,7 @@ const upgradeRequired = HttpRouter.middleware((handler) =>
  */
 export const WebSocketRoutes = Layer.mergeAll(
   KeysBridgeRoutes,
+  NodeWsProxyRoutes,
   ScreenSocketRoutes,
   ServiceTunnelRoutes,
   TtyRoutes,

@@ -225,6 +225,7 @@ import {
   CaptureRemotes,
   CaptureSources,
   CaptureRuntime,
+  ComputePlacement,
   CaptureSeals,
   PreviewUrls,
   CaptureUploadPolicy,
@@ -3202,6 +3203,7 @@ export const sessionsLayer = (
             workspaceImage: null,
             dotfiles: null,
             ownerUserId: input.ownerUserId,
+            requestedPlacement: input.requestedPlacement ?? null,
             hasTranscript: null,
             status: "starting",
             summary: null,
@@ -3311,18 +3313,33 @@ export const sessionsLayer = (
         ),
     }),
     Layer.succeed(SessionLaunchRecordsRepo, {
-      setSealantIds: (id, sealantRunId, sealantWorkspaceId) =>
-        Effect.sync(() =>
+      setSealantIds: (id, sealantRunId, sealantWorkspaceId, executorNode) =>
+        Effect.sync(() => {
+          const existing = world.sessions.get(id);
+          const sameExecutor = existing?.sealantWorkspaceId === sealantWorkspaceId;
           update(id, {
             sealantRunId,
             sealantWorkspaceId,
+            ...(executorNode === undefined
+              ? sameExecutor
+                ? {}
+                : {
+                    executorNodeId: null,
+                    executorNodeName: null,
+                    executorNodeRuntime: null,
+                  }
+              : {
+                  executorNodeId: executorNode?.nodeId ?? null,
+                  executorNodeName: executorNode?.nodeName ?? null,
+                  executorNodeRuntime: executorNode?.runtime ?? null,
+                }),
             workspaceExpiresAt: null,
             workspaceTtlRenewedAt: null,
             workspaceTtlRenewalFailedAt: null,
             workspaceTtlRenewalError: null,
             lastSeenSequence: 0n,
-          }),
-        ),
+          });
+        }),
       recordWorkspaceTtlRenewal: (id, workspaceId, expiresAt, renewedAt) =>
         Effect.sync(() => {
           if (world.sessions.get(id)?.sealantWorkspaceId !== workspaceId) return;
@@ -4462,6 +4479,8 @@ interface EngineOptions {
   /** Each organization's choice of where its new sessions run, by id; a test may change it. */
   readonly organizationRuntimes?: Map<string, SessionRuntime>;
   readonly deploymentMode?: "local" | "kubernetes";
+  /** Compute placement layer for launches; defaults to server-only. */
+  readonly computePlacement?: Layer.Layer<ComputePlacement>;
   /** The worktree's resources (ADR 0019); none run unless a test provides a runtime. */
   readonly resourceRuntime?: Layer.Layer<ResourceRuntime, Config.ConfigError>;
   readonly resourceStatus?: Layer.Layer<ResourceStatusReads>;
@@ -4958,6 +4977,7 @@ export const withPreparedEngineEffect = <B, A, E>(
           options.harnessLayout?.platform ?? PersonLayoutPlatform.layerNone,
           options.resourceRuntime ?? ResourceRuntime.layerNone,
           options.resourceStatus ?? ResourceStatusReads.layerNone,
+          options.computePlacement ?? ComputePlacement.layerServerOnly,
           worktreeReadsLayer(world),
           Layer.succeed(HarnessLayoutConfig, {
             flag: options.harnessLayout?.flag ?? "shared",

@@ -4485,16 +4485,19 @@ const observeBoatAddresses = async (
   return addresses;
 };
 
-const boatEndpointLines = async (
+const remoteEndpointLines = async (
   runtime: ServerSetupRuntime,
   remote: ServerRemoteEndpoints,
+  hasBoat: boolean,
 ): Promise<ReadonlyArray<string>> =>
   (await observeBoatAddresses(runtime, remote)).map((address) => {
     const what = address.purpose === "sessions" ? "session traffic" : "saved work";
     const port = address.purpose === "sessions" ? remote.sessionPort : remote.blobPort;
+    const subject = hasBoat ? "Boat VMs" : "Remote workspaces and paired nodes";
+    const target = hasBoat ? "a Boat session" : "a remote or paired-node session";
     return address.answer.answered
-      ? `Boat VMs reach this server for ${what} at ${address.url}: it answered from this machine (HTTP ${address.answer.status}) · observed.`
-      : `Boat VMs reach this server for ${what} at ${address.url}, and it did not answer from this machine (${address.answer.detail}). Forward ${address.url} to 127.0.0.1:${port} (a Tailscale Funnel or your TLS proxy) before starting a Boat session.`;
+      ? `${subject} reach this server for ${what} at ${address.url}: it answered from this machine (HTTP ${address.answer.status}) · observed.`
+      : `${subject} reach this server for ${what} at ${address.url}, and it did not answer from this machine (${address.answer.detail}). Forward ${address.url} to 127.0.0.1:${port} (a Tailscale Funnel or your TLS proxy) before starting ${target}.`;
   });
 
 /** What setup says when a mirror was turned on or off, and where an off mirror's cache stays. */
@@ -5206,8 +5209,12 @@ const setupServer = async (
     const origin = await t3GatewayOriginLine(runtime, config);
     if (origin !== null) runtime.writeLine(origin);
   }
-  if (config.boat !== undefined && config.remoteEndpoints !== undefined)
-    for (const line of await boatEndpointLines(runtime, config.remoteEndpoints))
+  if (config.remoteEndpoints !== undefined && (!options.offline || config.boat !== undefined))
+    for (const line of await remoteEndpointLines(
+      runtime,
+      config.remoteEndpoints,
+      config.boat !== undefined,
+    ))
       runtime.writeLine(line);
   // Each workspace VM's data disk beside the server's own data (spec §5.4): a warning when one
   // filesystem holds both. Compose has created every volume by now. On macOS, VM disks live on
@@ -6472,10 +6479,10 @@ const sessionStatusLines = async (
   const lines: Array<StatusLine> = [
     sessionRuntimesLine({ offered, default: config.sessionRuntime ?? offered[0] ?? "docker" }),
   ];
-  if (config.boat === undefined || !offered.includes("boat")) return lines;
   if (config.remoteEndpoints !== undefined)
     for (const address of await observeBoatAddresses(runtime, config.remoteEndpoints))
       lines.push(boatAddressLine(address, "this machine"));
+  if (config.boat === undefined || !offered.includes("boat")) return lines;
   const machine = reader._tag === "reader" ? await reader.read("/machine") : null;
   const boat: unknown =
     typeof machine === "object" && machine !== null ? Reflect.get(machine, "boat") : undefined;

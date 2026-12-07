@@ -1,0 +1,917 @@
+import { IncomingMessage } from "node:http";
+import type { Duplex } from "node:stream";
+
+import { requestOpened } from "@mend/network/http-observation";
+import { SealantEnv } from "@mend/sealant";
+import { Context, Effect, Fiber, Layer, Queue, Result, Stream } from "effect";
+import { HttpRouter, HttpServerRequest, HttpServerResponse } from "effect/http";
+import { Socket } from "effect/socket";
+import { WebSocket } from "ws";
+
+/** Pairing code exchange body cap (ADR 0030): a tiny JSON payload carrying the single-use code. */
+export const NODE_EXCHANGE_MAX_BODY_BYTES = 4096;
+
+/**
+ * Maximum WebSocket frame size for the paired-node transport (`NODE_FRAME_HEADER_BYTES +
+ * NODE_MAX_FRAME_PAYLOAD_BYTES` = 8 + 4 MiB in Sealant's node protocol).
+ */
+export const NODE_WS_MAX_FRAME_BYTES = 4 * 1024 * 1024 + 8;
+
+/** Strict OCI image digest format accepted by the node image pull proxy. */
+export const NODE_IMAGE_DIGEST_RE = /^sha256:[a-f0-9]{64}$/;
+
+/** Required WebSocket subprotocol negotiated by `mend node up` and Sealant's `NodeWssHub`. */
+export const NODE_WS_SUBPROTOCOL = "sealant.node.v1";
+
+/** RFC 6455 §5.5.2: an unmasked server ping frame with empty payload. */
+const WS_PING_FRAME = Uint8Array.of(0x89, 0x00);
+
+const UPSTREAM_QUEUE_CAPACITY = 256;
+const UPSTREAM_BACKPRESSURE_HIGH_WATER = 1024 * 1024;
+
+/** Timeouts and buffer bounds for the node HTTP/WS proxy; override in tests for fast runs. */
+export interface NodeTransportTimingConfig {
+  readonly handshakeTimeoutMs: number;
+  readonly exchangeTimeoutMs: number;
+  readonly imageHeaderTimeoutMs: number;
+  readonly imageIdleTimeoutMs: number;
+  readonly wsPingEveryMs: number;
+  readonly wsMaxMissedPings: number;
+  readonly downstreamHighWaterBytes: number;
+  readonly downstreamMaxBufferedBytes: number;
+  readonly downstreamStallTimeoutMs: number;
+}
+
+export const DEFAULT_NODE_TRANSPORT_TIMING: NodeTransportTimingConfig = {
+  handshakeTimeoutMs: 10_000,
+  exchangeTimeoutMs: 15_000,
+  imageHeaderTimeoutMs: 30_000,
+  imageIdleTimeoutMs: 60_000,
+  wsPingEveryMs: 15_000,
+  wsMaxMissedPings: 2,
+  downstreamHighWaterBytes: 1024 * 1024,
+  downstreamMaxBufferedBytes: 8 * 1024 * 1024,
+  downstreamStallTimeoutMs: 30_000,
+};
+
+export const NodeTransportTiming: Context.Reference<NodeTransportTimingConfig> =
+  Context.Reference<NodeTransportTimingConfig>("@mend/api-server/NodeTransportTiming", {
+    defaultValue: () => DEFAULT_NODE_TRANSPORT_TIMING,
+  });
+
+const stripTrailingSlash = (url: string): string => url.replace(/\/+$/, "");
+
+/** Convert an HTTP(S) Sealant base URL into its matching WS(S) origin. */
+export const sealantWsUrlFor = (baseUrl: string, pathname: string): string => {
+  const clean = stripTrailingSlash(baseUrl);
+  if (clean.startsWith("https://")) return `wss://${clean.slice("https://".length)}${pathname}`;
+  if (clean.startsWith("http://")) return `ws://${clean.slice("http://".length)}${pathname}`;
+  return `${clean}${pathname}`;
+};
+
+/** Extract a non-empty `Authorization: Bearer <token>` header value, or null. */
+export const bearerAuthorizationOf = (header: string | undefined): string | null => {
+  if (header === undefined) return null;
+  const trimmed = header.trim();
+  if (!trimmed.toLowerCase().startsWith("bearer ")) return null;
+  const token = trimmed.slice("bearer ".length).trim();
+  return token.length === 0 ? null : `Bearer ${token}`;
+};
+
+/** Verify that `Sec-WebSocket-Protocol` selects `sealant.node.v1` as the negotiated subprotocol. */
+export const hasNodeWsSubprotocol = (header: string | undefined): boolean => {
+  if (header === undefined) return false;
+  const protocols = header
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  // Node's `ws` selects the first offered protocol by default, so require `sealant.node.v1` first.
+  return protocols[0] === NODE_WS_SUBPROTOCOL;
+};
+
+/** Normalize a peer close code into an RFC 6455 code accepted by `ws.close` / `CloseEvent`. */
+export const normalizeProxyCloseCode = (code: number): number => {
+  if (
+    code === 1000 ||
+    code === 1001 ||
+    code === 1008 ||
+    code === 1009 ||
+    code === 1011 ||
+    code === 1012 ||
+    (code >= 3000 && code <= 4999)
+  ) {
+    return code;
+  }
+  return 1011;
+};
+
+/** Underlying Node TCP socket of an upgraded HTTP request (for ping/pong liveness and backpressure). */
+const upgradedSocketOf = (request: HttpServerRequest.HttpServerRequest): Duplex | null =>
+  request.source instanceof IncomingMessage ? request.source.socket : null;
+
+type UpstreamEvent =
+  | { readonly _tag: "frame"; readonly data: string | Uint8Array; readonly bytes: number }
+  | { readonly _tag: "close"; readonly code: number; readonly reason: string };
+
+type DialUpstreamResult =
+  | { readonly ok: true; readonly ws: WebSocket }
+  | { readonly ok: false; readonly status: number; readonly message: string };
+
+const dialUpstreamNodeWs = (
+  url: string,
+  authorization: string,
+  handshakeTimeoutMs: number,
+): Effect.Effect<DialUpstreamResult> =>
+  Effect.callback<DialUpstreamResult>((resume) => {
+    let settled = false;
+    const finish = (result: DialUpstreamResult) => {
+      if (settled) return;
+      settled = true;
+      resume(Effect.succeed(result));
+    };
+
+    const ws = new WebSocket(url, [NODE_WS_SUBPROTOCOL], {
+      headers: { authorization },
+      handshakeTimeout: handshakeTimeoutMs,
+      maxPayload: NODE_WS_MAX_FRAME_BYTES,
+    });
+
+    ws.once("open", () => {
+      if (ws.protocol !== NODE_WS_SUBPROTOCOL) {
+        ws.close(1002, "unexpected subprotocol");
+        finish({
+          ok: false,
+          status: 502,
+          message: "Upstream node hub did not negotiate sealant.node.v1",
+        });
+        return;
+      }
+      finish({ ok: true, ws });
+    });
+
+    ws.once("unexpected-response", (_req, res) => {
+      const status = res.statusCode ?? 502;
+      const chunks: Array<Buffer> = [];
+      let bytes = 0;
+      res.on("data", (chunk: Buffer) => {
+        if (bytes < 4096) {
+          chunks.push(chunk.subarray(0, 4096 - bytes));
+          bytes += chunk.length;
+        }
+      });
+      res.on("end", () => {
+        const body = Buffer.concat(chunks).toString("utf8").trim();
+        finish({
+          ok: false,
+          status,
+          message: body.length > 0 ? body : `Upstream node hub refused handshake (${status})`,
+        });
+      });
+      res.on("error", () => {
+        finish({ ok: false, status, message: `Upstream node hub refused handshake (${status})` });
+      });
+    });
+
+    ws.once("error", (error) => {
+      finish({
+        ok: false,
+        status: 502,
+        message: `Could not reach Sealant node hub: ${error.message}`,
+      });
+    });
+
+    return Effect.sync(() => {
+      if (!settled) {
+        settled = true;
+        ws.terminate();
+      }
+    });
+  });
+
+/**
+ * Read a request body incrementally, enforcing `maxBytes` as each chunk arrives so an oversized
+ * chunked request is aborted immediately without buffering up to the server-wide body limit.
+ */
+const readBoundedBody = (
+  request: HttpServerRequest.HttpServerRequest,
+  maxBytes: number,
+): Effect.Effect<Uint8Array | "too-large" | "read-error"> =>
+  Effect.gen(function* () {
+    const contentLengthHeader = request.headers["content-length"];
+    if (contentLengthHeader !== undefined) {
+      const declared = Number(contentLengthHeader);
+      if (!Number.isFinite(declared) || declared < 0 || !Number.isInteger(declared)) {
+        return "read-error" as const;
+      }
+      if (declared > maxBytes) return "too-large" as const;
+    }
+
+    if (request.source instanceof IncomingMessage) {
+      const incoming = request.source;
+      return yield* Effect.callback<Uint8Array | "too-large" | "read-error">((resume) => {
+        const chunks: Array<Buffer> = [];
+        let totalBytes = 0;
+        let settled = false;
+
+        const finish = (outcome: Uint8Array | "too-large" | "read-error") => {
+          if (settled) return;
+          settled = true;
+          incoming.off("data", onData);
+          incoming.off("end", onEnd);
+          incoming.off("error", onError);
+          incoming.off("aborted", onError);
+          resume(Effect.succeed(outcome));
+        };
+
+        const onData = (chunk: Buffer | string) => {
+          const buf = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
+          totalBytes += buf.byteLength;
+          if (totalBytes > maxBytes) {
+            // Pause without destroying the socket so the 413 response can still be written.
+            incoming.pause();
+            finish("too-large");
+            return;
+          }
+          chunks.push(buf);
+        };
+        const onEnd = () => {
+          const merged = Buffer.concat(chunks, totalBytes);
+          finish(new Uint8Array(merged.buffer, merged.byteOffset, merged.byteLength));
+        };
+        const onError = () => finish("read-error");
+
+        incoming.on("data", onData);
+        incoming.once("end", onEnd);
+        incoming.once("error", onError);
+        incoming.once("aborted", onError);
+
+        return Effect.sync(() => {
+          if (!settled) {
+            settled = true;
+            incoming.off("data", onData);
+            incoming.off("end", onEnd);
+            incoming.off("error", onError);
+            incoming.off("aborted", onError);
+          }
+        });
+      });
+    }
+
+    const chunks: Array<Uint8Array> = [];
+    let totalBytes = 0;
+    const readResult = yield* Stream.runForEach(request.stream, (chunk) =>
+      Effect.suspend(() => {
+        totalBytes += chunk.byteLength;
+        if (totalBytes > maxBytes) {
+          return Effect.fail("too-large" as const);
+        }
+        chunks.push(chunk);
+        return Effect.void;
+      }),
+    ).pipe(
+      Effect.mapError((error) =>
+        error === "too-large" ? ("too-large" as const) : ("read-error" as const),
+      ),
+      Effect.result,
+    );
+
+    if (Result.isFailure(readResult)) {
+      return readResult.failure;
+    }
+    const merged = new Uint8Array(totalBytes);
+    let offset = 0;
+    for (const chunk of chunks) {
+      merged.set(chunk, offset);
+      offset += chunk.byteLength;
+    }
+    return merged;
+  });
+
+/**
+ * Wrap a fetched `ReadableStream` with a per-chunk idle timeout so a long, steadily progressing
+ * image pull completes while a stalled upstream aborts cleanly (destroying the downstream socket
+ * rather than letting Node's error handler emit a deceptive clean chunked EOF).
+ */
+const withIdleStreamTimeout = (
+  body: ReadableStream<Uint8Array>,
+  controller: AbortController,
+  idleTimeoutMs: number,
+  downstreamSocket: Duplex | null,
+): ReadableStream<Uint8Array> => {
+  const reader = body.getReader();
+  let activeTimer: ReturnType<typeof setTimeout> | null = null;
+
+  const clearIdleTimer = () => {
+    if (activeTimer !== null) {
+      clearTimeout(activeTimer);
+      activeTimer = null;
+    }
+  };
+
+  return new ReadableStream<Uint8Array>({
+    async pull(ctrl) {
+      activeTimer = setTimeout(() => {
+        activeTimer = null;
+        controller.abort(new Error(`image pull stalled for ${idleTimeoutMs}ms`));
+      }, idleTimeoutMs);
+      try {
+        const next = await reader.read();
+        clearIdleTimer();
+        if (next.done) {
+          ctrl.close();
+          return;
+        }
+        ctrl.enqueue(next.value);
+      } catch (error) {
+        clearIdleTimer();
+        if (downstreamSocket !== null && !downstreamSocket.destroyed) {
+          downstreamSocket.destroy(error instanceof Error ? error : new Error(String(error)));
+        }
+        ctrl.error(error);
+      }
+    },
+    async cancel(reason) {
+      clearIdleTimer();
+      controller.abort(reason);
+      await reader.cancel(reason).catch(() => undefined);
+    },
+  });
+};
+
+/** Wait for a Node Duplex send buffer to drain below `highWaterBytes`, bounded by `timeoutMs`. */
+const awaitDownstreamDrain = (
+  tcp: Duplex,
+  highWaterBytes: number,
+  maxBufferedBytes: number,
+  timeoutMs: number,
+): Effect.Effect<"drained" | "stalled"> =>
+  Effect.callback<"drained" | "stalled">((resume) => {
+    // Allow at least one legal max-size node frame (+ WS framing overhead) time to drain on a
+    // slow link rather than killing a progressing connection immediately.
+    const hardCap = Math.max(maxBufferedBytes, NODE_WS_MAX_FRAME_BYTES + 1024);
+    if (tcp.destroyed || !tcp.writable || tcp.writableLength > hardCap) {
+      resume(Effect.succeed("stalled"));
+      return Effect.void;
+    }
+    if (tcp.writableLength <= highWaterBytes) {
+      resume(Effect.succeed("drained"));
+      return Effect.void;
+    }
+
+    let settled = false;
+    const finish = (outcome: "drained" | "stalled") => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(stallTimer);
+      clearInterval(checkInterval);
+      tcp.off("drain", onDrain);
+      tcp.off("close", onClosed);
+      tcp.off("error", onClosed);
+      resume(Effect.succeed(outcome));
+    };
+
+    const onDrain = () => {
+      if (tcp.writableLength <= highWaterBytes) finish("drained");
+    };
+    const onClosed = () => finish("stalled");
+    const stallTimer = setTimeout(() => finish("stalled"), timeoutMs);
+    // Node only emits `drain` when a write returned `false`; poll lightly in case `ws.send`
+    // buffered below Node's internal highWaterMark while above our proxy high-water mark.
+    const checkInterval = setInterval(() => {
+      if (tcp.destroyed || !tcp.writable || tcp.writableLength > hardCap) {
+        finish("stalled");
+      } else if (tcp.writableLength <= highWaterBytes) {
+        finish("drained");
+      }
+    }, 10);
+
+    tcp.on("drain", onDrain);
+    tcp.once("close", onClosed);
+    tcp.once("error", onClosed);
+
+    return Effect.sync(() => {
+      if (!settled) {
+        settled = true;
+        clearTimeout(stallTimer);
+        clearInterval(checkInterval);
+        tcp.off("drain", onDrain);
+        tcp.off("close", onClosed);
+        tcp.off("error", onClosed);
+      }
+    });
+  });
+
+/**
+ * Unauthenticated / node-token-authenticated HTTP pass-through routes to Sealant's node control
+ * plane (`ADR 0030`):
+ *
+ * - `POST /api/nodes/pairings/exchange`: single-use pairing code exchange (4 KiB incremental body
+ *   cap, zero service key or caller credentials forwarded).
+ * - `GET /api/nodes/images/:digest/manifest` and `GET /api/nodes/images/:digest/archive`:
+ *   authenticated OCI image pull proxy forwarding ONLY the node's `Authorization: Bearer` token,
+ *   with separate header-setup and per-chunk idle timeouts.
+ *
+ * Neither route EVER forwards `SealantEnv.serviceKey` — Sealant enforces node token identity
+ * directly.
+ */
+export const NodeTransportRoutes = HttpRouter.use((router) =>
+  Effect.gen(function* () {
+    const sealant = yield* SealantEnv;
+    const baseUrl = stripTrailingSlash(sealant.baseUrl);
+
+    yield* router.add("POST", "/api/nodes/pairings/exchange", (request) =>
+      Effect.gen(function* () {
+        const timing = yield* NodeTransportTiming;
+        const body = yield* readBoundedBody(request, NODE_EXCHANGE_MAX_BODY_BYTES);
+        if (body === "too-large") {
+          return HttpServerResponse.jsonUnsafe(
+            { message: `Pairing exchange payload exceeds ${NODE_EXCHANGE_MAX_BODY_BYTES} bytes.` },
+            { status: 413, headers: { connection: "close" } },
+          );
+        }
+        if (body === "read-error") {
+          return HttpServerResponse.jsonUnsafe(
+            { message: "Invalid pairing exchange request body." },
+            { status: 400 },
+          );
+        }
+
+        const upstream = yield* Effect.tryPromise({
+          try: () =>
+            fetch(`${baseUrl}/v1/nodes/pairings/exchange`, {
+              method: "POST",
+              headers: { "content-type": "application/json" },
+              body: Buffer.from(body),
+              signal: AbortSignal.timeout(timing.exchangeTimeoutMs),
+            }),
+          catch: (cause) => cause,
+        }).pipe(Effect.result);
+
+        if (Result.isFailure(upstream)) {
+          return HttpServerResponse.jsonUnsafe(
+            { message: "Could not reach Sealant pairing exchange endpoint." },
+            { status: 502 },
+          );
+        }
+
+        const responseBytes = yield* Effect.tryPromise({
+          try: async () => new Uint8Array(await upstream.success.arrayBuffer()),
+          catch: (cause) => cause,
+        }).pipe(Effect.result);
+
+        if (Result.isFailure(responseBytes)) {
+          return HttpServerResponse.jsonUnsafe(
+            { message: "Could not read Sealant pairing exchange response." },
+            { status: 502 },
+          );
+        }
+
+        const contentType =
+          upstream.success.headers.get("content-type") ?? "application/json; charset=utf-8";
+        return HttpServerResponse.uint8Array(responseBytes.success, {
+          status: upstream.success.status,
+          contentType,
+          headers: { "cache-control": "no-store" },
+        });
+      }),
+    );
+
+    const registerImageRoute = (kind: "manifest" | "archive") =>
+      router.add("GET", `/api/nodes/images/:digest/${kind}`, (request) =>
+        Effect.gen(function* () {
+          const timing = yield* NodeTransportTiming;
+          const authorization = bearerAuthorizationOf(request.headers["authorization"]);
+          if (authorization === null) {
+            return HttpServerResponse.jsonUnsafe(
+              { message: "Node bearer token required." },
+              { status: 401 },
+            );
+          }
+
+          const url = new URL(request.url, "http://mend.local");
+          const parts = url.pathname.split("/");
+          // /api/nodes/images/<digest>/<kind>
+          const rawDigest = parts[4];
+          const digest = rawDigest === undefined ? "" : decodeURIComponent(rawDigest);
+          if (!NODE_IMAGE_DIGEST_RE.test(digest)) {
+            return HttpServerResponse.jsonUnsafe(
+              { message: "Image digest must be sha256:<64 lowercase hex characters>." },
+              { status: 400 },
+            );
+          }
+
+          const controller = new AbortController();
+          const headerTimer = setTimeout(() => {
+            controller.abort(new Error(`image ${kind} header timeout`));
+          }, timing.imageHeaderTimeoutMs);
+
+          const upstream = yield* Effect.tryPromise({
+            try: () =>
+              fetch(`${baseUrl}/v1/nodes/images/${encodeURIComponent(digest)}/${kind}`, {
+                method: "GET",
+                headers: { authorization },
+                signal: controller.signal,
+              }),
+            catch: (cause) => cause,
+          }).pipe(Effect.ensuring(Effect.sync(() => clearTimeout(headerTimer))), Effect.result);
+
+          if (Result.isFailure(upstream)) {
+            return HttpServerResponse.jsonUnsafe(
+              { message: "Could not reach Sealant image proxy." },
+              { status: 502 },
+            );
+          }
+
+          const res = upstream.success;
+          const headers = new Headers();
+          const contentType = res.headers.get("content-type");
+          if (contentType !== null) headers.set("content-type", contentType);
+          const contentLength = res.headers.get("content-length");
+          if (contentLength !== null) headers.set("content-length", contentLength);
+          headers.set("cache-control", "private, no-store");
+          headers.set("x-content-type-options", "nosniff");
+
+          const body =
+            res.body === null
+              ? null
+              : withIdleStreamTimeout(
+                  res.body,
+                  controller,
+                  timing.imageIdleTimeoutMs,
+                  upgradedSocketOf(request),
+                );
+
+          return HttpServerResponse.fromWeb(
+            new Response(body, {
+              status: res.status,
+              headers,
+            }),
+          );
+        }),
+      );
+
+    yield* registerImageRoute("manifest");
+    yield* registerImageRoute("archive");
+  }),
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());
+
+/**
+ * Authenticated WebSocket proxy for `GET /api/nodes/connect` -> Sealant's `/v1/nodes/connect`.
+ * Mounted inside `WebSocketRoutes` under `upgradeRequired`. Forwards ONLY the node's
+ * `Authorization: Bearer` header and `Sec-WebSocket-Protocol: sealant.node.v1` (NEVER
+ * `SealantEnv.serviceKey`), preserves close codes (including `4001` revocation and `1012`
+ * replacement), enforces the 4 MiB + 8B protocol frame cap, monitors downstream ping/pong
+ * liveness so sleeping laptops go offline promptly, and bounds downstream buffered bytes.
+ */
+export const NodeWsProxyRoutes = HttpRouter.use((router) =>
+  Effect.gen(function* () {
+    const sealant = yield* SealantEnv;
+    const upstreamWsUrl = sealantWsUrlFor(sealant.baseUrl, "/v1/nodes/connect");
+
+    yield* router.add("GET", "/api/nodes/connect", (request) =>
+      Effect.gen(function* () {
+        const timing = yield* NodeTransportTiming;
+        const authorization = bearerAuthorizationOf(request.headers["authorization"]);
+        if (authorization === null) {
+          return HttpServerResponse.jsonUnsafe(
+            { message: "Node bearer token required." },
+            { status: 401 },
+          );
+        }
+
+        if (!hasNodeWsSubprotocol(request.headers["sec-websocket-protocol"])) {
+          return HttpServerResponse.jsonUnsafe(
+            { message: `WebSocket subprotocol ${NODE_WS_SUBPROTOCOL} is required.` },
+            { status: 400 },
+          );
+        }
+
+        const tcp = upgradedSocketOf(request);
+        const dialed = yield* dialUpstreamNodeWs(
+          upstreamWsUrl,
+          authorization,
+          timing.handshakeTimeoutMs,
+        );
+        if (!dialed.ok) {
+          return HttpServerResponse.text(dialed.message, { status: dialed.status });
+        }
+
+        const upstream = dialed.ws;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                if (
+                  upstream.readyState === WebSocket.OPEN ||
+                  upstream.readyState === WebSocket.CONNECTING
+                ) {
+                  upstream.close(1001, "proxy closed");
+                }
+              }),
+            );
+
+            // Ordered FIFO queue from upstream Sealant WS to the client Effect Socket.
+            // `queuedBytes` tracks buffered frame bytes across BOTH `fromUpstream` and
+            // `pendingOverflow` so bursts cannot bypass the byte budget inside the 256-entry FIFO.
+            const fromUpstream = yield* Queue.bounded<UpstreamEvent>(UPSTREAM_QUEUE_CAPACITY);
+            const hardQueueBytes = Math.max(
+              timing.downstreamMaxBufferedBytes * 2,
+              NODE_WS_MAX_FRAME_BYTES * 2,
+            );
+            let upstreamEnded = false;
+            let scopeClosed = false;
+            let downstreamBackpressured = false;
+            const pendingOverflow: Array<UpstreamEvent> = [];
+            let queuedBytes = 0;
+            let pumpingOverflow = false;
+            let drainImmediate: ReturnType<typeof setImmediate> | null = null;
+            let drainTimeout: ReturnType<typeof setTimeout> | null = null;
+
+            const clearDrainTimers = () => {
+              if (drainImmediate !== null) {
+                clearImmediate(drainImmediate);
+                drainImmediate = null;
+              }
+              if (drainTimeout !== null) {
+                clearTimeout(drainTimeout);
+                drainTimeout = null;
+              }
+            };
+
+            const maybeResumeUpstream = () => {
+              if (
+                !scopeClosed &&
+                !downstreamBackpressured &&
+                pendingOverflow.length === 0 &&
+                queuedBytes < timing.downstreamHighWaterBytes &&
+                upstream.readyState === WebSocket.OPEN
+              ) {
+                upstream.resume();
+              }
+            };
+
+            const scheduleOverflowDrain = () => {
+              if (scopeClosed) return;
+              drainImmediate = setImmediate(() => {
+                drainImmediate = null;
+                if (scopeClosed) return;
+                while (pendingOverflow.length > 0) {
+                  const head = pendingOverflow[0];
+                  if (head === undefined) break;
+                  if (!Queue.offerUnsafe(fromUpstream, head)) {
+                    drainTimeout = setTimeout(() => {
+                      drainTimeout = null;
+                      scheduleOverflowDrain();
+                    }, 5);
+                    return;
+                  }
+                  pendingOverflow.shift();
+                }
+                pumpingOverflow = false;
+                maybeResumeUpstream();
+              });
+            };
+
+            const pushToQueue = (event: UpstreamEvent) => {
+              if (scopeClosed) return;
+              if (event._tag === "frame") queuedBytes += event.bytes;
+              if (
+                !downstreamBackpressured &&
+                pendingOverflow.length === 0 &&
+                Queue.offerUnsafe(fromUpstream, event)
+              ) {
+                if (
+                  queuedBytes >= timing.downstreamHighWaterBytes &&
+                  upstream.readyState === WebSocket.OPEN
+                ) {
+                  upstream.pause();
+                }
+                if (queuedBytes > hardQueueBytes) {
+                  upstreamEnded = true;
+                  upstream.close(1008, "downstream buffer exceeded");
+                  if (tcp !== null && !tcp.destroyed) tcp.destroy();
+                }
+                return;
+              }
+              pendingOverflow.push(event);
+              if (
+                (pendingOverflow.length >= UPSTREAM_QUEUE_CAPACITY ||
+                  queuedBytes >= timing.downstreamHighWaterBytes ||
+                  downstreamBackpressured) &&
+                upstream.readyState === WebSocket.OPEN
+              ) {
+                upstream.pause();
+              }
+              if (queuedBytes > hardQueueBytes) {
+                upstreamEnded = true;
+                upstream.close(1008, "downstream buffer exceeded");
+                if (tcp !== null && !tcp.destroyed) tcp.destroy();
+                return;
+              }
+              if (!pumpingOverflow) {
+                pumpingOverflow = true;
+                scheduleOverflowDrain();
+              }
+            };
+
+            const onMessage = (raw: Buffer | ArrayBuffer | Array<Buffer>, isBinary: boolean) => {
+              if (upstreamEnded) return;
+              const buf = Buffer.isBuffer(raw)
+                ? raw
+                : Array.isArray(raw)
+                  ? Buffer.concat(raw)
+                  : Buffer.from(raw);
+              pushToQueue({
+                _tag: "frame",
+                data: isBinary
+                  ? new Uint8Array(buf.buffer, buf.byteOffset, buf.byteLength)
+                  : buf.toString("utf8"),
+                bytes: buf.byteLength,
+              });
+            };
+
+            const onClose = (code: number, reason: Buffer) => {
+              if (upstreamEnded) return;
+              upstreamEnded = true;
+              pushToQueue({
+                _tag: "close",
+                code: normalizeProxyCloseCode(code),
+                reason: reason.toString("utf8").slice(0, 120),
+              });
+            };
+
+            const onError = () => {
+              if (upstreamEnded) return;
+              upstreamEnded = true;
+              pushToQueue({ _tag: "close", code: 1011, reason: "upstream node hub error" });
+            };
+
+            upstream.on("message", onMessage);
+            upstream.on("close", onClose);
+            upstream.on("error", onError);
+            yield* Effect.addFinalizer(() =>
+              Effect.sync(() => {
+                scopeClosed = true;
+                clearDrainTimers();
+                upstream.off("message", onMessage);
+                upstream.off("close", onClose);
+                upstream.off("error", onError);
+              }),
+            );
+
+            // Track any inbound byte from the downstream node (frames and RFC 6455 pongs alike).
+            let heardFromClient = false;
+            const onClientData = () => {
+              heardFromClient = true;
+            };
+            if (tcp !== null) {
+              tcp.on("data", onClientData);
+              yield* Effect.addFinalizer(() =>
+                Effect.sync(() => void tcp.off("data", onClientData)),
+              );
+            }
+
+            const socket = yield* request.upgrade;
+            const { write } = yield* socket.writer;
+            const { pull } = yield* socket.reader;
+            yield* requestOpened(101);
+
+            const closeBoth = (code: number, reason: string) =>
+              Effect.gen(function* () {
+                if (
+                  upstream.readyState === WebSocket.OPEN ||
+                  upstream.readyState === WebSocket.CONNECTING
+                ) {
+                  upstream.close(code, reason);
+                }
+                yield* write(new Socket.CloseEvent(code, reason)).pipe(
+                  Effect.ignore({
+                    log: "Debug",
+                    message: "node ws proxy: client close write failed; skipped",
+                  }),
+                );
+                if (tcp !== null && !tcp.destroyed) tcp.destroy();
+              });
+
+            const upstreamToClient = yield* Effect.forkScoped(
+              Effect.gen(function* () {
+                for (;;) {
+                  const event = yield* Queue.take(fromUpstream);
+                  if (event._tag === "close") {
+                    yield* write(new Socket.CloseEvent(event.code, event.reason)).pipe(
+                      Effect.ignore({
+                        log: "Debug",
+                        message: "node ws proxy: client close write failed; skipped",
+                      }),
+                    );
+                    return;
+                  }
+                  queuedBytes = Math.max(0, queuedBytes - event.bytes);
+                  maybeResumeUpstream();
+                  if (tcp !== null && tcp.writableLength > timing.downstreamHighWaterBytes) {
+                    downstreamBackpressured = true;
+                    if (upstream.readyState === WebSocket.OPEN) upstream.pause();
+                    const drained = yield* awaitDownstreamDrain(
+                      tcp,
+                      timing.downstreamHighWaterBytes,
+                      timing.downstreamMaxBufferedBytes,
+                      timing.downstreamStallTimeoutMs,
+                    );
+                    if (drained === "stalled") {
+                      yield* closeBoth(1001, "downstream client stalled");
+                      return;
+                    }
+                    downstreamBackpressured = false;
+                    maybeResumeUpstream();
+                  }
+                  yield* write(event.data);
+                }
+              }).pipe(
+                Effect.ignore({
+                  log: "Debug",
+                  message: "node ws proxy: upstream-to-client pump ended",
+                }),
+              ),
+            );
+
+            const clientToUpstream = yield* Effect.forkScoped(
+              Effect.gen(function* () {
+                for (;;) {
+                  const pulled = yield* pull;
+                  for (const frame of pulled) {
+                    const frameBytes =
+                      typeof frame === "string"
+                        ? Buffer.byteLength(frame, "utf8")
+                        : frame.byteLength;
+                    if (frameBytes > NODE_WS_MAX_FRAME_BYTES) {
+                      yield* closeBoth(1009, "frame exceeds 4 MiB limit");
+                      return;
+                    }
+                    if (upstream.readyState !== WebSocket.OPEN) return;
+                    if (upstream.bufferedAmount > UPSTREAM_BACKPRESSURE_HIGH_WATER) {
+                      yield* Effect.sleep("10 millis");
+                    }
+                    yield* Effect.callback<void, Error>((resume) => {
+                      upstream.send(frame, (err) => {
+                        if (err !== undefined && err !== null) resume(Effect.fail(err));
+                        else resume(Effect.void);
+                      });
+                    });
+                  }
+                }
+              }).pipe(
+                Effect.catch((error) => {
+                  const closeCode =
+                    error instanceof Socket.SocketError && error.reason._tag === "SocketCloseError"
+                      ? normalizeProxyCloseCode(error.reason.code)
+                      : 1000;
+                  return Effect.sync(() => {
+                    if (upstream.readyState === WebSocket.OPEN) {
+                      upstream.close(closeCode, "node disconnected");
+                    }
+                  });
+                }),
+                Effect.ignore({
+                  log: "Debug",
+                  message: "node ws proxy: client-to-upstream pump ended",
+                }),
+              ),
+            );
+
+            const downstreamLiveness = yield* Effect.forkScoped(
+              tcp === null
+                ? Effect.never
+                : Effect.gen(function* () {
+                    for (let missed = 0; missed < timing.wsMaxMissedPings; ) {
+                      yield* Effect.sleep(`${timing.wsPingEveryMs} millis`);
+                      if (heardFromClient) {
+                        heardFromClient = false;
+                        missed = 0;
+                      } else {
+                        missed += 1;
+                        if (missed >= timing.wsMaxMissedPings) break;
+                      }
+                      if (!tcp.destroyed && tcp.writable) {
+                        tcp.write(WS_PING_FRAME);
+                      } else {
+                        break;
+                      }
+                    }
+                    yield* closeBoth(1001, "node stopped answering");
+                  }),
+            );
+
+            // End when either pump finishes or the downstream node misses its liveness pings.
+            yield* Effect.raceFirst(
+              Effect.raceFirst(Fiber.join(upstreamToClient), Fiber.join(clientToUpstream)),
+              Fiber.join(downstreamLiveness),
+            );
+          }),
+        );
+
+        return HttpServerResponse.empty({ status: 101 });
+      }),
+    );
+  }),
+).pipe(Layer.satisfiesSuccessType<never>(), Layer.satisfiesErrorType<never>());

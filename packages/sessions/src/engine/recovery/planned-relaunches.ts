@@ -125,6 +125,7 @@ import { LaunchGating } from "../launches/gate.ts";
 import { agentLaunch } from "../launches/launch-plan.ts";
 import { ProtocolLaunches } from "../launches/protocol-launch.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import {
   OPENING_PROMPT_NOT_DELIVERED,
@@ -669,6 +670,7 @@ export class PlannedRelaunches extends Context.Service<PlannedRelaunches, Planne
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

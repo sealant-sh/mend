@@ -6,6 +6,7 @@ import { SealantEnv } from "./config.ts";
 import type { SealantIdentityStore } from "./identity.ts";
 import { capturesVia, PrincipalSealantCaptures } from "./platform-captures.ts";
 import { controlPlaneVia, PrincipalSealantControlPlane } from "./platform-control-plane.ts";
+import { SealantNodes } from "./platform-nodes.ts";
 import { PrincipalSealantProcesses, processesVia } from "./platform-processes.ts";
 import { PrincipalSealantRuns, runsVia } from "./platform-runs.ts";
 import {
@@ -58,10 +59,11 @@ export const PrincipalSealantPlatformLayer: Layer.Layer<
  * `SealantClients.layer` const, so all of them share one instance.
  */
 export const SealantFromEnvLayer: Layer.Layer<
-  PrincipalSealantPlatformServices | SealantClients,
+  PrincipalSealantPlatformServices | SealantClients | SealantNodes,
   Config.ConfigError,
   SealantIdentityStore
 > = Layer.mergeAll(
   SealantClients.layer,
   PrincipalSealantPlatformLayer.pipe(Layer.provide(SealantClients.layer)),
+  SealantNodes.layer.pipe(Layer.provide(SealantClients.layer)),
 ).pipe(Layer.provide(SealantSdkLayer), Layer.provide(SealantEnv.layer));

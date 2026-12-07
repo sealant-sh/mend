@@ -92,6 +92,7 @@ import { ProjectLocalWorktreesHandlers } from "./local-worktrees.ts";
 import { MachineHandlers, ServerBoatKeyHandlers } from "./machine.ts";
 import { McpAppsHandlers } from "./mcp-apps.ts";
 import { McpServersHandlers } from "./mcp-servers.ts";
+import { NodesHandlers } from "./nodes.ts";
 import { OperatorHandlers } from "./operator.ts";
 import {
   AccountOrganizationsHandlers,
@@ -922,7 +923,7 @@ export const MendApiLayer = HttpApiBuilder.layer(MendApi)
       ),
     ),
     Layer.provide(Layer.mergeAll(GithubHandlers, PullRequestMergeHandlers, PullRequestsHandlers)),
-    Layer.provide(DevicesHandlers),
+    Layer.provide(Layer.mergeAll(DevicesHandlers, NodesHandlers)),
     Layer.provide(
       Layer.mergeAll(
         DevicePairingHandlers,

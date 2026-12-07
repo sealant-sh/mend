@@ -77,6 +77,7 @@ import {
   type Session,
   type TurnSelection,
   turnSelectionRefusal,
+  personalNodeTurnRefusal,
   type ConversationWaitWork,
   currentAgentProcess,
   type AgentTurn,
@@ -358,6 +359,10 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
       selection?: TurnSelection,
     ) {
       const sessionId = session.id;
+      const personalNodeRefusal = personalNodeTurnRefusal(session, author);
+      if (personalNodeRefusal !== null) {
+        return yield* new SessionTurnRefusedError({ sessionId, message: personalNodeRefusal });
+      }
       yield* requireReplacementSender(session, author).pipe(
         Effect.mapError(
           (error) => new SessionTurnRefusedError({ sessionId, message: error.message }),
@@ -503,6 +508,13 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
                 new SessionTurnRefusedError({ sessionId: session.id, message: error.message }),
             ),
           );
+          const personalNodeRefusal = personalNodeTurnRefusal(session, input.sender);
+          if (personalNodeRefusal !== null) {
+            return yield* new SessionTurnRefusedError({
+              sessionId: session.id,
+              message: personalNodeRefusal,
+            });
+          }
           if (!canSteerSession(session, input.sender))
             return yield* new SessionTurnRefusedError({
               sessionId: session.id,

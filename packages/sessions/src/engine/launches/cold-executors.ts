@@ -113,7 +113,9 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
     /** One launch's cold executor steps, over that launch's hold (`FreshLaunchHold`). */
     const coldOf = (ctx: FreshLaunchContext) => {
       const { sessionId, admitted, hold, unrecorded, adopted, launchWorktree } = ctx;
-      const { waking, session, project, shape, reusedCreateKey, ownerUserId } = admitted;
+      const { waking, session, project, shape, reusedCreateKey, ownerUserId, resolvedPlacement } =
+        admitted;
+      const pairedNode = resolvedPlacement.kind === "node" ? resolvedPlacement.node : null;
       // Capture mode: the executor the platform accepted is the session's at once — its
       // workspace on the row before any setup command, relocation, install or harness runs in
       // it (review 2026-09-28 #7). Whatever fails after that leaves an addressable executor that
@@ -130,6 +132,13 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
             SealantWorkspaceId.make(workspace.id),
             hold.executorStartedAt,
             launch,
+            pairedNode === null
+              ? null
+              : {
+                  nodeId: pairedNode.nodeId,
+                  nodeName: pairedNode.name,
+                  runtime: pairedNode.runtime,
+                },
           );
           yield* workspaceCaller.recorded(workspace.id, ownerUserId);
           yield* noteExecutorResource(sessionId, workspace);
@@ -252,9 +261,12 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
           project,
           purpose: session.purpose,
           runtime: sessionRuntime,
+          pairedNode,
           accessPolicy: launchWorktree.accessPolicy,
           restoredFrom,
-          ...(sessionRuntime === "boat" && !bindsResources ? { resources: "none" as const } : {}),
+          ...(pairedNode === null && sessionRuntime === "boat" && !bindsResources
+            ? { resources: "none" as const }
+            : {}),
           sessionId,
           layout: { launch: hold.launchLayout, worktreeId: session.worktreeId },
           socketDir: hold.socketDir,

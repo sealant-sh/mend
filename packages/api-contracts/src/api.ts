@@ -22,6 +22,7 @@ import { landingsGroup } from "./landing.ts";
 import { projectLocalWorktreesGroup } from "./local-worktrees.ts";
 import { mcpAppsGroup } from "./mcp-apps.ts";
 import { mcpServersGroup } from "./mcp-servers.ts";
+import { nodesGroup } from "./nodes.ts";
 import { operatorGroup } from "./operator.ts";
 import { accountOrganizationsGroup, invitationsGroup, organizationGroup } from "./organization.ts";
 import { pageViewGroup, pagesGroup } from "./pages.ts";
@@ -130,6 +131,7 @@ export const MendApi = HttpApi.make("mend")
   .add(pullRequestsGroup)
   .add(devicesGroup)
   .add(userDevicesGroup)
+  .add(nodesGroup)
   .add(accessKeysGroup)
   .add(pairGroup)
   .add(cliAuthGroup)

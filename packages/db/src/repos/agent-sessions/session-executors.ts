@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import { type SealantWorkspaceId, SessionId } from "@mend/domain";
-import { Session } from "@mend/domain/workbench";
+import { type ComputeNodeRuntime, Session } from "@mend/domain/workbench";
 import { and, eq, inArray, isNotNull, sql } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
@@ -26,6 +26,12 @@ export interface SessionExecutorsRepoShape {
     executorStartedAt: Date,
     /** Its launch identity: the create's idempotency key (cross-repo decision 5). */
     launchId: string,
+    /** Paired compute node hosting this executor (ADR 0030); null/omitted when on server compute. */
+    node?: {
+      readonly nodeId: string;
+      readonly nodeName: string;
+      readonly runtime: ComputeNodeRuntime;
+    } | null,
   ) => Effect.Effect<void>;
   /**
    * The runtime identity of the executor in `workspaceId` (`details().runtime.resourceId`),
@@ -118,6 +124,11 @@ export class SessionExecutorsRepo extends Context.Service<
       workspaceId: SealantWorkspaceId,
       executorStartedAt: Date,
       launchId: string,
+      node?: {
+        readonly nodeId: string;
+        readonly nodeName: string;
+        readonly runtime: ComputeNodeRuntime;
+      } | null,
     ) {
       yield* db
         .update(agentSessions)
@@ -127,6 +138,9 @@ export class SessionExecutorsRepo extends Context.Service<
           executorResourceId: null,
           executorCreateKey: null,
           executorLaunchId: launchId,
+          executorNodeId: node?.nodeId ?? null,
+          executorNodeName: node?.nodeName ?? null,
+          executorNodeRuntime: node?.runtime ?? null,
           workspaceExpiresAt: null,
           workspaceTtlRenewedAt: null,
           workspaceTtlRenewalFailedAt: null,

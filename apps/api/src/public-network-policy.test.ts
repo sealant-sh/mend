@@ -32,6 +32,7 @@ import {
   ConversationProtocolStateRepo,
 } from "@mend/db";
 import { makePublicNetwork, PublicOrigin } from "@mend/network";
+import { SealantEnv } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
 import {
   ForwardAdapter,
@@ -205,6 +206,9 @@ const startServer = Effect.fn(function* () {
     ),
     Layer.provide(Layer.mock(ProjectsRepo, {})),
     Layer.provide(Layer.mock(ProjectAccess, {})),
+    Layer.provide(
+      Layer.succeed(SealantEnv, { baseUrl: "http://127.0.0.1:0", serviceKey: Option.none() }),
+    ),
   );
   const server = createServer();
   const serving = HttpRouter.serve(

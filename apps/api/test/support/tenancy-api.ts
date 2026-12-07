@@ -116,6 +116,7 @@ import {
   type SessionExecutorEvidenceRepo,
   type SessionExecutorsRepo,
   ProjectLocalWorktreesRepo,
+  ComputePlacementRepo,
 } from "@mend/db";
 import {
   AuditEventId,
@@ -160,6 +161,7 @@ import {
   SealantRuns,
   SealantProcesses,
   SealantControlPlane,
+  sealantNodesEmptyLayer,
 } from "@mend/sealant";
 import {
   AccessPolicyEnforcement,
@@ -262,6 +264,7 @@ import { HandoffStart } from "../../src/handoff-start.ts";
 import { LIVE_STATES } from "../../src/live-states.ts";
 import { MachineBoatReport } from "../../src/machine-boat.ts";
 import { MemberRemoval } from "../../src/member-removal.ts";
+import { NodeRevoker } from "../../src/node-revocation.ts";
 import { PageViewTokens } from "../../src/page-view-tokens.ts";
 import { type PreviewSetup, PreviewSetupConfig } from "../../src/preview-config.ts";
 import { PreviewIdentity } from "../../src/preview-identity.ts";
@@ -1406,6 +1409,7 @@ export const createTenancyApi = async (
       recording(SavedLayoutsRepo, "savedLayouts", options.implement?.savedLayouts ?? {}, calls),
       recording(McpServersRepo, "mcpServers", options.implement?.mcpServers ?? {}, calls),
       recording(SshKeyRevoker, "sshKeyRevoker", {}, calls),
+      recording(NodeRevoker, "nodeRevoker", {}, calls),
       recording(MemberRevocationsRepo, "memberRevocations", {}, calls),
       recording(
         HarnessModelsRepo,
@@ -1502,6 +1506,12 @@ export const createTenancyApi = async (
       list: () => Effect.succeed([]),
       remove: () => Effect.void,
       ...options.implement?.proofBlobs,
+    }),
+    sealantNodesEmptyLayer,
+    Layer.mock(ComputePlacementRepo, {
+      forUser: () => Effect.succeed({ account: null, device: null, effective: null }),
+      set: () => Effect.die("ComputePlacementRepo.set not wired in tenancy-api"),
+      clear: () => Effect.void,
     }),
     world.authLayer,
     world.accessLayers,

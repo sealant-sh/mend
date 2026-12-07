@@ -150,6 +150,7 @@ import { Checkpoints } from "../executors/checkpoints.ts";
 import { ExecutorLayouts } from "../executors/layouts.ts";
 import { LaunchGating } from "../launches/gate.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
+import { type ComputePlacement } from "../placement/index.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { PersonDeliveries } from "../provisioning/person-delivery.ts";
 import { WorkspaceFiles } from "../provisioning/workspace-files.ts";
@@ -753,6 +754,7 @@ export class WorktreeGitActions extends Context.Service<
     | SessionProcessesRepo
     | SessionProcessObservationsRepo
     | SessionRecoveryReadsRepo
+    | ComputePlacement
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(

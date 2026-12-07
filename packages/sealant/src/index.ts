@@ -5,6 +5,7 @@ export * from "./principal-platform-layer.ts";
 export { imageBuildFailure, platformErrorCode, toPlatformError } from "./platform-call.ts";
 export * from "./platform-captures.ts";
 export * from "./platform-control-plane.ts";
+export * from "./platform-nodes.ts";
 export * from "./platform-processes.ts";
 export * from "./platform-readings.ts";
 export * from "./platform-runs.ts";

@@ -7,6 +7,7 @@ import {
   type WorktreeId,
 } from "@mend/domain";
 import {
+  type ComputePlacementTarget,
   OrganizationRole,
   type ProjectTenancy,
   type CapturePosition,
@@ -55,6 +56,8 @@ export interface NewSession {
    */
   readonly autoLand?: boolean | null;
   readonly purpose?: SessionPurpose | null;
+  /** Requested compute placement for this session (ADR 0030); absent or null uses device/account default. */
+  readonly requestedPlacement?: ComputePlacementTarget | null;
 }
 
 /** One flush answer as a session records it (see `Session.capturePending`). */

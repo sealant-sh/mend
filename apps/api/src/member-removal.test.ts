@@ -4,6 +4,8 @@ import {
   LastOwnerError,
   OrganizationMembersRepo,
   MemberRevocationsRepo,
+  type NodeRevocation,
+  NodeRevocationsRepo,
   ProjectsRepo,
   SessionControlEventsRepo,
   type SshKeyRevocation,
@@ -13,8 +15,13 @@ import {
   makeEventBus,
 } from "@mend/db";
 import { OrganizationId, ProjectId, SessionId } from "@mend/domain";
-import { Organization } from "@mend/domain/workbench";
-import { SealantClients, SealantPlatformError } from "@mend/sealant";
+import { ComputeNode, Organization, RevokedComputeNode } from "@mend/domain/workbench";
+import {
+  SealantClients,
+  SealantNodes,
+  SealantPlatformError,
+  sealantNodesEmptyLayer,
+} from "@mend/sealant";
 import { LaunchActions, ConversationActions, MaintenanceActions } from "@mend/sessions";
 import { TestClock } from "@mend/test-ci/effect-vitest";
 import { Deferred, Duration, Effect, Exit, Fiber, Layer, Queue, Scope, Stream } from "effect";
@@ -30,6 +37,7 @@ import {
   makeConnectionRegistry,
 } from "./connections.ts";
 import { MemberRemoval } from "./member-removal.ts";
+import { NodeFirstAttemptLimit, NodeRevoker } from "./node-revocation.ts";
 import {
   SSH_KEY_REVOCATION_LEASE,
   SshKeyFirstAttemptLimit,
@@ -67,6 +75,8 @@ const removalWorld = (
     readonly lastOwner?: boolean;
     readonly stillElsewhere?: boolean;
     readonly keys?: number;
+    readonly nodes?: ReadonlyArray<ComputeNode>;
+    readonly expectedNodeRevocations?: number;
     readonly failDelivery?: ReadonlyArray<string>;
   } = {},
 ) => {
@@ -75,6 +85,46 @@ const removalWorld = (
   const archiveCalls: Array<string> = [];
   const removalInputs: Array<Parameters<MemberRevocationsRepo["Service"]["beginRemoval"]>[0]> = [];
   const woundDown = Effect.runSync(Deferred.make<void>());
+  const revokedNodeIds: Array<string> = [];
+  const nodePlatform: {
+    readonly active: Map<string, ComputeNode>;
+    readonly failOnce: Set<string>;
+    listDown: boolean;
+    dieOnList: boolean;
+  } = {
+    active: new Map((options.nodes ?? []).map((n) => [n.id, n])),
+    failOnce: new Set<string>(),
+    listDown: false,
+    dieOnList: false,
+  };
+  const nodesLayer =
+    options.nodes === undefined
+      ? sealantNodesEmptyLayer
+      : Layer.succeed(SealantNodes, {
+          pair: () => Effect.die("unused"),
+          list: () =>
+            Effect.suspend(() => {
+              if (nodePlatform.dieOnList) return Effect.die(new Error("node client bug"));
+              if (nodePlatform.listDown) return Effect.fail(unreachable());
+              return Effect.succeed([...nodePlatform.active.values()]);
+            }),
+          get: () => Effect.die("unused"),
+          revoke: (_userId, nodeId) =>
+            Effect.suspend(() => {
+              if (nodePlatform.failOnce.delete(nodeId)) return Effect.fail(unreachable());
+              const found = nodePlatform.active.get(nodeId);
+              if (found === undefined) return Effect.die(new Error(`missing node ${nodeId}`));
+              revokedNodeIds.push(nodeId);
+              const revoked = new ComputeNode({
+                ...found,
+                status: "revoked",
+                connected: false,
+                revokedAt: new Date("2026-12-07T01:00:00Z"),
+              });
+              nodePlatform.active.set(nodeId, revoked);
+              return Effect.succeed(new RevokedComputeNode({ node: revoked, disconnected: true }));
+            }),
+        });
   const note = (entry: string) =>
     Effect.sync(() => void effects.push(entry)).pipe(
       Effect.andThen(
@@ -101,6 +151,7 @@ const removalWorld = (
   };
   let revocations = 0;
   const owed = new Map<string, SshKeyRevocation & { readonly due: boolean }>();
+  const nodeOwed = new Map<string, NodeRevocation & { readonly due: boolean }>();
   const deps = Layer.mergeAll(
     Layer.mock(MemberRevocationsRepo, {
       beginRemoval: (input) =>
@@ -110,10 +161,26 @@ const removalWorld = (
               yield* note(`revocations.beginRemoval:${input.userId}`);
               removalInputs.push(input);
               const requestedAt = new Date();
+              revocations += 1;
+              const nodeRevocationId = `node-revocation-${revocations}`;
+              const lastOrganization = options.stillElsewhere !== true;
+              nodeOwed.set(`${input.userId}:${input.organizationId}`, {
+                id: nodeRevocationId,
+                userId: input.userId,
+                organizationId: input.organizationId,
+                lastOrganization,
+                actorUserId: input.actorUserId,
+                requestedAt,
+                attempts: 0,
+                outstanding: null,
+                lastError: null,
+                due: false,
+              });
               if (options.stillElsewhere === true) {
                 return {
                   ...input,
                   revocationId: null,
+                  nodeRevocationId,
                   requestedAt,
                   unshared: [],
                   released: [],
@@ -121,7 +188,6 @@ const removalWorld = (
                   linkedSlackFacts: [],
                 };
               }
-              revocations += 1;
               const revocationId = `revocation-${revocations}`;
               owed.set(input.userId, {
                 id: revocationId,
@@ -137,6 +203,7 @@ const removalWorld = (
               return {
                 ...input,
                 revocationId,
+                nodeRevocationId,
                 requestedAt,
                 unshared: [{ id: SessionId.make("session-shared"), projectId: PROJECT }],
                 released: [],
@@ -145,6 +212,38 @@ const removalWorld = (
               };
             }),
       announce: (removed) => note(`revocations.announce:${removed.userId}`),
+    }),
+    Layer.mock(NodeRevocationsRepo, {
+      list: () => Effect.sync(() => [...nodeOwed.values()]),
+      claimDue: () =>
+        Effect.sync(() =>
+          [...nodeOwed.values()]
+            .filter((row) => row.due)
+            .map((row) => {
+              nodeOwed.set(`${row.userId}:${row.organizationId}`, { ...row, due: false });
+              return row;
+            }),
+        ),
+      settle: (id) =>
+        Effect.sync(() => {
+          for (const [key, row] of nodeOwed.entries()) {
+            if (row.id === id) nodeOwed.delete(key);
+          }
+        }),
+      defer: (id, input) =>
+        Effect.sync(() => {
+          for (const [key, row] of nodeOwed.entries()) {
+            if (row.id === id) {
+              nodeOwed.set(key, {
+                ...row,
+                attempts: row.attempts + 1,
+                outstanding: input.outstanding,
+                lastError: input.lastError,
+                due: false,
+              });
+            }
+          }
+        }),
     }),
     Layer.mock(SshKeyRevocationsRepo, {
       list: () => Effect.sync(() => [...owed.values()]),
@@ -189,7 +288,11 @@ const removalWorld = (
     Layer.mock(AuditEventsRepo, {
       record: (event) =>
         note(`audit.record:${event.action}:${event.subjectId}`).pipe(
-          Effect.tap(() => Effect.sync(() => void audited.push(event))),
+          Effect.tap(() =>
+            Effect.sync(() => {
+              audited.push(event);
+            }),
+          ),
         ),
     }),
     Layer.mock(UserEvents, {
@@ -268,20 +371,31 @@ const removalWorld = (
           ),
       }),
     ),
+    nodesLayer,
   );
   const layer = MemberRemoval.layer.pipe(
     Layer.provideMerge(SshKeyRevoker.layer),
+    Layer.provideMerge(NodeRevoker.layer),
     Layer.provide(deps),
   );
   const makeDue = (userId: string) => {
     const row = owed.get(userId);
     if (row !== undefined) owed.set(userId, { ...row, due: true });
   };
+  const makeNodeDue = (userId: string, organizationId: OrganizationId = ACME) => {
+    const key = `${userId}:${organizationId}`;
+    const row = nodeOwed.get(key);
+    if (row !== undefined) nodeOwed.set(key, { ...row, due: true });
+  };
   return {
     effects,
     removalInputs,
     audited,
     archiveCalls,
+    revokedNodeIds,
+    nodePlatform,
+    nodeOwed,
+    makeNodeDue,
     platform,
     owed,
     makeDue,
@@ -289,6 +403,21 @@ const removalWorld = (
     layer,
   };
 };
+
+const samplePairedNode = (id: string, organizationId: OrganizationId | null) =>
+  new ComputeNode({
+    id,
+    ownerUserId: "carol",
+    organizationId,
+    name: id,
+    status: "online",
+    connected: true,
+    capabilities: null,
+    lastSeenAt: new Date("2026-12-07T00:00:00Z"),
+    revokedAt: null,
+    createdAt: new Date("2026-12-01T00:00:00Z"),
+    updatedAt: new Date("2026-12-07T00:00:00Z"),
+  });
 
 const CAROL = { organizationId: ACME, userId: "carol", actorUserId: "alice" };
 
@@ -300,10 +429,13 @@ const remove = (
     Effect.gen(function* () {
       const removal = yield* MemberRemoval;
       const exit = yield* removal.remove(CAROL).pipe(Effect.exit);
-      if (Exit.isSuccess(exit)) yield* Deferred.await(world.woundDown);
+      if (Exit.isSuccess(exit)) {
+        yield* Deferred.await(world.woundDown);
+      }
       return exit;
     }).pipe(
       Effect.provideService(SshKeyFirstAttemptLimit, firstAttemptLimit),
+      Effect.provideService(NodeFirstAttemptLimit, firstAttemptLimit),
       Effect.provide(world.layer),
       Effect.scoped,
     ),
@@ -314,6 +446,13 @@ const sweep = (world: ReturnType<typeof removalWorld>) =>
   Effect.runPromise(
     Effect.gen(function* () {
       return yield* (yield* SshKeyRevoker).sweep();
+    }).pipe(Effect.provide(world.layer), Effect.scoped),
+  );
+
+const sweepNodes = (world: ReturnType<typeof removalWorld>) =>
+  Effect.runPromise(
+    Effect.gen(function* () {
+      return yield* (yield* NodeRevoker).sweep();
     }).pipe(Effect.provide(world.layer), Effect.scoped),
   );
 
@@ -366,6 +505,97 @@ describe("member removal (docs/adr/0003)", () => {
     );
     expect(world.archiveCalls).toEqual([]);
     expect(world.owed.size).toBe(0);
+  });
+
+  it("revokes paired compute nodes scoped to the left organization and audits node.revoked", async () => {
+    // Leaving one of two orgs revokes only org-acme nodes; other-org and unscoped stay.
+    const partial = removalWorld({
+      stillElsewhere: true,
+      expectedNodeRevocations: 1,
+      nodes: [
+        samplePairedNode("node-acme", ACME),
+        samplePairedNode("node-other", OrganizationId.make("org-other")),
+        samplePairedNode("node-unscoped", null),
+      ],
+    });
+    expect(await remove(partial)).toEqual(
+      Exit.succeed({ sshKeys: { removed: 0, outstanding: 0 } }),
+    );
+    expect(partial.revokedNodeIds).toEqual(["node-acme"]);
+    expect(partial.audited).toContainEqual(
+      expect.objectContaining({
+        organizationId: ACME,
+        actorUserId: "alice",
+        action: "node.revoked",
+        subjectType: "compute_node",
+        subjectId: "node-acme",
+      }),
+    );
+
+    // Leaving the user's last org revokes both org-acme and unscoped personal nodes.
+    const full = removalWorld({
+      stillElsewhere: false,
+      nodes: [
+        samplePairedNode("node-acme", ACME),
+        samplePairedNode("node-other", OrganizationId.make("org-other")),
+        samplePairedNode("node-unscoped", null),
+      ],
+    });
+    expect(await remove(full)).toEqual(Exit.succeed({ sshKeys: { removed: 1, outstanding: 0 } }));
+    expect(full.revokedNodeIds).toEqual(["node-acme", "node-unscoped"]);
+    expect(full.nodeOwed.size).toBe(0);
+  });
+
+  it("keeps node revocation owed across transient Sealant failures until sweep confirms and audits node.revoked", async () => {
+    const world = removalWorld({
+      stillElsewhere: true,
+      nodes: [
+        samplePairedNode("node-acme-1", ACME),
+        samplePairedNode("node-acme-2", ACME),
+        samplePairedNode("node-other", OrganizationId.make("org-other")),
+      ],
+    });
+    // First attempt: Sealant listing is down -> row stays owed, nothing dropped.
+    world.nodePlatform.listDown = true;
+    expect(await remove(world)).toEqual(Exit.succeed({ sshKeys: { removed: 0, outstanding: 0 } }));
+    expect(world.revokedNodeIds).toEqual([]);
+    expect(world.nodeOwed.size).toBe(1);
+    expect([...world.nodeOwed.values()][0]?.attempts).toBe(1);
+    expect([...world.nodeOwed.values()][0]?.outstanding).toBeNull();
+
+    // First sweep: listing succeeds, node-acme-1 fails once while node-acme-2 revokes + audits.
+    world.nodePlatform.listDown = false;
+    world.nodePlatform.failOnce.add("node-acme-1");
+    world.makeNodeDue("carol");
+    expect(await sweepNodes(world)).toEqual([
+      { userId: "carol", outcome: { revoked: 1, outstanding: 1 } },
+    ]);
+    expect(world.revokedNodeIds).toEqual(["node-acme-2"]);
+    expect(world.nodeOwed.size).toBe(1);
+    expect([...world.nodeOwed.values()][0]?.outstanding).toBe(1);
+
+    // Second sweep: node-acme-1 succeeds -> audited and durable row settled.
+    world.makeNodeDue("carol");
+    expect(await sweepNodes(world)).toEqual([
+      { userId: "carol", outcome: { revoked: 1, outstanding: 0 } },
+    ]);
+    expect(world.revokedNodeIds).toEqual(["node-acme-2", "node-acme-1"]);
+    expect(world.nodeOwed.size).toBe(0);
+    expect(
+      world.audited.filter((e) => e.action === "node.revoked").map((e) => e.subjectId),
+    ).toEqual(["node-acme-2", "node-acme-1"]);
+  });
+
+  it("does not swallow unexpected defects during paired node revocation", async () => {
+    const world = removalWorld({
+      stillElsewhere: true,
+      nodes: [samplePairedNode("node-acme", ACME)],
+    });
+    world.nodePlatform.dieOnList = true;
+    const exit = await remove(world);
+    expect(Exit.isFailure(exit)).toBe(true);
+    // Durable obligation stays owed so a subsequent worker sweep can reconcile once the bug is fixed.
+    expect(world.nodeOwed.size).toBe(1);
   });
 
   it("answers successfully and attempts each postcommit delivery when the others fail", async () => {
