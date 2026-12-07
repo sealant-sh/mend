@@ -176,6 +176,12 @@ const ensureDirMode = (dirPath: string, mode: number): void => {
       message: `Refusing to use non-directory or symbolic link path '${dirPath}'.`,
     });
   }
+  if (typeof process.getuid === "function" && stat.uid !== process.getuid()) {
+    throw new NodeRuntimeError({
+      code: "adapter-unavailable",
+      message: `Refusing to use directory '${dirPath}' owned by another user (uid ${String(stat.uid)}).`,
+    });
+  }
   fs.chmodSync(dirPath, mode);
 };
 
@@ -883,7 +889,26 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const prefix = options.containerNamePrefix ?? "mend-node";
   const rewriteLoopback = options.rewriteLoopbackToHostGateway ?? true;
   const nodeStateRoot = resolveScopedNodeStateDir(options.stateDir, options.nodeId);
-  const controlsRoot = path.join(nodeStateRoot, "controls");
+  const preferredControlsRoot = path.join(nodeStateRoot, "c");
+  // Unix domain sockets have a hard 104-byte (macOS) / 108-byte (Linux) sun_path limit.
+  // If `stateDir` is unusually deep, place the per-node socket root in `os.tmpdir()` while
+  // keeping it strictly scoped to this node and mode 0700.
+  const MAX_UNIX_SOCKET_PATH_BYTES = 96;
+  const worstCaseSocketLen = Buffer.byteLength(
+    path.join(preferredControlsRoot, "s-0123456789ab", "capture.sock"),
+    "utf8",
+  );
+  const tmpScopeHash = crypto
+    .createHash("sha256")
+    .update(
+      `${typeof process.getuid === "function" ? String(process.getuid()) : "0"}:${nodeStateRoot}`,
+    )
+    .digest("hex")
+    .slice(0, 12);
+  const controlsRoot =
+    worstCaseSocketLen <= MAX_UNIX_SOCKET_PATH_BYTES
+      ? preferredControlsRoot
+      : path.join(os.tmpdir(), `mn-${tmpScopeHash}`);
   const secretsRoot = path.join(nodeStateRoot, "secrets");
   const controlTlsServerRoot = path.join(nodeStateRoot, "control-tls-server");
   const controlTlsClientRoot = path.join(nodeStateRoot, "control-tls-client");
@@ -1975,7 +2000,9 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const workspaceId = asString(params["workspaceId"]);
     const launchId = asString(params["launchId"]);
     const containerName = buildContainerName(prefix, runId);
-    const controlScope = containerName;
+    // Keep controlScope short (14 bytes) so `<controlsRoot>/<controlScope>/capture.sock` never
+    // exceeds the kernel's 104-byte Unix domain socket path limit.
+    const controlScope = `s-${crypto.createHash("sha256").update(containerName).digest("hex").slice(0, 12)}`;
     const holdsCaptures = sourceKind === "capture";
     const plannedStopGrace = holdsCaptures
       ? CAPTURE_STOP_GRACE_SECONDS
@@ -3037,14 +3064,19 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         cleanupControlDir(scope);
       }
 
-      // Sweep ONLY this pairing's scoped state directory (`<stateDir>/<nodeId>`) so revocation
-      // leaves zero secret or TLS material on disk for this node without touching sibling pairings.
-      try {
-        fs.rmSync(nodeStateRoot, { recursive: true, force: true });
-      } catch (error) {
-        errors.push(
-          `Failed to remove node state directory '${nodeStateRoot}': ${error instanceof Error ? error.message : String(error)}`,
-        );
+      // Sweep ONLY this pairing's scoped state directory (and tmp socket root if different) so
+      // revocation leaves zero secret or TLS material on disk without touching sibling pairings.
+      const rootsToSweep = controlsRoot.startsWith(`${nodeStateRoot}${path.sep}`)
+        ? [nodeStateRoot]
+        : [nodeStateRoot, controlsRoot];
+      for (const root of rootsToSweep) {
+        try {
+          fs.rmSync(root, { recursive: true, force: true });
+        } catch (error) {
+          errors.push(
+            `Failed to remove node state directory '${root}': ${error instanceof Error ? error.message : String(error)}`,
+          );
+        }
       }
       verifiedImageIdByDigest.clear();
       controlClientTlsByScope.clear();

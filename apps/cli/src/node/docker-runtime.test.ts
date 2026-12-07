@@ -8,6 +8,7 @@ import * as tls from "node:tls";
 import { Effect, Redacted, Result } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { resolveScopedNodeStateDir } from "./config.ts";
 import { generateControlTlsMaterial } from "./control-tls.ts";
 import {
   type CommandRunner,
@@ -207,8 +208,16 @@ describe("mend node Docker runtime executor", () => {
       resourceId: containerId,
       reference: "mend-node-run_42",
       status: "ready",
-      controlScope: "mend-node-run_42",
+      controlScope: expect.stringMatching(/^s-[0-9a-f]{12}$/),
     });
+    const controlScope =
+      typeof launched === "object" &&
+      launched !== null &&
+      "controlScope" in launched &&
+      typeof launched.controlScope === "string"
+        ? launched.controlScope
+        : "";
+    expect(controlScope).toMatch(/^s-[0-9a-f]{12}$/);
 
     const runCall = recordedCalls.find((c) => c.args[0] === "run");
     expect(runCall).toBeDefined();
@@ -222,13 +231,14 @@ describe("mend node Docker runtime executor", () => {
 
     // Verify secret env file was written mode 0600 inside this pairing's scoped state dir,
     // and per-container /run/sealant dir is mode 0711 (traversable for person-layout session.sock).
-    const secretFile = path.join(stateDir, "node_1", "secrets", "mend-node-run_42", "env.json");
+    const node1Root = resolveScopedNodeStateDir(stateDir, "node_1");
+    const secretFile = path.join(node1Root, "secrets", "mend-node-run_42", "env.json");
     expect(fs.statSync(secretFile).mode & 0o777).toBe(0o600);
     expect(JSON.parse(fs.readFileSync(secretFile, "utf8"))).toEqual({
       SEALANT_CAPTURE_TOKEN: captureSecret,
     });
-    const controlsRoot = path.join(stateDir, "node_1", "controls");
-    const controlDir = path.join(controlsRoot, "mend-node-run_42");
+    const controlsRoot = path.join(node1Root, "c");
+    const controlDir = path.join(controlsRoot, controlScope);
     expect(fs.statSync(controlsRoot).mode & 0o777).toBe(0o700);
     expect(fs.statSync(controlDir).mode & 0o777).toBe(0o711);
 
@@ -678,8 +688,8 @@ describe("mend node Docker runtime executor", () => {
     const stateDir = makeTempDir();
     const fullId = "9".repeat(64);
     const foreignId = "8".repeat(64);
-    const node1Root = path.join(stateDir, "node_1");
-    const node2Root = path.join(stateDir, "node_2");
+    const node1Root = resolveScopedNodeStateDir(stateDir, "node_1");
+    const node2Root = resolveScopedNodeStateDir(stateDir, "node_2");
     fs.mkdirSync(path.join(node1Root, "secrets", "mend-node-r1"), { recursive: true, mode: 0o700 });
     fs.writeFileSync(path.join(node1Root, "secrets", "mend-node-r1", "env.json"), "{}", {
       mode: 0o600,
@@ -800,7 +810,11 @@ describe("mend node Docker runtime executor", () => {
     });
 
     await Effect.runPromise(runtime.reconcileRunningContainers());
-    const controlDir = path.join(stateDir, "node_1", "controls", "mend-node-r_surviving");
+    const controlDir = path.join(
+      resolveScopedNodeStateDir(stateDir, "node_1"),
+      "c",
+      "mend-node-r_surviving",
+    );
     const sockPath = path.join(controlDir, "capture.sock");
     expect(fs.existsSync(sockPath)).toBe(true);
     expect(fs.statSync(controlDir).mode & 0o777).toBe(0o711);
@@ -1121,8 +1135,90 @@ describe("mend node Docker runtime executor", () => {
     expect(pullAborted).toBe(true);
     const launchResult = await launchPromise;
     expect(Result.isFailure(launchResult)).toBe(true);
-    expect(fs.existsSync(path.join(stateDir, "node_1"))).toBe(false);
+    expect(fs.existsSync(resolveScopedNodeStateDir(stateDir, "node_1"))).toBe(false);
     void releasePull;
+  });
+
+  it("falls back to a short os.tmpdir() controlsRoot when stateDir exceeds UNIX_PATH_MAX and sweeps it on revocation", async () => {
+    const baseDir = makeTempDir();
+    const deepStateDir = path.join(
+      baseDir,
+      "very-long-workspace-path-segment-one",
+      "very-long-workspace-path-segment-two",
+      "node-state",
+    );
+    fs.mkdirSync(deepStateDir, { recursive: true, mode: 0o700 });
+    const containerId = "c".repeat(64);
+    const upstream = http.createServer((_req, res) => {
+      res.writeHead(200);
+      res.end("ok");
+    });
+    activeServers.push(upstream);
+    await new Promise<void>((resolve) => upstream.listen(0, "127.0.0.1", resolve));
+    const addr = upstream.address();
+    if (addr === null || typeof addr === "string") throw new Error("bind failed");
+
+    let mountedControlDir: string | undefined;
+    const runtime = createDockerNodeRuntime({
+      nodeId: "node_019b1234-5678-7abc-9def-0123456789ab",
+      stateDir: deepStateDir,
+      agentVersion: "0.36.0",
+      imagePull: {
+        serverUrl: `http://127.0.0.1:${addr.port}`,
+        nodeToken: Redacted.make("tok_deep"),
+      },
+      commandRunner: async (_cmd, args) => {
+        if (args[0] === "ps") return { stdout: "", stderr: "", exitCode: 0 };
+        if (args[0] === "image" && args[1] === "inspect") {
+          return { stdout: `sha256:${"e".repeat(64)}\n`, stderr: "", exitCode: 0 };
+        }
+        if (args[0] === "inspect") {
+          throw new Error("No such container");
+        }
+        if (args[0] === "run") {
+          const mountIdx = args.findIndex((a) => a.endsWith(":/run/sealant"));
+          mountedControlDir = args[mountIdx]!.slice(0, -":/run/sealant".length);
+          const sock = net.createServer();
+          activeServers.push(sock);
+          await new Promise<void>((resolve) =>
+            sock.listen(path.join(mountedControlDir!, "control.sock"), resolve),
+          );
+          return { stdout: `${containerId}\n`, stderr: "", exitCode: 0 };
+        }
+        throw new Error(`unexpected ${args.join(" ")}`);
+      },
+    });
+
+    await Effect.runPromise(
+      runtime.handleRpc("launch", {
+        runId: "run_019b1234-5678-7abc-9def-0123456789ab",
+        blueprint: {
+          sources: {
+            workspace: { kind: "capture", endpoint: "http://mend:3001" },
+            mounts: [],
+          },
+          runtime: { workingDirectory: "/workspace", env: {}, userEnv: {} },
+        },
+        publication: { image: { digest: `sha256:${"e".repeat(64)}` } },
+      }),
+    );
+
+    expect(mountedControlDir).toBeDefined();
+    expect(mountedControlDir!.startsWith(os.tmpdir())).toBe(true);
+    expect(
+      Buffer.byteLength(path.join(mountedControlDir!, "capture.sock"), "utf8"),
+    ).toBeLessThanOrEqual(96);
+    expect(fs.existsSync(path.join(mountedControlDir!, "capture.sock"))).toBe(true);
+
+    const tmpControlsRoot = path.dirname(mountedControlDir!);
+    const errors = await Effect.runPromise(runtime.stopAllManagedContainers());
+    expect(errors).toEqual([]);
+    expect(fs.existsSync(tmpControlsRoot)).toBe(false);
+    expect(
+      fs.existsSync(
+        resolveScopedNodeStateDir(deepStateDir, "node_019b1234-5678-7abc-9def-0123456789ab"),
+      ),
+    ).toBe(false);
   });
 
   it("cancels and joins an in-flight launch during closeRelays shutdown without touching existing containers", async () => {

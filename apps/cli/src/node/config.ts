@@ -78,8 +78,9 @@ export const resolveNodeStateDir = (
 const SAFE_NODE_ID_SEGMENT_RE = /^[A-Za-z0-9._-]+$/;
 
 /**
- * Scope a pairing's runtime state under `<stateDir>/<nodeId>` so multiple pairings sharing a
- * parent state directory never overwrite or delete each other's sockets, TLS keys, or secrets.
+ * Scope a pairing's runtime state under `<stateDir>/n-<16hex>` (keyed by SHA-256 of `nodeId`)
+ * so multiple pairings sharing a parent state directory never overwrite or delete each other's
+ * sockets, TLS keys, or secrets, while staying well under the 104-byte Unix socket path limit.
  */
 export const resolveScopedNodeStateDir = (stateDir: string, nodeId: string): string => {
   const trimmed = nodeId.trim();
@@ -94,7 +95,8 @@ export const resolveScopedNodeStateDir = (stateDir: string, nodeId: string): str
       message: `Node id '${nodeId}' cannot be used as a state directory segment.`,
     });
   }
-  return path.join(path.resolve(stateDir), trimmed);
+  const shortHash = crypto.createHash("sha256").update(trimmed).digest("hex").slice(0, 16);
+  return path.join(path.resolve(stateDir), `n-${shortHash}`);
 };
 
 const ensurePrivateDir = (dirPath: string): void => {
