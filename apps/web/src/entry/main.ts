@@ -10,6 +10,7 @@ import { loadPreviewPlacement, loadPublicNetwork, previewFrameSource } from "@me
 import { Effect } from "effect";
 
 import { browserTelemetryOf, dsnOrigin } from "../lib/telemetry-config.ts";
+import { embedRefusal, embedRequestId, frameOriginOfAnswer, isFrameLoad } from "./embed-front.ts";
 import { apiTargetOf, forwardHeaders, gzipsPage } from "./proxy-headers.ts";
 import { POLICY_ONLY_HEADERS, securityHeaders } from "./security-headers.ts";
 
@@ -38,11 +39,12 @@ const previewFrames = previewFrameSource(
 // Where the browser sends its error and trace reports, when it sends any (lib/telemetry-config.ts).
 const browserTelemetry = browserTelemetryOf(process.env);
 const reportsTo = browserTelemetry === null ? null : dsnOrigin(browserTelemetry.dsn);
-const pageSecurity = (target: string) =>
+const pageSecurity = (target: string, embedFrame: string | null = null) =>
   securityHeaders({
     target,
     network: publicNetwork,
     previewFrames,
+    embedFrame,
     ...(reportsTo === null ? {} : { reportsTo }),
   });
 
@@ -114,6 +116,7 @@ const proxyRequest = (
   request: http.IncomingMessage,
   response: http.ServerResponse,
   upstreamPath: string | null,
+  embedFrame: string | null = null,
 ): void => {
   const upstream = http.request(
     {
@@ -140,7 +143,7 @@ const proxyRequest = (
           ),
         ),
         // The browser header policy, on the app's responses and the API's alike (MEND-11).
-        ...pageSecurity(request.url ?? "/"),
+        ...pageSecurity(request.url ?? "/", embedFrame),
       };
       const gzip =
         upstreamPath === null &&
@@ -180,7 +183,51 @@ const proxyRequest = (
 
 const isApiPath = (url: string): boolean => url === "/api" || url.startsWith("/api/");
 
+/** How long the front waits for the API to name an embed row's frame origin. */
+const EMBED_FRAME_LOOKUP_MS = 2_000;
+
+/**
+ * The frame origin of a live embed row, from the API (docs/adr/0031); null when the row is unknown,
+ * ended or the API did not answer in time, so the page is then framable by nobody.
+ */
+const embedFrameOf = (embedId: string): Promise<string | null> =>
+  new Promise((resolve) => {
+    const lookup = http.get(
+      {
+        host: apiUrl.hostname,
+        port: apiUrl.port,
+        path: `/api/embed-links/${embedId}`,
+        timeout: EMBED_FRAME_LOOKUP_MS,
+      },
+      (answer) => {
+        let body = "";
+        answer.setEncoding("utf8");
+        answer.on("data", (chunk: string) => {
+          if (body.length < 4_096) body += chunk;
+        });
+        answer.on("end", () => resolve(frameOriginOfAnswer(answer.statusCode, body)));
+        answer.on("error", () => resolve(null));
+      },
+    );
+    lookup.on("timeout", () => lookup.destroy());
+    lookup.on("error", () => resolve(null));
+  });
+
 const server = http.createServer((request, response) => {
+  const embedId = embedRequestId(request.method, request.url ?? "/");
+  if (embedId !== null) {
+    // Only a frame load runs the page; anything else gets a page with no bundle, the link unspent.
+    if (!isFrameLoad(request.headers["sec-fetch-dest"])) {
+      const refusal = embedRefusal(pageSecurity(request.url ?? "/"));
+      response.writeHead(refusal.status, refusal.headers);
+      response.end(request.method === "HEAD" ? undefined : refusal.body);
+      return;
+    }
+    void embedFrameOf(embedId).then((frame) =>
+      proxyRequest(appUrl, request, response, null, frame),
+    );
+    return;
+  }
   const apiTarget = apiTargetOf(request.url ?? "/");
   proxyRequest(apiTarget === null ? appUrl : apiUrl, request, response, apiTarget);
 });
