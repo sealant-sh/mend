@@ -22,6 +22,7 @@ import {
   type Choice,
   choiceOfSession,
   configOptionsOf,
+  withApprovalsPin,
   selectionOf,
   withConfigValue,
 } from "./choice.ts";
@@ -231,7 +232,9 @@ export const makeBridge = (
     const fibers = yield* FiberSet.make();
     const nudges = yield* PubSub.unbounded<void>();
     let attached: Attached | null = null;
-    let choice = init.choice;
+    // `--approvals` decides Ask before acting for every turn: the tool's own setting is the one.
+    const pin = deps.settings.approvals;
+    let choice = withApprovalsPin(init.choice, pin);
     let active: Active | null = null;
     // False once a start stopped between the handoff and the agent: the next prompt launches it.
     let launched = true;
@@ -641,7 +644,7 @@ export const makeBridge = (
     const state = Effect.gen(function* () {
       const catalog = yield* deps.catalogOf(harness());
       return {
-        configOptions: configOptionsOf(catalog, choice),
+        configOptions: configOptionsOf(catalog, choice, pin !== null),
         modes: {
           currentModeId: choice.mode,
           availableModes: [
@@ -657,10 +660,12 @@ export const makeBridge = (
       value: string,
     ) {
       const catalog = yield* deps.catalogOf(harness());
+      if (configId === "approvals" && pin !== null)
+        return yield* invalidParams("Ask before acting follows the tool's permission setting");
       const next = withConfigValue(choice, configId, value, catalog);
       if (typeof next === "string") return yield* invalidParams(next);
       choice = next;
-      return configOptionsOf(catalog, choice);
+      return configOptionsOf(catalog, choice, pin !== null);
     });
 
     const attach = Effect.fn("SessionBridge.attach")(function* (
@@ -698,7 +703,8 @@ export const makeBridge = (
             if (replay) view = makeConversationView({ folder: yield* rootOfCwd, sessionUrl });
             const turns = yield* reconcile(target, replay, false);
             // A session reopened keeps what its turns ran with, "Ask before acting" above all.
-            if (fresh) choice = choiceOfSession(turns, session.launchPermission);
+            if (fresh)
+              choice = withApprovalsPin(choiceOfSession(turns, session.launchPermission), pin);
           }),
         )
         .pipe(Effect.mapError(rpcOf));

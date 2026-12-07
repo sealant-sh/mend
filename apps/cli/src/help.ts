@@ -1179,7 +1179,9 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     name: "acp",
     section: "sessions",
     summary: "drive a Mend session from bb, Paseo or Zed (ACP)",
-    synopsis: ["[--with <harness>] [--project <p>] [--client <name>] [--no-mirror]"],
+    synopsis: [
+      "[--with <harness>] [--project <p>] [--client <name>] [--approvals <ask|bypass>] [--no-mirror]",
+    ],
     description: [
       "An agent for tools that speak the Agent Client Protocol: bb, Paseo, Zed. The tool starts it and talks to it on stdin and stdout; you do not run it yourself. Add it to the tool as a custom agent whose command is mend acp. It signs in with this machine's mend login (MEND_URL and MEND_TOKEN work too); until that works the tool is told to run mend login.",
       "A new thread creates nothing. Its first prompt copies the tool's folder into a new session, the way mend handoff does (its branch with its uncommitted and untracked files; the checkout itself is not touched), starts the agent in conversation mode in that session's workspace, and sends the prompt as its first turn. The folder must be a checkout of a project adopted into Mend. Each later prompt is a turn of its own. The agent, its files and its commands run in the Mend workspace, never on this machine.",
@@ -1199,6 +1201,10 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
       {
         flag: "--client <name>",
         text: "the tool that starts it (bb, paseo, pi), kept with each session",
+      },
+      {
+        flag: "--approvals <ask|bypass>",
+        text: "Ask before acting for every turn, set by the tool's own permission setting; the tool then offers no Ask before acting option. Default: the option decides",
       },
       {
         flag: "--no-mirror",

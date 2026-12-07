@@ -61,7 +61,11 @@ const LoginFake: Layer.Layer<AcpLogin> = Layer.succeed(
 );
 
 /** One state folder per test assembly, removed with it. */
-const settingsLayer = (threadId: string | null, bb = false): Layer.Layer<AcpSettings> =>
+const settingsLayer = (
+  threadId: string | null,
+  bb = false,
+  approvals: AcpSettingsShape["approvals"] = null,
+): Layer.Layer<AcpSettings> =>
   Layer.effect(
     AcpSettings,
     Effect.acquireRelease(
@@ -76,6 +80,7 @@ const settingsLayer = (threadId: string | null, bb = false): Layer.Layer<AcpSett
           mirror: true,
           threadId,
           bb,
+          approvals,
           stateDirectory,
           version: "0.0.0-test",
         }),
@@ -116,6 +121,8 @@ const Plain = assembly(settingsLayer(null));
 const Threaded = assembly(settingsLayer("bb-thread-1"));
 /** bb itself: `BB_THREAD_ID` set, so its own instructions block is known. */
 const Bb = assembly(settingsLayer("bb-thread-2", true));
+/** bb under Full Access: `--approvals bypass`, so bb's own picker decides Ask before acting. */
+const BbFullAccess = assembly(settingsLayer("bb-thread-3", true, "bypass"));
 
 const Answer = Schema.Struct({
   result: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
@@ -837,6 +844,69 @@ describe("mend acp", () => {
           permissionMode: "ask",
         });
       }).pipe(Effect.provide(Plain)),
+  );
+
+  it.effect(
+    "with --approvals, a reopened session runs every turn as the tool says and offers no second control",
+    () =>
+      Effect.gen(function* () {
+        const client = yield* TestClient;
+        const mend = yield* MendMemory;
+        const agent = yield* AcpAgent;
+        yield* agent.run.pipe(Effect.forkScoped);
+        yield* client.request("initialize", { protocolVersion: 1 });
+        const sessionId = "asked-before";
+        yield* mend.addSession({
+          id: SessionId.make(sessionId),
+          worktreeId: null,
+          baseSha: "0".repeat(40),
+          harness: "codex",
+          mode: "conversation",
+          label: null,
+          updatedAt: new Date(),
+          launchPermission: "ask",
+        });
+        yield* mend.addTurn(sessionId, {
+          id: "t1",
+          input: "Careful now",
+          status: "completed",
+          selection: {
+            harness: "codex",
+            model: "gpt-6.1-sol",
+            effort: "high",
+            interactionMode: "default",
+            permissionMode: "ask",
+          },
+        });
+        const { answer } = yield* client.request("session/load", {
+          sessionId,
+          cwd: FOLDER,
+          mcpServers: [],
+        });
+        const options = resultOf(answer)["configOptions"];
+        expect(options).toEqual(
+          expect.arrayContaining([expect.objectContaining({ id: "model", currentValue: "gpt-6.1-sol" })]),
+        );
+        expect(options).not.toEqual(
+          expect.arrayContaining([expect.objectContaining({ id: "approvals" })]),
+        );
+        const refused = yield* client.request("session/set_config_option", {
+          sessionId,
+          configId: "approvals",
+          value: "ask",
+        });
+        expect(errorOf(refused.answer).code).toBe(-32602);
+        const prompting = yield* client
+          .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go on" }] })
+          .pipe(Effect.forkScoped);
+        const turn = yield* mend.nextTurn;
+        yield* mend.setTurn(turn.id, "completed");
+        yield* Fiber.join(prompting);
+        expect((yield* mend.calls).find((call) => call._tag === "sendTurn")).toMatchObject({
+          input: "Go on",
+          permissionMode: "bypass",
+        });
+      }).pipe(Effect.provide(BbFullAccess)),
   );
 
   it.effect(
