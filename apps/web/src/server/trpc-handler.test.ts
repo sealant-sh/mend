@@ -183,6 +183,56 @@ describe("tRPC source-request trust and API forwarding", () => {
     expect(api.requests[0]?.headers["origin"]).toBeUndefined();
     expect(api.requests[0]?.headers["cookie"]).toBeUndefined();
   });
+  // docs/adr/0031: Mend and the tool can share a site (127.0.0.1 at two ports), and then the
+  // person's own cookie rides along with the frame's requests. It must never stand in for the grant.
+  describe("a request made with an embed grant", () => {
+    const grant = `Bearer meg_${"A".repeat(43)}`;
+    const detail = (headers: Record<string, string>) =>
+      new Request("http://internal-web.invalid/trpc/sessions.detail", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...headers },
+        body: JSON.stringify({ json: { id: "session-1" } }),
+      });
+
+    it("reaches the API with the grant alone, the cookie dropped", async () => {
+      const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
+      await handle(
+        detail({
+          origin: "http://localhost:3105",
+          cookie: `${MEND_COOKIE}=signed-in`,
+          authorization: grant,
+        }),
+      );
+      expect(api.requests).toHaveLength(1);
+      expect(api.requests[0]?.path).toBe("/api/sessions/session-1?resources=omit");
+      expect(api.requests[0]?.headers["authorization"]).toBe(grant);
+      expect(api.requests[0]?.headers["cookie"]).toBeUndefined();
+    });
+
+    it("is refused before any procedure outside the embed page's runs, cookie or not", async () => {
+      const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
+      for (const path of ["git.initKey", "git.key", "sessions.sendMessage"]) {
+        const response = await handle(
+          request(
+            {
+              origin: "http://localhost:3105",
+              cookie: `${MEND_COOKIE}=signed-in`,
+              authorization: grant,
+            },
+            path,
+          ),
+        );
+        expect(response.status).toBe(401);
+      }
+      expect(api.requests).toHaveLength(0);
+      // The same call with the cookie alone still runs: the refusal is the grant's, not the page's.
+      const signedIn = await handle(
+        request({ origin: "http://localhost:3105", cookie: `${MEND_COOKIE}=signed-in` }),
+      );
+      expect(signedIn.status).toBe(200);
+    });
+  });
+
   it("answers a query sent as a POST from an allowed Origin, so its input can travel in the body", async () => {
     const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
     const response = await handle(

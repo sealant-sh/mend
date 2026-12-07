@@ -43,6 +43,7 @@ const ALLOWED = [
   "proofArtifacts.listForChange",
   "sessionChanges.commentState",
   "sessionChanges.comments",
+  "sessionChanges.openReview",
   "sessionChanges.passes",
   "sessionChanges.reply",
   "sessionChanges.reviewDiff",

@@ -8,6 +8,8 @@ import {
 } from "@mend/network";
 import { fetchRequestHandler } from "@trpc/server/adapters/fetch";
 
+import { EMBED_GRANT_PREFIX } from "./embed-procedures.ts";
+
 import { appRouter } from "./routers/index.ts";
 
 /**
@@ -49,6 +51,7 @@ export const createTrpcHandler =
     ) {
       return new Response(SIBLING_SITE_REFUSAL, { status: 403 });
     }
+    const embed = bearsEmbedGrant(request.headers);
     return gzipped(
       request,
       await fetchRequestHandler({
@@ -56,10 +59,32 @@ export const createTrpcHandler =
         req: request,
         router: appRouter,
         allowMethodOverride: true,
-        createContext: () => ({ headers: request.headers, apiUrl: options.apiUrl }),
+        createContext: () => ({
+          // A grant's request is the grant's alone (docs/adr/0031): the person's own cookie, which
+          // rides along when Mend and the tool share a site, is dropped before anything reads it.
+          headers: embed ? withoutCookie(request.headers) : request.headers,
+          apiUrl: options.apiUrl,
+          embed,
+        }),
       }),
     );
   };
+
+/** Whether a request's bearer is an embed grant (docs/adr/0031). */
+export const bearsEmbedGrant = (headers: Headers): boolean => {
+  const authorization = headers.get("authorization");
+  return (
+    authorization !== null &&
+    authorization.slice(0, 7).toLowerCase() === "bearer " &&
+    authorization.slice(7).trim().startsWith(EMBED_GRANT_PREFIX)
+  );
+};
+
+const withoutCookie = (headers: Headers): Headers => {
+  const kept = new Headers(headers);
+  kept.delete("cookie");
+  return kept;
+};
 
 /**
  * The answer gzipped when the browser takes it. A list's JSON compresses to a twentieth or less

@@ -38,7 +38,7 @@ export const sessionChangesGroup = HttpApiGroup.make("sessionChanges")
         ReviewRangeRefused,
         HistoryAdmissionRefusedError,
       ],
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     HttpApiEndpoint.get("reviewDiff", "/changes/:id/reviews/:sliceId/diff", {
