@@ -1,4 +1,4 @@
-import { ComputePlacementRepo, OrganizationMembersRepo } from "@mend/db";
+import { CaptureChainsRepo, ComputePlacementRepo, OrganizationMembersRepo } from "@mend/db";
 import {
   OrganizationId,
   ProjectId,
@@ -17,13 +17,15 @@ import {
   STANDARD_ACCESS_POLICY_RULES,
 } from "@mend/domain/workbench";
 import { SealantNodes, SealantPlatformError } from "@mend/sealant";
-import { DeploymentConfig } from "@mend/store";
+import { BlobStore, DeploymentConfig } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Exit, Layer } from "effect";
 import { describe, expect } from "vitest";
 
 import { accessPolicyAdmissionRefusal } from "../src/access-policy.ts";
+import { CaptureChannel } from "../src/capture-channel.ts";
 import { CaptureRuntime } from "../src/capture-runtime.ts";
+import { CaptureSeals } from "../src/capture-seals.ts";
 import { ComputePlacement, resolvePlacementFromState } from "../src/engine/placement/index.ts";
 
 const ORG_A = OrganizationId.make("org-a");
@@ -318,7 +320,24 @@ const makePlacementLayer = (input: {
           sessionRuntimes: null,
           sessionEndpoint: { listen: "127.0.0.1:3106", url: "https://session.mend.example.com" },
         }),
-        Layer.mock(CaptureRuntime, { enabled: true }),
+        CaptureRuntime.layer.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.mock(CaptureChannel, {
+                apiFor: () => {
+                  throw new Error("unused");
+                },
+                standbyApiFor: () => {
+                  throw new Error("unused");
+                },
+                publish: () => {},
+              }),
+              Layer.mock(CaptureChainsRepo, {}),
+              Layer.mock(BlobStore, { identity: "test" }),
+              Layer.mock(CaptureSeals, {}),
+            ),
+          ),
+        ),
       ),
     ),
   );
