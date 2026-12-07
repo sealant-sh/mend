@@ -1,4 +1,4 @@
-import type * as net from "node:net";
+import type { Duplex } from "node:stream";
 
 import { Deferred, Duration, Effect, Exit, FiberSet, Redacted, Schema, Scope } from "effect";
 
@@ -93,7 +93,7 @@ interface ActiveLocalStream {
   readonly streamId: number;
   readonly kind: "control" | "forward";
   readonly scope: Scope.Closeable;
-  socket: net.Socket | null;
+  socket: Duplex | null;
   pendingWrites: Array<Uint8Array>;
   pendingBytes: number;
   peerClosed: boolean;
@@ -336,7 +336,7 @@ const runOneConnection = (
         yield* sendEvent({ type: "heartbeat", capabilities });
       });
 
-      const attachSocketToStream = (entry: ActiveLocalStream, socket: net.Socket): void => {
+      const attachSocketToStream = (entry: ActiveLocalStream, socket: Duplex): void => {
         if (entry.closed || connectionClosed) {
           if (!socket.destroyed) socket.destroy();
           return;
@@ -425,7 +425,7 @@ const runOneConnection = (
           return;
         }
 
-        const openEffect: Effect.Effect<net.Socket, NodeRuntimeError, Scope.Scope> | null =
+        const openEffect: Effect.Effect<Duplex, NodeRuntimeError, Scope.Scope> | null =
           kind === "control"
             ? (() => {
                 const decoded = decodeControlOpen(parsed);

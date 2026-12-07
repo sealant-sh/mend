@@ -447,7 +447,11 @@ const ALLOWED_STORAGE_HEADERS = new Set([
   "x-amz-content-sha256",
   "x-amz-date",
   "x-amz-security-token",
+  "x-amz-sdk-checksum-algorithm",
 ]);
+
+const isAllowedStorageHeader = (lower: string): boolean =>
+  ALLOWED_STORAGE_HEADERS.has(lower) || lower.startsWith("x-amz-checksum-");
 
 const CHANNEL_PREFIX = "/api/nodes/channel";
 const STORAGE_PREFIX = "/api/nodes/storage";
@@ -800,7 +804,7 @@ export const NodeTransportRoutes = HttpRouter.use((router) =>
         for (const [k, v] of Object.entries(request.headers)) {
           if (v === undefined) continue;
           const lower = k.toLowerCase();
-          if (ALLOWED_STORAGE_HEADERS.has(lower)) {
+          if (isAllowedStorageHeader(lower)) {
             headers[lower] = v;
           }
         }

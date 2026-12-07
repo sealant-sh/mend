@@ -1,5 +1,6 @@
 import type { IncomingMessage } from "node:http";
 import { createRequire } from "node:module";
+import { Duplex } from "node:stream";
 
 /** Strictly typed subset of `ws.WebSocket` used by `mend node up`. */
 export interface NodeWsSocket {
@@ -13,6 +14,8 @@ export interface NodeWsSocket {
   ): void;
   close(code?: number, reason?: string): void;
   terminate(): void;
+  pause?: () => void;
+  resume?: () => void;
   on(
     event: "message",
     listener: (data: Buffer | ArrayBuffer | Array<Buffer>, isBinary: boolean) => void,
@@ -34,9 +37,14 @@ export interface NodeWsSocket {
 }
 
 export interface NodeWsDialOptions {
-  readonly headers: Readonly<Record<string, string>>;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly handshakeTimeout: number;
   readonly maxPayload: number;
+  readonly ca?: string;
+  readonly cert?: string;
+  readonly key?: string;
+  readonly servername?: string;
+  readonly rejectUnauthorized?: boolean;
 }
 
 export const WS_READY_STATE_CONNECTING = 0 as const;
@@ -73,4 +81,64 @@ export const createNodeWebSocket = (
 ): NodeWsSocket => {
   cachedWsConstructor ??= loadWsConstructor();
   return new cachedWsConstructor(url, [...protocols], options);
+};
+
+/** Wrap an already-open binary `NodeWsSocket` as a Node `Duplex` byte stream with backpressure. */
+export const createWebSocketDuplex = (ws: NodeWsSocket): Duplex => {
+  const duplex = new Duplex({
+    read() {
+      ws.resume?.();
+    },
+    write(chunk, _encoding, callback) {
+      if (ws.readyState !== WS_READY_STATE_OPEN) {
+        callback(new Error("Control WebSocket is closed."));
+        return;
+      }
+      const bytes = Buffer.isBuffer(chunk)
+        ? new Uint8Array(chunk.buffer, chunk.byteOffset, chunk.byteLength)
+        : chunk instanceof Uint8Array
+          ? chunk
+          : new TextEncoder().encode(String(chunk));
+      ws.send(bytes, { binary: true }, (error) => {
+        callback(error ?? undefined);
+      });
+    },
+    final(callback) {
+      if (ws.readyState === WS_READY_STATE_OPEN || ws.readyState === WS_READY_STATE_CONNECTING) {
+        ws.close(1000, "stream closed");
+      }
+      callback();
+    },
+    destroy(error, callback) {
+      ws.off("message", onMessage);
+      ws.off("close", onClose);
+      ws.off("error", onError);
+      if (ws.readyState === WS_READY_STATE_OPEN || ws.readyState === WS_READY_STATE_CONNECTING) {
+        ws.terminate();
+      }
+      callback(error);
+    },
+  });
+
+  const onMessage = (raw: Buffer | ArrayBuffer | Array<Buffer>) => {
+    const buf = Buffer.isBuffer(raw)
+      ? raw
+      : Array.isArray(raw)
+        ? Buffer.concat(raw)
+        : Buffer.from(raw);
+    if (!duplex.push(buf)) {
+      ws.pause?.();
+    }
+  };
+  const onClose = () => {
+    duplex.push(null);
+  };
+  const onError = (error: Error) => {
+    duplex.destroy(error);
+  };
+
+  ws.on("message", onMessage);
+  ws.once("close", onClose);
+  ws.once("error", onError);
+  return duplex;
 };

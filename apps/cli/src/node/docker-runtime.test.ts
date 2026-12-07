@@ -3,10 +3,12 @@ import * as http from "node:http";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import * as tls from "node:tls";
 
 import { Effect, Redacted, Result } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { generateControlTlsMaterial } from "./control-tls.ts";
 import {
   type CommandRunner,
   createDockerNodeRuntime,
@@ -395,5 +397,39 @@ describe("mend node Docker runtime executor", () => {
       await new Promise<void>((resolve) => upstream.close(() => resolve()));
     }
     expect(fs.existsSync(socketPath)).toBe(false);
+  });
+
+  it("mints ephemeral per-container mTLS certificates with separate serverAuth and clientAuth EKUs", async () => {
+    const material = generateControlTlsMaterial("mend-node-test");
+    const server = tls.createServer({
+      ca: material.caCertPem,
+      cert: material.serverCertPem,
+      key: Redacted.value(material.serverKeyPem),
+      requestCert: true,
+      rejectUnauthorized: true,
+    });
+    await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+    const addr = server.address();
+    if (addr === null || typeof addr === "string") throw new Error("tls server failed to bind");
+    try {
+      await new Promise<void>((resolve, reject) => {
+        const sock = tls.connect({
+          host: "127.0.0.1",
+          port: addr.port,
+          servername: "localhost",
+          ca: material.caCertPem,
+          cert: material.clientCertPem,
+          key: Redacted.value(material.clientKeyPem),
+          rejectUnauthorized: true,
+        });
+        sock.once("secureConnect", () => {
+          sock.end();
+          resolve();
+        });
+        sock.once("error", reject);
+      });
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 });

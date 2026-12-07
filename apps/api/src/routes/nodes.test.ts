@@ -980,6 +980,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
       readonly method: string | undefined;
       readonly url: string | undefined;
       readonly host: string | undefined;
+      readonly checksum: string | undefined;
       readonly body: string;
     }> = [];
 
@@ -1010,6 +1011,10 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
           method: req.method,
           url: req.url,
           host: req.headers.host,
+          checksum:
+            typeof req.headers["x-amz-checksum-sha256"] === "string"
+              ? req.headers["x-amz-checksum-sha256"]
+              : undefined,
           body: Buffer.concat(chunks).toString("utf8"),
         });
         res.writeHead(200, { "content-type": "application/octet-stream" });
@@ -1079,7 +1084,10 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
             `${mendBaseUrl}/api/nodes/storage/captures/blob.tar.zst?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc123`,
             {
               method: "PUT",
-              headers: { "content-type": "application/octet-stream" },
+              headers: {
+                "content-type": "application/octet-stream",
+                "x-amz-checksum-sha256": "abc123base64==",
+              },
               body: "blob-bytes",
             },
           );
@@ -1089,6 +1097,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
             method: "PUT",
             url: "/captures/blob.tar.zst?X-Amz-Algorithm=AWS4-HMAC-SHA256&X-Amz-Signature=abc123",
             host: "garage:3900",
+            checksum: "abc123base64==",
             body: "blob-bytes",
           });
         },

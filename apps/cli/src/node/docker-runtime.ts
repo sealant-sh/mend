@@ -6,14 +6,28 @@ import * as https from "node:https";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import type { Duplex } from "node:stream";
 
 import { Effect, Redacted, Schema, type Scope } from "effect";
 
+import {
+  type ControlClientTls,
+  generateControlTlsMaterial,
+  readStagedClientTls,
+  stageControlTlsFiles,
+} from "./control-tls.ts";
 import {
   type NodeCapabilitiesPayload,
   type NodeEventPayload,
   NodeImageManifestPayload,
 } from "./protocol.ts";
+import {
+  createNodeWebSocket,
+  createWebSocketDuplex,
+  type NodeWsSocket,
+  WS_READY_STATE_CONNECTING,
+  WS_READY_STATE_OPEN,
+} from "./ws-client.ts";
 
 const STRICT_SHA256_RE = /^sha256:[a-f0-9]{64}$/;
 const CONTROL_SCOPE_LABEL = "sealant.control.scope";
@@ -32,6 +46,8 @@ const DEFAULT_READINESS_TIMEOUT_MS = 120_000;
 const READINESS_POLL_INTERVAL_MS = 200;
 const DAEMON_SHUTDOWN_GRACE_MS = 10_000;
 const MAX_IMAGE_PULL_ATTEMPTS = 3;
+const CONTROL_WSS_CONTAINER_PORT = 7443;
+const CONTROL_WSS_MAX_PAYLOAD_BYTES = 16 * 1024 * 1024;
 
 const HARNESS_LAUNCH_COMMANDS: Readonly<Record<string, string>> = {
   opencode: "opencode",
@@ -91,7 +107,7 @@ export interface DockerNodeRuntime {
   ) => Effect.Effect<unknown, NodeRuntimeError>;
   readonly openControlSocket: (
     resourceId: string,
-  ) => Effect.Effect<net.Socket, NodeRuntimeError, Scope.Scope>;
+  ) => Effect.Effect<Duplex, NodeRuntimeError, Scope.Scope>;
   readonly openForwardSocket: (input: {
     readonly resourceId: string;
     readonly port: number;
@@ -313,7 +329,13 @@ const FORWARDED_RELAY_HEADERS = new Set([
   "x-amz-content-sha256",
   "x-amz-date",
   "x-amz-security-token",
+  "x-amz-sdk-checksum-algorithm",
 ]);
+
+const isForwardedRelayHeader = (lower: string): boolean =>
+  FORWARDED_RELAY_HEADERS.has(lower) ||
+  lower.startsWith("x-mend-") ||
+  lower.startsWith("x-amz-checksum-");
 
 /**
  * Host-side Unix-socket HTTP relay mounted at `/run/sealant/capture.sock` inside a paired-node
@@ -356,7 +378,7 @@ export const startCaptureSocketRelay = async (input: {
     for (const [key, val] of Object.entries(req.headers)) {
       if (val === undefined) continue;
       const lower = key.toLowerCase();
-      if (FORWARDED_RELAY_HEADERS.has(lower) || lower.startsWith("x-mend-")) {
+      if (isForwardedRelayHeader(lower)) {
         forwardHeaders[lower] = Array.isArray(val) ? val.join(", ") : val;
       }
     }
@@ -606,15 +628,120 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
   const rewriteLoopback = options.rewriteLoopbackToHostGateway ?? true;
   const controlsRoot = path.join(options.stateDir, "controls");
   const secretsRoot = path.join(options.stateDir, "secrets");
+  const controlTlsServerRoot = path.join(options.stateDir, "control-tls-server");
+  const controlTlsClientRoot = path.join(options.stateDir, "control-tls-client");
   const controlScopeByContainer = new Map<string, string>();
   const containerNameByContainer = new Map<string, string>();
   const captureRelayByContainer = new Map<string, CaptureSocketRelay>();
+  const controlWssPortByContainer = new Map<string, number>();
+  const controlClientTlsByScope = new Map<string, ControlClientTls>();
 
   const closeCaptureRelay = async (containerId: string): Promise<void> => {
     const relay = captureRelayByContainer.get(containerId);
     if (relay === undefined) return;
     captureRelayByContainer.delete(containerId);
     await relay.close().catch(() => undefined);
+  };
+
+  const cleanupControlTls = (controlScope: string | undefined): void => {
+    if (controlScope === undefined) return;
+    controlClientTlsByScope.delete(controlScope);
+    for (const dir of [
+      path.join(controlTlsServerRoot, controlScope),
+      path.join(controlTlsClientRoot, controlScope),
+    ]) {
+      try {
+        fs.rmSync(dir, { recursive: true, force: true });
+      } catch {
+        // Ignore already-removed TLS staging dir.
+      }
+    }
+  };
+
+  const resolveControlWssPort = async (containerId: string): Promise<number | undefined> => {
+    const cached = controlWssPortByContainer.get(containerId);
+    if (cached !== undefined) return cached;
+    try {
+      const res = await runner(
+        "docker",
+        ["port", containerId, `${String(CONTROL_WSS_CONTAINER_PORT)}/tcp`],
+        { timeoutMs: 5_000 },
+      );
+      for (const line of res.stdout.split(/\r?\n/)) {
+        const match = /:(\d+)$/.exec(line.trim());
+        if (match?.[1] !== undefined) {
+          const port = Number(match[1]);
+          if (Number.isInteger(port) && port > 0 && port <= 65_535) {
+            controlWssPortByContainer.set(containerId, port);
+            return port;
+          }
+        }
+      }
+      return undefined;
+    } catch {
+      return undefined;
+    }
+  };
+
+  const resolveControlClientTls = (controlScope: string): ControlClientTls | undefined => {
+    const cached = controlClientTlsByScope.get(controlScope);
+    if (cached !== undefined) return cached;
+    const loaded = readStagedClientTls(path.join(controlTlsClientRoot, controlScope));
+    if (loaded !== undefined) controlClientTlsByScope.set(controlScope, loaded);
+    return loaded;
+  };
+
+  const dialControlWss = (
+    port: number,
+    tls: ControlClientTls,
+    handshakeTimeoutMs: number,
+  ): Promise<NodeWsSocket> =>
+    new Promise((resolve, reject) => {
+      const ws = createNodeWebSocket(`wss://127.0.0.1:${String(port)}/control`, [], {
+        handshakeTimeout: handshakeTimeoutMs,
+        maxPayload: CONTROL_WSS_MAX_PAYLOAD_BYTES,
+        ca: tls.caCertPem,
+        cert: tls.clientCertPem,
+        key: Redacted.value(tls.clientKeyPem),
+        servername: "localhost",
+        rejectUnauthorized: true,
+      });
+      let settled = false;
+      const onOpen = () => {
+        if (settled) return;
+        settled = true;
+        ws.off("error", onError);
+        ws.off("close", onClose);
+        resolve(ws);
+      };
+      const onError = (error: Error) => {
+        if (settled) return;
+        settled = true;
+        ws.off("close", onClose);
+        ws.terminate();
+        reject(error);
+      };
+      const onClose = (code: number) => {
+        if (settled) return;
+        settled = true;
+        ws.off("error", onError);
+        reject(new Error(`Control WSS closed during handshake (code ${String(code)}).`));
+      };
+      ws.once("open", onOpen);
+      ws.once("error", onError);
+      ws.once("close", onClose);
+    });
+
+  const canConnectControlWss = async (port: number, tls: ControlClientTls): Promise<boolean> => {
+    try {
+      const ws = await dialControlWss(port, tls, 1_500);
+      if (ws.readyState === WS_READY_STATE_OPEN || ws.readyState === WS_READY_STATE_CONNECTING) {
+        ws.close(1000, "probe");
+      }
+      return true;
+    } catch {
+      return false;
+    }
   };
 
   const readContainerLogs = async (containerId: string): Promise<string | undefined> => {
@@ -984,6 +1111,15 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const deadline = Date.now() + readinessTimeoutMs;
     for (;;) {
       if (await canConnectUnixSocket(socketPath)) return;
+      const wssPort = await resolveControlWssPort(containerId);
+      const clientTls = wssPort === undefined ? undefined : resolveControlClientTls(controlScope);
+      if (
+        wssPort !== undefined &&
+        clientTls !== undefined &&
+        (await canConnectControlWss(wssPort, clientTls))
+      ) {
+        return;
+      }
       const state = await inspectContainerState(containerId).catch(() => undefined);
       if (state !== undefined && !state.running) {
         const logs = await readContainerLogs(containerId);
@@ -1104,6 +1240,18 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     ensurePrivateDir(controlsRoot);
     const controlDir = path.join(controlsRoot, controlScope);
     ensurePrivateDir(controlDir);
+    ensurePrivateDir(controlTlsServerRoot);
+    ensurePrivateDir(controlTlsClientRoot);
+    const serverTlsDir = path.join(controlTlsServerRoot, controlScope);
+    const clientTlsDir = path.join(controlTlsClientRoot, controlScope);
+    ensurePrivateDir(serverTlsDir);
+    ensurePrivateDir(clientTlsDir);
+    const stagedClientTls = stageControlTlsFiles({
+      serverDir: serverTlsDir,
+      clientDir: clientTlsDir,
+      material: generateControlTlsMaterial(controlScope),
+    });
+    controlClientTlsByScope.set(controlScope, stagedClientTls);
 
     const secretEnv = asStringRecord(params["secretEnv"]);
     const secretDir = stageSecretEnvFile(containerName, secretEnv);
@@ -1129,10 +1277,22 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       String(Math.min(CONTAINER_STOP_TIMEOUT_SECONDS, plannedStopGrace)),
       "--add-host",
       "host.docker.internal:host-gateway",
+      "-p",
+      `127.0.0.1:0:${String(CONTROL_WSS_CONTAINER_PORT)}`,
       "-w",
       workingDirectory,
       "-v",
       `${controlDir}:/run/sealant`,
+      "-v",
+      `${serverTlsDir}:/run/sealant/control-tls:ro`,
+      "-e",
+      `SEALANT_CONTROL_WSS_LISTEN=0.0.0.0:${String(CONTROL_WSS_CONTAINER_PORT)}`,
+      "-e",
+      "SEALANT_CONTROL_WSS_CERT=/run/sealant/control-tls/server.pem",
+      "-e",
+      "SEALANT_CONTROL_WSS_KEY=/run/sealant/control-tls/server.key",
+      "-e",
+      "SEALANT_CONTROL_WSS_CLIENT_CA=/run/sealant/control-tls/ca.pem",
     ];
 
     if (ociRuntime !== "runc") {
@@ -1345,6 +1505,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       } catch {
         await captureRelay?.close().catch(() => undefined);
         cleanupSecretDir(containerName);
+        cleanupControlTls(controlScope);
         throw runError instanceof NodeRuntimeError
           ? runError
           : new NodeRuntimeError({
@@ -1369,9 +1530,11 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           () => undefined,
         );
         await closeCaptureRelay(containerId);
+        controlWssPortByContainer.delete(containerId);
         controlScopeByContainer.delete(containerId);
         containerNameByContainer.delete(containerId);
         cleanupSecretDir(containerName);
+        cleanupControlTls(controlScope);
       }
       throw error instanceof NodeRuntimeError
         ? error
@@ -1473,10 +1636,13 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       }
     }
 
+    const scope = controlScopeByContainer.get(resourceId);
     await closeCaptureRelay(resourceId);
+    controlWssPortByContainer.delete(resourceId);
     controlScopeByContainer.delete(resourceId);
     containerNameByContainer.delete(resourceId);
     cleanupSecretDir(name);
+    cleanupControlTls(scope);
     return { outcome };
   };
 
@@ -1574,6 +1740,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
 
     try {
+      controlWssPortByContainer.delete(resourceId);
       await runner("docker", ["start", resourceId], { timeoutMs: 30_000 });
       await awaitControlSocketReady(resourceId, containerName, scope);
       return { outcome: "restarted" };
@@ -1754,6 +1921,32 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         });
       }
       const socketPath = path.join(controlsRoot, scope, "control.sock");
+      const unixReachable = yield* Effect.promise(() => canConnectUnixSocket(socketPath));
+      if (unixReachable) {
+        return yield* connectSocketScoped(
+          () => net.createConnection(socketPath),
+          `control socket '${socketPath}'`,
+        );
+      }
+      const wssPort = yield* Effect.promise(() => resolveControlWssPort(resourceId));
+      const clientTls = resolveControlClientTls(scope);
+      if (wssPort !== undefined && clientTls !== undefined) {
+        return yield* Effect.acquireRelease(
+          Effect.tryPromise({
+            try: async () =>
+              createWebSocketDuplex(await dialControlWss(wssPort, clientTls, 10_000)),
+            catch: (cause) =>
+              new NodeRuntimeError({
+                code: "stream-connect-failed",
+                message: `Failed to connect control WSS on 127.0.0.1:${String(wssPort)}: ${cause instanceof Error ? cause.message : String(cause)}`,
+              }),
+          }),
+          (duplex) =>
+            Effect.sync(() => {
+              if (!duplex.destroyed) duplex.destroy();
+            }),
+        );
+      }
       return yield* connectSocketScoped(
         () => net.createConnection(socketPath),
         `control socket '${socketPath}'`,
@@ -1868,13 +2061,16 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           .filter((line) => line.length > 0);
         for (const id of ids) {
           const name = containerNameByContainer.get(id);
+          const scope = controlScopeByContainer.get(id);
           await runner("docker", ["rm", "-f", "-v", id], { timeoutMs: 15_000 }).catch(
             () => undefined,
           );
           await closeCaptureRelay(id);
+          controlWssPortByContainer.delete(id);
           controlScopeByContainer.delete(id);
           containerNameByContainer.delete(id);
           cleanupSecretDir(name);
+          cleanupControlTls(scope);
         }
         for (const id of Array.from(captureRelayByContainer.keys())) {
           await closeCaptureRelay(id);
