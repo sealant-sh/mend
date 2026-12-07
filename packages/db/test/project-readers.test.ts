@@ -68,7 +68,7 @@ const exceptions = new Map([
     "An uncertain commit must not delete a registered store in any state.",
   ],
   [
-    "packages/db/src/repos/projects/projects.ts:setCreatedBy:b4ed897b",
+    "packages/db/src/repos/projects/projects.ts:setCreatedBy:b3096c82",
     "An owner takes over a departed member's project in every state, removed ones included.",
   ],
   [

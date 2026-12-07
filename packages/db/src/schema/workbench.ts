@@ -3,6 +3,7 @@ import {
   type ProjectLinkId,
   type ScreenFrameId,
   type ScreenId,
+  type SessionEmbedId,
   BriefDocument,
   defaultWorkspaceImage,
   DotfilesRepository,
@@ -4051,3 +4052,45 @@ export const sessionMergeBacks = pgTable("session_merge_backs", {
   targetTurnId: text(),
   consumedAt: timestamp({ mode: "date", withTimezone: true }),
 });
+
+/**
+ * One embed link and the grant it is traded for (docs/adr/0031). The link's secret and the grant
+ * are stored only as their sha256. A row is minted by `credential` (a sign-in, device or access
+ * key) for one session and one frame origin; it is spent once, and its grant acts as `credential`
+ * narrowed to that session until `grantExpiresAt`.
+ */
+export const sessionEmbeds = pgTable(
+  "session_embeds",
+  {
+    id: text().$type<SessionEmbedId>().primaryKey(),
+    // FK to "user"(id) ON DELETE CASCADE, declared in the migration.
+    userId: text().notNull(),
+    credential: text().notNull(),
+    organizationId: text()
+      .$type<OrganizationId>()
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    projectId: text()
+      .$type<ProjectId>()
+      .notNull()
+      .references(() => projects.id, { onDelete: "cascade" }),
+    sessionId: text()
+      .$type<SessionId>()
+      .notNull()
+      .references(() => agentSessions.id, { onDelete: "cascade" }),
+    worktreeId: text().$type<WorktreeId>().notNull(),
+    frameOrigin: text().notNull(),
+    client: text().notNull(),
+    linkHash: text().notNull().unique(),
+    linkExpiresAt: timestamp({ mode: "date", withTimezone: true }).notNull(),
+    grantHash: text().unique(),
+    grantExpiresAt: timestamp({ mode: "date", withTimezone: true }).notNull(),
+    redeemedAt: timestamp({ mode: "date", withTimezone: true }),
+    revokedAt: timestamp({ mode: "date", withTimezone: true }),
+    createdAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+  },
+  (table) => [
+    index("session_embeds_user_idx").on(table.userId, table.grantExpiresAt),
+    index("session_embeds_session_idx").on(table.sessionId),
+  ],
+);

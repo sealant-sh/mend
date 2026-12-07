@@ -37,6 +37,14 @@ describe("redacting upstream detail from an error message", () => {
 
   it("removes bearers and anything long enough to be a secret", () => {
     expect(redactDetail("token mdt_4f9a8b7c6d5e rejected")).toBe("token <redacted> rejected");
+    // docs/adr/0031: an embed link's secret and its grant, whole, not a head of them.
+    expect(redactDetail(`link mel_${"Ab3_".repeat(10)}xyz spent`)).toBe("link <redacted> spent");
+    expect(redactDetail(`grant meg_${"Ab3-".repeat(10)}xyz refused`)).toBe(
+      "grant <redacted> refused",
+    );
+    expect(redactDetail(`opened https://mend.example.com/embed/1#mel_${"A".repeat(43)}`)).toBe(
+      "opened https://mend.example.com/embed/1",
+    );
     expect(redactDetail(`key ${"Zq".repeat(20)} is invalid`)).toBe("key ZqZqZqZq… is invalid");
     expect(redactDetail("the request sent Authorization: Bearer abc.def.ghi and failed")).toBe(
       "the request sent Authorization: Bearer <redacted> and failed",

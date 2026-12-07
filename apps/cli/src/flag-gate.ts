@@ -1,3 +1,4 @@
+import { redact } from "./doctor-bundle.ts";
 import { type CommandDoc, COMMANDS, findCommand, usageOf } from "./help.ts";
 import { isFlag } from "./shared.ts";
 
@@ -164,7 +165,8 @@ const scan = (
     if (token === "--") return commandTail ? null : "unknown flag --";
     if (!isFlag(token)) continue;
     const spec = bySpelling.get(token);
-    if (spec === undefined) return `unknown flag ${token}`;
+    // A mistyped flag may carry a credential (`--grant=meg_…`): its words never repeat one.
+    if (spec === undefined) return `unknown flag ${redact(token)}`;
     if (spec.value === "none") continue;
     const next = tail[index + 1];
     if (next !== undefined && !isFlag(next)) {

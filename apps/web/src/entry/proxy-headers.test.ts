@@ -30,6 +30,42 @@ describe("forwardHeaders", () => {
   });
 });
 
+describe("forwardHeaders for an embed's request", () => {
+  it.each([
+    `Bearer meg_${"A".repeat(43)}`,
+    `Bearer\tmeg_${"A".repeat(43)}`,
+    `Bearer  meg_${"A".repeat(43)}`,
+    `bearer meg_${"A".repeat(43)}`,
+    "Bearer meg_expired",
+  ])("never forwards the cookie beside %j", (authorization) => {
+    const forwarded = forwardHeaders({
+      headers: { authorization, cookie: "__Host-better-auth.session_token=s" },
+      remoteAddress: "192.168.1.20",
+    });
+    expect(forwarded["cookie"]).toBeUndefined();
+    expect(forwarded["authorization"]).toBe(authorization);
+  });
+
+  it("never forwards the cookie of the embed page's own document", () => {
+    expect(
+      forwardHeaders({
+        headers: { cookie: "__Host-better-auth.session_token=s", "sec-fetch-dest": "iframe" },
+        remoteAddress: undefined,
+        embedDocument: true,
+      })["cookie"],
+    ).toBeUndefined();
+  });
+
+  it("forwards the cookie of a request with no grant", () => {
+    expect(
+      forwardHeaders({
+        headers: { authorization: "Bearer mdt_x", cookie: "a=b" },
+        remoteAddress: undefined,
+      })["cookie"],
+    ).toBe("a=b");
+  });
+});
+
 describe("apiTargetOf", () => {
   it("relays the API and the preview sign-in, and leaves every other path to the app", () => {
     expect(apiTargetOf("/api/upgrade-tickets")).toBe("/api/upgrade-tickets");

@@ -101,6 +101,8 @@ import {
   UserFacts,
   type MendPointer,
   makeUpgradeTicketsMemory,
+  makeSessionEmbedsMemory,
+  SessionEmbedsRepo,
   ScreensRepo,
   UpgradeTicketsRepo,
   CaptureChainsRepo,
@@ -240,6 +242,7 @@ import {
   Schema,
   Scope,
   Stream,
+  ConfigProvider,
 } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 
@@ -257,6 +260,8 @@ import {
   type ConnectionKind,
 } from "../../src/connections.ts";
 import { ConversationImport } from "../../src/conversation-import.ts";
+import { embedIngress } from "../../src/embed-ingress.ts";
+import { EmbedWatch } from "../../src/embed-watch.ts";
 import { errorBoundary, type ErrorDetail } from "../../src/error-boundary.ts";
 import { ExposureConfig, type ExposureOutcome } from "../../src/exposure.ts";
 import { GithubIdentity } from "../../src/github-identity.ts";
@@ -362,6 +367,8 @@ export interface TenancyApi {
     readonly opening: string | null;
     readonly ids: ReadonlyArray<string>;
     readonly next: (timeoutMs?: number) => Promise<string | null>;
+    /** Whether the server ended the stream (a read reached its end). */
+    readonly ended: () => boolean;
     readonly close: () => Promise<void>;
   }>;
   /**
@@ -425,6 +432,7 @@ const frameReader = (response: Response) => {
   const decoder = new TextDecoder();
   const ids: Array<string> = [];
   let pending = "";
+  let ended = false;
   // One read at a time: a read that loses the timeout race stays in flight and is awaited
   // by the next call instead of being replaced (which would drop its chunk).
   let inFlight: Promise<ReadableStreamReadResult<Uint8Array>> | null = null;
@@ -438,7 +446,10 @@ const frameReader = (response: Response) => {
       ]);
       if (chunk === null) return null;
       inFlight = null;
-      if (chunk.done) return null;
+      if (chunk.done) {
+        ended = true;
+        return null;
+      }
       pending += decoder.decode(chunk.value);
     }
     const end = pending.indexOf("\n\n");
@@ -447,7 +458,13 @@ const frameReader = (response: Response) => {
     for (const line of lines) if (line.startsWith("id: ")) ids.push(line.slice(4));
     return lines.filter((line) => !line.startsWith("id: ")).join("\n");
   };
-  return { ids, next, cancel: () => reader?.cancel().catch(() => undefined) };
+  return {
+    ids,
+    next,
+    /** Whether the server ended the body: a read reached its end, not a timeout. */
+    ended: () => ended,
+    cancel: () => reader?.cancel().catch(() => undefined),
+  };
 };
 
 /**
@@ -485,6 +502,8 @@ export const createTenancyApi = async (
     readonly previews?: PreviewSetup;
     /** Credentials that no longer stand (`session:<account>`): add one to sign that account out. */
     readonly revokedCredentials?: ReadonlySet<string>;
+    /** How often embed grants' open streams are swept (docs/adr/0031); the production default else. */
+    readonly embedRecheckSweep?: string;
     /** Sessions added to the world, such as a teammate's in someone else's worktree. */
     readonly sessions?: ReadonlyArray<Session>;
     /** Processes added to the world, such as the terminal agent of one of those sessions. */
@@ -546,6 +565,7 @@ export const createTenancyApi = async (
       readonly slices?: Layer.PartialEffectful<ReviewSlicesRepo["Service"]>;
       readonly comments?: Layer.PartialEffectful<ReviewCommentsRepo["Service"]>;
       readonly followUps?: Layer.PartialEffectful<FollowUpsRepo["Service"]>;
+      readonly followUpDelivery?: Layer.PartialEffectful<FollowUpDelivery["Service"]>;
       readonly workspaceCaller?: Partial<WorkspaceCaller["Service"]>;
       readonly audit?: Layer.PartialEffectful<AuditEventsRepo["Service"]>;
       readonly accessPolicies?: Layer.PartialEffectful<AccessPoliciesRepo["Service"]>;
@@ -715,6 +735,10 @@ export const createTenancyApi = async (
             )
           : Effect.void;
       }),
+    ),
+    Layer.succeed(
+      SessionEmbedsRepo,
+      makeSessionEmbedsMemory(options.clock, options.revokedCredentials),
     ),
     Layer.succeed(UrlBearers, { mode: options.urlBearers ?? "accept" }),
     Layer.succeed(PageViewTokens, options.pageViewTokens ?? clearPageViewTokens),
@@ -1243,7 +1267,12 @@ export const createTenancyApi = async (
         calls,
       ),
       Layer.succeed(CaptureRuntime, { enabled: false }),
-      recording(FollowUpDelivery, "followUpDelivery", {}, calls),
+      recording(
+        FollowUpDelivery,
+        "followUpDelivery",
+        options.implement?.followUpDelivery ?? {},
+        calls,
+      ),
       engineRecordings(
         {
           launchUnderWay: () => false,
@@ -1634,6 +1663,8 @@ export const createTenancyApi = async (
   );
   const apiLayer = Layer.mergeAll(
     MendApiLayer,
+    // As in production (http-middleware.ts): an embed's request loses its cookie first.
+    embedIngress,
     options.browserHeaders ? apiResponseHeaders : Layer.empty,
     options.errorDetail === undefined ? Layer.empty : errorBoundary(options.errorDetail),
   ).pipe(Layer.provide(authorization), Layer.provide(HttpServer.layerServices));
@@ -1687,7 +1718,7 @@ export const createTenancyApi = async (
         ),
       )
     : undefined;
-  const rawLayer = Layer.merge(TtyRoutes, ServiceTunnelRoutes).pipe(
+  const rawLayer = Layer.mergeAll(TtyRoutes, ServiceTunnelRoutes, embedIngress).pipe(
     Layer.provide(HttpServer.layerServices),
     Layer.provide(authorization),
   );
@@ -1727,8 +1758,24 @@ export const createTenancyApi = async (
       }),
     ),
   );
-  const eventsLayer = EventsRoutes.pipe(
+  const eventsLayer = Layer.merge(EventsRoutes, embedIngress).pipe(
     Layer.provide(HttpServer.layerServices),
+    // Embed grants' streams are rechecked on the same bus the routes hear (docs/adr/0031).
+    Layer.provide(
+      EmbedWatch.layerNoDeps.pipe(
+        Layer.provide(busLayer),
+        Layer.provide(authorization),
+        Layer.provide(
+          ConfigProvider.layer(
+            ConfigProvider.fromUnknown(
+              options.embedRecheckSweep === undefined
+                ? {}
+                : { MEND_EMBED_RECHECK_SWEEP_EVERY: options.embedRecheckSweep },
+            ),
+          ),
+        ),
+      ),
+    ),
     Layer.provide(busLayer),
     Layer.provide(authorization),
   );
@@ -1736,7 +1783,7 @@ export const createTenancyApi = async (
   // live process would.
   const scopesScope = Effect.runSync(Scope.make());
   const scopes = Effect.runSync(SessionScopeRegistry.make.pipe(Scope.provide(scopesScope)));
-  const conversationLayer = ConversationStreamRoutes.pipe(
+  const conversationLayer = Layer.merge(ConversationStreamRoutes, embedIngress).pipe(
     Layer.provide(HttpServer.layerServices),
     Layer.provide(Layer.succeed(SessionScopeRegistry, scopes)),
     Layer.provide(authorization),
@@ -1812,7 +1859,7 @@ export const createTenancyApi = async (
         }),
         context,
       );
-      const { ids, next, cancel } = frameReader(response);
+      const { ids, next, ended, cancel } = frameReader(response);
       // The subscription starts when the body is first pulled. Pull, then wait until the bus has
       // handed this stream its subscription, so nothing published after `events()` returns can
       // be missed. A refused stream never subscribes and is not waited for.
@@ -1831,6 +1878,7 @@ export const createTenancyApi = async (
         opening,
         ids,
         next,
+        ended,
         close: async () => {
           controller.abort();
           await cancel();

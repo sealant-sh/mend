@@ -1,9 +1,10 @@
-import { Button } from "@mend/ui/components/ui/button";
+import { Button, buttonVariants } from "@mend/ui/components/ui/button";
 import { cn } from "@mend/ui/lib/utils";
 import { Link } from "@tanstack/react-router";
 import { useId } from "react";
 
 import type { ChangeTourDto } from "#/lib/api";
+import { useEmbed } from "#/lib/embed-grant";
 import { type StopPlace, stopPlaceWords } from "#/lib/tour";
 
 import { withCode } from "./change-description.tsx";
@@ -33,6 +34,7 @@ export function TourNote({
   readonly touch: boolean;
   readonly moves: TourMoves;
 }) {
+  const embed = useEmbed();
   const stop = tour.stops[index];
   if (stop === undefined) return null;
   const count = tour.stops.length;
@@ -54,6 +56,21 @@ export function TourNote({
           <span key={String(link.sequence)} className="text-row">
             {link.excerpt}
           </span>
+        ) : embed !== null ? (
+          // In another tool's frame the session opens in Mend, in the browser (docs/adr/0031).
+          <a
+            key={String(link.sequence)}
+            href={`${embed.appOrigin}/sessions/${sessionId}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            className={cn(
+              buttonVariants({ variant: "link" }),
+              "h-auto p-0 text-left text-row whitespace-normal",
+              touch && "text-lead",
+            )}
+          >
+            {link.excerpt}
+          </a>
         ) : (
           <Button
             key={String(link.sequence)}

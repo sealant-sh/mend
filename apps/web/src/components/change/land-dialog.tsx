@@ -14,7 +14,7 @@ import {
   type UseQueryResult,
 } from "@tanstack/react-query";
 import { useLocation, useNavigate } from "@tanstack/react-router";
-import { GitPullRequestIcon } from "lucide-react";
+import { ArrowUpRightIcon, GitPullRequestIcon } from "lucide-react";
 import { type ReactNode, useId, useState, useSyncExternalStore } from "react";
 
 import { QueryError } from "#/components/route-screens";
@@ -27,6 +27,7 @@ import {
   type SessionInboxRowDto,
 } from "#/lib/api";
 import { readDraft, subscribeDrafts, writeDraft } from "#/lib/drafts";
+import { useEmbed } from "#/lib/embed-grant";
 import {
   checkLine,
   defaultPullRequestTitle,
@@ -132,6 +133,36 @@ export function useChangeLanding(place: LandPlace): ChangeLanding {
   const read = useQuery(trpc.landings.forChange.queryOptions({ id: place.changeId }));
   const { open, setOpen } = useLandHash();
   const phone = usePhone();
+  const embed = useEmbed();
+
+  // Inside another tool's frame (docs/adr/0031) landing stays in Mend: what landed reads as it
+  // does here, and the action opens Mend in the browser with the Land dialog.
+  if (embed !== null) {
+    const landed = read.isSuccess
+      ? toolbarLanding({
+          view: read.data,
+          landedOrdinal: landedOrdinalOf(read.data, place.detail),
+          currentOrdinal: place.review.checkpointB.ordinal,
+          hasFiles: place.review.files.length > 0,
+        })
+      : null;
+    return {
+      note: landed === null || landed.line === null ? null : <LandedLine landing={landed} />,
+      action: (
+        <a
+          href={`${embed.appOrigin}/changes/${place.changeId}#${LAND_HASH}`}
+          target="_blank"
+          rel="noopener noreferrer"
+          className={cn(buttonVariants({ variant: "outline" }), "max-lg:h-11")}
+        >
+          Land in Mend
+          <ArrowUpRightIcon aria-hidden data-icon="inline-end" />
+        </a>
+      ),
+      band: null,
+      dialog: null,
+    };
+  }
 
   const dialog = (
     <Overlay

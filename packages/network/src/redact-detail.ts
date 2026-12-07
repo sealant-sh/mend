@@ -45,7 +45,7 @@ const AUTH_HEADER =
 const JWT = /\beyJ[A-Za-z0-9_-]{4,}\.[A-Za-z0-9_-]{4,}(?:\.[A-Za-z0-9_-]*)?/g;
 /** Bearers Mend, Sealant and the providers mint, then anything long enough to be a secret. */
 const KNOWN_TOKEN =
-  /\b(?:mdt|mut|slt|ghp|gho|ghu|ghs|ghr|github_pat|sk|xox[abprs])[-_][A-Za-z0-9_-]{8,}|\bA[KS]IA[0-9A-Z]{16}\b/g;
+  /\b(?:mdt|mut|mel|meg|slt|ghp|gho|ghu|ghs|ghr|github_pat|sk|xox[abprs])[-_][A-Za-z0-9_-]{8,}|\bA[KS]IA[0-9A-Z]{16}\b/g;
 /**
  * Long enough to be a secret, or to be a commit or a digest, which are the one fact in "checkpoint
  * … not found". So the head stays and the rest goes: twelve hex characters still name a commit,

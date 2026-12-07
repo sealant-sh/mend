@@ -29,6 +29,8 @@ const SIGNED_OUT_PAGES: ReadonlySet<string> = new Set([
   "slack",
   // The phone app's terminal: its URL carries a ticket in place of a cookie.
   "tty-embed",
+  // A session's page in another tool's frame: its link's secret replaces the sign-in (ADR 0031).
+  "embed",
 ]);
 
 export const opensSignedOut = (pathname: string): boolean =>

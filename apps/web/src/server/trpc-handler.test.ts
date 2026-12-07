@@ -7,6 +7,9 @@ import { FetchHttpClient } from "effect/http";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 
 import { apiClientFor } from "./api/run.ts";
+import { pageRequestContext } from "./embed-ingress.ts";
+import { EMBED_PROCEDURES } from "./embed-procedures.ts";
+import { appRouter } from "./routers/index.ts";
 import { createTrpcHandler } from "./trpc-handler.ts";
 
 const network = makePublicNetwork(PublicOrigin.make("http://localhost:3105"), [
@@ -60,6 +63,14 @@ const request = (headers: Record<string, string>, path = "git.initKey", method =
     method,
     headers: { "content-type": "application/json", ...headers },
     ...(method === "POST" ? { body: JSON.stringify({ json: null }) } : {}),
+  });
+
+/** A `sessions.detail` call, one of the embed page's own (docs/adr/0031). */
+const detail = (headers: Record<string, string>) =>
+  new Request("http://internal-web.invalid/trpc/sessions.detail", {
+    method: "POST",
+    headers: { "content-type": "application/json", ...headers },
+    body: JSON.stringify({ json: { id: "session-1" } }),
   });
 
 describe("tRPC source-request trust and API forwarding", () => {
@@ -183,6 +194,120 @@ describe("tRPC source-request trust and API forwarding", () => {
     expect(api.requests[0]?.headers["origin"]).toBeUndefined();
     expect(api.requests[0]?.headers["cookie"]).toBeUndefined();
   });
+  // docs/adr/0031: Mend and the tool can share a site (127.0.0.1 at two ports), and then the
+  // person's own cookie rides along with the frame's requests. It must never stand in for the grant.
+  describe("a request made with an embed grant", () => {
+    const grant = `Bearer meg_${"A".repeat(43)}`;
+
+    it("reaches the API with the grant alone, the cookie dropped", async () => {
+      const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
+      await handle(
+        detail({
+          origin: "http://localhost:3105",
+          cookie: `${MEND_COOKIE}=signed-in`,
+          authorization: grant,
+        }),
+      );
+      expect(api.requests).toHaveLength(1);
+      expect(api.requests[0]?.path).toBe("/api/sessions/session-1?resources=omit");
+      expect(api.requests[0]?.headers["authorization"]).toBe(grant);
+      expect(api.requests[0]?.headers["cookie"]).toBeUndefined();
+    });
+
+    it("is refused before any procedure outside the embed page's runs, cookie or not", async () => {
+      const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
+      for (const path of ["git.initKey", "git.key", "sessions.sendMessage"]) {
+        const response = await handle(
+          request(
+            {
+              origin: "http://localhost:3105",
+              cookie: `${MEND_COOKIE}=signed-in`,
+              authorization: grant,
+            },
+            path,
+          ),
+        );
+        expect(response.status).toBe(401);
+      }
+      expect(api.requests).toHaveLength(0);
+      // The same call with the cookie alone still runs: the refusal is the grant's, not the page's.
+      const signedIn = await handle(
+        request({ origin: "http://localhost:3105", cookie: `${MEND_COOKIE}=signed-in` }),
+      );
+      expect(signedIn.status).toBe(200);
+    });
+  });
+
+  describe("every procedure, with a cookie that works alone beside an embed bearer", () => {
+    const procedures: ReadonlyArray<string> = Object.keys(
+      Reflect.get(Reflect.get(appRouter, "_def"), "procedures"),
+    );
+    const grant = `meg_${"A".repeat(43)}`;
+    const bearers = [
+      `Bearer ${grant}`,
+      `bearer ${grant}`,
+      `Bearer\t${grant}`,
+      `Bearer  ${grant}`,
+      `Bearer${grant}`,
+      "Bearer meg_expired",
+    ];
+
+    it("walks the whole router", () => {
+      expect(procedures.length).toBeGreaterThan(200);
+    });
+
+    it.each(procedures)(
+      "%s never forwards the cookie, and runs only if the page's own",
+      async (path) => {
+        const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
+        for (const authorization of bearers) {
+          const before = api.requests.length;
+          const response = await handle(
+            request(
+              {
+                origin: "http://localhost:3105",
+                cookie: `${MEND_COOKIE}=signed-in`,
+                authorization,
+              },
+              path,
+            ),
+          );
+          const sent = api.requests.slice(before);
+          expect(sent.map((each) => each.headers["cookie"])).toEqual(sent.map(() => undefined));
+          expect(sent.map((each) => each.headers["authorization"])).toEqual(
+            sent.map(() => authorization),
+          );
+          if (!EMBED_PROCEDURES.has(path)) {
+            expect({ authorization, status: response.status }).toEqual({
+              authorization,
+              status: 401,
+            });
+            expect(sent).toEqual([]);
+          }
+        }
+      },
+    );
+  });
+
+  it("gives a page's own procedures, rendered on the server, the same door", () => {
+    for (const authorization of [`Bearer\tmeg_${"A".repeat(43)}`, "Bearer meg_expired"]) {
+      const context = pageRequestContext(
+        new Request("http://internal-web.invalid/embed/x", {
+          headers: { cookie: `${MEND_COOKIE}=signed-in`, authorization },
+        }),
+      );
+      expect(context.embed).toBe(true);
+      expect(context.headers.get("cookie")).toBeNull();
+    }
+    const page = pageRequestContext(
+      new Request("http://internal-web.invalid/", {
+        headers: { cookie: `${MEND_COOKIE}=signed-in` },
+      }),
+    );
+    expect(page.embed).toBe(false);
+    expect(page.headers.get("cookie")).toBe(`${MEND_COOKIE}=signed-in`);
+  });
+
   it("answers a query sent as a POST from an allowed Origin, so its input can travel in the body", async () => {
     const handle = createTrpcHandler({ network, apiUrl: api.apiUrl });
     const response = await handle(

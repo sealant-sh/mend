@@ -1,0 +1,92 @@
+[
+  {
+    "name": "01-change",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "verify-fixture",
+      "--name",
+      "embed-change",
+      "--json",
+      "--",
+      "sh",
+      "-c",
+      "set -e\nmkdir -p src/payments\ncat > src/payments/retry.ts <<'TS'\nconst MAX_ATTEMPTS = 3;\n\n/** One key per order, so the provider drops a repeated charge. */\nexport function idempotencyKey(orderId: string): string {\n  return `order_${orderId}_charge`;\n}\n\nexport function attempts(): number {\n  return MAX_ATTEMPTS;\n}\nTS\nprintf '# Verify fixture\\n\\nPayments retry with one idempotency key per order.\\n' > README.md\n"
+    ]
+  },
+  {
+    "name": "01b-other",
+    "run": [
+      "mend",
+      "run",
+      "--project",
+      "verify-fixture",
+      "--name",
+      "embed-other",
+      "--json",
+      "--",
+      "sh",
+      "-c",
+      "printf 'another session\\n' > OTHER.md"
+    ]
+  },
+  {
+    "name": "01c-own-live",
+    "run": [
+      "sh",
+      "-c",
+      "id=$(mend run --project verify-fixture --worktree embed-change --detach --json -- sleep 2400 | sed -n 's/.*\"sessionId\": *\"\\([^\"]*\\)\".*/\\1/p'); test -n \"$id\" && mend service run \"$id\" --port 8000 --name web --no-connect --wait --timeout 5m -- python3 -m http.server 8000"
+    ]
+  },
+  {
+    "name": "01d-sibling-live",
+    "run": [
+      "sh",
+      "-c",
+      "id=$(mend run --project verify-fixture --worktree embed-change --detach --json -- sleep 2400 | sed -n 's/.*\"sessionId\": *\"\\([^\"]*\\)\".*/\\1/p'); test -n \"$id\" && mend service run \"$id\" --port 8001 --name docs --no-connect --wait --timeout 5m -- python3 -m http.server 8001"
+    ]
+  },
+  {
+    "name": "02-mint-json",
+    "run": [
+      "mend",
+      "embed",
+      "embed-change",
+      "--frame-origin",
+      "http://127.0.0.1:47123",
+      "--client",
+      "bb",
+      "--json"
+    ]
+  },
+  {
+    "name": "03-mint-plain",
+    "run": ["mend", "embed", "embed-change", "--frame-origin", "http://127.0.0.1:47123"]
+  },
+  {
+    "name": "04-refused-origin",
+    "run": [
+      "mend",
+      "embed",
+      "embed-change",
+      "--frame-origin",
+      "http://127.0.0.1:47123/path; script-src *",
+      "--json"
+    ]
+  },
+  {
+    "name": "05-no-session",
+    "run": [
+      "mend",
+      "embed",
+      "--thread",
+      "verify-no-such-thread",
+      "--client",
+      "bb",
+      "--frame-origin",
+      "http://127.0.0.1:47123",
+      "--json"
+    ]
+  }
+]

@@ -57,6 +57,7 @@ import {
   WorktreeChangesRepo,
   WorktreesRepo,
   EventPublisher,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from "@mend/domain";
@@ -234,6 +235,7 @@ const authLayer = Auth.layer.pipe(
   ),
 );
 const dependencies = Layer.mergeAll(
+  SessionEmbedsRepo.layerMemory,
   Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
   SessionSteering.layer,
   ProjectCreation.layer,
@@ -294,7 +296,7 @@ const api = Layer.mergeAll(
         AccountOrganizationsHandlers,
       ),
     ),
-    Layer.provide(AuthMiddlewareLayer),
+    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(SessionEmbedsRepo.layerMemory))),
     Layer.provide(RemovalFenceLayer),
   ),
   errorBoundary({ mode: "redacted" }),

@@ -7,6 +7,7 @@ import { type ReactNode, useEffect, useId, useState } from "react";
 
 import type { ChangePassDto, ChangeTourDto, ReviewDiffDto } from "#/lib/api";
 import { composeTour } from "#/lib/api";
+import { useEmbed } from "#/lib/embed-grant";
 import { failureWords } from "#/lib/refusal";
 import {
   descriptionState,
@@ -108,6 +109,9 @@ function WriteButton({
   readonly className?: string;
 }) {
   const write = useWrite(changeId);
+  // Asking Mend to write the description spends inference: it stays in Mend, not in another
+  // tool's frame (docs/adr/0031).
+  if (useEmbed() !== null) return null;
   return (
     <>
       <Button

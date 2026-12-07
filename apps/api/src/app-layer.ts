@@ -139,6 +139,7 @@ import {
   UserEvents,
   EventPublisher,
   UpgradeTicketsRepo,
+  SessionEmbedsRepo,
   EventBus,
 } from "@mend/db";
 import { builtInSettingsFor, type ChangeId, type SessionId } from "@mend/domain";
@@ -304,7 +305,7 @@ import {
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
 import { Config, Effect, Layer, Option, Schema } from "effect";
-import { HttpServerResponse, FetchHttpClient, HttpRouter, type HttpServerError } from "effect/http";
+import { FetchHttpClient, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
 import { ProjectAccess } from "./access.ts";
@@ -313,6 +314,7 @@ import { AutomaticLandingLayer } from "./automatic-landing.ts";
 import { Budgets } from "./budgets.ts";
 import { ConnectionRegistry } from "./connections.ts";
 import { ConversationImport } from "./conversation-import.ts";
+import { EmbedWatch } from "./embed-watch.ts";
 import { ErrorDetail } from "./error-boundary.ts";
 import { ExposureConfig, type ExposureRefused } from "./exposure.ts";
 import { GithubIdentity } from "./github-identity.ts";
@@ -340,9 +342,9 @@ import { QueuedSessions } from "./queued-sessions.ts";
 import { RegistrationPolicyLayer } from "./registration-policy.ts";
 import { RemoteCredentialCheckLayer } from "./remote-credential-check.ts";
 import { Removal, RemovedProjects } from "./removal.ts";
-import { boundedWebRequest } from "./request-budgets.ts";
 import { type ReviewPassJob, runReviewPass } from "./review-pass-worker.ts";
 import { MendApiLayer } from "./routes/api-live.ts";
+import { AuthRoutes } from "./routes/auth-routes.ts";
 import { ConversationStreamRoutes } from "./routes/conversation-stream.ts";
 import { EventsRoutes } from "./routes/events.ts";
 import { Gh } from "./routes/github.ts";
@@ -513,6 +515,7 @@ const RepositoriesLayer = Layer.mergeAll(
   ProofArtifactsRepo.layer,
   PullRequestProofUploadsRepo.layer,
   UpgradeTicketsRepo.layer,
+  SessionEmbedsRepo.layer,
 );
 
 /**
@@ -715,22 +718,6 @@ const PullRequestsLayer: Layer.Layer<
 );
 const FollowUpDeliveryLayer = FollowUpDelivery.layer.pipe(Layer.provide(FollowUpLauncherLayer));
 
-// ─── better-auth mounted under /api/auth ────────────────────────────────────
-const AuthRoutes = HttpRouter.use((router) =>
-  Effect.gen(function* () {
-    const auth = yield* Auth;
-    yield* router.add("*", "/api/auth/*", (request) =>
-      Effect.gen(function* () {
-        // Read under the body budget: better-auth would otherwise buffer an undeclared body whole.
-        const webRequest = yield* boundedWebRequest(request);
-        if (webRequest === null) return HttpServerResponse.empty({ status: 413 });
-        const response = yield* auth.handler(webRequest);
-        return HttpServerResponse.fromWeb(response);
-      }),
-    );
-  }),
-);
-
 // ─── HTTP: the API contract + auth + data planes on one port ───────────────
 /**
  * The port the API listens on: 0 to 65535, 0 asking the system for a free one. A malformed PORT
@@ -823,6 +810,8 @@ const ServerLayer = Layer.unwrap(
       // Who may watch a screen, and which viewers are open: one for the routes and the socket.
       Layer.provide(ScreenRtc.layer),
       Layer.provide(ScreenWatch.layer),
+      // Which embed grants' streams stand (docs/adr/0031): one for the events route.
+      Layer.provide(EmbedWatch.layerNoDeps),
       // The machine view reads the host's user namespaces as the session engine does.
       Layer.provide(WorkspaceHostUserNamespacesLayer),
       Layer.provide(SealantEnv.layer),

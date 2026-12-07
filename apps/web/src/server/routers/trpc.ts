@@ -1,5 +1,5 @@
 import { callerSpanOf } from "@mend/network/http-observation";
-import { initTRPC } from "@trpc/server";
+import { initTRPC, TRPCError } from "@trpc/server";
 import { Clock, Effect, Exit, Schema } from "effect";
 import { Headers as HttpHeaders } from "effect/http";
 import superjson from "superjson";
@@ -7,6 +7,7 @@ import superjson from "superjson";
 import { ApiRefusal } from "../api/errors.ts";
 import type { TrpcContext } from "../api/index.ts";
 import { runPromise } from "../api/run.ts";
+import { EMBED_PROCEDURES } from "../embed-procedures.ts";
 
 /**
  * tRPC init for the web tier. superjson carries the contract's Type side to
@@ -40,6 +41,12 @@ export const router = t.router;
  * its children (`api/run.ts`); it ends with the procedure's outcome.
  */
 const traced = t.middleware(async ({ ctx, path, type, next }) => {
+  // A request made with an embed grant reaches only the procedures the embed page needs, each a
+  // plain call to an API endpoint the API also opens to grants (docs/adr/0031). Everything else is
+  // refused here, before it runs, so no procedure does work of its own for a grant.
+  if (ctx.embed === true && !EMBED_PROCEDURES.has(path)) {
+    throw new TRPCError({ code: "UNAUTHORIZED" });
+  }
   const parent = callerSpanOf(HttpHeaders.fromInput(ctx.headers));
   const span = await runPromise(
     Effect.makeSpan(`mend.web.${path}`, {

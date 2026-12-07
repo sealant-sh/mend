@@ -14,6 +14,7 @@ import {
   type OrganizationMembership,
   type SealedSlackInstall,
   type SlackLink,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import { OrganizationId, ProjectId } from "@mend/domain";
 import {
@@ -361,7 +362,12 @@ const dependencies = Layer.mergeAll(
 const api = HttpApi.make("mend").add(slackGroup).prefix("/api");
 const apiLayer = HttpApiBuilder.layer(api).pipe(
   Layer.provide(SlackHandlers),
-  Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(dependencies))),
+  Layer.provide(
+    AuthMiddlewareLayer.pipe(
+      Layer.provide(dependencies),
+      Layer.provide(SessionEmbedsRepo.layerMemory),
+    ),
+  ),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(RemovalFenceLayer),
 );

@@ -503,6 +503,17 @@ What changes is that Mend's own pages may frame a preview, and the page that sig
   Mend: a preview host is not one of Mend's origins, so `'self'` on `/preview-auth` does not cover
   it. The frame gets no `allow-top-navigation`, so a preview cannot take Mend's tab away.
 
+### A session page in another tool's frame, amendment 2026-12-07
+
+[ADR 0031](0031-a-session-page-in-another-tools-frame.md) adds one more framed page and one more
+credential. `/embed/<id>` answers `frame-ancestors <origin>` with no `X-Frame-Options`, where the
+origin is the one the embed link's row names, looked up by the web front from the id in the path,
+never taken from the request; an unknown or ended id answers `frame-ancestors 'none'`. A document
+request to it that is not a frame load gets a static refusal page that loads no script bundle. The
+page answers `no-referrer` and `no-store`. Every other route keeps the policy above. The link's
+secret rides the fragment, as the handed links do, and the grant it is traded for rides only an
+`Authorization` header; it is neither an upgrade ticket nor a cookie.
+
 ### Event stream lifecycle
 
 A test through the real `/api/events` route: streams open, one is torn down with an event published
@@ -589,7 +600,9 @@ Choices a reviewer may overturn without touching the rest. Each names what was t
 9. **`frame-ancestors 'none'`, with the embed as a top-level document.** Taken, because the only
    supported embedder is a WebView. If a framed embed is ever supported it gets an exact-origin
    allowlist, never a wildcard. Amended 2026-11-03: `/preview-auth` may be framed by Mend's own
-   pages, for previews in the Preview tab ("Previews in Mend's own frame").
+   pages, for previews in the Preview tab ("Previews in Mend's own frame"). Amended 2026-12-07:
+   `/embed/<id>` may be framed by the one origin its embed link names, while that link or its grant
+   is live, and by nothing else ([ADR 0031](0031-a-session-page-in-another-tools-frame.md)).
 10. **The chart renders an Ingress; it does not install a controller or an issuer.** Those are
     cluster decisions. The packaged install does run an edge (Caddy) when asked, because a single
     Docker host has no cluster to delegate to.

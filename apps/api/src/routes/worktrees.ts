@@ -51,6 +51,7 @@ import { Clock, Duration, Effect, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess, signInOf } from "../access.ts";
+import { CurrentEmbed } from "../embed-scope.ts";
 import { LIVE_STATES } from "../live-states.ts";
 import { PreviewSetupConfig } from "../preview-config.ts";
 import { describeWorktreePreviews } from "../preview-reads.ts";
@@ -700,11 +701,24 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
           );
         const { setup } = yield* PreviewSetupConfig;
         // A list read: a query that failed fails the request.
-        const { previews, unprepared } = yield* describeWorktreePreviews(
+        // An embed grant (docs/adr/0031) reads only its own session's previews, and those of none,
+        // and only its own session's preparation: a sibling session's status, open target,
+        // Service and failed preparation never leave the server, and the aggregate below is
+        // computed from what it may see.
+        const embed = yield* CurrentEmbed;
+        const read = yield* describeWorktreePreviews(
           worktree.id,
           views,
           setup,
+          embed?.sessionId ?? null,
         ).pipe(Effect.orDie);
+        const { unprepared } = read;
+        const previews =
+          embed === null
+            ? read.previews
+            : read.previews.filter(
+                ({ sessionOf }) => sessionOf === null || sessionOf === embed.sessionId,
+              );
         const now = new Date(yield* Clock.currentTimeMillis);
         const described = previews.map(({ view, facts, open, boundTo }) => ({
           ...view,

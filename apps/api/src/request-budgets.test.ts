@@ -29,6 +29,7 @@ import { RemovalFenceLayer } from "./removal-refusal.ts";
 import {
   bodyBudgetFor,
   boundedWebRequest,
+  isEmbedRedeem,
   isSignInAttempt,
   presentedCredentials,
   requestBudgets,
@@ -640,6 +641,27 @@ describe("requests are counted per address and per credential", () => {
       expect(isSignInAttempt("POST", "/api/auth/reset-password")).toBe(true);
       expect(isSignInAttempt("GET", "/api/auth/sign-in/email")).toBe(false);
       expect(isSignInAttempt("POST", "/api/auth/get-session")).toBe(false);
+    }),
+  );
+
+  // docs/adr/0031: trading an embed link is unauthenticated, so it is counted per address before
+  // the link is looked up.
+  it.live("gives embed link redemptions a window of their own, per address", () =>
+    Effect.gen(function* () {
+      const api = serve({
+        addressEmbedRedeemsPerMinute: 1,
+        addressRequestsPerMinute: 100,
+      });
+      const redeem = () => api.send("/api/embed-links/redeem", { method: "POST", body: "{}" });
+      expect((yield* Effect.promise(() => redeem())).status).not.toBe(429);
+      const refused = yield* Effect.promise(() => redeem());
+      expect(refused.status).toBe(429);
+      expect(yield* Effect.promise(() => refused.json())).toMatchObject({
+        budget: "addressEmbedRedeemsPerMinute",
+      });
+      expect((yield* Effect.promise(() => api.send("/api/health"))).status).toBe(200);
+      expect(isEmbedRedeem("POST", "/api//embed-links/REDEEM")).toBe(true);
+      expect(isEmbedRedeem("GET", "/api/embed-links/redeem")).toBe(false);
     }),
   );
 

@@ -1,6 +1,6 @@
 import { gitKeysGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { UserEvents, UserGitAccessRepo, UserGitAuthorRepo } from "@mend/db";
+import { UserEvents, UserGitAccessRepo, UserGitAuthorRepo, SessionEmbedsRepo } from "@mend/db";
 import { type GitAuthor, ResolvedGitAuthor } from "@mend/domain/workbench";
 import { AgentBridge, MendKeys } from "@mend/store";
 import { it } from "@mend/test-ci/effect-vitest";
@@ -74,7 +74,12 @@ const call = Effect.fn(function* (
   );
   const apiLayer = HttpApiBuilder.layer(GitKeysApi).pipe(
     Layer.provide(GitKeysHandlers),
-    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
+    Layer.provide(
+      AuthMiddlewareLayer.pipe(
+        Layer.provide(authLayer),
+        Layer.provide(SessionEmbedsRepo.layerMemory),
+      ),
+    ),
     Layer.provide(HttpServer.layerServices),
     Layer.provide(RemovalFenceLayer),
   );

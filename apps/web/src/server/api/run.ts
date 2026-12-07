@@ -15,6 +15,11 @@ export interface TrpcContext {
    * are children of, and its path, which names a failure it reports.
    */
   readonly procedure?: { readonly span: Tracer.Span; readonly path: string };
+  /**
+   * The request carries an embed grant (docs/adr/0031): its cookie was dropped, and only the
+   * procedures `EMBED_PROCEDURES` names may run for it.
+   */
+  readonly embed?: boolean | undefined;
 }
 
 /**

@@ -13,7 +13,8 @@
     "./secret-segments": "./src/secret-segments.ts",
     "./url-template": "./src/url-template.ts",
     "./trace-origin": "./src/trace-origin.ts",
-    "./tunnel-client": "./src/tunnel-client.ts"
+    "./tunnel-client": "./src/tunnel-client.ts",
+    "./embed-credential": "./src/embed-credential.ts"
   },
   "scripts": {
     "lint": "OXLINT_TSGOLINT_PATH=../../node_modules/.bin/tsrs-lint oxlint --type-aware . --no-error-on-unmatched-pattern",

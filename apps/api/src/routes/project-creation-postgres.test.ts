@@ -32,6 +32,7 @@ import {
   WorktreeChangesRepo,
   WorktreesRepo,
   EventPublisher,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/domain";
@@ -188,6 +189,7 @@ const unused = Layer.mergeAll(
 const dependencies = (startupParameters?: Readonly<Record<string, string>>) =>
   Layer.mergeAll(
     Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
+    SessionEmbedsRepo.layerMemory,
     ProjectAccess.layer,
     ProjectCreation.layer,
     Adoptions.layer.pipe(Layer.provide(EventPublisher.layer)),
@@ -209,7 +211,12 @@ const notifyRefusing = dependencies({ search_path: "public, pg_catalog" });
 const api = Layer.mergeAll(
   HttpApiBuilder.layer(HttpApi.make("mend").add(projectsGroup).prefix("/api")).pipe(
     Layer.provide(ProjectsHandlers),
-    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
+    Layer.provide(
+      AuthMiddlewareLayer.pipe(
+        Layer.provide(authLayer),
+        Layer.provide(SessionEmbedsRepo.layerMemory),
+      ),
+    ),
     Layer.provide(RemovalFenceLayer),
   ),
   errorBoundary({ mode: "redacted" }),

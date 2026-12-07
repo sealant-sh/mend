@@ -30,6 +30,7 @@ import {
   ConversationRequestsRepo,
   ConversationTerminalTurnsRepo,
   ConversationProtocolStateRepo,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import { makePublicNetwork, PublicOrigin } from "@mend/network";
 import { SealantEnv } from "@mend/sealant";
@@ -176,7 +177,7 @@ const startServer = Effect.fn(function* () {
   );
   const api = HttpApiBuilder.layer(HttpApi.make("mend").add(gitKeysGroup).prefix("/api")).pipe(
     Layer.provide(GitKeysHandlers),
-    Layer.provide(AuthMiddlewareLayer),
+    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(SessionEmbedsRepo.layerMemory))),
     Layer.provide(RemovalFenceLayer),
   );
   const connections = Layer.effect(

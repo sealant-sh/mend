@@ -1,6 +1,6 @@
 import { accountsGroup } from "@mend/api-contracts";
 import { Auth } from "@mend/auth";
-import { UserAgentLoginsRepo } from "@mend/db";
+import { UserAgentLoginsRepo, SessionEmbedsRepo } from "@mend/db";
 import { GithubLoginsRepo, MessageSettingsRepo, SettleSettingsRepo, UserEvents } from "@mend/db";
 import { DEFAULT_AGENT_LOGINS } from "@mend/domain/workbench";
 import {
@@ -95,7 +95,12 @@ const world = () => {
   ) {
     const apiLayer = HttpApiBuilder.layer(AccountsApi).pipe(
       Layer.provide(AccountsHandlers),
-      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
+      Layer.provide(
+        AuthMiddlewareLayer.pipe(
+          Layer.provide(authLayer),
+          Layer.provide(SessionEmbedsRepo.layerMemory),
+        ),
+      ),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),
     );

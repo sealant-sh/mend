@@ -51,6 +51,7 @@ import { resourcesGroup } from "./resources.ts";
 import { savedLayoutsGroup } from "./saved-layouts.ts";
 import { screensGroup } from "./screens.ts";
 import { secretFilesGroup } from "./secret-files.ts";
+import { sessionEmbedExchangeGroup, sessionEmbedsGroup } from "./session-embeds.ts";
 import { sessionStartsGroup } from "./session-starts.ts";
 import { sessionsGroup } from "./sessions.ts";
 import { settingsGroup, dotfilesGroup } from "./settings.ts";
@@ -137,5 +138,7 @@ export const MendApi = HttpApi.make("mend")
   .add(cliAuthGroup)
   .add(upgradeTicketsGroup)
   .add(upgradeTicketExchangeGroup)
+  .add(sessionEmbedsGroup)
+  .add(sessionEmbedExchangeGroup)
   .middleware(RemovalFence)
   .prefix("/api");

@@ -28,6 +28,7 @@ import {
   UsersRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { defaultWorkspaceImage, newOrganizationSettings, OrganizationId } from "@mend/domain";
@@ -211,7 +212,12 @@ const apiLayerWith = (auth: Auth["Service"]) =>
         OperatorHandlers,
       ),
     ),
-    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(Layer.succeed(Auth, auth)))),
+    Layer.provide(
+      AuthMiddlewareLayer.pipe(
+        Layer.provide(Layer.succeed(Auth, auth)),
+        Layer.provide(SessionEmbedsRepo.layerMemory),
+      ),
+    ),
     Layer.provide(HttpServer.layerServices),
     Layer.provide(RemovalFenceLayer),
   );

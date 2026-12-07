@@ -49,6 +49,9 @@ export const CREDENTIAL_PATTERNS = [
   },
   { kind: "device token", pattern: /\bmdt_[A-Za-z0-9_-]{8,}/g, replace: "mdt_<token>" },
   { kind: "pairing secret", pattern: /\bmdc_[A-Za-z0-9_-]{8,}/g, replace: "mdc_<token>" },
+  // An embed link's secret and the grant it is traded for (docs/adr/0031).
+  { kind: "embed link", pattern: /\bmel_[A-Za-z0-9_-]{8,}/g, replace: "mel_<token>" },
+  { kind: "embed grant", pattern: /\bmeg_[A-Za-z0-9_-]{8,}/g, replace: "meg_<token>" },
   {
     kind: "pairing code",
     pattern: /(\bpairing code\s+)[0-9A-HJKMNP-TV-Z]{4}-[0-9A-HJKMNP-TV-Z]{4}\b/g,

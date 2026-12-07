@@ -422,7 +422,8 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
           subjectId: project.id,
           data: { visibility: project.visibility },
         });
-        // Who may run here changed: standbys warmed for accounts that lost access drain.
+        // Who may run here changed: standbys warmed for accounts that lost access drain. Their
+        // embed links and grants already ended, in the same transaction (docs/adr/0031).
         yield* (yield* MaintenanceActions).reconcileHotSessions(params.id);
         return project;
       }),

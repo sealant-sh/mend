@@ -119,3 +119,75 @@ for (const openInsideClosed of [false, true]) {
     },
   );
 }
+
+/** A recipe that frames a page of another site (localhost under 127.0.0.1) showing `shown`. */
+const crossSiteFrame = (shown) => `import { createServer } from "node:http";
+export default async ({ page, captureFrame }) => {
+  const html = (body) => '<!doctype html><meta charset="utf-8"><body>' + body;
+  const server = createServer((request, response) => {
+    response.writeHead(200, { "content-type": "text/html" });
+    response.end(request.url === "/inner"
+      ? html('<p style="font:24px monospace">' + ${JSON.stringify(shown)} + '</p>')
+      : html('<p>parent evidence</p><iframe id="f" style="width:600px;height:120px"></iframe>'));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  const port = server.address().port;
+  try {
+    await page.goto("http://127.0.0.1:" + port + "/");
+    await page.evaluate((src) => { document.getElementById("f").src = src; }, "http://localhost:" + port + "/inner");
+    await page.frameLocator("#f").locator("p").waitFor({ timeout: 10000 });
+    await captureFrame("frame", "#f");
+  } finally {
+    server.close();
+  }
+};`;
+
+// docs/adr/0031: a session's page lives in another tool's frame, and its states are evidence only
+// as the frame shows them. `captureFrame` keeps the frame's own pixels, guarded as a page is.
+test(
+  "captureFrame keeps a cross-site frame's pixels and both snapshots, and withholds a credential",
+  { skip: noBrowser },
+  () => {
+    const privateDir = privateWithAccount();
+    for (const [shown, kept] of [
+      ["ordinary frame text", true],
+      [TOKEN, false],
+    ]) {
+      const out = fresh("frame-capture");
+      const run = drive(privateDir, out, crossSiteFrame(shown));
+      assert.equal(run.status, 0, run.stderr);
+      const scan = node([join(here, "scan-evidence.mjs"), "--dir", out, "--secrets", privateDir]);
+      assert.equal(scan.status, 0, scan.stdout);
+      assert.equal(
+        existsSync(join(out, "frame.png")),
+        kept,
+        existsSync(join(out, "frame.png.withheld"))
+          ? readFileSync(join(out, "frame.png.withheld"), "utf8")
+          : "no withheld file",
+      );
+      assert.equal(existsSync(join(out, "frame.png.checked")), kept);
+      const snapshot = readFileSync(join(out, "frame.aria.yml"), "utf8");
+      assert.ok(snapshot.includes("parent evidence"), "the page's snapshot was lost");
+      if (kept) assert.ok(snapshot.includes(shown), "the frame's snapshot was lost");
+      else assert.match(readFileSync(join(out, "frame.png.withheld"), "utf8"), /withheld/);
+      assert.ok(!everything(out).includes(TOKEN), "credential reached text or metadata evidence");
+    }
+  },
+);
+
+test("captureFrame withholds a frame that shares the page's process", { skip: noBrowser }, () => {
+  const privateDir = privateWithAccount();
+  const out = fresh("frame-capture-same");
+  const run = drive(
+    privateDir,
+    out,
+    `export default async ({ page, captureFrame }) => {
+      await page.setContent('<p>parent evidence</p><iframe name="f" style="width:600px;height:120px"></iframe>');
+      await page.frame({ name: "f" }).setContent("<p>ordinary frame text</p>");
+      await captureFrame("frame", "iframe");
+    };`,
+  );
+  assert.equal(run.status, 0, run.stderr);
+  assert.equal(existsSync(join(out, "frame.png")), false);
+  assert.match(readFileSync(join(out, "frame.png.withheld"), "utf8"), /unavailable/);
+});

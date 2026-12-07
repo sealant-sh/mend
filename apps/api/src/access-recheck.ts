@@ -78,6 +78,11 @@ export interface RecheckOptions<A extends Admission, Refusal> {
   /** Connections in one group stand or fall together, so a pass judges each group once. */
   readonly groupOf: (admitted: A) => string;
   /**
+   * The one session a connection is held on, when it is held on one: a session's pointer on the
+   * bus (its removal among them) then rechecks it at once. Unset, session pointers recheck nothing.
+   */
+  readonly sessionOf?: (admitted: A) => string;
+  /**
    * Refusals a pass can decide before `standing`'s query, one per entry, in order: null where the
    * entry goes on to `standing`. Each one stops its connections at once, so a slow or failed
    * `standing` for the rest of the batch never holds back a refusal already known.
@@ -134,6 +139,7 @@ type Selection =
   | { readonly _tag: "User"; readonly userId: string }
   | { readonly _tag: "Credential"; readonly credential: string }
   | { readonly _tag: "Organization"; readonly organizationId: string }
+  | { readonly _tag: "Session"; readonly sessionId: string }
   | { readonly _tag: "All" };
 
 const selectionOf = (signal: BusSignal): Selection | null => {
@@ -150,12 +156,18 @@ const selectionOf = (signal: BusSignal): Selection | null => {
       return { _tag: "Organization", organizationId: event.organizationId };
     case "sign-in-organization":
       return { _tag: "Credential", credential: event.credential };
+    case "session":
+      return { _tag: "Session", sessionId: event.sessionId };
     default:
       return null;
   }
 };
 
-const selects = (selection: Selection, admitted: Admission): boolean => {
+const selects = <A extends Admission>(
+  selection: Selection,
+  admitted: A,
+  sessionOf: ((admitted: A) => string) | undefined,
+): boolean => {
   switch (selection._tag) {
     case "All":
       return true;
@@ -175,6 +187,8 @@ const selects = (selection: Selection, admitted: Admission): boolean => {
       return admitted.subject.credential === selection.credential;
     case "Organization":
       return admitted.organizationId === selection.organizationId;
+    case "Session":
+      return sessionOf !== undefined && sessionOf(admitted) === selection.sessionId;
   }
 };
 
@@ -211,7 +225,7 @@ export const makeAccessRecheck = <A extends Admission, Refusal>(
       Effect.gen(function* () {
         passesStarted += 1;
         const selected = [...registry].filter((registration) =>
-          selects(selection, registration.admitted),
+          selects(selection, registration.admitted, options.sessionOf),
         );
         if (selected.length === 0) return;
         const groups = new Map<string, Group<A, Refusal>>();

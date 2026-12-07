@@ -154,6 +154,12 @@ const reviewCommentFields = {
   evidence: Schema.Array(RecordLink),
   /** The session a bundled follow-up was sent to, once sent. */
   sentToSessionId: Schema.NullOr(SessionId),
+  /**
+   * Whether it was sent to a session, for a reader not shown which one (an embed grant, when the
+   * session is another: docs/adr/0031). The server derives it; absent from older servers, where
+   * `sentToSessionId` alone says it.
+   */
+  sent: Schema.optionalKey(Schema.Boolean),
   createdAt: Timestamp,
   updatedAt: Timestamp,
 };

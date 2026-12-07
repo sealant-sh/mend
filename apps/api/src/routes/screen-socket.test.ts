@@ -17,6 +17,7 @@ import {
   UpgradeTicketsRepo,
   type BusSignal,
   EventBus,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import { ScreenId, SealantWorkspaceId, SessionProcessId, ViewerConnectionId } from "@mend/domain";
 import { DisplayNumber } from "@mend/domain/workbench";
@@ -247,7 +248,7 @@ const startServer = Effect.fn(function* (
     );
   const api = HttpApiBuilder.layer(HttpApi.make("mend").add(screensGroup).prefix("/api")).pipe(
     Layer.provide(ScreensHandlers),
-    Layer.provide(AuthMiddlewareLayer),
+    Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(SessionEmbedsRepo.layerMemory))),
     Layer.provide(RemovalFenceLayer),
   );
   const server = createServer();

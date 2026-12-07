@@ -142,7 +142,8 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
    `session-shell.live-shell`, `git-access.workspace-push`, `shared-control.refuse-script`,
    `services.cli-run`, `capture-and-save.live-stop`
 7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`,
-   `bb-plugin.real-bb`, `now-and-sessions.inbox-settle`, `now-and-sessions.cli-lists`
+   `bb-plugin.real-bb`, `acp.embed-frame`, `now-and-sessions.inbox-settle`,
+   `now-and-sessions.cli-lists`
 8. Reads of a person's and a project's setup, in any order: `sign-in.fresh-browser`,
    `pairing-devices.mint-read`, `git-access.read`, `workspace-ssh.status`, `dotfiles.read`,
    `secret-files.cli-roundtrip`, `git-author.roundtrip`, `skills.read`,
@@ -3151,6 +3152,33 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 - **Mode:** `agent`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/bb/`, `packages/acp/src/choice.ts`
+
+### acp.embed-frame
+
+- **Map:** embed.md `embed-mint`, `embed-frame`, `embed-change`, `embed-preview`, `embed-refused`,
+  `embed-used`, `embed-other-origin`, `embed-audit`
+- **Needs:** no turn; CLI and the owner's browser; a session of `<p>` with a change, made here
+- **Do:** `M run --project <p> --name embed-change-<sha8> -- sh -c '<write one file>'`; then the
+  batch's mint steps with `M` (`.agents/skills/verify/recipes/embed-sessions.json`, steps 02 to 05,
+  with `embed-change-<sha8>`). Then the web recipe `embed-frame` through `drive-web.mjs` against
+  `$WEB` with the owner's saved sign-in: it serves its own parent pages on `127.0.0.1` from the
+  run's machine, mints with the browser's sign-in and frames each link. Restore:
+  `M worktrees rm embed-change-<sha8> --force --project <p>`.
+- **See:** the framed page's header names `<p>` and the session's branch; the Change tab lists the
+  change's files with **Land in Mend** and no **Land…**; the Preview tab names each Service with its
+  state word and, for a preview, **Open preview**; the parent heard `mend:embed-ready` from `$WEB`'s
+  origin; the second open reads "This link was already used or has expired."; the tab reads "This
+  view opens inside a tool" with no `/assets/` script loaded; the second origin's frame never
+  renders; the audit row reads `Opened … in bb at <parent origin>`.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Areas:** `apps/web/src/components/embed/`, `apps/web/src/entry/embed-front.ts`,
+  `apps/web/src/lib/embed-grant.ts`, `apps/web/src/lib/embed-open.ts`,
+  `apps/web/src/routes/embed.$embedId.tsx`, `apps/web/src/server/embed-procedures.ts`,
+  `apps/api/src/routes/session-embeds.ts`, `apps/api/src/embed-scope.ts`,
+  `apps/api/src/embed-watch.ts`, `packages/db/src/repos/session-embeds.ts`,
+  `packages/api-contracts/src/session-embeds.ts`, `packages/network/src/embed-framing.ts`,
+  `apps/cli/src/embed-command.ts`
 
 ### handoff.held
 

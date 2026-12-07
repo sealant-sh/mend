@@ -6,6 +6,7 @@ import {
   SettleSettingsRepo,
   UserAgentLoginsRepo,
   UserEvents,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import {
   DEFAULT_AGENT_LOGINS,
@@ -127,7 +128,12 @@ const world = (options: {
   const call = Effect.fn(function* (method: "GET" | "POST", path: string, body?: unknown) {
     const apiLayer = HttpApiBuilder.layer(AccountsApi).pipe(
       Layer.provide(AccountsHandlers),
-      Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(authLayer))),
+      Layer.provide(
+        AuthMiddlewareLayer.pipe(
+          Layer.provide(authLayer),
+          Layer.provide(SessionEmbedsRepo.layerMemory),
+        ),
+      ),
       Layer.provide(HttpServer.layerServices),
       Layer.provide(RemovalFenceLayer),
     );

@@ -42,6 +42,8 @@ import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { ProjectAccess } from "../access.ts";
 import { budgetMessage, Budgets } from "../budgets.ts";
+import { embedProbe, narrowLandings, readsProofs } from "../embed-narrow.ts";
+import { CurrentEmbed } from "../embed-scope.ts";
 import {
   auditAdoption,
   auditLanding,
@@ -118,7 +120,25 @@ const originCheckRefusal = (userId: string) =>
   });
 
 /** The record and the observed facts for a change, as the Land panel reads them. */
-const landingsView = (change: Change | null, session: Session | null, probe: boolean) =>
+/**
+ * The landings view, as an embed grant reads it (docs/adr/0031): it never asks origin (a fetch
+ * runs as the change's owner and costs the remote a round trip the frame does not need), and it
+ * names no other session as the change's landing session.
+ */
+const embedLandings = (change: Change | null, session: Session | null, probe: boolean) =>
+  Effect.gen(function* () {
+    const embed = yield* CurrentEmbed;
+    const view = yield* landingsView(change, session, embedProbe(embed, probe), readsProofs(embed));
+    return embed === null ? view : narrowLandings(view, embed);
+  });
+
+const landingsView = (
+  change: Change | null,
+  session: Session | null,
+  probe: boolean,
+  /** The change-wide proof list: captures of every session of the worktree. Never for a grant. */
+  proofs = true,
+) =>
   Effect.gen(function* () {
     const caller = yield* CurrentUser;
     const worktreeId = change?.worktreeId ?? session?.worktreeId ?? null;
@@ -149,11 +169,12 @@ const landingsView = (change: Change | null, session: Session | null, probe: boo
       probeAs: probe && refused === null ? caller.user.id : null,
     });
     const availability = pullRequestAvailability(project.originUrl);
-    const media = availability.available
-      ? yield* (yield* PullRequests)
-          .proofItems(change.id, availability.repository)
-          .pipe(Effect.orElseSucceed(() => []))
-      : [];
+    const media =
+      availability.available && proofs
+        ? yield* (yield* PullRequests)
+            .proofItems(change.id, availability.repository)
+            .pipe(Effect.orElseSucceed(() => []))
+        : [];
     return new ChangeLandingsView({
       media,
       changeId: change.id,
@@ -258,14 +279,14 @@ export const LandingsHandlers = HttpApiBuilder.group(MendApi, "landings", (handl
       Effect.gen(function* () {
         const session = yield* (yield* ProjectAccess).session(params.id);
         const change = yield* (yield* WorktreeChangesRepo).byWorktree(session.worktreeId);
-        return yield* landingsView(change, session, query.probe === "true");
+        return yield* embedLandings(change, session, query.probe === "true");
       }),
     )
     .handle("forChange", ({ params, query }) =>
       Effect.gen(function* () {
         const change = yield* (yield* ProjectAccess).change(params.id);
         const session = yield* sessionOfChange(change);
-        return yield* landingsView(change, session, query.probe === "true");
+        return yield* embedLandings(change, session, query.probe === "true");
       }),
     )
     .handle("checkGitHub", ({ params }) =>

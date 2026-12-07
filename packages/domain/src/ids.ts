@@ -69,6 +69,15 @@ export type WorktreeId = typeof WorktreeId.Type;
 export const PreviewId = Schema.String.pipe(Schema.brand("PreviewId"));
 export type PreviewId = typeof PreviewId.Type;
 
+/**
+ * One embed link and the grant it is traded for (docs/adr/0031). Random and unguessable, because
+ * the web front answers a live row's frame origin to anyone who names its id; it is not a secret.
+ */
+export const SessionEmbedId = Schema.String.check(Schema.isUUID()).pipe(
+  Schema.brand("SessionEmbedId"),
+);
+export type SessionEmbedId = typeof SessionEmbedId.Type;
+
 /** A resource definition a project declared in its settings (ADR 0019). */
 export const ResourceDefinitionId = Schema.String.pipe(Schema.brand("ResourceDefinitionId"));
 export type ResourceDefinitionId = typeof ResourceDefinitionId.Type;

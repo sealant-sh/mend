@@ -6,6 +6,7 @@ import { useId, useState } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
 import type { ReviewCommentDto } from "#/lib/api";
+import { useEmbed } from "#/lib/embed-grant";
 import { usePhone } from "#/lib/phone";
 import { assembleInstruction, countWords, placeWords, plainLine } from "#/lib/review-comments";
 
@@ -76,6 +77,7 @@ function SendBody({
   readonly onSend: (chosen: ChosenSend) => void;
 }) {
   const phone = usePhone();
+  const embedded = useEmbed() !== null;
   const messageId = useId();
   const [picked, setPicked] = useState<ReadonlySet<string>>(
     () => new Set(comments.map((comment) => comment.id)),
@@ -127,12 +129,17 @@ function SendBody({
         <Textarea
           id={messageId}
           value={instruction}
+          // In another tool's frame the message is the comments' alone: Mend writes it from them,
+          // and words typed here would not go (docs/adr/0031).
+          readOnly={embedded}
           onChange={(event) => setInstruction(event.target.value)}
           rows={phone ? 8 : 12}
           className="text-row leading-relaxed"
         />
         <p className="text-meta text-muted-foreground">
-          Mend sends these words as they are. Unchecking a comment writes the message again.
+          {embedded
+            ? "Mend writes this message from the comments you check. To change its words, open the session in Mend."
+            : "Mend sends these words as they are. Unchecking a comment writes the message again."}
         </p>
       </div>
       <div className="flex justify-end gap-2 max-lg:flex-col-reverse max-lg:*:w-full">

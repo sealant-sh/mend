@@ -826,7 +826,11 @@ export const createTenancyWorld = async (
     handler: () => Effect.succeed(new Response(null, { status: 404 })),
     issuePasswordReset: () => Effect.die("unused"),
     getSession: (headers: Headers) => {
-      const token = headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+      // A bearer first; else the sign-in cookie, as Better Auth reads one (`mend-test-session`),
+      // so a test can hold a cookie that would succeed alone.
+      const bearer = headers.get("authorization")?.replace(/^Bearer /, "") ?? "";
+      const cookie = /(?:^|;\s*)mend-test-session=([^;]+)/.exec(headers.get("cookie") ?? "")?.[1];
+      const token = isHarnessUser(credentialOf(bearer).account) ? bearer : (cookie ?? bearer);
       const { account, credential } = credentialOf(token);
       return Effect.succeed(
         isHarnessUser(account)

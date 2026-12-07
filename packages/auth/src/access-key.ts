@@ -1,5 +1,7 @@
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 
+import { embedAttempted } from "@mend/network/embed-credential";
+
 /**
  * An access key reads `mak_<id>_<secret>` (docs/adr/0023-access-keys.md, decision 4). The id is
  * its row's and has no `_`; the secret is 32 random bytes in base64url, which may. Only the
@@ -46,3 +48,16 @@ export const bearerOf = (headers: Headers): string | null => {
 /** A request whose bearer is an access key is resolved as one and nothing else. */
 export const bearsAccessKey = (headers: Headers): boolean =>
   bearerOf(headers)?.startsWith(ACCESS_KEY_PREFIX) === true;
+
+/**
+ * An embed grant (docs/adr/0031) reads `meg_` and 32 random bytes. The API resolves it itself,
+ * narrowed to one session; Better Auth and every caller of `Auth.getSession` refuse it.
+ */
+export { EMBED_GRANT_PREFIX } from "@mend/network/embed-credential";
+
+/**
+ * A request that attempts an embed grant, valid or not, in any casing or spacing
+ * (`isEmbedAttempt`): it is resolved as a grant and nothing else, and the cookie beside it is
+ * never read.
+ */
+export const bearsEmbedGrant = (headers: Headers): boolean => embedAttempted(headers);

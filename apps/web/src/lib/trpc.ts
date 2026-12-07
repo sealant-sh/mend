@@ -14,8 +14,15 @@ import {
 import { createTRPCContext, createTRPCOptionsProxy } from "@trpc/tanstack-react-query";
 import superjson from "superjson";
 
-import type { TrpcContext } from "../server/api/run.ts";
+import { pageRequestContext } from "../server/embed-ingress.ts";
 import { appRouter, type AppRouter } from "../server/routers/index.ts";
+import {
+  EmbedEndedError,
+  embedEnded,
+  inEmbedMode,
+  isEmbedPath,
+  withEmbedGrant,
+} from "./embed-mode.ts";
 import { makeLoginWalk } from "./login-walk.ts";
 import { signInPath } from "./sign-in.ts";
 import { actionFetch, actionHeaders, callContext, isLive } from "./telemetry.ts";
@@ -61,8 +68,13 @@ export const trpcLinks = (url: string, fetch?: TrpcFetch): TRPCLink<AppRouter>[]
     transformer: superjson,
     methodOverride: "POST",
     // The page's `fetch` as it is when each request leaves: Sentry wraps it once it loads.
+    // On the embed page every call omits cookies and carries the grant while one is held; once
+    // its view ended, none leaves (docs/adr/0031).
     fetch: actionFetch<Parameters<TrpcFetch>[0], Parameters<TrpcFetch>[1], ReturnType<TrpcFetch>>(
-      (input, init) => getFetch(fetch)(input, init),
+      (input, init) =>
+        inEmbedMode() && embedEnded()
+          ? Promise.reject(new EmbedEndedError())
+          : getFetch(fetch)(input, withEmbedGrant(init)),
     ),
   } satisfies Parameters<typeof httpLink<AppRouter>>[0];
   return [
@@ -83,20 +95,6 @@ export const trpcLinks = (url: string, fetch?: TrpcFetch): TRPCLink<AppRouter>[]
       }),
     }),
   ];
-};
-
-/**
- * A procedure called while a page renders on the server speaks for that page's request: its
- * cookie and client chain, with the app's own Origin, which the API's source check requires of a
- * cookie-bearing call and a page navigation does not carry.
- */
-const pageRequestContext = (request: Request): TrpcContext => {
-  const headers = new Headers(request.headers);
-  headers.set("origin", new URL(process.env["APP_URL"] ?? "http://localhost:3105").origin);
-  return {
-    headers,
-    apiUrl: new URL(process.env["MEND_API_URL"] ?? "http://localhost:3101").origin,
-  };
 };
 
 let browserClient: ReturnType<typeof createTRPCClient<AppRouter>> | undefined;
@@ -168,6 +166,7 @@ export const orLogin = async <A>(promise: Promise<A>): Promise<A> => {
   } catch (error) {
     if (
       typeof window !== "undefined" &&
+      !isEmbedPath(window.location.pathname) &&
       error instanceof TRPCClientError &&
       error.data?.code === "UNAUTHORIZED"
     ) {

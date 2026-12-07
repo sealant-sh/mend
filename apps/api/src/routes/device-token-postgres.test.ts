@@ -14,7 +14,7 @@ import {
   userDevicesGroup,
 } from "@mend/api-contracts";
 import { Auth, RegistrationPolicy } from "@mend/auth";
-import { DevicesRepo, migrations, MendDB } from "@mend/db";
+import { DevicesRepo, migrations, MendDB, SessionEmbedsRepo } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { layer } from "@mend/test-ci/effect-vitest";
@@ -73,7 +73,7 @@ const api = HttpApiBuilder.layer(
   HttpApi.make("mend").add(userDevicesGroup).add(pairGroup).add(cliAuthGroup).prefix("/api"),
 ).pipe(
   Layer.provide(DevicePairingHandlers.pipe(Layer.provide(ExposureConfig.layerTest))),
-  Layer.provide(AuthMiddlewareLayer),
+  Layer.provide(AuthMiddlewareLayer.pipe(Layer.provide(SessionEmbedsRepo.layerMemory))),
   Layer.provide(HttpServer.layerServices),
   Layer.provide(config),
   Layer.provide(RemovalFenceLayer),

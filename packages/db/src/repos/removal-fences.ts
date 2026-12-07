@@ -252,6 +252,9 @@ export class RemovalFencesRepo extends Context.Service<
                   UNION ALL SELECT 'service=' || v.id FROM services v
                     JOIN agent_sessions a ON a.id = v.session_id WHERE a.project_id = ${id}
                   UNION ALL SELECT 'preview=' || id FROM previews WHERE project_id = ${id}))`;
+              // Its embed links and grants end for good: a restore revives none (docs/adr/0031).
+              yield* sql`UPDATE session_embeds SET revoked_at = now()
+                WHERE project_id = ${id} AND revoked_at IS NULL`;
               yield* sql`INSERT INTO preview_controls (preview_id, revision, state)
                 SELECT id, 1, 'automatic' FROM previews WHERE project_id = ${id}
                 ON CONFLICT (preview_id) DO UPDATE SET revision = preview_controls.revision + 1, updated_at = now()`;

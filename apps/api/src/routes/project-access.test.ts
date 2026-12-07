@@ -227,6 +227,10 @@ const UNSCOPED: ReadonlySet<string> = new Set([
   // session or service when the ticket is spent (upgrade-tickets.test.ts).
   "upgradeTickets.mint",
   "upgradeTicketExchange.exchange",
+  // An embed link is its own credential: the trade spends it, and the frame lookup names only a
+  // live row's origin; the grant then reaches its one session (session-embeds.test.ts).
+  "sessionEmbedExchange.frame",
+  "sessionEmbedExchange.redeem",
   "pageView.view",
   "settings.get",
   "dotfiles.get",
@@ -937,6 +941,11 @@ const CASES: ReadonlyArray<AccessCase> = [
   session("steer", "POST", "/resume", { harness: null })("sessions.resume"),
   session("steer", "POST", "/handoff", { to: "pty" })("sessions.switchMode"),
   session("project-read", "GET", "/follow-up")("sessions.followUpPending"),
+  // A link to show the session in another tool's frame: whoever can see it (docs/adr/0031).
+  session("project-read", "POST", "/embed-links", {
+    frameOrigin: "http://127.0.0.1:38886",
+    client: "bb",
+  })("sessionEmbeds.mint"),
   session("steer", "POST", "/follow-up/deliver", {
     reviewSliceId: "slice-1",
     checkpointAId: "checkpoint-a",
@@ -1553,6 +1562,14 @@ const ADMITTED: Readonly<
   "sessions.resume": { status: 500, calls: ["engine.resumeSession"] },
   "sessions.switchMode": { status: 500, calls: ["engine.switchMode"] },
   "sessions.followUpPending": { status: 500, calls: ["followUps.activeForSession"] },
+  "sessionEmbeds.mint": {
+    status: 200,
+    calls: [],
+    body: {
+      url: expect.stringMatching(/^http:\/\/api\.internal\/embed\/[0-9a-f-]{36}#mel_[\w-]{43}$/),
+      expiresAt: expect.any(String),
+    },
+  },
   "sessions.followUpDeliver": { status: 500, calls: ["followUpDelivery.deliver"] },
   "worktrees.create": { status: 500, calls: ["engine.ensureWorktree"] },
   "previews.project": { status: 500, calls: ["projectPreviews.read"] },

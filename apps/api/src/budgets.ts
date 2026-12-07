@@ -76,6 +76,12 @@ export interface BudgetLimits {
   readonly accountPreviewConnections: number;
   readonly accountPreviewStartsInFlight: number;
   readonly accountPreviewStartsPerMinute: number;
+  /** Embed links one account mints per minute (docs/adr/0031). */
+  readonly accountEmbedLinksPerMinute: number;
+  /** Embed grants one account holds that still stand. */
+  readonly accountEmbedGrants: number;
+  /** Embed link redemptions per minute from one client address, counted before any lookup. */
+  readonly addressEmbedRedeemsPerMinute: number;
 }
 
 export type BudgetName = keyof BudgetLimits;
@@ -112,6 +118,9 @@ export const DEFAULT_BUDGET_LIMITS: BudgetLimits = {
   accountPreviewConnections: 48,
   accountPreviewStartsInFlight: 4,
   accountPreviewStartsPerMinute: 4,
+  accountEmbedLinksPerMinute: 20,
+  accountEmbedGrants: 50,
+  addressEmbedRedeemsPerMinute: 30,
 };
 
 const ENV: Readonly<Record<BudgetName, string>> = {
@@ -143,6 +152,9 @@ const ENV: Readonly<Record<BudgetName, string>> = {
   accountPreviewConnections: "MEND_BUDGET_ACCOUNT_PREVIEW_CONNECTIONS",
   accountPreviewStartsInFlight: "MEND_BUDGET_ACCOUNT_PREVIEW_STARTS_IN_FLIGHT",
   accountPreviewStartsPerMinute: "MEND_BUDGET_ACCOUNT_PREVIEW_STARTS_PER_MINUTE",
+  accountEmbedLinksPerMinute: "MEND_BUDGET_ACCOUNT_EMBED_LINKS_PER_MINUTE",
+  accountEmbedGrants: "MEND_BUDGET_ACCOUNT_EMBED_GRANTS",
+  addressEmbedRedeemsPerMinute: "MEND_BUDGET_ADDRESS_EMBED_REDEEMS_PER_MINUTE",
 };
 
 export const budgetEnvName = (name: BudgetName): string => ENV[name];
@@ -176,6 +188,9 @@ const WORDS: Readonly<Record<BudgetName, string>> = {
   accountPreviewConnections: "open preview requests for one account",
   accountPreviewStartsInFlight: "preview starts at once for one account",
   accountPreviewStartsPerMinute: "preview starts per minute for one account",
+  accountEmbedLinksPerMinute: "embed links per minute for one account",
+  accountEmbedGrants: "open embed views for one account",
+  addressEmbedRedeemsPerMinute: "embed link redemptions per minute from one address",
 };
 
 export const ceilingMessage = (limit: number, words: string): string =>
@@ -209,6 +224,9 @@ export class Budgets extends Context.Service<
     readonly originChecks: WindowLimiter;
     readonly previewStarts: WindowLimiter;
     readonly previewAddresses: WindowLimiter;
+    /** Embed links an account mints, by account; redemptions, by client address. */
+    readonly embedLinks: WindowLimiter;
+    readonly embedRedeems: WindowLimiter;
     /**
      * Hold one launch slot for the account while `effect` runs, or null when the account has
      * `accountLaunchesInFlight` starting already. The slot is released however `effect` ends.
@@ -380,6 +398,8 @@ export const makeBudgets = (limits: BudgetLimits) => ({
   credentials: makeWindowLimiter(),
   signIns: makeWindowLimiter(),
   originChecks: makeWindowLimiter(),
+  embedLinks: makeWindowLimiter(),
+  embedRedeems: makeWindowLimiter(),
   previewStarts: makeWindowLimiter(),
   previewAddresses: makeWindowLimiter(),
   ...launchSlotsOf(makeSlots(limits.accountLaunchesInFlight)),
@@ -420,4 +440,7 @@ export const budgetLimitsConfig = Config.all({
   accountPreviewConnections: limit("accountPreviewConnections"),
   accountPreviewStartsInFlight: limit("accountPreviewStartsInFlight"),
   accountPreviewStartsPerMinute: limit("accountPreviewStartsPerMinute"),
+  accountEmbedLinksPerMinute: limit("accountEmbedLinksPerMinute"),
+  accountEmbedGrants: limit("accountEmbedGrants"),
+  addressEmbedRedeemsPerMinute: limit("addressEmbedRedeemsPerMinute"),
 });

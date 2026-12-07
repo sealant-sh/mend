@@ -1,4 +1,5 @@
 import {
+  embedFrameOrigin,
   HANDED_LINK_PAGE_PATHS,
   isPageViewTarget,
   PAGE_VIEW_HEADERS,
@@ -7,6 +8,8 @@ import {
   requestPathOf,
   routedPath,
 } from "@mend/network";
+
+import { embedPolicy, isEmbedTarget } from "./embed-front.ts";
 
 /**
  * The browser header policy (docs/adr/0004, "Errors and browser headers"; MEND-11). Set by the
@@ -35,6 +38,10 @@ import {
  *   WebView as a top-level document, which this does not touch. The one exception is
  *   `/preview-auth` while previews frame: `frame-ancestors 'self'`, so only a page of this origin
  *   can frame it, and it answers only with a redirect.
+ * - The session page another tool frames, `/embed/<id>` (docs/adr/0031): `frame-ancestors` names
+ *   the one origin its row holds while the row is live, which the front looked up from the API
+ *   (`embedFrame`), and is `'none'` otherwise; it frames nothing itself and sends no
+ *   `X-Frame-Options`, which cannot name an origin.
  */
 export interface SecurityHeaderInput {
   readonly target: string;
@@ -43,6 +50,11 @@ export interface SecurityHeaderInput {
   readonly previewFrames: string | null;
   /** The origin the browser sends its error and trace reports to; absent while it sends none. */
   readonly reportsTo?: string;
+  /**
+   * For `/embed/<id>`: the frame origin of that row while it is live, looked up by the front; null
+   * when there is none. Ignored on every other target.
+   */
+  readonly embedFrame?: string | null;
 }
 
 const webSocketOrigin = (appUrl: string): string => {
@@ -99,6 +111,7 @@ export const PERMISSIONS_POLICY = [
 
 const CREDENTIAL_PAGES: ReadonlyArray<string> = [
   "/tty-embed",
+  "/embed",
   "/pair",
   "/authorize",
   PREVIEW_AUTH_PAGE,
@@ -125,23 +138,28 @@ const transportHeaders = (appUrl: string): Readonly<Record<string, string>> =>
 const framedBySelf = (input: SecurityHeaderInput): boolean =>
   input.previewFrames !== null && routedPath(requestPathOf(input.target)) === PREVIEW_AUTH_PAGE;
 
-const appHeaders = (input: SecurityHeaderInput): Readonly<Record<string, string>> => ({
-  "content-security-policy": contentSecurityPolicy(
+const appHeaders = (input: SecurityHeaderInput): Readonly<Record<string, string>> => {
+  const policy = contentSecurityPolicy(
     input.network,
     input.previewFrames,
     framedBySelf(input) ? "self" : "none",
     input.reportsTo ?? null,
-  ),
-  "x-content-type-options": "nosniff",
-  // For browsers that predate frame-ancestors. `SAMEORIGIN` checks only the top-level page in
-  // some of them, so the page Mend's app frames carries none.
-  ...(framedBySelf(input) ? {} : { "x-frame-options": "DENY" }),
-  ...referrerAndCacheHeaders(input.target),
-  "permissions-policy": PERMISSIONS_POLICY,
-  "cross-origin-opener-policy": "same-origin",
-  "cross-origin-resource-policy": "same-origin",
-  ...transportHeaders(input.network.appUrl),
-});
+  );
+  const embed = isEmbedTarget(input.target);
+  const framedByTool = embed && embedFrameOrigin(input.embedFrame ?? "") !== null;
+  return {
+    "content-security-policy": embed ? embedPolicy(policy, input.embedFrame ?? null) : policy,
+    "x-content-type-options": "nosniff",
+    // For browsers that predate frame-ancestors. `SAMEORIGIN` checks only the top-level page in
+    // some of them, so the page Mend's app frames carries none, nor the one a tool frames.
+    ...(framedBySelf(input) || framedByTool ? {} : { "x-frame-options": "DENY" }),
+    ...referrerAndCacheHeaders(input.target),
+    "permissions-policy": PERMISSIONS_POLICY,
+    "cross-origin-opener-policy": "same-origin",
+    "cross-origin-resource-policy": "same-origin",
+    ...transportHeaders(input.network.appUrl),
+  };
+};
 
 /**
  * Headers only the policy sets: the upstream's are dropped even where the policy sets none. The

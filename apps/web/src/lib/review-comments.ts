@@ -1,5 +1,6 @@
 import {
   canRelaunchIn,
+  followUpInstruction,
   noReviewFollowUpLine,
   takesReviewFollowUp,
   terminalOwnerOnlyLine,
@@ -51,19 +52,26 @@ export const placeLongWords = (comment: ReviewCommentDto): string => {
 export const plainLine = (body: string): string =>
   body.replaceAll("`", "").replaceAll(/\s+/g, " ").trim();
 
+/**
+ * Whether a comment or a reply went to a session. In another tool's frame a comment sent to
+ * another session of the worktree carries `sent` and no session id (docs/adr/0031).
+ */
+export const wasSent = (comment: {
+  readonly sentToSessionId: string | null;
+  readonly sent?: boolean | undefined;
+}): boolean => comment.sentToSessionId !== null || comment.sent === true;
+
 /** A draft Mend wrote and nobody has added or dismissed yet. */
 export const isDraft = (comment: ReviewCommentDto): boolean =>
   comment.authorKind === "mend" && comment.state === "draft";
 
 /** A draft of Mend's a person dismissed, or removed after adding it. */
 export const isDismissedDraft = (comment: ReviewCommentDto): boolean =>
-  comment.authorKind === "mend" &&
-  comment.state === "dismissed" &&
-  comment.sentToSessionId === null;
+  comment.authorKind === "mend" && comment.state === "dismissed" && !wasSent(comment);
 
 /** Open and not sent yet: what Send sends. */
 export const isUnsent = (comment: ReviewCommentDto): boolean =>
-  comment.state === "open" && comment.sentToSessionId === null;
+  comment.state === "open" && !wasSent(comment);
 
 /** The column's three lists: the comments, Mend's drafts, and the drafts dismissed. */
 export interface CommentGroups {
@@ -92,7 +100,7 @@ export const stateWords = (comment: ReviewCommentDto): string => {
   if (comment.state === "draft") return "Draft";
   if (comment.state === "addressed") return "Resolved";
   if (comment.state === "dismissed") return "Dismissed";
-  return comment.sentToSessionId === null ? "Not sent" : "Sent";
+  return wasSent(comment) ? "Sent" : "Not sent";
 };
 
 /** The state a comment can be moved to, and the word on its button. */
@@ -113,7 +121,7 @@ export const stateActions = (comment: ReviewCommentDto): ReadonlyArray<StateActi
       { state: "dismissed", label: "Dismiss" },
     ];
   if (comment.state === "open") {
-    if (comment.sentToSessionId !== null) return [{ state: "addressed", label: "Resolve" }];
+    if (wasSent(comment)) return [{ state: "addressed", label: "Resolve" }];
     return comment.authorKind === "mend"
       ? [
           { state: "addressed", label: "Resolve" },
@@ -132,36 +140,13 @@ export const countWords = (count: number, one: string, many: string): string =>
   `${count.toLocaleString("en")} ${count === 1 ? one : many}`;
 
 /**
- * The message the agent receives: the comments in order, each with where it sits, and how to treat
- * them. The person can edit it before it goes (Choose and edit); what goes is what the agent reads.
+ * The message the agent receives (`followUpInstruction`, which the server also builds for an embed
+ * grant). The person can edit it before it goes (Choose and edit); what goes is what the agent reads.
  */
 export const assembleInstruction = (
   branch: string,
   comments: ReadonlyArray<ReviewCommentDto>,
-): string => {
-  const points = comments
-    .map((comment, index) => {
-      const anchor =
-        comment.file === null
-          ? "the change as a whole"
-          : `${comment.file}${comment.line === null ? "" : `:${lineLabel(comment.line, comment.endLine)?.replace("–", "-")}`}`;
-      const proposal =
-        comment.suggestion === null
-          ? ""
-          : `\n   Proposed replacement:\n${comment.suggestion
-              .split("\n")
-              .map((line) => `   ${line}`)
-              .join("\n")}`;
-      return `${index + 1}. ${anchor} — ${comment.body}${proposal}`;
-    })
-    .join("\n");
-  return `This is a follow-up on your earlier work in this worktree, responding to review feedback. The branch ${branch} is already checked out with your work on it: keep working there, and do not start a new branch or reset it.
-
-Review comments:
-${points}
-
-Address each point using your own judgment about how. Check your work with the repository's own build, tests, or typecheck; a check that still fails is something to report, not to force green. Report honestly what you changed and what you did not — if a point cannot or should not be done, say so plainly.`;
-};
+): string => followUpInstruction(branch, comments);
 
 /** Where a new line comment anchors: lines on the new side, inside one changed part of a file. */
 export interface LineAnchor {
@@ -331,7 +316,7 @@ export const toolbarNoteWords = (
     return finished
       ? `${agent} has finished, so it starts on your comments as soon as you send them.`
       : "Your comments stay here until you send them.";
-  const sent = groups.comments.filter((comment) => comment.sentToSessionId !== null);
+  const sent = groups.comments.filter((comment) => wasSent(comment));
   if (sent.length > 0) {
     const resolved = sent.filter((comment) => comment.state === "addressed").length;
     const open = sent.filter((comment) => comment.state === "open").length;

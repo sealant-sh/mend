@@ -42,6 +42,7 @@ import { Effect, Layer, Option } from "effect";
 import * as Context from "effect/Context";
 import { HttpServerRequest } from "effect/http";
 
+import { CurrentEmbed } from "./embed-scope.ts";
 import { removedProjectWorkRefused } from "./removal-refusal.ts";
 
 export type Actor = SignIn | { readonly userId: string; readonly organizationId: OrganizationId };
@@ -64,6 +65,11 @@ const viewerFrom = (userId: string, membership: OrganizationMembership | null): 
  * `NotFound` is always the id the caller supplied, never a parent's.
  *
  * Every check happens before any effect: resolve here first, then act.
+ *
+ * A request made with an embed grant (docs/adr/0031, `CurrentEmbed`) is narrowed here as well:
+ * outside its one project, session and worktree, every row answers `NotFound` exactly as a missing
+ * one, whichever account a lookup names, and project management and the owner's and operator's
+ * checks refuse it outright.
  *
  * A removed project reads as missing, except to an HTTP request that would change something in
  * it (any method but GET and HEAD) from a person who can see it in Removed projects: that request
@@ -175,6 +181,15 @@ export class ProjectAccess extends Context.Service<
           return yield* removedProjectWorkRefused(kept.state);
       });
 
+      /** `NotFound` for `requested` when an embed grant's scope does not hold `inScope`. */
+      const embedded = Effect.fnUntraced(function* (
+        requested: string,
+        inScope: (scope: NonNullable<Context.Service.Shape<typeof CurrentEmbed>>) => boolean,
+      ) {
+        const scope = yield* CurrentEmbed;
+        if (scope !== null && !inScope(scope)) return yield* new NotFound({ id: requested });
+      });
+
       /** The project row when `allowed` holds for the viewer; `NotFound` for `requested` otherwise. */
       const guarded = (
         actor: Actor,
@@ -183,6 +198,7 @@ export class ProjectAccess extends Context.Service<
         allowed: (project: Project, viewer: Viewer) => boolean,
       ) =>
         Effect.gen(function* () {
+          yield* embedded(requested, (scope) => scope.projectId === projectId);
           const found = yield* viewerOf(actor);
           if (found === null) return yield* new NotFound({ id: requested });
           const row = yield* projects
@@ -214,14 +230,17 @@ export class ProjectAccess extends Context.Service<
       });
 
       const manageProject = Effect.fn("ProjectAccess.manageProject")(function* (id: ProjectId) {
+        yield* embedded(id, () => false);
         return yield* guarded(yield* caller, id, id, canManageProject);
       });
 
       const changeVisibility = Effect.fnUntraced(function* (id: ProjectId) {
+        yield* embedded(id, () => false);
         return yield* guarded(yield* caller, id, id, canChangeVisibility);
       });
 
       const worktree = Effect.fn("ProjectAccess.worktree")(function* (id: WorktreeId) {
+        yield* embedded(id, (scope) => scope.worktreeId === id);
         const row = yield* worktrees.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
         yield* guarded(yield* caller, row.projectId, id, canSeeProject);
         return row;
@@ -229,6 +248,7 @@ export class ProjectAccess extends Context.Service<
 
       const change = Effect.fn("ProjectAccess.change")(function* (id: ChangeId) {
         const row = yield* changes.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
+        yield* embedded(id, (scope) => scope.worktreeId === row.worktreeId);
         yield* guarded(yield* caller, row.projectId, id, canSeeProject);
         return row;
       });
@@ -237,6 +257,7 @@ export class ProjectAccess extends Context.Service<
         actor: Actor,
         id: SessionId,
       ) {
+        yield* embedded(id, (scope) => scope.sessionId === id);
         const row = yield* sessions.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
         yield* guarded(actor, row.projectId, id, canSeeProject);
         return row;
@@ -246,6 +267,7 @@ export class ProjectAccess extends Context.Service<
         userId: string,
         id: SessionId,
       ) {
+        yield* embedded(id, (scope) => scope.sessionId === id);
         const row = yield* sessions.byId(id).pipe(Effect.mapError(() => new NotFound({ id })));
         const parent = yield* projects
           .byId(row.projectId)
@@ -265,6 +287,7 @@ export class ProjectAccess extends Context.Service<
 
       const sessionView = Effect.fn("ProjectAccess.sessionView")(function* (id: SessionId) {
         const actor = yield* caller;
+        yield* embedded(id, (scope) => scope.sessionId === id);
         const row = yield* sessions.viewById(id).pipe(Effect.mapError(() => new NotFound({ id })));
         yield* guarded(actor, row.projectId, id, canSeeProject);
         return row;
@@ -293,8 +316,11 @@ export class ProjectAccess extends Context.Service<
       ) {
         const found = yield* viewerOf(actor);
         if (found === null) return [];
+        const scope = yield* CurrentEmbed;
         const rows = yield* projects.listForOrganization(found.organizationId);
-        return rows.filter((row) => canSeeProject(row, found));
+        return rows.filter(
+          (row) => canSeeProject(row, found) && (scope === null || scope.projectId === row.id),
+        );
       });
 
       const visibleProjects = Effect.fnUntraced(function* () {
@@ -310,12 +336,14 @@ export class ProjectAccess extends Context.Service<
       });
 
       const requireOwner = Effect.fn("ProjectAccess.requireOwner")(function* (id: string) {
+        yield* embedded(id, () => false);
         const found = yield* viewer();
         if (found === null || found.role !== "owner") return yield* new NotFound({ id });
         return found;
       });
 
       const requireOperator = Effect.fn("ProjectAccess.requireOperator")(function* (id: string) {
+        yield* embedded(id, () => false);
         const current = yield* CurrentUser;
         if (
           accessKeyIdOf(current.credential) !== undefined ||

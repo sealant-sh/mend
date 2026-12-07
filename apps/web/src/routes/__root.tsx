@@ -3,6 +3,7 @@ import { createIsomorphicFn } from "@tanstack/react-start";
 import { type ReactNode, useState } from "react";
 
 import { textSize } from "#/lib/appearance";
+import { EMBED_LINK_SCRIPT } from "#/lib/embed-mode";
 import { requireSignedIn } from "#/lib/sign-in";
 import { browserTelemetryOf, pageTelemetry, telemetryScript } from "#/lib/telemetry-config";
 import { THEME_KEY } from "#/lib/theme";
@@ -50,7 +51,8 @@ export const Route = createRootRouteWithContext<RouterAppContext>()({
       { name: "description", content: DESCRIPTION },
       { name: "robots", content: "noindex" },
     ],
-    scripts: [{ children: THEME_SCRIPT }, ...telemetryScripts()],
+    // The embed page's link is taken from the address first, before anything else runs.
+    scripts: [{ children: EMBED_LINK_SCRIPT }, { children: THEME_SCRIPT }, ...telemetryScripts()],
   }),
   // The document is the shell, so the default pending, error and not-found screens render inside
   // it even when the root route itself is what failed.

@@ -28,6 +28,7 @@ import {
 } from "#/lib/api";
 import type { ChangeFile } from "#/lib/change-files";
 import { reviewDraftKey, useDraft } from "#/lib/drafts";
+import { useEmbed } from "#/lib/embed-grant";
 import { failureWords } from "#/lib/refusal";
 import {
   anchorFor,
@@ -43,11 +44,12 @@ import {
   passOf,
   passWords,
   placeLongWords,
-  plainLine,
   placeWords,
+  plainLine,
   sendRuleOf,
   stateWords,
   toolbarNoteWords,
+  wasSent,
 } from "#/lib/review-comments";
 import { answerNoteWords, placedLines, unsentReplies } from "#/lib/review-range";
 import { harnessName } from "#/lib/session-view";
@@ -333,7 +335,13 @@ export function useChangeComments({
   const queryClient = useQueryClient();
   const navigate = useNavigate();
   const viewer = useSuspenseQuery(signedInOptions(trpc));
-  const members = useQuery(trpc.organization.members.queryOptions());
+  // Inside another tool's frame (docs/adr/0031) there is no roster to read; the words say "its
+  // owner", and Mend's own read of the change stays in Mend.
+  const embed = useEmbed();
+  const members = useQuery({
+    ...trpc.organization.members.queryOptions(),
+    enabled: embed === null,
+  });
   const followUp = useQuery(trpc.sessions.pendingFollowUp.queryOptions({ id: detail.session.id }));
   const agent = harnessName(detail.session.harness);
   const ownerId = detail.session.ownerUserId;
@@ -422,7 +430,9 @@ export function useChangeComments({
       // Delivered: the agent has the message; the conversation shows it working on it.
       if (sent.status === "delivered") {
         setLastAttempt(null);
-        void navigate({ to: "/sessions/$sessionId", params: { sessionId: detail.session.id } });
+        // In another tool's frame the tool shows the conversation; the page stays on the change.
+        if (embed === null)
+          void navigate({ to: "/sessions/$sessionId", params: { sessionId: detail.session.id } });
       }
     },
     onError: (cause) => setFailure(failureWords(cause, "Nothing reached the agent.")),
@@ -638,7 +648,7 @@ export function useChangeComments({
       const answered = answerNoteWords(comment, agent);
       if (answered !== null) return answered;
     }
-    if (comment.sentToSessionId !== null || comment.state !== "open") return stateWords(comment);
+    if (wasSent(comment) || comment.state !== "open") return stateWords(comment);
     if (comment.placement?.mapping === "not-found") return "Not in this range";
     return null;
   };
@@ -796,7 +806,7 @@ export function useChangeComments({
               </Button>
             </p>
           ) : null}
-          {read === null && suggest === null && groups.drafts.length === 0 ? (
+          {read === null && suggest === null && groups.drafts.length === 0 && embed === null ? (
             <p>
               Mend can read the change against what the session did and draft comments for you to
               keep or drop.
@@ -808,24 +818,26 @@ export function useChangeComments({
             </p>
           )}
         </div>
-        <div className="flex flex-wrap gap-2 px-2">
-          <Button
-            variant="outline"
-            size={touch ? "touch" : "sm"}
-            disabled={reading || passes.isPending}
-            onClick={() => queueRead.mutate()}
-          >
-            {reading ? "Reading…" : "Read this change"}
-          </Button>
-          <Button
-            variant="ghost"
-            size={touch ? "touch" : "sm"}
-            disabled={suggesting || passes.isPending}
-            onClick={() => queueSuggest.mutate()}
-          >
-            {suggesting ? "Looking for fixes…" : "Suggest fixes"}
-          </Button>
-        </div>
+        {embed === null ? (
+          <div className="flex flex-wrap gap-2 px-2">
+            <Button
+              variant="outline"
+              size={touch ? "touch" : "sm"}
+              disabled={reading || passes.isPending}
+              onClick={() => queueRead.mutate()}
+            >
+              {reading ? "Reading…" : "Read this change"}
+            </Button>
+            <Button
+              variant="ghost"
+              size={touch ? "touch" : "sm"}
+              disabled={suggesting || passes.isPending}
+              onClick={() => queueSuggest.mutate()}
+            >
+              {suggesting ? "Looking for fixes…" : "Suggest fixes"}
+            </Button>
+          </div>
+        ) : null}
       </section>
     </>
   );

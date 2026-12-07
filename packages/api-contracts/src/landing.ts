@@ -11,7 +11,7 @@ import { Effect, Schema } from "effect";
 import { HttpApiEndpoint, HttpApiGroup, HttpApiSchema } from "effect/http-api";
 
 import { NotFound } from "./accounts.ts";
-import { AuthMiddleware } from "./common.ts";
+import { AuthMiddleware, EmbedAllowed } from "./common.ts";
 import { RemovalInProgress, StoreFailure } from "./workbench-views.ts";
 
 // ─── Landing (docs/adr/0007-landing.md) ─────────────────────────────────────
@@ -238,7 +238,7 @@ export const landingsGroup = HttpApiGroup.make("landings")
       query: probeQuery,
       success: ChangeLandingsView,
       error: NotFound,
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     HttpApiEndpoint.get("forChange", "/changes/:id/landings", {
@@ -246,7 +246,7 @@ export const landingsGroup = HttpApiGroup.make("landings")
       query: probeQuery,
       success: ChangeLandingsView,
       error: NotFound,
-    }),
+    }).annotate(EmbedAllowed, true),
   )
   .add(
     // Ask `gh`, as the change's owner, for a pull request someone opened outside Mend for the

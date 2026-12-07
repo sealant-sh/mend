@@ -586,6 +586,11 @@ describe.skipIf(postgres.skip)("project retention on a populated database (0167)
           // the project's content, and starting it goes through SessionStart, whose fence refuses
           // a project being removed.
           "queued_sessions",
+          // An embed link and its grant (docs/adr/0031) hold no project content. A link is minted
+          // only for a session `ProjectAccess` admits, which reads a removed project as missing,
+          // and every request a grant makes is checked the same way, so a removed project's rows
+          // open nothing; purging the project cascades.
+          "session_embeds",
         ]);
         // tgtype bits: 4 INSERT, 8 DELETE, 16 UPDATE. A fence that misses one lets it through.
         const rows = yield* sql<{ readonly table: string; readonly fenced: boolean }>`
