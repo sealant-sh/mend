@@ -122,9 +122,24 @@ export const SessionEmbedExchangeHandlers = HttpApiBuilder.group(
       )
       .handle("redeem", ({ payload }) =>
         Effect.gen(function* () {
+          const { limits } = yield* Budgets;
           const redeemed = yield* (yield* SessionEmbedsRepo)
-            .redeem({ id: payload.embedId, link: Redacted.make(payload.link) })
+            .redeem({
+              id: payload.embedId,
+              link: Redacted.make(payload.link),
+              // The ceiling holds at the trade itself, atomically: links minted near it can never
+              // add up past it (docs/adr/0031).
+              ceiling: limits.accountEmbedGrants,
+            })
             .pipe(Effect.orDie);
+          if (redeemed === "ceiling") {
+            return yield* new BudgetExceeded({
+              budget: "accountEmbedGrants",
+              limit: limits.accountEmbedGrants,
+              retryAfterSeconds: null,
+              message: budgetMessage("accountEmbedGrants", limits.accountEmbedGrants),
+            });
+          }
           if (redeemed === null) return yield* new EmbedLinkRefused();
           const { scope } = redeemed;
           // The grant acts as the credential that minted it: that credential must still see the

@@ -31,6 +31,7 @@ import {
   OrganizationSettingsRepo,
   SessionsRepo,
   HotWorkspacesRepo,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import { ProjectId, workspaceImagesEqual, type WorktreeId } from "@mend/domain";
 import {
@@ -422,8 +423,10 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
           subjectId: project.id,
           data: { visibility: project.visibility },
         });
-        // Who may run here changed: standbys warmed for accounts that lost access drain.
+        // Who may run here changed: standbys warmed for accounts that lost access drain, and
+        // their embed links and grants end for good (docs/adr/0031).
         yield* (yield* MaintenanceActions).reconcileHotSessions(params.id);
+        yield* (yield* SessionEmbedsRepo).revokeUnseen(params.id).pipe(Effect.orDie);
         return project;
       }),
     )

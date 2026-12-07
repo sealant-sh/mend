@@ -189,6 +189,7 @@ const unused = Layer.mergeAll(
 const dependencies = (startupParameters?: Readonly<Record<string, string>>) =>
   Layer.mergeAll(
     Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
+    SessionEmbedsRepo.layerMemory,
     ProjectAccess.layer,
     ProjectCreation.layer,
     Adoptions.layer.pipe(Layer.provide(EventPublisher.layer)),

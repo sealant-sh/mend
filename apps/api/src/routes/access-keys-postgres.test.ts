@@ -235,6 +235,7 @@ const authLayer = Auth.layer.pipe(
   ),
 );
 const dependencies = Layer.mergeAll(
+  SessionEmbedsRepo.layerMemory,
   Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
   SessionSteering.layer,
   ProjectCreation.layer,

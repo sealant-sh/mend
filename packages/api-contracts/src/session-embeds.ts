@@ -96,6 +96,6 @@ export const sessionEmbedExchangeGroup = HttpApiGroup.make("sessionEmbedExchange
     HttpApiEndpoint.post("redeem", "/embed-links/redeem", {
       payload: EmbedRedeemRequest,
       success: EmbedGrant,
-      error: EmbedLinkRefused,
+      error: [EmbedLinkRefused, BudgetExceeded],
     }),
   );

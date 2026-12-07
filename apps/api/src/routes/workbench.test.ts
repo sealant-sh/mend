@@ -531,6 +531,7 @@ const requestRoute = Effect.fn(function* (
         servicesLayer(world),
         processesLayer,
         unusedProjectRouteLayers,
+        SessionEmbedsRepo.layerMemory,
         overrides,
       ),
     ),

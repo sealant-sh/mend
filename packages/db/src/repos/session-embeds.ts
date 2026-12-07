@@ -73,7 +73,15 @@ export interface NewEmbedLink {
 export class SessionEmbedStorageError extends Schema.TaggedError<SessionEmbedStorageError>()(
   "SessionEmbedStorageError",
   {
-    operation: Schema.Literals(["mint", "frame", "redeem", "resolve", "standing", "count"]),
+    operation: Schema.Literals([
+      "mint",
+      "frame",
+      "redeem",
+      "resolve",
+      "standing",
+      "count",
+      "revoke",
+    ]),
     cause: Schema.Defect(),
   },
 ) {}
@@ -98,15 +106,19 @@ export class SessionEmbedsRepo extends Context.Service<
       id: SessionEmbedId,
     ) => Effect.Effect<string | null, SessionEmbedStorageError>;
     /**
-     * Spend a link and answer its grant, or null. One statement sets the grant only when the row
-     * is this id, the secret matches, it is unspent and unexpired, and its credential stands: of
-     * racing requests exactly one wins, and a wrong guess spends nothing.
+     * Spend a link and answer its grant; `null` when the link does not redeem, `"ceiling"` when its
+     * account already holds `ceiling` live grants (the link stays unspent). One transaction, under
+     * a lock per account, counts the account's live grants and then sets the grant only when the
+     * row is this id, the secret matches, it is unspent and unexpired, and it stands: of racing
+     * requests exactly one wins, no sequence of trades passes the ceiling, and a wrong guess spends
+     * nothing.
      */
     readonly redeem: (input: {
       readonly id: SessionEmbedId;
       readonly link: Redacted.Redacted;
+      readonly ceiling: number;
     }) => Effect.Effect<
-      { readonly grant: Redacted.Redacted; readonly scope: EmbedScope } | null,
+      { readonly grant: Redacted.Redacted; readonly scope: EmbedScope } | "ceiling" | null,
       SessionEmbedStorageError
     >;
     /**
@@ -122,6 +134,11 @@ export class SessionEmbedsRepo extends Context.Service<
     ) => Effect.Effect<ReadonlyArray<boolean>, SessionEmbedStorageError>;
     /** Grants of one account that stand now, counted against its budget. */
     readonly liveGrants: (userId: string) => Effect.Effect<number, SessionEmbedStorageError>;
+    /**
+     * Ends, for good, every link and grant of a project whose account can no longer see it: called
+     * when the project turns private or changes hands, so seeing it again revives none.
+     */
+    readonly revokeUnseen: (projectId: ProjectId) => Effect.Effect<void, SessionEmbedStorageError>;
   }
 >()("@mend/db/repos/SessionEmbedsRepo") {
   static readonly layer: Layer.Layer<SessionEmbedsRepo, never, MendDB> = Layer.effect(
@@ -168,27 +185,46 @@ export class SessionEmbedsRepo extends Context.Service<
       const redeem = Effect.fnUntraced(function* (input: {
         readonly id: SessionEmbedId;
         readonly link: Redacted.Redacted;
+        readonly ceiling: number;
       }) {
         if (!isEmbedLinkSecret(Redacted.value(input.link))) return null;
         const now = yield* DateTime.nowAsDate;
         const grant = mintSecret("meg_");
-        const rows = yield* db
-          .update(sessionEmbeds)
-          .set({ grantHash: hashSecret(grant), redeemedAt: now })
-          .where(
-            and(
-              eq(sessionEmbeds.id, input.id),
-              eq(sessionEmbeds.linkHash, hashSecret(input.link)),
-              isNull(sessionEmbeds.redeemedAt),
-              isNull(sessionEmbeds.revokedAt),
-              gt(sessionEmbeds.linkExpiresAt, now),
-              stands(now),
-            ),
+        const unspent = and(
+          eq(sessionEmbeds.id, input.id),
+          eq(sessionEmbeds.linkHash, hashSecret(input.link)),
+          isNull(sessionEmbeds.redeemedAt),
+          isNull(sessionEmbeds.revokedAt),
+          gt(sessionEmbeds.linkExpiresAt, now),
+          stands(now),
+        );
+        return yield* db
+          .transaction((tx) =>
+            Effect.gen(function* () {
+              const [row] = yield* tx
+                .select({ userId: sessionEmbeds.userId })
+                .from(sessionEmbeds)
+                .where(unspent);
+              if (row === undefined) return null;
+              // One account's trades queue here, so the count below holds until this one commits.
+              yield* tx.execute(
+                sql`SELECT pg_advisory_xact_lock(hashtext(${`mend:embed-grants:${row.userId}`}))`,
+              );
+              const [held] = yield* tx
+                .select({ live: count() })
+                .from(sessionEmbeds)
+                .where(and(eq(sessionEmbeds.userId, row.userId), grantLive(now)));
+              if ((held?.live ?? 0) >= input.ceiling) return "ceiling" as const;
+              const rows = yield* tx
+                .update(sessionEmbeds)
+                .set({ grantHash: hashSecret(grant), redeemedAt: now })
+                .where(unspent)
+                .returning(scopeColumns);
+              const scope = scopeOf(rows[0]);
+              return scope === null ? null : { grant, scope };
+            }),
           )
-          .returning(scopeColumns)
           .pipe(failed("redeem"));
-        const scope = scopeOf(rows[0]);
-        return scope === null ? null : { grant, scope };
       });
 
       const resolve = Effect.fnUntraced(function* (grant: Redacted.Redacted) {
@@ -233,7 +269,22 @@ export class SessionEmbedsRepo extends Context.Service<
         return rows[0]?.live ?? 0;
       });
 
-      return { mint, frameOrigin, redeem, resolve, standing, liveGrants };
+      const revokeUnseen = Effect.fnUntraced(function* (projectId: ProjectId) {
+        const now = yield* DateTime.nowAsDate;
+        yield* db
+          .update(sessionEmbeds)
+          .set({ revokedAt: now })
+          .where(
+            and(
+              eq(sessionEmbeds.projectId, projectId),
+              isNull(sessionEmbeds.revokedAt),
+              sql`NOT ${seesProject}`,
+            ),
+          )
+          .pipe(failed("revoke"));
+      });
+
+      return { mint, frameOrigin, redeem, resolve, standing, liveGrants, revokeUnseen };
     }),
   );
 
@@ -305,7 +356,7 @@ export const makeSessionEmbedsMemory = (
         const unspent = row.grantHash === null && row.linkExpiresAt > clock() && stands(row);
         return unspent || grantLive(row) ? row.input.frameOrigin : null;
       }),
-    redeem: ({ id, link }) =>
+    redeem: ({ id, link, ceiling }) =>
       Effect.sync(() => {
         const row = rows.get(id);
         if (
@@ -317,6 +368,10 @@ export const makeSessionEmbedsMemory = (
         ) {
           return null;
         }
+        const held = [...rows.values()].filter(
+          (each) => each.input.userId === row.input.userId && grantLive(each),
+        ).length;
+        if (held >= ceiling) return "ceiling" as const;
         const grant = mintSecret("meg_");
         row.grantHash = hashSecret(grant);
         return { grant, scope: scopeOfRow(row) };
@@ -341,6 +396,8 @@ export const makeSessionEmbedsMemory = (
         () =>
           [...rows.values()].filter((row) => row.input.userId === userId && grantLive(row)).length,
       ),
+    // The memory repo holds no projects: every account it knows sees every project.
+    revokeUnseen: () => Effect.void,
   };
 };
 
@@ -387,10 +444,29 @@ const scopeOf = (row: ScopeRow | undefined): EmbedScope | null =>
       };
 
 /** The minting credential still stands for its own account, and that account is active. */
+/**
+ * The account still sees the row's project as `canSeeProject` says: a member of its organization,
+ * the project not being removed, and shared or theirs. Per request, `ProjectAccess` applies the
+ * credential's own rules on top.
+ */
+const seesProject = sql<boolean>`EXISTS (SELECT 1 FROM projects p
+  JOIN organization_members m ON m.organization_id = p.organization_id
+    AND m.user_id = ${sessionEmbeds.userId}
+  WHERE p.id = ${sessionEmbeds.projectId}
+    AND p.organization_id = ${sessionEmbeds.organizationId}
+    AND p.removal_phase IS NULL
+    AND (p.visibility = 'shared' OR p.created_by_user_id = ${sessionEmbeds.userId}))`;
+
+/**
+ * A row stands while the credential that minted it does, its account is active, and that account
+ * still sees the project: the frame lookup, the trade, every request and the streams' recheck all
+ * read this one rule (docs/adr/0031).
+ */
 const stands = (now: Date) => sql<boolean>`(
   ${credentialStanding(sessionEmbeds.credential, now, sessionEmbeds.userId)}
   AND EXISTS (SELECT 1 FROM "user" u
-    WHERE u.id = ${sessionEmbeds.userId} AND u."deactivatedAt" IS NULL))`;
+    WHERE u.id = ${sessionEmbeds.userId} AND u."deactivatedAt" IS NULL)
+  AND ${seesProject})`;
 
 const grantLive = (now: Date) => sql<boolean>`(${sessionEmbeds.grantHash} IS NOT NULL
   AND ${sessionEmbeds.revokedAt} IS NULL

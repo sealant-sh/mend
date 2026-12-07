@@ -270,6 +270,7 @@ const deployment: {
 };
 
 const dependencies = Layer.mergeAll(
+  SessionEmbedsRepo.layerMemory,
   Layer.mock(ResourceArchivesRepo, {
     list: () =>
       Effect.sync(() => {

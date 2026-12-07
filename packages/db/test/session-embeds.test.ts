@@ -13,7 +13,11 @@ import {
   type NewEmbedLink,
   SessionEmbedsRepo,
 } from "../src/repos/session-embeds.ts";
+import { DevicesRepo } from "../src/repos/devices.ts";
+import { MemberRevocationsRepo } from "../src/repos/member-revocations.ts";
+import { SlackLinksRepo } from "../src/repos/slack-links.ts";
 import type { TicketCredential } from "../src/repos/upgrade-tickets.ts";
+import { UsersRepo } from "../src/repos/users.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 const postgres = postgresTestConfig();
@@ -22,12 +26,17 @@ const url = new URL(postgres.adminUrl);
 url.pathname = `/${database}`;
 const adminLayer = PgClient.layer({ url: Redacted.make(postgres.adminUrl) });
 const scratchLayer = PgClient.layer({ url: Redacted.make(url.toString()) });
-const reposLayer = SessionEmbedsRepo.layer.pipe(
-  Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))),
-);
+const reposLayer = Layer.mergeAll(
+  SessionEmbedsRepo.layer,
+  MemberRevocationsRepo.layer.pipe(
+    Layer.provide(Layer.mergeAll(UsersRepo.layer, DevicesRepo.layer, SlackLinksRepo.layer)),
+  ),
+).pipe(Layer.provideMerge(MendDB.layer.pipe(Layer.provideMerge(scratchLayer))));
 const withAdmin = <A, E>(effect: Effect.Effect<A, E, SqlClient.SqlClient>) =>
   Effect.runPromise(effect.pipe(Effect.provide(adminLayer), Effect.scoped));
-const run = <A, E>(effect: Effect.Effect<A, E, SessionEmbedsRepo | SqlClient.SqlClient>) =>
+const run = <A, E>(
+  effect: Effect.Effect<A, E, SessionEmbedsRepo | MemberRevocationsRepo | SqlClient.SqlClient>,
+) =>
   Effect.runPromise(effect.pipe(Effect.provide(reposLayer), Effect.scoped));
 let created = false;
 
@@ -76,8 +85,15 @@ const linkFor = (credential: TicketCredential, overrides: Partial<NewEmbedLink> 
     }),
   );
 
-const redeem = (id: SessionEmbedId, link: Redacted.Redacted) =>
-  Effect.flatMap(SessionEmbedsRepo, (embeds) => embeds.redeem({ id, link }));
+/** A trade under a ceiling no test reaches but the one that tests it. */
+const redeem = (id: SessionEmbedId, link: Redacted.Redacted, ceiling = 50) =>
+  Effect.flatMap(SessionEmbedsRepo, (embeds) => embeds.redeem({ id, link, ceiling })).pipe(
+    Effect.flatMap((traded) =>
+      traded === "ceiling" ? Effect.die("the account's ceiling refused the trade") : Effect.succeed(traded),
+    ),
+  );
+const tradeUnder = (id: SessionEmbedId, link: Redacted.Redacted, ceiling: number) =>
+  Effect.flatMap(SessionEmbedsRepo, (embeds) => embeds.redeem({ id, link, ceiling }));
 const resolve = (grant: Redacted.Redacted) =>
   Effect.flatMap(SessionEmbedsRepo, (embeds) => embeds.resolve(grant));
 const frameOf = (id: SessionEmbedId) =>
@@ -109,10 +125,13 @@ describe.skipIf(postgres.skip)("session embeds in Postgres", () => {
         );
         yield* client`INSERT INTO "user" ("id", "name", "email", "createdAt") VALUES
           ('alice', 'Alice', 'alice@example.com', now()),
-          ('bob', 'Bob', 'bob@example.com', now())`;
-        yield* client`INSERT INTO organizations (id, name) VALUES ('org-a', 'A')`;
+          ('bob', 'Bob', 'bob@example.com', now()),
+          ('carol', 'Carol', 'carol@example.com', now()),
+          ('dave', 'Dave', 'dave@example.com', now())`;
+        yield* client`INSERT INTO organizations (id, name) VALUES ('org-a', 'A'), ('org-b', 'B')`;
         yield* client`INSERT INTO organization_members (organization_id, user_id, role)
-          VALUES ('org-a', 'alice', 'owner'), ('org-a', 'bob', 'member')`;
+          VALUES ('org-a', 'alice', 'owner'), ('org-a', 'bob', 'member'),
+            ('org-a', 'carol', 'member'), ('org-b', 'carol', 'owner'), ('org-a', 'dave', 'member')`;
         yield* client`INSERT INTO projects (id, name, store_path, default_branch, organization_id,
             visibility, created_by_user_id)
           VALUES ('p-1', 'p-1', '/store/p-1', 'main', 'org-a', 'shared', 'alice')`;
@@ -307,6 +326,8 @@ describe.skipIf(postgres.skip)("session embeds in Postgres", () => {
         const client = yield* SqlClient.SqlClient;
         yield* client`INSERT INTO "user" ("id", "name", "email", "createdAt")
           VALUES ('erin', 'Erin', 'erin@example.com', now())`;
+        yield* client`INSERT INTO organization_members (organization_id, user_id, role)
+          VALUES ('org-a', 'erin', 'member')`;
         const device = yield* pairDevice("erin");
         const revokedFirst = yield* linkFor(device.credential, { userId: "erin" });
         const live = yield* linkFor(device.credential, { userId: "erin" });
@@ -352,5 +373,98 @@ describe.skipIf(postgres.skip)("session embeds in Postgres", () => {
       }),
     );
     expect(refused).toEqual([true, true, true, true, true, true]);
+  });
+
+  // Finding 6: losing sight of the project ends the row at the frame lookup, the trade and every
+  // request, and turning private ends it for good.
+  it("ends with its account's sight of the project, and for good once the project turns private", async () => {
+    const seen = await run(
+      Effect.gen(function* () {
+        const client = yield* SqlClient.SqlClient;
+        const embeds = yield* SessionEmbedsRepo;
+        const { credential } = yield* signIn("dave");
+        const traded = yield* linkFor(credential, { userId: "dave" });
+        const redeemed = yield* redeem(traded.id, traded.link);
+        if (redeemed === null) return yield* Effect.die("the link did not redeem");
+        const unspent = yield* linkFor(credential, { userId: "dave" });
+        const before = {
+          frame: yield* frameOf(traded.id),
+          resolves: (yield* resolve(redeemed.grant)) !== null,
+        };
+        yield* client`UPDATE projects SET visibility = 'private' WHERE id = 'p-1'`;
+        const hidden = {
+          frame: yield* frameOf(traded.id),
+          unspentFrame: yield* frameOf(unspent.id),
+          resolves: (yield* resolve(redeemed.grant)) !== null,
+          standing: yield* embeds.standing([traded.id]),
+        };
+        yield* embeds.revokeUnseen(ProjectId.make("p-1"));
+        yield* client`UPDATE projects SET visibility = 'shared' WHERE id = 'p-1'`;
+        const after = {
+          frame: yield* frameOf(traded.id),
+          resolves: (yield* resolve(redeemed.grant)) !== null,
+          trade: yield* redeem(unspent.id, unspent.link),
+        };
+        return { before, hidden, after };
+      }),
+    );
+    expect(seen).toEqual({
+      before: { frame: FRAME, resolves: true },
+      hidden: { frame: null, unspentFrame: null, resolves: false, standing: [false] },
+      after: { frame: null, resolves: false, trade: null },
+    });
+  });
+
+  it("ends for good when its account leaves the organization, and a return revives none", async () => {
+    const seen = await run(
+      Effect.gen(function* () {
+        const client = yield* SqlClient.SqlClient;
+        const { credential } = yield* signIn("carol");
+        const traded = yield* linkFor(credential, { userId: "carol" });
+        const redeemed = yield* redeem(traded.id, traded.link);
+        if (redeemed === null) return yield* Effect.die("the link did not redeem");
+        yield* (yield* MemberRevocationsRepo).beginRemoval({
+          organizationId: OrganizationId.make("org-a"),
+          userId: "carol",
+          actorUserId: "alice",
+          revocationLeaseMs: 60_000,
+        });
+        const gone = (yield* resolve(redeemed.grant)) !== null;
+        yield* client`INSERT INTO organization_members (organization_id, user_id, role)
+          VALUES ('org-a', 'carol', 'member')`;
+        return {
+          gone,
+          back: (yield* resolve(redeemed.grant)) !== null,
+          frame: yield* frameOf(traded.id),
+        };
+      }),
+    );
+    expect(seen).toEqual({ gone: false, back: false, frame: null });
+  });
+
+  // Finding 12: the ceiling holds at the trade, so links minted near it never add up past it.
+  it("never trades past the account's ceiling, however many links it minted or how they race", async () => {
+    const seen = await run(
+      Effect.gen(function* () {
+        const client = yield* SqlClient.SqlClient;
+        yield* client`UPDATE session_embeds SET revoked_at = now() WHERE user_id = 'alice'`;
+        const { credential } = yield* signIn("alice");
+        const links = yield* Effect.forEach([1, 2, 3, 4, 5, 6], () => linkFor(credential));
+        const traded = yield* Effect.forEach(links, (link) => tradeUnder(link.id, link.link, 2), {
+          concurrency: "unbounded",
+        });
+        const refused = links.filter((_link, index) => traded[index] === "ceiling");
+        return {
+          grants: traded.filter((each) => each !== null && each !== "ceiling").length,
+          ceilings: refused.length,
+          // A link the ceiling refused stays unspent: it trades once a grant ends.
+          stillLive: (yield* Effect.forEach(refused, (link) => frameOf(link.id))).every(
+            (origin) => origin === FRAME,
+          ),
+          live: yield* (yield* SessionEmbedsRepo).liveGrants("alice"),
+        };
+      }),
+    );
+    expect(seen).toEqual({ grants: 2, ceilings: 4, stillLive: true, live: 2 });
   });
 });

@@ -12,6 +12,7 @@ import {
   deviceTokens,
   nodeRevocations,
   projects,
+  sessionEmbeds,
 } from "../schema/workbench.ts";
 import { cancelOpenTurnRows } from "./agent-conversation.ts";
 import { disableOwnerSharedControl } from "./agent-sessions.ts";
@@ -135,6 +136,19 @@ export class MemberRevocationsRepo extends Context.Service<
                   )
                   .pipe(Effect.orDie);
               }
+              // Their embed grants and unspent links for this organization end with it, for good:
+              // being added back never revives one (docs/adr/0031).
+              yield* tx
+                .update(sessionEmbeds)
+                .set({ revokedAt: requestedAt })
+                .where(
+                  and(
+                    eq(sessionEmbeds.userId, input.userId),
+                    eq(sessionEmbeds.organizationId, input.organizationId),
+                    isNull(sessionEmbeds.revokedAt),
+                  ),
+                )
+                .pipe(Effect.orDie);
               yield* deleteImportedConversationsOf(tx, input.userId, input.organizationId).pipe(
                 Effect.orDie,
               );

@@ -29,6 +29,7 @@ import {
   OrganizationInvitationsRepo,
   ProjectsRepo,
   type OrganizationMembership,
+  SessionEmbedsRepo,
 } from "@mend/db";
 import {
   AUDIT_PAGE_MAX,
@@ -425,6 +426,8 @@ export const OrganizationHandlers = HttpApiBuilder.group(MendApi, "organization"
           data: { fromUserId: creator },
         });
         yield* (yield* MaintenanceActions).reconcileHotSessions(params.id);
+        // A private project's embeds end with its old hands, for good (docs/adr/0031).
+        yield* (yield* SessionEmbedsRepo).revokeUnseen(params.id).pipe(Effect.orDie);
         return taken;
       }),
     )
