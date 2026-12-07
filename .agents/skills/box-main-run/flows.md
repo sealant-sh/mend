@@ -3136,7 +3136,7 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   the first and `… --approvals bypass` last during the second. The Mend tab, on this thread only,
   frames the session's page and **Open in Mend** opens `<copy>/sessions/<id>`; the plugin's Agent
   setting offers Mend's default, Claude Code, Codex and Antigravity only. Until SLNT-1596 merges,
-  the tab reads "Mend did not answer: mend embed failed (exit 2). Is the mend CLI up to date?", with
+  the tab reads "Mend did not answer: mend embed failed (exit N). Is the mend CLI up to date?", with
   nothing the CLI printed; that is expected and not a failure.
 - **Mode:** `agent`
 - **Box-only:** `real-agent-turn`
