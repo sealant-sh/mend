@@ -514,7 +514,7 @@ export const sealantLaunchLayer = (
      * Holds a PTY's close until it completes (a process that ends, and is seen ending, while the
      * platform still answers its close).
      */
-    readonly aroundClose?: (ptyId: string) => Effect.Effect<void>;
+    readonly aroundClose?: (ptyId: string) => Effect.Effect<void, SealantPlatformError>;
     /** Every flush's kind, in order (`suspend` · `final`). */
     readonly flushKinds?: CaptureFlushKind[];
     /**
@@ -685,9 +685,6 @@ export const sealantLaunchLayer = (
       signal: async () => undefined,
       status: async () => ptyStates?.get(pty.id) ?? { status: "running", outputHighWater: 0n },
       close: async () => {
-        if (captureOps?.aroundClose !== undefined) {
-          await Effect.runPromise(captureOps.aroundClose(pty.id));
-        }
         captureOps?.closed?.push(argvOfPty.get(pty.id) ?? []);
       },
       attach: async () => new Promise(() => undefined),
@@ -854,7 +851,10 @@ export const sealantLaunchLayer = (
       ),
     writeSession: (_workspaceId, id, data) =>
       Effect.promise(() => (ptys.get(id) ?? initialPty).send(data)),
-    closeSession: (_workspaceId, id) => Effect.promise(() => (ptys.get(id) ?? initialPty).close()),
+    closeSession: (_workspaceId, id) =>
+      (captureOps?.aroundClose?.(id) ?? Effect.void).pipe(
+        Effect.andThen(Effect.promise(() => (ptys.get(id) ?? initialPty).close())),
+      ),
     waitRun: () => captureOps?.waitRun?.() ?? Effect.die("not in test"),
     openSession: (_workspaceId, argv, options) =>
       (captureOps?.aroundOpen?.(argv, options) ?? Effect.void).pipe(

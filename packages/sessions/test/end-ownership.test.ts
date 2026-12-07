@@ -187,4 +187,158 @@ describe("end ownership", () => {
       });
     },
   );
+
+  it("stopping holds the process's end against watchers and continuations until the stop finishes", async () => {
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const { ownership } = counted();
+        const inStop = yield* Deferred.make<void>();
+        const releaseStop = yield* Deferred.make<void>();
+        const stopFiber = yield* ownership
+          .stopping("p-1", (authority) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(inStop, undefined);
+              yield* Deferred.await(releaseStop);
+              return {
+                ownGrant: ownership.grant("p-1", authority),
+                otherStop: ownership.grant("p-1", { kind: "stop" }),
+                pins: ownership.pinsLiveness("p-1"),
+              };
+            }),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(inStop);
+        const watcher = yield* ownership.observe("p-1", () => Effect.succeed("exited"));
+        const waiting = yield* ownership.released("p-1").pipe(Effect.forkChild);
+        const continuing = yield* ownership.continueFrom([agent], [], () =>
+          Effect.succeed("switched"),
+        );
+        yield* Effect.yieldNow;
+        const wokeEarly = waiting.pollUnsafe() !== undefined;
+        yield* Deferred.succeed(releaseStop, undefined);
+        const stopped = yield* Fiber.join(stopFiber);
+        yield* Fiber.join(waiting);
+        const after = yield* ownership.observe("p-1", () => Effect.succeed("after"));
+        return {
+          watcher,
+          continuingKind: continuing.kind,
+          wokeEarly,
+          stopped,
+          after,
+        };
+      }),
+    );
+    expect(outcome).toEqual({
+      watcher: { kind: "held", by: "stopping" },
+      continuingKind: "ending",
+      wokeEarly: false,
+      stopped: { ownGrant: "granted", otherStop: "refused", pins: false },
+      after: { kind: "observed", value: "after" },
+    });
+  });
+
+  it("stopping stops an active continuation at once and keeps ownership if the continuation releases mid-stop", async () => {
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const { ownership, held } = counted();
+        const continuationEntered = yield* Deferred.make<void>();
+        const continuationRelease = yield* Deferred.make<void>();
+        const stopEntered = yield* Deferred.make<void>();
+        const stopRelease = yield* Deferred.make<void>();
+
+        const contFiber = yield* ownership
+          .continueFrom([agent], [], (continuation) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(continuationEntered, undefined);
+              yield* Deferred.await(continuationRelease);
+              return ownership.grant("p-1", continuation);
+            }),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(continuationEntered);
+
+        const stopFiber = yield* ownership
+          .stopping("p-1", (authority) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(stopEntered, undefined);
+              yield* Deferred.await(stopRelease);
+              return ownership.grant("p-1", authority);
+            }),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(stopEntered);
+
+        // Release the continuation while the Stop is still running: it must not clear the Stop's claim.
+        const heldDuringStop = held("w-1");
+        yield* Deferred.succeed(continuationRelease, undefined);
+        const contResult = yield* Fiber.join(contFiber);
+        const watcherAfterContRelease = yield* ownership.observe("p-1", () =>
+          Effect.succeed("clobbered"),
+        );
+
+        yield* Deferred.succeed(stopRelease, undefined);
+        const stopGrant = yield* Fiber.join(stopFiber);
+        return { heldDuringStop, contResult, watcherAfterContRelease, stopGrant };
+      }),
+    );
+    expect(outcome).toEqual({
+      heldDuringStop: 0,
+      contResult: { kind: "continued", value: "refused" },
+      watcherAfterContRelease: { kind: "held", by: "stopping" },
+      stopGrant: "granted",
+    });
+  });
+
+  it("two concurrent stops serialize cleanly and never overwrite an active observer", async () => {
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const { ownership } = counted();
+        const order: Array<string> = [];
+        const firstEntered = yield* Deferred.make<void>();
+        const firstRelease = yield* Deferred.make<void>();
+
+        const first = yield* ownership
+          .stopping("p-1", (authority) =>
+            Effect.gen(function* () {
+              order.push("first-start");
+              yield* Deferred.succeed(firstEntered, undefined);
+              yield* Deferred.await(firstRelease);
+              const grant = ownership.grant("p-1", authority);
+              order.push("first-end");
+              return grant;
+            }),
+          )
+          .pipe(Effect.forkChild);
+        yield* Deferred.await(firstEntered);
+
+        const second = yield* ownership
+          .stopping("p-1", (authority) =>
+            Effect.sync(() => {
+              order.push("second");
+              return ownership.grant("p-1", authority);
+            }),
+          )
+          .pipe(Effect.forkChild);
+        yield* Effect.yieldNow;
+        const secondRanEarly = order.includes("second");
+        yield* Deferred.succeed(firstRelease, undefined);
+        const [g1, g2] = yield* Effect.all([Fiber.join(first), Fiber.join(second)]);
+
+        // When an observer already owns the end, stopping never records over it.
+        const overObserver = yield* ownership.observe("p-2", () =>
+          ownership.stopping("p-2", (authority) =>
+            Effect.sync(() => ownership.grant("p-2", authority)),
+          ),
+        );
+        return { order, secondRanEarly, g1, g2, overObserver };
+      }),
+    );
+    expect(outcome).toEqual({
+      order: ["first-start", "first-end", "second"],
+      secondRanEarly: false,
+      g1: "granted",
+      g2: "granted",
+      overObserver: { kind: "observed", value: "refused" },
+    });
+  });
 });
