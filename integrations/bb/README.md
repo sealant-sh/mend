@@ -41,10 +41,12 @@ conversation):
 bb plugin config mend set harness codex
 ```
 
-These are the agents Mend runs as a conversation (`CONVERSATION_HARNESSES` in `@mend/domain`). bb
-installs the plugin with npm, which cannot take that workspace package, so `src/declaration.ts`
-writes the list out and `test/harnesses.test.ts` fails when it differs from Mend's. Once
-`mend acp harnesses --json` (mend#2112) is on `main`, the setting should read its choices from it.
+These are the agents Mend runs as a conversation (`CONVERSATION_HARNESSES` in `@mend/domain`, which
+`mend acp harnesses --json` prints). bb installs the plugin with npm, which cannot take that
+workspace package, and bb fixes a select setting's options when the plugin loads on bb's server,
+which need not be the machine whose `mend` runs the thread; so `src/declaration.ts` writes the list
+out and `test/harnesses.test.ts` fails when it differs from Mend's. A `mend` that lacks a picked
+harness refuses it at once (`mend acp --with`).
 
 ## How it works
 

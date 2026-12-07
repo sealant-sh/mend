@@ -141,8 +141,8 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 6. `start-session.boat-live`, `attach-resume.attach-detach`, `attach-resume.terminal-and-web`,
    `session-shell.live-shell`, `git-access.workspace-push`, `shared-control.refuse-script`,
    `services.cli-run`, `capture-and-save.live-stop`
-7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`, `bb-plugin.real-bb`,
-   `now-and-sessions.inbox-settle`, `now-and-sessions.cli-lists`
+7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`,
+   `bb-plugin.real-bb`, `now-and-sessions.inbox-settle`, `now-and-sessions.cli-lists`
 8. Reads of a person's and a project's setup, in any order: `sign-in.fresh-browser`,
    `pairing-devices.mint-read`, `git-access.read`, `workspace-ssh.status`, `dotfiles.read`,
    `secret-files.cli-roundtrip`, `git-author.roundtrip`, `skills.read`,
