@@ -351,7 +351,7 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                 blocked={sendBlocked(composer)}
                 submitLabel={composer.starting ? "Starting…" : "Start session"}
                 model={
-                  <div className="flex min-w-0 items-center gap-0.5">
+                  <div className="flex min-w-0 flex-1 flex-wrap items-center gap-0.5">
                     <Popover open={open === "project"} onOpenChange={toggle("project")}>
                       <PopoverTrigger
                         render={
@@ -426,8 +426,14 @@ function DesktopComposer({ composer }: { readonly composer: Composer }) {
                       <Popover open={open === "compute"} onOpenChange={toggle("compute")}>
                         <PopoverTrigger
                           render={
-                            <PromptInputModel aria-label={`Compute: ${composer.computeLabel}`}>
-                              <LaptopIcon aria-hidden className="size-4 text-muted-foreground" />
+                            <PromptInputModel
+                              aria-label={`Compute: ${composer.computeLabel}`}
+                              className="min-w-0 max-w-44 shrink"
+                            >
+                              <LaptopIcon
+                                aria-hidden
+                                className="size-4 shrink-0 text-muted-foreground"
+                              />
                               <span className="truncate">{composer.computeLabel}</span>
                             </PromptInputModel>
                           }
