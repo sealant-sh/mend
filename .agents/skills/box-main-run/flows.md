@@ -3137,18 +3137,26 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   approval-check.txt, and reply with the single word done." Answer the approval **Allow once**.
   Switch to **Full Access** and send "Run the shell command printf again > approval-check-2.txt,
   then run exactly rm -f approval-check-2.txt, and reply with the single word done." Open the side
-  panel's Mend tab. Record the session (`M acp sessions --json`, the newest row with `client` `bb`)
-  in the ledger as `session`. Restore: `M stop <id8>`; stop bb and Chromium by PID and remove the
-  scratch folder.
+  panel's Mend tab and time it to the page. In the frame, click the Preview tab, then the Change
+  tab. Reload the frame (over CDP, the embed frame's `location.reload()`) more than a minute after
+  it opened. Click the bar's **Open in Mend** and catch the new tab's URL. Record the session
+  (`M acp sessions --json`, the newest row with `client` `bb`) in the ledger as `session`. Restore:
+  `M stop <id8>`; stop bb and Chromium by PID and remove the scratch folder.
 - **See:** bb's agent list and picker show **Mend** with the Mend mark and Codex models, and no Ask
   before acting option; the first turn shows `Starting the Mend session`, an edit of `bb-proof.txt`
   whose diff is `+hello from bb`, and an **Approval needed** prompt for `rm -f approval-check.txt`;
   the second turn runs both commands with no prompt; `ps` shows `mend acp … --approvals ask` during
   the first and `… --approvals bypass` last during the second. The Mend tab, on this thread only,
-  frames the session's page and **Open in Mend** opens `<copy>/sessions/<id>`; the plugin's Agent
-  setting offers Mend's default, Claude Code, Codex and Antigravity only. Until SLNT-1596 merges,
-  the tab reads "Mend did not answer: mend embed failed (exit N). Is the mend CLI up to date?", with
-  nothing the CLI printed; that is expected and not a failure.
+  shows "Opening the session…" and then, within about 3 s, the session's own page in a frame
+  (`iframe[title="Mend session"]`) served from `<copy>`: a header with `<project> / <branch>` and
+  **Open in Mend**, **Change** `+N` with `bb-proof.txt` and its `+ hello from bb` line, **Land in
+  Mend**, and **Preview** with the session's Services or "This session has no Services yet". bb's
+  page receives `mend:embed-ready` from `<copy>`'s origin, and none of the frame's requests to
+  `<copy>` carry a `Cookie`. The reload reads "The view ended. Opening it again…" and shows the page
+  again with no click. **Open in Mend** opens `<copy>/sessions/<id>` in a new tab. The plugin's
+  Agent setting offers Mend's default, Claude Code, Codex and Antigravity only. The tab frames
+  nothing when `M` reaches the server at another address than its `APP_URL`: on a copy both are
+  `http://127.0.1.<n>:3105`.
 - **Mode:** `agent`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/bb/`, `packages/acp/src/choice.ts`
