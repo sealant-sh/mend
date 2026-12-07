@@ -4,7 +4,6 @@ import { AgentRequestId, type AgentTurnId, type SessionId } from "@mend/domain";
 import {
   type AgentItem,
   type AgentRequest,
-  type ConversationTurn,
   type HarnessModelCatalog,
   MessageInput,
 } from "@mend/domain/workbench";
@@ -475,7 +474,7 @@ export const makeBridge = (
     const sendTurn = (session: Attached, prompt: Active, text: string) =>
       Effect.gen(function* () {
         const selection = selectionOf(session.harness, choice);
-        const result = yield* mend.sendMessage(
+        const turn = yield* mend.sendTurn(
           session.sessionId,
           new SendSessionMessageRequest({
             input: MessageInput.make(text),
@@ -485,11 +484,9 @@ export const makeBridge = (
             ...(selection === null ? {} : { selection }),
           }),
         );
-        if (result._tag !== "Turn")
-          return yield* new RpcFailure({ code: RpcCode.internalError, message: result.explanation });
-        prompt.turnId = result.turn.id;
-        view.ownTurn(result.turn.id);
-        return result.turn.id;
+        prompt.turnId = turn.id;
+        view.ownTurn(turn.id);
+        return turn.id;
       });
 
     /** The first prompt: the folder handed off, held, the agent started, then the turn. */
@@ -507,13 +504,13 @@ export const makeBridge = (
         const where = yield* folder.projectOf(cwd);
         const handed = yield* folder.handOff(where, init.harness).pipe(Effect.uninterruptible);
         const session: Attached = {
-          sessionId: handed.received.session.id,
-          worktreeId: handed.received.worktree.id,
+          sessionId: handed.sessionId,
+          worktreeId: handed.worktreeId,
           harness: init.harness,
         };
         yield* attachTo(session, "started");
         yield* startStep(
-          `${handed.received.replayed ? "Already handed off" : "Handed off"} as ${handed.received.worktree.name} into ${where.project.name} · your checkout is unchanged`,
+          `${handed.replayed ? "Already handed off" : "Handed off"} as ${handed.worktreeName} into ${where.project.name} · your checkout is unchanged`,
         );
         yield* mend
           .launchConversation(session.sessionId, {
@@ -540,7 +537,7 @@ export const makeBridge = (
         Effect.gen(function* () {
           const heard = yield* PubSub.subscribe(nudges);
           for (;;) {
-            const turns: ReadonlyArray<ConversationTurn> = yield* mend.turns(session.sessionId);
+            const turns = yield* mend.turns(session.sessionId);
             const turn = turns.find((candidate) => candidate.id === turnId);
             if (turn !== undefined && turn.status !== "queued")
               yield* closeStartTool(prompt, "completed", "The agent is working on your prompt");

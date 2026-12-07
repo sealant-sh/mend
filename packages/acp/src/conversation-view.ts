@@ -1,6 +1,8 @@
 import { buildAgentConversation } from "@mend/agent-conversation";
 import { applyItemDelta } from "@mend/api-contracts/conversation-events";
-import type { AgentItem, ConversationTurn } from "@mend/domain/workbench";
+import type { AgentItem } from "@mend/domain/workbench";
+
+import type { TurnFacts } from "./mend-api.ts";
 
 import type { SessionUpdate } from "./protocol.ts";
 import { itemView, type Sent, updatesFor, type ViewContext } from "./updates.ts";
@@ -27,12 +29,12 @@ export interface ConversationView {
   /** Whether a turn's words are accounted for: sent, or the tool's own. */
   readonly knowsTurn: (turnId: string) => boolean;
   /** Turns not yet accounted for, as user messages in turn order. */
-  readonly turns: (turns: ReadonlyArray<ConversationTurn>, emit: boolean) => ReadonlyArray<SessionUpdate>;
+  readonly turns: (turns: ReadonlyArray<TurnFacts>, emit: boolean) => ReadonlyArray<SessionUpdate>;
   readonly item: (item: AgentItem, emit: boolean) => ReadonlyArray<SessionUpdate>;
   readonly delta: (delta: ItemDelta) => ReadonlyArray<SessionUpdate>;
   /** Everything Mend holds, in conversation order: by turn, then by when each item began. */
   readonly replay: (
-    conversation: { readonly turns: ReadonlyArray<ConversationTurn>; readonly items: ReadonlyArray<AgentItem> },
+    conversation: { readonly turns: ReadonlyArray<TurnFacts>; readonly items: ReadonlyArray<AgentItem> },
     emit: boolean,
   ) => ReadonlyArray<SessionUpdate>;
   /** The tool call id of the item the harness calls `providerItemId`, when this view holds it. */
@@ -86,7 +88,7 @@ export const makeConversationView = (context: ViewContext): ConversationView => 
   };
 
   const turns = (
-    list: ReadonlyArray<ConversationTurn>,
+    list: ReadonlyArray<TurnFacts>,
     emit: boolean,
   ): ReadonlyArray<SessionUpdate> =>
     list

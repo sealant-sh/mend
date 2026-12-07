@@ -36,6 +36,8 @@ const make: Effect.Effect<AcpWire["Service"], never, Stdio | Scope.Scope> = Effe
     const lines = yield* Queue.unbounded<string, Cause.Done>();
     const pending = new Map<string, Deferred.Deferred<unknown, AcpPeerError>>();
     let nextId = 0;
+    // Set once stdin closed: nothing will answer a request asked after it.
+    let closed = false;
 
     const writer = yield* Stream.fromQueue(lines).pipe(
       Stream.run(stdio.stdout()),
@@ -63,6 +65,8 @@ const make: Effect.Effect<AcpWire["Service"], never, Stdio | Scope.Scope> = Effe
     const notify = (method: string, params: unknown) => send({ method, params });
 
     const request = Effect.fn("AcpWire.request")(function* (method: string, params: unknown) {
+      if (closed)
+        return yield* new AcpPeerError({ method, reason: "gone", message: "stdin closed" });
       nextId += 1;
       const id = `mend-${nextId}`;
       const answer = yield* Deferred.make<unknown, AcpPeerError>();
@@ -87,8 +91,9 @@ const make: Effect.Effect<AcpWire["Service"], never, Stdio | Scope.Scope> = Effe
             );
       }).pipe(Effect.asVoid);
 
-    const goneAll = Effect.suspend(() =>
-      Effect.forEach(
+    const goneAll = Effect.suspend(() => {
+      closed = true;
+      return Effect.forEach(
         [...pending.values()],
         (waiting) =>
           Deferred.fail(
@@ -96,8 +101,8 @@ const make: Effect.Effect<AcpWire["Service"], never, Stdio | Scope.Scope> = Effe
             new AcpPeerError({ method: "request", reason: "gone", message: "stdin closed" }),
           ),
         { discard: true },
-      ),
-    );
+      );
+    });
 
     const inbound: Stream.Stream<Inbound> = Stream.suspend(() => {
       const decoder = createNdjsonDecoder();

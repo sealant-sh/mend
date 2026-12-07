@@ -57,6 +57,43 @@ export class MendUnreachable extends Schema.TaggedError<MendUnreachable>()("Mend
 
 export type MendError = MendAuthRequired | MendRefused | MendUnreachable;
 
+/** What `mend acp` reads of an adopted project. */
+export type ProjectFacts = Pick<Project, "id" | "name" | "originUrl" | "defaultBranch">;
+
+/** What `mend acp` reads of a session. */
+export interface SessionFacts {
+  readonly id: SessionId;
+  readonly worktreeId: string | null;
+  readonly harness: string;
+  readonly mode: "conversation" | "terminal" | null;
+  readonly label: string | null;
+  readonly updatedAt: Date;
+}
+
+/** What a handoff made. */
+export interface HandoffFacts {
+  readonly sessionId: SessionId;
+  readonly worktreeId: string | null;
+  readonly worktreeName: string;
+  /** The same snapshot arrived before; this is the session it made then. */
+  readonly replayed: boolean;
+}
+
+/** What `mend acp` reads of a turn. */
+export type TurnFacts = Pick<
+  ConversationTurn,
+  "id" | "ordinal" | "origin" | "input" | "status" | "error" | "createdAt"
+>;
+
+const sessionFactsOf = (session: Session): SessionFacts => ({
+  id: session.id,
+  worktreeId: session.worktreeId,
+  harness: session.harness,
+  mode: session.mode ?? null,
+  label: session.label,
+  updatedAt: session.updatedAt,
+});
+
 /** What a launch in conversation mode takes beside the session: no prompt, see `Bridges`. */
 export interface ConversationLaunch {
   readonly model: string | null;
@@ -74,26 +111,29 @@ export interface MendApiShape {
   readonly reloadLogin: Effect.Effect<void, MendAuthRequired>;
   /** The page of one session in Mend's web app, for a link in the tool. */
   readonly sessionUrl: (sessionId: SessionId) => Effect.Effect<string, MendAuthRequired>;
-  readonly projects: Effect.Effect<ReadonlyArray<Project>, MendError>;
-  readonly projectSessions: (projectId: ProjectId) => Effect.Effect<ReadonlyArray<Session>, MendError>;
+  readonly projects: Effect.Effect<ReadonlyArray<ProjectFacts>, MendError>;
+  readonly projectSessions: (
+    projectId: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<SessionFacts>, MendError>;
   readonly handoffTerms: (projectId: ProjectId) => Effect.Effect<HandoffTerms, MendError>;
   /** Hand a checkout's bundle off into a new session held with no agent. */
   readonly handOff: (
     projectId: ProjectId,
     harness: string,
     bundle: Uint8Array,
-  ) => Effect.Effect<HandoffReceived, MendError>;
+  ) => Effect.Effect<HandoffFacts, MendError>;
   readonly launchConversation: (
     sessionId: SessionId,
     launch: ConversationLaunch,
-  ) => Effect.Effect<Session, MendError>;
-  readonly session: (sessionId: SessionId) => Effect.Effect<Session, MendError>;
-  readonly sendMessage: (
+  ) => Effect.Effect<void, MendError>;
+  readonly session: (sessionId: SessionId) => Effect.Effect<SessionFacts, MendError>;
+  /** Send a turn; a message Mend took as a steer instead is refused. */
+  readonly sendTurn: (
     sessionId: SessionId,
     message: SendSessionMessageRequest,
-  ) => Effect.Effect<SessionMessageResult, MendError>;
+  ) => Effect.Effect<TurnFacts, MendError>;
   readonly interruptTurn: (turnId: AgentTurnId) => Effect.Effect<void, MendError>;
-  readonly turns: (sessionId: SessionId) => Effect.Effect<ReadonlyArray<ConversationTurn>, MendError>;
+  readonly turns: (sessionId: SessionId) => Effect.Effect<ReadonlyArray<TurnFacts>, MendError>;
   /** One page of the item change feed after `after` (`seq`), at most `limit` items. */
   readonly items: (
     sessionId: SessionId,
@@ -265,7 +305,7 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
     projectSessions: (projectId) =>
       call("project detail", (client) =>
         client.projects.detail({ params: { id: projectId }, query: {} }),
-      ).pipe(Effect.map((detail) => detail.sessions)),
+      ).pipe(Effect.map((detail) => detail.sessions.map(sessionFactsOf))),
     handoffTerms: (projectId) =>
       call("handoff terms", (client) => client.handoffs.terms({ params: { id: projectId } })),
     handOff: (projectId, harness, bundle) =>
@@ -275,6 +315,15 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
           query: { harness, hold: "true" },
           payload: bundle,
         }),
+      ).pipe(
+        Effect.map(
+          (received: HandoffReceived): HandoffFacts => ({
+            sessionId: received.session.id,
+            worktreeId: received.worktree.id,
+            worktreeName: received.worktree.name,
+            replayed: received.replayed,
+          }),
+        ),
       ),
     launchConversation: (sessionId, launch) =>
       call("launch", (client) =>
@@ -287,14 +336,22 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
             ...(launch.permissionMode === undefined ? {} : { permissionMode: launch.permissionMode }),
           }),
         }),
-      ),
+      ).pipe(Effect.asVoid),
     session: (sessionId) =>
       call("session", (client) =>
         client.sessions.detail({ params: { id: sessionId }, query: { resources: "omit" } }),
-      ).pipe(Effect.map((detail) => detail.session)),
-    sendMessage: (sessionId, message) =>
+      ).pipe(Effect.map((detail) => sessionFactsOf(detail.session))),
+    sendTurn: (sessionId, message) =>
       call("message", (client) =>
         client.sessions.sendMessage({ params: { id: sessionId }, payload: message }),
+      ).pipe(
+        Effect.flatMap((result: SessionMessageResult) =>
+          result._tag === "Turn"
+            ? Effect.succeed(result.turn)
+            : Effect.fail(
+                new MendRefused({ operation: "message", tag: "Steer", message: result.explanation }),
+              ),
+        ),
       ),
     interruptTurn: (turnId) =>
       call("interrupt", (client) => client.sessions.interruptTurn({ params: { id: turnId } })),

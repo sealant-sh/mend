@@ -1,10 +1,7 @@
 import * as fs from "node:fs";
 import * as os from "node:os";
 
-import type { HandoffReceived } from "@mend/api-contracts";
-import type { Project } from "@mend/domain/workbench";
 import {
-  type CaptureSummary,
   type CapturedCheckout,
   captureCheckout,
   checkoutOf,
@@ -16,7 +13,7 @@ import { checkoutProjectOf } from "@mend/local-git/project-match";
 import { Clock, Context, Effect, Layer, Schema } from "effect";
 import type { HttpClient } from "effect/http";
 
-import { MendApi, type MendError } from "./mend-api.ts";
+import { type HandoffFacts, MendApi, type MendError, type ProjectFacts } from "./mend-api.ts";
 import { type AcpLogin, AcpSettings } from "./settings.ts";
 
 /** A folder Mend cannot start a session from, with the command that fixes it. */
@@ -27,13 +24,7 @@ export class FolderRefused extends Schema.TaggedError<FolderRefused>()("FolderRe
 /** A checkout and the adopted project it hands off into. */
 export interface FolderProject {
   readonly checkout: LocalCheckout;
-  readonly project: Project;
-}
-
-/** What a handoff made, and what it carried. */
-export interface HandedOff {
-  readonly received: HandoffReceived;
-  readonly summary: CaptureSummary;
+  readonly project: ProjectFacts;
 }
 
 const refuse = (message: string) => new FolderRefused({ message });
@@ -95,10 +86,7 @@ const make: Effect.Effect<FolderHandoff["Service"], never, AcpSettings | MendApi
             const packed = capture.pack();
             return packed._tag === "packed"
               ? Effect.try({
-                  try: () => ({
-                    summary: capture.summary,
-                    bundle: new Uint8Array(fs.readFileSync(packed.bundlePath)),
-                  }),
+                  try: () => new Uint8Array(fs.readFileSync(packed.bundlePath)),
                   catch: () => refuse("The handoff bundle could not be read back"),
                 })
               : Effect.fail(
@@ -116,13 +104,12 @@ const make: Effect.Effect<FolderHandoff["Service"], never, AcpSettings | MendApi
       if (scratch !== null) return yield* refuse(scratch);
       const terms = yield* mend.handoffTerms(folder.project.id);
       const cutAt = new Date(yield* Clock.currentTimeMillis);
-      const { summary, bundle } = yield* bundleOf(folder, terms.fileBytes, cutAt);
+      const bundle = yield* bundleOf(folder, terms.fileBytes, cutAt);
       if (bundle.byteLength > terms.bundleBytes)
         return yield* refuse(
           `The folder's handoff is ${sizeOf(bundle.byteLength)}, over this server's ${sizeOf(terms.bundleBytes)} limit (MEND_BUDGET_BUNDLE_BYTES) · nothing was created`,
         );
-      const received = yield* mend.handOff(folder.project.id, harness, bundle);
-      return { received, summary };
+      return yield* mend.handOff(folder.project.id, harness, bundle);
     });
 
     return FolderHandoff.of({ projectOf, handOff });
@@ -141,7 +128,7 @@ export class FolderHandoff extends Context.Service<
     readonly handOff: (
       folder: FolderProject,
       harness: string,
-    ) => Effect.Effect<HandedOff, FolderRefused | MendError>;
+    ) => Effect.Effect<HandoffFacts, FolderRefused | MendError>;
   }
 >()("@mend/acp/FolderHandoff") {
   static readonly layerNoDeps: Layer.Layer<FolderHandoff, never, AcpSettings | MendApi> =
