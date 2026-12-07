@@ -25,6 +25,7 @@ import {
   ConversationItemsRepo,
   HarnessModelsRepo,
   FollowUpsRepo,
+  ReviewCommentsRepo,
 } from "@mend/db";
 import {
   isAgentProcessKind,
@@ -34,12 +35,15 @@ import {
   sessionTitleFrom,
   resolveLaunchOptions,
   runsInTerminal,
+  followUpInstruction,
 } from "@mend/domain/workbench";
+import type { ReviewCommentId } from "@mend/domain";
 import { LaunchActions, WorktreeReads, ServiceActions, FollowUpDelivery } from "@mend/sessions";
 import { Effect, Option, Clock } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
 import { ProjectAccess } from "../../../access.ts";
+import { CurrentEmbed } from "../../../embed-scope.ts";
 import { isEngineFailure, engineFailureAsStoreFailure } from "../../../engine-failure.ts";
 import { LIVE_STATES } from "../../../live-states.ts";
 import { SessionStart, LAUNCH_ANSWER_WINDOW } from "../../../session-start.ts";
@@ -435,6 +439,23 @@ export const followUpPendingHandler = HttpApiBuilder.handler(
     }),
 );
 
+/**
+ * A follow-up's message as the server writes it, from the persisted comments the delivery names,
+ * in their order: an embed grant's only way to address the agent (docs/adr/0031). A comment that
+ * is missing reads as no comment; the delivery then refuses the ids as it does any other.
+ */
+const embedInstruction = (branch: string, commentIds: ReadonlyArray<ReviewCommentId>) =>
+  Effect.gen(function* () {
+    const comments = yield* ReviewCommentsRepo;
+    const points = yield* Effect.forEach(commentIds, (id) =>
+      comments.byId(id).pipe(Effect.option),
+    );
+    return followUpInstruction(
+      branch,
+      points.flatMap((point) => (Option.isSome(point) ? [point.value] : [])),
+    );
+  });
+
 export const followUpDeliverHandler = HttpApiBuilder.handler(
   MendApi,
   "sessions",
@@ -448,6 +469,12 @@ export const followUpDeliverHandler = HttpApiBuilder.handler(
       if (runsInTerminal(session.mode)) yield* requireOwnerRuns(session, "terminal");
       const caller = yield* CurrentUser;
       const delivery = yield* FollowUpDelivery;
+      // From an embed grant the turn carries the comments and nothing else (docs/adr/0031): the
+      // server writes the message from the persisted comments it names, and words the frame
+      // sent are never read, so the frame is no channel for an arbitrary instruction.
+      const embed = yield* CurrentEmbed;
+      const instruction =
+        embed === null ? payload.instruction : yield* embedInstruction(session.branch, payload.commentIds);
       return yield* delivery
         .deliver({
           sessionId: params.id,
@@ -456,7 +483,7 @@ export const followUpDeliverHandler = HttpApiBuilder.handler(
           checkpointBId: payload.checkpointBId,
           diffDigest: payload.diffDigest,
           commentIds: payload.commentIds,
-          instruction: payload.instruction,
+          instruction,
           idempotencyKey: payload.idempotencyKey,
           // The turn is the reviewer's, so automatic landing checks it against the owner.
           author: caller.user.id,

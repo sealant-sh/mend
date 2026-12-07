@@ -59,6 +59,7 @@ export * from "./folder.ts";
 export * from "./git-author.ts";
 export * from "./handoff.ts";
 export * from "./follow-up.ts";
+export * from "./follow-up-instruction.ts";
 export * from "./harness-launch.ts";
 export * from "./hot-workspace.ts";
 export * from "./landing.ts";

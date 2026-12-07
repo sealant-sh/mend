@@ -1,5 +1,6 @@
 import {
   canRelaunchIn,
+  followUpInstruction,
   noReviewFollowUpLine,
   takesReviewFollowUp,
   terminalOwnerOnlyLine,
@@ -132,36 +133,13 @@ export const countWords = (count: number, one: string, many: string): string =>
   `${count.toLocaleString("en")} ${count === 1 ? one : many}`;
 
 /**
- * The message the agent receives: the comments in order, each with where it sits, and how to treat
- * them. The person can edit it before it goes (Choose and edit); what goes is what the agent reads.
+ * The message the agent receives (`followUpInstruction`, which the server also builds for an embed
+ * grant). The person can edit it before it goes (Choose and edit); what goes is what the agent reads.
  */
 export const assembleInstruction = (
   branch: string,
   comments: ReadonlyArray<ReviewCommentDto>,
-): string => {
-  const points = comments
-    .map((comment, index) => {
-      const anchor =
-        comment.file === null
-          ? "the change as a whole"
-          : `${comment.file}${comment.line === null ? "" : `:${lineLabel(comment.line, comment.endLine)?.replace("–", "-")}`}`;
-      const proposal =
-        comment.suggestion === null
-          ? ""
-          : `\n   Proposed replacement:\n${comment.suggestion
-              .split("\n")
-              .map((line) => `   ${line}`)
-              .join("\n")}`;
-      return `${index + 1}. ${anchor} — ${comment.body}${proposal}`;
-    })
-    .join("\n");
-  return `This is a follow-up on your earlier work in this worktree, responding to review feedback. The branch ${branch} is already checked out with your work on it: keep working there, and do not start a new branch or reset it.
-
-Review comments:
-${points}
-
-Address each point using your own judgment about how. Check your work with the repository's own build, tests, or typecheck; a check that still fails is something to report, not to force green. Report honestly what you changed and what you did not — if a point cannot or should not be done, say so plainly.`;
-};
+): string => followUpInstruction(branch, comments);
 
 /** Where a new line comment anchors: lines on the new side, inside one changed part of a file. */
 export interface LineAnchor {

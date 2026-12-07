@@ -565,6 +565,7 @@ export const createTenancyApi = async (
       readonly slices?: Layer.PartialEffectful<ReviewSlicesRepo["Service"]>;
       readonly comments?: Layer.PartialEffectful<ReviewCommentsRepo["Service"]>;
       readonly followUps?: Layer.PartialEffectful<FollowUpsRepo["Service"]>;
+      readonly followUpDelivery?: Layer.PartialEffectful<FollowUpDelivery["Service"]>;
       readonly workspaceCaller?: Partial<WorkspaceCaller["Service"]>;
       readonly audit?: Layer.PartialEffectful<AuditEventsRepo["Service"]>;
       readonly accessPolicies?: Layer.PartialEffectful<AccessPoliciesRepo["Service"]>;
@@ -1266,7 +1267,12 @@ export const createTenancyApi = async (
         calls,
       ),
       Layer.succeed(CaptureRuntime, { enabled: false }),
-      recording(FollowUpDelivery, "followUpDelivery", {}, calls),
+      recording(
+        FollowUpDelivery,
+        "followUpDelivery",
+        options.implement?.followUpDelivery ?? {},
+        calls,
+      ),
       engineRecordings(
         {
           launchUnderWay: () => false,
