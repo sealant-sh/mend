@@ -27,9 +27,12 @@ and frames the page.
 - `bb-plugin-tab`: the thread's side panel has a Mend tab (Mend mark) on Mend threads only. Its
   states: no session yet ("Your first prompt starts a session in Mend…", with what each permission
   mode does); opening; the page framed, with **Open in Mend** above it; the view ended (opened again
-  by itself, or **Open it again** when it ended within a minute); signed out; `mend` missing or too
-  old (the CLI's words); bb's phone app or https bb with http Mend: **Open in Mend**, no frame and
-  no link spent; a frame that never says it is ready: **Open in Mend** after 20 s.
+  by itself, or **Open it again** when it ended within a minute); signed out; `mend` missing; a
+  failed `mend` command, as a fixed sentence
+  (`mend embed failed (exit N). Is the mend CLI up to date?`), never what it printed; a link to any
+  origin but the CLI's server: a fixed message and no frame; bb's phone app or https bb with http
+  Mend: **Open in Mend**, no frame and no link spent; a frame that never says it is ready: **Open in
+  Mend** after 20 s.
 - `bb-plugin-links`: **Open in Mend** opens `<server>/sessions/<id>` through bb's `openUrl`.
 
 ## How to get to it (user POV)
@@ -51,7 +54,10 @@ and frames the page.
 
 - bb answers every approval itself under Full Access, its default.
 - bb's ACP health only finds `mend` and runs `mend --version`; a machine with an older `mend` reads
-  ready, and the thread or tab then shows that CLI's own words.
+  ready; the thread then shows that CLI's error, and the tab its fixed sentence.
+- The tab frames only the origin of the server the `mend` CLI is signed in to. A CLI signed in at an
+  address other than the server's `APP_URL` (loopback, a tailnet name) gets "another server" and no
+  frame until `mend embed` can state the web origin from the login (see SLNT-1597).
 - A switch between tabs in the panel remounts the Mend tab, which asks for a new link.
 - Until SLNT-1596 lands, `mend embed` does not exist: a stand-in answering its contract is needed to
   see the framed page.

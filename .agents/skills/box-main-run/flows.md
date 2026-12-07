@@ -3134,9 +3134,10 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   whose diff is `+hello from bb`, and an **Approval needed** prompt for `rm -f approval-check.txt`;
   the second turn runs both commands with no prompt; `ps` shows `mend acp … --approvals ask` during
   the first and `… --approvals bypass` last during the second. The Mend tab, on this thread only,
-  frames the session's page and **Open in Mend** opens `<copy>/sessions/<id>`. Until SLNT-1596
-  merges, the tab reads "Mend did not answer" with the CLI's `unknown command "embed"`; that is
-  expected and not a failure.
+  frames the session's page and **Open in Mend** opens `<copy>/sessions/<id>`; the plugin's Agent
+  setting offers Mend's default, Claude Code, Codex and Antigravity only. Until SLNT-1596 merges,
+  the tab reads "Mend did not answer: mend embed failed (exit 2). Is the mend CLI up to date?", with
+  nothing the CLI printed; that is expected and not a failure.
 - **Mode:** `agent`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/bb/`, `packages/acp/src/choice.ts`
