@@ -150,6 +150,8 @@ const runChild = (command: ReadonlyArray<string>, input: string) =>
     // Its own process group: a stop ends the git it runs too, not only the child.
     const child = spawn(file, args, { detached: true, stdio: ["pipe", "pipe", "inherit"] });
     const out: Array<Buffer> = [];
+    // Set when writing the job failed for a reason other than the child having stopped reading.
+    let inputFailed: Error | undefined;
     child.stdout.on("data", (chunk: Buffer) => out.push(chunk));
     child.on("error", (error) =>
       resume(
@@ -158,11 +160,22 @@ const runChild = (command: ReadonlyArray<string>, input: string) =>
     );
     child.on("close", (code) =>
       resume(
-        code === 0
-          ? Effect.succeed(Buffer.concat(out).toString("utf8"))
-          : Effect.fail(new CaptureRefused({ message: `The copy stopped (exit ${String(code)})` })),
+        code !== 0
+          ? Effect.fail(new CaptureRefused({ message: `The copy stopped (exit ${String(code)})` }))
+          : inputFailed !== undefined
+            ? Effect.fail(
+                new CaptureRefused({
+                  message: `The copy could not read its job: ${inputFailed.message}`,
+                }),
+              )
+            : Effect.succeed(Buffer.concat(out).toString("utf8")),
       ),
     );
+    // A child that exits before reading its job breaks the pipe: its exit code above is the
+    // answer. Unhandled, the stream's error would end the whole process.
+    child.stdin.on("error", (error: NodeJS.ErrnoException) => {
+      if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") inputFailed = error;
+    });
     child.stdin.end(input);
     const exited = new Promise<void>((resolve) => child.once("close", () => resolve()));
     const signal = (name: NodeJS.Signals) => {

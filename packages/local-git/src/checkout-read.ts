@@ -19,6 +19,10 @@ interface Ran {
   readonly stderr: string;
 }
 
+/** The error writing to a child's stdin gives when the child closed it or exited. */
+const stoppedReading = (error: NodeJS.ErrnoException): boolean =>
+  error.code === "EPIPE" || error.code === "ERR_STREAM_DESTROYED";
+
 const run = (
   cwd: string,
   config: ReadonlyArray<string>,
@@ -28,6 +32,8 @@ const run = (
   env: NodeJS.ProcessEnv = scrubbed(process.env),
 ): Promise<Ran> =>
   new Promise((resolve, reject) => {
+    // Set when writing the input failed for a reason other than git having stopped reading.
+    let inputFailed: Error | undefined;
     const child = execFile(
       "git",
       [...config.flatMap((pair) => ["-c", pair]), ...args],
@@ -43,9 +49,16 @@ const run = (
       (error, stdout, stderr) => {
         const status = error === null ? 0 : typeof error.code === "number" ? error.code : null;
         if (status === null) reject(error ?? new Error(`git ${args[0] ?? ""} could not run`));
+        else if (inputFailed !== undefined) reject(inputFailed);
         else resolve({ status, stdout, stderr: stderr.toString() });
       },
     );
+    // A git that exits before reading all its input (a check-ignore that fails at once) breaks
+    // the pipe: its exit status and stderr above are the answer. Unhandled, the stream's error
+    // would end the whole process.
+    child.stdin?.on("error", (error: NodeJS.ErrnoException) => {
+      if (!stoppedReading(error)) inputFailed = error;
+    });
     child.stdin?.end(input);
   });
 
