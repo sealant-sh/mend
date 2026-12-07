@@ -258,6 +258,36 @@ const openCheckout = (dir: string, runtime: Runtime): Opened | null => {
 const headOf = (git: Git, base: Env): string | null =>
   git.attempt(base, ["rev-parse", "--verify", "-q", "HEAD^{commit}"], 1)?.trim() ?? null;
 
+/** Where a checkout stands: its HEAD commit, and whether `git status` shows nothing. */
+export interface CheckoutStanding {
+  readonly _tag: "standing";
+  readonly head: string | null;
+  /** No staged, unstaged or untracked change; ignored files do not count. */
+  readonly clean: boolean;
+}
+
+/**
+ * Reads where a checkout stands with git's read-only plumbing, as a handoff does: no hooks, no
+ * fsmonitor, no filters, and no optional locks, so the index is not even refreshed. The live copy
+ * of `mend acp` asks it whether a folder may take a session's files from its base commit.
+ */
+export const checkoutStandingOf = (
+  dir: string,
+  runtime?: GitRuntime,
+): CheckoutStanding | Refused | Cancelled =>
+  settled(() => {
+    const opened = openCheckout(dir, runtimeOf(runtime));
+    if (opened === null) return notACheckout(dir);
+    const status = opened.git.run(opened.base, [
+      "status",
+      "--porcelain=v2",
+      "-z",
+      "--untracked-files=normal",
+      "--ignore-submodules=dirty",
+    ]);
+    return { _tag: "standing", head: headOf(opened.git, opened.base), clean: status.length === 0 };
+  });
+
 const TRACKING = "refs/remotes/origin/";
 
 const commitAt = (git: Git, base: Env, ref: string): boolean =>

@@ -1235,6 +1235,9 @@ importers:
       '@types/node':
         specifier: 'catalog:'
         version: 22.20.0
+      fast-check:
+        specifier: 'catalog:'
+        version: 4.8.0
       typescript:
         specifier: 'catalog:'
         version: 7.0.2
