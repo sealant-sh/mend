@@ -496,7 +496,21 @@
 # close succeeds or drains. No hot-pool, claim, retire, drain or discard statement or order
 # changed. No action changes. Full tlx run on the branch: every row as expected (`code` 129,386,795
 # states, 91 s).
-sync caed91bc738f821b4807bbcdd363c87890c67e69
+# d94a54b4ca is the SLNT-1584 M1.3a branch (local compute core + pre-merge audit fixes). Its
+# covered hunks: fresh-admission.ts resolves ComputePlacement before any hot-pool or claim call
+# (carrying launcherUserId and deviceId) and skips hostUserNamespaces when targeting a paired node;
+# hot-session-claims.ts persists requestedPlacement when creating a session for a claimed standby;
+# fresh-executor-claim.ts keeps AById unchanged, treats a paired-node placement on a claimed server
+# standby as standbyMismatch (reusing the existing ADrop drain-with-keepWorktree + lease-release
+# path before cold launch), and adds an early refusal branch (`leaveJoin` + settle) when a join
+# into a held executor is refused before launchInRetainedWorkspace; retained-executor-prep.ts,
+# retained-agent-start.ts, fresh-agent-start.ts, cold-executors.ts, fresh-launch.ts,
+# launch-plan.ts and protocol-launch.ts carry/persist executorNode metadata and fallback notes;
+# remaining covered files only add ComputePlacement to Effect Layer requirements. No hot-pool
+# claim, retire, drain, discard, stop or session-process statement or order changed (personal-node
+# ownership itself is outside this model's scope and covered by unit/engine tests). Full tlx run
+# at d94a54b4ca: every row as expected (`code` 129,386,795 states, 149 s on eight workers).
+sync d94a54b4ca8d7b36a887c4389f7094d35760c874
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

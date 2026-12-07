@@ -759,6 +759,7 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
   it("enforces the 4 KiB cap incrementally on chunked pairing exchange requests", async () => {
     await withProxyServers(async ({ mendPort, seenUpstreamHeaders }) => {
       const status = await new Promise<number>((resolve, reject) => {
+        let seenStatus: number | undefined;
         const req = httpRequest(
           {
             host: "127.0.0.1",
@@ -771,13 +772,14 @@ describe("NodeTransportRoutes and NodeWsProxyRoutes", () => {
             },
           },
           (res) => {
+            seenStatus = res.statusCode ?? 0;
             res.resume();
-            resolve(res.statusCode ?? 0);
+            resolve(seenStatus);
           },
         );
         req.on("error", (err) => {
           // Server closing connection early with 413 after reading >4 KiB is valid.
-          if (req.res?.statusCode !== undefined) resolve(req.res.statusCode);
+          if (seenStatus !== undefined) resolve(seenStatus);
           else reject(err);
         });
         // Stream 1 KiB chunks with no Content-Length, crossing 4 KiB on the 5th chunk.

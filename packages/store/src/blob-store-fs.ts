@@ -35,6 +35,10 @@ const attempt = <A>(operation: string, key: string, run: () => Promise<A>) =>
 
 // ─── Directory store ────────────────────────────────────────────────────────
 
+/** Open a blob file read-only without following symlinks. */
+const openReadOnlyNoFollow = (filePath: string) =>
+  fsp.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
+
 /** Build the directory-backed service value; `root` is created on first use. */
 export const makeFsBlobStore = (
   root: string,
@@ -44,8 +48,6 @@ export const makeFsBlobStore = (
   /** Open multipart uploads: `.multipart/<uploadId>/{meta.json, part-<n>}`. */
   const multipartDir = path.join(root, ".multipart");
   const objectPath = (key: string) => path.join(root, key);
-  const openReadOnlyNoFollow = (filePath: string) =>
-    fsp.open(filePath, fs.constants.O_RDONLY | (fs.constants.O_NOFOLLOW ?? 0));
   /** Reject any pre-existing symlink along `key`'s segments beneath `root`. */
   const assertNoSymlinks = async (key: string): Promise<void> => {
     const segments = key.split("/");
