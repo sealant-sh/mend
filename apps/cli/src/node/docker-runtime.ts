@@ -8,6 +8,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 import type { Duplex } from "node:stream";
 
+import { NODE_IMAGE_PROJECT_ENV } from "@mend/domain/workbench";
 import { Effect, Redacted, Schema, type Scope } from "effect";
 
 import {
@@ -28,6 +29,14 @@ import {
   isHomeCredentialProvider,
   isHomeScriptSuccessExit,
 } from "./home-credentials.ts";
+import {
+  type LoadedImage,
+  loadedImageReference,
+  loadedImagesLedgerPath,
+  readLoadedImages,
+  supersededLoadedImages,
+  writeLoadedImages,
+} from "./loaded-images.ts";
 import {
   createTarDigestVerifier,
   parseNormalizedContainerConfig,
@@ -1033,6 +1042,17 @@ const normalizeInspectField = (value: string | undefined): string => {
   return trimmed === "<no value>" ? "" : trimmed;
 };
 
+/** The immutable digest a launch publication names, from `image.digest` or `digestReference`. */
+const publicationDigest = (publication: Record<string, unknown>): string | undefined => {
+  const image = isRecord(publication["image"]) ? publication["image"] : undefined;
+  const digest = asString(image?.["digest"]);
+  if (digest !== undefined && STRICT_SHA256_RE.test(digest)) return digest;
+  const digestReference = asString(image?.["digestReference"]);
+  if (digestReference === undefined || !digestReference.includes("@sha256:")) return undefined;
+  const fromReference = digestReference.slice(digestReference.indexOf("@") + 1);
+  return STRICT_SHA256_RE.test(fromReference) ? fromReference : undefined;
+};
+
 /**
  * Create a local Docker runtime executor implementing the node side of Sealant's
  * `PairedNodeRuntimeAdapter` RPC, control/forward stream, and exit-watch contracts.
@@ -1707,6 +1727,145 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
+  // Images this pairing loaded from its server's archive (./loaded-images.ts). Every read and
+  // write of the ledger, and every removal, runs one at a time on `ledgerQueue`.
+  const loadedImagesPath = loadedImagesLedgerPath(nodeStateRoot);
+  let ledgerQueue: Promise<void> = Promise.resolve();
+  const withLedger = <A>(task: () => Promise<A>): Promise<A> => {
+    const next = ledgerQueue.then(task, task);
+    ledgerQueue = next.then(
+      () => undefined,
+      () => undefined,
+    );
+    return next;
+  };
+  // Digests a launch is resolving or starting a container from: a sweep never removes them.
+  const launchingDigests = new Map<string, number>();
+  const holdLaunchingDigest = (digest: string): (() => void) => {
+    launchingDigests.set(digest, (launchingDigests.get(digest) ?? 0) + 1);
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      const left = (launchingDigests.get(digest) ?? 1) - 1;
+      if (left <= 0) launchingDigests.delete(digest);
+      else launchingDigests.set(digest, left);
+    };
+  };
+
+  const saveLedger = (images: ReadonlyArray<LoadedImage>): void => {
+    try {
+      ensurePrivateDir(nodeStateRoot);
+      writeLoadedImages(loadedImagesPath, images);
+    } catch {
+      // Non-fatal: the image stays named, and the verified-image map still finds it.
+    }
+  };
+
+  /** Name an image this pairing loaded and record it, so it is found again and removed later. */
+  const recordLoadedImage = (input: {
+    readonly digest: string;
+    readonly localRef: string;
+    readonly repository: string | undefined;
+    readonly tag: string | undefined;
+    readonly signal?: AbortSignal;
+  }): Promise<void> =>
+    withLedger(async () => {
+      try {
+        const inspected = await inspectLocalImage(input.localRef, input.signal);
+        if (inspected === null || !STRICT_SHA256_RE.test(inspected.id)) return;
+        const images = readLoadedImages(loadedImagesPath);
+        const existing = images.find((image) => image.digest === input.digest);
+        const reference =
+          existing?.reference ??
+          loadedImageReference({
+            nodeStateRoot,
+            digest: input.digest,
+            repository: input.repository,
+            tag: input.tag,
+          });
+        await runner("docker", ["image", "tag", inspected.id, reference], { timeoutMs: 15_000 });
+        saveLedger([
+          ...images.filter((image) => image.digest !== input.digest),
+          {
+            digest: input.digest,
+            imageId: inspected.id,
+            reference,
+            lastRunByProject: existing?.lastRunByProject ?? {},
+          },
+        ]);
+      } catch {
+        // Best effort: an image the node could not name stays as Docker loaded it.
+      }
+    });
+
+  /** The local image ID of a recorded image whose name still points at it, or null. */
+  const findLoadedImage = (digest: string, signal?: AbortSignal): Promise<string | null> =>
+    withLedger(async () => {
+      const entry = readLoadedImages(loadedImagesPath).find((image) => image.digest === digest);
+      if (entry === undefined) return null;
+      const inspected = await inspectLocalImage(entry.reference, signal).catch(() => null);
+      return inspected !== null && inspected.id === entry.imageId ? inspected.id : null;
+    });
+
+  /**
+   * Remove one recorded image by its `mend-node` name, never by ID and never with `--force`:
+   * Docker refuses while a container uses it, and only untags it when it has another name.
+   * `kept` means it is still there and stays in the ledger.
+   */
+  const removeLoadedImage = async (image: LoadedImage): Promise<"removed" | "kept"> => {
+    const inspected = await inspectLocalImage(image.reference).catch(() => undefined);
+    if (inspected === undefined) return "kept";
+    // Gone, or the name now points at an image this pairing did not load: nothing of ours left.
+    if (inspected === null || inspected.id !== image.imageId) return "removed";
+    try {
+      await runner("docker", ["image", "rm", "--", image.reference], { timeoutMs: 120_000 });
+      return "removed";
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      return isNoSuchImage(msg) ? "removed" : "kept";
+    }
+  };
+
+  /** Remove the images a newer one replaced for every project that ran them, when unused. */
+  const removeSupersededImages = (): Promise<void> =>
+    withLedger(async () => {
+      if (revoked) return;
+      const images = readLoadedImages(loadedImagesPath);
+      const superseded = supersededLoadedImages(images).filter(
+        (image) => !launchingDigests.has(image.digest),
+      );
+      if (superseded.length === 0) return;
+      const removed = new Set<string>();
+      for (const image of superseded) {
+        if ((await removeLoadedImage(image)) === "removed") removed.add(image.digest);
+      }
+      if (removed.size > 0) {
+        saveLedger(
+          readLoadedImages(loadedImagesPath).filter((image) => !removed.has(image.digest)),
+        );
+      }
+    }).catch(() => undefined);
+
+  /** Note that `project` started a container from the image of `digest`, then sweep. */
+  const recordImageRun = (digest: string | undefined, project: string | undefined): void => {
+    if (digest === undefined || project === undefined) return;
+    void withLedger(async () => {
+      const images = readLoadedImages(loadedImagesPath);
+      if (!images.some((image) => image.digest === digest)) return;
+      const at = Date.now();
+      saveLedger(
+        images.map((image) =>
+          image.digest === digest
+            ? { ...image, lastRunByProject: { ...image.lastRunByProject, [project]: at } }
+            : image,
+        ),
+      );
+    })
+      .catch(() => undefined)
+      .then(removeSupersededImages);
+  };
+
   /**
    * Verify that a local image matches `strictDigest` by image ID or RepoDigests and return an
    * immutable reference (`repo@sha256:...` or `sha256:...`). Never accepts a stale mutable tag.
@@ -1889,20 +2048,26 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const tagRef =
       repository !== undefined && tag !== undefined ? `${repository}:${tag}` : undefined;
 
-    const strictDigest =
-      digest !== undefined && STRICT_SHA256_RE.test(digest)
-        ? digest
-        : digestReference !== undefined && digestReference.includes("@sha256:")
-          ? digestReference.slice(digestReference.indexOf("@") + 1)
-          : undefined;
+    const strictDigest = publicationDigest(publication);
 
     if (strictDigest !== undefined && STRICT_SHA256_RE.test(strictDigest)) {
       // Only accept a cached image whose immutable ID or RepoDigest matches `strictDigest`, or
       // whose immutable local ID was cryptographically verified from a proxy archive load.
+      // An image this pairing loaded before, found by the name it gave it (after a restart too).
+      const named = await findLoadedImage(strictDigest, signal);
+      if (named !== null) return named;
       const mappedLocalId = verifiedImageIdByDigest.get(strictDigest);
       if (mappedLocalId !== undefined) {
         const inspectedMapped = await inspectLocalImage(mappedLocalId, signal);
         if (inspectedMapped !== null && inspectedMapped.id === mappedLocalId) {
+          // Loaded from the archive by this pairing, before it named what it loaded.
+          await recordLoadedImage({
+            digest: strictDigest,
+            localRef: inspectedMapped.id,
+            repository,
+            tag,
+            ...(signal === undefined ? {} : { signal }),
+          });
           return inspectedMapped.id;
         }
         verifiedImageIdByDigest.delete(strictDigest);
@@ -1915,7 +2080,16 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
 
       if (options.imagePull !== undefined) {
         const pulled = await pullImageFromMendProxy(strictDigest, options.imagePull, signal);
-        if (pulled !== null) return pulled;
+        if (pulled !== null) {
+          await recordLoadedImage({
+            digest: strictDigest,
+            localRef: pulled,
+            repository,
+            tag,
+            ...(signal === undefined ? {} : { signal }),
+          });
+          return pulled;
+        }
       }
 
       if (digestReference !== undefined) {
@@ -2208,9 +2382,16 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     });
     const inFlightEntry = { abort: () => abortController.abort(), settled };
     inFlightLaunches.add(inFlightEntry);
+    // A sweep never removes the image a launch is resolving or starting a container from.
+    const launchPublication = isRecord(params["publication"]) ? params["publication"] : undefined;
+    const launchDigest =
+      launchPublication === undefined ? undefined : publicationDigest(launchPublication);
+    const releaseDigest =
+      launchDigest === undefined ? undefined : holdLaunchingDigest(launchDigest);
     try {
       return await handleLaunchInner(params, abortController.signal);
     } finally {
+      releaseDigest?.();
       inFlightLaunches.delete(inFlightEntry);
       resolveSettled();
     }
@@ -2580,7 +2761,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const captureHarnessHome =
       sourceKind === "capture" ? asString(workspaceSource?.["harnessHome"]) : undefined;
     for (const [k, v] of Object.entries(asStringRecord(runtimeCfg["env"]))) {
-      if (CAPTURE_SOURCE_ONLY_ENV.has(k)) continue;
+      if (CAPTURE_SOURCE_ONLY_ENV.has(k) || k === NODE_IMAGE_PROJECT_ENV) continue;
       if (captureHarnessHome !== undefined && k === "SEALANT_CAPTURE_HARNESS_HOME") continue;
       const value = k === "MEND_SESSION_ENDPOINT" ? rewriteSessionEndpoint(v) : v;
       dockerArgs.push("-e", `${k}=${value}`);
@@ -2738,6 +2919,12 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
           });
     }
 
+    // The image has run for this project: it is now the project's newest, and any image it
+    // replaced goes once no container uses it.
+    recordImageRun(
+      publicationDigest(publication),
+      asString(asStringRecord(runtimeCfg["env"])[NODE_IMAGE_PROJECT_ENV]),
+    );
     return {
       resourceId: containerId,
       reference: containerName,
@@ -2857,6 +3044,8 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     if (owned.runId !== undefined) {
       await resourceTunnel.cleanupNetworkIfUnused(owned.runId).catch(() => undefined);
     }
+    // Its container gone, an image a newer one replaced may now be unused.
+    void removeSupersededImages();
     return { outcome };
   };
 
@@ -3473,6 +3662,8 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         }
       }
       yield* resourceTunnel.reconcileOnStartup();
+      // Images replaced while the daemon was down, or still in use when it last tried.
+      yield* Effect.promise(() => removeSupersededImages());
       yield* Effect.tryPromise({
         try: () => fencedPreservation.pruneExpiredAndOverBudget(),
         catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
@@ -3574,6 +3765,24 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       // and staged tunnel directories BEFORE sweeping nodeStateRoot.
       const tunnelErrors = yield* resourceTunnel.revokeAll();
       errors.push(...tunnelErrors);
+
+      // Remove every image this pairing loaded, now that its containers are gone, before the
+      // ledger goes with the state directory. Never forced: an image a container outside this
+      // pairing still uses stays, named, and is reported, but does not hold up the revoke.
+      const keptImages = yield* Effect.promise(() =>
+        withLedger(async () => {
+          const kept: Array<string> = [];
+          for (const image of readLoadedImages(loadedImagesPath)) {
+            if ((await removeLoadedImage(image)) === "kept") kept.push(image.reference);
+          }
+          return kept;
+        }).catch((): ReadonlyArray<string> => []),
+      );
+      if (keptImages.length > 0) {
+        yield* Effect.logWarning(
+          `mend node: kept ${String(keptImages.length)} loaded image(s) a container still uses: ${keptImages.join(", ")}`,
+        );
+      }
 
       // Sweep ONLY this pairing's scoped state directory (and tmp socket root if different) BEFORE
       // removing bulk cache Docker volumes so revocation always deletes pairing secrets & TLS

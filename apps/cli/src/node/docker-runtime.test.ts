@@ -1566,3 +1566,391 @@ describe("mend node Docker runtime executor", () => {
     expect(rmCalls).toEqual([]);
   });
 });
+
+/**
+ * A Docker that keeps images, their names and containers the way a containerd-backed daemon
+ * does for an archive saved by digest: `docker image load` gives an unnamed image whose local ID
+ * differs from the published digest, `image rm` of a name a container uses is refused unless
+ * the image has another name, and the last name's removal deletes the image.
+ */
+const fakeImageDocker = () => {
+  const images = new Map<string, { readonly config: Record<string, unknown>; tags: Set<string> }>();
+  const containers = new Map<
+    string,
+    { readonly image: string; readonly labels: Map<string, string>; readonly name: string }
+  >();
+  const runEnv: Array<ReadonlyArray<string>> = [];
+  let nextContainer = 0;
+  const resolveImage = (ref: string): string | undefined => {
+    if (images.has(ref)) return ref;
+    for (const [id, image] of images) if (image.tags.has(ref)) return id;
+    return undefined;
+  };
+  const runner: CommandRunner = async (_cmd, args) => {
+    const ok = (stdout = "") => ({ stdout, stderr: "", exitCode: 0 });
+    if (args[0] === "image" && args[1] === "inspect") {
+      const id = resolveImage(args[args.length - 1] ?? "");
+      const image = id === undefined ? undefined : images.get(id);
+      if (id === undefined || image === undefined) throw new Error("Error: No such image");
+      return ok(`${JSON.stringify({ id, repoDigests: [], ...image.config })}\n`);
+    }
+    if (args[0] === "image" && args[1] === "tag") {
+      const id = resolveImage(args[2] ?? "");
+      if (id === undefined) throw new Error("Error: No such image");
+      for (const other of images.values()) other.tags.delete(args[3] ?? "");
+      images.get(id)?.tags.add(args[3] ?? "");
+      return ok();
+    }
+    if (args[0] === "image" && args[1] === "rm") {
+      expect(args).not.toContain("-f");
+      expect(args).not.toContain("--force");
+      const ref = args[args.length - 1] ?? "";
+      const id = resolveImage(ref);
+      const image = id === undefined ? undefined : images.get(id);
+      if (id === undefined || image === undefined) throw new Error(`Error: No such image: ${ref}`);
+      if (image.tags.size > 1) {
+        image.tags.delete(ref);
+        return ok(`Untagged: ${ref}\n`);
+      }
+      const user = Array.from(containers.entries()).find(([, c]) => c.image === id);
+      if (user !== undefined) {
+        throw new Error(
+          `Error response from daemon: conflict: unable to delete ${ref} (must be forced) - container ${user[0]} is using its referenced image`,
+        );
+      }
+      images.delete(id);
+      return ok(`Untagged: ${ref}\nDeleted: ${id}\n`);
+    }
+    if (args[0] === "run") {
+      const labels = new Map<string, string>();
+      const env: Array<string> = [];
+      let name = "";
+      for (let i = 1; i < args.length; i += 1) {
+        if (args[i] === "--label") {
+          const [k, ...v] = (args[i + 1] ?? "").split("=");
+          labels.set(k ?? "", v.join("="));
+        }
+        if (args[i] === "-e") env.push(args[i + 1] ?? "");
+        if (args[i] === "--name") name = args[i + 1] ?? "";
+      }
+      const image = resolveImage(args[args.length - 1] ?? "");
+      if (image === undefined) throw new Error("Unable to find image");
+      runEnv.push(env);
+      const mountIdx = args.findIndex((a) => a.endsWith(":/run/sealant"));
+      const hostControlDir = args[mountIdx]!.slice(0, -":/run/sealant".length);
+      const sock = net.createServer();
+      activeServers.push(sock);
+      await new Promise<void>((resolve) =>
+        sock.listen(path.join(hostControlDir, "control.sock"), resolve),
+      );
+      nextContainer += 1;
+      const id = nextContainer.toString(16).padStart(64, "c");
+      containers.set(id, { image, labels, name });
+      return ok(`${id}\n`);
+    }
+    if (args[0] === "inspect") {
+      const target = args[args.length - 1] ?? "";
+      const found = Array.from(containers.entries()).find(
+        ([id, c]) => id === target || c.name === target,
+      );
+      if (found === undefined) throw new Error(`Error: No such container: ${target}`);
+      const [id, c] = found;
+      const fmt = args[2] ?? "";
+      if (fmt.includes("mend.node.managed")) {
+        return ok(
+          `${id}\t/${c.name}\ttrue\t${c.labels.get("mend.node.managed") ?? ""}\t${c.labels.get("mend.node.node_id") ?? ""}\t${c.labels.get("mend.node.run_id") ?? ""}\t${c.labels.get("sealant.control.scope") ?? ""}\t\n`,
+        );
+      }
+      if (fmt.includes("sealant.stop.grace")) return ok("30\n");
+      return ok('{"Status":"running","Running":true,"ExitCode":0,"Error":""}\n');
+    }
+    if (args[0] === "rm") {
+      containers.delete(args[args.length - 1] ?? "");
+      return ok();
+    }
+    if (args[0] === "ps") {
+      const node = args.find((a) => a.startsWith("label=mend.node.node_id="))?.split("=")[2];
+      return ok(
+        Array.from(containers.entries())
+          .filter(([, c]) => c.labels.get("mend.node.node_id") === node)
+          .map(([id]) => `${id}\n`)
+          .join(""),
+      );
+    }
+    return ok();
+  };
+  return { images, containers, runEnv, runner };
+};
+
+/** A digest-saved archive whose tar the node verifies, one per distinct `created`. */
+const imageArchive = (created: string) => {
+  const layerDigest = `sha256:${"7".repeat(64)}`;
+  const architecture = os.arch() === "arm64" ? "arm64" : "amd64";
+  const containerConfig = {
+    Entrypoint: ["/usr/bin/sealantd"],
+    Cmd: ["--serve"],
+    Env: ["PATH=/usr/bin:/bin"],
+    User: "0:0",
+    WorkingDir: "/workspace",
+    Labels: { "sh.sealant.plan-hash": created },
+  };
+  const configBytes = Buffer.from(
+    JSON.stringify({
+      architecture,
+      os: "linux",
+      created,
+      config: containerConfig,
+      rootfs: { type: "layers", diff_ids: [layerDigest] },
+    }),
+  );
+  const configHex = crypto.createHash("sha256").update(configBytes).digest("hex");
+  const manifestBytes = Buffer.from(
+    JSON.stringify({
+      schemaVersion: 2,
+      mediaType: "application/vnd.oci.image.manifest.v1+json",
+      config: { digest: `sha256:${configHex}`, size: configBytes.byteLength },
+      layers: [],
+    }),
+  );
+  const manifestHex = crypto.createHash("sha256").update(manifestBytes).digest("hex");
+  const digest = `sha256:${manifestHex}`;
+  const tar = Buffer.concat([
+    makeTestTarEntry(`blobs/sha256/${manifestHex}`, manifestBytes),
+    makeTestTarEntry(`blobs/sha256/${configHex}`, configBytes),
+    makeTestTarEntry("index.json", Buffer.from(JSON.stringify({ manifests: [{ digest }] }))),
+    makeTestTarEntry(
+      "manifest.json",
+      Buffer.from(JSON.stringify([{ Config: `blobs/sha256/${configHex}`, Layers: [] }])),
+    ),
+    Buffer.alloc(1024, 0),
+  ]);
+  return {
+    digest,
+    tar,
+    // What `docker image inspect` reports for it once loaded on containerd: a different ID.
+    localId: `sha256:${crypto.createHash("sha256").update(`local:${digest}`).digest("hex")}`,
+    inspected: {
+      os: "linux",
+      arch: architecture,
+      created,
+      layers: [layerDigest],
+      config: containerConfig,
+    },
+  };
+};
+
+describe("mend node loaded workspace images (SLNT-1665)", () => {
+  type Archive = ReturnType<typeof imageArchive>;
+
+  const nodeOn = (
+    docker: ReturnType<typeof fakeImageDocker>,
+    stateDir: string,
+    archives: ReadonlyArray<Archive>,
+    downloads: Array<string>,
+    nodeId = "node_img",
+  ) =>
+    createDockerNodeRuntime({
+      nodeId,
+      stateDir,
+      agentVersion: "0.36.0",
+      commandRunner: docker.runner,
+      imagePull: {
+        serverUrl: "https://mend.example.com",
+        nodeToken: Redacted.make("tok_img"),
+        fetchImpl: async (input) => {
+          const url =
+            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+          const archive = archives.find((a) => url.includes(encodeURIComponent(a.digest)));
+          if (archive === undefined) return new Response("", { status: 404 });
+          if (url.endsWith("/manifest")) {
+            return new Response(
+              JSON.stringify({
+                digest: archive.digest,
+                mediaType: "application/x-tar",
+                os: "linux",
+                architecture: archive.inspected.arch,
+                sizeBytes: archive.tar.byteLength,
+              }),
+              { status: 200, headers: { "content-type": "application/json" } },
+            );
+          }
+          downloads.push(archive.digest);
+          return new Response(archive.tar, { status: 200 });
+        },
+      },
+      loadImageArchive: async (body, _signal, onChunk) => {
+        const chunks: Array<Uint8Array> = [];
+        const reader = body.getReader();
+        for (;;) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          onChunk?.(value);
+          chunks.push(value);
+        }
+        const archive = archives.find((a) => Buffer.concat(chunks).equals(a.tar));
+        if (archive === undefined) throw new Error("unknown archive");
+        if (!docker.images.has(archive.localId)) {
+          docker.images.set(archive.localId, { config: archive.inspected, tags: new Set() });
+        }
+        return `Loaded image ID: ${archive.localId}\n`;
+      },
+    });
+
+  const launch = async (
+    runtime: ReturnType<typeof createDockerNodeRuntime>,
+    archive: Archive,
+    runId: string,
+    project: string | undefined,
+  ): Promise<string> => {
+    const launched = await Effect.runPromise(
+      runtime.handleRpc("launch", {
+        runId,
+        blueprint: {
+          sources: { workspace: { kind: "git", url: "https://example.com/r.git" }, mounts: [] },
+          runtime: {
+            workingDirectory: "/workspace",
+            env: project === undefined ? {} : { MEND_NODE_IMAGE_PROJECT: project },
+            userEnv: {},
+          },
+        },
+        publication: {
+          image: {
+            repository: "sealant-workspace-custom",
+            tag: `plan-${runId}`,
+            digest: archive.digest,
+          },
+        },
+      }),
+    );
+    if (
+      typeof launched !== "object" ||
+      launched === null ||
+      !("resourceId" in launched) ||
+      typeof launched.resourceId !== "string"
+    ) {
+      throw new Error("launch returned no resource");
+    }
+    return launched.resourceId;
+  };
+
+  const stop = (runtime: ReturnType<typeof createDockerNodeRuntime>, resourceId: string) =>
+    Effect.runPromise(runtime.handleRpc("stop", { resourceId, phase: "remove" }));
+
+  /** Let the node's queued ledger work (record, sweep) finish. */
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+  const namesOf = (docker: ReturnType<typeof fakeImageDocker>) =>
+    Array.from(docker.images.values(), (image) => Array.from(image.tags)).flat();
+
+  it("names what it loads, finds it after a restart without downloading, and keeps the project's image out of the container env", async () => {
+    const stateDir = makeTempDir();
+    const docker = fakeImageDocker();
+    const archive = imageArchive("2026-12-08T10:00:00Z");
+    const downloads: Array<string> = [];
+
+    const first = nodeOn(docker, stateDir, [archive], downloads);
+    const resource = await launch(first, archive, "run_a", "proj_1");
+    await settle();
+    expect(downloads).toEqual([archive.digest]);
+    const name = `mend-node/${path.basename(resolveScopedNodeStateDir(stateDir, "node_img"))}/sealant-workspace-custom:plan-run_a-${archive.digest.slice(7, 19)}`;
+    expect(Array.from(docker.images.get(archive.localId)?.tags ?? [])).toEqual([name]);
+    expect(docker.runEnv[0]?.some((entry) => entry.startsWith("MEND_NODE_IMAGE_PROJECT="))).toBe(
+      false,
+    );
+    await stop(first, resource);
+
+    // A restart: a new runtime on the same state dir, the older verified-image map gone too.
+    fs.rmSync(path.join(resolveScopedNodeStateDir(stateDir, "node_img"), "verified-images.json"));
+    const second = nodeOn(docker, stateDir, [archive], downloads);
+    await launch(second, archive, "run_b", "proj_1");
+    expect(downloads).toEqual([archive.digest]);
+  });
+
+  it("leaves one image after ten image changes of a project, never removing one a container uses", async () => {
+    const stateDir = makeTempDir();
+    const docker = fakeImageDocker();
+    const archives = Array.from({ length: 10 }, (_, i) =>
+      imageArchive(`2026-12-08T1${String(i)}:00:00Z`),
+    );
+    const runtime = nodeOn(docker, stateDir, archives, []);
+    // Another project's image, and an image the node never loaded, both stay throughout.
+    const other = imageArchive("2026-12-07T09:00:00Z");
+    const otherRuntime = nodeOn(docker, stateDir, [other], []);
+    await launch(otherRuntime, other, "run_other", "proj_2");
+    docker.images.set(`sha256:${"9".repeat(64)}`, { config: {}, tags: new Set(["alpine:3.20"]) });
+    docker.images.set(`sha256:${"8".repeat(64)}`, { config: {}, tags: new Set() });
+
+    let previous: string | undefined;
+    for (const [i, archive] of archives.entries()) {
+      const resource = await launch(runtime, archive, `run_${String(i)}`, "proj_1");
+      await settle();
+      if (i > 0) {
+        // The older image's container is still there: Docker refuses, so it stays for now.
+        expect(docker.images.has(archives[i - 1]!.localId)).toBe(true);
+      }
+      if (previous !== undefined) await stop(runtime, previous);
+      await settle();
+      if (i > 0) expect(docker.images.has(archives[i - 1]!.localId)).toBe(false);
+      previous = resource;
+    }
+    const projectImages = archives.filter((a) => docker.images.has(a.localId));
+    expect(projectImages.map((a) => a.digest)).toEqual([archives[9]!.digest]);
+    expect(docker.images.has(other.localId)).toBe(true);
+    expect(docker.images.has(`sha256:${"9".repeat(64)}`)).toBe(true);
+    expect(docker.images.has(`sha256:${"8".repeat(64)}`)).toBe(true);
+  });
+
+  it("only untags an image that has another name, and removes nothing without a project", async () => {
+    const stateDir = makeTempDir();
+    const docker = fakeImageDocker();
+    const [a, b] = [imageArchive("2026-12-08T01:00:00Z"), imageArchive("2026-12-08T02:00:00Z")];
+    const runtime = nodeOn(docker, stateDir, [a, b], []);
+    const first = await launch(runtime, a, "run_1", "proj_1");
+    docker.images.get(a.localId)?.tags.add("mine/kept:1");
+    await stop(runtime, first);
+    await launch(runtime, b, "run_2", "proj_1");
+    await settle();
+    expect(Array.from(docker.images.get(a.localId)?.tags ?? [])).toEqual(["mine/kept:1"]);
+
+    // A server that names no project: the image is named, never swept, and revoke removes it.
+    const stateDir2 = makeTempDir();
+    const docker2 = fakeImageDocker();
+    const runtime2 = nodeOn(docker2, stateDir2, [a, b], []);
+    await stop(runtime2, await launch(runtime2, a, "run_1", undefined));
+    await stop(runtime2, await launch(runtime2, b, "run_2", undefined));
+    await settle();
+    expect(docker2.images.has(a.localId) && docker2.images.has(b.localId)).toBe(true);
+    expect(await Effect.runPromise(runtime2.stopAllManagedContainers())).toEqual([]);
+    expect(docker2.images.size).toBe(0);
+  });
+
+  it("removes every image the pairing loaded on revoke, keeping one a foreign container uses without failing", async () => {
+    const stateDir = makeTempDir();
+    const docker = fakeImageDocker();
+    const [a, b] = [imageArchive("2026-12-08T03:00:00Z"), imageArchive("2026-12-08T04:00:00Z")];
+    const runtime = nodeOn(docker, stateDir, [a, b], []);
+    await launch(runtime, a, "run_1", "proj_1");
+    await launch(runtime, b, "run_2", "proj_2");
+    // A sibling pairing on this computer, and a container someone else started from b.
+    const siblingState = makeTempDir();
+    const c = imageArchive("2026-12-08T05:00:00Z");
+    const sibling = nodeOn(docker, siblingState, [c], [], "node_sibling");
+    await launch(sibling, c, "run_s", "proj_1");
+    docker.containers.set("f".repeat(64), {
+      image: b.localId,
+      labels: new Map(),
+      name: "someone-else",
+    });
+    await settle();
+
+    expect(await Effect.runPromise(runtime.stopAllManagedContainers())).toEqual([]);
+    expect(docker.images.has(a.localId)).toBe(false);
+    expect(docker.images.has(b.localId)).toBe(true);
+    expect(docker.images.has(c.localId)).toBe(true);
+    expect(
+      namesOf(docker).filter((n) =>
+        n.includes(path.basename(resolveScopedNodeStateDir(siblingState, "node_sibling"))),
+      ),
+    ).toHaveLength(1);
+  });
+});

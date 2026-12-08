@@ -6,6 +6,13 @@ import { Timestamp } from "../timestamp.ts";
 export const ComputeNodeRuntime = Schema.Literals(["docker", "host-vm"]);
 export type ComputeNodeRuntime = typeof ComputeNodeRuntime.Type;
 
+/**
+ * The blueprint env entry that tells a paired node which project a launch is for. Sealant names
+ * an image by its plan, so without it the node cannot tell which loaded image a newer one
+ * replaces. Only paired-node launches carry it, and the node keeps it out of the container.
+ */
+export const NODE_IMAGE_PROJECT_ENV = "MEND_NODE_IMAGE_PROJECT";
+
 /** Live connection / lifecycle state of a paired personal compute node. */
 export const ComputeNodeStatus = Schema.Literals(["online", "offline", "revoked"]);
 export type ComputeNodeStatus = typeof ComputeNodeStatus.Type;

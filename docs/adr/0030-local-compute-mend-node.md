@@ -231,7 +231,15 @@ A paired PC needs the project's published OCI image before `DockerRuntimeAdapter
    authenticated read-only OCI distribution pull endpoint (`GET /v1/nodes/images/:digest/...`,
    backed by the server's local registry mirror or streaming `docker save` layers over HTTP with
    content-digest verification). `mend node` pulls once into local Docker and caches it (and for
-   `host-vm`, converts it once via `HostVmStorage` into `<digest>.img`).
+   `host-vm`, converts it once via `HostVmStorage` into `<digest>.img`). An archive saved by digest
+   carries no name, so `mend node` names what it loads
+   `mend-node/n-<pairing>/<repository>:<tag>-<digest 12>` and records it in the pairing's state
+   directory with the project each launch named (Mend puts the project id in a paired-node launch's
+   env as `MEND_NODE_IMAGE_PROJECT`; the node keeps it out of the container). It finds the image
+   again by that record after a restart. Once a project has started a container from a newer image,
+   the node removes, by that name and never with `--force`, every image it loaded that is no longer
+   any project's most recently run one, as soon as no container uses it. `mend node revoke` removes
+   all of them the same way. It never removes an image it did not load (SLNT-1665).
 3. **Optional local build fallback:** when the server cannot export the image or the PC's CPU
    architecture differs from a single-arch server image, `mend node` can build the same project
    blueprint locally via BuildKit and report the resulting local digest.
