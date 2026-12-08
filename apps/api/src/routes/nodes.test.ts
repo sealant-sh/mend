@@ -164,6 +164,10 @@ describe("NodesHandlers", () => {
       getTunnel: () => Effect.die("unused"),
       rotateTunnelKeys: () => Effect.die("unused"),
       closeTunnel: () => Effect.die("unused"),
+      grantLocalTicket: () => Effect.die("unused"),
+      renewLocalTicket: () => Effect.die("unused"),
+      revokeLocalTickets: (_userId, nodeId) =>
+        Effect.succeed({ nodeId, revokedCount: 0, online: true }),
     });
 
     const placementLayer = Layer.succeed(ComputePlacementRepo, {

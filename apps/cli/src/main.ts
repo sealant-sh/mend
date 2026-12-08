@@ -155,6 +155,8 @@ import { messageCommand } from "./message.ts";
 import { modelCatalogJson, modelCatalogLines, type HarnessModelCatalogDto } from "./models.ts";
 import { nodeVersionIssue, quietSqliteWarning } from "./node-runtime.ts";
 import { nodeCommand } from "./node/command.ts";
+import { tryResolveLocalLoopbackTarget } from "./node/loopback-client.ts";
+import { runSshProxyCommand } from "./node/loopback-ssh-proxy.ts";
 import { adoptJson, connectJson, gitCheckCommand } from "./onboarding-command.ts";
 import {
   folderCommand,
@@ -427,6 +429,8 @@ interface SessionDto extends SessionCaptureLike {
   readonly sharedControlUserIds?: ReadonlyArray<string>;
   /** The workspace the session runs in now; null when none runs. */
   readonly sealantWorkspaceId?: string | null;
+  /** The paired compute node hosting this session's workspace, when local; null for server compute. */
+  readonly executorNodeId?: string | null;
   /**
    * The executor waits to be replaced (docs/adr/0016, decision 14): read with `livePeople`, so
    * the retirement's detail is asked for only when there is one. Absent on older servers.
@@ -1538,22 +1542,9 @@ const attachTty = async (
     }
   };
 
-  /** The ticket, then the upgrade — both abandoned on cancel, a signal or the timeout. */
-  const connect = async (): Promise<WebSocket | "unavailable" | "aborted"> => {
-    // Process addressing reaches any PTY in the workspace (a shell); the
-    // session form remains the agent's PTY.
-    let url: URL;
-    try {
-      url = await socketUrl(
-        config,
-        "tty",
-        processId === undefined ? { session: sessionId } : { process: processId },
-        { from: from.toString() },
-        connecting.signal,
-      );
-    } catch {
-      return connecting.signal.aborted ? "aborted" : "unavailable";
-    }
+  const openWebSocket = async (
+    url: URL | string,
+  ): Promise<WebSocket | "unavailable" | "aborted"> => {
     if (connecting.signal.aborted) return "aborted";
     const socket = new WebSocket(url);
     socket.binaryType = "arraybuffer";
@@ -1570,6 +1561,50 @@ const attachTty = async (
     if (opened && !connecting.signal.aborted) return socket;
     socket.close();
     return connecting.signal.aborted ? "aborted" : "unavailable";
+  };
+
+  /** The ticket, then the upgrade — both abandoned on cancel, a signal or the timeout. */
+  const connect = async (
+    sessionDetail: SessionDetailLiteDto | null,
+  ): Promise<WebSocket | "unavailable" | "aborted"> => {
+    // Fast path (ADR 0030 §7): when this session runs on this PC's paired `mend node`, attach
+    // directly over `127.0.0.1:<port>/tty` using a single-use 30s ticket from the Mend server.
+    // Any mismatch or failure falls back seamlessly to the Mend server path below.
+    if (!watching && config.token !== null) {
+      const localTarget = await tryResolveLocalLoopbackTarget({
+        serverUrl: config.url,
+        authHeaders: { authorization: `Bearer ${config.token}` },
+        sessionId,
+        executorNodeId: sessionDetail?.session.executorNodeId ?? null,
+        workspaceId: sessionDetail?.session.sealantWorkspaceId ?? null,
+        kind: "tty",
+        ...(processId === undefined ? {} : { processId }),
+        fromSequence: from,
+        signal: connecting.signal,
+      });
+      if (connecting.signal.aborted) return "aborted";
+      if (localTarget !== null) {
+        const localSocket = await openWebSocket(localTarget.wsUrl);
+        if (localSocket === "aborted" || localSocket !== "unavailable") {
+          return localSocket;
+        }
+      }
+    }
+    // Process addressing reaches any PTY in the workspace (a shell); the
+    // session form remains the agent's PTY.
+    let url: URL;
+    try {
+      url = await socketUrl(
+        config,
+        "tty",
+        processId === undefined ? { session: sessionId } : { process: processId },
+        { from: from.toString() },
+        connecting.signal,
+      );
+    } catch {
+      return connecting.signal.aborted ? "aborted" : "unavailable";
+    }
+    return openWebSocket(url);
   };
 
   // Whether this caller types, from the session's detail; read beside the upgrade, never after it.
@@ -1621,7 +1656,7 @@ const attachTty = async (
           `${dim(`read-only · ${detachKeyEnabled ? "Ctrl+] or " : ""}Ctrl+C detaches`)}\r\n\r\n`,
       );
     }
-    const connected = await connect();
+    const connected = await connect(detail);
     stopConnecting();
     if (connected === "unavailable") outcome = "unavailable";
     else if (connected === "aborted") outcome = abortReason ?? "interrupted";
@@ -3223,7 +3258,7 @@ const tunnelServices = async (
     const port = portOverride ?? service.hostPort ?? service.workspacePort;
     // One ticket per local connection: a ticket opens one tunnel once.
     const label = service.label ?? service.id.slice(0, 8);
-    const server = tunnelListener(() => tunnelUrlFor(config, service.id), {
+    const server = tunnelListener(() => tunnelUrlFor(config, service.id, service.sessionId), {
       onClosed: (code, reason) =>
         say(
           `${amber("●")} ${label} ${dim(`connection closed · ${code} ${reason || "no reason"}`)}`,
@@ -3243,9 +3278,30 @@ const tunnelServices = async (
   await new Promise(() => {});
 };
 
-/** A fresh single-use URL for one connection through the Service tunnel. */
-const tunnelUrlFor = (config: CliConfig, serviceId: string): Promise<URL> =>
-  socketUrl(config, "service-tunnel", { service: serviceId });
+/**
+ * A fresh single-use URL for one connection through the Service tunnel.
+ * When `sessionId` is known and runs on this PC's paired `mend node`, resolves the loopback
+ * `127.0.0.1:<port>/service` fast path first and falls back seamlessly to the Mend server.
+ */
+const tunnelUrlFor = async (
+  config: CliConfig,
+  serviceId: string,
+  sessionId?: string,
+): Promise<URL> => {
+  if (sessionId !== undefined && config.token !== null) {
+    const localTarget = await tryResolveLocalLoopbackTarget({
+      serverUrl: config.url,
+      authHeaders: { authorization: `Bearer ${config.token}` },
+      sessionId,
+      serviceId,
+      kind: "service",
+    });
+    if (localTarget !== null) {
+      return new URL(localTarget.wsUrl);
+    }
+  }
+  return socketUrl(config, "service-tunnel", { service: serviceId });
+};
 
 /**
  * Attach tunnels: the session's live browser Services on this machine's loopback for as long as
@@ -3265,9 +3321,14 @@ const attachTunnels = (config: CliConfig, optOut: boolean): AttachTunnels | null
     const rows = process.stdout.rows ?? 24;
     process.stdout.write(`\x1b7\x1b[${rows};1H\x1b[2K${redactCredentials(line)}\x1b8`);
   };
+  const sessionByServiceId = new Map<string, string>();
   const tunnels = createServiceTunnels({
-    listServices: () => fetchServices(config),
-    tunnelUrl: (serviceId) => tunnelUrlFor(config, serviceId),
+    listServices: async () => {
+      const listed = await fetchServices(config);
+      for (const svc of listed) sessionByServiceId.set(svc.id, svc.sessionId);
+      return listed;
+    },
+    tunnelUrl: (serviceId) => tunnelUrlFor(config, serviceId, sessionByServiceId.get(serviceId)),
     events: serverEvents(config),
     onOpen: (tunnel) => tell(`${green("●")} ${tunnel.line} ${dim("· tunnel, closes on detach")}`),
     onClose: (tunnel, reason) => {
@@ -6888,6 +6949,27 @@ const main = async () => {
       now: Date.now,
     });
     return;
+  }
+  if (command === "ssh" && rest[0] === "proxy") {
+    let defaultServerUrl: string | null = null;
+    let authHeaders: Readonly<Record<string, string>> | null = null;
+    try {
+      const cfg = loadConfig();
+      defaultServerUrl = cfg.url;
+      if (cfg.token !== null) {
+        authHeaders = { authorization: `Bearer ${cfg.token}` };
+      }
+    } catch {
+      // Unconfigured or logged-out client: `--check` exits 1 so OpenSSH uses the server gateway.
+    }
+    const proxyCode = await runSshProxyCommand({
+      args: rest.slice(1),
+      defaultServerUrl,
+      configuredServerUrl: defaultServerUrl,
+      authHeaders,
+    });
+    // Exit immediately so OpenSSH receives EOF on its ProxyCommand pipe even when stdin is open.
+    process.exit(proxyCode);
   }
   if (command === "node") {
     process.exitCode = await nodeCommand(rest, {

@@ -4,6 +4,8 @@ import { Deferred, Duration, Effect, Exit, FiberSet, Redacted, Schema, Scope } f
 
 import { redactNodeSecret, type StoredNodeConfig } from "./config.ts";
 import { type DockerNodeRuntime, NodeRuntimeError } from "./docker-runtime.ts";
+import { createLocalTicketRegistry } from "./loopback-grants.ts";
+import { scopedNodeLoopbackServer } from "./loopback-server.ts";
 import {
   decodeJsonPayload,
   decodeNodeFrame,
@@ -18,6 +20,9 @@ import {
   type NodeEventPayload,
   NodeForwardOpenPayload,
   type NodeFrame,
+  NodeLocalTicketGrantParams,
+  NodeLocalTicketRenewParams,
+  NodeLocalTicketRevokeParams,
   NodeRpcRequestPayload,
   nodeWsUrlFor,
 } from "./protocol.ts";
@@ -56,6 +61,8 @@ export const DEFAULT_NODE_DAEMON_TIMING: NodeDaemonTiming = {
 export interface NodeDaemonOptions {
   readonly config: StoredNodeConfig;
   readonly runtime: DockerNodeRuntime;
+  /** Optional scoped state dir (`<stateDir>/n-<hash>`) enabling the `127.0.0.1` loopback server. */
+  readonly loopbackStateDir?: string;
   readonly timing?: Partial<NodeDaemonTiming>;
   readonly log?: (line: string) => void;
   readonly logError?: (line: string) => void;
@@ -132,6 +139,9 @@ const sendWsFrame = (ws: NodeWsSocket, frame: NodeFrame): Promise<boolean> =>
   });
 
 const decodeRpcRequest = Schema.decodeUnknownOption(NodeRpcRequestPayload);
+const decodeLocalTicketGrant = Schema.decodeUnknownOption(NodeLocalTicketGrantParams);
+const decodeLocalTicketRenew = Schema.decodeUnknownOption(NodeLocalTicketRenewParams);
+const decodeLocalTicketRevoke = Schema.decodeUnknownOption(NodeLocalTicketRevokeParams);
 const decodeControlOpen = Schema.decodeUnknownOption(NodeControlOpenPayload);
 const decodeForwardOpen = Schema.decodeUnknownOption(NodeForwardOpenPayload);
 
@@ -483,6 +493,103 @@ const runOneConnection = (
         );
       };
 
+      // Per-connection in-memory local attach ticket registry & optional `127.0.0.1` loopback server.
+      // Every pending grant and active loopback connection is wiped when this WSS scope closes.
+      const localTickets = createLocalTicketRegistry();
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          localTickets.clearAll("wss-closed");
+        }),
+      );
+      if (
+        options.loopbackStateDir !== undefined &&
+        options.runtime.locateLocalContainer !== undefined
+      ) {
+        const locateLocalContainer = options.runtime.locateLocalContainer;
+        // Capture current Effect services once at fiber setup (Effect A22) for the loopback control callback.
+        const loopbackServices = yield* Effect.context();
+        const runLoopbackSync = Effect.runSyncWith(loopbackServices);
+        const runLoopbackPromise = Effect.runPromiseWith(loopbackServices);
+        yield* scopedNodeLoopbackServer({
+          nodeId: options.config.nodeId,
+          serverUrl: options.config.serverUrl,
+          scopedNodeStateDir: options.loopbackStateDir,
+          registry: localTickets,
+          control: {
+            locateLocalContainer,
+            openControlDuplex: async (resourceId) => {
+              const scope = runLoopbackSync(Scope.make());
+              try {
+                const duplex = await runLoopbackPromise(
+                  options.runtime.openControlSocket(resourceId).pipe(Scope.provide(scope)),
+                );
+                return {
+                  duplex,
+                  close: () => {
+                    void runLoopbackPromise(Scope.close(scope, Exit.void)).catch(() => undefined);
+                  },
+                };
+              } catch (error) {
+                await runLoopbackPromise(Scope.close(scope, Exit.void)).catch(() => undefined);
+                throw error;
+              }
+            },
+          },
+          log: safeLog,
+          logError: safeErr,
+        }).pipe(
+          Effect.catch((error) =>
+            Effect.sync(() => {
+              safeErr(`mend node: loopback fast path unavailable: ${error.message}`);
+            }),
+          ),
+        );
+      }
+
+      const handleLocalTicketRpc = (
+        method: "local-ticket.grant" | "local-ticket.renew" | "local-ticket.revoke",
+        params: Readonly<Record<string, unknown>> | undefined,
+      ): Effect.Effect<unknown, NodeRuntimeError> =>
+        Effect.try({
+          try: () => {
+            if (method === "local-ticket.grant") {
+              const decoded = decodeLocalTicketGrant(params ?? {});
+              if (decoded._tag === "None") {
+                throw new NodeRuntimeError({
+                  code: "invalid-request",
+                  message: "Malformed local-ticket.grant parameters.",
+                });
+              }
+              return localTickets.grant(decoded.value);
+            }
+            if (method === "local-ticket.renew") {
+              const decoded = decodeLocalTicketRenew(params ?? {});
+              if (decoded._tag === "None") {
+                throw new NodeRuntimeError({
+                  code: "invalid-request",
+                  message: "Malformed local-ticket.renew parameters.",
+                });
+              }
+              return localTickets.renew(decoded.value);
+            }
+            const decoded = decodeLocalTicketRevoke(params ?? {});
+            if (decoded._tag === "None") {
+              throw new NodeRuntimeError({
+                code: "invalid-request",
+                message: "Malformed local-ticket.revoke parameters.",
+              });
+            }
+            return localTickets.revoke(decoded.value);
+          },
+          catch: (cause) =>
+            cause instanceof NodeRuntimeError
+              ? cause
+              : new NodeRuntimeError({
+                  code: "local-ticket-failed",
+                  message: cause instanceof Error ? cause.message : String(cause),
+                }),
+        });
+
       const handleRpcFrame = (frame: NodeFrame): void => {
         let parsed: unknown;
         try {
@@ -513,8 +620,14 @@ const runOneConnection = (
           return;
         }
         const req = decoded.value;
+        const rpcEffect =
+          req.method === "local-ticket.grant" ||
+          req.method === "local-ticket.renew" ||
+          req.method === "local-ticket.revoke"
+            ? handleLocalTicketRpc(req.method, req.params)
+            : options.runtime.handleRpc(req.method, req.params);
         runFiber(
-          options.runtime.handleRpc(req.method, req.params).pipe(
+          rpcEffect.pipe(
             Effect.matchEffect({
               onFailure: (error) =>
                 Effect.promise(() =>

@@ -31,6 +31,7 @@ export * from "./github.ts";
 export * from "./access-keys.ts";
 export * from "./devices.ts";
 export * from "./nodes.ts";
+export * from "./local-tickets.ts";
 export * from "./upgrade-tickets.ts";
 export * from "./session-embeds.ts";
 export * from "./folders.ts";

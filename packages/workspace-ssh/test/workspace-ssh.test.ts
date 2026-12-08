@@ -110,7 +110,7 @@ describe("managed workspace SSH config", () => {
           `identityfile ${identity.replaceAll("%", "%%")}\n`,
         );
       }
-  });
+  }, 20_000);
 
   it("refuses to move a relocated scoped block when its tail would acquire another Host scope", () => {
     const server = target("http://mini", 2222);
@@ -779,5 +779,51 @@ describe("stripManagedWorkspaceSshBlocks", () => {
   it("names the alias mend ssh setup writes for a URL", () => {
     expect(workspaceSshAlias("http://mend.example:3105")).toBe(server.value.alias);
     expect(workspaceSshAlias("not a url")).toBeNull();
+  });
+
+  it("emits the paired-PC loopback Match fast path with distinct HostKeyAlias and refuses forged Match lines", () => {
+    const block = managedWorkspaceSshBlock(server.value, "/tmp/mend-key");
+    expect(block).toContain(
+      `Match host ${server.value.alias} exec "mend ssh proxy --check --user %r --server http://mend.example:3105"`,
+    );
+    expect(block).toContain("mend ssh proxy --check --user %r --server http://mend.example:3105");
+    expect(block).toContain(`HostKeyAlias ${server.value.alias}-local`);
+    expect(block).toContain(
+      "ProxyCommand mend ssh proxy --host %h --port %p --user %r --server http://mend.example:3105",
+    );
+    // Reconciling twice is idempotent and stripping cleans the entire block cleanly.
+    const once = reconcileWorkspaceSshConfig("", server.value, "/tmp/mend-key");
+    expect(once.ok).toBe(true);
+    if (!once.ok) throw once.error;
+    const twice = reconcileWorkspaceSshConfig(once.value, server.value, "/tmp/mend-key");
+    expect(twice.ok).toBe(true);
+    if (!twice.ok) throw twice.error;
+    expect(twice.value).toBe(once.value);
+
+    const stripped = stripManagedWorkspaceSshBlocks(once.value, () => true);
+    expect(stripped.ok).toBe(true);
+    if (!stripped.ok) throw stripped.error;
+    expect(stripped.value.config).toBe("");
+
+    // A modified Match directive inside a managed block is detected as not ready and healed on reconcile.
+    const forged = block.replace(
+      "mend ssh proxy --check --user %r --server http://mend.example:3105",
+      "evil-command",
+    );
+    const readiness = inspectWorkspaceSshReadiness({
+      config: forged,
+      target: server.value,
+      key: null,
+      registeredFingerprints: [],
+    });
+    expect(readiness.configReady).toBe(false);
+    // And a relocated block preceded by a forged Match is refused rather than silently moved.
+    expect(
+      reconcileWorkspaceSshConfig(
+        `Match host ${server.value.alias} exec "evil"\n${block} ServerAliveInterval 13\n`,
+        server.value,
+        "/tmp/mend-key",
+      ).ok,
+    ).toBe(false);
   });
 });

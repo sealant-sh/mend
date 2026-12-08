@@ -12,6 +12,7 @@ import {
 } from "@mend/api-contracts";
 import { AuditEventsRepo, OrganizationMembersRepo, SessionListsRepo } from "@mend/db";
 import { type PlatformSshKey, SealantClients } from "@mend/sealant";
+import { LocalAttachTickets } from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
@@ -113,6 +114,14 @@ export const WorkspaceSshHandlers = HttpApiBuilder.group(MendApi, "workspaceSsh"
           return yield* new WorkspaceSshKeyNotFound({ sshKeyId: params.sshKeyId });
         }
         yield* recordKeyAudit("ssh_key.removed", caller.user.id, removed);
+        // Push immediate revocation to any paired node holding loopback SSH leases for this key
+        // (docs/WORKSPACE-SSH.md + ADR 0030 §7).
+        yield* (yield* LocalAttachTickets).revokeBySshKey(caller.user.id, removed.fingerprint).pipe(
+          Effect.ignore({
+            log: "Debug",
+            message: "workspace-ssh.removeKey: local SSH ticket revocation failed; skipped",
+          }),
+        );
         if (yield* removalEndsConnections(clients)) {
           return new WorkspaceSshKeyRemoved({
             ...keyView(removed),

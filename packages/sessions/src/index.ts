@@ -96,6 +96,7 @@ export { launchPhaseWords } from "./engine/session-words.ts";
 export { personExecPrefix } from "./engine/executors.ts";
 export { linkedProjectMountPath } from "./engine/provisioning/workspace-inputs.ts";
 export { EXECUTOR_RETIRED, STOPPED_LOST_SIGHT, STOPPED_NOT_MEMBER } from "./engine/recovery.ts";
+export * from "./local-attach-tickets.ts";
 export * from "./local-worktrees.ts";
 export { ScreenNeedsPersonError } from "./screen-process.ts";
 export * from "./launch-admission.ts";

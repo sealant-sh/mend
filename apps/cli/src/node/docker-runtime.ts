@@ -57,6 +57,7 @@ const NODE_MANAGED_LABEL = "mend.node.managed";
 const NODE_ID_LABEL = "mend.node.node_id";
 const NODE_RUN_ID_LABEL = "mend.node.run_id";
 const NODE_WORKSPACE_ID_LABEL = "mend.node.workspace_id";
+const NODE_CUSTOM_SSH_USER_LABEL = "mend.node.custom_ssh_user";
 const RECOVERY_MARKER_NAME = ".sealantd-recovery";
 const SEALANTD_EXIT_NOTHING_TO_SAVE = 74;
 
@@ -147,6 +148,10 @@ export interface DockerNodeRuntime {
     onExit: (event: Extract<NodeEventPayload, { readonly type: "runtime-exit" }>) => void,
   ) => Effect.Effect<void, never, Scope.Scope>;
   readonly watchSidecarRestarts?: () => Effect.Effect<void, never, Scope.Scope>;
+  readonly locateLocalContainer?: (query: {
+    readonly runId?: string;
+    readonly workspaceId?: string;
+  }) => Promise<{ readonly resourceId: string; readonly runId: string } | null>;
   readonly deliverResourceDatagram?: (streamId: number, payload: Uint8Array) => void;
   readonly attachResourceDatagramSender?: (sender: OutboundResourceDatagramSender) => () => void;
   readonly reconcileRunningContainers: () => Effect.Effect<void>;
@@ -1094,6 +1099,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         readonly running: boolean;
         readonly controlScope: string;
         readonly runId: string | undefined;
+        readonly customSshUser: boolean;
       };
 
   /**
@@ -1112,7 +1118,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         [
           "inspect",
           "--format",
-          `{{.Id}}\t{{.Name}}\t{{.State.Running}}\t{{index .Config.Labels "${NODE_MANAGED_LABEL}"}}\t{{index .Config.Labels "${NODE_ID_LABEL}"}}\t{{index .Config.Labels "${NODE_RUN_ID_LABEL}"}}\t{{index .Config.Labels "${CONTROL_SCOPE_LABEL}"}}`,
+          `{{.Id}}\t{{.Name}}\t{{.State.Running}}\t{{index .Config.Labels "${NODE_MANAGED_LABEL}"}}\t{{index .Config.Labels "${NODE_ID_LABEL}"}}\t{{index .Config.Labels "${NODE_RUN_ID_LABEL}"}}\t{{index .Config.Labels "${CONTROL_SCOPE_LABEL}"}}\t{{index .Config.Labels "${NODE_CUSTOM_SSH_USER_LABEL}"}}`,
           "--",
           idOrName,
         ],
@@ -1124,7 +1130,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       if (isNoSuchContainer(msg)) return { status: "missing" };
       throw new NodeRuntimeError({ code: "adapter-unavailable", message: msg });
     }
-    const [rawId, rawName, runningStr, managedRaw, nodeIdRaw, runIdRaw, scopeRaw] =
+    const [rawId, rawName, runningStr, managedRaw, nodeIdRaw, runIdRaw, scopeRaw, customSshRaw] =
       stdout.split("\t");
     const id = normalizeInspectField(rawId);
     const name = normalizeInspectField(rawName).replace(/^\//, "");
@@ -1133,6 +1139,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const labelNodeId = normalizeInspectField(nodeIdRaw);
     const labelRunId = normalizeInspectField(runIdRaw);
     const labelScope = normalizeInspectField(scopeRaw);
+    const customSshUser = normalizeInspectField(customSshRaw) === "true";
     if (
       managed !== "true" ||
       labelNodeId !== options.nodeId ||
@@ -1150,6 +1157,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       running: runningStr?.trim() === "true",
       controlScope,
       runId: labelRunId.length > 0 ? labelRunId : undefined,
+      customSshUser,
     };
   };
 
@@ -2560,10 +2568,11 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       dockerArgs.push("-e", `${k}=${v}`);
     }
     if (sourceKind === "capture" && workspaceSource !== undefined) {
-      dockerArgs.push(
-        "-e",
-        `SEALANT_CAPTURE_OWNER_MAP=${encodeCaptureOwnerMap(workspaceSource["ownerMap"])}`,
-      );
+      const encodedOwnerMap = encodeCaptureOwnerMap(workspaceSource["ownerMap"]);
+      dockerArgs.push("-e", `SEALANT_CAPTURE_OWNER_MAP=${encodedOwnerMap}`);
+      if (encodedOwnerMap.length > 0) {
+        dockerArgs.push("--label", `${NODE_CUSTOM_SSH_USER_LABEL}=true`);
+      }
     }
 
     dockerArgs.push(imageRef);
@@ -2928,6 +2937,55 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
             message: error instanceof Error ? error.message : String(error),
           });
     }
+  };
+
+  const locateLocalContainer: NonNullable<DockerNodeRuntime["locateLocalContainer"]> = async (
+    query,
+  ) => {
+    if (query.runId !== undefined && query.runId.length > 0) {
+      const containerName = buildContainerName(prefix, query.runId);
+      const owned = await verifyOwnedContainer(containerName, query.runId);
+      if (owned.status === "owned" && owned.running) {
+        return {
+          resourceId: owned.id,
+          runId: owned.runId ?? query.runId,
+          ...(owned.customSshUser ? { customSshUser: true } : {}),
+        };
+      }
+    }
+    if (query.workspaceId !== undefined && query.workspaceId.length > 0) {
+      const listed = await runner(
+        "docker",
+        [
+          "ps",
+          "-q",
+          "--no-trunc",
+          "--filter",
+          `label=${NODE_MANAGED_LABEL}=true`,
+          "--filter",
+          `label=${NODE_ID_LABEL}=${options.nodeId}`,
+          "--filter",
+          `label=${NODE_WORKSPACE_ID_LABEL}=${query.workspaceId}`,
+        ],
+        { timeoutMs: 10_000, allowNonZero: true },
+      );
+      if (listed.exitCode !== 0) return null;
+      const ids = listed.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      for (const id of ids) {
+        const owned = await verifyOwnedContainer(id);
+        if (owned.status === "owned" && owned.running && owned.runId !== undefined) {
+          return {
+            resourceId: owned.id,
+            runId: owned.runId,
+            ...(owned.customSshUser ? { customSshUser: true } : {}),
+          };
+        }
+      }
+    }
+    return null;
   };
 
   const handleLocate = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
@@ -3467,6 +3525,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     openForwardSocket,
     watchExits,
     watchSidecarRestarts: resourceTunnel.watchSidecarRestarts,
+    locateLocalContainer,
     deliverResourceDatagram: resourceTunnel.deliverInboundDatagram,
     attachResourceDatagramSender: resourceTunnel.attachOutboundSender,
     reconcileRunningContainers,

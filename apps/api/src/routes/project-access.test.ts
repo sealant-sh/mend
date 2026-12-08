@@ -227,6 +227,10 @@ const UNSCOPED: ReadonlySet<string> = new Set([
   // session or service when the ticket is spent (upgrade-tickets.test.ts).
   "upgradeTickets.mint",
   "upgradeTicketExchange.exchange",
+  // Paired-PC loopback attach tickets enforce org membership and strict single-owner access
+  // inside LocalAttachTickets (local-attach-tickets.test.ts, local-tickets.test.ts).
+  "localTickets.issue",
+  "localTickets.renew",
   // An embed link is its own credential: the trade spends it, and the frame lookup names only a
   // live row's origin; the grant then reaches its one session (session-embeds.test.ts).
   "sessionEmbedExchange.frame",

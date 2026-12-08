@@ -104,6 +104,30 @@ describe("SealantNodes", () => {
               pending: false,
             }),
           ),
+        grantLocalTicket: (nodeId, input) =>
+          recordOwner.pipe(
+            Effect.as({
+              accepted: true,
+              ticketId: input.ticketId,
+              nodeId,
+            }),
+          ),
+        renewLocalTicket: (nodeId, input) =>
+          recordOwner.pipe(
+            Effect.as({
+              renewed: true,
+              ticketId: input.ticketId,
+              nodeId,
+            }),
+          ),
+        revokeLocalTickets: (nodeId) =>
+          recordOwner.pipe(
+            Effect.as({
+              nodeId,
+              revokedCount: 2,
+              online: true,
+            }),
+          ),
       });
 
       const mockClientsLayer = Layer.mock(SealantClients, {
@@ -152,6 +176,30 @@ describe("SealantNodes", () => {
         expect(closed.closed).toBe(true);
         expect(closed.pending).toBe(false);
 
+        const granted = yield* nodes.grantLocalTicket("alice", "node-42", {
+          ticketId: "t-1",
+          ticketHash: "a".repeat(64),
+          kind: "tty",
+          runId: "run-9",
+          workspaceId: "ws-9",
+          clientSessionId: "sess-9",
+          target: "tty",
+          expiresAt: "2026-12-08T05:00:30.000Z",
+        });
+        expect(granted.accepted).toBe(true);
+
+        const renewed = yield* nodes.renewLocalTicket("alice", "node-42", {
+          ticketId: "t-1",
+          leaseExpiresAt: "2026-12-08T05:01:30.000Z",
+        });
+        expect(renewed.renewed).toBe(true);
+
+        const revokedTickets = yield* nodes.revokeLocalTickets("alice", "node-42", {
+          all: true,
+          reason: "test",
+        });
+        expect(revokedTickets.revokedCount).toBe(2);
+
         const revoked = yield* nodes.revoke("alice", "node-42");
         expect(revoked.disconnected).toBe(true);
         expect(revoked.node.status).toBe("revoked");
@@ -159,6 +207,9 @@ describe("SealantNodes", () => {
       }).pipe(Effect.provide(layer));
 
       expect(seenOwners).toEqual([
+        "sealant-alice",
+        "sealant-alice",
+        "sealant-alice",
         "sealant-alice",
         "sealant-alice",
         "sealant-alice",

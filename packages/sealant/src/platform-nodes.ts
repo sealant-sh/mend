@@ -28,6 +28,60 @@ export interface PairComputeNodeInput {
   readonly ttlSeconds?: number;
 }
 
+export type ComputeNodeLocalTicketKind = "tty" | "service" | "ssh";
+
+export interface ComputeNodeLocalTicketSshKey {
+  readonly fingerprint: string;
+  readonly algorithm: string;
+}
+
+export interface GrantComputeNodeLocalTicketInput {
+  readonly ticketId: string;
+  readonly ticketHash: string;
+  readonly kind: ComputeNodeLocalTicketKind;
+  readonly runId: string;
+  readonly workspaceId: string;
+  readonly clientSessionId: string;
+  readonly target: string;
+  readonly expiresAt: string;
+  readonly sessionId?: string;
+  readonly leaseExpiresAt?: string;
+  readonly allowedSshKeys?: ReadonlyArray<ComputeNodeLocalTicketSshKey>;
+}
+
+export interface GrantComputeNodeLocalTicketResult {
+  readonly accepted: true;
+  readonly ticketId: string;
+  readonly nodeId: string;
+}
+
+export interface RenewComputeNodeLocalTicketInput {
+  readonly ticketId: string;
+  readonly leaseExpiresAt: string;
+}
+
+export interface RenewComputeNodeLocalTicketResult {
+  readonly renewed: boolean;
+  readonly ticketId: string;
+  readonly nodeId: string;
+}
+
+export interface RevokeComputeNodeLocalTicketsInput {
+  readonly all?: true;
+  readonly ticketId?: string;
+  readonly workspaceId?: string;
+  readonly sessionId?: string;
+  readonly clientSessionId?: string;
+  readonly sshKeyFingerprint?: string;
+  readonly reason?: string;
+}
+
+export interface RevokeComputeNodeLocalTicketsResult {
+  readonly nodeId: string;
+  readonly revokedCount: number;
+  readonly online: boolean;
+}
+
 /**
  * Owner-scoped paired personal compute nodes (`mend node`, ADR 0030) through `@sealant/sdk/effect`'s
  * `Nodes` service. Every verb names its Mend `userId` explicitly and resolves it to the owner's
@@ -76,6 +130,24 @@ export interface SealantNodesShape {
     nodeId: string,
     runId: string,
   ) => Effect.Effect<CloseComputeNodeTunnelResult, SealantPlatformError>;
+  /** Push a single-use SHA-256 local attach ticket grant to an owned online paired node. */
+  readonly grantLocalTicket: (
+    userId: string,
+    nodeId: string,
+    input: GrantComputeNodeLocalTicketInput,
+  ) => Effect.Effect<GrantComputeNodeLocalTicketResult, SealantPlatformError>;
+  /** Extend the fail-closed SSH validation lease for an active local attach ticket on a node. */
+  readonly renewLocalTicket: (
+    userId: string,
+    nodeId: string,
+    input: RenewComputeNodeLocalTicketInput,
+  ) => Effect.Effect<RenewComputeNodeLocalTicketResult, SealantPlatformError>;
+  /** Revoke pending grants and active loopback connections on an owned paired node. */
+  readonly revokeLocalTickets: (
+    userId: string,
+    nodeId: string,
+    input: RevokeComputeNodeLocalTicketsInput,
+  ) => Effect.Effect<RevokeComputeNodeLocalTicketsResult, SealantPlatformError>;
 }
 
 const parseIsoDate = (value: string, field: string): Effect.Effect<Date, SealantPlatformError> =>
@@ -264,6 +336,30 @@ const make: Effect.Effect<SealantNodesShape, never, Nodes | SealantClients> = Ef
       return toCloseComputeNodeTunnelResult(wire);
     });
 
+    const grantLocalTicket = Effect.fn("SealantNodes.grantLocalTicket")(function* (
+      userId: string,
+      nodeId: string,
+      input: GrantComputeNodeLocalTicketInput,
+    ) {
+      return yield* asUser(userId, () => nodes.grantLocalTicket(nodeId, input));
+    });
+
+    const renewLocalTicket = Effect.fn("SealantNodes.renewLocalTicket")(function* (
+      userId: string,
+      nodeId: string,
+      input: RenewComputeNodeLocalTicketInput,
+    ) {
+      return yield* asUser(userId, () => nodes.renewLocalTicket(nodeId, input));
+    });
+
+    const revokeLocalTickets = Effect.fn("SealantNodes.revokeLocalTickets")(function* (
+      userId: string,
+      nodeId: string,
+      input: RevokeComputeNodeLocalTicketsInput,
+    ) {
+      return yield* asUser(userId, () => nodes.revokeLocalTickets(nodeId, input));
+    });
+
     return SealantNodes.of({
       pair,
       list,
@@ -273,6 +369,9 @@ const make: Effect.Effect<SealantNodesShape, never, Nodes | SealantClients> = Ef
       getTunnel,
       rotateTunnelKeys,
       closeTunnel,
+      grantLocalTicket,
+      renewLocalTicket,
+      revokeLocalTickets,
     });
   },
 );
@@ -353,4 +452,24 @@ export const sealantNodesEmptyLayer: Layer.Layer<SealantNodes> = Layer.succeed(S
         pending: false,
       }),
     ),
+  grantLocalTicket: (_userId, nodeId) =>
+    Effect.fail(
+      new SealantPlatformError({
+        code: "NodeNotFoundError",
+        status: 404,
+        message: `Compute node ${nodeId} was not found.`,
+        cause: null,
+      }),
+    ),
+  renewLocalTicket: (_userId, nodeId) =>
+    Effect.fail(
+      new SealantPlatformError({
+        code: "NodeNotFoundError",
+        status: 404,
+        message: `Compute node ${nodeId} was not found.`,
+        cause: null,
+      }),
+    ),
+  revokeLocalTickets: (_userId, nodeId) =>
+    Effect.succeed({ nodeId, revokedCount: 0, online: false }),
 });

@@ -15,6 +15,7 @@ import {
   removeNodeConfig,
   resolveNodeConfigPath,
   resolveNodeStateDir,
+  resolveScopedNodeStateDir,
   type StoredNodeConfig,
   writeNodeConfig,
 } from "./config.ts";
@@ -442,6 +443,7 @@ export const nodeCommand = async (
               runNodeDaemon({
                 config,
                 runtime,
+                loopbackStateDir: resolveScopedNodeStateDir(stateDir, config.nodeId),
                 log: (line) => boundary.stdout(`${line}\n`),
                 logError: (line) => boundary.stderr(`${line}\n`),
               }),
