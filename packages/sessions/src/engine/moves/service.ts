@@ -95,6 +95,13 @@ const errorMessageOf = (error: unknown): string => {
   return String(error);
 };
 
+const refuse = (
+  sessionId: SessionId,
+  reason: SessionMoveRefusalReason,
+  message: string,
+): Effect.Effect<never, SessionMoveRefusedError> =>
+  Effect.fail(new SessionMoveRefusedError({ sessionId, reason, message }));
+
 const LEASE_RELEASE_WAIT_MS = 60_000;
 const LEASE_RELEASE_POLL_MS = 250;
 
@@ -147,13 +154,6 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
     const { restartReplacedServices } = yield* PreviewPreparations;
 
     const movingWorktrees = new Set<WorktreeId>();
-
-    const refuse = (
-      sessionId: SessionId,
-      reason: SessionMoveRefusalReason,
-      message: string,
-    ): Effect.Effect<never, SessionMoveRefusedError> =>
-      Effect.fail(new SessionMoveRefusedError({ sessionId, reason, message }));
 
     const isMoving = (worktreeId: WorktreeId): Effect.Effect<boolean> =>
       Effect.sync(() => movingWorktrees.has(worktreeId));

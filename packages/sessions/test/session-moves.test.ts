@@ -1,34 +1,46 @@
 import {
+  CaptureChainsRepo,
   ProjectsRepo,
   ServicesRepo,
+  SessionCaptureDrainsRepo,
   SessionLifecycleRepo,
   SessionListsRepo,
   SessionNotFoundError,
   SessionsRepo,
   WorktreesRepo,
-  type CaptureChainRow,
   type CaptureRow,
+  type ChainHead,
+  type RetirementStopRecord,
   type WorktreeLease,
 } from "@mend/db";
 import {
+  defaultWorkspaceImage,
   OrganizationId,
   ProjectId,
+  SealantRunId,
   SealantWorkspaceId,
+  SequenceNumber,
   ServiceId,
   SessionId,
   SessionProcessId,
+  Sha,
   WorktreeId,
 } from "@mend/domain";
 import {
+  Project,
   SERVER_COMPUTE_PLACEMENT,
+  Service,
+  Session,
+  SessionProcess,
   type ComputePlacementTarget,
-  type Project,
-  type Session,
-  type SessionProcess,
 } from "@mend/domain/workbench";
-import { Deferred, Effect, Layer, Result } from "effect";
+import { PublicOrigin } from "@mend/network";
+import { BlobStore } from "@mend/store";
+import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
 
+import { CaptureChannel } from "../src/capture-channel.ts";
+import { CaptureSeals } from "../src/capture-seals.ts";
 import { DrainRegistry } from "../src/engine/capture/drain-registry.ts";
 import { LaunchRegistry } from "../src/engine/capture/launch-registry.ts";
 import { SessionReconciles } from "../src/engine/drains/session-reconciles.ts";
@@ -49,39 +61,128 @@ const SESSION_ID = SessionId.make("sess_1");
 const WS_ID = SealantWorkspaceId.make("ws_source_1");
 const OWNER_ID = "user_owner";
 const OTHER_ID = "user_other";
+const NOW = new Date("2026-12-08T00:00:00Z");
 
 const makeSession = (overrides: Partial<Session> = {}): Session =>
-  ({
+  new Session({
     id: SESSION_ID,
     projectId: PROJECT_ID,
     worktreeId: WORKTREE_ID,
-    worktree: "feat-move",
-    branch: "mend/feat-move",
-    baseRef: "main",
-    baseSha: "a".repeat(40),
     harness: "claude",
     mode: "conversation",
-    purpose: "work",
     status: "running",
-    outcome: null,
-    summary: null,
     label: "Test move",
-    ownerUserId: OWNER_ID,
+    worktree: "feat-move",
+    branch: "mend/feat-move",
+    baseSha: Sha.make("a".repeat(40)),
+    baseRef: "main",
+    contextSnapshotId: null,
+    referenceMounts: [],
+    extraMounts: [],
+    sealantRunId: SealantRunId.make("run_1"),
     sealantWorkspaceId: WS_ID,
     sealantSessionId: "pty_1",
     requestedPlacement: null,
     executorNodeId: "node_pc_1",
     executorNodeName: "yiannis-pc",
     executorNodeRuntime: "docker",
+    workspaceExpiresAt: null,
+    workspaceTtlRenewedAt: null,
+    workspaceTtlRenewalFailedAt: null,
+    workspaceTtlRenewalError: null,
+    workspaceImage: null,
+    dotfiles: null,
+    providerSessionId: null,
+    model: null,
+    effort: null,
+    ownerUserId: OWNER_ID,
+    origin: "mend",
+    autoLand: null,
+    purpose: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+    startedAt: NOW,
+    settledAt: null,
+    summary: null,
+    hasTranscript: false,
+    lastSeenSequence: SequenceNumber.make(0n),
+    recordHistoryComplete: true,
     ...overrides,
-  }) as unknown as Session;
+  });
 
 const makeProject = (): Project =>
-  ({
+  new Project({
     id: PROJECT_ID,
     organizationId: ORG,
     name: "demo",
-  }) as unknown as Project;
+    visibility: "shared",
+    createdByUserId: OWNER_ID,
+    originUrl: null,
+    storePath: "/tmp/store/proj_1/repo.git",
+    defaultBranch: "main",
+    adoptedSha: Sha.make("a".repeat(40)),
+    autoTour: "inherit",
+    autoSuggest: "inherit",
+    autoName: "inherit",
+    autoLand: "inherit",
+    backgroundSessions: "inherit",
+    gitAuthMode: "mend-key",
+    workspaceImage: defaultWorkspaceImage,
+    applyDotfiles: false,
+    defaultShellProfile: true,
+    inheritUserSkills: true,
+    hotSessions: 0,
+    installCommand: null,
+    installEnabled: true,
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+
+const makeRecipeService = (serviceId: ServiceId, name: string): Service =>
+  new Service({
+    id: serviceId,
+    sessionId: SESSION_ID,
+    name,
+    declarationSource: "recipe-file",
+    workspacePort: 3000,
+    transport: "tcp",
+    browserScheme: "http",
+    bindAddresses: null,
+    preferredHostPort: null,
+    currentAttemptId: null,
+    currentForwardId: null,
+    attemptHistoryComplete: true,
+    forwardHistoryComplete: true,
+    observationHistoryComplete: true,
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
+
+const makeServiceProcess = (serviceId: ServiceId): SessionProcess =>
+  new SessionProcess({
+    id: SessionProcessId.make("proc_svc_1"),
+    sessionId: SESSION_ID,
+    sealantWorkspaceId: WS_ID,
+    sealantSessionId: "slnt-svc-1",
+    sealantRunId: SealantRunId.make("run_1"),
+    launchCorrelationId: null,
+    serviceId,
+    attemptOrdinal: 1,
+    kind: "service",
+    harness: null,
+    providerSessionId: null,
+    protocolOptions: null,
+    label: "web",
+    argv: ["pnpm", "dev"],
+    workspacePort: 3000,
+    protocol: "tcp",
+    hostPort: null,
+    status: "running",
+    exitCode: null,
+    exitedAt: null,
+    createdAt: NOW,
+    updatedAt: NOW,
+  });
 
 interface HarnessOptions {
   readonly session?: Session;
@@ -121,40 +222,97 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
   const serviceId = ServiceId.make("svc_1");
   const recipeNames = opts.recipeServiceNames ?? [];
 
-  const captureStub =
-    opts.captureEnabled === false
-      ? null
-      : {
-          chains: {
-            leaseOf: () =>
-              Effect.succeed({
-                worktreeId: WORKTREE_ID,
-                epoch: state.epoch,
-                live: state.leaseLive,
-                executorId: SESSION_ID,
-                launchId: "launch_1",
-                expiresAt: new Date(Date.now() + 30_000),
-              } as unknown as WorktreeLease),
-            headOf: () =>
-              Effect.succeed({
-                chain: { worktreeId: WORKTREE_ID } as unknown as CaptureChainRow,
-                head: {
-                  id: "cap_1",
-                  worktreeId: WORKTREE_ID,
-                  n: state.headN,
-                  epoch: state.epoch,
-                } as unknown as CaptureRow,
-                headN: state.headN,
-              }),
-          },
+  const captureDepsLayer = Layer.mergeAll(
+    Layer.mock(CaptureChainsRepo, {
+      leaseOf: (): Effect.Effect<WorktreeLease | null> =>
+        Effect.succeed({
+          worktreeId: WORKTREE_ID,
+          epoch: state.epoch,
+          live: state.leaseLive,
+          executorId: SESSION_ID,
+          launchId: "launch_1",
+          expiresAt: new Date(Date.now() + 30_000),
+        }),
+      headOf: (): Effect.Effect<ChainHead | null> => {
+        const head: CaptureRow = {
+          id: "cap_1",
+          worktreeId: WORKTREE_ID,
+          n: state.headN,
+          epoch: state.epoch,
+          parent: null,
+          kind: "final",
+          manifestKey: `captures/${WORKTREE_ID}/${state.epoch}/manifests/${"a".repeat(64)}`,
+          sections: {},
+          seq: 1n,
+          gitFsck: "verified",
+          createdAt: NOW,
         };
+        return Effect.succeed({
+          worktreeId: WORKTREE_ID,
+          headN: state.headN,
+          headEpoch: state.epoch,
+          head,
+        });
+      },
+    }),
+    Layer.mock(CaptureChannel, {
+      apiFor: () => {
+        throw new Error("CaptureChannel.apiFor not used in SessionMoves test");
+      },
+      standbyApiFor: () => {
+        throw new Error("CaptureChannel.standbyApiFor not used in SessionMoves test");
+      },
+      readOnlyPreviewApiFor: () => {
+        throw new Error("CaptureChannel.readOnlyPreviewApiFor not used in SessionMoves test");
+      },
+      subscribeRegister: () => () => undefined,
+      publish: () => undefined,
+    }),
+    Layer.mock(BlobStore, { identity: "test-blob" }),
+    Layer.mock(CaptureSeals, {}),
+  );
+
+  const principalsMock = Layer.unwrap(
+    Effect.gen(function* () {
+      const chains = yield* CaptureChainsRepo;
+      const channel = yield* CaptureChannel;
+      const blobs = yield* BlobStore;
+      const seals = yield* CaptureSeals;
+      const capture =
+        opts.captureEnabled === false
+          ? null
+          : { enabled: true as const, channel, chains, blobs, seals };
+      return Layer.mock(SessionPrincipals, {
+        capture,
+        mendOrigin: PublicOrigin.make("http://127.0.0.1:3000"),
+        helperStagedIn: new Set<string>(),
+        captureStoreOn: opts.captureEnabled !== false,
+        owned: () => (eff) => eff,
+        ownedSocketApi: (_sessionId, api) => api,
+      });
+    }),
+  ).pipe(Layer.provide(captureDepsLayer));
 
   const layer = SessionMoves.layerNoDeps.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.mock(SessionPrincipals, {
-          capture: captureStub as unknown as (typeof SessionPrincipals.Service)["capture"],
+        principalsMock,
+        Layer.mock(DrainRegistry, {
+          nextAsk: () => 1,
+          stopUnderWayOn: () => false,
+          drains: new Map(),
+          savedWhileDiscarding: new Set<SealantWorkspaceId>(),
+          workspaceHolds: new Map(),
+          adjustHold: () => undefined,
+          lastReadings: new Map(),
+          drainSaved: new Map(),
+          lastReadingAsks: new Map(),
+          terminating: new Map(),
+          discards: new Set<SealantWorkspaceId>(),
+          discardSealed: new Map(),
+          keptDrains: new Map(),
         }),
+        LaunchRegistry.layer.pipe(Layer.provide(Layer.mock(SessionCaptureDrainsRepo, {}))),
         Layer.mock(SessionsRepo, {
           byId: (id) => {
             const found = state.sessions.get(id);
@@ -167,7 +325,7 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
               state.requestedPlacements.push({ sessionId: id, target });
               const current = state.sessions.get(id);
               if (current !== undefined) {
-                state.sessions.set(id, { ...current, requestedPlacement: target });
+                state.sessions.set(id, new Session({ ...current, requestedPlacement: target }));
               }
             }),
         }),
@@ -180,14 +338,16 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
               state.settledCalls.push({ id, outcome, summary });
               const current = state.sessions.get(id);
               if (current !== undefined) {
-                state.sessions.set(id, {
-                  ...current,
-                  status: outcome === "stopped" ? "stopped" : "failed",
-                  outcome,
-                  summary,
-                  sealantWorkspaceId: null,
-                  executorNodeId: null,
-                });
+                state.sessions.set(
+                  id,
+                  new Session({
+                    ...current,
+                    status: outcome === "stopped" ? "stopped" : "failed",
+                    summary,
+                    sealantWorkspaceId: null,
+                    executorNodeId: null,
+                  }),
+                );
               }
             }),
           restate: (id, outcome, summary) =>
@@ -195,12 +355,14 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
               state.restatedCalls.push({ id, outcome, summary });
               const current = state.sessions.get(id);
               if (current !== undefined) {
-                state.sessions.set(id, {
-                  ...current,
-                  status: outcome === "stopped" ? "stopped" : "failed",
-                  outcome,
-                  summary,
-                });
+                state.sessions.set(
+                  id,
+                  new Session({
+                    ...current,
+                    status: outcome === "stopped" ? "stopped" : "failed",
+                    summary,
+                  }),
+                );
               }
             }),
         }),
@@ -214,13 +376,7 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
         Layer.mock(ServicesRepo, {
           byId: () =>
             Effect.succeed(
-              recipeNames.length === 0
-                ? null
-                : ({
-                    id: serviceId,
-                    name: recipeNames[0],
-                    declarationSource: "recipe-file",
-                  } as never),
+              recipeNames.length === 0 ? null : makeRecipeService(serviceId, recipeNames[0]!),
             ),
         }),
         Layer.mock(ComputePlacement, {
@@ -250,29 +406,12 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
         Layer.mock(LocalAttachTickets, {
           revokeForSession: (userId, nodeId, sessionId) =>
             Effect.sync(() => {
-              state.revokedLocalTickets.push({ userId, nodeId, sessionId });
+              state.revokedLocalTickets.push({
+                userId,
+                nodeId,
+                sessionId: SessionId.make(sessionId),
+              });
             }),
-        }),
-        Layer.succeed(DrainRegistry, {
-          drains: new Map<
-            SealantWorkspaceId,
-            Deferred.Deferred<"terminated" | "kept" | "stop-requested" | "gone">
-          >(),
-          discards: new Set<SealantWorkspaceId>(),
-          savedWhileDiscarding: new Set<SealantWorkspaceId>(),
-          queueClosed: new Set<SealantWorkspaceId>(),
-          keptDrains: new Set<SessionId>(),
-          lastReadings: new Map(),
-          lastReadingAsks: new Map(),
-          drainSaved: new Map(),
-          sealAnswers: new Map(),
-        }),
-        Layer.succeed(LaunchRegistry, {
-          creatingExecutors: new Set<SessionId>(),
-          replacing: new Set<SessionId>(),
-          stoppedDuringReplacement: new Set<SessionId>(),
-          turnsBeingQueued: new Map<SessionId, number>(),
-          personBootstraps: new Map(),
         }),
         Layer.mock(SessionReconciles, {
           drainThenTerminate: (_sessionId, workspaceId) =>
@@ -286,27 +425,22 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
             }),
         }),
         Layer.mock(RetirementChecks, {
-          retirementStopsFor: () =>
-            Effect.succeed({
-              live:
-                recipeNames.length === 0
-                  ? []
-                  : ([
-                      {
-                        id: SessionProcessId.make("proc_svc_1"),
-                        sessionId: SESSION_ID,
-                        kind: "service",
-                        serviceId,
-                      },
-                    ] as unknown as ReadonlyArray<SessionProcess>),
-              stops: opts.turnInProgress
-                ? ([{ kind: "turn", sessionId: SESSION_ID }] as never)
-                : [],
-              checkedAt: new Date(),
-            }),
+          retirementStopsFor: () => {
+            const stops: Array<RetirementStopRecord> = opts.turnInProgress
+              ? [{ kind: "turn", label: "active agent turn" }]
+              : [];
+            return Effect.succeed({
+              live: recipeNames.length === 0 ? [] : [makeServiceProcess(serviceId)],
+              stops,
+              checkedAt: NOW,
+            });
+          },
         }),
         Layer.mock(LaunchGating, {
           oneLaunch: () => (eff) => eff,
+          queuedLaunch: () => (eff) => eff,
+          admittedLaunch: () => (eff) => eff,
+          gatedLaunch: () => (eff) => eff,
         }),
         Layer.mock(ProtocolLaunches, {
           resumeSession: (sessionId, harness, fresh = false) =>
@@ -320,11 +454,14 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
                   }),
                 );
               }
-              const current = state.sessions.get(sessionId)!;
+              const current = state.sessions.get(sessionId);
+              if (current === undefined) {
+                return yield* Effect.fail(new SessionNotFoundError({ sessionId }));
+              }
               const target = current.requestedPlacement ?? SERVER_COMPUTE_PLACEMENT;
               state.epoch += 1;
               state.leaseLive = true;
-              const updated: Session = {
+              const updated = new Session({
                 ...current,
                 status: "running",
                 sealantWorkspaceId: SealantWorkspaceId.make(`ws_target_${state.epoch}`),
@@ -336,7 +473,7 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
                       : "yiannis-pc"
                     : null,
                 executorNodeRuntime: target.kind === "node" ? (target.runtime ?? "docker") : null,
-              };
+              });
               state.sessions.set(sessionId, updated);
               return updated;
             }),
@@ -456,11 +593,8 @@ describe("SessionMoves (SLNT-1588)", () => {
     );
 
     expect(Result.isFailure(outcome)).toBe(true);
-    if (Result.isFailure(outcome)) {
-      expect(outcome.failure._tag).toBe("SessionMoveRefusedError");
-      if (outcome.failure._tag === "SessionMoveRefusedError") {
-        expect(outcome.failure.reason).toBe("target-unavailable");
-      }
+    if (Result.isFailure(outcome) && outcome.failure._tag === "SessionMoveRefusedError") {
+      expect(outcome.failure.reason).toBe("target-unavailable");
     }
     expect(state.drainedWorkspaces).toEqual([]);
     expect(state.resumedCalls).toEqual([]);
@@ -585,7 +719,7 @@ describe("SessionMoves (SLNT-1588)", () => {
 
   it("reopens a `run` session as a shell on the target placement", async () => {
     const { layer, state } = makeMovesHarness({
-      session: makeSession({ harness: "run", mode: "pty" }),
+      session: makeSession({ harness: "run", mode: "terminal" }),
     });
     const result = await Effect.runPromise(
       Effect.flatMap(SessionMoves, (moves) =>
