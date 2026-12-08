@@ -38,7 +38,8 @@ conversation), in Settings → Plugins → Mend or with `bb plugin config mend s
 
 bb's permission menu is Mend's **Ask before acting**:
 
-- **Full Access**, bb's default: nothing asks, as in Mend.
+- **Full Access**, bb's default: nothing asks, as in Mend. Codex still refuses `rm` with `-f` or
+  `-rf` there, as it does whenever its prompts are off; under Accept Edits it asks instead.
 - **Accept Edits**: the agent asks before it acts. bb accepts edits inside the thread's folder
   itself; commands, and edits anywhere else, come to you as bb's own approval prompt.
 
