@@ -132,6 +132,25 @@ starting unhosted (`Starts = TRUE`), with no restart and no retry. Both hold. `m
 (the send does not hand over) and `mutant-attach-no-take` (the process takes nothing) break
 `NeverStranded`: each shows a message stranded on the server.
 
+### The resume (SLNT-1666)
+
+A message to a stopped conversation resumes it, and the request that sent it answers once the
+resume's conversation launch is admitted, long before its workspace is up. The resumed session's row
+stays settled until its agent runs, so the repo admits a resume's waiting turn on the settled row
+(`readsResuming`), and only the engine's read of the launch's flag (`conversationStarting`) guards
+it. Two ends keep what waits from being stranded once that flag is down: the launch's own end
+(`RLaunchEnd`, launchProtocol's `endResume`), which ends the waiting turns when the row reads
+settled (a failed launch, or a Stop that settled the session after its agent started), and the
+send's second look at the flag after it admitted its turn (`WEnd`), for a turn admitted after that
+end.
+
+Rows `resume-never-stranded` and `resume-stopped-never-starts` check this (`Resumes = TRUE`), with
+no restart and no retry. Both hold. `mutant-resume-no-own-end` (the send does not look again) and
+`mutant-resume-no-fail-end` (the launch's end ends nothing) break `NeverStranded`. The first version
+of `endResume` ran only for a failed launch; the model found that a message read before the agent
+started and admitted after a Stop settled the session waited for good, so it runs however the launch
+ends.
+
 ## Run it
 
 ```sh
@@ -200,6 +219,10 @@ CI's four cores (run [43887573641](https://github.com/sealant-sh/mend/actions/ru
 | `start-stopped-never-starts`      | starts unhosted; no restart, no retry                                 | holds                           |
 | `mutant-no-own-take`              | a waiting send never hands its turn over                              | violated `NeverStranded`        |
 | `mutant-attach-no-take`           | the hosted process takes no waiting turn                              | violated `NeverStranded`        |
+| `resume-never-stranded`           | a resume; no restart, no retry (`NeverStranded`, `AtMostOnce`)        | holds                           |
+| `resume-stopped-never-starts`     | a resume; no restart, no retry                                        | holds                           |
+| `mutant-resume-no-own-end`        | a resume's send never looks at the flag again                         | violated `NeverStranded`        |
+| `mutant-resume-no-fail-end`       | a resume's end ends no waiting turn                                   | violated `NeverStranded`        |
 
 When a finding is fixed, its `code-*` row should start to hold. Change its expected outcome and
 count in `ROWS` in the same pull request as the fix, and add a mutant row that puts the fix back.
@@ -214,7 +237,8 @@ each action, and the skill's coverage record maps them.
 **Actors:**
 
 - the person's send, to a hosted process or, while the conversation starts, as a waiting turn;
-- the launch: its process is hosted and takes what waits, or the launch fails first;
+- the launch: its process is hosted and takes what waits, or the launch fails first; a resume's flag
+  goes down as it ends, and its end follows;
 - the dispatcher, which runs `dispatchOne` under the process's dispatch permit, so one at a time;
 - the host reading Codex's output in order;
 - Codex: it takes, refuses or never answers a `turn/start`, starts turns of its own, and ends turns
