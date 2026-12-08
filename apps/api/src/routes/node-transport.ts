@@ -30,6 +30,15 @@ const WS_PING_FRAME = Uint8Array.of(0x89, 0x00);
 const UPSTREAM_QUEUE_CAPACITY = 256;
 const UPSTREAM_BACKPRESSURE_HIGH_WATER = 1024 * 1024;
 
+/**
+ * Non-blocking callback invoked when a paired node completes its `/api/nodes/connect` WSS
+ * handshake so pending fence notices can be delivered immediately on wake-up (ADR 0030 §5.D).
+ */
+export const NodeConnectWakeup: Context.Reference<() => void> = Context.Reference<() => void>(
+  "@mend/api/routes/node-transport/NodeConnectWakeup",
+  { defaultValue: () => () => {} },
+);
+
 /** Timeouts and buffer bounds for the node HTTP/WS proxy; override in tests for fast runs. */
 export interface NodeTransportTimingConfig {
   readonly handshakeTimeoutMs: number;
@@ -1287,6 +1296,8 @@ export const NodeWsProxyRoutes = HttpRouter.use((router) =>
         }
 
         const upstream = dialed.ws;
+        const onConnectWakeup = yield* NodeConnectWakeup;
+        onConnectWakeup();
 
         yield* Effect.scoped(
           Effect.gen(function* () {

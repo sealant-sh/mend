@@ -1,6 +1,7 @@
 import type { ComputeNodeRuntime, ComputePlacementTarget } from "@mend/domain/workbench";
 
 import type { ApiCall } from "./pair.ts";
+import { takeoverCommand } from "./session-takeover.ts";
 import { redactCredentials } from "./shared.ts";
 
 /**
@@ -128,9 +129,10 @@ export interface MoveCommandIo {
   readonly stdout?: (line: string) => void;
   readonly fail?: (message: string) => never;
   readonly spin?: <T>(label: string, work: Promise<T>) => Promise<T>;
+  readonly takeoverApi?: ApiCall;
 }
 
-const defaultIo: Required<MoveCommandIo> = {
+const defaultIo: Required<Pick<MoveCommandIo, "stdout" | "fail" | "spin">> = {
   stdout: (line) => {
     process.stdout.write(`${redactCredentials(line)}\n`);
   },
@@ -199,6 +201,9 @@ export const moveCommand = async (
   args: ReadonlyArray<string>,
   io: MoveCommandIo = defaultIo,
 ): Promise<void> => {
+  if (args.includes("--takeover")) {
+    return takeoverCommand(io.takeoverApi ?? api, args, io);
+  }
   const stdout = io.stdout ?? defaultIo.stdout;
   const fail = io.fail ?? defaultIo.fail;
   const spin = io.spin ?? defaultIo.spin;

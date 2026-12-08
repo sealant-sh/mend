@@ -11,6 +11,7 @@ import {
 import {
   AuditEventsRepo,
   ComputePlacementRepo,
+  FencedNodePreservationsRepo,
   OrganizationMembersRepo,
   UserEvents,
 } from "@mend/db";
@@ -141,11 +142,19 @@ export const NodesHandlers = HttpApiBuilder.group(MendApi, "nodes", (handlers) =
         const nodes = yield* SealantNodes;
         const organizations = yield* OrganizationMembersRepo;
         const audit = yield* AuditEventsRepo;
+        const fencedPreservations = yield* FencedNodePreservationsRepo;
         const userEvents = yield* UserEvents;
 
         const revoked = yield* nodes
           .revoke(caller.user.id, params.nodeId)
           .pipe(Effect.mapError(mapLookupError(params.nodeId)));
+
+        yield* fencedPreservations.markNodeRevoked(revoked.node.id).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "nodes: clearing fenced preservations on revoke failed; skipped",
+          }),
+        );
 
         const activeMembership =
           revoked.node.organizationId === null

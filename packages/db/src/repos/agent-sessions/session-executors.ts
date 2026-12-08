@@ -50,6 +50,16 @@ export interface SessionExecutorsRepoShape {
   readonly recordExecutorCreate: (id: SessionId, key: string) => Effect.Effect<void>;
   /** The create was refused: nothing was made under `key`. Only while `key` still stands. */
   readonly clearExecutorCreate: (id: SessionId, key: string) => Effect.Effect<void>;
+  /**
+   * Unplanned offline PC takeover (`ADR 0030 §5.C`, `SLNT-1589`): detach the fenced PC's workspace
+   * pointer from the session row once `fenced_node_preservations` holds it durably, so the server
+   * resume boots from capture `N` immediately instead of attempting a 10-minute drain of the
+   * offline PC. CAS-guarded on `workspaceId`.
+   */
+  readonly clearFencedExecutor: (
+    id: SessionId,
+    workspaceId: SealantWorkspaceId,
+  ) => Effect.Effect<void>;
   /** The key of the session's create not yet answered on the row, or null. */
   readonly executorCreateOf: (id: SessionId) => Effect.Effect<string | null>;
   /** Every session with a create not yet answered on its row. */
@@ -175,6 +185,31 @@ export class SessionExecutorsRepo extends Context.Service<
         .set({ executorCreateKey: null })
         .where(and(eq(agentSessions.id, id), eq(agentSessions.executorCreateKey, key)))
         .pipe(Effect.orDie);
+    });
+    const clearFencedExecutor = Effect.fnUntraced(function* (
+      id: SessionId,
+      workspaceId: SealantWorkspaceId,
+    ) {
+      yield* db
+        .update(agentSessions)
+        .set({
+          sealantWorkspaceId: null,
+          sealantRunId: null,
+          sealantSessionId: null,
+          executorLaunchId: null,
+          executorResourceId: null,
+          executorNodeId: null,
+          executorNodeName: null,
+          executorNodeRuntime: null,
+          workspaceExpiresAt: null,
+          workspaceTtlRenewedAt: null,
+          workspaceTtlRenewalFailedAt: null,
+          workspaceTtlRenewalError: null,
+          updatedAt: yield* DateTime.nowAsDate,
+        })
+        .where(and(eq(agentSessions.id, id), eq(agentSessions.sealantWorkspaceId, workspaceId)))
+        .pipe(Effect.orDie);
+      yield* notify(id);
     });
     const executorCreateOf = Effect.fnUntraced(function* (id: SessionId) {
       const [row] = yield* db
@@ -305,6 +340,7 @@ export class SessionExecutorsRepo extends Context.Service<
       recordExecutorResource,
       recordExecutorCreate,
       clearExecutorCreate,
+      clearFencedExecutor,
       executorCreateOf,
       listExecutorCreates,
       executorResourceOf,

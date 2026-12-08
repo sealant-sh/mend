@@ -82,6 +82,56 @@ export interface RevokeComputeNodeLocalTicketsResult {
   readonly online: boolean;
 }
 
+export interface SendComputeNodeFenceNoticeInput {
+  readonly workspaceId: string;
+  readonly runId?: string;
+  readonly worktreeId?: string;
+  readonly fencedEpoch?: number;
+  readonly baseCaptureN?: number;
+  readonly baseCommitSha?: string;
+  readonly reason?: string;
+}
+
+export type ComputeNodeFenceNoticeOutcome = "cleaned" | "preserved" | "not-found" | "offline";
+
+export interface SendComputeNodeFenceNoticeResult {
+  readonly nodeId: string;
+  readonly online: boolean;
+  readonly outcome: ComputeNodeFenceNoticeOutcome;
+  readonly hasUnsavedChanges: boolean;
+  readonly preservationId?: string;
+  readonly changedFileCount?: number;
+  readonly changedFiles?: ReadonlyArray<string>;
+  readonly byteSize?: number;
+  readonly summary?: string;
+  readonly baseCommitSha?: string;
+}
+
+export interface ExportComputeNodePreservationInput {
+  readonly maxBytes?: number;
+}
+
+export interface ExportComputeNodePreservationResult {
+  readonly nodeId: string;
+  readonly online: boolean;
+  readonly found: boolean;
+  readonly preservationId: string;
+  readonly format?: "git-patch" | "git-bundle";
+  readonly encoding?: "base64";
+  readonly data?: string;
+  readonly byteSize?: number;
+  readonly changedFiles?: ReadonlyArray<string>;
+  readonly baseCommitSha?: string;
+  readonly summary?: string;
+}
+
+export interface DiscardComputeNodePreservationResult {
+  readonly nodeId: string;
+  readonly online: boolean;
+  readonly discarded: boolean;
+  readonly preservationId: string;
+}
+
 /**
  * Owner-scoped paired personal compute nodes (`mend node`, ADR 0030) through `@sealant/sdk/effect`'s
  * `Nodes` service. Every verb names its Mend `userId` explicitly and resolves it to the owner's
@@ -148,6 +198,25 @@ export interface SealantNodesShape {
     nodeId: string,
     input: RevokeComputeNodeLocalTicketsInput,
   ) => Effect.Effect<RevokeComputeNodeLocalTicketsResult, SealantPlatformError>;
+  /** Notify an owned paired node that a workspace/run was fenced by an offline takeover. */
+  readonly sendFenceNotice: (
+    userId: string,
+    nodeId: string,
+    input: SendComputeNodeFenceNoticeInput,
+  ) => Effect.Effect<SendComputeNodeFenceNoticeResult, SealantPlatformError>;
+  /** Export a bounded git patch/bundle of preserved unsaved edits from an owned paired node. */
+  readonly exportPreservation: (
+    userId: string,
+    nodeId: string,
+    preservationId: string,
+    input?: ExportComputeNodePreservationInput,
+  ) => Effect.Effect<ExportComputeNodePreservationResult, SealantPlatformError>;
+  /** Discard a preserved fenced snapshot and its stopped container/VM on an owned paired node. */
+  readonly discardPreservation: (
+    userId: string,
+    nodeId: string,
+    preservationId: string,
+  ) => Effect.Effect<DiscardComputeNodePreservationResult, SealantPlatformError>;
 }
 
 const parseIsoDate = (value: string, field: string): Effect.Effect<Date, SealantPlatformError> =>
@@ -360,6 +429,31 @@ const make: Effect.Effect<SealantNodesShape, never, Nodes | SealantClients> = Ef
       return yield* asUser(userId, () => nodes.revokeLocalTickets(nodeId, input));
     });
 
+    const sendFenceNotice = Effect.fn("SealantNodes.sendFenceNotice")(function* (
+      userId: string,
+      nodeId: string,
+      input: SendComputeNodeFenceNoticeInput,
+    ) {
+      return yield* asUser(userId, () => nodes.sendFenceNotice(nodeId, input));
+    });
+
+    const exportPreservation = Effect.fn("SealantNodes.exportPreservation")(function* (
+      userId: string,
+      nodeId: string,
+      preservationId: string,
+      input: ExportComputeNodePreservationInput = {},
+    ) {
+      return yield* asUser(userId, () => nodes.exportPreservation(nodeId, preservationId, input));
+    });
+
+    const discardPreservation = Effect.fn("SealantNodes.discardPreservation")(function* (
+      userId: string,
+      nodeId: string,
+      preservationId: string,
+    ) {
+      return yield* asUser(userId, () => nodes.discardPreservation(nodeId, preservationId));
+    });
+
     return SealantNodes.of({
       pair,
       list,
@@ -372,6 +466,9 @@ const make: Effect.Effect<SealantNodesShape, never, Nodes | SealantClients> = Ef
       grantLocalTicket,
       renewLocalTicket,
       revokeLocalTickets,
+      sendFenceNotice,
+      exportPreservation,
+      discardPreservation,
     });
   },
 );
@@ -472,4 +569,15 @@ export const sealantNodesEmptyLayer: Layer.Layer<SealantNodes> = Layer.succeed(S
     ),
   revokeLocalTickets: (_userId, nodeId) =>
     Effect.succeed({ nodeId, revokedCount: 0, online: false }),
+  sendFenceNotice: (_userId, nodeId) =>
+    Effect.succeed({
+      nodeId,
+      online: false,
+      outcome: "offline" as const,
+      hasUnsavedChanges: false,
+    }),
+  exportPreservation: (_userId, nodeId, preservationId) =>
+    Effect.succeed({ nodeId, online: false, found: false, preservationId }),
+  discardPreservation: (_userId, nodeId, preservationId) =>
+    Effect.succeed({ nodeId, online: false, discarded: false, preservationId }),
 });

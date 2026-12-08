@@ -54,6 +54,8 @@ import {
   type OrganizationSettingsRepo,
   type MessageSettingsRepo,
   type AuditEventsRepo,
+  type FencedNodePreservationsRepo,
+  type StoreRefsRepo,
   type SessionProcessObservationsRepo,
   type OrganizationMembersRepo,
   type PreviewControlsRepo,
@@ -75,7 +77,11 @@ import {
   type SessionControlEventsRepo,
 } from "@mend/db";
 import { type NetworkConfig } from "@mend/network";
-import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
+import {
+  type PersonLayoutPlatform,
+  type SealantNodes,
+  type SealantPlatformServices,
+} from "@mend/sealant";
 import {
   type SourcePolicy,
   type MendKeys,
@@ -83,6 +89,8 @@ import {
   type DotfilesStore,
   type SecretCipher,
   type DeploymentConfig,
+  type BlobStore,
+  type GitOpsRunner,
 } from "@mend/store";
 import { Effect, Layer } from "effect";
 
@@ -102,6 +110,7 @@ import { SessionMoves } from "./engine/moves/index.ts";
 import { type ComputePlacement } from "./engine/placement/index.ts";
 import { RecoveryBootLayer } from "./engine/recovery/boot.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
+import { FencedPreservations, SessionTakeover } from "./engine/takeover/index.ts";
 import { type ForwardAdapter } from "./forward.ts";
 import { type HarnessLayoutConfig } from "./harness-layout-steps.ts";
 import { type WorkspaceHostUserNamespaces } from "./host-user-namespaces.ts";
@@ -202,6 +211,11 @@ type SessionEngineRequirements =
   | NetworkConfig
   | MessageSettingsRepo
   | AuditEventsRepo
+  | FencedNodePreservationsRepo
+  | StoreRefsRepo
+  | BlobStore
+  | GitOpsRunner
+  | SealantNodes
   | ComputePlacement
   | LocalAttachTickets;
 
@@ -217,7 +231,9 @@ export type SessionEngineServices =
   | TerminalActions
   | ServiceActions
   | MaintenanceActions
-  | SessionMoves;
+  | SessionMoves
+  | SessionTakeover
+  | FencedPreservations;
 
 /**
  * The engine's action services, each built once, with the services that bind the launches'
@@ -232,6 +248,8 @@ const SessionEngineServicesLayer = Layer.mergeAll(
   ServiceActions.layer,
   MaintenanceActions.layer,
   SessionMoves.layer,
+  SessionTakeover.layer,
+  FencedPreservations.layerWithSweep,
   HandOvers.layer,
   SocketApis.layer,
   RecoveryBootLayer,

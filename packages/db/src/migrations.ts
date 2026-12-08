@@ -6132,4 +6132,39 @@ export const migrations = {
       ON session_embeds (user_id, grant_expires_at)`;
     yield* sql`CREATE INDEX IF NOT EXISTS session_embeds_session_idx ON session_embeds (session_id)`;
   }),
+  // docs/adr/0030 §5.C & §5.D (SLNT-1589): tracks fenced offline paired-PC executors awaiting
+  // fence-notice delivery on reconnect and any preserved unsaved tail edits offered for recovery.
+  "0247_fenced_node_preservations": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE IF NOT EXISTS fenced_node_preservations (
+      id text PRIMARY KEY,
+      organization_id text NOT NULL REFERENCES organizations(id) ON DELETE CASCADE,
+      session_id text NOT NULL REFERENCES agent_sessions(id) ON DELETE CASCADE,
+      worktree_id text NOT NULL REFERENCES worktrees(id) ON DELETE CASCADE,
+      owner_user_id text NOT NULL,
+      node_id text NOT NULL,
+      node_name text,
+      fenced_workspace_id text NOT NULL,
+      fenced_run_id text,
+      fenced_epoch bigint NOT NULL,
+      base_capture_n integer,
+      base_capture_id text,
+      status text NOT NULL CHECK (status IN ('pending_fence', 'cleaned', 'preserved', 'exported', 'discarded')),
+      preservation_id text,
+      changed_file_count integer,
+      changed_files jsonb,
+      byte_size integer,
+      summary text,
+      base_commit_sha text,
+      exported_branch text,
+      created_at timestamptz NOT NULL DEFAULT now(),
+      updated_at timestamptz NOT NULL DEFAULT now(),
+      resolved_at timestamptz
+    )`;
+    yield* sql`CREATE INDEX IF NOT EXISTS fenced_node_preservations_session_idx
+      ON fenced_node_preservations (session_id, status)`;
+    yield* sql`CREATE INDEX IF NOT EXISTS fenced_node_preservations_node_pending_idx
+      ON fenced_node_preservations (node_id, status)
+      WHERE status = 'pending_fence'`;
+  }),
 };

@@ -31,6 +31,7 @@ import {
   ChangeToursRepo,
   CheckpointsRepo,
   DevicesRepo,
+  FencedNodePreservationsRepo,
   FollowUpsRepo,
   HotWorkspacesRepo,
   IssuesRepo,
@@ -206,6 +207,8 @@ import {
   ServiceActions,
   MaintenanceActions,
   SessionMoves,
+  SessionTakeover,
+  FencedPreservations,
   WorkspaceHostUserNamespaces,
   localAttachTicketsDisabledLayer,
   readOnlyPreviewsOffLayer,
@@ -317,7 +320,9 @@ type EngineMethods = SessionCreateActions["Service"] &
   TerminalActions["Service"] &
   ServiceActions["Service"] &
   MaintenanceActions["Service"] &
-  SessionMoves["Service"];
+  SessionMoves["Service"] &
+  SessionTakeover["Service"] &
+  FencedPreservations["Service"];
 
 /** The engine's services, each recording its calls as `engine.<method>`. */
 const engineRecordings = (
@@ -333,6 +338,8 @@ const engineRecordings = (
     recording(ServiceActions, "engine", implementation, calls),
     recording(MaintenanceActions, "engine", implementation, calls),
     recording(SessionMoves, "engine", implementation, calls),
+    recording(SessionTakeover, "engine", implementation, calls),
+    recording(FencedPreservations, "engine", implementation, calls),
   );
 
 export interface TenancyApi {
@@ -1640,6 +1647,12 @@ export const createTenancyApi = async (
     // Their routes only forward to the service, which queued-sessions.test.ts runs on Postgres.
     Layer.mock(QueuedSessions, {}),
     Layer.mock(SessionStarts, {}),
+    Layer.mock(FencedNodePreservationsRepo, {
+      markNodeRevoked: () => Effect.succeed(0),
+      listAllPending: () => Effect.succeed([]),
+      listPendingForNode: () => Effect.succeed([]),
+      listForSession: () => Effect.succeed([]),
+    }),
     Removal.layer,
     RemovedProjects.layer,
     // The machine view reads no host here.

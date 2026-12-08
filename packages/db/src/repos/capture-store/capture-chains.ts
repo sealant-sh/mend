@@ -72,6 +72,16 @@ export interface CaptureChainsRepoShape {
    * claimer may take the worktree at once. Clears the holder, so a lapse and a release differ.
    */
   readonly release: (worktreeId: WorktreeId, epoch: number) => Effect.Effect<boolean>;
+  /**
+   * Unplanned offline takeover (ADR 0030 §5.C, SLNT-1589): bump the epoch and sync
+   * `worktree_chain.head_epoch` in one atomic CAS statement (`WHERE epoch = $expectedEpoch`),
+   * clearing the stale holder with an expired timestamp so the server takeover launch can claim
+   * immediately and any waking stale executor receives `409`.
+   */
+  readonly fence: (
+    worktreeId: WorktreeId,
+    expectedEpoch: number,
+  ) => Effect.Effect<{ readonly epoch: number }, WorktreeLeasedError>;
   readonly leaseOf: (worktreeId: WorktreeId) => Effect.Effect<WorktreeLease | null>;
   /**
    * Prepare a local result under the current holder's live lease row lock. The synchronous
@@ -382,6 +392,36 @@ export class CaptureChainsRepo extends Context.Service<CaptureChainsRepo, Captur
          RETURNING worktree_id`.pipe(Effect.orDie);
         return rows.length > 0;
       });
+      const fence = Effect.fnUntraced(function* (worktreeId: WorktreeId, expectedEpoch: number) {
+        return yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              if (yield* worktreeHistoryBlocked(sql, worktreeId)) {
+                return yield* new WorktreeLeasedError({ worktreeId });
+              }
+              const rows = yield* sql<{ readonly epoch: number }>`
+              WITH l AS (
+                UPDATE worktree_leases
+                   SET executor_id = NULL,
+                       launch_id = NULL,
+                       epoch = epoch + 1,
+                       expires_at = now() - interval '1 second'
+                 WHERE worktree_id = ${worktreeId}
+                   AND epoch = ${expectedEpoch}
+                 RETURNING epoch
+              )
+              UPDATE worktree_chain ch
+                 SET head_epoch = l.epoch
+                FROM l
+               WHERE ch.worktree_id = ${worktreeId}
+               RETURNING l.epoch::int AS epoch`;
+              const row = rows[0];
+              if (row === undefined) return yield* new WorktreeLeasedError({ worktreeId });
+              return { epoch: row.epoch };
+            }),
+          )
+          .pipe(Effect.catchTag("SqlError", Effect.die));
+      });
       // Raw `sql` reads name their result keys in camelCase: the client transforms every result name
       // with snakeToCamel (`client.ts`), so `executor_id` arrives as `executorId` — a snake_case key
       // here reads `undefined` and silently turns a held lease into a free one (observed in the e2e).
@@ -480,6 +520,7 @@ export class CaptureChainsRepo extends Context.Service<CaptureChainsRepo, Captur
         heartbeat,
         register,
         release,
+        fence,
         leaseOf,
         withCurrentLease,
         headOf,

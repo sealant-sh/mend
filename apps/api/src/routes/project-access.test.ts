@@ -884,6 +884,19 @@ const CASES: ReadonlyArray<AccessCase> = [
   session("project-read", "POST", "/move", { targetPlacement: { kind: "server" } })(
     "sessions.move",
   ),
+  // docs/adr/0030 §5.C & §5.D (SLNT-1589): project-read admits viewers of the session;
+  // SessionTakeover and FencedPreservations enforce strict session ownership on takeover/export/discard.
+  session("project-read", "POST", "/takeover", { confirmUnsavedLoss: true })(
+    "sessions.takeoverSession",
+  ),
+  session("project-read", "GET", "/preservations")("sessions.listFencedPreservations"),
+  session(
+    "project-read",
+    "POST",
+    "/preservations/fnp_1/export",
+    {},
+  )("sessions.exportFencedPreservation"),
+  session("project-read", "DELETE", "/preservations/fnp_1")("sessions.discardFencedPreservation"),
   session("steer", "POST", "/waiting/end", { kind: "task", id: "task-1" })(
     "sessions.endBackgroundWork",
   ),
@@ -1447,6 +1460,10 @@ const ADMITTED: Readonly<
   },
   "sessions.replaceWorkspace": { status: 500, calls: ["engine.replaceWorkspaceNow"] },
   "sessions.move": { status: 500, calls: ["engine.move"] },
+  "sessions.takeoverSession": { status: 500, calls: ["engine.takeover"] },
+  "sessions.listFencedPreservations": { status: 500, calls: ["engine.listForSession"] },
+  "sessions.exportFencedPreservation": { status: 500, calls: ["engine.exportAsBranch"] },
+  "sessions.discardFencedPreservation": { status: 500, calls: ["engine.discard"] },
   "sessions.endBackgroundWork": { status: 500, calls: ["engine.endBackgroundWork"] },
   "sessions.listTurns": { status: 200, calls: ["conversation.listConversationTurns"] },
   "sessions.nativeHistory": { status: 200, calls: [], body: { observations: [], fork: null } },

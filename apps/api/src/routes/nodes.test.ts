@@ -7,6 +7,7 @@ import { Auth } from "@mend/auth";
 import {
   AuditEventsRepo,
   ComputePlacementRepo,
+  FencedNodePreservationsRepo,
   type NewAuditEvent,
   OrganizationMembersRepo,
   SessionEmbedsRepo,
@@ -168,6 +169,17 @@ describe("NodesHandlers", () => {
       renewLocalTicket: () => Effect.die("unused"),
       revokeLocalTickets: (_userId, nodeId) =>
         Effect.succeed({ nodeId, revokedCount: 0, online: true }),
+      sendFenceNotice: (_userId, nodeId) =>
+        Effect.succeed({
+          nodeId,
+          online: false,
+          outcome: "offline" as const,
+          hasUnsavedChanges: false,
+        }),
+      exportPreservation: (_userId, nodeId, preservationId) =>
+        Effect.succeed({ nodeId, online: false, found: false, preservationId }),
+      discardPreservation: (_userId, nodeId, preservationId) =>
+        Effect.succeed({ nodeId, online: false, discarded: false, preservationId }),
     });
 
     const placementLayer = Layer.succeed(ComputePlacementRepo, {
@@ -222,6 +234,9 @@ describe("NodesHandlers", () => {
     const userEventsLayer = Layer.mock(UserEvents, {
       changed: () => Effect.void,
     });
+    const fencedPreservationsLayer = Layer.mock(FencedNodePreservationsRepo, {
+      markNodeRevoked: () => Effect.succeed(0),
+    });
 
     const api = HttpApi.make("mend").add(nodesGroup).prefix("/api");
     const layer = HttpApiBuilder.layer(api).pipe(
@@ -236,6 +251,7 @@ describe("NodesHandlers", () => {
           orgsLayer,
           auditLayer,
           userEventsLayer,
+          fencedPreservationsLayer,
         ),
       ),
       Layer.provide(HttpServer.layerServices),

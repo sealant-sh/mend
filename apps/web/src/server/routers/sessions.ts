@@ -3,6 +3,7 @@ import {
   DeliverFollowUpRequest,
   DiscardUnsavedRequest,
   EndBackgroundWorkRequest,
+  ExportFencedPreservationRequest,
   LaunchRequest,
   MoveSessionRequest,
   NewWorkbenchSession,
@@ -16,6 +17,7 @@ import {
   SessionInboxMarkRequest,
   SharedControlRequest,
   StartSessionRequest,
+  TakeoverSessionRequest,
 } from "@mend/api-contracts";
 import {
   AgentRequestId,
@@ -260,6 +262,66 @@ export const sessionsRouter = router({
             targetPlacement: i.targetPlacement,
             ...(i.force === undefined ? {} : { force: i.force }),
           }),
+        }),
+      ),
+    ),
+  // Unplanned offline paired-PC takeover (ADR 0030 §5.C, SLNT-1589).
+  takeover: procedure
+    .input(
+      input(
+        Schema.Struct({
+          id: SessionId,
+          confirmUnsavedLoss: Schema.Boolean,
+        }),
+      ),
+    )
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.sessions.takeoverSession({
+          params: { id: i.id },
+          payload: new TakeoverSessionRequest({ confirmUnsavedLoss: i.confirmUnsavedLoss }),
+        }),
+      ),
+    ),
+  // Fenced paired-PC preservation notices and recovery actions (ADR 0030 §5.D, SLNT-1589).
+  preservations: procedure
+    .input(byId)
+    .query(({ ctx, input: i }) =>
+      run(ctx, (api) => api.sessions.listFencedPreservations({ params: { id: i.id } })),
+    ),
+  exportPreservation: procedure
+    .input(
+      input(
+        Schema.Struct({
+          id: SessionId,
+          preservationRecordId: Schema.NonEmptyString,
+          branchName: Schema.optionalKey(Schema.String),
+        }),
+      ),
+    )
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.sessions.exportFencedPreservation({
+          params: { id: i.id, preservationRecordId: i.preservationRecordId },
+          payload: new ExportFencedPreservationRequest(
+            i.branchName === undefined ? {} : { branchName: i.branchName },
+          ),
+        }),
+      ),
+    ),
+  discardPreservation: procedure
+    .input(
+      input(
+        Schema.Struct({
+          id: SessionId,
+          preservationRecordId: Schema.NonEmptyString,
+        }),
+      ),
+    )
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.sessions.discardFencedPreservation({
+          params: { id: i.id, preservationRecordId: i.preservationRecordId },
         }),
       ),
     ),

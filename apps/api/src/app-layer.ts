@@ -54,6 +54,7 @@ import {
   WorktreeChangesRepo,
   BuiltInSettings,
   ComputePlacementRepo,
+  FencedNodePreservationsRepo,
   HarnessLayoutReposLayer,
   UsersRepo,
   type SessionNotFoundError,
@@ -273,6 +274,7 @@ import {
   PageCheckWorker,
   SessionPages,
   SessionEngineLayer as SessionEngineBaseLayer,
+  FencedPreservations,
   SessionScopeRegistry,
   ProjectLocalWorktrees,
   SessionChannelNetworkHost,
@@ -312,7 +314,7 @@ import {
   SourcePolicy,
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
-import { Clock, Config, Effect, Layer, Option, Schema } from "effect";
+import { Clock, Config, Duration, Effect, Layer, Option, Queue, Schema } from "effect";
 import { FetchHttpClient, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
@@ -359,6 +361,7 @@ import { Gh } from "./routes/github.ts";
 import { WorkspaceHostUserNamespacesLayer } from "./routes/machine.ts";
 import {
   NODE_WS_MAX_FRAME_BYTES,
+  NodeConnectWakeup,
   NodeRelayTargets,
   NodeTransportRoutes,
 } from "./routes/node-transport.ts";
@@ -446,6 +449,7 @@ const RepositoriesLayer = Layer.mergeAll(
   SessionRunsRepo.layer,
   CheckpointsRepo.layer,
   ComputePlacementRepo.layer,
+  FencedNodePreservationsRepo.layer,
   AccessPoliciesRepo.layer,
   AuditEventsRepo.layer,
   SessionControlEventsRepo.layer,
@@ -1503,6 +1507,28 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
               ).pipe(Layer.provide(Budgets.layer)),
             ),
           ),
+        ),
+      ),
+      Layer.provide(
+        Layer.effect(
+          NodeConnectWakeup,
+          Effect.gen(function* () {
+            const preservations = yield* FencedPreservations;
+            const wakeQueue = yield* Queue.dropping<void>(1);
+            yield* Effect.gen(function* () {
+              yield* Queue.take(wakeQueue);
+              yield* Effect.sleep(Duration.millis(250));
+              yield* preservations.sweepAllPending().pipe(
+                Effect.ignore({
+                  log: "Warn",
+                  message: "fenced preservations: reconnect sweep failed",
+                }),
+              );
+            }).pipe(Effect.forever, Effect.forkScoped);
+            return () => {
+              Queue.offerUnsafe(wakeQueue, undefined);
+            };
+          }),
         ),
       ),
       Layer.provide(SessionEngineLayer),

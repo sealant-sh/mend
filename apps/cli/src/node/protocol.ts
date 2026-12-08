@@ -308,6 +308,8 @@ export const NodeRpcRequestPayload = Schema.Struct({
     "recover",
     "locate",
     "fence-notice",
+    "preservation.export",
+    "preservation.discard",
     "resource-tunnel.configure",
     "resource-tunnel.teardown",
     "local-ticket.grant",

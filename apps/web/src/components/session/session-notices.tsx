@@ -13,6 +13,8 @@ import { replaceRefusalWords, retirementView } from "#/lib/shared-workspace";
 import { useTRPC, useTRPCClient } from "#/lib/trpc";
 
 import { Overlay } from "../projects/overlay.tsx";
+import { FencedPreservationBand } from "./fenced-preservation-band.tsx";
+import { OfflineTakeoverBand } from "./offline-takeover-band.tsx";
 import type { SessionFacts } from "./session-facts.ts";
 
 /**
@@ -33,6 +35,8 @@ import type { SessionFacts } from "./session-facts.ts";
 export function SessionNotices({ facts }: { readonly facts: SessionFacts }) {
   return (
     <>
+      <OfflineTakeoverBand facts={facts} />
+      <FencedPreservationBand facts={facts} />
       <SavingBand facts={facts} />
       <ServicesHoldBand facts={facts} />
       <RetirementBand facts={facts} />

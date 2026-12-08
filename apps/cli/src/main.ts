@@ -240,6 +240,7 @@ import {
   type ServiceTunnels,
 } from "./service-tunnels.ts";
 import { moveCommand } from "./session-move.ts";
+import { takeoverCommand } from "./session-takeover.ts";
 import { settingsCommand } from "./settings.ts";
 import { offerSetupSession, parseSetupSessionArgs } from "./setup-session.ts";
 import {
@@ -7178,7 +7179,14 @@ const main = async () => {
     case "stop":
       return stopCommand(config, rest);
     case "move":
-      return moveCommand(boundApi(config), rest, { spin: withSpinner });
+      return moveCommand(boundApi(config), rest, {
+        spin: withSpinner,
+        takeoverApi: (method, route, body) => request(config, method, route, body),
+      });
+    case "takeover":
+      return takeoverCommand((method, route, body) => request(config, method, route, body), rest, {
+        spin: withSpinner,
+      });
     case "shell":
       return withAgentShare(config, () => shellCommand(config, rest));
     case "service":
@@ -7271,7 +7279,17 @@ const main = async () => {
     case "session":
       if (rest[0] === "share") return sessionShareCommand(boundApi(config), rest.slice(1));
       if (rest[0] === "move") {
-        return moveCommand(boundApi(config), rest.slice(1), { spin: withSpinner });
+        return moveCommand(boundApi(config), rest.slice(1), {
+          spin: withSpinner,
+          takeoverApi: (method, route, body) => request(config, method, route, body),
+        });
+      }
+      if (rest[0] === "takeover") {
+        return takeoverCommand(
+          (method, route, body) => request(config, method, route, body),
+          rest.slice(1),
+          { spin: withSpinner },
+        );
       }
       return fail(`unknown session command "${rest[0] ?? ""}" · mend help session share`);
     case "workspace":
