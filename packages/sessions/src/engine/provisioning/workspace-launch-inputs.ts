@@ -38,6 +38,7 @@ import {
   type Reference,
   type ProjectClusterBindingsSnapshot,
   MEND_GROUP,
+  NODE_IMAGE_PROJECT_ENV,
   type HarnessLayoutSource,
   type LinuxIdentity,
 } from "@mend/domain/workbench";
@@ -495,6 +496,7 @@ export class WorkspaceLaunchInputs extends Context.Service<
         (binding) => `${binding.kind}/${binding.objectName}`,
       );
       const channel = yield* sessionChannelLaunchEnv(sessionId, input.launchId);
+      const isPairedNode = input.pairedNode !== undefined && input.pairedNode !== null;
       const env = {
         // The harnesses' self-updaters are off for every process in the workspace, a `claude`
         // typed in a shell included, and nothing pages; a project variable of the same name wins.
@@ -507,6 +509,9 @@ export class WorkspaceLaunchInputs extends Context.Service<
         // and resume all create through here.
         MEND_ORIGIN: mendOrigin,
         ...channel.env,
+        // A paired node keeps one image per project and removes the ones a newer image replaced;
+        // sealant names images by plan, so the node learns the project only from here.
+        ...(isPairedNode ? { [NODE_IMAGE_PROJECT_ENV]: project.id } : {}),
       };
       Object.assign(secretEnv, channel.secretEnv);
       // Capture mode (ADR-0002 "provisionWorkspace"): the executor mounts nothing — not the
@@ -522,7 +527,6 @@ export class WorkspaceLaunchInputs extends Context.Service<
       // A worktree with no recorded runtime (made before the choice) runs on this server's
       // Docker, as `workspaceOnThisServersDocker` reads it; where Mend serves the control root
       // there is no other runtime with no name.
-      const isPairedNode = input.pairedNode !== undefined && input.pairedNode !== null;
       const scopeRuntime = input.runtime ?? "docker";
       // Paired nodes run on the owner's PC and reach Mend over the published network session
       // channel (`MEND_SESSION_ENDPOINT`), never over this server's local Unix socket scope.
