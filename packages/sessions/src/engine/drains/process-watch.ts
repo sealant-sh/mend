@@ -291,7 +291,14 @@ export class ProcessWatch extends Context.Service<ProcessWatch, ProcessWatchShap
           : endServiceAttempt(ended, how, exitCode).pipe(
               Effect.andThen(markProcessExited(ended.id, how, exitCode)),
               Effect.andThen(
-                reconcileSession(ended.sessionId, { sweep: true }).pipe(
+                sessions.byId(ended.sessionId).pipe(
+                  Effect.flatMap((latest) =>
+                    reconcileSession(ended.sessionId, {
+                      sweep:
+                        ended.sealantWorkspaceId === null ||
+                        latest.sealantWorkspaceId === ended.sealantWorkspaceId,
+                    }),
+                  ),
                   Effect.catchTag("SessionNotFoundError", () => Effect.void),
                 ),
               ),

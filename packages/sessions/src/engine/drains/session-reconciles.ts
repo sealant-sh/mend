@@ -596,14 +596,19 @@ export class SessionReconciles extends Context.Service<SessionReconciles, Sessio
         const orphanRunLive =
           activeRun !== null &&
           !rows.some((process) => process.sealantRunId === activeRun.sealantRunId);
-        // A session that never reached a process is a launch in flight, not settled work; so is
-        // a lost create's launch whose executor's end is not observed yet (the reaper settles
-        // it once the executor is gone).
+        // A session that never reached a process in its current workspace is a launch in flight,
+        // not settled work (including a fresh resume or planned move whose previous workspace left
+        // exited process rows behind); so is a lost create's launch whose executor's end is not
+        // observed yet (the reaper settles it once the executor is gone).
         const launchInFlight =
           (session.status === "starting" ||
             (session.status === "stopping" &&
               session.summary === LAUNCH_STOP_UNOBSERVED_SUMMARY)) &&
-          !rows.some((process) => isAgentProcessKind(process.kind));
+          !rows.some(
+            (process) =>
+              isAgentProcessKind(process.kind) &&
+              process.sealantWorkspaceId === session.sealantWorkspaceId,
+          );
         if (orphanRunLive || launchInFlight) return liveness;
         const { outcome, summary } = (yield* launchNeverRan(session, rows))
           ? stoppedDuringLaunch(sessionId)
