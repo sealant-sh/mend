@@ -28,9 +28,16 @@ const quotePath = (path) =>
   `"${path.replaceAll("\\", "\\\\").replaceAll('"', '\\"').replaceAll("%", "%%")}"`;
 
 // A fixture for the documented block, not a substitute implementation of installed CLI setup.
-function block(key) {
+function block(key, { localFastPath = false, serverUrl = "http://127.0.0.1:3000" } = {}) {
   return [
     `# >>> mend workspace ssh ${alias} (managed) >>>`,
+    ...(localFastPath
+      ? [
+          `Match host ${alias} exec "mend ssh proxy --check --user %r --server ${serverUrl}"`,
+          `  HostKeyAlias ${alias}-local`,
+          `  ProxyCommand mend ssh proxy --host %h --port %p --user %r --server ${serverUrl}`,
+        ]
+      : []),
     `Host ${alias}`,
     "  HostName 127.0.0.1",
     "  Port 32123",
@@ -272,12 +279,30 @@ test("public metadata must match the contract and managed port", async (t) => {
   }
 });
 
+test("accepts the managed block with the paired-node local-fast-path Match preamble", async (t) => {
+  const f = await fixture(t);
+  f.state.config = (key) => block(key, { localFastPath: true });
+  const { check } = await preparePackagedSshAcceptance(f.options);
+  await check("ws-local-fast-path", "marker-local-fast-path");
+  assert.ok(f.calls.some((call) => call.kind === "docker"));
+});
+
 test("only the exact managed block is accepted; no Include, extra alias or identity escape", async (t) => {
   const variants = [
     (key) => `${block(key)}Include ~/.ssh/other\n`,
     (key) => block(key) + block(key),
     (key) => block(key).replace(`Host ${alias}`, `Host ${alias} other`),
     (key) => block(key).replace("  Port 32123", "  Port 32123\n  ProxyCommand evil"),
+    (key) =>
+      block(key, { localFastPath: true }).replace(
+        'exec "mend ssh proxy --check --user %r --server http://127.0.0.1:3000"',
+        'exec "evil"',
+      ),
+    (key) =>
+      block(key, { localFastPath: true }).replace(
+        "ProxyCommand mend ssh proxy --host %h --port %p --user %r --server http://127.0.0.1:3000",
+        "ProxyCommand mend ssh proxy --host %h --port %p --user %r --server http://other.example:3000",
+      ),
     () => block("/outside/private-key"),
   ];
   for (const [index, config] of variants.entries()) {
