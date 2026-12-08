@@ -365,7 +365,7 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "sessions.discardUnsaved": "discard unsaved and stop",
   "sessions.stopServices": "stop session services",
   "sessions.resume": "resume stopped session",
-  "sessions.move": "move session between placements",
+  "sessions.move": "move session",
   "sessions.continueAsConversation": "continue as conversation",
   "sessions.remove": "remove session",
   "sessions.setLabel": "set session label",
