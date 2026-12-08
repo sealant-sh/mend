@@ -553,7 +553,11 @@
 # a retire, a drain, a discard, a Stop's order or a session-process row, so no action changes.
 # Full tlx run at 62b9d89661: every row as expected (`code` 129,386,795 states, 242 s on four
 # workers).
-sync 62b9d8966105fcfb9e4c18f80986286d091d0ba3
+# 3b3a197626 is the same SLNT-1666 branch: `session-gates.ts`'s `awaitConversationStarting` no
+# longer counts a conversation launch a Stop cancelled (`stoppedDuringLaunch`), an in-memory read
+# that writes nothing. No action changes. Full tlx run at 3b3a197626: every row as expected
+# (`code` 129,386,795 states, 227 s on four workers).
+sync 3b3a19762611e11a8758646b1cea3fb49049cc03
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
