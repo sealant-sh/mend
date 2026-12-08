@@ -280,6 +280,23 @@ export default async ({ page, web, capture, note }) => {
     note(`Codex replied retried; the session reads ${(await detail(id)).session.status}`);
     await capture("resend-answered-desktop-light");
     await stop(id);
+
+    // 6. Resume session on the stopped banner still brings it back, with no couldn't-start banner.
+    await page.goto(`${web}/sessions/${id}`);
+    await hydrated(page);
+    await visible(page.getByRole("button", { name: "Resume session" })).click();
+    const back = await untilStatus(id, ["running", "waiting", "idle"], TURN_MS, "Resume session");
+    await page.reload();
+    await hydrated(page);
+    const stale = await visible(page.getByText("The session couldn't start."))
+      .isVisible()
+      .catch(() => false);
+    note(
+      `Resume session brought it back: it reads ${back.session.status}; the couldn't-start banner ${stale ? "still shows" : "is gone"}`,
+    );
+    if (stale) fail("the couldn't-start banner stays after a resume that ran");
+    await capture("banner-resume-running-desktop-light");
+    await stop(id);
     note(`stopped ${id}`);
     note(`sessions.sendMessage answers, in ms: ${sends.join(", ")}`);
   } finally {
