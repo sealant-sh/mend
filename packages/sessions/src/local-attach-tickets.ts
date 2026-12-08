@@ -235,6 +235,15 @@ export class LocalAttachTickets extends Context.Service<
           message: "This session does not currently have a live workspace on a paired computer.",
         });
       }
+      if (session.settledAt !== null) {
+        const sessionProcesses = yield* processes.listForSession(session.id);
+        const hasLiveProcess = sessionProcesses.some((proc) => proc.exitedAt === null);
+        if (!hasLiveProcess) {
+          return yield* new LocalAttachTicketNotLocalError({
+            message: "This session has stopped and no longer has a live local workspace.",
+          });
+        }
+      }
       return {
         session,
         nodeId: session.executorNodeId,
@@ -283,15 +292,17 @@ export class LocalAttachTickets extends Context.Service<
               message: "Terminal process does not have an active PTY session.",
             });
           }
-          sealantSessionId = proc.sealantSessionId;
+          // `sealantd` tags every interactive PTY with `executionId = runId`; pass the process's
+          // own Sealant run id when present so loopback attach targets this exact shell PTY.
+          sealantSessionId = proc.sealantRunId ?? proc.sealantSessionId;
           target = `process:${proc.id}`;
         } else {
-          if (session.sealantSessionId === null) {
+          if (session.settledAt !== null || session.sealantSessionId === null) {
             return yield* new LocalAttachTicketNotLocalError({
               message: "This session does not have an active terminal PTY.",
             });
           }
-          sealantSessionId = session.sealantSessionId;
+          sealantSessionId = session.sealantRunId;
           target = input.target ?? "tty";
         }
       } else if (input.kind === "service") {

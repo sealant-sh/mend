@@ -3020,6 +3020,29 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     see: ["ssh keys"],
   },
   {
+    name: "ssh proxy",
+    section: "this machine",
+    summary: "route ssh over a local paired node or fall back to the server",
+    synopsis: [
+      "[--check] [--user <user>] [--workspace <id>] [--host <hostname>] [--port <port>] [--server <url>]",
+    ],
+    description: [
+      "Called by the managed ~/.ssh/config Match and ProxyCommand block written by mend ssh setup.",
+    ],
+    options: [
+      {
+        flag: "--check",
+        text: "exit 0 only when the workspace runs on this machine's paired node",
+      },
+      { flag: "--user <user>", text: "OpenSSH username carrying the workspace id (ws-<id>)" },
+      { flag: "--workspace <id>", text: "explicit workspace id" },
+      { flag: "--host <hostname>", text: "remote SSH gateway hostname for fallback" },
+      { flag: "--port <port>", text: "remote SSH gateway port for fallback" },
+      { flag: "--server <url>", text: "Mend server base URL for this host block" },
+    ],
+    hidden: true,
+  },
+  {
     name: "accounts",
     section: "this machine",
     summary: "your connected accounts on the platform",

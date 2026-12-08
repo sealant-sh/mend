@@ -6962,12 +6962,13 @@ const main = async () => {
     } catch {
       // Unconfigured or logged-out client: `--check` still works locally, and proxy falls back to TCP.
     }
-    process.exitCode = await runSshProxyCommand({
+    const proxyCode = await runSshProxyCommand({
       args: rest.slice(1),
       defaultServerUrl,
       authHeaders,
     });
-    return;
+    // Exit immediately so OpenSSH receives EOF on its ProxyCommand pipe even when stdin is open.
+    process.exit(proxyCode);
   }
   if (command === "node") {
     process.exitCode = await nodeCommand(rest, {

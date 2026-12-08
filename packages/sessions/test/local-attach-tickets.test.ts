@@ -203,6 +203,7 @@ const makeNode = (id: string, ownerUserId: string): ComputeNode =>
 
 interface HarnessState {
   session: Session | null;
+  processes?: ReadonlyArray<SessionProcess>;
   sshKeys: Array<PlatformSshKey>;
   grants: Array<{
     readonly userId: string;
@@ -248,6 +249,7 @@ const buildTestLayer = (state: HarnessState, options?: { readonly enabled?: bool
     }),
     Layer.mock(SessionProcessesRepo, {
       byId: (id) => Effect.succeed(id === PROC_1 ? makeProcess() : null),
+      listForSession: () => Effect.succeed(state.processes ?? []),
     }),
     Layer.mock(ServicesRepo, {
       byReference: (ref) => Effect.succeed(servicesList.find((s) => s.id === ref) ?? null),
@@ -400,8 +402,8 @@ describe("LocalAttachTickets", () => {
       const expectedMainHash = createHash("sha256").update(result.mainTty.ticket).digest("hex");
       expect(state.grants[0]?.grant.ticketHash).toBe(expectedMainHash);
       expect(state.grants[0]?.grant.clientSessionId).toBe(SESS_1);
-      expect(state.grants[0]?.grant.sessionId).toBe("slnt-pty-1");
-      expect(state.grants[1]?.grant.sessionId).toBe("slnt-shell-1");
+      expect(state.grants[0]?.grant.sessionId).toBe("run-1");
+      expect(state.grants[1]?.grant.sessionId).toBe("run-1");
     }),
   );
 
@@ -514,5 +516,52 @@ describe("LocalAttachTickets", () => {
         { all: true, reason: "member-removed" },
       ]);
     }),
+  );
+
+  it.effect(
+    "refuses local tickets on a settled session with no live processes, and refuses main PTY while allowing TCP service when a service process keeps the workspace up",
+    () =>
+      Effect.gen(function* () {
+        const stoppedState = freshState();
+        stoppedState.session = makeSession({
+          status: "stopped",
+          settledAt: new Date("2026-12-08T00:10:00Z"),
+        });
+        const stoppedExit = yield* Effect.gen(function* () {
+          const svc = yield* LocalAttachTickets;
+          return yield* svc.issue({
+            accountId: "alice",
+            sessionId: SESS_1,
+            kind: "tty",
+          });
+        }).pipe(Effect.provide(buildTestLayer(stoppedState)), Effect.exit);
+        expect(Exit.isFailure(stoppedExit)).toBe(true);
+        if (Exit.isFailure(stoppedExit)) {
+          expect(String(stoppedExit.cause)).toContain("LocalAttachTicketNotLocalError");
+        }
+
+        const serviceAliveState = freshState();
+        serviceAliveState.session = makeSession({
+          status: "stopped",
+          settledAt: new Date("2026-12-08T00:10:00Z"),
+        });
+        serviceAliveState.processes = [makeProcess({ kind: "service", exitedAt: null })];
+        const ttyWhileServiceAlive = yield* Effect.gen(function* () {
+          const svc = yield* LocalAttachTickets;
+          return yield* svc.issue({ accountId: "alice", sessionId: SESS_1, kind: "tty" });
+        }).pipe(Effect.provide(buildTestLayer(serviceAliveState)), Effect.exit);
+        expect(Exit.isFailure(ttyWhileServiceAlive)).toBe(true);
+
+        const serviceTicket = yield* Effect.gen(function* () {
+          const svc = yield* LocalAttachTickets;
+          return yield* svc.issue({
+            accountId: "alice",
+            sessionId: SESS_1,
+            kind: "service",
+            serviceId: SVC_TCP,
+          });
+        }).pipe(Effect.provide(buildTestLayer(serviceAliveState)));
+        expect(serviceTicket.kind).toBe("service");
+      }),
   );
 });

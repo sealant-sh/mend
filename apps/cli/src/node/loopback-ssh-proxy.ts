@@ -184,10 +184,15 @@ const bridgeStdioToWebSocket = async (input: {
     input.stdin.off("data", onStdinData);
     input.stdin.off("end", onStdinEnd);
     input.stdin.off("error", onStdinEnd);
+    input.stdin.pause();
     if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
       ws.close(1000);
     }
-    resolve(code);
+    if (!input.stdout.writable) {
+      resolve(code);
+    } else {
+      input.stdout.write(Buffer.alloc(0), () => resolve(code));
+    }
   };
 
   const onStdinData = (chunk: Buffer | string) => {
@@ -218,23 +223,42 @@ const bridgeStdioToTcp = async (input: {
   await new Promise<number>((resolve) => {
     const sock = net.connect({ host: input.host, port: input.port });
     let settled = false;
+    const onStdinData = (chunk: Buffer | string) => {
+      if (!sock.destroyed && sock.writable) {
+        sock.write(chunk);
+      }
+    };
+    const onStdinEnd = () => {
+      if (!sock.destroyed) sock.end();
+    };
+    const onStdinError = () => {
+      finish(1);
+    };
     const finish = (code: number) => {
       if (settled) return;
       settled = true;
-      input.stdin.unpipe(sock);
-      sock.unpipe(input.stdout);
+      input.stdin.off("data", onStdinData);
+      input.stdin.off("end", onStdinEnd);
+      input.stdin.off("error", onStdinError);
+      input.stdin.pause();
       if (!sock.destroyed) sock.destroy();
-      resolve(code);
+      if (!input.stdout.writable) {
+        resolve(code);
+      } else {
+        input.stdout.write(Buffer.alloc(0), () => resolve(code));
+      }
     };
+    sock.on("data", (chunk: Buffer) => {
+      input.stdout.write(chunk);
+    });
     sock.once("connect", () => {
-      input.stdin.pipe(sock);
-      sock.pipe(input.stdout);
+      input.stdin.on("data", onStdinData);
+      input.stdin.once("end", onStdinEnd);
+      input.stdin.once("error", onStdinError);
     });
     sock.once("end", () => finish(0));
     sock.once("close", () => finish(0));
     sock.once("error", () => finish(1));
-    input.stdin.once("end", () => sock.end());
-    input.stdin.once("error", () => finish(1));
   });
 
 /**

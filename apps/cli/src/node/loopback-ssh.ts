@@ -81,6 +81,7 @@ const bridgeBidirectionalChannel = (
   sshStream: Duplex,
   daemonChannel: Channel,
   onClose?: () => void,
+  relayExitChannel?: ServerChannel,
 ): void => {
   let finished = false;
   const finish = () => {
@@ -98,14 +99,27 @@ const bridgeBidirectionalChannel = (
     }
   });
   sshStream.on("end", () => {
-    daemonChannel.end();
+    if (daemonChannel.isOutboundClosed) return;
+    try {
+      daemonChannel.end();
+    } catch {
+      // Channel already closed.
+    }
   });
   sshStream.on("close", () => {
-    daemonChannel.destroy();
+    try {
+      daemonChannel.destroy();
+    } catch {
+      // ignore
+    }
     finish();
   });
   sshStream.on("error", () => {
-    daemonChannel.destroy();
+    try {
+      daemonChannel.destroy();
+    } catch {
+      // ignore
+    }
     finish();
   });
 
@@ -120,6 +134,12 @@ const bridgeBidirectionalChannel = (
             sshStream.once("close", resolve);
           });
         }
+      }
+      if (relayExitChannel !== undefined && !relayExitChannel.destroyed) {
+        const cause = daemonChannel.closeCause;
+        const exitCode =
+          cause?.kind === "remote" && cause.end.exitCode !== undefined ? cause.end.exitCode : 0;
+        relayExitChannel.exit(exitCode);
       }
       if (!sshStream.destroyed) {
         sshStream.end();
@@ -315,6 +335,11 @@ export const attachLoopbackSshConnection = (input: {
         });
 
         session.on("exec", (acceptExec, rejectExec, info) => {
+          const channel: ServerChannel | undefined = acceptExec();
+          if (channel === undefined) {
+            rejectExec?.();
+            return;
+          }
           void (async () => {
             try {
               const sc = await ensureClient();
@@ -322,22 +347,25 @@ export const attachLoopbackSshConnection = (input: {
                 executable: "/bin/sh",
                 args: ["-lc", info.command],
                 stdin: true,
+                separateStderr: false,
               });
-              const channel: ServerChannel = acceptExec();
-              bridgeBidirectionalChannel(channel, daemonChannel, () => {
-                void sc.signalProcess(result.processId, 15).catch(() => undefined);
-              });
-              const cause = await daemonChannel.closed;
-              const exitCode =
-                cause.kind === "remote" && cause.end.exitCode !== undefined
-                  ? cause.end.exitCode
-                  : 0;
+              bridgeBidirectionalChannel(
+                channel,
+                daemonChannel,
+                () => {
+                  const cause = daemonChannel.closeCause;
+                  if (cause?.kind === "remote") return;
+                  void sc.signalProcess(result.processId, 15).catch(() => undefined);
+                },
+                channel,
+              );
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
               if (!channel.destroyed) {
-                channel.exit(exitCode);
+                channel.stderr.write(`mend local ssh: ${message}\n`);
+                channel.exit(1);
                 channel.end();
               }
-            } catch {
-              rejectExec?.();
             }
           })();
         });
