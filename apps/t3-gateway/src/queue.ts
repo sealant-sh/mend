@@ -65,7 +65,60 @@ export interface QueuedPost {
   input: string | null;
   images: ReadonlyArray<{ readonly imageId: string; readonly path: string }>;
   uncertain: boolean;
+  /**
+   * The newest turn ordinal the gateway knew when it prepared `input`: Mend's turn for this post
+   * comes after it. Absent on a post kept before the gateway recorded it.
+   */
+  afterOrdinal?: number | null | undefined;
 }
+
+/**
+ * The turn Mend has already stored for a message whose `POST /messages` has not answered yet
+ * (SLNT-1668). Mend inserts the turn and tells its readers before the answer reaches the gateway;
+ * until the answer says which turn is the message's, a read showing the turn would draw it beside
+ * the message being sent: the same words twice.
+ *
+ * The turn is taken for the message only while its post is on its way, and only when it is a
+ * request turn no id is kept for, newer than every turn known when the post was prepared, whose
+ * input is exactly the bytes the post carries. The answer, when it comes, settles it by id. A post
+ * whose answer was lost is held for the person to resume (`POST_UNCERTAIN`) and takes nothing: its
+ * hold stays where they can see it.
+ */
+export const turnAwaitingAnswer = <
+  T extends {
+    readonly id: string;
+    readonly ordinal: number;
+    readonly input: string;
+    readonly origin?: string | undefined;
+  },
+>(
+  entry: Pick<QueueEntry, "post" | "state">,
+  turns: ReadonlyArray<T>,
+  taken: (turnId: string) => boolean,
+): T | null => {
+  const post = entry.post;
+  if (
+    entry.state !== "sending" ||
+    post === null ||
+    !post.uncertain ||
+    post.input === null ||
+    post.afterOrdinal == null
+  )
+    return null;
+  const after = post.afterOrdinal;
+  const input = post.input;
+  return (
+    turns
+      .filter(
+        (turn) =>
+          turn.ordinal > after &&
+          turn.origin !== "harness" &&
+          turn.input === input &&
+          !taken(turn.id),
+      )
+      .toSorted((left, right) => left.ordinal - right.ordinal)[0] ?? null
+  );
+};
 
 export const HISTORY_HELD =
   "The conversation history changed, or this draft predates history tracking. Resume or edit it to send it against the current history.";

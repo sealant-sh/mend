@@ -337,6 +337,17 @@ reducer and queue workflow. Regenerate that test-only client bundle offline with
 `node test/support/upstream/sync.mjs <local-t3code-repo>`; it uses `git show v0.1.2`, includes the
 upstream license, and does not change the production pin.
 
+### A message whose answer is on its way
+
+Mend stores a message's turn, and tells its readers, before `POST /api/sessions/:id/messages`
+answers. Its turn reads carry no client message id, so while the POST is on its way the gateway
+takes Mend's turn for the message only when it is a request turn no id is kept for, newer than every
+turn the gateway knew when it prepared the post, and its input is exactly the bytes posted. That
+turn shows under the message's own run and message ids, and the message being sent is no longer
+drawn beside it (SLNT-1668). The answer still settles it by id. A post whose answer was lost is held
+for the person to resume, and takes nothing. `test/sent-once.test.ts` covers an answer on its way,
+with a client that resumes during it.
+
 ### A queue that survives a restart
 
 Each person's queues are kept in the state file (`queued_messages`, `queue_holds`) whenever they

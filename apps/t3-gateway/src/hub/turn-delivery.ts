@@ -330,6 +330,12 @@ export const makeTurnDelivery = (
           const placed = yield* placeImages(sessionId, entry);
           post.input = turnInputOf(text, placed);
           post.images = placed.map(({ imageId, path }) => ({ imageId, path }));
+          // Mend's turn for this post is newer than any turn known now (`turnAwaitingAnswer`).
+          post.afterOrdinal = Math.max(
+            -1,
+            ...(conversations.get(sessionId)?.turns ?? []).map((turn) => turn.ordinal),
+            ...(sourceOf(sessionId)?.turns ?? []).map((turn) => turn.ordinal),
+          );
         }
         post.uncertain = true;
         const kept = yield* locked(keepQueue(sessionId, queueOf(sessionId)));

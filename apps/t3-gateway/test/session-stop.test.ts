@@ -160,7 +160,8 @@ describe("a session stopped outside T3 Code", () => {
           const answer = Promise.withResolvers<void>();
           yield* Effect.addFinalizer(() => Effect.sync(() => answer.resolve()));
           // Mend admits the real turn and emits its pointer before the HTTP response reaches the
-          // gateway. The client now sees that real run beside its provisional t3-run: starting.
+          // gateway. The client sees that real turn as its own provisional t3-run, now running,
+          // never beside it (SLNT-1668).
           mend.workbench.holds.push({
             method: "POST",
             path: /\/api\/sessions\/session-1\/(?:turns|messages)$/,
@@ -176,15 +177,20 @@ describe("a session stopped outside T3 Code", () => {
             ),
           );
           yield* thread.next(
-            runEvent((run) => !run.id.startsWith("t3-run:") && run.status === "running"),
+            runEvent(
+              (run) =>
+                run.id.startsWith("t3-run:") &&
+                run.userMessageId === "message-starting" &&
+                run.status === "running",
+            ),
           );
           const before = yield* rpc[ORCHESTRATION_V2_WS_METHODS.getThreadProjection]({
             threadId: THREAD,
           });
-          assert.deepStrictEqual(before.runs.map((run) => run.status).toSorted(), [
-            "running",
-            "starting",
-          ]);
+          assert.deepStrictEqual(
+            before.runs.map((run) => [run.userMessageId, run.status]),
+            [["message-starting", "running"]],
+          );
 
           mend.workbench.stopAgent(THREAD);
           yield* thread.next(providerStopped);
