@@ -62,15 +62,17 @@ function gatewayView(view) {
 
 function managedAlias(config, key, port) {
   // Parse the installed CLI's output, never compute a substitute alias or import source code.
-  // This fresh HOME must contain exactly the current per-server managed block. Reject Includes,
-  // Match exec, extra hosts, duplicate directives and anything that could escape the private tree.
+  // This fresh HOME must contain exactly the current per-server managed block (including the
+  // optional paired-node local-fast-path Match/ProxyCommand stanza emitted by
+  // managedWorkspaceSshBlock). Reject Includes, arbitrary Match exec, extra hosts, duplicate
+  // directives and anything that could escape the private tree.
   // Block contract: packages/workspace-ssh/src/index.ts, managedWorkspaceSshBlock.
   const match =
-    /^# >>> mend workspace ssh (mend-ws-[a-z0-9-]+) \(managed\) >>>\nHost \1\n  HostName ([a-zA-Z0-9.:-]+)\n  Port ([0-9]+)\n  HostKeyAlias \1\n  IdentityFile ([^\n]+)\n  IdentitiesOnly yes\n  StrictHostKeyChecking accept-new\nHost \*\n# <<< mend workspace ssh \1 <<<\n$/.exec(
+    /^# >>> mend workspace ssh (mend-ws-[a-z0-9-]+) \(managed\) >>>\n(?:Match host \1 exec "mend ssh proxy --check --user %r --server (https?:\/\/[a-zA-Z0-9._:@/-]+)"\n  HostKeyAlias \1-local\n  ProxyCommand mend ssh proxy --host %h --port %p --user %r --server \2\n)?Host \1\n  HostName ([a-zA-Z0-9.:-]+)\n  Port ([0-9]+)\n  HostKeyAlias \1\n  IdentityFile ([^\n]+)\n  IdentitiesOnly yes\n  StrictHostKeyChecking accept-new\nHost \*\n# <<< mend workspace ssh \1 <<<\n$/.exec(
       config,
     );
   requireFact(
-    match !== null && match[3] === String(port) && match[4] === quoteConfigPath(key),
+    match !== null && match[4] === String(port) && match[5] === quoteConfigPath(key),
     "Installed CLI must write exactly one managed alias with the dedicated key and published port",
   );
   // The hostname intentionally comes from CLI config, not gateway.host. See docs/WORKSPACE-SSH.md.
