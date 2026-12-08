@@ -702,6 +702,36 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.sealant.close_node_tunnel",
     "close paired node resource tunnel",
   ],
+  "SealantNodes.grantLocalTicket": [
+    "mend.sealant.grant_node_local_ticket",
+    "grant node local ticket",
+  ],
+  "SealantNodes.renewLocalTicket": [
+    "mend.sealant.renew_node_local_ticket",
+    "renew node local ticket",
+  ],
+  "SealantNodes.revokeLocalTickets": [
+    "mend.sealant.revoke_node_local_tickets",
+    "revoke node local tickets",
+  ],
+  "LocalAttachTickets.authorize": [
+    "mend.session.authorize_local_ticket",
+    "authorize local attach ticket",
+  ],
+  "LocalAttachTickets.issue": ["mend.session.issue_local_ticket", "issue local attach ticket"],
+  "LocalAttachTickets.renew": ["mend.session.renew_local_ticket", "renew local attach ticket"],
+  "LocalAttachTickets.revokeBySshKey": [
+    "mend.session.revoke_local_tickets_ssh_key",
+    "revoke ssh local tickets",
+  ],
+  "LocalAttachTickets.revokeForSession": [
+    "mend.session.revoke_session_local_tickets",
+    "revoke session local tickets",
+  ],
+  "LocalAttachTickets.revokeAllForUser": [
+    "mend.session.revoke_user_local_tickets",
+    "revoke user local tickets",
+  ],
   "ReadOnlyPreviews.bootReadOnlyLaunch": [
     "mend.preview.boot_server_preview",
     "boot read-only server preview workspace",

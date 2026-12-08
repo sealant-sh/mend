@@ -38,7 +38,13 @@ import {
   runsInTerminal,
   followUpInstruction,
 } from "@mend/domain/workbench";
-import { LaunchActions, WorktreeReads, ServiceActions, FollowUpDelivery } from "@mend/sessions";
+import {
+  LaunchActions,
+  LocalAttachTickets,
+  WorktreeReads,
+  ServiceActions,
+  FollowUpDelivery,
+} from "@mend/sessions";
 import { Effect, Option, Clock } from "effect";
 import { HttpApiBuilder } from "effect/http-api";
 
@@ -207,11 +213,27 @@ export const stopHandler = HttpApiBuilder.handler(MendApi, "sessions", "stop", (
     const steering = yield* SessionSteering;
     yield* steering.stop(params.id);
     const launchActions = yield* LaunchActions;
+    const localTickets = yield* LocalAttachTickets;
     const sessions = yield* SessionsRepo;
     const caller = yield* CurrentUser;
+    const beforeStop = yield* sessions.byId(params.id).pipe(Effect.option);
     yield* launchActions
       .stopSession(params.id, { kind: "person", userId: caller.user.id })
       .pipe(Effect.mapError(() => new NotFound({ id: params.id })));
+    if (
+      Option.isSome(beforeStop) &&
+      beforeStop.value.ownerUserId !== null &&
+      beforeStop.value.executorNodeId !== null
+    ) {
+      yield* localTickets
+        .revokeForSession(
+          beforeStop.value.ownerUserId,
+          beforeStop.value.executorNodeId,
+          params.id,
+          "session-stopped",
+        )
+        .pipe(Effect.ignore);
+    }
     yield* recordControl(params.id, "stop", null);
     return yield* sessions
       .byId(params.id)

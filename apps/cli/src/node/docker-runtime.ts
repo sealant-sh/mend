@@ -147,6 +147,10 @@ export interface DockerNodeRuntime {
     onExit: (event: Extract<NodeEventPayload, { readonly type: "runtime-exit" }>) => void,
   ) => Effect.Effect<void, never, Scope.Scope>;
   readonly watchSidecarRestarts?: () => Effect.Effect<void, never, Scope.Scope>;
+  readonly locateLocalContainer?: (query: {
+    readonly runId?: string;
+    readonly workspaceId?: string;
+  }) => Promise<{ readonly resourceId: string; readonly runId: string } | null>;
   readonly deliverResourceDatagram?: (streamId: number, payload: Uint8Array) => void;
   readonly attachResourceDatagramSender?: (sender: OutboundResourceDatagramSender) => () => void;
   readonly reconcileRunningContainers: () => Effect.Effect<void>;
@@ -2930,6 +2934,47 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
+  const locateLocalContainer: NonNullable<DockerNodeRuntime["locateLocalContainer"]> = async (
+    query,
+  ) => {
+    if (query.runId !== undefined && query.runId.length > 0) {
+      const containerName = buildContainerName(prefix, query.runId);
+      const owned = await verifyOwnedContainer(containerName, query.runId);
+      if (owned.status === "owned" && owned.running) {
+        return { resourceId: owned.id, runId: owned.runId ?? query.runId };
+      }
+    }
+    if (query.workspaceId !== undefined && query.workspaceId.length > 0) {
+      const listed = await runner(
+        "docker",
+        [
+          "ps",
+          "-q",
+          "--no-trunc",
+          "--filter",
+          `label=${NODE_MANAGED_LABEL}=true`,
+          "--filter",
+          `label=${NODE_ID_LABEL}=${options.nodeId}`,
+          "--filter",
+          `label=${NODE_WORKSPACE_ID_LABEL}=${query.workspaceId}`,
+        ],
+        { timeoutMs: 10_000, allowNonZero: true },
+      );
+      if (listed.exitCode !== 0) return null;
+      const ids = listed.stdout
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => line.length > 0);
+      for (const id of ids) {
+        const owned = await verifyOwnedContainer(id);
+        if (owned.status === "owned" && owned.running && owned.runId !== undefined) {
+          return { resourceId: owned.id, runId: owned.runId };
+        }
+      }
+    }
+    return null;
+  };
+
   const handleLocate = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
     const runId = asString(params["runId"]);
     if (runId === undefined) return null;
@@ -3467,6 +3512,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     openForwardSocket,
     watchExits,
     watchSidecarRestarts: resourceTunnel.watchSidecarRestarts,
+    locateLocalContainer,
     deliverResourceDatagram: resourceTunnel.deliverInboundDatagram,
     attachResourceDatagramSender: resourceTunnel.attachOutboundSender,
     reconcileRunningContainers,

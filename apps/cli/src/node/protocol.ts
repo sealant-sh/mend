@@ -261,6 +261,44 @@ export const NodeLaunchResourceTunnelMetadata = Schema.Struct({
 });
 export type NodeLaunchResourceTunnelMetadata = typeof NodeLaunchResourceTunnelMetadata.Type;
 
+export const NodeLocalTicketSshKey = Schema.Struct({
+  fingerprint: Schema.NonEmptyString,
+  algorithm: Schema.NonEmptyString,
+});
+export type NodeLocalTicketSshKey = typeof NodeLocalTicketSshKey.Type;
+
+export const NodeLocalTicketGrantParams = Schema.Struct({
+  ticketId: Schema.NonEmptyString,
+  ticketHash: Schema.String.check(Schema.isPattern(/^[a-f0-9]{64}$/)),
+  kind: Schema.Literals(["tty", "service", "ssh"]),
+  runId: Schema.NonEmptyString,
+  workspaceId: Schema.NonEmptyString,
+  clientSessionId: Schema.NonEmptyString,
+  target: Schema.NonEmptyString,
+  expiresAt: Schema.NonEmptyString,
+  sessionId: Schema.optionalKey(Schema.NonEmptyString),
+  leaseExpiresAt: Schema.optionalKey(Schema.NonEmptyString),
+  allowedSshKeys: Schema.optionalKey(Schema.Array(NodeLocalTicketSshKey)),
+});
+export type NodeLocalTicketGrantParams = typeof NodeLocalTicketGrantParams.Type;
+
+export const NodeLocalTicketRenewParams = Schema.Struct({
+  ticketId: Schema.NonEmptyString,
+  leaseExpiresAt: Schema.NonEmptyString,
+});
+export type NodeLocalTicketRenewParams = typeof NodeLocalTicketRenewParams.Type;
+
+export const NodeLocalTicketRevokeParams = Schema.Struct({
+  all: Schema.optionalKey(Schema.Literal(true)),
+  ticketId: Schema.optionalKey(Schema.NonEmptyString),
+  workspaceId: Schema.optionalKey(Schema.NonEmptyString),
+  sessionId: Schema.optionalKey(Schema.NonEmptyString),
+  clientSessionId: Schema.optionalKey(Schema.NonEmptyString),
+  sshKeyFingerprint: Schema.optionalKey(Schema.NonEmptyString),
+  reason: Schema.optionalKey(Schema.NonEmptyString),
+});
+export type NodeLocalTicketRevokeParams = typeof NodeLocalTicketRevokeParams.Type;
+
 export const NodeRpcRequestPayload = Schema.Struct({
   method: Schema.Literals([
     "capabilities",
@@ -272,6 +310,9 @@ export const NodeRpcRequestPayload = Schema.Struct({
     "fence-notice",
     "resource-tunnel.configure",
     "resource-tunnel.teardown",
+    "local-ticket.grant",
+    "local-ticket.renew",
+    "local-ticket.revoke",
   ]),
   params: Schema.optionalKey(Schema.Record(Schema.String, Schema.Unknown)),
 });

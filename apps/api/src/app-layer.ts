@@ -215,6 +215,10 @@ import {
   WorkspaceRuntimesReport,
 } from "@mend/sealant";
 import {
+  DEFAULT_LOCAL_SSH_LEASE_TTL_MS,
+  DEFAULT_LOCAL_TICKET_TTL_MS,
+  LocalAttachTickets,
+  LocalAttachTicketsPolicy,
   ProofCaptures,
   CaptureChannel,
   CaptureGitVerifier,
@@ -1364,6 +1368,16 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
       Layer.provide(ResourceRemoval.layer.pipe(Layer.provide(ResourceScopesLayer))),
     ),
     TerminalProjects.layer,
+    // Single-use loopback attach tickets for paired-PC sessions (ADR 0030 §7, A27 explicit opt-in).
+    LocalAttachTickets.layer.pipe(
+      Layer.provide(
+        Layer.succeed(LocalAttachTicketsPolicy, {
+          enabled: true,
+          ticketTtlMs: DEFAULT_LOCAL_TICKET_TTL_MS,
+          sshLeaseTtlMs: DEFAULT_LOCAL_SSH_LEASE_TTL_MS,
+        }),
+      ),
+    ),
     // The routes read a project's local worktrees as its previews do, from one service.
     ProjectLocalWorktrees.layer,
     ProjectPreviews.layer.pipe(Layer.provide(ProjectLocalWorktrees.layer)),
