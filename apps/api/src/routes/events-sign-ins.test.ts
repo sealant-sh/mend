@@ -85,7 +85,9 @@ const untilEnded = async (stream: Stream) => {
   const heard: Array<string> = [];
   const deadline = Date.now() + 5_000;
   while (!stream.ended()) {
-    if (Date.now() > deadline) throw new Error(`the stream never ended; it said ${heard}`);
+    if (Date.now() > deadline) {
+      throw new Error(`the stream never ended; it said ${JSON.stringify(heard)}`);
+    }
     const frame = await stream.next(50);
     if (frame !== null && !frame.startsWith(":")) heard.push(frame);
   }
