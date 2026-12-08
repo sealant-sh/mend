@@ -101,9 +101,11 @@ level the model does not take becomes the highest it does. Without `--effort` th
 own default.
 
 Mend normally disables the harness's approval prompts because the workspace is the execution
-boundary. `--ask` restores provider prompts. A conversation session started with approvals on keeps
-them when it is resumed or followed up. `--fast` requests Codex priority processing. opencode takes
-`--model` and `--ask`, and ignores effort and speed. pi takes `--model`, and `--effort` as its
+boundary. Codex still refuses one kind of command on its own with its prompts off: `rm` with `-f` or
+`-rf`, which it runs only when it can ask first. It tells the agent to delete another way, such as
+plain `rm`. `--ask` restores provider prompts. A conversation session started with approvals on
+keeps them when it is resumed or followed up. `--fast` requests Codex priority processing. opencode
+takes `--model` and `--ask`, and ignores effort and speed. pi takes `--model`, and `--effort` as its
 thinking level; it has no approval prompts, so `--ask` changes nothing there.
 
 Press `Ctrl+V` with an image on your clipboard to send the image to the session and paste its path;
