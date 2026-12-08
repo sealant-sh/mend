@@ -148,7 +148,18 @@ export default async ({ page, web, capture, note }) => {
     }
   };
 
-  const detail = (id) => client(page, "sessions.detail", { id });
+  // The box's per-account rate limit answers a burst of reads 429 for a moment (a page reload in a
+  // long session): a read that fails is asked again after a pause.
+  const detail = async (id) => {
+    for (let tries = 0; ; tries += 1) {
+      try {
+        return await client(page, "sessions.detail", { id });
+      } catch (error) {
+        if (tries >= 5) throw error;
+        await page.waitForTimeout(5_000);
+      }
+    }
+  };
   const untilStatus = async (id, statuses, ms, what) => {
     const until = Date.now() + ms;
     for (;;) {
@@ -159,6 +170,7 @@ export default async ({ page, web, capture, note }) => {
     }
   };
   const stop = async (id) => {
+    await page.waitForTimeout(5_000);
     await client(page, "sessions.stop", { id }, "mutate");
     return untilStatus(id, ["stopped", "completed", "failed"], 300_000, "after Stop");
   };

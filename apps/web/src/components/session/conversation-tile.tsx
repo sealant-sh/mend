@@ -81,7 +81,7 @@ function StartFailure({ facts }: { readonly facts: SessionFacts }) {
   const reason = facts.session.summary ?? `${facts.agent} didn't start.`;
   if (!reason.includes("\n")) return reason;
   return (
-    <span className="mt-1 block max-h-40 overflow-y-auto break-words whitespace-pre-wrap">
+    <span className="mt-1 block max-h-40 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
       {reason}
     </span>
   );

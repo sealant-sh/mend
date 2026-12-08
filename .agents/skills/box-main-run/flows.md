@@ -2831,8 +2831,8 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 ### attach-resume.message-resumes
 
 - **Map:** attach-resume.md `resume-web`; start-session.md `session-page`
-- **Needs:** Boat; real turn (codex); web; `attach-resume.boat-stop-resume` (its session, stopped
-  again at its end)
+- **Needs:** real turn (codex); web; `attach-resume.boat-stop-resume` (its session, stopped again at
+  its end)
 - **Do:** Open that session's page `/sessions/<id>`; its composer reads
   `Sending resumes the session.`. Send `Reply with the single word resumed and change nothing.` from
   the composer (`Message Codex`), note how long the message takes to show a line under it, and wait
@@ -2845,7 +2845,7 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   up, and a workspace slower than five minutes turns it into
   `Mend didn't confirm this message arrived…` while the session goes on starting.
 - **Mode:** `agent`
-- **Box-only:** `boat`, `real-agent-turn`
+- **Box-only:** `real-agent-turn`
 - **Areas:** `apps/api/src/routes/workbench/sessions/shared.ts`,
   `packages/sessions/src/engine/conversations/conversation-messages.ts`,
   `packages/sessions/src/engine/launches/protocol-launch.ts`,
