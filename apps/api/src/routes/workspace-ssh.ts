@@ -116,9 +116,12 @@ export const WorkspaceSshHandlers = HttpApiBuilder.group(MendApi, "workspaceSsh"
         yield* recordKeyAudit("ssh_key.removed", caller.user.id, removed);
         // Push immediate revocation to any paired node holding loopback SSH leases for this key
         // (docs/WORKSPACE-SSH.md + ADR 0030 §7).
-        yield* (yield* LocalAttachTickets)
-          .revokeBySshKey(caller.user.id, removed.fingerprint)
-          .pipe(Effect.ignore);
+        yield* (yield* LocalAttachTickets).revokeBySshKey(caller.user.id, removed.fingerprint).pipe(
+          Effect.ignore({
+            log: "Debug",
+            message: "workspace-ssh.removeKey: local SSH ticket revocation failed; skipped",
+          }),
+        );
         if (yield* removalEndsConnections(clients)) {
           return new WorkspaceSshKeyRemoved({
             ...keyView(removed),

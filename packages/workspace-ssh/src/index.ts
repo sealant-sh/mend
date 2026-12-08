@@ -212,7 +212,7 @@ export const managedWorkspaceSshBlock = (
   if (!identity.ok) return identity;
   const localFastPathLines = SAFE_SSH_SERVER_URL_RE.test(target.serverIdentity)
     ? [
-        `Match host ${target.alias} exec "test -f \\"\${MEND_NODE_CONFIG:-\${XDG_CONFIG_HOME:-$HOME/.config}/mend/node.json}\\" && mend ssh proxy --check --user %r --server ${target.serverIdentity}"`,
+        `Match host ${target.alias} exec "mend ssh proxy --check --user %r --server ${target.serverIdentity}"`,
         `  HostKeyAlias ${target.alias}-local`,
         `  ProxyCommand mend ssh proxy --host %h --port %p --user %r --server ${target.serverIdentity}`,
       ]
@@ -241,7 +241,7 @@ export const managedWorkspaceSshBlock = (
 // Allow only the directives we emit, not a nested Host/Match/Include hidden under managed markers.
 const isManagedPreamble = (config: string): boolean => {
   const unmanaged = config.replace(
-    /^# >>> mend workspace ssh (mend-ws-[a-z0-9-]+) \(managed\) >>>\n(?:Match host \1 exec "test -f \\"\$\{MEND_NODE_CONFIG:-\$\{XDG_CONFIG_HOME:-\$HOME\/\.config\}\/mend\/node\.json\}\\" && mend ssh proxy --check --user %r --server https?:\/\/[a-zA-Z0-9._:@/-]+"\n  HostKeyAlias \1-local\n  ProxyCommand mend ssh proxy --host %h --port %p --user %r --server https?:\/\/[a-zA-Z0-9._:@/-]+\n)?Host \1\n(?:  (?:HostName|Port|HostKeyAlias|IdentityFile|IdentitiesOnly|StrictHostKeyChecking) [^\n]*\n)*Host \*\n# <<< mend workspace ssh \1 <<<\n/gm,
+    /^# >>> mend workspace ssh (mend-ws-[a-z0-9-]+) \(managed\) >>>\n(?:Match host \1 exec "mend ssh proxy --check --user %r --server https?:\/\/[a-zA-Z0-9._:@/-]+"\n  HostKeyAlias \1-local\n  ProxyCommand mend ssh proxy --host %h --port %p --user %r --server https?:\/\/[a-zA-Z0-9._:@/-]+\n)?Host \1\n(?:  (?:HostName|Port|HostKeyAlias|IdentityFile|IdentitiesOnly|StrictHostKeyChecking) [^\n]*\n)*Host \*\n# <<< mend workspace ssh \1 <<<\n/gm,
     "",
   );
   return unmanaged.split(/\r?\n/).every((line) => /^\s*(#.*)?$/.test(line));

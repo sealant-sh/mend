@@ -506,6 +506,10 @@ const runOneConnection = (
         options.runtime.locateLocalContainer !== undefined
       ) {
         const locateLocalContainer = options.runtime.locateLocalContainer;
+        // Capture current Effect services once at fiber setup (Effect A22) for the loopback control callback.
+        const loopbackServices = yield* Effect.context<never>();
+        const runLoopbackSync = Effect.runSyncWith(loopbackServices);
+        const runLoopbackPromise = Effect.runPromiseWith(loopbackServices);
         yield* scopedNodeLoopbackServer({
           nodeId: options.config.nodeId,
           serverUrl: options.config.serverUrl,
@@ -514,19 +518,19 @@ const runOneConnection = (
           control: {
             locateLocalContainer,
             openControlDuplex: async (resourceId) => {
-              const scope = Effect.runSync(Scope.make());
+              const scope = runLoopbackSync(Scope.make());
               try {
-                const duplex = await Effect.runPromise(
+                const duplex = await runLoopbackPromise(
                   options.runtime.openControlSocket(resourceId).pipe(Scope.provide(scope)),
                 );
                 return {
                   duplex,
                   close: () => {
-                    void Effect.runPromise(Scope.close(scope, Exit.void)).catch(() => undefined);
+                    void runLoopbackPromise(Scope.close(scope, Exit.void)).catch(() => undefined);
                   },
                 };
               } catch (error) {
-                await Effect.runPromise(Scope.close(scope, Exit.void)).catch(() => undefined);
+                await runLoopbackPromise(Scope.close(scope, Exit.void)).catch(() => undefined);
                 throw error;
               }
             },

@@ -238,7 +238,8 @@ export const attachLoopbackSshConnection = (input: {
           return;
         }
         const verified = parsed.verify(ctx.blob, ctx.signature, ctx.hashAlgo);
-        if (!verified) {
+        // ssh2's `verify()` may return an `Error` instance on crypto failure, which is truthy.
+        if (verified !== true) {
           ctx.reject(["publickey"]);
           return;
         }
@@ -250,6 +251,7 @@ export const attachLoopbackSshConnection = (input: {
     client.on("ready", () => {
       client.on("session", (acceptSession) => {
         const session = acceptSession();
+        let ptyRequested = false;
         let ptyCols = 80;
         let ptyRows = 24;
         let ptyTerm = "xterm-256color";
@@ -262,6 +264,7 @@ export const attachLoopbackSshConnection = (input: {
         });
 
         session.on("pty", (acceptPty, _rejectPty, info) => {
+          ptyRequested = true;
           ptyCols = Math.max(1, info.cols || 80);
           ptyRows = Math.max(1, info.rows || 24);
           if (info.term && info.term.length > 0) ptyTerm = info.term;
@@ -288,48 +291,94 @@ export const attachLoopbackSshConnection = (input: {
           acceptSig?.();
         });
 
+        const runPtySession = async (
+          channel: ServerChannel,
+          args: ReadonlyArray<string>,
+        ): Promise<void> => {
+          const sc = await ensureClient();
+          const opened = await sc.openSession({
+            shell: "/bin/sh",
+            args: [...args],
+            cols: ptyCols,
+            rows: ptyRows,
+            term: ptyTerm,
+            ...(envList.length === 0 ? {} : { env: envList }),
+          });
+          activePtySessionId = opened.sessionId;
+          const attached = await sc.attachSession(opened.sessionId, { fromSequence: 0 });
+
+          channel.on("data", (data: Buffer) => {
+            void sc
+              .writeSessionInput(
+                opened.sessionId,
+                new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
+              )
+              .catch(() => undefined);
+          });
+          channel.on("close", () => {
+            attached.channel.destroy();
+            void sc.closeSession(opened.sessionId).catch(() => undefined);
+          });
+
+          for await (const chunk of attached.channel) {
+            if (channel.destroyed) break;
+            channel.write(Buffer.from(chunk));
+          }
+          const closeCause = await attached.channel.closed;
+          const exitCode =
+            closeCause.kind === "remote" && closeCause.end.exitCode !== undefined
+              ? closeCause.end.exitCode
+              : 0;
+          if (!channel.destroyed) {
+            channel.exit(exitCode);
+            channel.end();
+          }
+        };
+
+        const runPipeExec = async (
+          channel: ServerChannel,
+          args: ReadonlyArray<string>,
+        ): Promise<void> => {
+          const sc = await ensureClient();
+          const { result, channel: daemonChannel } = await sc.execAttached({
+            executable: "/bin/sh",
+            args: [...args],
+            stdin: true,
+            ...(envList.length === 0 ? {} : { env: envList }),
+          });
+          bridgeBidirectionalChannel(
+            channel,
+            daemonChannel,
+            () => {
+              const cause = daemonChannel.closeCause;
+              if (cause?.kind === "remote") return;
+              void sc.signalProcess(result.processId, 15).catch(() => undefined);
+            },
+            channel,
+          );
+        };
+
         session.on("shell", (acceptShell, rejectShell) => {
+          const channel: ServerChannel | undefined = acceptShell();
+          if (channel === undefined) {
+            rejectShell?.();
+            return;
+          }
           void (async () => {
             try {
-              const sc = await ensureClient();
-              const opened = await sc.openSession({
-                cols: ptyCols,
-                rows: ptyRows,
-                term: ptyTerm,
-                ...(envList.length === 0 ? {} : { env: envList }),
-              });
-              activePtySessionId = opened.sessionId;
-              const attached = await sc.attachSession(opened.sessionId, { fromSequence: 0 });
-              const channel: ServerChannel = acceptShell();
-
-              channel.on("data", (data: Buffer) => {
-                void sc
-                  .writeSessionInput(
-                    opened.sessionId,
-                    new Uint8Array(data.buffer, data.byteOffset, data.byteLength),
-                  )
-                  .catch(() => undefined);
-              });
-              channel.on("close", () => {
-                attached.channel.destroy();
-                void sc.closeSession(opened.sessionId).catch(() => undefined);
-              });
-
-              for await (const chunk of attached.channel) {
-                if (channel.destroyed) break;
-                channel.write(Buffer.from(chunk));
+              if (ptyRequested) {
+                await runPtySession(channel, ["-l"]);
+              } else {
+                // Honor no-PTY (`ssh -T`, scripted shells, Remote-SSH bootstrap): byte-clean pipe shell.
+                await runPipeExec(channel, ["-l"]);
               }
-              const closeCause = await attached.channel.closed;
-              const exitCode =
-                closeCause.kind === "remote" && closeCause.end.exitCode !== undefined
-                  ? closeCause.end.exitCode
-                  : 0;
+            } catch (err) {
+              const message = err instanceof Error ? err.message : String(err);
               if (!channel.destroyed) {
-                channel.exit(exitCode);
+                channel.stderr.write(`mend local ssh: ${message}\n`);
+                channel.exit(1);
                 channel.end();
               }
-            } catch {
-              rejectShell?.();
             }
           })();
         });
@@ -342,22 +391,12 @@ export const attachLoopbackSshConnection = (input: {
           }
           void (async () => {
             try {
-              const sc = await ensureClient();
-              const { result, channel: daemonChannel } = await sc.execAttached({
-                executable: "/bin/sh",
-                args: ["-lc", info.command],
-                stdin: true,
-              });
-              bridgeBidirectionalChannel(
-                channel,
-                daemonChannel,
-                () => {
-                  const cause = daemonChannel.closeCause;
-                  if (cause?.kind === "remote") return;
-                  void sc.signalProcess(result.processId, 15).catch(() => undefined);
-                },
-                channel,
-              );
+              if (ptyRequested) {
+                // Honor PTY-requested exec (`ssh -t host cmd`) by allocating a PTY.
+                await runPtySession(channel, ["-lc", info.command]);
+              } else {
+                await runPipeExec(channel, ["-lc", info.command]);
+              }
             } catch (err) {
               const message = err instanceof Error ? err.message : String(err);
               if (!channel.destroyed) {

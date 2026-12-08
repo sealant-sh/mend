@@ -1009,16 +1009,19 @@ describe("startNodeLoopbackServer end-to-end", () => {
     expect(closedOnRevoke).toBe(true);
   });
 
-  it("runSshProxyCommand handles --check (0/1) and falls back cleanly to TCP when remote", async () => {
+  it("runSshProxyCommand enforces server-matched auth on --check, exits 255 without TCP fallback on failure, and bridges local SSH", async () => {
     const dir = makeTempDir();
     const configPath = path.join(dir, "node.json");
     const registry = createLocalTicketRegistry();
+    let locateCalls = 0;
 
     const control: LoopbackWorkspaceControl = {
-      locateLocalContainer: async (query) =>
-        query.workspaceId === "ws-local"
+      locateLocalContainer: async (query) => {
+        locateCalls += 1;
+        return query.workspaceId === "ws-local"
           ? { resourceId: "container-1", runId: "run-1", workspaceId: "ws-local" }
-          : null,
+          : null;
+      },
       openControlDuplex: async () => {
         const duplex = createFakeSealantdDuplex();
         return { duplex, close: () => duplex.destroy() };
@@ -1041,9 +1044,28 @@ describe("startNodeLoopbackServer end-to-end", () => {
       { mode: 0o600 },
     );
 
-    // --check returns 0 for locally hosted workspace and 1 for remote workspace.
+    // --check returns 1 when logged out or when signed in to a different Mend server.
+    const loggedOutCode = await runSshProxyCommand({
+      args: ["--check", "--user", "ws-ws-local", "--server", "http://127.0.0.1:9999"],
+      configPath,
+      stateDir: dir,
+    });
+    expect(loggedOutCode).toBe(1);
+
+    const wrongServerCode = await runSshProxyCommand({
+      args: ["--check", "--user", "ws-ws-local", "--server", "http://127.0.0.1:9999"],
+      configuredServerUrl: "https://other.mend.example",
+      authHeaders: { authorization: "Bearer other-server-token" },
+      configPath,
+      stateDir: dir,
+    });
+    expect(wrongServerCode).toBe(1);
+
+    // --check returns 0 for locally hosted workspace when signed in to matching server, 1 for remote.
     const localCode = await runSshProxyCommand({
       args: ["--check", "--user", "ws-ws-local", "--server", "http://127.0.0.1:9999"],
+      configuredServerUrl: "http://127.0.0.1:9999/",
+      authHeaders: { authorization: "Bearer test-token" },
       configPath,
       stateDir: dir,
     });
@@ -1051,17 +1073,18 @@ describe("startNodeLoopbackServer end-to-end", () => {
 
     const remoteCode = await runSshProxyCommand({
       args: ["--check", "--user", "ws-ws-remote", "--server", "http://127.0.0.1:9999"],
+      configuredServerUrl: "http://127.0.0.1:9999",
+      authHeaders: { authorization: "Bearer test-token" },
       configPath,
       stateDir: dir,
     });
     expect(remoteCode).toBe(1);
 
-    // Seamless TCP fallback when workspace is remote (connects straight to --host --port).
+    // Once in proxy mode (post-Match with HostKeyAlias <alias>-local), NEVER fall back over raw TCP
+    // to --host/--port: print diagnostic on stderr and exit 255 to avoid known_hosts poisoning.
     const tcpServer = net.createServer((sock) => {
-      sock.on("data", (chunk) => {
-        sock.write(Buffer.from(`tcp-gateway:${chunk.toString("utf8")}`));
-        sock.end();
-      });
+      sock.write(Buffer.from("should-never-connect-over-tcp"));
+      sock.end();
     });
     await new Promise<void>((resolve) => tcpServer.listen(0, "127.0.0.1", () => resolve()));
     cleanups.push(() => new Promise<void>((resolve) => tcpServer.close(() => resolve())));
@@ -1070,10 +1093,13 @@ describe("startNodeLoopbackServer end-to-end", () => {
 
     const stdin = new PassThrough();
     const stdout = new PassThrough();
-    const chunks: Array<Buffer> = [];
-    stdout.on("data", (d: Buffer) => chunks.push(d));
+    const stderr = new PassThrough();
+    const stdoutChunks: Array<Buffer> = [];
+    const stderrChunks: Array<Buffer> = [];
+    stdout.on("data", (d: Buffer) => stdoutChunks.push(d));
+    stderr.on("data", (d: Buffer) => stderrChunks.push(d));
 
-    const proxyPromise = runSshProxyCommand({
+    const proxyFailCode = await runSshProxyCommand({
       args: [
         "--host",
         "127.0.0.1",
@@ -1084,20 +1110,24 @@ describe("startNodeLoopbackServer end-to-end", () => {
         "--server",
         "http://127.0.0.1:9999",
       ],
+      configuredServerUrl: "https://other.mend.example",
+      authHeaders: { authorization: "Bearer wrong-server-token" },
       configPath,
       stateDir: dir,
       stdin,
       stdout,
+      stderr,
     });
-    stdin.write("hello-fallback");
-    stdin.end();
-    const exitCode = await proxyPromise;
-    expect(exitCode).toBe(0);
-    expect(Buffer.concat(chunks).toString("utf8")).toBe("tcp-gateway:hello-fallback");
+    expect(proxyFailCode).toBe(255);
+    expect(Buffer.concat(stdoutChunks).length).toBe(0);
+    expect(Buffer.concat(stderrChunks).toString("utf8")).toContain("not signed in to");
 
-    // Local WS proxy mode calls mock Mend server, mints ticket, and bridges to loopback /ssh.
+    // Local WS proxy mode calls `/api/sessions?retained=1`, mints ticket, skips redundant Docker
+    // re-probe before upgrade, and bridges straight to loopback /ssh.
+    const seenSessionUrls: Array<string> = [];
     const mockMend = http.createServer((req, res) => {
-      if (req.url === "/api/sessions") {
+      if (req.url === "/api/sessions?retained=1") {
+        seenSessionUrls.push(req.url);
         res.writeHead(200, { "content-type": "application/json" });
         res.end(
           JSON.stringify([
@@ -1153,6 +1183,7 @@ describe("startNodeLoopbackServer end-to-end", () => {
       serverUrl: mendUrl,
     });
 
+    const locateCallsBeforeProxy = locateCalls;
     const sshStdin = new PassThrough();
     const sshStdout = new PassThrough();
     const bannerChunks: Array<Buffer> = [];
@@ -1178,6 +1209,7 @@ describe("startNodeLoopbackServer end-to-end", () => {
         "--server",
         mendUrl,
       ],
+      configuredServerUrl: mendUrl,
       authHeaders: { authorization: "Bearer test-token" },
       configPath,
       stateDir: dir,
@@ -1188,5 +1220,62 @@ describe("startNodeLoopbackServer end-to-end", () => {
     const banner = await sawBanner;
     expect(banner).toContain("SSH-2.0-");
     await localProxyPromise;
+    expect(seenSessionUrls).toEqual(["/api/sessions?retained=1"]);
+    // Only one locateLocalContainer call (during WS /ssh pre-upgrade), zero redundant client `/local-check`.
+    expect(locateCalls - locateCallsBeforeProxy).toBe(1);
+  });
+
+  it("rejects named process TTY tickets pre-upgrade (404) instead of falling back to the main PTY", async () => {
+    const dir = makeTempDir();
+    const registry = createLocalTicketRegistry();
+
+    const control: LoopbackWorkspaceControl = {
+      locateLocalContainer: async () => ({
+        resourceId: "container-1",
+        runId: "run-main",
+        workspaceId: "ws-local",
+      }),
+      openControlDuplex: async () => {
+        const duplex = createFakeSealantdDuplex();
+        return { duplex, close: () => duplex.destroy() };
+      },
+    };
+
+    const loopback = await startNodeLoopbackServer({
+      nodeId: "node-1",
+      serverUrl: "http://127.0.0.1:9999",
+      scopedNodeStateDir: resolveScopedNodeStateDir(dir, "node-1"),
+      registry,
+      control,
+    });
+    cleanups.push(() => loopback.close());
+
+    const rawTicket = "mlt_missing_process_pty";
+    registry.grant({
+      ticketId: "t-proc-missing",
+      ticketHash: sha256Hex(rawTicket),
+      kind: "tty",
+      runId: "run-main",
+      workspaceId: "ws-local",
+      clientSessionId: "sess-1",
+      sessionId: "run-nonexistent-shell",
+      target: "process:proc-missing",
+      expiresAt: new Date(Date.now() + 25_000).toISOString(),
+    });
+
+    const status = await new Promise<number>((resolve, reject) => {
+      const ws = new WebSocket(
+        `ws://127.0.0.1:${String(loopback.state.port)}/tty?ticket=${encodeURIComponent(rawTicket)}`,
+      );
+      ws.once("unexpected-response", (_req, res) => {
+        resolve(res.statusCode ?? 0);
+      });
+      ws.once("open", () => {
+        ws.close();
+        reject(new Error("expected HTTP 404 rejection before WS upgrade"));
+      });
+      ws.once("error", () => undefined);
+    });
+    expect(status).toBe(404);
   });
 });

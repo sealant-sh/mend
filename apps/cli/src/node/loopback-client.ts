@@ -128,6 +128,8 @@ export const tryResolveLocalLoopbackTarget = async (input: {
   readonly stateDir?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly signal?: AbortSignal;
+  /** Skip the `/local-check` HTTP probe when the caller already verified local placement (e.g. `mend ssh proxy` after `--check`). */
+  readonly skipLocalProbe?: boolean;
 }): Promise<LocalLoopbackTarget | null> => {
   const normalizedServer = input.serverUrl.replace(/\/+$/, "");
   const state = discoverLocalNodeLoopbackState({
@@ -139,11 +141,13 @@ export const tryResolveLocalLoopbackTarget = async (input: {
   });
   if (state === null) return null;
 
-  const hostedHere = await probeLocalNodeWorkspace(
-    state,
-    input.workspaceId ? { workspaceId: input.workspaceId } : undefined,
-  );
-  if (!hostedHere) return null;
+  if (input.skipLocalProbe !== true) {
+    const hostedHere = await probeLocalNodeWorkspace(
+      state,
+      input.workspaceId ? { workspaceId: input.workspaceId } : undefined,
+    );
+    if (!hostedHere) return null;
+  }
 
   const payload: Record<string, unknown> = { kind: input.kind };
   if (input.processId !== undefined) payload["processId"] = input.processId;

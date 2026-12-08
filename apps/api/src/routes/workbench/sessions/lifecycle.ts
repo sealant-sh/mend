@@ -232,7 +232,12 @@ export const stopHandler = HttpApiBuilder.handler(MendApi, "sessions", "stop", (
           params.id,
           "session-stopped",
         )
-        .pipe(Effect.ignore);
+        .pipe(
+          Effect.ignore({
+            log: "Debug",
+            message: "sessions.stop: local attach ticket revocation failed; skipped",
+          }),
+        );
     }
     yield* recordControl(params.id, "stop", null);
     return yield* sessions

@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import {
+  HarnessLayoutsRepo,
   OrganizationMembersRepo,
   ProjectsRepo,
   SessionProcessesRepo,
@@ -9,6 +10,7 @@ import {
 } from "@mend/db";
 import { SessionId, SessionProcessId } from "@mend/domain";
 import {
+  PersonLayoutPlatform,
   SealantClients,
   SealantNodes,
   type ComputeNodeLocalTicketKind,
@@ -118,7 +120,8 @@ interface TrackedLocalTicket {
   readonly workspaceId: string;
   readonly kind: ComputeNodeLocalTicketKind;
   readonly target: string;
-  readonly allowedSshKeyFingerprints: ReadonlyArray<string>;
+  /** Fingerprints from the initial grant still believed active; shrunk per-key on removal. */
+  readonly remainingSshKeyFingerprints: Set<string>;
   readonly createdAtMs: number;
   leaseExpiresAtMs: number;
 }
@@ -166,6 +169,8 @@ export class LocalAttachTickets extends Context.Service<
     | OrganizationMembersRepo
     | SessionProcessesRepo
     | ServicesRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
     | SealantClients
     | SealantNodes
   > = Effect.gen(function* () {
@@ -174,6 +179,8 @@ export class LocalAttachTickets extends Context.Service<
     const orgMembers = yield* OrganizationMembersRepo;
     const processes = yield* SessionProcessesRepo;
     const services = yield* ServicesRepo;
+    const harnessLayouts = yield* HarnessLayoutsRepo;
+    const personLayoutPlatform = yield* PersonLayoutPlatform;
     const sealantClients = yield* SealantClients;
     const sealantNodes = yield* SealantNodes;
     const policy = yield* LocalAttachTicketsPolicy;
@@ -218,6 +225,13 @@ export class LocalAttachTickets extends Context.Service<
         if (role === null) {
           return yield* new LocalAttachTicketNotFoundError({ message: "Session not found." });
         }
+        if (
+          project.visibility === "private" &&
+          role !== "owner" &&
+          project.createdByUserId !== accountId
+        ) {
+          return yield* new LocalAttachTicketNotFoundError({ message: "Session not found." });
+        }
       }
       // Personal paired nodes are strictly single-owner (ADR 0030 §3.2): only the owner who holds
       // the paired node may mint loopback attach tickets to it.
@@ -233,6 +247,11 @@ export class LocalAttachTickets extends Context.Service<
       ) {
         return yield* new LocalAttachTicketNotLocalError({
           message: "This session does not currently have a live workspace on a paired computer.",
+        });
+      }
+      if (session.status === "stopping") {
+        return yield* new LocalAttachTicketNotLocalError({
+          message: "This session is stopping and cannot accept new local loopback tickets.",
         });
       }
       if (session.settledAt !== null) {
@@ -342,7 +361,20 @@ export class LocalAttachTickets extends Context.Service<
           });
         }
       } else {
-        // kind === "ssh": require active registered SSH keys for this user (docs/WORKSPACE-SSH.md).
+        // kind === "ssh": decline workspaces configured with a custom per-person launcher Unix
+        // identity (ADR 0016) so OpenSSH uses the server gateway rather than running as root
+        // until launcher-user propagation lands (SLNT-1648).
+        const wtLayout = yield* harnessLayouts.worktreeLayout(session.worktreeId);
+        if (
+          (wtLayout.layout === "person" || wtLayout.requested === "person") &&
+          (yield* personLayoutPlatform.sshUser)
+        ) {
+          return yield* new LocalAttachTicketNotLocalError({
+            message:
+              "Local loopback SSH is not yet supported for workspaces configured with a per-person launcher Unix identity; connect via the Mend server SSH gateway.",
+          });
+        }
+        // Require active registered SSH keys for this user (docs/WORKSPACE-SSH.md).
         const keys = yield* sealantClients
           .sshKeys(input.accountId)
           .list()
@@ -416,7 +448,7 @@ export class LocalAttachTickets extends Context.Service<
         workspaceId,
         kind: input.kind,
         target,
-        allowedSshKeyFingerprints: (allowedSshKeys ?? []).map((k) => k.fingerprint),
+        remainingSshKeyFingerprints: new Set((allowedSshKeys ?? []).map((k) => k.fingerprint)),
         createdAtMs: nowMs,
         leaseExpiresAtMs,
       });
@@ -458,20 +490,39 @@ export class LocalAttachTickets extends Context.Service<
       const authorized = yield* loadAuthorizedLocalSession(input.accountId, input.sessionId).pipe(
         Effect.result,
       );
-      if (Result.isFailure(authorized) || authorized.success.nodeId !== record.nodeId) {
+      if (
+        Result.isFailure(authorized) ||
+        authorized.success.nodeId !== record.nodeId ||
+        authorized.success.workspaceId !== record.workspaceId
+      ) {
+        const replaced =
+          Result.isSuccess(authorized) && authorized.success.workspaceId !== record.workspaceId;
         tracked.delete(record.ticketId);
         yield* sealantNodes
           .revokeLocalTickets(record.accountId, record.nodeId, {
             ticketId: record.ticketId,
-            reason: "session-unavailable",
+            reason: replaced ? "workspace-replaced" : "session-unavailable",
           })
-          .pipe(Effect.ignore);
-        return yield* new LocalAttachTicketUnauthorizedError({
-          message: "Session is no longer active on this paired computer.",
-        });
+          .pipe(
+            Effect.ignore({
+              log: "Debug",
+              message: "local-attach-tickets: revoke on renew rejection failed; skipped",
+            }),
+          );
+        return yield* replaced
+          ? new LocalAttachTicketNotLocalError({
+              message: "Session workspace was replaced; reconnect to obtain a new local ticket.",
+            })
+          : new LocalAttachTicketUnauthorizedError({
+              message: "Session is no longer active on this paired computer.",
+            });
       }
 
       // Re-validate registered SSH keys on every renewal (docs/WORKSPACE-SSH.md 60s contract).
+      // Push per-fingerprint revocations for any originally-allowed key that is no longer
+      // registered so `mend node` drops a connection authenticated with the deleted key while
+      // leaving a connection authenticated with a remaining valid key undisturbed.
+      let removedAnyKey = false;
       if (record.kind === "ssh") {
         const currentKeys = yield* sealantClients
           .sshKeys(input.accountId)
@@ -486,17 +537,41 @@ export class LocalAttachTickets extends Context.Service<
             ),
           );
         const activeFingerprints = new Set(currentKeys.map((k) => k.fingerprint));
-        const stillHasAllowedKey = record.allowedSshKeyFingerprints.some((fp) =>
-          activeFingerprints.has(fp),
-        );
-        if (!stillHasAllowedKey) {
+        const removedFingerprints: Array<string> = [];
+        for (const fp of record.remainingSshKeyFingerprints) {
+          if (!activeFingerprints.has(fp)) {
+            removedFingerprints.push(fp);
+          }
+        }
+        for (const fp of removedFingerprints) {
+          record.remainingSshKeyFingerprints.delete(fp);
+          removedAnyKey = true;
+          yield* sealantNodes
+            .revokeLocalTickets(record.accountId, record.nodeId, {
+              ticketId: record.ticketId,
+              sshKeyFingerprint: fp,
+              reason: "ssh-key-removed",
+            })
+            .pipe(
+              Effect.ignore({
+                log: "Debug",
+                message: "local-attach-tickets: per-key revoke on renew failed; skipped",
+              }),
+            );
+        }
+        if (record.remainingSshKeyFingerprints.size === 0) {
           tracked.delete(record.ticketId);
           yield* sealantNodes
             .revokeLocalTickets(record.accountId, record.nodeId, {
               ticketId: record.ticketId,
               reason: "ssh-key-removed",
             })
-            .pipe(Effect.ignore);
+            .pipe(
+              Effect.ignore({
+                log: "Debug",
+                message: "local-attach-tickets: revoke after last key removed failed; skipped",
+              }),
+            );
           return yield* new LocalAttachTicketUnauthorizedError({
             message: "Your registered SSH key is no longer active.",
           });
@@ -531,6 +606,11 @@ export class LocalAttachTickets extends Context.Service<
         record.leaseExpiresAtMs = nextLeaseMs;
       } else {
         tracked.delete(record.ticketId);
+        if (removedAnyKey) {
+          return yield* new LocalAttachTicketUnauthorizedError({
+            message: "The SSH key authenticating this connection is no longer active.",
+          });
+        }
       }
       return {
         renewed: renewed.renewed,
@@ -547,10 +627,15 @@ export class LocalAttachTickets extends Context.Service<
       for (const [id, entry] of tracked.entries()) {
         if (
           entry.accountId === accountId &&
-          entry.allowedSshKeyFingerprints.includes(sshKeyFingerprint)
+          entry.remainingSshKeyFingerprints.has(sshKeyFingerprint)
         ) {
           targetNodes.add(entry.nodeId);
-          tracked.delete(id);
+          // Shrink only the removed key; keep tracking the ticket if another allowed key remains
+          // so deleting an unused second key does not break renewal for an active connection.
+          entry.remainingSshKeyFingerprints.delete(sshKeyFingerprint);
+          if (entry.remainingSshKeyFingerprints.size === 0) {
+            tracked.delete(id);
+          }
         }
       }
       const listed = yield* sealantNodes.list(accountId).pipe(Effect.orElseSucceed(() => []));
@@ -563,7 +648,12 @@ export class LocalAttachTickets extends Context.Service<
             sshKeyFingerprint,
             reason: "ssh-key-removed",
           })
-          .pipe(Effect.ignore);
+          .pipe(
+            Effect.ignore({
+              log: "Debug",
+              message: "local-attach-tickets: push ssh-key revoke failed; skipped",
+            }),
+          );
       }
     });
 
@@ -628,6 +718,8 @@ export class LocalAttachTickets extends Context.Service<
     | OrganizationMembersRepo
     | SessionProcessesRepo
     | ServicesRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
     | SealantClients
     | SealantNodes
   > = Layer.effect(LocalAttachTickets, LocalAttachTickets.make);
@@ -640,6 +732,8 @@ export class LocalAttachTickets extends Context.Service<
     | OrganizationMembersRepo
     | SessionProcessesRepo
     | ServicesRepo
+    | HarnessLayoutsRepo
+    | PersonLayoutPlatform
     | SealantClients
     | SealantNodes
   > = LocalAttachTickets.layerNoDeps;

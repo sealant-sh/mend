@@ -1,4 +1,15 @@
-import { AuthMiddleware, CurrentUser, localTicketsGroup } from "@mend/api-contracts";
+import { AuthMiddleware, CurrentUser, localTicketsGroup, NotFound } from "@mend/api-contracts";
+import {
+  ProjectId,
+  SealantRunId,
+  SealantWorkspaceId,
+  SequenceNumber,
+  SessionId,
+  Sha,
+  WorktreeId,
+} from "@mend/domain";
+import { Session } from "@mend/domain/workbench";
+import { SealantPlatformError } from "@mend/sealant";
 import {
   LocalAttachTicketBadRequestError,
   LocalAttachTicketNotFoundError,
@@ -6,16 +17,63 @@ import {
   LocalAttachTickets,
   LocalAttachTicketUnauthorizedError,
   LocalAttachTicketUnavailableError,
+  WorkspaceCaller,
 } from "@mend/sessions";
 import { Effect, Layer } from "effect";
 import { HttpRouter, HttpServer } from "effect/http";
 import { HttpApi, HttpApiBuilder } from "effect/http-api";
 import { describe, expect, it } from "vitest";
 
+import { ProjectAccess } from "../access.ts";
 import { RemovalFenceLayer } from "../removal-refusal.ts";
 import { LocalTicketsHandlers } from "./local-tickets.ts";
 
-const makeTestHandler = (impl: Partial<LocalAttachTickets["Service"]>) => {
+const makeSessionRow = (id: string): Session =>
+  new Session({
+    id: SessionId.make(id),
+    projectId: ProjectId.make("proj-1"),
+    worktreeId: WorktreeId.make("wt-1"),
+    harness: "claude",
+    status: "running",
+    label: null,
+    worktree: "wt-1",
+    branch: "mend/wt-1",
+    baseSha: Sha.make("abc123"),
+    baseRef: "main",
+    contextSnapshotId: null,
+    referenceMounts: [],
+    extraMounts: [],
+    sealantRunId: SealantRunId.make("run-1"),
+    sealantWorkspaceId: SealantWorkspaceId.make("ws-1"),
+    sealantSessionId: "slnt-pty-1",
+    executorNodeId: "node-1",
+    workspaceExpiresAt: null,
+    workspaceTtlRenewedAt: null,
+    workspaceTtlRenewalFailedAt: null,
+    workspaceTtlRenewalError: null,
+    workspaceImage: null,
+    dotfiles: null,
+    providerSessionId: null,
+    model: null,
+    effort: null,
+    ownerUserId: "alice",
+    origin: "mend",
+    autoLand: null,
+    purpose: null,
+    createdAt: new Date("2026-12-08T00:00:00Z"),
+    updatedAt: new Date("2026-12-08T00:00:00Z"),
+    startedAt: new Date("2026-12-08T00:00:00Z"),
+    settledAt: null,
+    summary: null,
+    hasTranscript: false,
+    lastSeenSequence: SequenceNumber.make(0n),
+    recordHistoryComplete: true,
+  });
+
+const makeTestHandler = (
+  impl: Partial<LocalAttachTickets["Service"]>,
+  options?: { readonly canSeeSession?: boolean; readonly mayAct?: boolean },
+) => {
   const authLayer = Layer.succeed(AuthMiddleware, (httpEffect) =>
     httpEffect.pipe(
       Effect.provideService(CurrentUser, {
@@ -25,6 +83,30 @@ const makeTestHandler = (impl: Partial<LocalAttachTickets["Service"]>) => {
       }),
     ),
   );
+  const accessLayer = Layer.mock(ProjectAccess, {
+    session: (id) =>
+      options?.canSeeSession === false
+        ? Effect.fail(new NotFound({ id }))
+        : Effect.succeed(makeSessionRow(id)),
+  });
+  const workspaceCallerLayer = Layer.mock(WorkspaceCaller, {
+    observe: () => (effect) => effect,
+    observeStream: () => (stream) => stream,
+    act: () => (effect) => effect,
+    observeRun: () => (effect) => effect,
+    observeRunStream: () => (stream) => stream,
+    mayAct: () =>
+      options?.mayAct === false
+        ? Effect.fail(
+            new SealantPlatformError({
+              code: "forbidden",
+              status: 403,
+              message: "read-only access",
+              cause: null,
+            }),
+          )
+        : Effect.void,
+  });
   const ticketsLayer = Layer.succeed(LocalAttachTickets, {
     issue: impl.issue ?? (() => Effect.die("unused")),
     renew: impl.renew ?? (() => Effect.die("unused")),
@@ -36,7 +118,7 @@ const makeTestHandler = (impl: Partial<LocalAttachTickets["Service"]>) => {
     Layer.provide(LocalTicketsHandlers),
     Layer.provide(authLayer),
     Layer.provide(RemovalFenceLayer),
-    Layer.provideMerge(ticketsLayer),
+    Layer.provideMerge(Layer.mergeAll(accessLayer, workspaceCallerLayer, ticketsLayer)),
     Layer.provide(HttpServer.layerServices),
   );
   return HttpRouter.toWebHandler(api);
@@ -93,6 +175,54 @@ describe("LocalTicketsHandlers HTTP status mapping", () => {
       });
     } finally {
       await dispose();
+    }
+  });
+
+  it("refuses read-only callers (403) and unseen sessions (404) on both issue and renew", async () => {
+    const readOnly = makeTestHandler({}, { mayAct: false });
+    try {
+      const issueRes = await readOnly.handler(
+        new Request("http://localhost/api/sessions/sess-1/local-ticket", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "tty" }),
+        }),
+      );
+      expect(issueRes.status).toBe(403);
+
+      const renewRes = await readOnly.handler(
+        new Request("http://localhost/api/sessions/sess-1/local-ticket/renew", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ticketId: "mltid_1" }),
+        }),
+      );
+      expect(renewRes.status).toBe(403);
+    } finally {
+      await readOnly.dispose();
+    }
+
+    const unseen = makeTestHandler({}, { canSeeSession: false });
+    try {
+      const issueRes = await unseen.handler(
+        new Request("http://localhost/api/sessions/sess-1/local-ticket", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ kind: "tty" }),
+        }),
+      );
+      expect(issueRes.status).toBe(404);
+
+      const renewRes = await unseen.handler(
+        new Request("http://localhost/api/sessions/sess-1/local-ticket/renew", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({ ticketId: "mltid_1" }),
+        }),
+      );
+      expect(renewRes.status).toBe(404);
+    } finally {
+      await unseen.dispose();
     }
   });
 

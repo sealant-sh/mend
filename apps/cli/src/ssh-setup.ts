@@ -516,7 +516,7 @@ export const sshCommand = async (
         return sessionSsh(api, cliHome, serverUrl, await findSession(subcommand), rest);
       }
       showFailure(
-        `Unknown ssh subcommand "${subcommand}". Try: mend ssh · mend ssh <session> · mend ssh setup [--key <path>] [--host <hostname>] · mend ssh keys [remove <fingerprint>] · mend ssh proxy`,
+        `Unknown ssh subcommand "${subcommand}". Try: mend ssh · mend ssh <session> · mend ssh setup [--key <path>] [--host <hostname>] · mend ssh keys [remove <fingerprint>]`,
       );
   }
 };

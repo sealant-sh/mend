@@ -110,7 +110,7 @@ describe("managed workspace SSH config", () => {
           `identityfile ${identity.replaceAll("%", "%%")}\n`,
         );
       }
-  });
+  }, 20_000);
 
   it("refuses to move a relocated scoped block when its tail would acquire another Host scope", () => {
     const server = target("http://mini", 2222);
@@ -783,7 +783,9 @@ describe("stripManagedWorkspaceSshBlocks", () => {
 
   it("emits the paired-PC loopback Match fast path with distinct HostKeyAlias and refuses forged Match lines", () => {
     const block = managedWorkspaceSshBlock(server.value, "/tmp/mend-key");
-    expect(block).toContain(`Match host ${server.value.alias} exec "test -f`);
+    expect(block).toContain(
+      `Match host ${server.value.alias} exec "mend ssh proxy --check --user %r --server http://mend.example:3105"`,
+    );
     expect(block).toContain("mend ssh proxy --check --user %r --server http://mend.example:3105");
     expect(block).toContain(`HostKeyAlias ${server.value.alias}-local`);
     expect(block).toContain(

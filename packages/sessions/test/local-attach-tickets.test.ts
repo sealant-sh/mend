@@ -1,6 +1,7 @@
 import { createHash } from "node:crypto";
 
 import {
+  HarnessLayoutsRepo,
   OrganizationMembersRepo,
   ProjectNotFoundError,
   ProjectsRepo,
@@ -31,6 +32,7 @@ import {
   SessionProcess,
 } from "@mend/domain/workbench";
 import {
+  PersonLayoutPlatform,
   SealantClients,
   SealantNodes,
   SealantPlatformError,
@@ -204,6 +206,12 @@ const makeNode = (id: string, ownerUserId: string): ComputeNode =>
 interface HarnessState {
   session: Session | null;
   processes?: ReadonlyArray<SessionProcess>;
+  worktreeLayout?: {
+    readonly layout: "person" | null;
+    readonly requested: "shared" | "person" | null;
+  };
+  platformSshUser?: boolean;
+  renewAccepted?: boolean;
   sshKeys: Array<PlatformSshKey>;
   grants: Array<{
     readonly userId: string;
@@ -255,6 +263,15 @@ const buildTestLayer = (state: HarnessState, options?: { readonly enabled?: bool
       byReference: (ref) => Effect.succeed(servicesList.find((s) => s.id === ref) ?? null),
       listForSession: () => Effect.succeed(servicesList),
     }),
+    Layer.mock(HarnessLayoutsRepo, {
+      worktreeLayout: () =>
+        Effect.succeed(state.worktreeLayout ?? { layout: null, requested: null }),
+    }),
+    Layer.mock(PersonLayoutPlatform, {
+      dotfilesUser: false,
+      sshUser: Effect.sync(() => state.platformSshUser ?? false),
+      withOwnerMap: (options) => options,
+    }),
     Layer.mock(SealantClients, {
       connectedAccounts: () => {
         throw new Error("unused");
@@ -274,7 +291,11 @@ const buildTestLayer = (state: HarnessState, options?: { readonly enabled?: bool
       },
       renewLocalTicket: (userId, nodeId, input) => {
         state.renews.push({ userId, nodeId, ...input });
-        return Effect.succeed({ renewed: true, ticketId: input.ticketId, nodeId });
+        return Effect.succeed({
+          renewed: state.renewAccepted ?? true,
+          ticketId: input.ticketId,
+          nodeId,
+        });
       },
       revokeLocalTickets: (userId, nodeId, input) => {
         state.revokes.push({ userId, nodeId, input });
@@ -562,6 +583,89 @@ describe("LocalAttachTickets", () => {
           });
         }).pipe(Effect.provide(buildTestLayer(serviceAliveState)));
         expect(serviceTicket.kind).toBe("service");
+      }),
+  );
+
+  it.effect(
+    "declines local SSH tickets for person-layout workspaces with custom launcher Unix identity and rejects stopping sessions",
+    () =>
+      Effect.gen(function* () {
+        const personState = freshState();
+        personState.worktreeLayout = { layout: "person", requested: null };
+        personState.platformSshUser = true;
+        const personExit = yield* Effect.gen(function* () {
+          const svc = yield* LocalAttachTickets;
+          return yield* svc.issue({ accountId: "alice", sessionId: SESS_1, kind: "ssh" });
+        }).pipe(Effect.provide(buildTestLayer(personState)), Effect.exit);
+        expect(Exit.isFailure(personExit)).toBe(true);
+        if (Exit.isFailure(personExit)) {
+          expect(String(personExit.cause)).toContain("LocalAttachTicketNotLocalError");
+        }
+
+        const stoppingState = freshState();
+        stoppingState.session = makeSession({ status: "stopping" });
+        const stoppingExit = yield* Effect.gen(function* () {
+          const svc = yield* LocalAttachTickets;
+          return yield* svc.issue({ accountId: "alice", sessionId: SESS_1, kind: "tty" });
+        }).pipe(Effect.provide(buildTestLayer(stoppingState)), Effect.exit);
+        expect(Exit.isFailure(stoppingExit)).toBe(true);
+        if (Exit.isFailure(stoppingExit)) {
+          expect(String(stoppingExit.cause)).toContain("LocalAttachTicketNotLocalError");
+        }
+      }),
+  );
+
+  it.effect(
+    "rejects renewal when workspace is replaced and preserves active multi-key SSH renewal when an unused second key is deleted",
+    () =>
+      Effect.gen(function* () {
+        const state = freshState();
+        state.sshKeys.push({
+          sshKeyId: "key-2",
+          ownerUserId: "sealant-alice",
+          name: "backup",
+          algorithm: "ssh-ed25519",
+          fingerprint: "SHA256:aliceSecondKeyFingerprint456",
+          createdAt: "2026-12-08T00:00:00.000Z",
+        });
+        const layer = buildTestLayer(state);
+
+        yield* Effect.gen(function* () {
+          const svc = yield* LocalAttachTickets;
+          const issued = yield* svc.issue({ accountId: "alice", sessionId: SESS_1, kind: "ssh" });
+
+          // Removing unused key-2 pushes per-key revoke for key-2, but keeps ticket renewable for key-1.
+          state.sshKeys = state.sshKeys.filter((k) => k.sshKeyId !== "key-2");
+          yield* svc.revokeBySshKey("alice", "SHA256:aliceSecondKeyFingerprint456");
+          const renewed = yield* svc.renew({
+            accountId: "alice",
+            sessionId: SESS_1,
+            ticketId: issued.ticketId,
+          });
+          expect(renewed.renewed).toBe(true);
+
+          // Replacing the workspace must reject renewal and push workspace-replaced revocation.
+          state.session = makeSession({
+            sealantWorkspaceId: SealantWorkspaceId.make("ws-replaced"),
+          });
+          const replacedExit = yield* svc
+            .renew({
+              accountId: "alice",
+              sessionId: SESS_1,
+              ticketId: issued.ticketId,
+            })
+            .pipe(Effect.exit);
+          expect(Exit.isFailure(replacedExit)).toBe(true);
+          if (Exit.isFailure(replacedExit)) {
+            expect(String(replacedExit.cause)).toContain("LocalAttachTicketNotLocalError");
+          }
+          expect(
+            state.revokes.some(
+              (r) =>
+                r.input.ticketId === issued.ticketId && r.input.reason === "workspace-replaced",
+            ),
+          ).toBe(true);
+        }).pipe(Effect.provide(layer));
       }),
   );
 });

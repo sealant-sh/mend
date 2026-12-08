@@ -205,78 +205,256 @@ export const startNodeLoopbackServer = async (
       return;
     }
 
-    wss.handleUpgrade(req, socket, head, (ws) => {
-      openSockets.add(ws);
-      let cleanedUp = false;
-      const onDone = () => {
-        if (cleanedUp) return;
-        cleanedUp = true;
-        openSockets.delete(ws);
+    void (async () => {
+      let abortedBeforeUpgrade = false;
+      const onSocketClose = () => {
+        abortedBeforeUpgrade = true;
+      };
+      socket.once("close", onSocketClose);
+
+      const failPreUpgrade = (status: number, reason: string) => {
+        socket.off("close", onSocketClose);
         consumed.release();
+        if (!socket.destroyed) rejectUpgrade(socket, status, reason);
       };
-
-      const closeWs = (code: number, reason: string) => {
-        if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
-          ws.close(code, reason.slice(0, 120));
-        }
-        onDone();
-      };
-
-      revokeCleanup = (reason) => {
-        closeWs(4001, reason);
-      };
-      if (pendingRevokeReason !== null) {
-        closeWs(4001, pendingRevokeReason);
-        return;
-      }
 
       if (kind === "tty") {
         const fromSequence = parseFromSequence(url.searchParams.get("from"));
-        void handleLoopbackTty({
-          ws,
-          control: options.control,
-          runId: consumed.runId,
-          workspaceId: consumed.workspaceId,
-          ...(consumed.sessionId === undefined ? {} : { sealantSessionId: consumed.sessionId }),
-          fromSequence,
-          onDone,
-          ...(options.logError === undefined ? {} : { logError: options.logError }),
-        });
+        let controlHandle: { readonly duplex: Duplex; readonly close: () => void } | null = null;
+        let client: SealantClient | null = null;
+        let attachedChannel: import("@sealant/runtime-client").Channel | null = null;
+        const releasePreUpgrade = () => {
+          try {
+            attachedChannel?.destroy();
+          } catch {
+            // ignore
+          }
+          try {
+            client?.close();
+          } catch {
+            // ignore
+          }
+          try {
+            controlHandle?.close();
+          } catch {
+            // ignore
+          }
+        };
+
+        try {
+          const located = await options.control.locateLocalContainer({
+            runId: consumed.runId,
+            workspaceId: consumed.workspaceId,
+          });
+          if (abortedBeforeUpgrade || pendingRevokeReason !== null) {
+            failPreUpgrade(401, "Unauthorized");
+            return;
+          }
+          if (located === null) {
+            failPreUpgrade(404, "Not Found");
+            return;
+          }
+          controlHandle = await options.control.openControlDuplex(located.resourceId);
+          client = SealantClient.fromStream(controlHandle.duplex);
+          const sessionId = await resolveDaemonPtySessionId({
+            client,
+            runId: consumed.runId,
+            target: consumed.target,
+            ...(consumed.sessionId === undefined ? {} : { sealantSessionId: consumed.sessionId }),
+          });
+          if (sessionId === null) {
+            releasePreUpgrade();
+            failPreUpgrade(404, "Not Found");
+            return;
+          }
+          const { channel } = await client.attachSession(sessionId, { fromSequence });
+          attachedChannel = channel;
+          if (abortedBeforeUpgrade || pendingRevokeReason !== null) {
+            releasePreUpgrade();
+            failPreUpgrade(401, "Unauthorized");
+            return;
+          }
+          socket.off("close", onSocketClose);
+          const readyControl = controlHandle;
+          const readyClient = client;
+          const readyChannel = channel;
+          wss.handleUpgrade(req, socket, head, (ws) => {
+            openSockets.add(ws);
+            let cleanedUp = false;
+            const onDone = () => {
+              if (cleanedUp) return;
+              cleanedUp = true;
+              openSockets.delete(ws);
+              consumed.release();
+            };
+            const closeWs = (code: number, reason: string) => {
+              if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+                ws.close(code, reason.slice(0, 120));
+              }
+              onDone();
+            };
+            revokeCleanup = (reason) => {
+              readyChannel.destroy();
+              closeWs(4001, reason);
+            };
+            if (pendingRevokeReason !== null) {
+              readyChannel.destroy();
+              closeWs(4001, pendingRevokeReason);
+              return;
+            }
+            void bridgeReadyLoopbackTty({
+              ws,
+              controlHandle: readyControl,
+              client: readyClient,
+              sessionId,
+              channel: readyChannel,
+              onDone,
+              ...(options.logError === undefined ? {} : { logError: options.logError }),
+            });
+          });
+        } catch (error) {
+          options.logError?.(
+            `mend node: loopback tty pre-upgrade failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          releasePreUpgrade();
+          failPreUpgrade(502, "Bad Gateway");
+        }
         return;
       }
 
       if (kind === "service") {
         const port = parsePortTarget(consumed.target);
         if (port === null) {
-          closeWs(1008, "invalid service target");
+          failPreUpgrade(400, "Bad Request");
           return;
         }
-        void handleLoopbackService({
-          ws,
-          control: options.control,
-          runId: consumed.runId,
-          workspaceId: consumed.workspaceId,
-          port,
-          onDone,
-          ...(options.logError === undefined ? {} : { logError: options.logError }),
-        });
-        return;
-      }
+        let controlHandle: { readonly duplex: Duplex; readonly close: () => void } | null = null;
+        let client: SealantClient | null = null;
+        let forwardChannel: import("@sealant/runtime-client").Channel | null = null;
+        const releasePreUpgrade = () => {
+          try {
+            forwardChannel?.destroy();
+          } catch {
+            // ignore
+          }
+          try {
+            client?.close();
+          } catch {
+            // ignore
+          }
+          try {
+            controlHandle?.close();
+          } catch {
+            // ignore
+          }
+        };
 
-      // kind === "ssh": create WebSocket Duplex synchronously before any await so early client
-      // SSH banners/KEX bytes are buffered cleanly in the Duplex readable buffer.
-      const wsDuplex = createWebSocketStream(ws, { allowHalfOpen: false });
-      void (async () => {
         try {
           const located = await options.control.locateLocalContainer({
             runId: consumed.runId,
             workspaceId: consumed.workspaceId,
           });
-          if (located === null) {
-            wsDuplex.destroy();
-            closeWs(4404, "workspace not running locally");
+          if (abortedBeforeUpgrade || pendingRevokeReason !== null) {
+            failPreUpgrade(401, "Unauthorized");
             return;
           }
+          if (located === null) {
+            failPreUpgrade(404, "Not Found");
+            return;
+          }
+          controlHandle = await options.control.openControlDuplex(located.resourceId);
+          client = SealantClient.fromStream(controlHandle.duplex);
+          let opened;
+          try {
+            opened = await client.openForward("127.0.0.1", port);
+          } catch {
+            // Mirror Mend's ForwardAdapter fallback: retry via container network address if loopback refused.
+            opened = await client.openForward("docker", port);
+          }
+          forwardChannel = opened.channel;
+          if (abortedBeforeUpgrade || pendingRevokeReason !== null) {
+            releasePreUpgrade();
+            failPreUpgrade(401, "Unauthorized");
+            return;
+          }
+          socket.off("close", onSocketClose);
+          const readyControl = controlHandle;
+          const readyClient = client;
+          const readyChannel = opened.channel;
+          wss.handleUpgrade(req, socket, head, (ws) => {
+            openSockets.add(ws);
+            let cleanedUp = false;
+            const onDone = () => {
+              if (cleanedUp) return;
+              cleanedUp = true;
+              openSockets.delete(ws);
+              consumed.release();
+            };
+            const closeWs = (code: number, reason: string) => {
+              if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+                ws.close(code, reason.slice(0, 120));
+              }
+              onDone();
+            };
+            revokeCleanup = (reason) => {
+              readyChannel.destroy();
+              closeWs(4001, reason);
+            };
+            if (pendingRevokeReason !== null) {
+              readyChannel.destroy();
+              closeWs(4001, pendingRevokeReason);
+              return;
+            }
+            void bridgeReadyLoopbackService({
+              ws,
+              controlHandle: readyControl,
+              client: readyClient,
+              channel: readyChannel,
+              onDone,
+              ...(options.logError === undefined ? {} : { logError: options.logError }),
+            });
+          });
+        } catch (error) {
+          options.logError?.(
+            `mend node: loopback service pre-upgrade failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+          releasePreUpgrade();
+          failPreUpgrade(502, "Bad Gateway");
+        }
+        return;
+      }
+
+      // kind === "ssh": verify local container exists before completing the WebSocket upgrade.
+      try {
+        const located = await options.control.locateLocalContainer({
+          runId: consumed.runId,
+          workspaceId: consumed.workspaceId,
+        });
+        if (abortedBeforeUpgrade || pendingRevokeReason !== null) {
+          failPreUpgrade(401, "Unauthorized");
+          return;
+        }
+        if (located === null) {
+          failPreUpgrade(404, "Not Found");
+          return;
+        }
+        socket.off("close", onSocketClose);
+        wss.handleUpgrade(req, socket, head, (ws) => {
+          openSockets.add(ws);
+          let cleanedUp = false;
+          const onDone = () => {
+            if (cleanedUp) return;
+            cleanedUp = true;
+            openSockets.delete(ws);
+            consumed.release();
+          };
+          const closeWs = (code: number, reason: string) => {
+            if (ws.readyState === WebSocket.OPEN || ws.readyState === WebSocket.CONNECTING) {
+              ws.close(code, reason.slice(0, 120));
+            }
+            onDone();
+          };
+          const wsDuplex = createWebSocketStream(ws, { allowHalfOpen: false });
           const bridge = attachLoopbackSshConnection({
             transport: wsDuplex,
             hostKeyPem,
@@ -292,11 +470,14 @@ export const startNodeLoopbackServer = async (
             bridge.close(pendingRevokeReason);
             closeWs(4001, pendingRevokeReason);
           }
-        } catch {
-          closeWs(1011, "failed to bridge local SSH");
-        }
-      })();
-    });
+        });
+      } catch (error) {
+        options.logError?.(
+          `mend node: loopback ssh pre-upgrade failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+        failPreUpgrade(502, "Bad Gateway");
+      }
+    })();
   });
 
   await new Promise<void>((resolve, reject) => {
@@ -358,145 +539,126 @@ export const startNodeLoopbackServer = async (
   return { state, close };
 };
 
-const MAX_EARLY_FRAMES = 64;
-
-const handleLoopbackTty = async (input: {
-  readonly ws: WebSocket;
-  readonly control: LoopbackWorkspaceControl;
+/**
+ * Resolve the exact `sealantd` daemon PTY session id.
+ * - For a named supporting shell (`target` starts with `"process:"`), require an exact match on
+ *   `sealantSessionId` (sessionId or executionId) and NEVER fall back to the main agent PTY.
+ * - For the main session PTY, match `sealantSessionId` or the session's `runId`.
+ */
+const resolveDaemonPtySessionId = async (input: {
+  readonly client: SealantClient;
   readonly runId: string;
-  readonly workspaceId: string;
+  readonly target: string;
   readonly sealantSessionId?: string;
-  readonly fromSequence: bigint;
+}): Promise<string | null> => {
+  const isNamedProcess = input.target.startsWith("process:");
+  if (isNamedProcess) {
+    if (input.sealantSessionId === undefined || input.sealantSessionId.length === 0) {
+      return null;
+    }
+    try {
+      const listed = await input.client.listSessions();
+      const matched =
+        listed.sessions.find((s) => s.sessionId === input.sealantSessionId)?.sessionId ??
+        listed.sessions.find((s) => s.executionId === input.sealantSessionId)?.sessionId;
+      return matched ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  try {
+    const listed = await input.client.listSessions();
+    if (input.sealantSessionId !== undefined && input.sealantSessionId.length > 0) {
+      const matched =
+        listed.sessions.find((s) => s.sessionId === input.sealantSessionId)?.sessionId ??
+        listed.sessions.find((s) => s.executionId === input.sealantSessionId)?.sessionId ??
+        listed.sessions.find((s) => s.executionId === input.runId)?.sessionId;
+      if (matched !== undefined && matched.length > 0) return matched;
+      return input.sealantSessionId;
+    }
+    return (
+      listed.sessions.find((s) => s.executionId === input.runId)?.sessionId ??
+      listed.sessions[0]?.sessionId ??
+      null
+    );
+  } catch {
+    return input.sealantSessionId !== undefined && input.sealantSessionId.length > 0
+      ? input.sealantSessionId
+      : null;
+  }
+};
+
+const bridgeReadyLoopbackTty = async (input: {
+  readonly ws: WebSocket;
+  readonly controlHandle: { readonly duplex: Duplex; readonly close: () => void };
+  readonly client: SealantClient;
+  readonly sessionId: string;
+  readonly channel: import("@sealant/runtime-client").Channel;
   readonly onDone: () => void;
   readonly logError?: (line: string) => void;
 }): Promise<void> => {
-  let controlHandle: { readonly duplex: Duplex; readonly close: () => void } | null = null;
-  let client: SealantClient | null = null;
-  let activeSessionId: string | null = null;
-  let activeChannel: { readonly destroy: () => void } | null = null;
-  let wsClosed = false;
-  const earlyFrames: Array<{ readonly raw: RawData; readonly isBinary: boolean }> = [];
+  let cleanedUp = false;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    try {
+      input.client.close();
+    } catch {
+      // ignore
+    }
+    try {
+      input.controlHandle.close();
+    } catch {
+      // ignore
+    }
+    input.onDone();
+  };
 
-  const dispatchMessage = (raw: RawData, isBinary: boolean) => {
-    if (client === null || activeSessionId === null) return;
+  input.ws.on("message", (raw: RawData, isBinary: boolean) => {
     if (isBinary) {
       const bytes = Buffer.isBuffer(raw)
         ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
         : Array.isArray(raw)
           ? new Uint8Array(Buffer.concat(raw))
           : new Uint8Array(raw);
-      void client.writeSessionInput(activeSessionId, bytes).catch(() => undefined);
+      void input.client.writeSessionInput(input.sessionId, bytes).catch(() => undefined);
       return;
     }
     const text = rawDataToUtf8(raw);
     const resize = parseResizeFrame(text);
     if (resize !== null) {
-      void client.resizePty(activeSessionId, resize.cols, resize.rows).catch(() => undefined);
-    }
-  };
-
-  // Register WS handlers synchronously before any await so early client resize/input frames
-  // arriving immediately after WS open are never dropped.
-  input.ws.on("message", (raw: RawData, isBinary: boolean) => {
-    if (client !== null && activeSessionId !== null) {
-      dispatchMessage(raw, isBinary);
-    } else if (earlyFrames.length < MAX_EARLY_FRAMES) {
-      earlyFrames.push({ raw, isBinary });
+      void input.client.resizePty(input.sessionId, resize.cols, resize.rows).catch(() => undefined);
     }
   });
 
-  const cleanup = () => {
-    try {
-      client?.close();
-    } catch {
-      // ignore
-    }
-    client = null;
-    try {
-      controlHandle?.close();
-    } catch {
-      // ignore
-    }
-    controlHandle = null;
-    input.onDone();
-  };
-
   const onWsEnd = () => {
-    wsClosed = true;
-    activeChannel?.destroy();
+    try {
+      input.channel.destroy();
+    } catch {
+      // ignore
+    }
     cleanup();
   };
   input.ws.on("close", onWsEnd);
   input.ws.on("error", onWsEnd);
 
   try {
-    const located = await input.control.locateLocalContainer({
-      runId: input.runId,
-      workspaceId: input.workspaceId,
-    });
-    if (wsClosed) return;
-    if (located === null) {
-      input.ws.close(4404, "workspace not running locally");
-      cleanup();
-      return;
-    }
-    controlHandle = await input.control.openControlDuplex(located.resourceId);
-    if (wsClosed) return;
-    client = SealantClient.fromStream(controlHandle.duplex);
-
-    // Resolve the exact `sealantd` daemon PTY session id. Sealant's control plane opens every
-    // interactive PTY with `executionId = runId`, whereas Mend's `sealantSessionId` may carry
-    // either that `runId`, a direct daemon session id, or a Sealant `sess_*` id.
-    let sessionId: string | undefined;
-    try {
-      const listed = await client.listSessions();
-      if (input.sealantSessionId !== undefined && input.sealantSessionId.length > 0) {
-        sessionId =
-          listed.sessions.find((s) => s.sessionId === input.sealantSessionId)?.sessionId ??
-          listed.sessions.find((s) => s.executionId === input.sealantSessionId)?.sessionId ??
-          listed.sessions.find((s) => s.executionId === input.runId)?.sessionId;
-      } else {
-        sessionId =
-          listed.sessions.find((s) => s.executionId === input.runId)?.sessionId ??
-          listed.sessions[0]?.sessionId;
-      }
-    } catch {
-      sessionId = input.sealantSessionId;
-    }
-    if (
-      (sessionId === undefined || sessionId.length === 0) &&
-      input.sealantSessionId !== undefined
-    ) {
-      sessionId = input.sealantSessionId;
-    }
-    if (wsClosed) return;
-    if (sessionId === undefined || sessionId.length === 0) {
-      input.ws.close(4404, "no active PTY session in workspace");
-      cleanup();
-      return;
-    }
-
-    const { channel } = await client.attachSession(sessionId, {
-      fromSequence: input.fromSequence,
-    });
-    activeSessionId = sessionId;
-    activeChannel = channel;
-    if (wsClosed) {
-      channel.destroy();
-      return;
-    }
-
-    for (const frame of earlyFrames.splice(0)) {
-      dispatchMessage(frame.raw, frame.isBinary);
-    }
-
-    for await (const chunk of channel) {
+    for await (const chunk of input.channel) {
       if (input.ws.readyState !== WebSocket.OPEN) break;
       input.ws.send(chunk, { binary: true });
     }
     if (input.ws.readyState === WebSocket.OPEN) {
-      input.ws.send(JSON.stringify({ t: "end" }));
-      input.ws.close(1000, "pty ended");
+      const cause = input.channel.closeCause;
+      const errored =
+        cause?.kind === "error" ||
+        (cause?.kind === "remote" && cause.end.error !== undefined && cause.end.error !== "");
+      if (errored) {
+        input.ws.close(1011, "local tty stream error");
+      } else {
+        input.ws.send(JSON.stringify({ t: "end" }));
+        input.ws.close(1000, "pty ended");
+      }
     }
   } catch (error) {
     input.logError?.(
@@ -510,121 +672,81 @@ const handleLoopbackTty = async (input: {
   }
 };
 
-const handleLoopbackService = async (input: {
+const bridgeReadyLoopbackService = async (input: {
   readonly ws: WebSocket;
-  readonly control: LoopbackWorkspaceControl;
-  readonly runId: string;
-  readonly workspaceId: string;
-  readonly port: number;
+  readonly controlHandle: { readonly duplex: Duplex; readonly close: () => void };
+  readonly client: SealantClient;
+  readonly channel: import("@sealant/runtime-client").Channel;
   readonly onDone: () => void;
   readonly logError?: (line: string) => void;
 }): Promise<void> => {
-  let controlHandle: { readonly duplex: Duplex; readonly close: () => void } | null = null;
-  let client: SealantClient | null = null;
-  let activeChannel: {
-    readonly isOutboundClosed: boolean;
-    readonly write: (chunk: Uint8Array) => void;
-    readonly end: () => void;
-    readonly destroy: () => void;
-  } | null = null;
-  let wsClosed = false;
-  const earlyFrames: Array<{ readonly raw: RawData; readonly isBinary: boolean }> = [];
+  let cleanedUp = false;
+  const cleanup = () => {
+    if (cleanedUp) return;
+    cleanedUp = true;
+    try {
+      input.client.close();
+    } catch {
+      // ignore
+    }
+    try {
+      input.controlHandle.close();
+    } catch {
+      // ignore
+    }
+    input.onDone();
+  };
 
-  const dispatchMessage = (raw: RawData, isBinary: boolean) => {
-    const channel = activeChannel;
-    if (channel === null) return;
+  input.ws.on("message", (raw: RawData, isBinary: boolean) => {
     if (isBinary) {
-      if (channel.isOutboundClosed) return;
+      if (input.channel.isOutboundClosed) return;
       const bytes = Buffer.isBuffer(raw)
         ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
         : Array.isArray(raw)
           ? new Uint8Array(Buffer.concat(raw))
           : new Uint8Array(raw);
       try {
-        channel.write(bytes);
+        input.channel.write(bytes);
       } catch {
         // ignore
       }
       return;
     }
     const text = rawDataToUtf8(raw);
-    if (isEofTextFrame(text)) {
-      channel.end();
-    }
-  };
-
-  input.ws.on("message", (raw: RawData, isBinary: boolean) => {
-    if (activeChannel !== null) {
-      dispatchMessage(raw, isBinary);
-    } else if (earlyFrames.length < MAX_EARLY_FRAMES) {
-      earlyFrames.push({ raw, isBinary });
+    if (isEofTextFrame(text) && !input.channel.isOutboundClosed) {
+      try {
+        input.channel.end();
+      } catch {
+        // ignore
+      }
     }
   });
 
-  const cleanup = () => {
-    try {
-      client?.close();
-    } catch {
-      // ignore
-    }
-    client = null;
-    try {
-      controlHandle?.close();
-    } catch {
-      // ignore
-    }
-    controlHandle = null;
-    input.onDone();
-  };
-
   const onWsEnd = () => {
-    wsClosed = true;
-    activeChannel?.destroy();
+    try {
+      input.channel.destroy();
+    } catch {
+      // ignore
+    }
     cleanup();
   };
   input.ws.on("close", onWsEnd);
   input.ws.on("error", onWsEnd);
 
   try {
-    const located = await input.control.locateLocalContainer({
-      runId: input.runId,
-      workspaceId: input.workspaceId,
-    });
-    if (wsClosed) return;
-    if (located === null) {
-      input.ws.close(4404, "workspace not running locally");
-      cleanup();
-      return;
-    }
-    controlHandle = await input.control.openControlDuplex(located.resourceId);
-    if (wsClosed) return;
-    client = SealantClient.fromStream(controlHandle.duplex);
-
-    let opened;
-    try {
-      opened = await client.openForward("127.0.0.1", input.port);
-    } catch {
-      // Mirror Mend's ForwardAdapter fallback: retry via container network address if loopback refused.
-      opened = await client.openForward("docker", input.port);
-    }
-
-    const { channel } = opened;
-    activeChannel = channel;
-    if (wsClosed) {
-      channel.destroy();
-      return;
-    }
-
-    for (const frame of earlyFrames.splice(0)) {
-      dispatchMessage(frame.raw, frame.isBinary);
-    }
-
-    for await (const chunk of channel) {
+    for await (const chunk of input.channel) {
       if (input.ws.readyState !== WebSocket.OPEN) break;
       input.ws.send(chunk, { binary: true });
     }
     if (input.ws.readyState === WebSocket.OPEN) {
-      input.ws.close(1000, "forward ended");
+      const cause = input.channel.closeCause;
+      const errored =
+        cause?.kind === "error" ||
+        (cause?.kind === "remote" && cause.end.error !== undefined && cause.end.error !== "");
+      input.ws.close(
+        errored ? 1011 : 1000,
+        errored ? "local service transport error" : "forward ended",
+      );
     }
   } catch (error) {
     input.logError?.(

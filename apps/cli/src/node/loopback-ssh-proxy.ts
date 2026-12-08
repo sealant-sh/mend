@@ -1,5 +1,3 @@
-import net from "node:net";
-
 import { WebSocket, type RawData } from "ws";
 
 import {
@@ -7,6 +5,7 @@ import {
   renewLocalLoopbackTicket,
   tryResolveLocalLoopbackTarget,
 } from "./loopback-client.ts";
+import { discoverLocalNodeLoopbackState } from "./loopback-state.ts";
 
 export interface SshProxyArgs {
   readonly check: boolean;
@@ -18,6 +17,18 @@ export interface SshProxyArgs {
 }
 
 const SSH_LEASE_RENEW_INTERVAL_MS = 45_000;
+
+/** Normalize a Mend server base URL so cross-server comparisons ignore trailing slashes and host case. */
+export const normalizeProxyServerUrl = (raw: string): string => {
+  const trimmed = raw.trim().replace(/\/+$/, "");
+  try {
+    const parsed = new URL(trimmed);
+    const pathname = parsed.pathname.replace(/\/+$/, "");
+    return `${parsed.origin}${pathname}`;
+  } catch {
+    return trimmed;
+  }
+};
 
 /**
  * Extract the workspace ID from an OpenSSH username like `ws-<workspaceId>` (default prefix `ws`,
@@ -74,7 +85,8 @@ const findLocalSessionForWorkspace = async (input: {
 }): Promise<{ readonly sessionId: string; readonly executorNodeId: string } | null> => {
   const base = input.serverUrl.replace(/\/+$/, "");
   try {
-    const res = await fetch(`${base}/api/sessions`, {
+    // Include retained sessions so settled sessions with resumed shells/Services work over local SSH.
+    const res = await fetch(`${base}/api/sessions?retained=1`, {
       method: "GET",
       headers: input.authHeaders,
       signal: AbortSignal.timeout(5_000),
@@ -118,30 +130,48 @@ const bridgeStdioToWebSocket = async (input: {
   const ws = new WebSocket(input.wsUrl);
   ws.binaryType = "nodebuffer";
 
-  // Buffer any early server frames (such as the SSH-2.0 banner on fast 127.0.0.1 loopback)
-  // that arrive before the open promise resolves.
-  let openResolved = false;
-  const earlyFrames: Array<Buffer> = [];
-  const onWsMessage = (raw: RawData, isBinary: boolean) => {
-    if (!isBinary) return;
-    const buf = Buffer.isBuffer(raw)
+  const toBuffer = (raw: RawData): Buffer =>
+    Buffer.isBuffer(raw)
       ? raw
       : Array.isArray(raw)
         ? Buffer.concat(raw)
-        : Buffer.from(raw);
-    if (openResolved) {
-      input.stdout.write(buf);
-    } else {
-      earlyFrames.push(buf);
+        : Buffer.from(new Uint8Array(raw));
+
+  // Attach message listener immediately so server SSH banner bytes arriving in the same tick as
+  // WebSocket open are never lost before `await opened` resumes.
+  let openResolved = false;
+  const earlyMessages: Array<Buffer> = [];
+  const onWsMessage = (raw: RawData) => {
+    const buf = toBuffer(raw);
+    if (!openResolved) {
+      earlyMessages.push(buf);
+      return;
     }
+    input.stdout.write(buf);
   };
   ws.on("message", onWsMessage);
 
   const opened = await new Promise<boolean>((resolve) => {
-    ws.once("open", () => resolve(true));
-    ws.once("error", () => resolve(false));
-    ws.once("close", () => resolve(false));
+    const onOpen = () => {
+      ws.off("error", onErr);
+      ws.off("close", onClose);
+      resolve(true);
+    };
+    const onErr = () => {
+      ws.off("open", onOpen);
+      ws.off("close", onClose);
+      resolve(false);
+    };
+    const onClose = () => {
+      ws.off("open", onOpen);
+      ws.off("error", onErr);
+      resolve(false);
+    };
+    ws.once("open", onOpen);
+    ws.once("error", onErr);
+    ws.once("close", onClose);
   });
+
   if (!opened) {
     ws.off("message", onWsMessage);
     try {
@@ -153,9 +183,10 @@ const bridgeStdioToWebSocket = async (input: {
   }
 
   openResolved = true;
-  for (const frame of earlyFrames.splice(0)) {
-    input.stdout.write(frame);
+  for (const buf of earlyMessages) {
+    input.stdout.write(buf);
   }
+  earlyMessages.length = 0;
 
   let renewTimer: ReturnType<typeof setInterval> | null = null;
   if (input.renew !== undefined) {
@@ -214,79 +245,62 @@ const bridgeStdioToWebSocket = async (input: {
   return await promise;
 };
 
-const bridgeStdioToTcp = async (input: {
-  readonly host: string;
-  readonly port: number;
-  readonly stdin: NodeJS.ReadableStream;
-  readonly stdout: NodeJS.WritableStream;
-}): Promise<number> =>
-  await new Promise<number>((resolve) => {
-    const sock = net.connect({ host: input.host, port: input.port });
-    let settled = false;
-    const onStdinData = (chunk: Buffer | string) => {
-      if (!sock.destroyed && sock.writable) {
-        sock.write(chunk);
-      }
-    };
-    const onStdinEnd = () => {
-      if (!sock.destroyed) sock.end();
-    };
-    const onStdinError = () => {
-      finish(1);
-    };
-    const finish = (code: number) => {
-      if (settled) return;
-      settled = true;
-      input.stdin.off("data", onStdinData);
-      input.stdin.off("end", onStdinEnd);
-      input.stdin.off("error", onStdinError);
-      input.stdin.pause();
-      if (!sock.destroyed) sock.destroy();
-      if (!input.stdout.writable) {
-        resolve(code);
-      } else {
-        input.stdout.write(Buffer.alloc(0), () => resolve(code));
-      }
-    };
-    sock.on("data", (chunk: Buffer) => {
-      input.stdout.write(chunk);
-    });
-    sock.once("connect", () => {
-      input.stdin.on("data", onStdinData);
-      input.stdin.once("end", onStdinEnd);
-      input.stdin.once("error", onStdinError);
-    });
-    sock.once("end", () => finish(0));
-    sock.once("close", () => finish(0));
-    sock.once("error", () => finish(1));
-  });
+const resolveMatchingAuthHeaders = (input: {
+  readonly targetServerUrl?: string;
+  readonly configuredServerUrl?: string | null;
+  readonly authHeaders?: Readonly<Record<string, string>> | null;
+}): Readonly<Record<string, string>> | null => {
+  if (input.authHeaders === undefined || input.authHeaders === null) return null;
+  if (
+    input.targetServerUrl !== undefined &&
+    input.configuredServerUrl !== undefined &&
+    input.configuredServerUrl !== null &&
+    normalizeProxyServerUrl(input.targetServerUrl) !==
+      normalizeProxyServerUrl(input.configuredServerUrl)
+  ) {
+    // Never send a bearer token minted for one Mend server to a different `--server` URL.
+    return null;
+  }
+  return input.authHeaders;
+};
 
 /**
  * Execute `mend ssh proxy` (ADR 0030 §7, SLNT-1587):
- * - With `--check`: exits 0 if the named workspace is hosted on this PC's running `mend node`
- *   (fast local check, zero server RTT), else exits 1 so OpenSSH connects straight to the server.
- * - Without `--check`: opens the loopback SSH fast path (`127.0.0.1:<port>/ssh?ticket=...`) with
- *   45s background lease renewal when hosted locally, or falls back seamlessly to direct TCP
- *   `<host>:<port>` (the Mend server SSH gateway) whenever remote, offline, or ticket fails.
+ * - With `--check`: exits 0 only when the user has matching Mend credentials for `--server` and
+ *   the named workspace is hosted on this PC's running `mend node` (zero server RTT); otherwise
+ *   exits 1 so OpenSSH connects straight to the Mend server gateway under `Host <alias>`.
+ * - Without `--check`: OpenSSH has already matched `Match host <alias>` and selected
+ *   `HostKeyAlias <alias>-local`, so proxy mode strictly opens the local loopback SSH WebSocket
+ *   (`127.0.0.1:<port>/ssh?ticket=...`) with 45s lease renewal and NEVER falls back to raw TCP
+ *   against the server gateway (which would present a different host key under `<alias>-local`).
  */
 export const runSshProxyCommand = async (input: {
   readonly args: ReadonlyArray<string>;
   readonly defaultServerUrl?: string | null;
+  readonly configuredServerUrl?: string | null;
   readonly authHeaders?: Readonly<Record<string, string>> | null;
   readonly configPath?: string;
   readonly stateDir?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly stdin?: NodeJS.ReadableStream;
   readonly stdout?: NodeJS.WritableStream;
+  readonly stderr?: NodeJS.WritableStream;
   readonly renewIntervalMs?: number;
 }): Promise<number> => {
   const parsed = parseSshProxyArgs(input.args);
   const workspaceId =
     parsed.workspaceId ?? (parsed.user === undefined ? null : workspaceIdFromSshUser(parsed.user));
   const serverUrl = parsed.serverUrl ?? input.defaultServerUrl ?? undefined;
+  const authHeaders = resolveMatchingAuthHeaders({
+    ...(serverUrl === undefined ? {} : { targetServerUrl: serverUrl }),
+    configuredServerUrl: input.configuredServerUrl ?? input.defaultServerUrl ?? null,
+    authHeaders: input.authHeaders ?? null,
+  });
 
   if (parsed.check) {
-    if (workspaceId === null) return 1;
+    // Fail closed (exit 1 -> OpenSSH uses server gateway) when logged out, logged into a
+    // different Mend server, or when this PC does not host the workspace locally.
+    if (workspaceId === null || authHeaders === null) return 1;
     const localState = await isWorkspaceHostedLocally({
       workspaceId,
       ...(serverUrl === undefined ? {} : { serverUrl }),
@@ -299,71 +313,80 @@ export const runSshProxyCommand = async (input: {
 
   const stdin = input.stdin ?? process.stdin;
   const stdout = input.stdout ?? process.stdout;
+  const stderr = input.stderr ?? process.stderr;
+  const failProxy = (message: string): number => {
+    stderr.write(`mend ssh proxy: ${message}\n`);
+    return 255;
+  };
 
-  // Try the local loopback fast path first when workspace is hosted on this PC and credentials exist.
-  if (
-    workspaceId !== null &&
-    serverUrl !== undefined &&
-    input.authHeaders !== undefined &&
-    input.authHeaders !== null
-  ) {
-    const localState = await isWorkspaceHostedLocally({
-      workspaceId,
-      serverUrl,
-      ...(input.configPath === undefined ? {} : { configPath: input.configPath }),
-      ...(input.stateDir === undefined ? {} : { stateDir: input.stateDir }),
-      ...(input.env === undefined ? {} : { env: input.env }),
-    });
-    if (localState !== null) {
-      const session = await findLocalSessionForWorkspace({
+  if (workspaceId === null) {
+    return failProxy("missing workspace id (--user ws-<id> or --workspace <id>).");
+  }
+  if (serverUrl === undefined) {
+    return failProxy("missing Mend server URL (--server <url>).");
+  }
+  if (authHeaders === null) {
+    return failProxy(
+      `not signed in to ${serverUrl}; run \`mend login\` for that server or connect via the server gateway.`,
+    );
+  }
+
+  // `--check` already verified local placement; read loopback state directly without re-probing Docker.
+  const localState = discoverLocalNodeLoopbackState({
+    expectedServerUrl: serverUrl,
+    ...(input.configPath === undefined ? {} : { configPath: input.configPath }),
+    ...(input.stateDir === undefined ? {} : { stateDir: input.stateDir }),
+    ...(input.env === undefined ? {} : { env: input.env }),
+  });
+  if (localState === null) {
+    return failProxy("local paired computer loopback listener is not running.");
+  }
+
+  const session = await findLocalSessionForWorkspace({
+    serverUrl,
+    authHeaders,
+    workspaceId,
+    expectedNodeId: localState.nodeId,
+  });
+  if (session === null) {
+    return failProxy(
+      `no local session found for workspace ${workspaceId} on paired node ${localState.nodeId}.`,
+    );
+  }
+
+  const target = await tryResolveLocalLoopbackTarget({
+    serverUrl,
+    authHeaders,
+    sessionId: session.sessionId,
+    executorNodeId: session.executorNodeId,
+    workspaceId,
+    kind: "ssh",
+    skipLocalProbe: true,
+    ...(input.configPath === undefined ? {} : { configPath: input.configPath }),
+    ...(input.stateDir === undefined ? {} : { stateDir: input.stateDir }),
+    ...(input.env === undefined ? {} : { env: input.env }),
+  });
+  if (target === null) {
+    return failProxy(
+      "could not mint a local SSH attach ticket (check your registered SSH keys and session state).",
+    );
+  }
+
+  const status = await bridgeStdioToWebSocket({
+    wsUrl: target.wsUrl,
+    stdin,
+    stdout,
+    renew: () =>
+      renewLocalLoopbackTicket({
         serverUrl,
-        authHeaders: input.authHeaders,
-        workspaceId,
-        expectedNodeId: localState.nodeId,
-      });
-      if (session !== null) {
-        const target = await tryResolveLocalLoopbackTarget({
-          serverUrl,
-          authHeaders: input.authHeaders,
-          sessionId: session.sessionId,
-          executorNodeId: session.executorNodeId,
-          workspaceId,
-          kind: "ssh",
-          ...(input.configPath === undefined ? {} : { configPath: input.configPath }),
-          ...(input.stateDir === undefined ? {} : { stateDir: input.stateDir }),
-          ...(input.env === undefined ? {} : { env: input.env }),
-        });
-        if (target !== null) {
-          const authHeaders = input.authHeaders;
-          const status = await bridgeStdioToWebSocket({
-            wsUrl: target.wsUrl,
-            stdin,
-            stdout,
-            renew: () =>
-              renewLocalLoopbackTicket({
-                serverUrl,
-                authHeaders,
-                sessionId: session.sessionId,
-                ticketId: target.ticketId,
-              }),
-            ...(input.renewIntervalMs === undefined
-              ? {}
-              : { renewIntervalMs: input.renewIntervalMs }),
-          });
-          if (status >= 0) return status;
-        }
-      }
-    }
+        authHeaders,
+        sessionId: session.sessionId,
+        ticketId: target.ticketId,
+      }),
+    ...(input.renewIntervalMs === undefined ? {} : { renewIntervalMs: input.renewIntervalMs }),
+  });
+  if (status < 0) {
+    return failProxy("failed to open local loopback SSH connection to mend node.");
   }
-
-  // Seamless fallback to the Mend server's SSH gateway over TCP.
-  if (parsed.host !== undefined && parsed.port !== undefined) {
-    return await bridgeStdioToTcp({
-      host: parsed.host,
-      port: parsed.port,
-      stdin,
-      stdout,
-    });
-  }
-  return 1;
+  return status;
 };

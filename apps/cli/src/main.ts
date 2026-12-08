@@ -6960,11 +6960,12 @@ const main = async () => {
         authHeaders = { authorization: `Bearer ${cfg.token}` };
       }
     } catch {
-      // Unconfigured or logged-out client: `--check` still works locally, and proxy falls back to TCP.
+      // Unconfigured or logged-out client: `--check` exits 1 so OpenSSH uses the server gateway.
     }
     const proxyCode = await runSshProxyCommand({
       args: rest.slice(1),
       defaultServerUrl,
+      configuredServerUrl: defaultServerUrl,
       authHeaders,
     });
     // Exit immediately so OpenSSH receives EOF on its ProxyCommand pipe even when stdin is open.
