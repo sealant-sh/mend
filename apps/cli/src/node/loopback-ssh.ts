@@ -347,7 +347,6 @@ export const attachLoopbackSshConnection = (input: {
                 executable: "/bin/sh",
                 args: ["-lc", info.command],
                 stdin: true,
-                separateStderr: false,
               });
               bridgeBidirectionalChannel(
                 channel,

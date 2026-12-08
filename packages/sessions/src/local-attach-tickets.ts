@@ -302,7 +302,7 @@ export class LocalAttachTickets extends Context.Service<
               message: "This session does not have an active terminal PTY.",
             });
           }
-          sealantSessionId = session.sealantRunId;
+          sealantSessionId = runId;
           target = input.target ?? "tty";
         }
       } else if (input.kind === "service") {
