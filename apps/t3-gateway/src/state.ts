@@ -698,6 +698,7 @@ export const QueueSelection = Schema.Struct({
       input: Schema.NullOr(Schema.String),
       images: Schema.Array(Schema.Struct({ imageId: Schema.String, path: Schema.String })),
       uncertain: Schema.Boolean,
+      afterOrdinal: Schema.optional(Schema.NullOr(Schema.Number)),
     }),
   ),
 });

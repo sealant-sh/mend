@@ -149,21 +149,52 @@ export const makeThreadSources = (
           withdrawn.size === 0
             ? coherentTurns
             : coherentTurns.filter((turn) => !withdrawn.has(turn.id));
-        const ids = idsWithDestinations(session.id, turns, queue?.steers ?? []);
-        const pending: Array<ThreadSource["pending"][number]> = (queue?.entries ?? []).map(
-          (queued) => ({
-            runId: queued.runId,
-            messageId: queued.messageId,
-            text: queued.text,
-            context: queued.context,
-            selection: queued.selection,
-            images: imagesOfIds(queued.imageIds),
-            requestedAt: queued.requestedAt,
-            state: Queueing.pendingStateOf(queued),
-            error: queued.error,
-            workspacePreparation: queued.workspacePreparation,
-            preparationFailed: queued.preparationFailed,
-          }),
+        const kept = idsWithDestinations(session.id, turns, queue?.steers ?? []);
+        // A message being sent whose turn a read already shows, before Mend's answer names it, is
+        // that turn under the message's own ids, never drawn beside it (SLNT-1668).
+        const awaiting = new Map<Queueing.QueueEntry, MendTurn>();
+        for (const queued of queue?.entries ?? []) {
+          const turn = Queueing.turnAwaitingAnswer(
+            queued,
+            turns,
+            (turnId) =>
+              kept.messageIds.has(turnId) ||
+              Array.from(awaiting.values()).some((taken) => taken.id === turnId),
+          );
+          if (turn !== null) awaiting.set(queued, turn);
+        }
+        const ids =
+          awaiting.size === 0
+            ? kept
+            : {
+                runIds: new Map([
+                  ...kept.runIds,
+                  ...Array.from(awaiting, ([queued, turn]) => [turn.id, queued.runId] as const),
+                ]),
+                messageIds: new Map([
+                  ...kept.messageIds,
+                  ...Array.from(awaiting, ([queued, turn]) => [turn.id, queued.messageId] as const),
+                ]),
+              };
+        const pending: Array<ThreadSource["pending"][number]> = (queue?.entries ?? []).flatMap(
+          (queued) =>
+            awaiting.has(queued)
+              ? []
+              : [
+                  {
+                    runId: queued.runId,
+                    messageId: queued.messageId,
+                    text: queued.text,
+                    context: queued.context,
+                    selection: queued.selection,
+                    images: imagesOfIds(queued.imageIds),
+                    requestedAt: queued.requestedAt,
+                    state: Queueing.pendingStateOf(queued),
+                    error: queued.error,
+                    workspacePreparation: queued.workspacePreparation,
+                    preparationFailed: queued.preparationFailed,
+                  },
+                ],
         );
         for (const feedback of sendFeedback.values()) {
           if (feedback.sessionId === session.id) pending.push(feedback.pending);
