@@ -5,7 +5,15 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 
-import { readRun, runName, stackDown, stackStatus, stackUp } from "./stack.mjs";
+import {
+  builtImages,
+  loadedImages,
+  readRun,
+  runName,
+  stackDown,
+  stackStatus,
+  stackUp,
+} from "./stack.mjs";
 
 // A machine with an outer CLI config, and a fake of the skill's scripts and the mend CLI that
 // records each call and answers as a healthy run would, unless told otherwise.
@@ -198,6 +206,106 @@ test("down stops only what this run recorded, waits for the save, and drops the 
     (await stackStatus(w.root, { env: w.env, exec: down.exec })).steps[0].status,
     "blocked_by_prerequisite",
   );
+});
+
+const PLAN_A = "a".repeat(64);
+const PLAN_B = "b".repeat(64);
+
+test("only an image whose build time and plan hash the stack's Docker names is the stack's", () => {
+  const built = builtImages(
+    [
+      "Running in the outer session…",
+      `stack-image 2026-12-08T13:05:24.120000000Z ${PLAN_A}`,
+      `stack-image 2026-12-08T13:09:01.5Z ${PLAN_B}`,
+      "stack-image 2026-12-08T13:09:01.5Z not-a-plan-hash",
+      "",
+    ].join("\n"),
+  );
+  assert.deepEqual(
+    [...built],
+    [`2026-12-08T13:05:24.120000000Z ${PLAN_A}`, `2026-12-08T13:09:01.5Z ${PLAN_B}`],
+  );
+  const host = [
+    `sha256:${"1".repeat(64)} 2026-12-08T13:05:24.120000000Z ${PLAN_A}`,
+    // The same plan, built by another check's stack a second later: not this stack's.
+    `sha256:${"2".repeat(64)} 2026-12-08T13:05:25.120000000Z ${PLAN_A}`,
+    `sha256:${"3".repeat(64)} 2026-12-08T13:09:01.5Z ${PLAN_B}`,
+    `sha256:${"4".repeat(64)} 2026-12-08T13:09:01.5Z `,
+  ].join("\n");
+  assert.deepEqual(loadedImages(built, host), [
+    `sha256:${"1".repeat(64)}`,
+    `sha256:${"3".repeat(64)}`,
+  ]);
+  assert.deepEqual(loadedImages(new Set(), host), []);
+});
+
+test("down removes the stack's images a paired computer loaded here, and names one it could not remove", async (t) => {
+  const w = world(t);
+  const launched = await up(w);
+  const down = world(t, { worktree: launched.stack.worktree });
+  const mine = `sha256:${"1".repeat(64)}`;
+  const inUse = `sha256:${"3".repeat(64)}`;
+  const exec = async (command, args, options) => {
+    const line = [command, ...args].join(" ");
+    if (/^mend run .*stack-image /.test(line)) {
+      down.calls.push({ line });
+      return {
+        code: 0,
+        stdout: `stack-image 2026-12-08T13:05:24Z ${PLAN_A}\nstack-image 2026-12-08T14:00:00Z ${PLAN_B}\n`,
+      };
+    }
+    if (/^docker image ls /.test(line)) {
+      down.calls.push({ line });
+      return { code: 0, stdout: `${mine}\n${inUse}\nsha256:${"2".repeat(64)}\n` };
+    }
+    if (/^docker image inspect /.test(line)) {
+      down.calls.push({ line });
+      return {
+        code: 0,
+        stdout: [
+          `${mine} 2026-12-08T13:05:24Z ${PLAN_A}`,
+          `${inUse} 2026-12-08T14:00:00Z ${PLAN_B}`,
+          `sha256:${"2".repeat(64)} 2026-12-08T13:05:25Z ${PLAN_A}`,
+        ].join("\n"),
+      };
+    }
+    if (/^docker image rm /.test(line)) {
+      down.calls.push({ line });
+      return { code: line.endsWith(inUse) ? 1 : 0, stdout: "" };
+    }
+    return down.exec(command, args, options);
+  };
+  const result = await stackDown(w.root, { env: w.env, exec });
+  const lines = down.calls.map((call) => call.line);
+  assert.ok(
+    lines.some((line) =>
+      line.includes(
+        `docker image ls -q --no-trunc --filter dangling=true --filter label=sh.sealant.plan-hash`,
+      ),
+    ),
+    "only untagged workspace images are candidates",
+  );
+  assert.deepEqual(
+    lines.filter((line) => line.startsWith("docker image rm")),
+    [`docker image rm ${mine}`, `docker image rm ${inUse}`],
+    "never --force, and never another stack's build",
+  );
+  const images = result.steps.find((step) => step.id === "images");
+  assert.equal(images.status, "failed");
+  assert.match(images.detail, /built 2; removed 1 from this machine; 1 refused/);
+  assert.ok(result.cleanup.left.some((line) => line.endsWith(`docker image rm ${inUse}`)));
+  // Read while the stack's Docker is up: before the outer session stops.
+  const read = lines.findIndex((line) => line.includes("stack-image "));
+  assert.ok(read !== -1 && read < lines.indexOf("mend stop s-outer"));
+});
+
+test("down with nothing loaded here touches no image", async (t) => {
+  const w = world(t);
+  const launched = await up(w);
+  const down = world(t, { worktree: launched.stack.worktree });
+  const result = await stackDown(w.root, { env: w.env, exec: down.exec });
+  assert.ok(!down.calls.some((call) => call.line.startsWith("docker ")));
+  assert.equal(result.steps.find((step) => step.id === "images").status, "passed");
 });
 
 test("a Stop that never saves, or a secret in the evidence, is reported, not passed", async (t) => {
