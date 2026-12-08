@@ -188,9 +188,11 @@ pnpm verify stack down
 ```
 
 It removes only what the run recorded, waits until the outer session has saved, scans the evidence
-and removes the private registry. The outer worktree stays: it holds the record. A Stop that stays
-saving, what the teardown leaves, and a retry in the same session:
-[references/cleanup.md](references/cleanup.md).
+and removes the private registry. A computer paired with the stack (`mend node`) loads each
+workspace image it runs into this machine's Docker, unnamed, and keeps it (SLNT-1665): `down`
+removes each one the stack built, and names one a container still uses. Revoke the node first. The
+outer worktree stays: it holds the record. A Stop that stays saving, what the teardown leaves, and a
+retry in the same session: [references/cleanup.md](references/cleanup.md).
 
 ## 9. The box, when the judge says so
 

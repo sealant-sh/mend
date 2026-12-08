@@ -220,6 +220,14 @@ BuildKit's cache on the daemon and every cache directory, with or without a stac
 images and the inner Sealant's workspace images stay. All of it lives in the session's Docker
 service and home, so it goes with the session's workspace.
 
+One thing lands outside it: a computer paired with the stack (`mend node`, the paired-compute
+checks) loads each workspace image it runs into its own Docker as an untagged image and keeps it, 4
+to 9 GB each (SLNT-1665). `pnpm verify stack down` reads, in the stack's Docker before the outer
+session stops, the build time and plan hash of every workspace image the inner Sealant built, and
+removes from this machine's Docker each untagged image with the same two, without `--force`. An
+image another check's stack built differs in its build time and is left alone; one a container still
+uses is refused and named in `cleanup.left` with the command that removes it.
+
 ## Measured
 
 **On the box** (alpha.mend.run, Mend 0.36.0-next.658, 12 vCPUs and 40 GB shared with the server):

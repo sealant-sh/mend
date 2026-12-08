@@ -26,6 +26,43 @@ const SKILL = ".agents/skills/verify";
 const READY = /^verify stack · health answers/m;
 const FAILED = /^verify stack: .*/m;
 
+/** The label sealant's image builder stamps on every workspace image: the plan it was built from. */
+const PLAN_HASH_LABEL = "sh.sealant.plan-hash";
+const BUILT_PREFIX = "stack-image ";
+
+/**
+ * Prints, in the stack's own Docker, one line per workspace image its inner sealant built: its
+ * build time and plan hash. Neither changes when the image is saved by digest and loaded elsewhere.
+ */
+const BUILT_IMAGES_SCRIPT = `docker image ls -q --no-trunc --filter label=${PLAN_HASH_LABEL} | sort -u | while read -r id; do docker image inspect --format '${BUILT_PREFIX}{{.Created}} {{index .Config.Labels "${PLAN_HASH_LABEL}"}}' "$id"; done`;
+
+/** The `<build time> <plan hash>` of each image `BUILT_IMAGES_SCRIPT` printed. */
+export const builtImages = (stdout) =>
+  new Set(
+    stdout
+      .split("\n")
+      .map((line) => line.trim())
+      .filter((line) => line.startsWith(BUILT_PREFIX))
+      .map((line) => line.slice(BUILT_PREFIX.length).trim())
+      .filter((key) => /^\S+ [0-9a-f]{64}$/.test(key)),
+  );
+
+/**
+ * The untagged images in this machine's Docker that are the stack's own builds: from
+ * `docker image inspect --format '{{.Id}} {{.Created}} {{plan hash}}'`, each whose build time and
+ * plan hash are one of `built`. A computer paired with the stack (`mend node`) loads each image it
+ * runs here, unnamed, and keeps it (SLNT-1664, SLNT-1665); another check's stack builds its own.
+ */
+export const loadedImages = (built, inspectStdout) =>
+  inspectStdout
+    .split("\n")
+    .map((line) => line.trim().split(/\s+/))
+    .filter(
+      ([id, created, plan]) =>
+        id?.startsWith("sha256:") && plan !== undefined && built.has(`${created} ${plan}`),
+    )
+    .map(([id]) => id);
+
 /** Runs a command, appending its output to `log`; resolves { code, stdout }. Injectable. */
 export const run = (command, args, { cwd, env, log, input, timeoutMs }) =>
   new Promise((resolve) => {
@@ -537,8 +574,99 @@ export const stackStatus = async (root, { env = process.env, exec = run, expect 
 };
 
 /**
- * Cleanup: the tunnel, sibling sessions, the Service and its teardown, the outer session, then the
- * wait until it has saved, and the evidence scan before the private registry goes.
+ * The workspace images the stack built that a paired computer loaded into this machine's Docker:
+ * each is removed without `--force`, so one a container still uses is refused and named in what is
+ * left. Images any other stack built are not touched. Returns the lines for `cleanup.left`.
+ */
+const removeLoadedImages = async ({ root, env, exec, state, out, steps }) => {
+  const title = "Remove the stack's workspace images a paired computer loaded here";
+  const listed = await exec(
+    "mend",
+    [
+      "run",
+      "--project",
+      state.project,
+      "--worktree",
+      state.worktree,
+      "--",
+      "sh",
+      "-c",
+      BUILT_IMAGES_SCRIPT,
+    ],
+    { cwd: root, env, log: join(out, "images-built.log") },
+  );
+  if (listed.code !== 0) {
+    steps.push({
+      id: "images",
+      title,
+      status: "failed",
+      log: join(out, "images-built.log"),
+      detail: `the stack's Docker could not be read (exit ${listed.code})`,
+    });
+    return [
+      `workspace images a paired computer loaded here from this stack, if any: docker images -f dangling=true -f label=${PLAN_HASH_LABEL}`,
+    ];
+  }
+  const built = builtImages(listed.stdout);
+  const log = join(out, "images.log");
+  const candidates =
+    built.size === 0
+      ? ""
+      : (
+          await exec(
+            "docker",
+            [
+              "image",
+              "ls",
+              "-q",
+              "--no-trunc",
+              "--filter",
+              "dangling=true",
+              "--filter",
+              `label=${PLAN_HASH_LABEL}`,
+            ],
+            { cwd: root, env, log },
+          )
+        ).stdout;
+  const ids = [...new Set(candidates.split("\n").map((id) => id.trim()))].filter(Boolean);
+  const inspected =
+    ids.length === 0
+      ? ""
+      : (
+          await exec(
+            "docker",
+            [
+              "image",
+              "inspect",
+              "--format",
+              `{{.Id}} {{.Created}} {{index .Config.Labels "${PLAN_HASH_LABEL}"}}`,
+              ...ids,
+            ],
+            { cwd: root, env, log },
+          )
+        ).stdout;
+  const removed = [];
+  const kept = [];
+  for (const id of loadedImages(built, inspected)) {
+    const result = await exec("docker", ["image", "rm", id], { cwd: root, env, log });
+    (result.code === 0 ? removed : kept).push(id);
+  }
+  steps.push({
+    id: "images",
+    title,
+    status: kept.length === 0 ? "passed" : "failed",
+    log,
+    detail: `the stack built ${built.size}; removed ${removed.length} from this machine${kept.length === 0 ? "" : `; ${kept.length} still in use`}`,
+  });
+  return kept.map(
+    (id) => `image ${id.slice(7, 19)}, still used by a container here: docker image rm ${id}`,
+  );
+};
+
+/**
+ * Cleanup: the tunnel, sibling sessions, the Service and its teardown, the workspace images the
+ * stack's build left on this machine, the outer session, then the wait until it has saved, and the
+ * evidence scan before the private registry goes.
  */
 export const stackDown = async (
   root,
@@ -627,6 +755,8 @@ export const stackDown = async (
       "-c",
       'for i in $(seq 180); do [ -z "$(docker ps -aq --filter name=^verify-stack-owner$)" ] && ! test -e ~/.cache/mend-verify-stack/stack.json && exec tail -n 100 ~/.cache/mend-verify-stack/logs/watchdog.log; sleep 1; done; exec node scripts/verify-stack/stack.mjs down --force',
     ]);
+    // Read while the outer session, and with it the stack's Docker, is still up.
+    left.push(...(await removeLoadedImages({ root, env: stepEnv, exec, state, out, steps })));
     await step("session", "Stop the outer session", "mend", ["stop", state.sessionId]);
     await exec("mend", ["wait", state.sessionId, "--timeout", "120", "--json"], {
       cwd: root,
