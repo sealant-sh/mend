@@ -2042,7 +2042,6 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       });
     }
     const digestReference = asString(image["digestReference"]);
-    const digest = asString(image["digest"]);
     const repository = asString(image["repository"]);
     const tag = asString(image["tag"]);
     const tagRef =

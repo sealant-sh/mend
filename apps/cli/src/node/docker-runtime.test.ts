@@ -1573,6 +1573,8 @@ describe("mend node Docker runtime executor", () => {
  * differs from the published digest, `image rm` of a name a container uses is refused unless
  * the image has another name, and the last name's removal deletes the image.
  */
+const ok = (stdout = "") => ({ stdout, stderr: "", exitCode: 0 });
+
 const fakeImageDocker = () => {
   const images = new Map<string, { readonly config: Record<string, unknown>; tags: Set<string> }>();
   const containers = new Map<
@@ -1587,7 +1589,6 @@ const fakeImageDocker = () => {
     return undefined;
   };
   const runner: CommandRunner = async (_cmd, args) => {
-    const ok = (stdout = "") => ({ stdout, stderr: "", exitCode: 0 });
     if (args[0] === "image" && args[1] === "inspect") {
       const id = resolveImage(args[args.length - 1] ?? "");
       const image = id === undefined ? undefined : images.get(id);
@@ -1739,109 +1740,109 @@ const imageArchive = (created: string) => {
   };
 };
 
+type Archive = ReturnType<typeof imageArchive>;
+
+const nodeOn = (
+  docker: ReturnType<typeof fakeImageDocker>,
+  stateDir: string,
+  archives: ReadonlyArray<Archive>,
+  downloads: Array<string>,
+  nodeId = "node_img",
+) =>
+  createDockerNodeRuntime({
+    nodeId,
+    stateDir,
+    agentVersion: "0.36.0",
+    commandRunner: docker.runner,
+    imagePull: {
+      serverUrl: "https://mend.example.com",
+      nodeToken: Redacted.make("tok_img"),
+      fetchImpl: async (input) => {
+        const url =
+          typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
+        const archive = archives.find((a) => url.includes(encodeURIComponent(a.digest)));
+        if (archive === undefined) return new Response("", { status: 404 });
+        if (url.endsWith("/manifest")) {
+          return new Response(
+            JSON.stringify({
+              digest: archive.digest,
+              mediaType: "application/x-tar",
+              os: "linux",
+              architecture: archive.inspected.arch,
+              sizeBytes: archive.tar.byteLength,
+            }),
+            { status: 200, headers: { "content-type": "application/json" } },
+          );
+        }
+        downloads.push(archive.digest);
+        return new Response(archive.tar, { status: 200 });
+      },
+    },
+    loadImageArchive: async (body, _signal, onChunk) => {
+      const chunks: Array<Uint8Array> = [];
+      const reader = body.getReader();
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        onChunk?.(value);
+        chunks.push(value);
+      }
+      const archive = archives.find((a) => Buffer.concat(chunks).equals(a.tar));
+      if (archive === undefined) throw new Error("unknown archive");
+      if (!docker.images.has(archive.localId)) {
+        docker.images.set(archive.localId, { config: archive.inspected, tags: new Set() });
+      }
+      return `Loaded image ID: ${archive.localId}\n`;
+    },
+  });
+
+const launch = async (
+  runtime: ReturnType<typeof createDockerNodeRuntime>,
+  archive: Archive,
+  runId: string,
+  project: string | undefined,
+): Promise<string> => {
+  const launched = await Effect.runPromise(
+    runtime.handleRpc("launch", {
+      runId,
+      blueprint: {
+        sources: { workspace: { kind: "git", url: "https://example.com/r.git" }, mounts: [] },
+        runtime: {
+          workingDirectory: "/workspace",
+          env: project === undefined ? {} : { MEND_NODE_IMAGE_PROJECT: project },
+          userEnv: {},
+        },
+      },
+      publication: {
+        image: {
+          repository: "sealant-workspace-custom",
+          tag: `plan-${runId}`,
+          digest: archive.digest,
+        },
+      },
+    }),
+  );
+  if (
+    typeof launched !== "object" ||
+    launched === null ||
+    !("resourceId" in launched) ||
+    typeof launched.resourceId !== "string"
+  ) {
+    throw new Error("launch returned no resource");
+  }
+  return launched.resourceId;
+};
+
+const stop = (runtime: ReturnType<typeof createDockerNodeRuntime>, resourceId: string) =>
+  Effect.runPromise(runtime.handleRpc("stop", { resourceId, phase: "remove" }));
+
+/** Let the node's queued ledger work (record, sweep) finish. */
+const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
+
+const namesOf = (docker: ReturnType<typeof fakeImageDocker>) =>
+  Array.from(docker.images.values(), (image) => Array.from(image.tags)).flat();
+
 describe("mend node loaded workspace images (SLNT-1665)", () => {
-  type Archive = ReturnType<typeof imageArchive>;
-
-  const nodeOn = (
-    docker: ReturnType<typeof fakeImageDocker>,
-    stateDir: string,
-    archives: ReadonlyArray<Archive>,
-    downloads: Array<string>,
-    nodeId = "node_img",
-  ) =>
-    createDockerNodeRuntime({
-      nodeId,
-      stateDir,
-      agentVersion: "0.36.0",
-      commandRunner: docker.runner,
-      imagePull: {
-        serverUrl: "https://mend.example.com",
-        nodeToken: Redacted.make("tok_img"),
-        fetchImpl: async (input) => {
-          const url =
-            typeof input === "string" ? input : input instanceof URL ? input.toString() : input.url;
-          const archive = archives.find((a) => url.includes(encodeURIComponent(a.digest)));
-          if (archive === undefined) return new Response("", { status: 404 });
-          if (url.endsWith("/manifest")) {
-            return new Response(
-              JSON.stringify({
-                digest: archive.digest,
-                mediaType: "application/x-tar",
-                os: "linux",
-                architecture: archive.inspected.arch,
-                sizeBytes: archive.tar.byteLength,
-              }),
-              { status: 200, headers: { "content-type": "application/json" } },
-            );
-          }
-          downloads.push(archive.digest);
-          return new Response(archive.tar, { status: 200 });
-        },
-      },
-      loadImageArchive: async (body, _signal, onChunk) => {
-        const chunks: Array<Uint8Array> = [];
-        const reader = body.getReader();
-        for (;;) {
-          const { done, value } = await reader.read();
-          if (done) break;
-          onChunk?.(value);
-          chunks.push(value);
-        }
-        const archive = archives.find((a) => Buffer.concat(chunks).equals(a.tar));
-        if (archive === undefined) throw new Error("unknown archive");
-        if (!docker.images.has(archive.localId)) {
-          docker.images.set(archive.localId, { config: archive.inspected, tags: new Set() });
-        }
-        return `Loaded image ID: ${archive.localId}\n`;
-      },
-    });
-
-  const launch = async (
-    runtime: ReturnType<typeof createDockerNodeRuntime>,
-    archive: Archive,
-    runId: string,
-    project: string | undefined,
-  ): Promise<string> => {
-    const launched = await Effect.runPromise(
-      runtime.handleRpc("launch", {
-        runId,
-        blueprint: {
-          sources: { workspace: { kind: "git", url: "https://example.com/r.git" }, mounts: [] },
-          runtime: {
-            workingDirectory: "/workspace",
-            env: project === undefined ? {} : { MEND_NODE_IMAGE_PROJECT: project },
-            userEnv: {},
-          },
-        },
-        publication: {
-          image: {
-            repository: "sealant-workspace-custom",
-            tag: `plan-${runId}`,
-            digest: archive.digest,
-          },
-        },
-      }),
-    );
-    if (
-      typeof launched !== "object" ||
-      launched === null ||
-      !("resourceId" in launched) ||
-      typeof launched.resourceId !== "string"
-    ) {
-      throw new Error("launch returned no resource");
-    }
-    return launched.resourceId;
-  };
-
-  const stop = (runtime: ReturnType<typeof createDockerNodeRuntime>, resourceId: string) =>
-    Effect.runPromise(runtime.handleRpc("stop", { resourceId, phase: "remove" }));
-
-  /** Let the node's queued ledger work (record, sweep) finish. */
-  const settle = () => new Promise((resolve) => setTimeout(resolve, 50));
-
-  const namesOf = (docker: ReturnType<typeof fakeImageDocker>) =>
-    Array.from(docker.images.values(), (image) => Array.from(image.tags)).flat();
-
   it("names what it loads, finds it after a restart without downloading, and keeps the project's image out of the container env", async () => {
     const stateDir = makeTempDir();
     const docker = fakeImageDocker();
