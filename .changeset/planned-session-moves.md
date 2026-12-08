@@ -1,5 +1,4 @@
 ---
-"@mend/api-server": minor
 "@sealant/mend": minor
 ---
 
