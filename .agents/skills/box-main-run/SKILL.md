@@ -75,6 +75,13 @@ SHA=$(git rev-parse HEAD); TAG=main-${SHA:0:12}; E=$STATE/runs/$TAG
   131's install identity and Boat key, which the data is sealed with. Never print, copy out or
   commit anything from `$VMS`. Never restore a `.prev` copy unless the newest is lost: its agent
   logins have been spent by the newer one, so expect `reconnect needed`.
+- sealant reads an image's journal before every launch on it, and quarantines for good a `ready`
+  image whose journal is gone (SLNT-1252), so the journals must travel with the data. A lane A
+  without Boat loses none: Boat's state volume exists only on a copy `vm up --boat` set Boat up on,
+  so the save of a copy without it writes the journals its master carried, byte for byte (checked on
+  8 Dec, SLNT-1651). Any number of nights without Boat keep the last Boat night's journals in both
+  the newest archive and `.prev`. The archive reads `0.0 MiB` in the report every night, with Boat
+  or without: journals are small files, so that size never means it is empty.
 - VM 130 (`alpha.mend.run`) is the owner's live server and VM 131 (`mend.yiannisp.dev`) the owner's
   preview server: nothing here reaches either. The preview workflow's `deploy` input targets VM 130;
   leave that input unset. Push no tag. Never ssh to `acer-laptop`.
