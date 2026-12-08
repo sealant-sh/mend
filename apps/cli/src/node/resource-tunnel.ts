@@ -20,7 +20,7 @@ import {
  * Kept in sync with `Dockerfile`'s `MEND_BOAT_GATEWAY_IMAGE` by `scripts/sealant-pins.mjs`.
  */
 export const DEFAULT_RESOURCE_TUNNEL_GATEWAY_IMAGE =
-  "ghcr.io/sealant-sh/sealant-boat-gateway-next@sha256:6d248870dd1ec55a585c95f9345456989ec8a036988c0c2fdad6894c0f7093db";
+  "ghcr.io/sealant-sh/sealant-boat-gateway-next@sha256:f42f3d031510b9638c31a679608b72898244e2929ad4d876deafcb3c7da334e8";
 
 export const RESOURCE_TUNNEL_OWNER_LABEL = "mend.node.resource-tunnel";
 export const RESOURCE_TUNNEL_NODE_ID_LABEL = "mend.node.node_id";

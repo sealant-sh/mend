@@ -293,6 +293,33 @@ export const boatGatewayEnvironment = (environment, routes) => {
 };
 
 /**
+ * Paired-node WireGuard resource gateway, for the worker on standard Docker installs without Boat
+ * (`SEALANT_BOAT_GATEWAY_HOST_ID` unset). Reuses the image's pinned `MEND_BOAT_GATEWAY_IMAGE` and
+ * the container's default route so paired PCs can reach server project resources out of the box.
+ *
+ * @param {Readonly<Record<string, string | undefined>>} environment
+ * @param {string | null} routes the container's `/proc/net/route`, null when unreadable
+ * @returns {Record<string, string>}
+ */
+export const pairedNodeGatewayEnvironment = (environment, routes) => {
+  if ((environment.SEALANT_BOAT_GATEWAY_HOST_ID?.trim() ?? "") !== "") return {};
+  if (environment.DOCKER_RUNTIME_ENABLED?.trim() === "false") return {};
+  const adapter = environment.DEFAULT_RUNTIME_ADAPTER?.trim() || "docker";
+  if (adapter !== "docker") return {};
+  const image =
+    environment.SEALANT_NODE_RESOURCE_GATEWAY_IMAGE?.trim() ||
+    environment.MEND_BOAT_GATEWAY_IMAGE?.trim();
+  const relay =
+    environment.SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST?.trim() ||
+    (routes === null ? null : defaultGatewayAddress(routes));
+  if (!image || !relay) return {};
+  return {
+    SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: image,
+    SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: relay,
+  };
+};
+
+/**
  * The t3code gateway's own root in the image (Dockerfile): node and its libraries, `setpriv`, the
  * gateway's bundle in `/app`, and its state in `/state`. Nothing else of the container is in it:
  * not Mend's store, its config or SSH keys, the control sockets or the Docker socket.
@@ -490,7 +517,7 @@ const startBundle = async (supervisor) => {
   const internalNodeBridgeToken =
     process.env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN?.trim() || randomBytes(32).toString("hex");
 
-  console.log("[bundle] applying Sealant 0.40.0-next.1030 migrations from its published API image");
+  console.log("[bundle] applying Sealant 0.40.0-next.1031 migrations from its published API image");
   await supervisor.run(
     baseSpecification("sealant-migrate", ["node", "/opt/sealant/api/dist/migrate.js"], {
       DATABASE_URL: configuration.sealantDatabaseUrl,
@@ -516,6 +543,7 @@ const startBundle = async (supervisor) => {
       WORKSPACE_CONTROL_SOCKET_HOST_DIR: SOCKET_ROOT,
     }),
   );
+  const procRoutes = await readFile("/proc/net/route", "utf8").catch(() => null);
   await supervisor.start(
     baseSpecification("sealant-worker", ["node", "/opt/sealant/worker/dist/index.js"], {
       ...sealantEnvironment,
@@ -525,10 +553,8 @@ const startBundle = async (supervisor) => {
       ...workerQueueEnvironment(process.env),
       ...workspaceEgressEnvironment(process.env),
       ...hostVmEnvironment(process.env, configuration.vmRoots),
-      ...boatGatewayEnvironment(
-        process.env,
-        await readFile("/proc/net/route", "utf8").catch(() => null),
-      ),
+      ...boatGatewayEnvironment(process.env, procRoutes),
+      ...pairedNodeGatewayEnvironment(process.env, procRoutes),
       SEALANT_INTERNAL_NODE_BRIDGE_TOKEN: internalNodeBridgeToken,
       SEALANT_INTERNAL_API_URL: "http://127.0.0.1:4000",
       SEALANT_WORKER_IMAGE_SERVER_HOST: "127.0.0.1",
