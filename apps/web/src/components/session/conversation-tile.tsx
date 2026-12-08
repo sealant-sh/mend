@@ -62,8 +62,15 @@ const isItemKind = Schema.is(AgentItemKind);
 const READ_OLDER_WITHIN = 600;
 
 /** A started session that never got as far as its agent: its failure is about the start. */
+/**
+ * Whether the session's latest launch failed before its agent ran: a first start, or a resume of a
+ * session whose earlier agent ended, which reads failed in the launch's own words (`launch failed`,
+ * `launch refused`; SLNT-1666).
+ */
 const startFailed = (facts: SessionFacts): boolean =>
-  facts.session.status === "failed" && facts.detail.currentAgent === null;
+  facts.session.status === "failed" &&
+  (facts.detail.currentAgent === null ||
+    /^launch (failed|refused)\b/.test(facts.session.summary ?? ""));
 
 /**
  * Why the session couldn't start, in Mend's words. A reason over several lines (sealant's exit code
