@@ -1,14 +1,16 @@
 // The session menu's choice holds for every later message (SLNT-1416), with real Codex turns on
-// the box. A session launched skipping prompts runs its first `rm -f` without asking; ticked on the
+// the box. A session launched skipping prompts asks nothing before its first `rm -f`; ticked on the
 // session's page, `Ask before acting` asks before the next message's `rm -f`, the one after it and
-// one sent after a reload, with no tick in between; unticked with Fast on, the next two run without
-// asking and on Fast. Run it as the verify skill's section 9 says, under your own hold, and stop the
+// one sent after a reload, with no tick in between; unticked with Fast on, the next two ask nothing
+// and run on Fast. With prompts off Codex refuses a forced `rm` by itself (its approval policy is
+// `never`; SLNT-1616), so an unasked `rm -f` does not run and Codex replies kept: the recipe asserts
+// only that no card shows. Run it as the verify skill's section 9 says, under your own hold, and stop the
 // session it starts before release:
 //
 //   pnpm verify drive web --box --recipe ask-holds-box
 //
 // It fails on a build whose composer sent the choice only when it differed from the newest turn's:
-// the second message after the tick runs its `rm -f` with no card while the menu reads ticked.
+// the second message after the tick shows no card for its `rm -f` while the menu reads ticked.
 const DESKTOP = { width: 1280, height: 900 };
 const TURN_MS = 600_000;
 const DELETE = (file) =>
@@ -149,26 +151,26 @@ export default async ({ page, web, capture, note }) => {
   const id = new URL(page.url()).pathname.split("/").at(-1);
   note(`started session ${id} skipping prompts; stop it with the checker CLI before release`);
 
-  // 1. Launched skipping prompts: the opening `rm -f` runs without asking, as the menu reads.
+  // 1. Launched skipping prompts: the opening `rm -f` asks nothing, as the menu reads.
   const launched = await askedBefore(0);
   if (launched) throw new Error("Codex asked before acting in a session launched skipping prompts");
   const opened = await menuReads("menu-launched");
   note(
-    `launched skipping prompts: the opening rm -f ran with no card, Codex replied "${await lastReply()}", and the session menu reads Ask before acting ${opened.ask ? "ticked" : "unticked"}`,
+    `launched skipping prompts: the opening rm -f asked nothing (no card), Codex replied "${await lastReply()}", and the session menu reads Ask before acting ${opened.ask ? "ticked" : "unticked"}`,
   );
 
   // 2. Ticked once on the session's page: the next message asks.
   await setInMenu("Ask before acting", true);
   const first = await turn("approval-check.txt", "Approve");
   note(
-    `ticked Ask before acting; the next message ${first.asked ? "asked; approved" : "ran WITHOUT asking"}, Codex replied "${first.reply}"`,
+    `ticked Ask before acting; the next message ${first.asked ? "asked; approved" : "asked NOTHING"}, Codex replied "${first.reply}"`,
   );
 
   // 3. No tick in between: the menu still reads ticked, and the message after it asks too.
   const between = await menuReads("menu-after-approved-turn");
   const second = await turn("refused-check.txt", "Deny");
   note(
-    `after that turn the menu reads Ask before acting ${between.ask ? "ticked" : "unticked"}; the second message ${second.asked ? "asked; denied" : "ran WITHOUT asking"}, Codex replied "${second.reply}"`,
+    `after that turn the menu reads Ask before acting ${between.ask ? "ticked" : "unticked"}; the second message ${second.asked ? "asked; denied" : "asked NOTHING"}, Codex replied "${second.reply}"`,
   );
 
   // 4. Opened afresh: the menu reads ticked, and a third message asks.
@@ -180,10 +182,10 @@ export default async ({ page, web, capture, note }) => {
   const reloaded = await menuReads("menu-after-reload");
   const third = await turn("reload-check.txt", "Approve");
   note(
-    `after a reload the menu reads Ask before acting ${reloaded.ask ? "ticked" : "unticked"}; a third message ${third.asked ? "asked; approved" : "ran WITHOUT asking"}, Codex replied "${third.reply}"`,
+    `after a reload the menu reads Ask before acting ${reloaded.ask ? "ticked" : "unticked"}; a third message ${third.asked ? "asked; approved" : "asked NOTHING"}, Codex replied "${third.reply}"`,
   );
 
-  // 5. Unticked with Fast on: the next two run without asking, and both on Fast.
+  // 5. Unticked with Fast on: the next two ask nothing, and both on Fast.
   await setInMenu("Ask before acting", false);
   const fastOffered = (await menuReads()).fast !== null;
   if (fastOffered) await setInMenu("Fast", true);
@@ -191,7 +193,7 @@ export default async ({ page, web, capture, note }) => {
   const fifth = await turn("untick-two.txt", "Approve");
   const after = await menuReads("menu-after-untick");
   note(
-    `unticked${fastOffered ? " with Fast on" : " (no Fast offered)"}: the next two messages ${fourth.asked ? "ASKED" : "ran without asking"} and ${fifth.asked ? "ASKED" : "ran without asking"} (Codex replied "${fourth.reply}", "${fifth.reply}"); the menu reads Ask before acting ${after.ask ? "ticked" : "unticked"}, Fast ${after.fast ? "on" : "off"}; Mend recorded the last five turns as ${JSON.stringify(await recordedChoices(5))}`,
+    `unticked${fastOffered ? " with Fast on" : " (no Fast offered)"}: the next two messages ${fourth.asked ? "ASKED" : "asked nothing"} and ${fifth.asked ? "ASKED" : "asked nothing"} (Codex replied "${fourth.reply}", "${fifth.reply}"); the menu reads Ask before acting ${after.ask ? "ticked" : "unticked"}, Fast ${after.fast ? "on" : "off"}; Mend recorded the last five turns as ${JSON.stringify(await recordedChoices(5))}`,
   );
   await capture("conversation-end");
 

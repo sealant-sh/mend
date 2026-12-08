@@ -19,7 +19,9 @@
 #   lanes/<lane>/ssh     the copy's ssh arguments
 #   lanes/<lane>/bin/M   mend as the checker account      lanes/<lane>/bin/M2   as the second account
 #                        (each with MEND_URL set to the lane's web: the accounts' saved logins work
-#                        at any address of the run's data; nothing signs in and no token is read)
+#                        at any address of the run's data; nothing signs in and no token is read).
+#                        A caller's XDG_CONFIG_HOME under runs/ is kept (a flow's own config, such
+#                        as pi-client's signed-out step); any other is replaced by the account's.
 #   lanes/<lane>/bin/box a command on the copy over ssh: box '<command>'
 #   lanes/<lane>/bin/web the verify skill's web driver against the copy, as the checker account
 #                        (web2: as the second account): web <out dir> <recipe> [driver flags…].
@@ -60,9 +62,18 @@ npm install --silent --no-audit --no-fund --prefix "$STATE/cli" "$tarball" >/dev
   fi
 )
 
-write() { printf '%s\n' "#!/usr/bin/env bash" "$2" >"$L/bin/$1" && chmod 755 "$L/bin/$1"; }
-write M "exec env XDG_CONFIG_HOME=$KIT/cli MEND_URL=$WEB $STATE/cli/node_modules/.bin/mend \"\$@\""
-write M2 "exec env XDG_CONFIG_HOME=$KIT2/cli MEND_URL=$WEB $STATE/cli/node_modules/.bin/mend \"\$@\""
+write() { local name=$1; shift; printf '%s\n' "#!/usr/bin/env bash" "$@" >"$L/bin/$name" && chmod 755 "$L/bin/$name"; }
+# The account's config, unless the caller points XDG_CONFIG_HOME at a directory under the run's
+# evidence ($STATE/runs/…): a flow's own config made on purpose, such as pi-client's empty `no-login`
+# for its signed-out step (SLNT-1643). Any other caller value, the run shell's own login
+# (~/.config) included, is replaced: never "caller wins".
+account() {
+  write "$1" \
+    "[[ \${XDG_CONFIG_HOME-} == $STATE/runs/* && \$XDG_CONFIG_HOME != *..* ]] || XDG_CONFIG_HOME=$2/cli" \
+    "exec env XDG_CONFIG_HOME=\"\$XDG_CONFIG_HOME\" MEND_URL=$WEB $STATE/cli/node_modules/.bin/mend \"\$@\""
+}
+account M "$KIT"
+account M2 "$KIT2"
 write box "exec ssh -o BatchMode=yes -o ConnectTimeout=10 $MEND_VERIFY_BOX_SSH \"\$@\""
 driver() {
   printf '%s\n' "cd $root" "out=\${1:?usage: $1 <out dir> <recipe> [driver flags]}; recipe=\${2:?usage: $1 <out dir> <recipe>}; shift 2" \

@@ -118,9 +118,9 @@ removes what SKILL.md's ledger says to remove.
 
 Flows are grouped below as the map's README groups features; within a lane they run in this order,
 because later flows reuse what earlier ones made. SKILL.md's Lanes says which lane runs each group:
-A runs 1, 2, 3, 4, 6, 7, 8 and 13; B runs 5 and 11; C runs 9, 10, 14 and 12, and when C has no Boat,
-the Boat flows of 9 and 10 run on A after its own. Each copy has its own data, so a group on one
-lane never sees what another lane changed. On every lane, a verify CLI batch runs without its
+A runs 1, 2, 3, 4, 6, 7, 8 and 13; B runs 5 and 11; C runs 9, 10, 14, 15 and 12, and when C has no
+Boat, the Boat flows of 9 and 10 run on A after its own. Each copy has its own data, so a group on
+one lane never sees what another lane changed. On every lane, a verify CLI batch runs without its
 `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 1. `server.data-intact` (before half), `server.upgrade`, `server.data-intact` (after half),
@@ -142,7 +142,7 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
    `session-shell.live-shell`, `git-access.workspace-push`, `shared-control.refuse-script`,
    `services.cli-run`, `capture-and-save.live-stop`
 7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`,
-   `bb-plugin.real-bb`, `acp.embed-frame`, `pi-extension.chat`, `now-and-sessions.inbox-settle`,
+   `bb-plugin.real-bb`, `pi-extension.chat`, `now-and-sessions.inbox-settle`,
    `now-and-sessions.cli-lists`
 8. Reads of a person's and a project's setup, in any order: `sign-in.fresh-browser`,
    `pairing-devices.mint-read`, `git-access.read`, `workspace-ssh.status`, `dotfiles.read`,
@@ -210,6 +210,12 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
     subagent run. It makes its own worktree in `verify-fixture` and removes it, and reads nothing
     another group made. It is no Boat flow: a lane C without Boat runs it there too. On 7 Dec it ran
     on lane A in no group (SLNT-1453).
+15. `acp.embed-frame`, on lane C right after group 14 and before group 12, in the same subagent run.
+    It runs the verify skill's batch `embed-sessions.json` whole, with its own fixed names
+    (`embed-change`, `embed-other`) in `verify-fixture`, and removes both worktrees. Lane C's data
+    is thrown away, so those names are free again on every later night; on lane A, whose data is
+    saved, they would be refused from the second night on. It is no Boat flow. On 8 Dec it ran in
+    group 7 on lane A and set up a session its recipe could not use (SLNT-1642).
 
 ## The core loop
 
@@ -1014,19 +1020,25 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 - **Needs:** either; no turn; web and CLI; `<p>`
 - **Do:** On a captured worktree with `.mend/mend.toml` declaring an HTTP preview service (`web`)
   whose session has stopped so no workspace is running, open `/sessions/<id>/preview`, click
-  `Preview on server`, confirm the preview renders from server compute while the stopped worktree
-  remains stopped (and a second shared-project member can open the preview URL without workspace
-  lending), record a new capture and refresh (or wait for auto-refresh), click
-  `Stop server preview`, and on a separate worktree with no saved capture yet click
-  `Preview on server` to confirm the inline refusal.
+  `Preview on server`, confirm the stopped worktree stays stopped while the server preview runs,
+  record a new capture and refresh (or wait for auto-refresh), click `Stop server preview`, and on a
+  separate worktree with no saved capture yet click `Preview on server` to confirm the inline
+  refusal. Do not look for the app itself, nor have a second member open it: see the See line.
 - **See:** `"This workspace isn't running. Its services stopped when its last session stopped."`
   with `Preview on server` beside `Resume`; clicking `Preview on server` moves through
   `"Starting the server preview…"` to the read-only hairline bar
-  `"Server preview (read-only) · capture <n>"` with `Refresh preview` and `Stop server preview` and
-  serves the app; after a new capture it advances to `"Server preview (read-only) · capture <n+1>"`
-  without dropping service; `Stop server preview` removes the bar and returns to the stopped empty
-  state; a worktree with no saved capture refuses inline under the button and leaves no server
-  preview running.
+  `"Server preview (read-only) · capture <n>"` with `Refresh preview` and `Stop server preview`, and
+  in place of the app
+  `Previews need a preview domain or tailnet setup on this Mend server to open in a browser.`; after
+  a new capture it advances to `"Server preview (read-only) · capture <n+1>"` without dropping
+  service; `Stop server preview` removes the bar and returns to the stopped empty state; a worktree
+  with no saved capture refuses inline under the button and leaves no server preview running. Not
+  seen on a check VM copy: the app served in the preview, and a second shared-project member opening
+  it without workspace lending. A copy has no preview domain or tailnet
+  (`mend server setup --preview-domain` needs the edge, an https Mend URL and a wildcard
+  certificate), so nothing opens in a browser and the member has nothing to open (SLNT-1645). A
+  local stack with a preview domain shows both. Judge the flow on the rest; their absence is not a
+  failure.
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/workspace/views/preview-view.tsx`,
@@ -3145,17 +3157,18 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   `<scratch>/paseo`
 - **Do:** `paseo plugin add <checkout>/integrations/paseo` and allow it in the web UI. In Settings →
   Plugins → Mend set Agent to Codex, then open the model picker (no reload). Start a Mend agent in
-  `<scratch>/paseo` and open its panel from the `Mend` pill before the first prompt. Send "Create
-  PASEO.md with one line, then run `ls`". While it runs and after it ends, read the panel; then
-  point the daemon's `mend` at an empty login and read it again. Restore: `M stop <id8>`,
-  `paseo plugin remove mend`, stop the daemon.
+  `<scratch>/paseo` with the prompt "Create PASEO.md with one line, then run `ls`", and open its
+  panel from the `Mend` pill. Paseo 0.19.3 makes an agent only with its first prompt (New agent is a
+  draft with Send disabled until it has words, and `paseo run` needs a prompt), so the panel has no
+  `No session yet` state to read before it (SLNT-1641). While the turn runs and after it ends, read
+  the panel; then point the daemon's `mend` at an empty login and read it again. Restore:
+  `M stop <id8>`, `paseo plugin remove mend`, stop the daemon.
 - **See:** Mend in the provider list, labelled `Mend` with its mark; Agent offering Claude, Codex
   and Antigravity only, and after Codex the picker listing Codex's models; the composer's chips
-  `Default model` and `Default thinking`, and Ask before acting with `Off` / `On`; the panel's
-  `No session yet` before the prompt; while the turn runs, `Running` and what the agent does; after
-  it, `Turn completed · observed`, Change `1 file · +1 −0` (or what the turn wrote), the box's host
-  under the title and "Open in Mend" linking to `/sessions/<id>`; with the empty login,
-  `Signed out of Mend` and `mend login`.
+  `Default model` and `Default thinking`, and Ask before acting with `Off` / `On`; while the turn
+  runs, `Running` and what the agent does; after it, `Turn completed · observed`, Change
+  `1 file · +1 −0` (or what the turn wrote), the box's host under the title and "Open in Mend"
+  linking to `/sessions/<id>`; with the empty login, `Signed out of Mend` and `mend login`.
 - **Mode:** `agent`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/paseo/`, `packages/acp/src/status.ts`,
@@ -3170,7 +3183,10 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   system-wide; a fresh `git clone` of `<p>`'s origin in `<scratch>/bb`; a `mend` wrapper first on
   bb's PATH (`<scratch>/home/.zshenv`) running `M`; headless Chromium on a scratch profile driving
   bb's web UI over CDP
-- **Do:**
+- **Do:** Start bb's server and Chromium each in a session of its own, so the command that started
+  them can end: `setsid nohup <command> >$E/bb-plugin.real-bb/<name>.log 2>&1 &`, with the PID in
+  `$E/bb-plugin.real-bb/<name>.pid`. On 8 Dec Sol ran bb in its command session, which ended about
+  ten minutes in and took bb with it (exit 143) before the first approval. Then
   `bb plugin install git:https://github.com/sealant-sh/mend.git@<run sha> --subdirectory integrations/bb --yes`,
   then `bb plugin config mend set harness codex`. In bb, add `<scratch>/bb` as a project, pick
   **Mend** in the model picker, pick **Accept Edits**, and send: "Use your apply_patch tool, not the
@@ -3178,7 +3194,10 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
   command printf ok > approval-check.txt, then delete that file by running exactly rm -f
   approval-check.txt, and reply with the single word done." Answer the approval **Allow once**.
   Switch to **Full Access** and send "Run the shell command printf again > approval-check-2.txt,
-  then run exactly rm -f approval-check-2.txt, and reply with the single word done." Open the side
+  then run exactly rm approval-check-2.txt, then run exactly rm -f approval-check-3.txt, and reply
+  with what each command printed." With prompts off Codex refuses any forced `rm` by itself (its
+  approval policy is `never`; SLNT-1616), so the `rm -f` there is meant to be refused: the refusal
+  shows the switch reached Codex, since under Accept Edits the same command asks. Open the side
   panel's Mend tab and time it to the page. In the frame, click the Preview tab, then the Change
   tab. Reload the frame (over CDP, the embed frame's `location.reload()`) more than a minute after
   it opened. Click the bar's **Open in Mend** and catch the new tab's URL. Record the session
@@ -3187,9 +3206,12 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 - **See:** bb's agent list and picker show **Mend** with the Mend mark and Codex models, and no Ask
   before acting option; the first turn shows `Starting the Mend session`, an edit of `bb-proof.txt`
   whose diff is `+hello from bb`, and an **Approval needed** prompt for `rm -f approval-check.txt`;
-  the second turn runs both commands with no prompt; `ps` shows `mend acp … --approvals ask` during
-  the first and `… --approvals bypass` last during the second. The Mend tab, on this thread only,
-  shows "Opening the session…" and then, within about 3 s, the session's own page in a frame
+  the second turn shows no prompt at all, its `printf` and plain `rm` run (`approval-check-2.txt` is
+  gone from the session's checkout, and `M history <id8>` lists both as completed commands), its
+  `rm -f approval-check-3.txt` does not run, and the reply says Codex refused it (in Codex's words,
+  whatever they are: they have varied by night); `ps` shows `mend acp … --approvals ask` during the
+  first and `… --approvals bypass` last during the second. The Mend tab, on this thread only, shows
+  "Opening the session…" and then, within about 3 s, the session's own page in a frame
   (`iframe[title="Mend session"]`) served from `<copy>`: a header with `<project> / <branch>` and
   **Open in Mend**, **Change** `+N` with `bb-proof.txt` and its `+ hello from bb` line, **Land in
   Mend**, and **Preview** with the session's Services or "This session has no Services yet". bb's
@@ -3207,19 +3229,27 @@ lane never sees what another lane changed. On every lane, a verify CLI batch run
 
 - **Map:** embed.md `embed-mint`, `embed-frame`, `embed-change`, `embed-preview`, `embed-refused`,
   `embed-used`, `embed-other-origin`, `embed-audit`
-- **Needs:** no turn; CLI and the owner's browser; a session of `<p>` with a change, made here
-- **Do:** `M run --project <p> --name embed-change-<sha8> -- sh -c '<write one file>'`; then the
-  batch's mint steps with `M` (`.agents/skills/verify/recipes/embed-sessions.json`, steps 02 to 05,
-  with `embed-change-<sha8>`). Then the web recipe `embed-frame` through `drive-web.mjs` against
-  `$WEB` with the owner's saved sign-in: it serves its own parent pages on `127.0.0.1` from the
-  run's machine, mints with the browser's sign-in and frames each link. Restore:
-  `M worktrees rm embed-change-<sha8> --force --project <p>`.
-- **See:** the framed page's header names `<p>` and the session's branch; the Change tab lists the
-  change's files with **Land in Mend** and no **Land…**; the Preview tab names each Service with its
-  state word and, for a preview, **Open preview**; the parent heard `mend:embed-ready` from `$WEB`'s
-  origin; the second open reads "This link was already used or has expired."; the tab reads "This
-  view opens inside a tool" with no `/assets/` script loaded; the second origin's frame never
-  renders; the audit row reads `Opened … in bb at <parent origin>`.
+- **Needs:** no turn; CLI and the owner's browser; `verify-fixture`; lane C (group 15)
+- **Do:** Run every step of `.agents/skills/verify/recipes/embed-sessions.json` (01 to 05) with `M`
+  in place of `mend`, as written: the names `embed-change` and `embed-other` and the project
+  `verify-fixture` stay as they are. Steps 01 to 01d make the session the frame shows (two live
+  sessions in `embed-change` with the Services `web` and `docs`) and the session `embed-other` it
+  must not reach, which the recipe looks for first. `mend embed` takes the worktree name and no
+  `--project`. Then start the web recipe with
+  `web $E/acp.embed-frame/web .agents/skills/verify/recipes/embed-frame.mjs` (a path: a bare
+  `embed-frame` is not found). It serves its own parent pages on `127.0.0.1` from the run's machine,
+  mints with the browser's sign-in and frames each link; it waits 62 s for a link to expire. Its
+  `steps.log` reads `seen · …` for each step and ends `recipe ended`. Restore: `M stop <id8>` for
+  the two live sessions steps 01c and 01d started, then
+  `M worktrees rm embed-change --force --project verify-fixture` and
+  `M worktrees rm embed-other --force --project verify-fixture`, and read back that
+  `M worktrees --project verify-fixture --json` lists neither.
+- **See:** the framed page's header names `verify-fixture` and `mend/embed-change`; the Change tab
+  lists the change's files with **Land in Mend** and no **Land…**; the Preview tab names each
+  Service with its state word and, for a preview, **Open preview**; the parent heard
+  `mend:embed-ready` from `$WEB`'s origin; the second open reads "This link was already used or has
+  expired."; the tab reads "This view opens inside a tool" with no `/assets/` script loaded; the
+  second origin's frame never renders; the audit row reads `Opened … in bb at <parent origin>`.
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/embed/`, `apps/web/src/entry/embed-front.ts`,
