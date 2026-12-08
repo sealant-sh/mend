@@ -4,6 +4,7 @@ import {
   DiscardUnsavedRequest,
   EndBackgroundWorkRequest,
   LaunchRequest,
+  MoveSessionRequest,
   NewWorkbenchSession,
   PastedImageUpload,
   RenameShellRequest,
@@ -24,6 +25,7 @@ import {
   SessionId,
   SessionProcessId,
 } from "@mend/domain";
+import { ComputePlacementTarget } from "@mend/domain/workbench";
 import { TRPCError } from "@trpc/server";
 import { Schema } from "effect";
 
@@ -238,6 +240,28 @@ export const sessionsRouter = router({
     .input(input(Schema.Struct({ id: SessionId, request: ResumeRequest })))
     .mutation(({ ctx, input: i }) =>
       run(ctx, (api) => api.sessions.resume({ params: { id: i.id }, payload: i.request })),
+    ),
+  // Planned PC <-> server move (ADR 0030 §5.B, SLNT-1588).
+  move: procedure
+    .input(
+      input(
+        Schema.Struct({
+          id: SessionId,
+          targetPlacement: ComputePlacementTarget,
+          force: Schema.optionalKey(Schema.Boolean),
+        }),
+      ),
+    )
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) =>
+        api.sessions.move({
+          params: { id: i.id },
+          payload: new MoveSessionRequest({
+            targetPlacement: i.targetPlacement,
+            ...(i.force === undefined ? {} : { force: i.force }),
+          }),
+        }),
+      ),
     ),
   /**
    * Continue a session whose agent runs in a terminal as a conversation (SLNT-1235): the same

@@ -380,6 +380,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.workspace.replace_retiring",
     "replace retiring workspace",
   ],
+  "SessionMoves.move": ["mend.session.move", "move session between placements"],
   "HarnessLayoutSteps.resetSshUser": ["mend.workspace.reset_ssh_user", "reset workspace ssh user"],
   "SessionEngine.sweepRetirements": [
     "mend.workspace.sweep_retirements",

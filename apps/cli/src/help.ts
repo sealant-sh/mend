@@ -553,7 +553,36 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
       project("limit --all to one project"),
       { flag: "--services", text: "stop the session's Services instead of its agent" },
     ],
-    see: ["resume", "attach"],
+    see: ["resume", "attach", "move"],
+  },
+  {
+    name: "move",
+    aliases: ["session move"],
+    section: "sessions",
+    summary: "move a running session between a paired computer and the server",
+    synopsis: ["<session> --to server|<computer> [--runtime docker|host-vm] [--force] [--json]"],
+    description: [
+      "Saves a final capture on the current machine, stops its workspace, and resumes the same conversation on the server or on one of your paired computers.",
+      "If the target computer cannot start after the capture is saved, the session stops cleanly at that saved capture so you can resume it without losing work.",
+      "Also available as mend session move.",
+    ],
+    options: [
+      { flag: "--to <target>", text: 'destination: "server" or a paired computer name or id' },
+      {
+        flag: "--runtime <kind>",
+        text: 'runtime on the target computer: "docker" or "host-vm"',
+      },
+      { flag: "--force", text: "interrupt an active turn instead of refusing while a turn runs" },
+      { flag: "--json", text: "print the move result as JSON" },
+    ],
+    examples: [
+      { command: "mend move a1b2c3d4 --to server", text: "move a paired-PC session to the server" },
+      {
+        command: "mend move a1b2c3d4 --to yiannis-pc --runtime host-vm",
+        text: "move a server session onto your computer",
+      },
+    ],
+    see: ["node status", "stop", "resume", "attach"],
   },
   {
     name: "shell",

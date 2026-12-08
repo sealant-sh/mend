@@ -40,6 +40,7 @@ import {
   HarnessStateNotFoundError,
   PreviewUrls,
   SessionEngineLayer,
+  localAttachTicketsDisabledLayer,
   SessionRepository,
   WorkspaceGitHooks,
   WorkspaceHostUserNamespaces,
@@ -1100,7 +1101,10 @@ describe("SessionEngine", () => {
       Layer.provide(StoreConfig.layerFor(path.join(tmp, "store"))),
     );
     // One engine over the fake database, alone by construction.
-    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.layerUnshared)).pipe(
+    const engineLayer = SessionEngineLayer.pipe(
+      Layer.provide(EngineLease.layerUnshared),
+      Layer.provide(localAttachTicketsDisabledLayer),
+    ).pipe(
       Layer.provide(
         Layer.mergeAll(
           AccessPoliciesStandardLayer,

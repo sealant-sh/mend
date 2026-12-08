@@ -265,6 +265,7 @@ export class CaptureApis extends Context.Service<CaptureApis, CaptureApisShape>(
                 sealAnswers.set(session.worktreeId, notice);
               }),
             footprintBytes: yield* footprintFor(session.projectId),
+            uplinkPolicy: session.executorNodeId !== null ? "home-uplink" : "standard",
           });
           return yield* call(api);
         });

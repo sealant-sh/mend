@@ -879,6 +879,11 @@ const CASES: ReadonlyArray<AccessCase> = [
   session("project-read", "POST", "/workspace-retirement/replace", { seen: "f1" })(
     "sessions.replaceWorkspace",
   ),
+  // docs/adr/0030 §5.B (SLNT-1588): anyone who sees the session reaches the route; SessionMoves
+  // enforces session/worktree ownership (and single-owner personal node rules).
+  session("project-read", "POST", "/move", { targetPlacement: { kind: "server" } })(
+    "sessions.move",
+  ),
   session("steer", "POST", "/waiting/end", { kind: "task", id: "task-1" })(
     "sessions.endBackgroundWork",
   ),
@@ -1441,6 +1446,7 @@ const ADMITTED: Readonly<
     body: null,
   },
   "sessions.replaceWorkspace": { status: 500, calls: ["engine.replaceWorkspaceNow"] },
+  "sessions.move": { status: 500, calls: ["engine.move"] },
   "sessions.endBackgroundWork": { status: 500, calls: ["engine.endBackgroundWork"] },
   "sessions.listTurns": { status: 200, calls: ["conversation.listConversationTurns"] },
   "sessions.nativeHistory": { status: 200, calls: [], body: { observations: [], fork: null } },

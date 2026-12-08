@@ -571,6 +571,7 @@ const testLayer = (world: TestWorld) => {
       setSharedControl: () => Effect.die("not in test"),
       setLabel: () => Effect.die("not in test"),
       setLabelIfUnset: () => Effect.die("not in test"),
+      setRequestedPlacement: () => Effect.die("not in test"),
       remove: () => Effect.die("not in test"),
       requestRemoval: () => Effect.die("not in test"),
       listRemovalRequested: () => Effect.die("not in test"),

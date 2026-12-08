@@ -237,6 +237,7 @@ import {
   ForwardAdapter,
   ServiceHost,
   SessionEngineLayer,
+  localAttachTicketsDisabledLayer,
   ResourceRuntime,
   SealantPlatformByWorkspaceCreatorLayer,
   SessionRepositoryCapturedLayer,
@@ -3243,6 +3244,8 @@ export const sessionsLayer = (
           update(id, { label });
           return true;
         }),
+      setRequestedPlacement: (id, requestedPlacement) =>
+        Effect.sync(() => update(id, { requestedPlacement })),
       remove: (id) =>
         Effect.sync(() => {
           world.sessions.delete(id);
@@ -4792,7 +4795,10 @@ export const withPreparedEngineEffect = <B, A, E>(
           });
     const preferences = options.messageSettings ?? new Map<string, MessageSettings>();
     // One engine over the fake database, alone by construction.
-    const engineLayer = SessionEngineLayer.pipe(Layer.provide(EngineLease.layerUnshared)).pipe(
+    const engineLayer = SessionEngineLayer.pipe(
+      Layer.provide(EngineLease.layerUnshared),
+      Layer.provide(localAttachTicketsDisabledLayer),
+    ).pipe(
       Layer.provide(
         Layer.mock(RemovalFencesRepo, {
           admit: (sessionId) =>

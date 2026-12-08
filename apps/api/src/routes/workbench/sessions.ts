@@ -60,6 +60,7 @@ import {
   stopServiceStartsHandler,
   switchModeHandler,
 } from "./sessions/lifecycle.ts";
+import { moveHandler } from "./sessions/moves.ts";
 import {
   addServiceHandler,
   declarationsHandler,
@@ -235,7 +236,8 @@ export const SessionsHandlers = HttpApiBuilder.group(MendApi, "sessions", (handl
     .handle("resume", resumeHandler)
     .handle("launch", launchHandler)
     .handle("followUpPending", followUpPendingHandler)
-    .handle("followUpDeliver", followUpDeliverHandler),
+    .handle("followUpDeliver", followUpDeliverHandler)
+    .handle("move", moveHandler),
 ).pipe(
   Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "sessions">>(),
   Layer.satisfiesErrorType<never>(),

@@ -322,6 +322,7 @@ const READS: Readonly<Record<string, Reads>> = {
   "shared-workspace.ts confirmPlan": {
     pages: ["session share", "workspace replace", "org leave"],
   },
+  "session-move.ts parseMoveArgs": { pages: ["move"] },
   "uninstall.ts parseUninstallArgs": { pages: ["uninstall"] },
   "uninstall.ts dockerIn": CHILD,
   "uninstall.ts dockerProblemOn": CHILD,

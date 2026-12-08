@@ -45,6 +45,7 @@ import { useTRPC, useTRPCClient } from "#/lib/trpc";
 import { useMinute } from "#/lib/use-inbox";
 
 import { EnforcementList } from "../access-policy-parts.tsx";
+import { type MoveDialogState, MoveSessionDialog } from "../session/move-session-dialog.tsx";
 import { type SessionFacts, useSessionFacts } from "../session/session-facts.ts";
 import { SharedControlRow } from "../session/shared-control.tsx";
 
@@ -290,7 +291,14 @@ function WorkspaceGroup({
   readonly sessionsInWorkspace: number;
   readonly onShowSessions: () => void;
 }) {
+  const [moveDialog, setMoveDialog] = useState<MoveDialogState>({ open: false, target: null });
   const { session } = facts;
+  const canMove =
+    facts.detail.control.own && session.status === "running" && session.sealantWorkspaceId !== null;
+  const computeName =
+    session.executorNodeId === null
+      ? "Server"
+      : (session.executorNodeName ?? session.executorNodeId);
   const trpc = useTRPC();
   const now = useMinute();
   const landings = useQuery(trpc.landings.forSession.queryOptions({ id: session.id }));
@@ -350,6 +358,34 @@ function WorkspaceGroup({
             </>
           )}
         </Row>
+        <Row label="Compute">
+          <span className="flex flex-wrap items-baseline gap-x-2">
+            <span>{computeName}</span>
+            {session.executorNodeRuntime === null ? null : (
+              <Mono>{session.executorNodeRuntime}</Mono>
+            )}
+            {canMove ? (
+              <button
+                type="button"
+                className={linkClass}
+                onClick={() =>
+                  setMoveDialog({
+                    open: true,
+                    target: {
+                      sessionId: session.id,
+                      title: session.label ?? facts.worktreeName,
+                      currentNodeId: session.executorNodeId,
+                      currentNodeName: session.executorNodeName,
+                      currentRuntime: session.executorNodeRuntime,
+                    },
+                  })
+                }
+              >
+                {session.executorNodeId === null ? "Move to computer…" : "Move to server…"}
+              </button>
+            ) : null}
+          </span>
+        </Row>
         <Row label="Branch">
           <Mono>{session.branch}</Mono>
         </Row>
@@ -373,6 +409,10 @@ function WorkspaceGroup({
           )}
         </Row>
       </dl>
+      <MoveSessionDialog
+        state={moveDialog}
+        onOpenChange={(next) => setMoveDialog((current) => ({ ...current, open: next }))}
+      />
     </Group>
   );
 }

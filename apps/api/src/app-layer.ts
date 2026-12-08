@@ -664,8 +664,18 @@ const EngineLeaseLayer = EngineLease.layer.pipe(
     }),
   ),
 );
+const LocalAttachTicketsLayer = LocalAttachTickets.layer.pipe(
+  Layer.provide(
+    Layer.succeed(LocalAttachTicketsPolicy, {
+      enabled: true,
+      ticketTtlMs: DEFAULT_LOCAL_TICKET_TTL_MS,
+      sshLeaseTtlMs: DEFAULT_LOCAL_SSH_LEASE_TTL_MS,
+    }),
+  ),
+);
 const SessionEngineLayer = SessionEngineBaseLayer.pipe(
   Layer.provide(EngineLeaseLayer),
+  Layer.provide(LocalAttachTicketsLayer),
   // docs/adr/0002, "Stop drains, then terminates": MEND_CAPTURE_DRAIN_STALL_SECONDS,
   // MEND_EXECUTOR_MAX_SECONDS and the planning margins.
   Layer.provide(CaptureDrainPolicy.layer),
@@ -1369,15 +1379,7 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
     ),
     TerminalProjects.layer,
     // Single-use loopback attach tickets for paired-PC sessions (ADR 0030 §7, A27 explicit opt-in).
-    LocalAttachTickets.layer.pipe(
-      Layer.provide(
-        Layer.succeed(LocalAttachTicketsPolicy, {
-          enabled: true,
-          ticketTtlMs: DEFAULT_LOCAL_TICKET_TTL_MS,
-          sshLeaseTtlMs: DEFAULT_LOCAL_SSH_LEASE_TTL_MS,
-        }),
-      ),
-    ),
+    LocalAttachTicketsLayer,
     // The routes read a project's local worktrees as its previews do, from one service.
     ProjectLocalWorktrees.layer,
     ProjectPreviews.layer.pipe(Layer.provide(ProjectLocalWorktrees.layer)),

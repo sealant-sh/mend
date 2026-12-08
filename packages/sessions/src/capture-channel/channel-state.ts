@@ -22,6 +22,7 @@ export const sumOf = (ledger: ReadonlyMap<string, number>): number => {
  */
 export interface ChannelState {
   readonly urlLog: Map<string, Array<number>>;
+  readonly homeUplinkBytesLog: Map<string, Array<{ readonly at: number; readonly bytes: number }>>;
   readonly unexplainedChecks: Map<string, { readonly detail: string; readonly count: number }>;
   readonly minted: Map<string, Set<string>>;
   readonly readsPresent: ReadonlyMap<string, boolean>;
@@ -42,6 +43,11 @@ export const makeChannelState = (
    * executor of the session (e2e run 5).
    */
   const urlLog = new Map<string, Array<number>>();
+  /** Per-launch rolling non-final uploaded bytes on paired-node home uplinks (ADR 0030 §5.A). */
+  const homeUplinkBytesLog = new Map<
+    string,
+    Array<{ readonly at: number; readonly bytes: number }>
+  >();
   /**
    * Per capture row: the words of the latest check that ended with git exiting on its own in
    * words nothing here explains (`GitVerification.unexplained`), and how many checks in a row
@@ -122,6 +128,7 @@ export const makeChannelState = (
   };
   return {
     urlLog,
+    homeUplinkBytesLog,
     unexplainedChecks,
     minted,
     readsPresent,

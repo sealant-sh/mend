@@ -98,12 +98,14 @@ import { SessionCreateActions } from "./engine/actions/session-create-actions.ts
 import { TerminalActions } from "./engine/actions/terminal-actions.ts";
 import { HandOvers } from "./engine/launches/hand-over.ts";
 import { SocketApis } from "./engine/launches/socket-api.ts";
+import { SessionMoves } from "./engine/moves/index.ts";
 import { type ComputePlacement } from "./engine/placement/index.ts";
 import { RecoveryBootLayer } from "./engine/recovery/boot.ts";
 import { SessionScopeRegistry } from "./engine/session-scope-registry.ts";
 import { type ForwardAdapter } from "./forward.ts";
 import { type HarnessLayoutConfig } from "./harness-layout-steps.ts";
 import { type WorkspaceHostUserNamespaces } from "./host-user-namespaces.ts";
+import { type LocalAttachTickets } from "./local-attach-tickets.ts";
 import { type ProtocolHost } from "./protocol-host.ts";
 import type { ProtocolTurns } from "./protocol-host/turns.ts";
 import { type ResourceRuntime } from "./resources/runtime.ts";
@@ -200,7 +202,8 @@ type SessionEngineRequirements =
   | NetworkConfig
   | MessageSettingsRepo
   | AuditEventsRepo
-  | ComputePlacement;
+  | ComputePlacement
+  | LocalAttachTickets;
 
 /**
  * The engine services the API, the jobs and the tests yield: the verbs a person calls, each run as
@@ -213,7 +216,8 @@ export type SessionEngineServices =
   | ChangeActions
   | TerminalActions
   | ServiceActions
-  | MaintenanceActions;
+  | MaintenanceActions
+  | SessionMoves;
 
 /**
  * The engine's action services, each built once, with the services that bind the launches'
@@ -227,6 +231,7 @@ const SessionEngineServicesLayer = Layer.mergeAll(
   TerminalActions.layer,
   ServiceActions.layer,
   MaintenanceActions.layer,
+  SessionMoves.layer,
   HandOvers.layer,
   SocketApis.layer,
   RecoveryBootLayer,

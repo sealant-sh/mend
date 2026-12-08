@@ -11,6 +11,7 @@ import {
   ClockIcon,
   EyeIcon,
   HandIcon,
+  LaptopIcon,
   LockIcon,
   MessageSquareIcon,
   ToggleLeftIcon,
@@ -51,6 +52,7 @@ import { type TrpcClient, useTRPC, useTRPCClient } from "#/lib/trpc";
 import { useSecond } from "#/lib/use-second";
 
 import { Overlay } from "../projects/overlay.tsx";
+import { type MoveDialogState, MoveSessionDialog } from "./move-session-dialog.tsx";
 import type { SessionFacts } from "./session-facts.ts";
 
 /**
@@ -319,10 +321,62 @@ const useSharedControlSteps = (facts: SessionFacts) => {
  */
 export function SharedControlBands({ facts }: { readonly facts: SessionFacts }) {
   const steps = useSharedControlSteps(facts);
-  if (steps.bands === null) return null;
+  const phone = usePhone();
+  const [moveDialog, setMoveDialog] = useState<MoveDialogState>({ open: false, target: null });
+  const { session } = facts;
+  const onPairedComputer = session.status === "running" && session.executorNodeId !== null;
+  const nodeName = session.executorNodeName ?? session.executorNodeId ?? "a paired computer";
+  const isOwner = session.ownerUserId === facts.viewerId;
+  const ownerMovePrompt =
+    onPairedComputer && isOwner && (steps.bands ?? []).some((band) => band.key.startsWith("ask:"));
+  const teammateOnPersonalPc = onPairedComputer && !isOwner;
+  if (steps.bands === null && !teammateOnPersonalPc) return null;
   return (
     <>
-      {steps.bands.map((band) => (
+      {teammateOnPersonalPc ? (
+        <Banner
+          icon={<LaptopIcon className="text-info!" />}
+          title={`Runs on ${nodeName}`}
+          layout={phone ? "stacked" : "inline"}
+          data-band="paired-computer-owner-only"
+        >
+          Only the owner can steer a session on their computer. Ask them to move it to the server
+          first.
+        </Banner>
+      ) : null}
+      {ownerMovePrompt ? (
+        <Banner
+          icon={<LaptopIcon className="text-info!" />}
+          title={`Runs on ${nodeName}`}
+          layout={phone ? "stacked" : "inline"}
+          data-band="paired-computer-move-to-server"
+          actions={
+            <Button
+              type="button"
+              size={phone ? "touch" : "sm"}
+              variant="outline"
+              onClick={() =>
+                setMoveDialog({
+                  open: true,
+                  target: {
+                    sessionId: session.id,
+                    title: session.label ?? facts.worktreeName,
+                    currentNodeId: session.executorNodeId,
+                    currentNodeName: session.executorNodeName,
+                    currentRuntime: session.executorNodeRuntime,
+                    preferredKind: "server",
+                  },
+                })
+              }
+            >
+              Move to server…
+            </Button>
+          }
+        >
+          Move this session to the server before sharing control with another member.
+        </Banner>
+      ) : null}
+      {(steps.bands ?? []).map((band) => (
         <SharedBand
           key={band.key}
           band={band}
@@ -332,6 +386,10 @@ export function SharedControlBands({ facts }: { readonly facts: SessionFacts }) 
         />
       ))}
       {steps.overlay}
+      <MoveSessionDialog
+        state={moveDialog}
+        onOpenChange={(next) => setMoveDialog((current) => ({ ...current, open: next }))}
+      />
     </>
   );
 }
@@ -344,8 +402,11 @@ export function SharedControlBands({ facts }: { readonly facts: SessionFacts }) 
 export function SharedControlRow({ facts }: { readonly facts: SessionFacts }) {
   const steps = useSharedControlSteps(facts);
   const phone = usePhone();
+  const [moveDialog, setMoveDialog] = useState<MoveDialogState>({ open: false, target: null });
   const { session, detail } = facts;
   const owner = session.ownerUserId === facts.viewerId;
+  const onPairedComputer = session.status === "running" && session.executorNodeId !== null;
+  const nodeName = session.executorNodeName ?? session.executorNodeId ?? "a paired computer";
   const line = controlRow(session, detail.control, { id: facts.viewerId, nameOf: facts.nameOf });
   return (
     <>
@@ -354,6 +415,32 @@ export function SharedControlRow({ facts }: { readonly facts: SessionFacts }) {
           ? sharedControlWords(session, facts.viewerId, facts.nameOf)
           : line.line}
       </p>
+      {onPairedComputer && owner ? (
+        <p className="flex flex-wrap items-baseline gap-x-2 text-meta text-muted-foreground">
+          <span>Runs on {nodeName}. Move to the server to share control.</span>
+          <Button
+            type="button"
+            variant="link"
+            size={phone ? "touch" : "sm"}
+            className="font-medium"
+            onClick={() =>
+              setMoveDialog({
+                open: true,
+                target: {
+                  sessionId: session.id,
+                  title: session.label ?? facts.worktreeName,
+                  currentNodeId: session.executorNodeId,
+                  currentNodeName: session.executorNodeName,
+                  currentRuntime: session.executorNodeRuntime,
+                  preferredKind: "server",
+                },
+              })
+            }
+          >
+            Move to server…
+          </Button>
+        </p>
+      ) : null}
       {(steps.bands ?? [])
         .filter((band) => band.buttons.length > 0)
         .map((band) => (
@@ -390,6 +477,10 @@ export function SharedControlRow({ facts }: { readonly facts: SessionFacts }) {
         </p>
       ) : null}
       {steps.overlay}
+      <MoveSessionDialog
+        state={moveDialog}
+        onOpenChange={(next) => setMoveDialog((current) => ({ ...current, open: next }))}
+      />
     </>
   );
 }

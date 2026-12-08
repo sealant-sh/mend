@@ -10,6 +10,12 @@ import type { Duplex } from "node:stream";
 
 import { Effect, Redacted, Schema, type Scope } from "effect";
 
+import {
+  BULK_CACHE_CONTAINER_PATH,
+  BULK_CACHE_DEFAULT_ENV,
+  ensureBulkCacheDir,
+  removeBulkCacheDir,
+} from "./bulk-cache.ts";
 import { resolveScopedNodeStateDir } from "./config.ts";
 import {
   type ControlClientTls,
@@ -2399,6 +2405,21 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       );
     }
 
+    // Local per-PC bulk/dependency cache (ADR 0030 §5.A, SLNT-1588): mounted outside
+    // `/workspace/repo` so package caches persist locally across PC launches/moves without
+    // saturating home uplinks. Emitted before caller/platform env so explicit overrides win.
+    if (sourceKind === "capture") {
+      try {
+        const bulkCacheDir = ensureBulkCacheDir(nodeStateRoot);
+        dockerArgs.push("-v", `${bulkCacheDir}:${BULK_CACHE_CONTAINER_PATH}`);
+        for (const [k, v] of Object.entries(BULK_CACHE_DEFAULT_ENV)) {
+          dockerArgs.push("-e", `${k}=${v}`);
+        }
+      } catch {
+        // Best-effort: workspace still launches if local cache dir cannot be prepared.
+      }
+    }
+
     // Caller userEnv FIRST so platform-owned env emitted later always wins.
     for (const [k, v] of Object.entries(asStringRecord(runtimeCfg["userEnv"]))) {
       dockerArgs.push("-e", `${k}=${v}`);
@@ -3495,6 +3516,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       errors.push(...tunnelErrors);
 
       yield* Effect.sync(() => {
+        removeBulkCacheDir(nodeStateRoot);
         // Sweep ONLY this pairing's scoped state directory (and tmp socket root if different) so
         // revocation leaves zero secret or TLS material on disk without touching sibling pairings.
         // Validate every root (non-symlink, owned by current UID, mode 0700) before deleting;

@@ -63,6 +63,7 @@ import { Tile } from "../workspace/tile.tsx";
 import { chipAt, type DropTarget, useTabDrag } from "../workspace/use-tab-drag.ts";
 import { workspaceView, type ViewPlace } from "../workspace/views.tsx";
 import { WorkspaceHeader } from "../workspace/workspace-header.tsx";
+import { type MoveDialogState, MoveSessionDialog } from "./move-session-dialog.tsx";
 import { NewSessionTab } from "./new-session-tab.tsx";
 import {
   PhoneSessionActions,
@@ -248,6 +249,7 @@ function SessionSheet({
   const rowOf = (sessionId: string): InboxRow | null =>
     inboxAll.find((row) => row.session.id === sessionId) ?? null;
   const [stopDialog, setStopDialog] = useState<StopDialogState>({ open: false, target: null });
+  const [moveDialog, setMoveDialog] = useState<MoveDialogState>({ open: false, target: null });
   const [renameDialog, setRenameDialog] = useState<RenameDialogState>({ open: false, row: null });
   const [deleteDialog, setDeleteDialog] = useState<DeleteDialogState>({
     open: false,
@@ -258,6 +260,7 @@ function SessionSheet({
     rowOf,
     viewerId: facts.viewerId,
     onRename: (row) => setRenameDialog({ open: true, row }),
+    onMove: (target) => setMoveDialog({ open: true, target }),
     onStop: (target) => setStopDialog({ open: true, target }),
     onDelete: (target) => setDeleteDialog({ open: true, target }),
   };
@@ -606,6 +609,10 @@ function SessionSheet({
         state={stopDialog}
         viewerId={facts.viewerId}
         onOpenChange={(next) => setStopDialog((current) => ({ ...current, open: next }))}
+      />
+      <MoveSessionDialog
+        state={moveDialog}
+        onOpenChange={(next) => setMoveDialog((current) => ({ ...current, open: next }))}
       />
       <DeleteSessionDialog
         state={deleteDialog}

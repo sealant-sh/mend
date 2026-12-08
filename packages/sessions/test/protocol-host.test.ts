@@ -616,6 +616,7 @@ const sessionsLayer = Layer.mergeAll(
     setSharedControl: () => Effect.die("not in test"),
     setLabel: () => Effect.void,
     setLabelIfUnset: () => Effect.succeed(false),
+    setRequestedPlacement: () => Effect.void,
     remove: () => Effect.die("not in test"),
     requestRemoval: () => Effect.void,
     listRemovalRequested: () => Effect.succeed([]),

@@ -9,6 +9,8 @@ import {
   Timestamp,
 } from "@mend/domain";
 import {
+  ComputeNodeRuntime,
+  ComputePlacementTarget,
   HistoryAdmissionRefusedError,
   PullRequestState,
   WorktreeGitRefused,
@@ -171,6 +173,65 @@ export class HarnessLayoutRefused extends Schema.TaggedError<HarnessLayoutRefuse
     message: Schema.String,
   },
   { httpApiStatus: 403 },
+) {}
+
+/**
+ * Request body for `POST /sessions/:id/move` (ADR 0030 §5.B, SLNT-1588): drain the session's
+ * current workspace with a final sealed capture and resume it on `targetPlacement`.
+ */
+export class MoveSessionRequest extends Schema.Class<MoveSessionRequest>("MoveSessionRequest")({
+  targetPlacement: ComputePlacementTarget,
+  /** Interrupt an active turn instead of refusing while a turn is running. */
+  force: Schema.optionalKey(Schema.Boolean),
+}) {}
+
+/** Observed placement summary before or after a planned session move. */
+export const MoveSessionPlacementView = Schema.Union([
+  Schema.Struct({ kind: Schema.Literal("server") }),
+  Schema.Struct({
+    kind: Schema.Literal("node"),
+    nodeId: Schema.String,
+    nodeName: Schema.NullOr(Schema.String),
+    runtime: Schema.NullOr(ComputeNodeRuntime),
+  }),
+]);
+export type MoveSessionPlacementView = typeof MoveSessionPlacementView.Type;
+
+export const SessionMoveOutcome = Schema.Literals(["moved", "already-there", "stopped-saved"]);
+export type SessionMoveOutcome = typeof SessionMoveOutcome.Type;
+
+export const SessionMoveRefusalReason = Schema.Literals([
+  "not-owner",
+  "capture-disabled",
+  "not-running",
+  "turn-in-progress",
+  "already-moving",
+  "target-unavailable",
+  "shared-worktree-personal-node",
+  "drain-failed",
+]);
+export type SessionMoveRefusalReason = typeof SessionMoveRefusalReason.Type;
+
+/** Response for `POST /sessions/:id/move`. */
+export class MoveSessionResponse extends Schema.Class<MoveSessionResponse>("MoveSessionResponse")({
+  session: Session,
+  outcome: SessionMoveOutcome,
+  fromPlacement: MoveSessionPlacementView,
+  toPlacement: MoveSessionPlacementView,
+  savedCaptureN: Schema.NullOr(Schema.Int),
+  epoch: Schema.NullOr(Schema.Int),
+  message: Schema.String,
+}) {}
+
+/** A planned session move refused (409), naming why nothing was lost. */
+export class SessionMoveRefused extends Schema.TaggedError<SessionMoveRefused>()(
+  "SessionMoveRefused",
+  {
+    sessionId: SessionId,
+    reason: SessionMoveRefusalReason,
+    message: Schema.String,
+  },
+  { httpApiStatus: 409 },
 ) {}
 
 export class SendSessionMessageRequest extends Schema.Class<SendSessionMessageRequest>(
@@ -792,6 +853,17 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       params: { id: SessionId },
       payload: ReplaceWorkspaceRequest,
       error: [NotFound, WorkspaceReplaceRefused, RemovalInProgress],
+    }),
+  )
+  .add(
+    // Planned PC <-> server move (ADR 0030 §5.B, SLNT-1588): drain with a final sealed capture,
+    // revoke outgoing local attach tickets, release the source lease, and resume on the target
+    // placement under epoch E + 1.
+    HttpApiEndpoint.post("move", "/sessions/:id/move", {
+      params: { id: SessionId },
+      payload: MoveSessionRequest,
+      success: MoveSessionResponse,
+      error: [NotFound, SessionMoveRefused, RemovalInProgress],
     }),
   )
   .add(
