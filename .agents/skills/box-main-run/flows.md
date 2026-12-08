@@ -131,7 +131,8 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 2. `doctor.checklist`, `cli.version`, `exposure.read`, `operator.read`, `organization.read-invite`,
    `provider-accounts.read`, `models.list-picker`
 3. `start-session.boat-turn`, `review-change.web-review`, `now-and-sessions.web-now`,
-   `attach-resume.boat-stop-resume`, `send-review-back.deliver`, `start-session.go-back`
+   `attach-resume.boat-stop-resume`, `send-review-back.deliver`, `start-session.go-back`, then
+   `attach-resume.message-resumes` last: it resumes boat-stop-resume's session and stops it again
 4. `start-session.boat-run`, `tui.dashboard`, `start-session.composer`, `start-session.web-write`,
    `start-session.restart-idle-conversation`, `start-session.web-answer`,
    `review-change.web-comments`, `land-change.panel-read`, `pull-change.boat-run`,
@@ -2826,6 +2827,29 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 - **Sample:** yes
 - **Areas:** `packages/sessions/`, `apps/web/src/routes/_inbox.sessions.$sessionId.tsx`,
   `apps/web/src/components/session/stopped-banner.tsx`, `apps/api/src/`
+
+### attach-resume.message-resumes
+
+- **Map:** attach-resume.md `resume-web`; start-session.md `session-page`
+- **Needs:** Boat; real turn (codex); web; `attach-resume.boat-stop-resume` (its session, stopped
+  again at its end)
+- **Do:** Open that session's page `/sessions/<id>`; its composer reads
+  `Sending resumes the session.`. Send `Reply with the single word resumed and change nothing.` from
+  the composer (`Message Codex`), note how long the message takes to show a line under it, and wait
+  for the turn with `M wait <id> --turn --timeout 10m`. Then `M stop <id8>`, leaving the session as
+  the flows after it read it.
+- **See:** the message shows at once and, within seconds and before the workspace is up, the line
+  under it reads `Waits for Codex to start.` while the session reads Starting; the session runs
+  again, Codex answers `resumed`, the message shows once with nothing under it, and the tab reads
+  `Replied`. Broken (SLNT-1666): the message sits on `Resuming the session…` until the workspace is
+  up, and a workspace slower than five minutes turns it into
+  `Mend didn't confirm this message arrived…` while the session goes on starting.
+- **Mode:** `agent`
+- **Box-only:** `boat`, `real-agent-turn`
+- **Areas:** `apps/api/src/routes/workbench/sessions/shared.ts`,
+  `packages/sessions/src/engine/conversations/conversation-messages.ts`,
+  `packages/sessions/src/engine/launches/protocol-launch.ts`,
+  `apps/web/src/components/session/conversation-tile.tsx`
 
 ### attach-resume.attach-detach
 
