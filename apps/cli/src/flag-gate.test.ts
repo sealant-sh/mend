@@ -91,6 +91,8 @@ describe("flagRefusal", () => {
     [["workspace", "replace", "3f2a", "-y"]],
     [["workspace", "-y", "replace", "3f2a"]],
     [["workspace", "--yes", "replace", "3f2a"]],
+    [["move", "3f2a", "--to", "server", "--json"]],
+    [["session", "move", "3f2a", "--to", "yiannis-pc", "--runtime", "docker", "--force", "--json"]],
     [["secrets", "add", ".npmrc", "--from", "-"]],
     [[]],
     [["-v"]],
