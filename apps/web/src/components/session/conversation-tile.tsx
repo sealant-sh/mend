@@ -66,6 +66,21 @@ const startFailed = (facts: SessionFacts): boolean =>
   facts.session.status === "failed" && facts.detail.currentAgent === null;
 
 /**
+ * Why the session couldn't start, in Mend's words. A reason over several lines (sealant's exit code
+ * and the last lines of the workspace's log, SLNT-1666) keeps its lines, in a box of its own that
+ * scrolls past a few of them so the banner never fills a phone's screen.
+ */
+function StartFailure({ facts }: { readonly facts: SessionFacts }) {
+  const reason = facts.session.summary ?? `${facts.agent} didn't start.`;
+  if (!reason.includes("\n")) return reason;
+  return (
+    <span className="mt-1 block max-h-40 overflow-y-auto break-words whitespace-pre-wrap">
+      {reason}
+    </span>
+  );
+}
+
+/**
  * What Mend says about the session before its conversation, each line only when there is
  * something to say: the session's own summary (a secret file it didn't write, a source left out),
  * what the launch sent of its owner's dotfiles, and the memory from before 0.36 nobody was
@@ -542,7 +557,7 @@ export function ConversationTile({
     <div className="flex min-h-0 flex-1 flex-col">
       {failedStart ? (
         <Banner tone="error" title="The session couldn't start." className="max-lg:hidden">
-          {facts.session.summary ?? `${facts.agent} didn't start.`}
+          <StartFailure facts={facts} />
         </Banner>
       ) : null}
       {failedStart ? (
@@ -552,7 +567,7 @@ export function ConversationTile({
           title="The session couldn't start."
           className="lg:hidden"
         >
-          {facts.session.summary ?? `${facts.agent} didn't start.`}
+          <StartFailure facts={facts} />
         </Banner>
       ) : null}
       <LoginBand facts={facts} />
