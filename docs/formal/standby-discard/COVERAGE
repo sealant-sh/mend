@@ -542,7 +542,10 @@
 # outgoing workspace's process exit cannot settle or drain a newly starting replacement workspace.
 # No hot-pool, claim, retire, discard, or standby statement or order changed, so no action changes.
 # Full tlx run at 011da90863: every row as expected (`code` 129,386,795 states, 231 s on four workers).
-sync 011da9086395581c737bcae0128b80fde3201079
+# 1b4943e9aa is the rebased SLNT-1588 M3.1 branch on main at aa0d61a3c (covered files byte-for-byte
+# identical to 011da90863, which passed the full tlx check: `code` 129,386,795 states, 231 s on
+# four workers, every row as expected).
+sync 1b4943e9aac695fe407f71d75a3e9a05d667b7bd
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
