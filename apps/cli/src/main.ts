@@ -239,6 +239,7 @@ import {
   serverEvents,
   type ServiceTunnels,
 } from "./service-tunnels.ts";
+import { moveCommand } from "./session-move.ts";
 import { settingsCommand } from "./settings.ts";
 import { offerSetupSession, parseSetupSessionArgs } from "./setup-session.ts";
 import {
@@ -7176,6 +7177,8 @@ const main = async () => {
       return withAgentShare(config, () => attach(config, rest));
     case "stop":
       return stopCommand(config, rest);
+    case "move":
+      return moveCommand(boundApi(config), rest, { spin: withSpinner });
     case "shell":
       return withAgentShare(config, () => shellCommand(config, rest));
     case "service":
@@ -7267,6 +7270,9 @@ const main = async () => {
       );
     case "session":
       if (rest[0] === "share") return sessionShareCommand(boundApi(config), rest.slice(1));
+      if (rest[0] === "move") {
+        return moveCommand(boundApi(config), rest.slice(1), { spin: withSpinner });
+      }
       return fail(`unknown session command "${rest[0] ?? ""}" · mend help session share`);
     case "workspace":
       return workspaceCommand(

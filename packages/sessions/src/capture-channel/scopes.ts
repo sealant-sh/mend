@@ -69,6 +69,15 @@ export const planBlockedWords = (n: number): string =>
  */
 export const UNEXPLAINED_CHECKS_BOUND = 5;
 
+/**
+ * Capture uplink policy for a launch (ADR 0030 §5.A, SLNT-1588):
+ * - `"standard"`: server compute with datacenter-class bandwidth.
+ * - `"home-uplink"`: paired personal computer over a residential uplink; keeps `small` captures
+ *   and `final`/drain flushes on the unthrottled fast lane while pacing sustained non-final `bulk`
+ *   batches and using 5 MiB multipart parts so Wi-Fi blips retry less and `small` preempts faster.
+ */
+export type CaptureUplinkPolicy = "standard" | "home-uplink";
+
 export interface CaptureScope {
   readonly worktreeId: WorktreeId;
   readonly projectId: ProjectId;
@@ -90,6 +99,8 @@ export interface CaptureScope {
   readonly launchId?: string;
   /** The project's compressed footprint in bytes (its base git packs); 0 = unknown, floor applies. */
   readonly footprintBytes: number;
+  /** Uplink pacing profile (`"home-uplink"` on paired PCs, `"standard"` on server compute). */
+  readonly uplinkPolicy?: CaptureUplinkPolicy;
   /**
    * Told what a plan did instead of restoring the head, or that it could not plan yet (review
    * 2026-09-28 (13) #1): the engine says it in the session's summary. Absent: logged only.

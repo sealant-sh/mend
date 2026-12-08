@@ -1,6 +1,6 @@
 import { PgClient } from "@effect/sql-pg";
 import { SessionId } from "@mend/domain";
-import { Session } from "@mend/domain/workbench";
+import { type ComputePlacementTarget, Session } from "@mend/domain/workbench";
 import { and, asc, eq, isNotNull, isNull, sql } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
@@ -33,6 +33,11 @@ export interface SessionsRepoShape {
     id: SessionId,
     enabledByUserId: string | null,
   ) => Effect.Effect<Session, SessionNotFoundError>;
+  /** Update the session's explicit compute placement preference (`server` or a paired node). */
+  readonly setRequestedPlacement: (
+    id: SessionId,
+    requestedPlacement: ComputePlacementTarget | null,
+  ) => Effect.Effect<void>;
   /** Hard delete — comments, checkpoints, follow-ups, change and tour cascade. */
   readonly remove: (id: SessionId) => Effect.Effect<void>;
   /** Removal asked while the workspace was up; the sweep removes the row once it has gone. */
@@ -161,6 +166,17 @@ export class SessionsRepo extends Context.Service<SessionsRepo, SessionsRepoShap
         yield* notify(id);
         return true;
       });
+      const setRequestedPlacement = Effect.fnUntraced(function* (
+        id: SessionId,
+        requestedPlacement: ComputePlacementTarget | null,
+      ) {
+        yield* db
+          .update(agentSessions)
+          .set({ requestedPlacement, updatedAt: yield* DateTime.nowAsDate })
+          .where(eq(agentSessions.id, id))
+          .pipe(Effect.orDie);
+        yield* notify(id);
+      });
       const remove = Effect.fnUntraced(function* (id: SessionId) {
         return yield* pg
           .withTransaction(
@@ -209,6 +225,7 @@ export class SessionsRepo extends Context.Service<SessionsRepo, SessionsRepoShap
         setLabel,
         setLabelIfUnset,
         setSharedControl,
+        setRequestedPlacement,
         remove,
         requestRemoval,
         listRemovalRequested,

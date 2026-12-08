@@ -21,11 +21,13 @@ import {
   FolderIcon,
   GitBranchIcon,
   GitPullRequestIcon,
+  LaptopIcon,
   LinkIcon,
   Maximize2Icon,
   MessageSquareIcon,
   PencilIcon,
   Rows2Icon,
+  ServerIcon,
   SquareIcon,
   SquarePenIcon,
   Trash2Icon,
@@ -36,6 +38,7 @@ import { Fragment, useState } from "react";
 
 import { agentIsLive, type SessionDetailDto } from "#/lib/api";
 import { copyTextChecked } from "#/lib/clipboard";
+import { activeComputeNodes } from "#/lib/compute-placement";
 import { activity, age, type InboxRow } from "#/lib/inbox";
 import { acceptStop, beginStop, type StopKeys, undoStop } from "#/lib/pending-stops";
 import { usePhone } from "#/lib/phone";
@@ -70,6 +73,7 @@ import {
   PhoneRowActions,
 } from "../row-actions.tsx";
 import { SheetItem } from "../sheet-item.tsx";
+import type { MoveTarget } from "./move-session-dialog.tsx";
 import { useTurnOffItems } from "./shared-control.tsx";
 
 /**
@@ -128,6 +132,7 @@ export interface SessionMenuContext {
   readonly rowOf: (sessionId: string) => InboxRow | null;
   readonly viewerId: string;
   readonly onRename: (row: InboxRow) => void;
+  readonly onMove: (target: MoveTarget) => void;
   readonly onStop: (target: StopTarget) => void;
   readonly onDelete: (target: DeleteTarget) => void;
 }
@@ -150,6 +155,18 @@ const useMenuFacts = (sessionId: string, context: SessionMenuContext) => {
   const trpc = useTRPC();
   const read = useQuery(sessionDetailQuery(trpc, sessionId));
   const detail = read.isPending || read.isError ? null : read.data;
+  const isOwnerRunningOnServer =
+    detail !== null &&
+    detail.control.own &&
+    detail.session.status === "running" &&
+    detail.session.sealantWorkspaceId !== null &&
+    detail.session.executorNodeId === null;
+  const nodesRead = useQuery({
+    ...trpc.nodes.list.queryOptions(),
+    enabled: isOwnerRunningOnServer,
+  });
+  const hasPairedComputers =
+    !nodesRead.isPending && !nodesRead.isError && activeComputeNodes(nodesRead.data).length > 0;
   const row = context.rowOf(sessionId);
   const status = detail?.session.status ?? row?.session.status ?? null;
   return {
@@ -163,6 +180,22 @@ const useMenuFacts = (sessionId: string, context: SessionMenuContext) => {
         : row === null
           ? STATUS_WORDS[status]
           : `${STATUS_WORDS[status]} · ${age(new Date(activity(row)), new Date())}`,
+    // Offered to the owner while the session is running (`POST /sessions/:id/move`, SLNT-1588).
+    // Hidden on server sessions when 0 computers are paired (matching the composer).
+    move:
+      detail !== null &&
+      detail.control.own &&
+      detail.session.status === "running" &&
+      detail.session.sealantWorkspaceId !== null &&
+      (detail.session.executorNodeId !== null || hasPairedComputers)
+        ? ({
+            sessionId: detail.session.id,
+            title: sessionTitleOf(row, detail.session.label),
+            currentNodeId: detail.session.executorNodeId,
+            currentNodeName: detail.session.executorNodeName,
+            currentRuntime: detail.session.executorNodeRuntime,
+          } satisfies MoveTarget)
+        : null,
     // Offered once the detail says the agent runs and the viewer may stop it.
     stop:
       detail !== null &&
@@ -243,7 +276,7 @@ function SessionMenuItems({
   const { Group, Label, Item, Separator, Shortcut } = parts;
   const handlers = useRowActions();
   const facts = useMenuFacts(sessionId, context);
-  const { row, actions, stop, remove } = facts;
+  const { row, actions, move, stop, remove } = facts;
   const turnOff = useTurnOffItems(sessionId);
   const continueAsConversation = useContinueAsConversation();
   const tiles = [
@@ -310,6 +343,15 @@ function SessionMenuItems({
           </Item>
         </>
       ) : null}
+      {move === null ? null : (
+        <>
+          <Separator />
+          <Item onClick={() => context.onMove(move)}>
+            {move.currentNodeId === null ? <LaptopIcon aria-hidden /> : <ServerIcon aria-hidden />}
+            {move.currentNodeId === null ? "Move to computer…" : "Move to server…"}
+          </Item>
+        </>
+      )}
       {turnOff.length === 0 ? null : (
         <>
           <Separator />
@@ -500,7 +542,7 @@ export function PhoneSessionActions({
 }) {
   const handlers = useRowActions();
   const facts = useMenuFacts(sessionId, context);
-  const { stop, remove } = facts;
+  const { move, stop, remove } = facts;
   const turnOff = useTurnOffItems(sessionId);
   // A session the inbox doesn't list has no row to act on; its workspace's actions are on the
   // desktop's header until it does.
@@ -538,6 +580,20 @@ export function PhoneSessionActions({
           <SheetItem icon={<GitPullRequestIcon aria-hidden />} onClick={workspace.onLand}>
             Land…
           </SheetItem>
+          {move === null ? null : (
+            <SheetItem
+              icon={
+                move.currentNodeId === null ? (
+                  <LaptopIcon aria-hidden />
+                ) : (
+                  <ServerIcon aria-hidden />
+                )
+              }
+              onClick={() => context.onMove(move)}
+            >
+              {move.currentNodeId === null ? "Move to computer…" : "Move to server…"}
+            </SheetItem>
+          )}
           {stop === null ? null : (
             <>
               <hr className="my-1 border-border" />

@@ -130,6 +130,25 @@ export const MULTIPART_MAX_PARTS = 10_000;
 export const BOUND_SINGLE_PUT_MAX_BYTES = 5 * 1024 * 1024 * 1024;
 
 const S3_MIN_PART_BYTES = 5 * 1024 * 1024;
+/** Home-uplink multipart part size for paired nodes (5 MiB S3 floor for fast Wi-Fi retries). */
+export const HOME_UPLINK_PART_SIZE_BYTES = S3_MIN_PART_BYTES;
+/** Rolling 60 s fast-lane byte allowance for paired-node `small` captures (0 ms pacing). */
+export const HOME_UPLINK_SMALL_FAST_LANE_BYTES = 8 * 1024 * 1024;
+/** Target sustained pacing rate for non-final `bulk` batches past the fast lane on paired nodes. */
+export const HOME_UPLINK_PACE_BYTES_PER_SECOND = 4 * 1024 * 1024;
+/** Maximum pacing delay on one `upload.urls` call (well below sealantd's 60 s timeout). */
+export const HOME_UPLINK_PACE_MAX_DELAY_MS = 2_000;
+/** Rolling window for paired-node home-uplink pacing. */
+export const HOME_UPLINK_WINDOW_MS = 60_000;
+
+/** Effective multipart part size for a capture scope's uplink policy (5 MiB for home-uplink, 16 MiB standard). */
+export const effectivePartSizeFor = (
+  policy: { readonly partSizeBytes: number; readonly homeUplinkPartSizeBytes: number },
+  uplinkPolicy: "standard" | "home-uplink" | undefined,
+): number =>
+  uplinkPolicy === "home-uplink"
+    ? Math.min(policy.partSizeBytes, policy.homeUplinkPartSizeBytes)
+    : policy.partSizeBytes;
 
 /**
  * How `upload.urls` plans an upload — single PUT below the threshold, parts of `partSizeBytes`
@@ -158,6 +177,14 @@ export class CaptureUploadPolicy extends Context.Service<
      * never switched off — captures already written in either format keep restoring.
      */
     readonly manifestFormat: SectionFormat;
+    /** Multipart part size cap for paired-node home uplinks (ADR 0030 §5.A). */
+    readonly homeUplinkPartSizeBytes: number;
+    /** Fast-lane byte allowance per rolling 60 s window before pacing non-final bulk batches. */
+    readonly homeUplinkSmallFastLaneBytes: number;
+    /** Sustained pacing rate (bytes/s) past the fast lane for non-final paired-node uploads. */
+    readonly homeUplinkPaceBytesPerSecond: number;
+    /** Maximum pacing delay (ms) applied to a single non-final paired-node `upload.urls` call. */
+    readonly homeUplinkPaceMaxDelayMs: number;
   }
 >()("@mend/sessions/capture-channel/CaptureUploadPolicy") {
   static readonly layerDefaults: Layer.Layer<CaptureUploadPolicy> = Layer.succeed(
@@ -170,6 +197,10 @@ export class CaptureUploadPolicy extends Context.Service<
       byteQuotaFloorBytes: BYTE_QUOTA_FLOOR,
       requireSizes: false,
       manifestFormat: MAX_SECTION_FORMAT,
+      homeUplinkPartSizeBytes: HOME_UPLINK_PART_SIZE_BYTES,
+      homeUplinkSmallFastLaneBytes: HOME_UPLINK_SMALL_FAST_LANE_BYTES,
+      homeUplinkPaceBytesPerSecond: HOME_UPLINK_PACE_BYTES_PER_SECOND,
+      homeUplinkPaceMaxDelayMs: HOME_UPLINK_PACE_MAX_DELAY_MS,
     },
   );
 
@@ -183,6 +214,9 @@ export class CaptureUploadPolicy extends Context.Service<
         "MEND_CAPTURE_BYTE_QUOTA_FLOOR",
         "MEND_CAPTURE_REQUIRE_SIZES",
         "MEND_CAPTURE_MANIFEST_FORMAT",
+        "MEND_HOME_UPLINK_FAST_LANE_BYTES",
+        "MEND_HOME_UPLINK_PACE_BYTES_PER_SEC",
+        "MEND_HOME_UPLINK_PACE_MAX_DELAY_MS",
       ]);
       return resolveCaptureUploadPolicy(env);
     }),
@@ -199,6 +233,9 @@ export interface CaptureUploadPolicyEnvLike {
   readonly MEND_CAPTURE_BYTE_QUOTA_FLOOR?: string | undefined;
   readonly MEND_CAPTURE_REQUIRE_SIZES?: string | undefined;
   readonly MEND_CAPTURE_MANIFEST_FORMAT?: string | undefined;
+  readonly MEND_HOME_UPLINK_FAST_LANE_BYTES?: string | undefined;
+  readonly MEND_HOME_UPLINK_PACE_BYTES_PER_SEC?: string | undefined;
+  readonly MEND_HOME_UPLINK_PACE_MAX_DELAY_MS?: string | undefined;
 }
 
 /** `MEND_CAPTURE_MANIFEST_FORMAT`: `2` (the default) or `1`; anything else refuses to start. */
@@ -224,12 +261,22 @@ const positiveBytes = (name: string, raw: string | undefined, fallback: number):
   return value;
 };
 
+const nonNegativeInt = (name: string, raw: string | undefined, fallback: number): number => {
+  const trimmed = raw?.trim();
+  if (trimmed === undefined || trimmed === "") return fallback;
+  const value = Number(trimmed);
+  if (!Number.isInteger(value) || value < 0) {
+    throw new CaptureUploadPolicyError(`${name} must be a non-negative integer, got "${raw}".`);
+  }
+  return value;
+};
+
 /**
  * `MEND_CAPTURE_MULTIPART_THRESHOLD` (bytes, default 16 MiB),
  * `MEND_CAPTURE_MULTIPART_PART_SIZE` (bytes, default 16 MiB, at least 5 MiB for S3 and R2),
  * `MEND_CAPTURE_BYTE_QUOTA_FLOOR` (bytes, default 8 GiB), `MEND_CAPTURE_REQUIRE_SIZES`
- * (`true` refuses unsized upload keys) and `MEND_CAPTURE_MANIFEST_FORMAT` (`2` default, `1` to
- * stop executors writing dir packs).
+ * (`true` refuses unsized upload keys), `MEND_CAPTURE_MANIFEST_FORMAT` (`2` default, `1` to
+ * stop executors writing dir packs), and paired-node home-uplink pacing knobs.
  */
 export const resolveCaptureUploadPolicy = (
   env: CaptureUploadPolicyEnvLike,
@@ -262,5 +309,21 @@ export const resolveCaptureUploadPolicy = (
       (env.MEND_CAPTURE_REQUIRE_SIZES ?? "").trim().toLowerCase(),
     ),
     manifestFormat: manifestFormatOf(env.MEND_CAPTURE_MANIFEST_FORMAT),
+    homeUplinkPartSizeBytes: Math.min(partSizeBytes, HOME_UPLINK_PART_SIZE_BYTES),
+    homeUplinkSmallFastLaneBytes: positiveBytes(
+      "MEND_HOME_UPLINK_FAST_LANE_BYTES",
+      env.MEND_HOME_UPLINK_FAST_LANE_BYTES,
+      HOME_UPLINK_SMALL_FAST_LANE_BYTES,
+    ),
+    homeUplinkPaceBytesPerSecond: positiveBytes(
+      "MEND_HOME_UPLINK_PACE_BYTES_PER_SEC",
+      env.MEND_HOME_UPLINK_PACE_BYTES_PER_SEC,
+      HOME_UPLINK_PACE_BYTES_PER_SECOND,
+    ),
+    homeUplinkPaceMaxDelayMs: nonNegativeInt(
+      "MEND_HOME_UPLINK_PACE_MAX_DELAY_MS",
+      env.MEND_HOME_UPLINK_PACE_MAX_DELAY_MS,
+      HOME_UPLINK_PACE_MAX_DELAY_MS,
+    ),
   };
 };

@@ -10,6 +10,11 @@ import type { Duplex } from "node:stream";
 
 import { Effect, Redacted, Schema, type Scope } from "effect";
 
+import {
+  BULK_CACHE_DEFAULT_ENV,
+  bulkCacheMountSpec,
+  removeBulkCacheVolumeArgs,
+} from "./bulk-cache.ts";
 import { resolveScopedNodeStateDir } from "./config.ts";
 import {
   type ControlClientTls,
@@ -2399,6 +2404,17 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       );
     }
 
+    // Local per-PC bulk/dependency cache (ADR 0030 §5.A, SLNT-1588): mounted via a pairing-scoped
+    // Docker named volume outside `/workspace/repo` so package caches persist locally across PC
+    // launches/moves without host bind-mount chmod/UID traps. Emitted before caller/platform env so
+    // explicit overrides win.
+    if (sourceKind === "capture") {
+      dockerArgs.push("-v", bulkCacheMountSpec(options.nodeId));
+      for (const [k, v] of Object.entries(BULK_CACHE_DEFAULT_ENV)) {
+        dockerArgs.push("-e", `${k}=${v}`);
+      }
+    }
+
     // Caller userEnv FIRST so platform-owned env emitted later always wins.
     for (const [k, v] of Object.entries(asStringRecord(runtimeCfg["userEnv"]))) {
       dockerArgs.push("-e", `${k}=${v}`);
@@ -3494,11 +3510,10 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
       const tunnelErrors = yield* resourceTunnel.revokeAll();
       errors.push(...tunnelErrors);
 
+      // Sweep ONLY this pairing's scoped state directory (and tmp socket root if different) BEFORE
+      // removing bulk cache Docker volumes so revocation always deletes pairing secrets & TLS
+      // material first without touching sibling pairings.
       yield* Effect.sync(() => {
-        // Sweep ONLY this pairing's scoped state directory (and tmp socket root if different) so
-        // revocation leaves zero secret or TLS material on disk without touching sibling pairings.
-        // Validate every root (non-symlink, owned by current UID, mode 0700) before deleting;
-        // treat ENOENT as already clean.
         const rootsToSweep = controlsRoot.startsWith(`${nodeStateRoot}${path.sep}`)
           ? [nodeStateRoot]
           : [nodeStateRoot, controlsRoot];
@@ -3514,6 +3529,15 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         }
         verifiedImageIdByDigest.clear();
         controlClientTlsByScope.clear();
+      });
+
+      // Best-effort removal of this pairing's Docker named bulk cache volume after secrets are gone.
+      yield* Effect.promise(async () => {
+        try {
+          await runner("docker", removeBulkCacheVolumeArgs(options.nodeId), { timeoutMs: 15_000 });
+        } catch {
+          // Best-effort: missing volume or non-fatal Docker error must not block revocation.
+        }
       });
       return errors;
     });

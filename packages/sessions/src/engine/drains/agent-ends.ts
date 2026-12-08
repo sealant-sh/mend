@@ -454,7 +454,11 @@ export class AgentEnds extends Context.Service<AgentEnds, AgentEndsShape>()(
             message: "session engine: the landing worker's agent-end check failed",
           }),
         );
-        yield* reconcileSession(agentProcess.sessionId, { sweep });
+        // Never sweep a newer workspace (e.g. after a planned move or replacement) when a stale
+        // process-end harvest finishes for the outgoing workspace.
+        const latest = yield* sessions.byId(agentProcess.sessionId);
+        const sameWorkspace = workspaceId === null || latest.sealantWorkspaceId === workspaceId;
+        yield* reconcileSession(agentProcess.sessionId, { sweep: sweep && sameWorkspace });
         if (workspaceId !== null && !queueHeld.has(workspaceId)) {
           yield* runDeferredDetached(workspaceId, "none");
         }

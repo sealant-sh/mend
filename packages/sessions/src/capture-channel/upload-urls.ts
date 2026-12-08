@@ -6,13 +6,15 @@ import {
   storedObjectProblem,
 } from "@mend/store";
 import { catchUnlessInterrupted } from "@mend/telemetry";
-import { Effect, Option } from "effect";
+import { Duration, Effect, Option } from "effect";
 
 import { MINTED_KEYS_REMEMBERED, sumOf } from "./channel-state.ts";
 import { bad, CaptureRouteError, storeError } from "./errors.ts";
 import {
   BOUND_SINGLE_PUT_MAX_BYTES,
   BOUND_URL_LIFETIME_MS,
+  effectivePartSizeFor,
+  HOME_UPLINK_WINDOW_MS,
   MULTIPART_MAX_PARTS,
   PUT_URL_CLOCK_MARGIN_SECONDS,
   putUrlTtlSeconds,
@@ -37,7 +39,7 @@ export const makeUploadUrls = (session: SessionContext) => {
       blobs,
       policy,
       epochMillis,
-      state: { urlLog, minted, readsPresent, sendsSha256, recallUploadAnswers },
+      state: { urlLog, homeUplinkBytesLog, minted, readsPresent, sendsSha256, recallUploadAnswers },
     },
     scope,
     worktreeId,
@@ -74,6 +76,40 @@ export const makeUploadUrls = (session: SessionContext) => {
     window.push(now);
     urlLog.set(launchId, window);
     return true;
+  };
+
+  const isHomeUplink = scope.uplinkPolicy === "home-uplink";
+  const effectivePartSizeBytes = effectivePartSizeFor(policy, scope.uplinkPolicy);
+
+  /**
+   * Home-uplink pacing (ADR 0030 §5.A, SLNT-1588): `small` captures (`<= homeUplinkSmallFastLaneBytes`)
+   * and every `final` / draining flush always bypass pacing (`0 ms`) — even during or right after
+   * bulk uploads in the same window. Only non-final `bulk`-sized batches on a paired node take a
+   * bounded sleep before URL minting so interactive turns and `small` captures never starve on a
+   * residential uplink (without returning 413, which would stall `flush_final` behind `held_back`).
+   */
+  const computeHomeUplinkDelayMs = (requestedBytes: number, finalFlush: boolean): number => {
+    if (
+      !isHomeUplink ||
+      preserving ||
+      finalFlush ||
+      requestedBytes <= 0 ||
+      requestedBytes <= policy.homeUplinkSmallFastLaneBytes
+    ) {
+      return 0;
+    }
+    const now = epochMillis();
+    const recent = (homeUplinkBytesLog.get(launchId) ?? []).filter(
+      (entry) => now - entry.at < HOME_UPLINK_WINDOW_MS,
+    );
+    let rollingBytes = 0;
+    for (const entry of recent) rollingBytes += entry.bytes;
+    recent.push({ at: now, bytes: requestedBytes });
+    homeUplinkBytesLog.set(launchId, recent);
+    const excessBytes = rollingBytes + requestedBytes - policy.homeUplinkSmallFastLaneBytes;
+    if (excessBytes <= 0 || policy.homeUplinkPaceMaxDelayMs <= 0) return 0;
+    const rawMs = Math.ceil((excessBytes / policy.homeUplinkPaceBytesPerSecond) * 1000);
+    return Math.min(policy.homeUplinkPaceMaxDelayMs, Math.max(1, rawMs));
   };
 
   /** Remember the keys this launch was handed URLs for (bounded per launch). */
@@ -210,10 +246,10 @@ export const makeUploadUrls = (session: SessionContext) => {
             plans.push({ key, parts: 0, size });
             continue;
           }
-          const parts = Math.ceil(size / policy.partSizeBytes);
+          const parts = Math.ceil(size / effectivePartSizeBytes);
           if (parts > MULTIPART_MAX_PARTS) {
             return yield* bad(
-              `${key}: ${size} bytes is ${parts} parts of ${policy.partSizeBytes}; the cap is ${MULTIPART_MAX_PARTS}`,
+              `${key}: ${size} bytes is ${parts} parts of ${effectivePartSizeBytes}; the cap is ${MULTIPART_MAX_PARTS}`,
             );
           }
           plans.push({ key, parts, size });
@@ -327,6 +363,22 @@ export const makeUploadUrls = (session: SessionContext) => {
               exemptedFor: finalFlush ? "flush: final" : "drain",
             }),
           );
+        }
+        const homeUplinkDelayMs = computeHomeUplinkDelayMs(requested, finalFlush);
+        if (homeUplinkDelayMs > 0) {
+          yield* Effect.logDebug(
+            "capture channel: pacing non-final bulk batch on paired-node home uplink",
+          ).pipe(
+            Effect.annotateLogs({
+              worktreeId,
+              epoch: input.epoch,
+              launchId,
+              uplinkPolicy: "home-uplink",
+              requestedBytes: requested,
+              delayMs: homeUplinkDelayMs,
+            }),
+          );
+          yield* Effect.sleep(Duration.millis(homeUplinkDelayMs));
         }
         // Write authority is recorded before it leaves Mend (review 2026-09-28 (7) #8): on a
         // bucket that ignores `If-None-Match` a URL handed out now could replace an object of
@@ -498,8 +550,8 @@ export const makeUploadUrls = (session: SessionContext) => {
               plan.size === null
                 ? undefined
                 : partNumber < plan.parts
-                  ? policy.partSizeBytes
-                  : plan.size - policy.partSizeBytes * (plan.parts - 1);
+                  ? effectivePartSizeBytes
+                  : plan.size - effectivePartSizeBytes * (plan.parts - 1);
             partUrls.push(
               yield* blobs
                 .presignPart(plan.key, created.uploadId, partNumber, ttlSeconds, partBytes)
@@ -508,7 +560,7 @@ export const makeUploadUrls = (session: SessionContext) => {
           }
           multipart[plan.key] = {
             upload_id: created.uploadId,
-            part_size: policy.partSizeBytes,
+            part_size: effectivePartSizeBytes,
             part_urls: partUrls,
           };
         }

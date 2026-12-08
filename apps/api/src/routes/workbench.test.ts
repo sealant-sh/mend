@@ -74,6 +74,7 @@ import {
   TerminalActions,
   ServiceActions,
   MaintenanceActions,
+  SessionMoves,
 } from "@mend/sessions";
 import {
   refuseRemoteCredentials,
@@ -448,6 +449,7 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
   Layer.mock(TerminalActions, {}),
   Layer.mock(ServiceActions, {}),
   Layer.mock(MaintenanceActions, {}),
+  Layer.mock(SessionMoves, {}),
   Layer.mock(HotWorkspacesRepo, {}),
   Layer.mock(ImportedConversationsRepo, { undeliveredAmong: () => Effect.succeed(new Set()) }),
   sealantPlatformMock({}),

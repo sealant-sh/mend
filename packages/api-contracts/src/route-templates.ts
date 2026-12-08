@@ -288,6 +288,7 @@ export const MEND_API_ROUTE_TEMPLATES: ReadonlyArray<string> = [
   "/api/sessions/:id/mcp-apps/:itemId/tool-info",
   "/api/sessions/:id/merge-backs",
   "/api/sessions/:id/messages",
+  "/api/sessions/:id/move",
   "/api/sessions/:id/native-history",
   "/api/sessions/:id/pages",
   "/api/sessions/:id/processes",

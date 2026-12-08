@@ -205,6 +205,7 @@ import {
   TerminalActions,
   ServiceActions,
   MaintenanceActions,
+  SessionMoves,
   WorkspaceHostUserNamespaces,
   localAttachTicketsDisabledLayer,
   readOnlyPreviewsOffLayer,
@@ -315,7 +316,8 @@ type EngineMethods = SessionCreateActions["Service"] &
   ChangeActions["Service"] &
   TerminalActions["Service"] &
   ServiceActions["Service"] &
-  MaintenanceActions["Service"];
+  MaintenanceActions["Service"] &
+  SessionMoves["Service"];
 
 /** The engine's services, each recording its calls as `engine.<method>`. */
 const engineRecordings = (
@@ -330,6 +332,7 @@ const engineRecordings = (
     recording(TerminalActions, "engine", implementation, calls),
     recording(ServiceActions, "engine", implementation, calls),
     recording(MaintenanceActions, "engine", implementation, calls),
+    recording(SessionMoves, "engine", implementation, calls),
   );
 
 export interface TenancyApi {

@@ -63,6 +63,15 @@ export {
   type StartReadOnlyPreviewInput,
 } from "./engine/services-and-previews/read-only-previews.ts";
 export { SessionEngineLayer, type SessionEngineServices } from "./engine.ts";
+export {
+  SessionMoves,
+  SessionMoveRefusedError,
+  SessionMoveRefusalReason,
+  type MoveSessionInput,
+  type MoveSessionPlacement,
+  type MoveSessionResult,
+  type SessionMovesShape,
+} from "./engine/moves/index.ts";
 export { ChangeActions, type ChangeActionsShape } from "./engine/actions/change-actions.ts";
 export {
   ConversationActions,

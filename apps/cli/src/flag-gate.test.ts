@@ -91,6 +91,8 @@ describe("flagRefusal", () => {
     [["workspace", "replace", "3f2a", "-y"]],
     [["workspace", "-y", "replace", "3f2a"]],
     [["workspace", "--yes", "replace", "3f2a"]],
+    [["move", "3f2a", "--to", "server", "--json"]],
+    [["session", "move", "3f2a", "--to", "yiannis-pc", "--runtime", "docker", "--force", "--json"]],
     [["secrets", "add", ".npmrc", "--from", "-"]],
     [[]],
     [["-v"]],
@@ -322,6 +324,7 @@ const READS: Readonly<Record<string, Reads>> = {
   "shared-workspace.ts confirmPlan": {
     pages: ["session share", "workspace replace", "org leave"],
   },
+  "session-move.ts parseMoveArgs": { pages: ["move"] },
   "uninstall.ts parseUninstallArgs": { pages: ["uninstall"] },
   "uninstall.ts dockerIn": CHILD,
   "uninstall.ts dockerProblemOn": CHILD,
