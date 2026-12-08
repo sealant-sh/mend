@@ -399,7 +399,7 @@ describe("a grant's event stream", () => {
   );
 
   it(
-    "closes on the access event a sign-out publishes, with no sweep to wait for",
+    "closes on the sign-in removal a sign-out publishes, with no sweep to wait for",
     { timeout: 20_000 },
     async () => {
       const revoked = new Set<string>();
@@ -408,7 +408,7 @@ describe("a grant's event stream", () => {
       const stream = await openStream(on, grant);
       expect(stream.status).toBe(200);
       revoked.add("session:alice");
-      await on.notify({ type: "user", userId: "alice", facet: "access" });
+      await on.notify({ type: "user", userId: "alice", facet: "sign-ins" });
       await eventually("the stream ended", async () => {
         await stream.next(50);
         return stream.ended();

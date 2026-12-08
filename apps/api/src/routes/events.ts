@@ -39,12 +39,18 @@ const resyncData = (reason: MendResyncReason) =>
 
 const OPENED_DATA = JSON.stringify({ type: "opened" } satisfies MendOpened);
 
-/** What a stream hears: the bus, its own heartbeat, and its own opening. */
+/**
+ * What a stream hears: the bus, its own heartbeat, its own opening, and what a sign-in removal on
+ * the bus turned out to mean for its own sign-in: gone (`signed-out`, sent as `payload`), or
+ * replaced in the same browser by a password change (`renewed`).
+ */
 type StreamSignal =
   | BusSignal
   | { readonly kind: "tick" }
   | { readonly kind: "subscribed" }
-  | { readonly kind: "opened" };
+  | { readonly kind: "opened" }
+  | { readonly kind: "signed-out"; readonly payload: string }
+  | { readonly kind: "renewed" };
 
 /** What a stream sends: a numbered frame of `data`, or a comment. */
 type Outgoing = { readonly data: string } | { readonly comment: string };
@@ -299,8 +305,31 @@ export const EventsRoutes = HttpRouter.use((router) =>
         });
         const refresh = reread.pipe(inOwnTrace("mend.page.refresh_view", { origin }), traced);
 
+        /**
+         * A sign-in removal of this account, judged against this stream's own sign-in, the one its
+         * request proved: while it stands, the signal passes on and nothing is sent for it. Gone,
+         * the stream ends, quietly when a password change in this browser replaced it (the page
+         * opens its stream again on the new one), else saying `sign-ins` so the page goes to
+         * sign-in (SLNT-1644).
+         */
+        const judgeSignIn = (signal: StreamSignal) =>
+          Effect.gen(function* () {
+            if (signal.kind !== "event") return signal;
+            const event = signal.event;
+            if (event.type !== "user" || event.facet !== "sign-ins" || event.userId !== userId) {
+              return signal;
+            }
+            if (Option.isSome(yield* auth.getSession(headers))) return signal;
+            if (signIn.credential !== null && event.renewed === signIn.credential) {
+              return { kind: "renewed" } as const;
+            }
+            const signedOut: MendPointer = { type: "user", userId, facet: "sign-ins" };
+            return { kind: "signed-out", payload: JSON.stringify(signedOut) } as const;
+          });
+
         const ends = (signal: StreamSignal) =>
           Effect.gen(function* () {
+            if (signal.kind === "signed-out" || signal.kind === "renewed") return true;
             if (signal.kind !== "event") return false;
             const event = signal.event;
             if (event.type === "sign-in-organization") {
@@ -347,6 +376,8 @@ export const EventsRoutes = HttpRouter.use((router) =>
           Effect.gen(function* () {
             // A revoked stream says nothing more but why it ended.
             if ((yield* Deferred.isDone(revoked)) && !(yield* ends(signal))) return null;
+            if (signal.kind === "signed-out") return { data: signal.payload };
+            if (signal.kind === "renewed") return null;
             if (signal.kind === "tick") {
               yield* reread;
               return { comment: "ping" };
@@ -357,6 +388,8 @@ export const EventsRoutes = HttpRouter.use((router) =>
               yield* refresh;
               return { data: resyncData(signal.reason) };
             }
+            // The bus's sign-in removal is this stream's own to judge (`judgeSignIn`), never sent.
+            if (signal.event.type === "user" && signal.event.facet === "sign-ins") return null;
             const frame = { data: signal.payload };
             const audience = audienceOf(signal.event);
             const before = yield* Ref.get(view);
@@ -406,6 +439,7 @@ export const EventsRoutes = HttpRouter.use((router) =>
 
         return sseResponse(
           Stream.merge(events, ticks).pipe(
+            Stream.mapEffect((signal) => untraced(judgeSignIn(signal))),
             // The page hears its `access` event and then the stream ends. Removal closes the
             // stream on that same event, from a subscriber that may hear it first: the close waits
             // a beat for the event, or a page is refused before it learns why and lands on a plain

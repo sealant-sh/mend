@@ -144,6 +144,13 @@ export const phoneBearerOf = (user: HarnessUser) => `${user}${PHONE_SUFFIX}`;
 const KEY_SUFFIX = "-key";
 /** The bearer of `user`'s one access key: it authenticates as `key:<bearer>`. */
 export const accessKeyBearerOf = (user: HarnessUser) => `${user}${KEY_SUFFIX}`;
+const SIGN_IN_MARK = "~";
+/**
+ * Another sign-in of `user`, as a second browser holds one: it authenticates as
+ * `session:<bearer>`, apart from the account's own `session:<user>`.
+ */
+export const otherSignInOf = (user: HarnessUser, browser = "2") =>
+  `${user}${SIGN_IN_MARK}${browser}`;
 const credentialOf = (token: string) =>
   token.endsWith(PHONE_SUFFIX)
     ? {
@@ -155,7 +162,7 @@ const credentialOf = (token: string) =>
           account: token.slice(0, -KEY_SUFFIX.length),
           credential: `key:${token}` as const,
         }
-      : { account: token, credential: `session:${token}` as const };
+      : { account: token.split(SIGN_IN_MARK)[0] ?? token, credential: `session:${token}` as const };
 
 const PROJECTS: Readonly<
   Record<
@@ -474,6 +481,8 @@ export const createTenancyWorld = async (
     readonly sessionExecutors?: Layer.PartialEffectful<SessionExecutorsRepo["Service"]>;
     /** Runs as a handoff's stored snapshot is looked up, before the read: for races. */
     readonly beforeHandoffLookup?: Effect.Effect<void>;
+    /** Credentials that no longer stand: a sign-in named here is signed out, as Better Auth's is. */
+    readonly revokedCredentials?: ReadonlySet<string>;
   } = {},
   profiles: Partial<Record<HarnessUser, { readonly name: string; readonly email: string }>> = {},
 ): Promise<TenancyWorld> => {
@@ -833,7 +842,7 @@ export const createTenancyWorld = async (
       const token = isHarnessUser(credentialOf(bearer).account) ? bearer : (cookie ?? bearer);
       const { account, credential } = credentialOf(token);
       return Effect.succeed(
-        isHarnessUser(account)
+        isHarnessUser(account) && implement.revokedCredentials?.has(credential) !== true
           ? Option.some({
               user: {
                 id: account,
@@ -842,7 +851,8 @@ export const createTenancyWorld = async (
                 ...profiles[account],
               },
               expiresAt: new Date("2026-09-18T10:00:00.000Z"),
-              // One sign-in per account, so a test can strike it (`session:<account>`).
+              // One sign-in per account, so a test can strike it (`session:<account>`), and
+              // another a test asks for (`otherSignInOf`).
               credential,
             })
           : Option.none(),

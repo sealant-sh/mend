@@ -237,7 +237,10 @@ export interface WorkbenchEventDto {
   readonly worktreeId?: string;
   readonly sequence?: string;
   readonly line?: string;
-  /** `user` events: whose facts moved, and which facet (accounts · devices · git-access · access). */
+  /**
+   * `user` events: whose facts moved, and which facet (accounts · devices · git-access · access ·
+   * sign-ins, the last only when this page's own sign-in ended).
+   */
   readonly userId?: string;
   readonly facet?: string;
   readonly organizationId?: string;

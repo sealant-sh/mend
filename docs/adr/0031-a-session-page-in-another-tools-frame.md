@@ -176,10 +176,17 @@ again or restored revives no link or grant, and no failure can come between the 
 stream of a grant ends at the grant's deadline itself; every committed request that ends sign-ins
 (signing out, a password change that signs the others out, revoking one), a device or key revoked,
 the session's own pointer (its removal among them) and every access change on the bus check it again
-at once, and a sweep every 60 seconds is the backstop. No stream outlives its grant. A grant's event
-stream carries only pointers of its session, its worktree and its project, never the organization's
-or the person's own. The page then says the view ended and posts `mend:embed-expired` to the frame
-origin, never to `*`.
+at once, and a sweep every 60 seconds is the backstop. No stream outlives its grant. A committed
+request that ends sign-ins publishes the account's sign-in removal (`sign-ins`), not its `access`
+event: on it, every stream of the account checks its own credential, a grant's by the rule above and
+a page's by the sign-in its request proved, and only those whose credential is gone end. A page
+whose sign-in ended goes to sign-in without being told it was removed; the browser that changed the
+password stays signed in, because Better Auth gives it a new sign-in in place of the old one: its
+page's stream ends without a word and opens again on the new sign-in, while a grant that browser
+minted before the change ends with the sign-in that minted it (SLNT-1644). A grant's event stream
+carries only pointers of its session, its worktree and its project, never the organization's or the
+person's own. The page then says the view ended and posts `mend:embed-expired` to the frame origin,
+never to `*`.
 
 The page posts exactly two messages to its parent, each only to the frame origin and each carrying
 its type and nothing else: `mend:embed-ready` once it has redeemed and shows the session, and

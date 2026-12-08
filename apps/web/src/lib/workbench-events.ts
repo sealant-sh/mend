@@ -148,8 +148,9 @@ export const makeWorkbenchStream = (deps: WorkbenchStreamDeps) => {
       else first?.apply(event);
       for (const member of members) member.onEvent?.(event);
     });
-    // The account was removed from its organization: nothing more will be said to it.
-    if (event.type === "user" && event.facet === "access") stop();
+    // The account was removed from its organization, or this page's sign-in ended: nothing more
+    // will be said to it.
+    if (event.type === "user" && (event.facet === "access" || event.facet === "sign-ins")) stop();
   };
 
   const open = () => {
@@ -417,6 +418,11 @@ export const useWorkbenchEvents = (onEvent?: (event: WorkbenchEventDto) => void)
             // last goes to sign-in.
             if (event.organizationId !== undefined) loginWalk.organizationChanged();
             else loginWalk.accessRemoved();
+          } else if (event.facet === "sign-ins") {
+            // The server says this only to a page whose own sign-in ended (signed out elsewhere,
+            // or by a password change in another browser): a plain sign-in, as a refusal walks.
+            queryClient.clear();
+            loginWalk.refused();
           }
           break;
         case "sign-in-organization":

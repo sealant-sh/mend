@@ -164,6 +164,23 @@ describe("the tab's one event stream", () => {
     expect(sources[0]?.closed).toBe(true);
   });
 
+  // SLNT-1644: the server says `sign-ins` only to a page whose own sign-in ended.
+  it("ends when this page's sign-in ended, and is not opened again on its own", () => {
+    const { stream, sources, timers } = world();
+    const heard: Array<WorkbenchEventDto> = [];
+    stream.join({
+      apply: (event) => void heard.push(event),
+      reconnected: () => {},
+      opened: () => {},
+      onEvent: undefined,
+    });
+    const signedOut: WorkbenchEventDto = { type: "user", userId: "carol", facet: "sign-ins" };
+    sources[0]?.say(signedOut);
+    expect(heard).toEqual([signedOut]);
+    expect(sources[0]?.closed).toBe(true);
+    expect(timers.size).toBe(0);
+  });
+
   it("outlives a navigation, and closes a beat after its last member leaves", () => {
     const { stream, sources, timers, elapse } = world();
     const log: Array<string> = [];
