@@ -26,10 +26,12 @@ own. Nothing of the session runs on the person's machine.
   cached) keeps the last session read with `As of HH:MM` and no "Answer in Mend"; `gone`,
   `signed_out`, `other_server` and no CLI drop it for good. A Service only the Mend host reaches
   shows `needs a tunnel: mend service connect <name>`, not a link.
-- `paseo-panel-states`: notices in place of the session: `No session yet` (before the first prompt),
-  `The session is gone`, `Signed out of Mend` (with `mend login`),
-  `Mend's CLI is not on this machine` (with "Install mend"), `Signed in to another Mend`,
-  `Mend is not answering` (kept above the last session read), `Not a Mend agent`.
+- `paseo-panel-states`: notices in place of the session: `No session yet` (an agent whose thread has
+  no Mend session; Paseo 0.19.3 makes an agent only with its first prompt, so a person does not see
+  it there, and `client/view.test.ts` checks it), `The session is gone`, `Signed out of Mend` (with
+  `mend login`), `Mend's CLI is not on this machine` (with "Install mend"),
+  `Signed in to another Mend`, `Mend is not answering` (kept above the last session read),
+  `Not a Mend agent`.
 - `paseo-refresh`: the panel reads again every 5 s while Paseo shows the agent running or a turn is
   open (or the session starts, stops or waits) and every 30 s otherwise; it stops while the app is
   in the background and when the panel unmounts. One read per agent runs at a time on the daemon.
@@ -57,9 +59,9 @@ own. Nothing of the session runs on the person's machine.
   `MEND_URL`) and a scratch `XDG_STATE_HOME`. Drive the bundled web UI with headless Chromium.
 - `paseo run --provider mend --cwd <clone> --no-wait "<prompt>"` starts a Mend agent without the UI;
   `paseo ls --json` gives its id, and `/h/<server id>/agent/<agent id>` opens it.
-- The panel's states without a turn: `no-session` (a new agent before its first prompt), `no-cli` (a
-  daemon PATH with node but no `mend`), `signed_out` (the wrapper pointed at an empty
-  `XDG_CONFIG_HOME`).
+- The panel's states without a turn: `no-session` (unit-tested only: Paseo 0.19.3 makes an agent
+  only with its first prompt), `no-cli` (a daemon PATH with node but no `mend`), `signed_out` (the
+  wrapper pointed at an empty `XDG_CONFIG_HOME`).
 
 ## Gotchas
 

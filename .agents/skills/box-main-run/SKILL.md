@@ -91,7 +91,11 @@ SHA=$(git rev-parse HEAD); TAG=main-${SHA:0:12}; E=$STATE/runs/$TAG
   already in `$KIT/cli`. The wrappers of step 4 set `MEND_URL` to the lane's address, so that saved
   login works on every copy. Use that config as it is: never `mend login` or `mend logout`, and
   never read a token from it. The login is a device token in the run's data, so it comes back with
-  that data each night. The password file is read only into the private account file of step 4.
+  that data each night. The password file is read only into the private account file of step 4. `M`
+  and `M2` use their account's config whatever `XDG_CONFIG_HOME` the caller has, the run shell's own
+  (`~/.config`, Yiannis's login) included, except a directory under `$STATE/runs/`: a flow's own
+  config, such as the empty `no-login` that `pi-extension.chat`'s signed-out step points pi at
+  (SLNT-1643). That one they keep, so the step sees `not signed in`.
 - Run the shell steps in `bash`. zsh does not split an unquoted `$MEND_VERIFY_BOX_SSH` into
   arguments, and it may alias `mend` to another checkout's CLI.
 
@@ -113,11 +117,12 @@ lane, groups run in the order below.
   `operator.owner-grant-restore`); then group 10, whose Boat flows are
   `start-session.new-web-instant-start` and `start-session.stop-queued` (Opus's, with
   `start-session.new-web-stream-recovers`: both restart Mend, so they run between two of the lane's
-  subagent runs, never beside one); then group 14 (`live-copy.changed-files`, in `verify-fixture`);
-  then group 12, last.
+  subagent runs, never beside one); then group 14 (`live-copy.changed-files`, in `verify-fixture`)
+  and group 15 (`acp.embed-frame`, in `verify-fixture`); then group 12, last.
 - **Lane C without Boat** (`BOAT_COPIES` below 2, or every Boat slot held by other checks when it
-  booted: its `copy.json` reads `"boat": false`): it runs groups 9, 10, 14 and 12 but their Boat
-  flows, and those run on lane A after A's own groups, in their order. Group 14 has no Boat flow.
+  booted: its `copy.json` reads `"boat": false`): it runs groups 9, 10, 14, 15 and 12 but their Boat
+  flows, and those run on lane A after A's own groups, in their order. Groups 14 and 15 have no Boat
+  flow.
 
 Each lane carries about a third of the lane-minutes. On 23 Nov, the first night of three lanes of
 flows, lanes A, B and C took 115, 142 and 146 minutes against the 105, 107 and 106 planned from 22
@@ -147,6 +152,11 @@ night to trip on. Its write needs `verify-fixture`'s `README.md` (SLNT-1608). On
 with its 5 minutes without a second look, the lanes read A 114, B 111, C 112. Group 7 has also
 carried `acp.chat` since #2101, which no run has timed yet. At its 10-minute cap lane A reads 124,
 13 over B. On lane B instead, the flow would leave A at up to 124 against C's 107: 17 over.
+
+On 8 Dec `acp.embed-frame` moved from group 7 on lane A to group 15 on lane C (SLNT-1642): its batch
+makes worktrees with fixed names, which lane A's saved data would refuse from the second night on.
+On a copy without Boat the batch and its recipe took about 3 minutes (the recipe waits 62 s for a
+link to expire), so lane A loses about 3 and lane C gains as much.
 
 **Subagent runs on a lane.** A lane's time between flows is mostly waiting for Opus. Keep it short:
 
@@ -294,11 +304,18 @@ again near 03:05.
 | the full CI run, after the flows    | 2 h                                  |
 | `preview-deploy.sh`, per copy       | 25 min                               |
 | each flow                           | 10 min                               |
+| `bb-plugin.real-bb`                 | 25 min                               |
 | the agent turn (`mend wait --turn`) | 8 min                                |
 | the Codex refresh, its run only     | two checks past its window's opening |
 | `vm save`                           | 15 min                               |
 | `vm build`                          | 30 min                               |
 | any other single command over ssh   | 5 min                                |
+
+`bb-plugin.real-bb` installs the published bb with `npx`, walks bb's onboarding, runs two turns and
+opens the frame. On 8 Dec it ran past the flow cap twice: about 10 minutes for Sol before its bb
+died, and 17 for Opus's careful second look, which still did not reach the Mend tab. It stays Sol's:
+it runs nothing on a copy over ssh, restarts nothing and needs no real `mend login` (Who does what),
+so it gets a longer cap, not Opus. Its Do line starts bb so it outlives Sol's command session.
 
 Each `gh` call spends a quota a dozen agents share: no polling loops of your own.
 
