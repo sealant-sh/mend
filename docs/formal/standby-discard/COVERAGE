@@ -535,7 +535,14 @@
 # small captures and final/drain flushes unthrottled. No hot-pool, claim, retire, drain, discard,
 # stop or session-process statement or order changed, so no action changes. Full tlx run at
 # 58b4efca49: every row as expected (`code` 129,386,795 states, 272 s on four workers).
-sync 58b4efca490f753efa672cab16a077f4d0499531
+# 011da90863 is the same SLNT-1588 M3.1 branch after fixing a live-move race in `session-reconciles.ts`,
+# `agent-ends.ts`, and `process-watch.ts`: `reconcileSession`'s `launchInFlight` check scopes exited
+# agent-process rows to `session.sealantWorkspaceId`, and stale process-end sweeps from an outgoing
+# workspace pass `sweep: false` once the session has moved onto a new `sealantWorkspaceId`, so an
+# outgoing workspace's process exit cannot settle or drain a newly starting replacement workspace.
+# No hot-pool, claim, retire, discard, or standby statement or order changed, so no action changes.
+# Full tlx run at 011da90863: every row as expected (`code` 129,386,795 states, 231 s on four workers).
+sync 011da9086395581c737bcae0128b80fde3201079
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
