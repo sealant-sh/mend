@@ -41,7 +41,7 @@ import {
   type ComputePlacementTarget,
 } from "@mend/domain/workbench";
 import { PublicOrigin } from "@mend/network";
-import { SealantNodes } from "@mend/sealant";
+import { SealantNodes, SealantPlatformError } from "@mend/sealant";
 import { AgentBridge, BlobStore, GitOpsRunner, MendKeys, SourcePolicy } from "@mend/store";
 import { Effect, Layer, Result } from "effect";
 import { describe, expect, it } from "vitest";
@@ -162,6 +162,8 @@ const makeCaptureRow = (n: number, epoch: number): CaptureRow => ({
 interface HarnessOpts {
   readonly session?: Session;
   readonly nodeStatus?: "online" | "offline";
+  readonly nodeLookupError?: SealantPlatformError;
+  readonly launchId?: string | null;
   readonly epoch?: number;
   readonly headN?: number;
   readonly resumeFails?: boolean;
@@ -197,6 +199,8 @@ const makeHarness = (opts: HarnessOpts = {}) => {
   const pendingRows = new Map<string, FencedNodePreservationRow>();
   const events: Array<string> = [];
   const revokedLaunches: Array<string> = [];
+  const discardedPreservationIds: Array<string> = [];
+  const configuredLaunchId = opts.launchId === undefined ? "launch_pc_1" : opts.launchId;
 
   const chains = CaptureChainsRepo.of({
     init: () => Effect.void,
@@ -248,6 +252,7 @@ const makeHarness = (opts: HarnessOpts = {}) => {
           nodeId: input.nodeId,
           nodeName: input.nodeName,
           fencedWorkspaceId: input.fencedWorkspaceId,
+          fencedLaunchId: input.fencedLaunchId ?? null,
           fencedRunId: input.fencedRunId,
           fencedEpoch: input.fencedEpoch,
           baseCaptureN: input.baseCaptureN,
@@ -327,7 +332,7 @@ const makeHarness = (opts: HarnessOpts = {}) => {
         pendingRows.set(id, next);
         return next;
       }),
-    markNodeRevoked: () => Effect.succeed(0),
+    markNodeRevoked: () => Effect.succeed([]),
   });
 
   const captureDepsLayer = Layer.mergeAll(
@@ -467,7 +472,10 @@ const makeHarness = (opts: HarnessOpts = {}) => {
       publish: () => Effect.void,
     }),
     Layer.mock(SealantNodes, {
-      get: () => Effect.succeed(makeNode(opts.nodeStatus ?? "offline")),
+      get: () =>
+        opts.nodeLookupError !== undefined
+          ? Effect.fail(opts.nodeLookupError)
+          : Effect.succeed(makeNode(opts.nodeStatus ?? "offline")),
       sendFenceNotice: (_userId, nodeId) => {
         const res = opts.fenceResult ?? {
           online: true,
@@ -488,11 +496,14 @@ const makeHarness = (opts: HarnessOpts = {}) => {
         });
       },
       discardPreservation: (_userId, nodeId, preservationId) =>
-        Effect.succeed({
-          nodeId,
-          preservationId,
-          online: opts.discardOnline ?? true,
-          discarded: opts.discardOnline ?? true,
+        Effect.sync(() => {
+          discardedPreservationIds.push(preservationId);
+          return {
+            nodeId,
+            preservationId,
+            online: opts.discardOnline ?? true,
+            discarded: opts.discardOnline ?? true,
+          };
         }),
     }),
     Layer.mock(LocalAttachTickets, {
@@ -573,6 +584,15 @@ const makeHarness = (opts: HarnessOpts = {}) => {
           endCaptureDrain: () => Effect.void,
         }),
         Layer.mock(SessionExecutorsRepo, {
+          executorLaunchOf: () =>
+            Effect.sync(() =>
+              currentSession.sealantWorkspaceId !== null && configuredLaunchId !== null
+                ? {
+                    workspaceId: currentSession.sealantWorkspaceId,
+                    launchId: configuredLaunchId,
+                  }
+                : null,
+            ),
           clearFencedExecutor: (_id, workspaceId) =>
             Effect.sync(() => {
               if (currentSession.sealantWorkspaceId === workspaceId) {
@@ -597,6 +617,7 @@ const makeHarness = (opts: HarnessOpts = {}) => {
     layer,
     events,
     revokedLaunches,
+    discardedPreservationIds,
     getRequestedPlacement: () => requestedPlacement,
     getSession: () => currentSession,
     getPendingRows: () => pendingRows,
@@ -750,7 +771,9 @@ describe("SessionTakeover & FencedPreservations (M3.2, SLNT-1589)", () => {
     );
 
     expect(taken.delivered).toBe(1);
-    expect(h.revokedLaunches).toEqual([WS_ID]);
+    // Must revoke the outgoing launchId (NOT fencedWorkspaceId!).
+    expect(h.revokedLaunches).toEqual(["launch_pc_1"]);
+    expect(h.revokedLaunches).not.toContain(WS_ID);
     expect(taken.list.preservations[0]?.status).toBe("preserved");
     expect(Result.isFailure(taken.offlineExport)).toBe(true);
     if (
@@ -761,5 +784,83 @@ describe("SessionTakeover & FencedPreservations (M3.2, SLNT-1589)", () => {
     }
     expect(taken.discarded.nodeCleaned).toBe(true);
     expect(taken.discarded.preservation.status).toBe("discarded");
+  });
+
+  it("refuses takeover with retryable node-status-unavailable when node lookup errors, without fencing", async () => {
+    const h = makeHarness({
+      nodeLookupError: new SealantPlatformError({
+        code: "unavailable",
+        status: 503,
+        message: "sealant control plane timed out",
+        cause: undefined,
+      }),
+    });
+    const res = await Effect.runPromise(
+      Effect.gen(function* () {
+        const svc = yield* SessionTakeover;
+        return yield* svc
+          .takeover({ sessionId: SESSION_ID, actorUserId: OWNER_ID, confirmUnsavedLoss: true })
+          .pipe(Effect.result);
+      }).pipe(Effect.provide(h.layer)),
+    );
+    expect(Result.isFailure(res)).toBe(true);
+    if (Result.isFailure(res) && res.failure._tag === "SessionTakeoverRefusedError") {
+      expect(res.failure.reason).toBe("node-status-unavailable");
+    }
+    expect(h.events).toEqual([]);
+    expect(h.getPendingRows().size).toBe(0);
+  });
+
+  it("keeps preserved status and does not discard PC snapshot when export fails", async () => {
+    const h = makeHarness({
+      nodeStatus: "offline",
+      epoch: 4,
+      headN: 14,
+      fenceResult: {
+        online: true,
+        outcome: "preserved",
+        hasUnsavedChanges: true,
+        preservationId: "pres_keep",
+        changedFiles: ["UNSAVED.txt"],
+        summary: "1 file changed (UNSAVED.txt)",
+      },
+      exportResult: {
+        online: true,
+        found: true,
+        data: Buffer.from("diff --git a/UNSAVED.txt b/UNSAVED.txt\n+x\n").toString("base64"),
+      },
+    });
+
+    const outcome = await Effect.runPromise(
+      Effect.gen(function* () {
+        const takeover = yield* SessionTakeover;
+        const pres = yield* FencedPreservations;
+        const t = yield* takeover.takeover({
+          sessionId: SESSION_ID,
+          actorUserId: OWNER_ID,
+          confirmUnsavedLoss: true,
+        });
+        yield* pres.deliverPendingForNode("node_laptop");
+        const exp = yield* pres
+          .exportAsBranch({
+            sessionId: SESSION_ID,
+            preservationRecordId: t.preservationRecordId,
+            actorUserId: OWNER_ID,
+          })
+          .pipe(Effect.result);
+        const list = yield* pres.listForSession(SESSION_ID, OWNER_ID);
+        return { exp, list };
+      }).pipe(Effect.provide(h.layer)),
+    );
+
+    expect(Result.isFailure(outcome.exp)).toBe(true);
+    if (
+      Result.isFailure(outcome.exp) &&
+      outcome.exp.failure._tag === "FencedPreservationRefusedError"
+    ) {
+      expect(outcome.exp.failure.reason).toBe("export-failed");
+    }
+    expect(outcome.list.preservations[0]?.status).toBe("preserved");
+    expect(h.discardedPreservationIds).toEqual([]);
   });
 });

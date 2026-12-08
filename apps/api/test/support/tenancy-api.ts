@@ -32,6 +32,7 @@ import {
   CheckpointsRepo,
   DevicesRepo,
   FencedNodePreservationsRepo,
+  SessionChannelTokensRepo,
   FollowUpsRepo,
   HotWorkspacesRepo,
   IssuesRepo,
@@ -1648,10 +1649,13 @@ export const createTenancyApi = async (
     Layer.mock(QueuedSessions, {}),
     Layer.mock(SessionStarts, {}),
     Layer.mock(FencedNodePreservationsRepo, {
-      markNodeRevoked: () => Effect.succeed(0),
+      markNodeRevoked: () => Effect.succeed([]),
       listAllPending: () => Effect.succeed([]),
       listPendingForNode: () => Effect.succeed([]),
       listForSession: () => Effect.succeed([]),
+    }),
+    Layer.mock(SessionChannelTokensRepo, {
+      revokeLaunch: () => Effect.void,
     }),
     Removal.layer,
     RemovedProjects.layer,

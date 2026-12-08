@@ -367,7 +367,7 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "sessions.resume": "resume stopped session",
   "sessions.move": "move session",
   "sessions.takeover": "take over offline session",
-  "sessions.preservations": "load fenced preservations",
+  "sessions.preservations": "load unsaved edits",
   "sessions.exportPreservation": "save preserved edits branch",
   "sessions.discardPreservation": "discard preserved edits",
   "sessions.continueAsConversation": "continue as conversation",

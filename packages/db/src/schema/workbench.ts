@@ -4126,6 +4126,7 @@ export const fencedNodePreservations = pgTable(
     nodeId: text().notNull(),
     nodeName: text(),
     fencedWorkspaceId: text().notNull(),
+    fencedLaunchId: text(),
     fencedRunId: text(),
     fencedEpoch: bigint({ mode: "number" }).notNull(),
     baseCaptureN: integer(),

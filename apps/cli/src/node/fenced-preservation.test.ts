@@ -184,4 +184,121 @@ describe("fenced-preservation (mend node, SLNT-1589)", () => {
     await manager.pruneExpiredAndOverBudget();
     expect(manager.listAllMeta()).toEqual([]);
   });
+
+  it("keeps the stopped container when inspection is NO_REPO or when server requests capture verification on CLEAN", async () => {
+    const calls: Array<string> = [];
+    let inspectStatus: "NO_REPO" | "CLEAN" = "NO_REPO";
+    const manager = createFencedPreservationManager({
+      nodeId: "node_1",
+      nodeStateRoot: tmpDir,
+      runner: async (_cmd, args) => {
+        calls.push(args.join(" "));
+        if (args[0] === "ps") return { exitCode: 0, stdout: "cid_keep\n", stderr: "" };
+        if (args[0] === "inspect") return { exitCode: 0, stdout: "/workspace/repo\n", stderr: "" };
+        if (args[0] === "run") {
+          return {
+            exitCode: 0,
+            stdout:
+              inspectStatus === "NO_REPO"
+                ? "MEND_FENCE_STATUS=NO_REPO\n"
+                : `MEND_FENCE_STATUS=CLEAN\nMEND_FENCE_BASE_SHA=${"e".repeat(40)}\n`,
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+      verifyOwnedContainer: async (id) => ({
+        status: "owned",
+        id,
+        name: "mend-node-keep",
+        running: true,
+        controlScope: "scope_keep",
+      }),
+      closeCaptureRelay: async () => {},
+      cleanupContainerRuntimeState: () => {},
+      createError: (code, message) => Object.assign(new Error(message), { code }),
+    });
+
+    // 1. NO_REPO must never auto-delete the stopped container.
+    const noRepo = await manager.handleFenceNotice({ workspaceId: "ws_norepo", fencedEpoch: 1 });
+    expect(noRepo.outcome).toBe("preserved");
+    expect(noRepo.hasUnsavedChanges).toBe(true);
+    expect(noRepo.baseCommitSha).toBeUndefined();
+    expect(calls.some((c) => c.startsWith("rm -f -v cid_keep"))).toBe(false);
+
+    // 2. CLEAN with reason=offline-takeover:verify-capture preserves 0-byte patch + baseCommitSha
+    //    so the server can compare against capture N's worktreeTree (catching revert-to-HEAD).
+    inspectStatus = "CLEAN";
+    const verifyClean = await manager.handleFenceNotice({
+      workspaceId: "ws_clean_verify",
+      fencedEpoch: 2,
+      reason: "offline-takeover:verify-capture",
+    });
+    expect(verifyClean.outcome).toBe("preserved");
+    expect(verifyClean.hasUnsavedChanges).toBe(true);
+    expect(verifyClean.baseCommitSha).toBe("e".repeat(40));
+    expect(verifyClean.byteSize).toBe(0);
+    expect(calls.some((c) => c.startsWith("rm -f -v cid_keep"))).toBe(false);
+  });
+
+  it("deduplicates concurrent fence-notice retries while a slow docker commit is in flight", async () => {
+    let commitCalls = 0;
+    const commitStarted = Promise.withResolvers<void>();
+    const commitGate = Promise.withResolvers<void>();
+    const patch = "diff --git a/slow.txt b/slow.txt\n+big-repo\n";
+
+    const manager = createFencedPreservationManager({
+      nodeId: "node_1",
+      nodeStateRoot: tmpDir,
+      runner: async (_cmd, args) => {
+        if (args[0] === "ps") return { exitCode: 0, stdout: "cid_slow\n", stderr: "" };
+        if (args[0] === "inspect") return { exitCode: 0, stdout: "/workspace/repo\n", stderr: "" };
+        if (args[0] === "commit") {
+          commitCalls += 1;
+          commitStarted.resolve();
+          await commitGate.promise;
+          return { exitCode: 0, stdout: "", stderr: "" };
+        }
+        if (args[0] === "run") {
+          return {
+            exitCode: 0,
+            stdout: [
+              "MEND_FENCE_STATUS=DIRTY",
+              `MEND_FENCE_BASE_SHA=${"f".repeat(40)}`,
+              "MEND_FENCE_FILES_BEGIN",
+              "slow.txt",
+              "MEND_FENCE_FILES_END",
+              "MEND_FENCE_PATCH_BASE64_BEGIN",
+              Buffer.from(patch).toString("base64"),
+              "MEND_FENCE_PATCH_BASE64_END",
+            ].join("\n"),
+            stderr: "",
+          };
+        }
+        return { exitCode: 0, stdout: "", stderr: "" };
+      },
+      verifyOwnedContainer: async (id) => ({
+        status: "owned",
+        id,
+        name: "mend-node-slow",
+        running: true,
+        controlScope: "scope_slow",
+      }),
+      closeCaptureRelay: async () => {},
+      cleanupContainerRuntimeState: () => {},
+      createError: (code, message) => Object.assign(new Error(message), { code }),
+    });
+
+    const firstPromise = manager.handleFenceNotice({ workspaceId: "ws_slow", fencedEpoch: 4 });
+    await commitStarted.promise;
+    // Second retry arrives while first docker commit is still running!
+    const secondPromise = manager.handleFenceNotice({ workspaceId: "ws_slow", fencedEpoch: 4 });
+    commitGate.resolve();
+
+    const [first, second] = await Promise.all([firstPromise, secondPromise]);
+    expect(commitCalls).toBe(1);
+    expect(second).toEqual(first);
+    expect(first.outcome).toBe("preserved");
+    expect(first.changedFiles).toEqual(["slow.txt"]);
+  });
 });

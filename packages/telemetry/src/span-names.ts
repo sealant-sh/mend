@@ -386,6 +386,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.session.deliver_fence_notice",
     "deliver node fence notice",
   ],
+  "FencedPreservations.sweepPending": [
+    "mend.session.sweep_fence_notices",
+    "sweep pending fence notices",
+  ],
   "FencedPreservations.exportAsBranch": [
     "mend.session.export_fenced_preservation",
     "export fenced preservation as branch",

@@ -251,6 +251,7 @@ export const SessionTakeoverRefusalReason = Schema.Literals([
   "not-on-node",
   "not-running",
   "node-online",
+  "node-status-unavailable",
   "confirmation-required",
   "already-moving",
   "sibling-sessions-active",

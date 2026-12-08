@@ -114,11 +114,11 @@ export function FencedPreservationBand({ facts }: { readonly facts: SessionFacts
           const busy = exportingId === item.id || discardMutation.isPending;
           const errorWords = failureById[item.id] ?? null;
 
-          const title = `${nodeLabel} had unsaved edits from before takeover`;
+          const title = `Unsaved edits from ${nodeLabel}`;
           const detailLine =
             item.summary !== null && item.summary.length > 0
-              ? `${item.summary}. Export them to a new branch or discard the snapshot.`
-              : "Export them to a new branch or discard the snapshot.";
+              ? `${item.summary}. Export them to a new branch or discard them.`
+              : "Export them to a new branch or discard them.";
 
           const actions = (size: "sm" | "touch", stacked: boolean) => (
             <div className={stacked ? "flex flex-col gap-2 w-full" : "flex items-center gap-2"}>
@@ -224,8 +224,8 @@ export function FencedPreservationBand({ facts }: { readonly facts: SessionFacts
         {discardTarget === null ? null : (
           <div className="flex flex-col gap-3">
             <p className="text-sm text-foreground">
-              This deletes the unsaved snapshot from{" "}
-              {discardTarget.nodeName ?? discardTarget.nodeId} permanently.
+              This deletes the unsaved edits from {discardTarget.nodeName ?? discardTarget.nodeId}{" "}
+              permanently.
             </p>
             {discardTarget.changedFiles !== null && discardTarget.changedFiles.length > 0 ? (
               <ul className="max-h-40 overflow-y-auto rounded-md border border-border bg-muted/40 px-3 py-2 font-mono text-xs text-muted-foreground">

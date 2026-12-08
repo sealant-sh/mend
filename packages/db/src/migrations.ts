@@ -6145,6 +6145,7 @@ export const migrations = {
       node_id text NOT NULL,
       node_name text,
       fenced_workspace_id text NOT NULL,
+      fenced_launch_id text,
       fenced_run_id text,
       fenced_epoch bigint NOT NULL,
       base_capture_n integer,

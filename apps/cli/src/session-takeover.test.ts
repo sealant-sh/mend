@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 
 import type { ApiCall } from "./pair.ts";
+import { MendRequestError } from "./server-request.ts";
 import { parseTakeoverArgs, takeoverCommand } from "./session-takeover.ts";
 
 class FailSignal extends Error {}
@@ -9,6 +10,7 @@ const makeTakeoverApi =
   (opts: {
     readonly harness: string;
     readonly prompt: string;
+    readonly refusalReason?: string;
     readonly fencedEpoch: number;
     readonly newEpoch: number;
     readonly baseCaptureN: number;
@@ -26,7 +28,15 @@ const makeTakeoverApi =
       "confirmUnsavedLoss" in body &&
       body.confirmUnsavedLoss === true;
     if (!confirm) {
-      throw new Error(opts.prompt);
+      throw new MendRequestError("http", opts.prompt, 409, {
+        call: `POST ${path}`,
+        tag: "SessionTakeoverRefused",
+        body: {
+          _tag: "SessionTakeoverRefused",
+          reason: opts.refusalReason ?? "confirmation-required",
+          message: opts.prompt,
+        },
+      });
     }
     return JSON.parse(
       JSON.stringify({
@@ -119,6 +129,33 @@ describe("mend takeover CLI (SLNT-1589)", () => {
     });
     expect(err.join("\n")).toContain("after capture 7");
     expect(out.join("\n")).toContain("Continued session on the server from capture 7.");
-    expect(out.join("\n")).toContain("epoch 3");
+    expect(out.join("\n")).not.toContain("epoch");
+  });
+
+  it("does not prompt when 409 carries a non-confirmation refusal reason", async () => {
+    let prompted = false;
+    const api = makeTakeoverApi({
+      harness: "codex",
+      prompt: "work-laptop is online even if something is not on the server yet.",
+      refusalReason: "node-online",
+      fencedEpoch: 2,
+      newEpoch: 3,
+      baseCaptureN: 7,
+      preservationRecordId: "fnp_3",
+    });
+
+    await expect(
+      takeoverCommand(api, ["12345678"], {
+        isInteractive: true,
+        promptConfirm: async () => {
+          prompted = true;
+          return true;
+        },
+        fail: (msg) => {
+          throw new FailSignal(msg);
+        },
+      }),
+    ).rejects.toThrow("work-laptop is online");
+    expect(prompted).toBe(false);
   });
 });

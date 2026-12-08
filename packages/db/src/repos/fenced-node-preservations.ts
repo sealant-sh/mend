@@ -17,6 +17,7 @@ export interface FencedNodePreservationRow {
   readonly nodeId: string;
   readonly nodeName: string | null;
   readonly fencedWorkspaceId: string;
+  readonly fencedLaunchId: string | null;
   readonly fencedRunId: string | null;
   readonly fencedEpoch: number;
   readonly baseCaptureN: number | null;
@@ -42,6 +43,7 @@ export interface CreatePendingFencedPreservationInput {
   readonly nodeId: string;
   readonly nodeName: string | null;
   readonly fencedWorkspaceId: string;
+  readonly fencedLaunchId?: string | null;
   readonly fencedRunId: string | null;
   readonly fencedEpoch: number;
   readonly baseCaptureN: number | null;
@@ -66,6 +68,7 @@ const toRow = (row: typeof fencedNodePreservations.$inferSelect): FencedNodePres
   nodeId: row.nodeId,
   nodeName: row.nodeName,
   fencedWorkspaceId: row.fencedWorkspaceId,
+  fencedLaunchId: row.fencedLaunchId,
   fencedRunId: row.fencedRunId,
   fencedEpoch: row.fencedEpoch,
   baseCaptureN: row.baseCaptureN,
@@ -107,7 +110,9 @@ export interface FencedNodePreservationsRepoShape {
     branchName: string,
   ) => Effect.Effect<FencedNodePreservationRow | null>;
   readonly markDiscarded: (id: string) => Effect.Effect<FencedNodePreservationRow | null>;
-  readonly markNodeRevoked: (nodeId: string) => Effect.Effect<number>;
+  readonly markNodeRevoked: (
+    nodeId: string,
+  ) => Effect.Effect<ReadonlyArray<FencedNodePreservationRow>>;
 }
 
 const make: Effect.Effect<FencedNodePreservationsRepoShape, never, MendDB> = Effect.gen(
@@ -130,6 +135,7 @@ const make: Effect.Effect<FencedNodePreservationsRepoShape, never, MendDB> = Eff
           nodeId: input.nodeId,
           nodeName: input.nodeName,
           fencedWorkspaceId: input.fencedWorkspaceId,
+          fencedLaunchId: input.fencedLaunchId ?? null,
           fencedRunId: input.fencedRunId,
           fencedEpoch: input.fencedEpoch,
           baseCaptureN: input.baseCaptureN,
@@ -281,9 +287,9 @@ const make: Effect.Effect<FencedNodePreservationsRepoShape, never, MendDB> = Eff
             inArray(fencedNodePreservations.status, ["pending_fence", "preserved"]),
           ),
         )
-        .returning({ id: fencedNodePreservations.id })
+        .returning()
         .pipe(Effect.orDie);
-      return rows.length;
+      return rows.map(toRow);
     });
 
     return FencedNodePreservationsRepo.of({

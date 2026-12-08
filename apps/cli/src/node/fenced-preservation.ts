@@ -22,6 +22,9 @@ export const PRESERVATION_DISK_BUDGET_BYTES = 64 * 1024 * 1024;
 export const PRESERVATION_MAX_COUNT = 20;
 export const PRESERVATION_MAX_EXPORT_BYTES = 2 * 1024 * 1024;
 export const PRESERVATION_MAX_CHANGED_FILES = 500;
+const INSPECT_COMMIT_TIMEOUT_MS = 5 * 60_000;
+const INSPECT_RUN_TIMEOUT_MS = 5 * 60_000;
+const VERIFY_CAPTURE_REASON = "offline-takeover:verify-capture";
 const PRESERVATION_ID_RE = /^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$/;
 
 const NODE_MANAGED_LABEL = "mend.node.managed";
@@ -146,7 +149,7 @@ const INSPECT_WORKSPACE_SCRIPT = [
   'GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" read-tree "$BASE_SHA"',
   'GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" add -A',
   'GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" rm -rf --cached --ignore-unmatch -- .sealantd >/dev/null 2>&1 || true',
-  'FILES=$(GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" diff --cached --name-only "$BASE_SHA")',
+  'FILES=$(GIT_INDEX_FILE="$TMP_IDX" git -c core.quotepath=false -C "$REPO" diff --cached --name-only "$BASE_SHA")',
   'if [ -z "$FILES" ]; then',
   '  echo "MEND_FENCE_STATUS=CLEAN"',
   '  echo "MEND_FENCE_BASE_SHA=$BASE_SHA"',
@@ -160,7 +163,7 @@ const INSPECT_WORKSPACE_SCRIPT = [
   'printf "%s\\n" "$FILES"',
   'echo "MEND_FENCE_FILES_END"',
   'echo "MEND_FENCE_PATCH_BASE64_BEGIN"',
-  'GIT_INDEX_FILE="$TMP_IDX" git -C "$REPO" diff --cached --binary "$BASE_SHA" | base64 | tr -d "\\r\\n"',
+  'GIT_INDEX_FILE="$TMP_IDX" git -c core.quotepath=false -C "$REPO" diff --cached --binary "$BASE_SHA" | base64 | tr -d "\\r\\n"',
   'echo ""',
   'echo "MEND_FENCE_PATCH_BASE64_END"',
 ].join("\n");
@@ -242,6 +245,7 @@ const summarizeChanges = (files: ReadonlyArray<string>): string => {
 export const createFencedPreservationManager = (deps: FencedPreservationDeps) => {
   const preservedRoot = path.join(deps.nodeStateRoot, "preserved");
   const nowMs = deps.nowMs ?? (() => Date.now());
+  const inFlightFenceNotices = new Map<string, Promise<FenceNoticeResult>>();
 
   const safeEntryDir = (preservationId: string): string => {
     if (!PRESERVATION_ID_RE.test(preservationId)) {
@@ -454,7 +458,7 @@ export const createFencedPreservationManager = (deps: FencedPreservationDeps) =>
     const workdir = workdirRes.stdout.trim() || "/workspace";
     const tempImage = `mend-fence-inspect:${crypto.randomBytes(8).toString("hex")}`;
     await deps.runner("docker", ["commit", "--pause=false", containerId, tempImage], {
-      timeoutMs: 30_000,
+      timeoutMs: INSPECT_COMMIT_TIMEOUT_MS,
     });
     try {
       const runArgs = [
@@ -472,7 +476,7 @@ export const createFencedPreservationManager = (deps: FencedPreservationDeps) =>
         "-c",
         INSPECT_WORKSPACE_SCRIPT,
       ];
-      const runRes = await deps.runner("docker", runArgs, { timeoutMs: 30_000 });
+      const runRes = await deps.runner("docker", runArgs, { timeoutMs: INSPECT_RUN_TIMEOUT_MS });
       return parseInspectOutput(runRes.stdout);
     } finally {
       try {
@@ -483,20 +487,16 @@ export const createFencedPreservationManager = (deps: FencedPreservationDeps) =>
     }
   };
 
-  const handleFenceNotice = async (
-    params: Record<string, unknown> | undefined,
-  ): Promise<FenceNoticeResult> => {
-    if (!isRecord(params)) {
-      throw deps.createError("invalid-params", "fence-notice requires params object.");
-    }
-    const workspaceId = asNonEmptyString(params["workspaceId"]);
-    if (workspaceId === undefined) {
-      throw deps.createError("invalid-params", "fence-notice requires workspaceId.");
-    }
-    const runId = asNonEmptyString(params["runId"]);
-    const worktreeId = asNonEmptyString(params["worktreeId"]);
-    const fencedEpoch = asInt(params["fencedEpoch"]);
-    const baseCommitSha = asNonEmptyString(params["baseCommitSha"]);
+  const executeFenceNotice = async (input: {
+    readonly workspaceId: string;
+    readonly runId?: string;
+    readonly worktreeId?: string;
+    readonly fencedEpoch?: number;
+    readonly baseCommitSha?: string;
+    readonly reason?: string;
+  }): Promise<FenceNoticeResult> => {
+    const { workspaceId, runId, worktreeId, fencedEpoch, baseCommitSha, reason } = input;
+    const requireServerCaptureCheck = reason === VERIFY_CAPTURE_REASON;
 
     await pruneExpiredAndOverBudget();
 
@@ -531,7 +531,10 @@ export const createFencedPreservationManager = (deps: FencedPreservationDeps) =>
     await stopPreservingLayer(container);
 
     const inspected = await inspectStoppedContainer(container.id, baseCommitSha);
-    if (inspected.status !== "DIRTY" || inspected.patchBytes.byteLength === 0) {
+    // Only auto-delete when inspection conclusively proved CLEAN and the server does not need
+    // to diff against a dirty capture N (which could differ if the PC reverted files to HEAD).
+    // Never delete the stopped layer when inspection is inconclusive (NO_REPO).
+    if (inspected.status === "CLEAN" && !requireServerCaptureCheck) {
       await removeContainerBestEffort(container.id);
       deps.cleanupContainerRuntimeState({
         id: container.id,
@@ -559,6 +562,12 @@ export const createFencedPreservationManager = (deps: FencedPreservationDeps) =>
 
     const cappedFiles = inspected.changedFiles.slice(0, PRESERVATION_MAX_CHANGED_FILES);
     const createdMs = nowMs();
+    const summary =
+      inspected.status === "NO_REPO"
+        ? "Could not inspect workspace changes"
+        : inspected.status === "CLEAN"
+          ? "Reverted to base commit"
+          : summarizeChanges(inspected.changedFiles);
     const meta: FencedPreservationMeta = {
       preservationId,
       workspaceId,
@@ -572,7 +581,7 @@ export const createFencedPreservationManager = (deps: FencedPreservationDeps) =>
       changedFiles: cappedFiles,
       changedFileCount: inspected.changedFiles.length,
       byteSize: inspected.patchBytes.byteLength,
-      summary: summarizeChanges(inspected.changedFiles),
+      summary,
       createdAt: new Date(createdMs).toISOString(),
       expiresAt: new Date(createdMs + PRESERVATION_TTL_MS).toISOString(),
     };
@@ -592,6 +601,44 @@ export const createFencedPreservationManager = (deps: FencedPreservationDeps) =>
       summary: meta.summary,
       ...(meta.baseCommitSha === undefined ? {} : { baseCommitSha: meta.baseCommitSha }),
     };
+  };
+
+  const handleFenceNotice = async (
+    params: Record<string, unknown> | undefined,
+  ): Promise<FenceNoticeResult> => {
+    if (!isRecord(params)) {
+      throw deps.createError("invalid-params", "fence-notice requires params object.");
+    }
+    const workspaceId = asNonEmptyString(params["workspaceId"]);
+    if (workspaceId === undefined) {
+      throw deps.createError("invalid-params", "fence-notice requires workspaceId.");
+    }
+    const runId = asNonEmptyString(params["runId"]);
+    const worktreeId = asNonEmptyString(params["worktreeId"]);
+    const fencedEpoch = asInt(params["fencedEpoch"]);
+    const baseCommitSha = asNonEmptyString(params["baseCommitSha"]);
+    const reason = asNonEmptyString(params["reason"]);
+
+    const dedupeKey = `${workspaceId}:${fencedEpoch ?? ""}`;
+    const running = inFlightFenceNotices.get(dedupeKey);
+    if (running !== undefined) {
+      return running;
+    }
+
+    const promise = executeFenceNotice({
+      workspaceId,
+      ...(runId === undefined ? {} : { runId }),
+      ...(worktreeId === undefined ? {} : { worktreeId }),
+      ...(fencedEpoch === undefined ? {} : { fencedEpoch }),
+      ...(baseCommitSha === undefined ? {} : { baseCommitSha }),
+      ...(reason === undefined ? {} : { reason }),
+    }).finally(() => {
+      if (inFlightFenceNotices.get(dedupeKey) === promise) {
+        inFlightFenceNotices.delete(dedupeKey);
+      }
+    });
+    inFlightFenceNotices.set(dedupeKey, promise);
+    return promise;
   };
 
   const handlePreservationExport = async (

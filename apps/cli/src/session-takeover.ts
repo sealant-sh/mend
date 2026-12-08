@@ -1,6 +1,7 @@
 import readline from "node:readline";
 
 import type { ApiCall } from "./pair.ts";
+import { MendRequestError } from "./server-request.ts";
 import { redactCredentials } from "./shared.ts";
 
 /**
@@ -115,6 +116,17 @@ const defaultPromptConfirm = (question: string): Promise<boolean> =>
     });
   });
 
+const isConfirmationRequiredError = (error: unknown): boolean => {
+  if (!(error instanceof MendRequestError)) return false;
+  const body = error.refused?.body;
+  return (
+    typeof body === "object" &&
+    body !== null &&
+    "reason" in body &&
+    body.reason === "confirmation-required"
+  );
+};
+
 export const takeoverCommand = async (
   api: ApiCall,
   args: ReadonlyArray<string>,
@@ -146,7 +158,7 @@ export const takeoverCommand = async (
       });
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      if (msg.includes("is not on the server yet") || msg.includes("has not been saved")) {
+      if (isConfirmationRequiredError(error)) {
         confirmationPrompt = redactCredentials(msg);
       } else {
         return fail(msg);
@@ -188,6 +200,5 @@ export const takeoverCommand = async (
   }
 
   const id8 = session.id.slice(0, 8);
-  const epochNote = response.newEpoch === null ? "" : ` · epoch ${response.newEpoch}`;
-  stdout(`${green("✓")} ${response.message} ${dim(`· ${session.harness} ${id8}${epochNote}`)}`);
+  stdout(`${green("✓")} ${response.message} ${dim(`· ${session.harness} ${id8}`)}`);
 };

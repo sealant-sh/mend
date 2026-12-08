@@ -314,7 +314,7 @@ import {
   SourcePolicy,
 } from "@mend/store";
 import { logFailureByName } from "@mend/telemetry";
-import { Clock, Config, Duration, Effect, Layer, Option, Queue, Schema } from "effect";
+import { Cause, Clock, Config, Duration, Effect, Layer, Option, Queue, Schema } from "effect";
 import { FetchHttpClient, type HttpServerError } from "effect/http";
 import type { Migrator, SqlClient, SqlError } from "effect/sql";
 
@@ -1519,12 +1519,20 @@ const appLayerFor = (mode: MendMode, captured: boolean): Layer.Layer<never, AppE
               yield* Queue.take(wakeQueue);
               yield* Effect.sleep(Duration.millis(250));
               yield* preservations.sweepAllPending().pipe(
-                Effect.ignore({
+                Effect.ignoreCause({
                   log: "Warn",
                   message: "fenced preservations: reconnect sweep failed",
                 }),
               );
-            }).pipe(Effect.forever, Effect.forkScoped);
+            }).pipe(
+              Effect.forever,
+              Effect.tapCause((cause) =>
+                Effect.logError(
+                  "fenced preservations: reconnect wakeup worker exited unexpectedly",
+                ).pipe(Effect.annotateLogs({ cause: Cause.pretty(cause) })),
+              ),
+              Effect.forkScoped,
+            );
             return () => {
               Queue.offerUnsafe(wakeQueue, undefined);
             };

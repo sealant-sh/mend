@@ -319,8 +319,8 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   `mend move`, web/phone Move dialog) with home-uplink bulk caching, offline paired-computer
   takeover (`POST /sessions/:id/takeover`, `mend takeover`, offline takeover banner and
   `Continue on server?` confirmation), wake-up `409`/`SIGSTOP` non-destructive preservation and
-  recovery UI (`<computer> had unsaved edits from before takeover` with `Export as branch` and
-  `Discard…`), offline fallback or refusal, and revoking a paired computer
+  recovery UI (`Unsaved edits from <computer>` with `Export as branch` and `Discard…`), offline
+  fallback or refusal, and revoking a paired computer
 - **Needs:** local Docker daemon; no turn; web + CLI
 - **Do:** On `/settings/compute`, verify the empty state (`No paired computers yet`,
   `Pair computer…`, `Account default` on `Server`, and no Compute picker on `/`). Mint a pairing
@@ -347,13 +347,13 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   confirmation naming capture `N`), confirm takeover to immediately fence the worktree lease epoch
   (`E -> E+1`) and resume on server from capture `N`, and on reconnect verify the stale PC stops
   cleanly without overwriting server work—cleaning up silently when no edits followed capture `N`,
-  or showing `<name> had unsaved edits from before takeover` with `Export as branch` (creating
-  `mend/recovered/...` on the server when the PC is online, disabled when offline) and `Discard…`.
-  When linked to a server resource, verify the paired-node workspace resolves the bare resource
-  alias over its WireGuard sidecar (without hijacking subdomains), completes a TCP read/write,
-  survives sidecar and workspace restart, and fails closed on teardown. Revoke the computer in
-  `/settings/compute` (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes on `4001`
-  and exits cleanly without reconnecting, while the row shows `Revoked`.
+  or showing `Unsaved edits from <computer>` with `Export as branch` (creating `mend/recovered/...`
+  on the server when the PC is online, disabled when offline) and `Discard…`. When linked to a
+  server resource, verify the paired-node workspace resolves the bare resource alias over its
+  WireGuard sidecar (without hijacking subdomains), completes a TCP read/write, survives sidecar and
+  workspace restart, and fails closed on teardown. Revoke the computer in `/settings/compute`
+  (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes on `4001` and exits cleanly
+  without reconnecting, while the row shows `Revoked`.
 - **See:** Compute settings empty, online, and revoked states (light, dark, and 390px phone); New
   session Compute picker; session header `<name> · docker`; Move session dialog and Workspace
   Details Compute row (light, dark, and 390px phone); offline takeover banner, `Continue on server?`
