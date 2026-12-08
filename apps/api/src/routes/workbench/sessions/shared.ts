@@ -97,11 +97,12 @@ export const resumingMessageInto = <A, E, R>(
           started.pipe(Effect.as(null)),
         );
         const refusal = yield* resumed;
-        if (refusal === null || refusal.reason === "agent-live") return yield* attempt;
-        // Another request's resume is still under way: the message waits for it to end or to be a
-        // conversation start. When it left nothing live, this request resumes the session itself,
-        // once, and its refusal is this request's to report.
-        yield* Effect.raceFirst(launchActions.awaitLaunch(sessionId), started);
+        // Another request's resume is still under way (or one a Stop cancelled is standing down):
+        // the message waits for it to end or to be a conversation start.
+        if (refusal !== null && refusal.reason !== "agent-live")
+          yield* Effect.raceFirst(launchActions.awaitLaunch(sessionId), started);
+        // Whatever it waited for left nothing live: this request resumes the session itself, once,
+        // and its refusal is this request's to report.
         return yield* attempt.pipe(
           Effect.catchIf(notLive, () =>
             Effect.gen(function* () {

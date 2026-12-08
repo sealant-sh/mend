@@ -56,9 +56,17 @@ export class SessionGates extends Context.Service<SessionGates, SessionGatesShap
       const conversationStarting = (sessionId: SessionId) =>
         sessionScopes.peek(sessionId).conversationStarting;
 
-      /** Until a conversation launch of the session is under way here; at once when one is. */
+      /**
+       * Until a conversation launch of the session is under way here that no Stop has cancelled;
+       * at once when one is. A cancelled one only stands down, and keeps nothing for its agent.
+       */
       const awaitConversationStarting = (sessionId: SessionId) =>
-        Effect.asVoid(sessionScopes.awaitState(sessionId, (state) => state.conversationStarting));
+        Effect.asVoid(
+          sessionScopes.awaitState(
+            sessionId,
+            (state) => state.conversationStarting && !state.stoppedDuringLaunch,
+          ),
+        );
 
       /** The launch stands down before its agent starts: nothing of it runs after the stop. */
       const refuseIfStoppedDuringLaunch = (sessionId: SessionId) =>

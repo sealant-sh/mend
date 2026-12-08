@@ -84,7 +84,16 @@ describe("a message to a stopped conversation, while its resume builds (SLNT-166
                 expect(launchActions.launchUnderWay(session.id)).toBe(true);
                 expect(ended).toEqual([]);
 
-                if (stopped) yield* launchActions.stop(session.id, "stopped by the person");
+                if (stopped) {
+                  yield* launchActions.stop(session.id, "stopped by the person");
+                  // A launch the Stop cancelled only stands down: no message waits for it.
+                  const waiting = yield* launchActions
+                    .awaitConversationStart(session.id)
+                    .pipe(Effect.forkChild);
+                  yield* Effect.yieldNow;
+                  expect(waiting.pollUnsafe()).toBeUndefined();
+                  yield* Fiber.interrupt(waiting);
+                }
                 yield* Deferred.succeed(createAnswered, undefined);
                 const result = yield* Fiber.await(resume);
                 expect(Exit.isFailure(result)).toBe(true);

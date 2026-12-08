@@ -173,7 +173,7 @@ export default async ({ page, web, capture, note }) => {
     await stop(id);
     note("Codex replied ready; the session stopped");
 
-    // 2. The resume builds a new image (a package added), then runs: the send answers first.
+    // 2. The resume builds a new image (another OS family), then runs: the send answers first.
     await setImage({ ...original, os: buildOs });
     note(`verify-fixture's image is now ${buildOs}: the resume builds it`);
     await page.goto(`${web}/sessions/${id}`);
@@ -220,38 +220,8 @@ export default async ({ page, web, capture, note }) => {
     if (counted !== 1) fail(`the resumed message shows ${counted} times`);
     await capture("resume-answered-desktop-light");
 
-    // 3. Stopped while its message waits: the message says the session was stopped.
+    // 3. The resume can't build its image: the session says why, the message was not sent.
     await stop(id);
-    await setImage({ ...original, os: stopOs });
-    await page.goto(`${web}/sessions/${id}`);
-    await hydrated(page);
-    const waiting = await send(STOPPED);
-    note(`"${STOPPED}" left Sending… in ${waiting.ms} ms: "${waiting.line}"`);
-    const stoppedAt = await detail(id);
-    if (stoppedAt.session.status === "starting") {
-      await client(page, "sessions.stop", { id }, "mutate");
-      await untilStatus(id, ["stopped", "completed", "failed"], 300_000, "after Stop");
-      let said = false;
-      for (let left = 60_000; left > 0 && !said; left -= 2_000) {
-        const turns = JSON.stringify(
-          await client(page, "sessions.historyTurns", { id, cursor: null, limit: 50 }),
-        );
-        said = turns.includes("stopped before its agent started");
-        if (!said) await page.waitForTimeout(2_000);
-      }
-      note(
-        `stopped while it waited: the session reads ${(await detail(id)).session.status}; the message ${said ? "reads" : "does not read"} "Not sent. The session was stopped before its agent started."`,
-      );
-      if (!said) fail("a message waiting for a stopped resume does not say it was not sent");
-      await capture("resume-stopped-desktop-light");
-    } else {
-      note(
-        `the resume was up before the Stop could land (${stoppedAt.session.status}): the stop case was not seen`,
-      );
-      await stop(id);
-    }
-
-    // 4. The resume can't build its image: the session says why, the message was not sent.
     await setImage(missingBase);
     await page.goto(`${web}/sessions/${id}`);
     await hydrated(page);
@@ -290,7 +260,7 @@ export default async ({ page, web, capture, note }) => {
     await page.emulateMedia({ colorScheme: "light" });
     await page.setViewportSize(DESKTOP);
 
-    // 5. Sent again once the image is right: the session runs and Codex answers.
+    // 4. Sent again once the image is right: the session runs and Codex answers.
     await setImage(original);
     const retried = await send(RETRIED);
     note(`"${RETRIED}" left Sending… in ${retried.ms} ms: "${retried.line}"`);
@@ -299,7 +269,7 @@ export default async ({ page, web, capture, note }) => {
     await capture("resend-answered-desktop-light");
     await stop(id);
 
-    // 6. Resume session on the stopped banner still brings it back, with no couldn't-start banner.
+    // 5. Resume session on the stopped banner still brings it back, with no couldn't-start banner.
     await page.goto(`${web}/sessions/${id}`);
     await hydrated(page);
     await visible(page.getByRole("button", { name: "Resume session" })).click();
@@ -314,7 +284,39 @@ export default async ({ page, web, capture, note }) => {
     );
     if (stale) fail("the couldn't-start banner stays after a resume that ran");
     await capture("banner-resume-running-desktop-light");
+
+    // 6. Stopped while its message waits: the message says the session was stopped. Last: the
+    // launch the Stop cancelled stands down while its image build runs on.
     await stop(id);
+    await setImage({ ...original, os: stopOs });
+    await page.goto(`${web}/sessions/${id}`);
+    await hydrated(page);
+    const waiting = await send(STOPPED);
+    note(`"${STOPPED}" left Sending… in ${waiting.ms} ms: "${waiting.line}"`);
+    const stoppedAt = await detail(id);
+    if (stoppedAt.session.status === "starting") {
+      await client(page, "sessions.stop", { id }, "mutate");
+      await untilStatus(id, ["stopped", "completed", "failed"], 300_000, "after Stop");
+      let said = false;
+      for (let left = 60_000; left > 0 && !said; left -= 2_000) {
+        const history = JSON.stringify(
+          await client(page, "sessions.historyTurns", { id, cursor: null, limit: 50 }),
+        );
+        said = history.includes("stopped before its agent started");
+        if (!said) await page.waitForTimeout(2_000);
+      }
+      note(
+        `stopped while it waited: the session reads ${(await detail(id)).session.status}; the message ${said ? "reads" : "does not read"} "Not sent. The session was stopped before its agent started."`,
+      );
+      if (!said) fail("a message waiting for a stopped resume does not say it was not sent");
+      await capture("resume-stopped-desktop-light");
+    } else {
+      note(
+        `the resume was up before the Stop could land (${stoppedAt.session.status}): the stop case was not seen`,
+      );
+      await stop(id);
+    }
+
     note(`stopped ${id}`);
     note(`sessions.sendMessage answers, in ms: ${sends.join(", ")}`);
   } finally {

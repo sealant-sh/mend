@@ -390,6 +390,65 @@ describe("session messages HTTP", () => {
     }
   });
 
+  it("resumes once more when a send after the conversation start still finds nothing live (SLNT-1666)", async () => {
+    let resumes = 0;
+    let live = false;
+    const order: Array<string> = [];
+    const api = await createTenancyApi(
+      {},
+      {
+        implement: {
+          engine: {
+            launchUnderWay: () => false,
+            sendMessage: () =>
+              Effect.suspend(() => {
+                order.push(live ? "send" : "send refused: not live");
+                return live
+                  ? Effect.succeed(saved(api, { _tag: "Accepted", evidence: "transport-written" }))
+                  : Effect.fail(new ProtocolHostNotLiveError({ processId: shared.session }));
+              }),
+            // The first resume's launch is a conversation start that ends before the message is
+            // kept for it (a Stop came); the second one brings the agent up.
+            resumeSession: () =>
+              Effect.suspend(() => {
+                resumes += 1;
+                order.push(`resume ${resumes}`);
+                if (resumes === 2) live = true;
+                return resumes === 1
+                  ? Effect.never
+                  : Effect.succeed(api.world.sessions.get(shared.session)).pipe(
+                      Effect.flatMap((session) =>
+                        session === undefined
+                          ? Effect.die("missing session")
+                          : Effect.succeed(session),
+                      ),
+                    );
+              }),
+            awaitConversationStart: () =>
+              Effect.suspend(() => (resumes === 1 ? Effect.void : Effect.never)),
+          },
+        },
+      },
+    );
+    try {
+      const response = await api.request("alice", "POST", route, {
+        input: "pick up where you left off",
+        clientMessageId: key,
+        resume: true,
+      });
+      expect(response.status).toBe(200);
+      expect(order).toEqual([
+        "send refused: not live",
+        "resume 1",
+        "send refused: not live",
+        "resume 2",
+        "send",
+      ]);
+    } finally {
+      await api.dispose();
+    }
+  });
+
   it("resumes a stopped conversation for an image that asks, then stores it", async () => {
     let live = false;
     const order: Array<string> = [];
