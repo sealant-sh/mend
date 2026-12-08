@@ -136,6 +136,7 @@ interface PersistedTunnelEntry {
   readonly aliases: ReadonlyArray<string>;
   readonly relayDir: string | null;
   readonly endpointKind: "unix" | "udp";
+  readonly udpPort?: number;
   readonly pendingNetworkCleanup: boolean;
 }
 
@@ -157,6 +158,9 @@ const PersistedTunnelEntrySchema = Schema.Struct({
   aliases: Schema.Array(Schema.String),
   relayDir: Schema.NullOr(Schema.String),
   endpointKind: Schema.Literals(["unix", "udp"]),
+  udpPort: Schema.optionalKey(
+    Schema.Int.check(Schema.isGreaterThanOrEqualTo(1), Schema.isLessThanOrEqualTo(65_535)),
+  ),
   pendingNetworkCleanup: Schema.Boolean,
 });
 
@@ -203,6 +207,7 @@ const GatewayClientStatusSchema = Schema.Struct({
 interface CarrierRelay {
   readonly endpoint: string;
   readonly relayDir: string | null;
+  readonly udpPort?: number;
   readonly deliverInbound: (payload: Uint8Array) => void;
   readonly close: () => Promise<void>;
 }
@@ -582,6 +587,7 @@ const startUnixCarrierRelay = async (input: {
 /** Docker Desktop (macOS/Windows) UDP relay over `host.docker.internal:<port>`. */
 const startUdpCarrierRelay = async (input: {
   readonly streamId: number;
+  readonly preferredPort?: number;
   readonly getOutboundSender: () => OutboundResourceDatagramSender | null;
 }): Promise<CarrierRelay> => {
   const socket = dgram.createSocket("udp4");
@@ -626,7 +632,7 @@ const startUdpCarrierRelay = async (input: {
     };
     socket.once("error", onError);
     socket.once("listening", onListening);
-    socket.bind(0, "127.0.0.1");
+    socket.bind(input.preferredPort ?? 0, "127.0.0.1");
   });
 
   const boundPort = socket.address().port;
@@ -634,6 +640,7 @@ const startUdpCarrierRelay = async (input: {
   return {
     endpoint: `host.docker.internal:${String(boundPort)}`,
     relayDir: null,
+    udpPort: boundPort,
     deliverInbound: (payload) => {
       if (closed || payload.byteLength === 0 || payload.byteLength > MAX_DATAGRAM_BYTES) return;
       const copy = Buffer.from(payload);
@@ -706,6 +713,8 @@ export const createResourceTunnelManager = (
   let revoked = false;
   let shuttingDown = false;
   let imageVerifiedLocally = false;
+  let imagePullInFlight: Promise<void> | null = null;
+  const warmPullController = new AbortController();
 
   const persistState = (): void => {
     ensureDirMode(options.nodeStateRoot, 0o700);
@@ -728,6 +737,7 @@ export const createResourceTunnelManager = (
         aliases: [...entry.aliases],
         relayDir: entry.relay?.relayDir ?? null,
         endpointKind: entry.endpointKind,
+        ...(entry.relay?.udpPort === undefined ? {} : { udpPort: entry.relay.udpPort }),
         pendingNetworkCleanup: entry.pendingNetworkCleanup,
       };
     }
@@ -789,27 +799,66 @@ export const createResourceTunnelManager = (
 
   const ensureGatewayImageAvailable = async (signal?: AbortSignal): Promise<void> => {
     if (imageVerifiedLocally) return;
-    const inspect = await options.runner("docker", ["image", "inspect", "--", gatewayImage], {
-      timeoutMs: 10_000,
-      allowNonZero: true,
-      ...(signal === undefined ? {} : { signal }),
-    });
-    if (inspect.exitCode === 0) {
-      imageVerifiedLocally = true;
-      return;
-    }
-    const pull = await options.runner("docker", ["pull", gatewayImage], {
-      timeoutMs: 120_000,
-      allowNonZero: true,
-      ...(signal === undefined ? {} : { signal }),
-    });
-    if (pull.exitCode !== 0) {
-      throw new ResourceTunnelError({
-        code: "gateway-image-unavailable",
-        message: "Failed to pull pinned resource tunnel gateway image.",
+    if (imagePullInFlight === null) {
+      const pending = (async () => {
+        const inspect = await options.runner("docker", ["image", "inspect", "--", gatewayImage], {
+          timeoutMs: 10_000,
+          allowNonZero: true,
+          signal: warmPullController.signal,
+        });
+        if (inspect.exitCode === 0) {
+          imageVerifiedLocally = true;
+          return;
+        }
+        const pull = await options.runner("docker", ["pull", gatewayImage], {
+          timeoutMs: 120_000,
+          allowNonZero: true,
+          signal: warmPullController.signal,
+        });
+        if (pull.exitCode !== 0) {
+          throw new ResourceTunnelError({
+            code: "gateway-image-unavailable",
+            message: "Failed to pull pinned resource tunnel gateway image.",
+          });
+        }
+        imageVerifiedLocally = true;
+      })();
+      imagePullInFlight = pending.finally(() => {
+        if (imagePullInFlight === pending) imagePullInFlight = null;
       });
     }
-    imageVerifiedLocally = true;
+    const waitPromise = imagePullInFlight;
+    if (signal === undefined) {
+      await waitPromise;
+      return;
+    }
+    if (signal.aborted) {
+      throw new ResourceTunnelError({
+        code: "tunnel-aborted",
+        message: "Resource tunnel gateway image check aborted.",
+      });
+    }
+    let onAbort: (() => void) | undefined;
+    try {
+      await Promise.race([
+        waitPromise,
+        new Promise<never>((_, reject) => {
+          onAbort = () => {
+            reject(
+              new ResourceTunnelError({
+                code: "tunnel-aborted",
+                message: "Resource tunnel gateway image check aborted.",
+              }),
+            );
+          };
+          signal.addEventListener("abort", onAbort, { once: true });
+        }),
+      ]);
+    } finally {
+      if (onAbort !== undefined) {
+        signal.removeEventListener("abort", onAbort);
+      }
+    }
   };
 
   const listExistingDockerSubnets = async (
@@ -1318,6 +1367,7 @@ export const createResourceTunnelManager = (
         createdRelayHere = true;
       }
 
+      let createdSidecarId: string | null = null;
       try {
         const sidecarState = await inspectOwnedSidecar(gatewayContainerName, config.runId, signal);
         if (sidecarState.status === "foreign") {
@@ -1394,7 +1444,8 @@ export const createResourceTunnelManager = (
             dockerArgs.push("--add-host", "host.docker.internal:host-gateway");
           }
           dockerArgs.push("--", gatewayImage);
-          await options.runner("docker", dockerArgs, { timeoutMs: 30_000, signal });
+          const created = await options.runner("docker", dockerArgs, { timeoutMs: 30_000, signal });
+          createdSidecarId = created.stdout.trim() || gatewayContainerName;
         } else if (sidecarState.status === "owned" && !sidecarState.running) {
           await options.runner("docker", ["start", sidecarState.id], {
             timeoutMs: 15_000,
@@ -1445,12 +1496,14 @@ export const createResourceTunnelManager = (
       } catch (error) {
         if (createdRelayHere && existing === undefined) {
           await relay.close().catch(() => undefined);
-          await options
-            .runner("docker", ["rm", "-f", "-v", gatewayContainerName], {
-              timeoutMs: 15_000,
-              allowNonZero: true,
-            })
-            .catch(() => undefined);
+          if (createdSidecarId !== null) {
+            await options
+              .runner("docker", ["rm", "-f", "-v", createdSidecarId], {
+                timeoutMs: 15_000,
+                allowNonZero: true,
+              })
+              .catch(() => undefined);
+          }
           await removeNetworkIfEmpty(netInfo.networkName).catch(() => undefined);
         }
         if (error instanceof ResourceTunnelError) throw error;
@@ -1489,7 +1542,7 @@ export const createResourceTunnelManager = (
             message: "Resource tunnel teardown streamId does not match active tunnel.",
           });
         }
-        if (params.keyGeneration < existing.keyGeneration) {
+        if (params.keyGeneration !== existing.keyGeneration) {
           return {
             tornDown: false,
             runId: params.runId,
@@ -1498,25 +1551,14 @@ export const createResourceTunnelManager = (
         }
       }
 
-      const prevRetired = retiredGenerationByRunId.get(params.runId) ?? 0;
-      retiredGenerationByRunId.set(
-        params.runId,
-        Math.max(prevRetired, existing?.keyGeneration ?? 0, params.keyGeneration),
-      );
-
       const gatewayName =
         existing?.gatewayContainerName ?? resourceTunnelGatewayName(options.nodeId, params.runId);
       const networkName =
         existing?.networkName ?? resourceTunnelNetworkName(options.nodeId, params.runId);
 
-      if (existing?.relay !== null && existing?.relay !== undefined) {
-        await existing.relay.close().catch(() => undefined);
-        existing.relay = null;
-      }
-
-      const sidecar = await inspectOwnedSidecar(gatewayName, params.runId).catch(() => ({
-        status: "missing" as const,
-      }));
+      // Confirm sidecar removal/absence BEFORE retiring generation or returning `tornDown: true`,
+      // so transient Docker timeouts keep the tunnel pending for retry instead of claiming success.
+      const sidecar = await inspectOwnedSidecar(gatewayName, params.runId);
       if (sidecar.status === "owned") {
         if (sidecar.running) {
           await options
@@ -1527,12 +1569,27 @@ export const createResourceTunnelManager = (
             )
             .catch(() => undefined);
         }
-        await options
-          .runner("docker", ["rm", "-f", "-v", sidecar.id], {
-            timeoutMs: 15_000,
-            allowNonZero: true,
-          })
-          .catch(() => undefined);
+        const rm = await options.runner("docker", ["rm", "-f", "-v", sidecar.id], {
+          timeoutMs: 15_000,
+          allowNonZero: true,
+        });
+        if (rm.exitCode !== 0 && !isNoSuchContainer(rm.stderr)) {
+          throw new ResourceTunnelError({
+            code: "teardown-failed",
+            message: `Failed to remove resource tunnel sidecar '${sidecar.name}'.`,
+          });
+        }
+      }
+
+      const prevRetired = retiredGenerationByRunId.get(params.runId) ?? 0;
+      retiredGenerationByRunId.set(
+        params.runId,
+        Math.max(prevRetired, existing?.keyGeneration ?? 0, params.keyGeneration),
+      );
+
+      if (existing?.relay !== null && existing?.relay !== undefined) {
+        await existing.relay.close().catch(() => undefined);
+        existing.relay = null;
       }
 
       if (existing !== undefined) {
@@ -1682,20 +1739,19 @@ export const createResourceTunnelManager = (
         options.log?.(
           `mend node: reconfiguring restarted resource tunnel sidecar '${entry.gatewayContainerName}' for run ${sidecar.runId}`,
         );
-        try {
-          await applyGatewayConfigAndVerify(
-            entry.gatewayContainerName,
-            entry.lastConfig,
-            entry.relay.endpoint,
-            signal,
-          );
-        } catch (error) {
-          options.logError?.(
-            `mend node: failed reconfiguring restarted sidecar '${entry.gatewayContainerName}': ${error instanceof Error ? error.message : String(error)}`,
-          );
-        }
+        await applyGatewayConfigAndVerify(
+          entry.gatewayContainerName,
+          entry.lastConfig,
+          entry.relay.endpoint,
+          signal,
+        );
       });
-    })();
+    })().catch((error) => {
+      if (revoked || shuttingDown) return;
+      options.logError?.(
+        `mend node: sidecar restart recovery failed for '${containerId}': ${error instanceof Error ? error.message : String(error)}`,
+      );
+    });
   };
 
   const watchSidecarRestarts: ResourceTunnelManager["watchSidecarRestarts"] = () =>
@@ -1825,6 +1881,18 @@ export const createResourceTunnelManager = (
               `mend node: failed restoring carrier relay for surviving sidecar '${sidecar.name}': ${error instanceof Error ? error.message : String(error)}`,
             );
           }
+        } else if (persistedEntry?.udpPort !== undefined) {
+          try {
+            relay = await startUdpCarrierRelay({
+              streamId: sidecar.streamId,
+              preferredPort: persistedEntry.udpPort,
+              getOutboundSender: () => outboundSender,
+            });
+          } catch (error) {
+            options.logError?.(
+              `mend node: failed rebinding UDP carrier relay port ${String(persistedEntry.udpPort)} for surviving sidecar '${sidecar.name}': ${error instanceof Error ? error.message : String(error)}`,
+            );
+          }
         }
         const netInspect = await options.runner(
           "docker",
@@ -1874,6 +1942,16 @@ export const createResourceTunnelManager = (
       if (persisted !== null || activeByRunId.size > 0 || retiredGenerationByRunId.size > 0) {
         persistState();
       }
+      // Warm-pull the pinned gateway image in the background so a fresh PC's first linked
+      // launch does not burn the 15s configure RPC deadline waiting on a cold image pull.
+      if (!revoked && !shuttingDown && !imageVerifiedLocally) {
+        void ensureGatewayImageAvailable().catch((error) => {
+          if (revoked || shuttingDown) return;
+          options.logError?.(
+            `mend node: background pull of resource tunnel gateway image failed: ${error instanceof Error ? error.message : String(error)}`,
+          );
+        });
+      }
     });
 
   const joinPendingOps = async (): Promise<void> => {
@@ -1887,6 +1965,7 @@ export const createResourceTunnelManager = (
   const closeRelays: ResourceTunnelManager["closeRelays"] = () =>
     Effect.promise(async () => {
       shuttingDown = true;
+      warmPullController.abort();
       await joinPendingOps();
       for (const entry of activeByRunId.values()) {
         if (entry.relay !== null) {
@@ -1901,6 +1980,7 @@ export const createResourceTunnelManager = (
       const errors: Array<string> = [];
       revoked = true;
       shuttingDown = true;
+      warmPullController.abort();
       // Join all in-flight tunnel operations BEFORE sweeping containers, networks, and files.
       await joinPendingOps();
 
@@ -1933,7 +2013,11 @@ export const createResourceTunnelManager = (
           `Failed to list resource tunnel sidecars: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      if (listed !== undefined && listed.exitCode === 0) {
+      if (listed !== undefined && listed.exitCode !== 0) {
+        const msg = `Failed to list resource tunnel sidecars (exit ${String(listed.exitCode)}): ${listed.stderr.trim() || "unknown error"}`;
+        options.logError?.(`mend node: ${msg}`);
+        errors.push(msg);
+      } else if (listed !== undefined && listed.exitCode === 0) {
         const ids = listed.stdout
           .split(/\r?\n/)
           .map((line) => line.trim())
@@ -1990,7 +2074,11 @@ export const createResourceTunnelManager = (
           `Failed to list resource tunnel networks: ${error instanceof Error ? error.message : String(error)}`,
         );
       }
-      if (netLs !== undefined && netLs.exitCode === 0) {
+      if (netLs !== undefined && netLs.exitCode !== 0) {
+        const msg = `Failed to list resource tunnel networks (exit ${String(netLs.exitCode)}): ${netLs.stderr.trim() || "unknown error"}`;
+        options.logError?.(`mend node: ${msg}`);
+        errors.push(msg);
+      } else if (netLs !== undefined && netLs.exitCode === 0) {
         const netIds = netLs.stdout
           .split(/\r?\n/)
           .map((line) => line.trim())

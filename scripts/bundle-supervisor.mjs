@@ -487,6 +487,15 @@ export const childEnvironment = (
   if (product !== "sealant" && !("SEALANT_INTERNAL_NODE_BRIDGE_TOKEN" in own)) {
     delete env.SEALANT_INTERNAL_NODE_BRIDGE_TOKEN;
   }
+  // Paired-node resource gateway settings are passed as a normalized pair by
+  // `pairedNodeGatewayEnvironment` (only to sealant-worker); strip inherited or empty values
+  // so Sealant never receives an orphaned or half-set pair (e.g. when Boat is enabled).
+  if (!("SEALANT_NODE_RESOURCE_GATEWAY_IMAGE" in own)) {
+    delete env.SEALANT_NODE_RESOURCE_GATEWAY_IMAGE;
+  }
+  if (!("SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST" in own)) {
+    delete env.SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST;
+  }
   const daemonDsn = daemons ? container.SEALANTD_SENTRY_DSN?.trim() : undefined;
   if (daemonDsn) env.SEALANTD_SENTRY_DSN = daemonDsn;
   return dsn ? { ...env, SENTRY_DSN: dsn } : env;

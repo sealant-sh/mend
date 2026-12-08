@@ -1184,7 +1184,9 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         { timeoutMs: 10_000, allowNonZero: true },
       );
       if (res.exitCode !== 0) return undefined;
-      const [gwRaw, subnetRaw] = res.stdout.trim().split("\t");
+      const parts = res.stdout.trim().split("\t");
+      if (parts.length !== 2) return undefined;
+      const [gwRaw, subnetRaw] = parts;
       const gatewayIp = normalizeInspectField(gwRaw);
       const reachSubnet = normalizeInspectField(subnetRaw);
       if (gatewayIp.length === 0 || reachSubnet.length === 0) return undefined;
@@ -2838,6 +2840,20 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     };
   };
 
+  const ensureWorkspaceTunnelRoutes = async (
+    containerId: string,
+    runId: string | undefined,
+  ): Promise<void> => {
+    const activeForRun = runId === undefined ? undefined : resourceTunnel.getActiveForRun(runId);
+    const routeTarget =
+      activeForRun !== undefined
+        ? { gatewayIp: activeForRun.sidecarIp, reachSubnet: activeForRun.reachSubnet }
+        : await inspectWorkspaceTunnelRouteLabels(containerId);
+    if (routeTarget !== undefined) {
+      await resourceTunnel.installWorkspaceRoutes(containerId, routeTarget);
+    }
+  };
+
   const handleRecover = async (params: Readonly<Record<string, unknown>>): Promise<unknown> => {
     const resourceId = asString(params["resourceId"]);
     if (resourceId === undefined) return { outcome: "missing" };
@@ -2855,6 +2871,16 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     const scope = owned.controlScope;
     if (state.running) {
       await ensureCaptureRelayForContainer(owned.id, scope);
+      try {
+        await ensureWorkspaceTunnelRoutes(owned.id, owned.runId);
+      } catch (error) {
+        throw error instanceof NodeRuntimeError
+          ? error
+          : new NodeRuntimeError({
+              code: "adapter-unavailable",
+              message: error instanceof Error ? error.message : String(error),
+            });
+      }
       return { outcome: "running" };
     }
 
@@ -2880,15 +2906,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     try {
       controlWssPortByContainer.delete(owned.id);
       await runner("docker", ["start", owned.id], { timeoutMs: 30_000 });
-      const activeForRun =
-        owned.runId === undefined ? undefined : resourceTunnel.getActiveForRun(owned.runId);
-      const routeTarget =
-        activeForRun !== undefined
-          ? { gatewayIp: activeForRun.sidecarIp, reachSubnet: activeForRun.reachSubnet }
-          : await inspectWorkspaceTunnelRouteLabels(owned.id);
-      if (routeTarget !== undefined) {
-        await resourceTunnel.installWorkspaceRoutes(owned.id, routeTarget);
-      }
+      await ensureWorkspaceTunnelRoutes(owned.id, owned.runId);
       await awaitControlSocketReady(owned.id, containerName, scope);
       return { outcome: "restarted" };
     } catch (error) {

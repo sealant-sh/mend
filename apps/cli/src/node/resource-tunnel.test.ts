@@ -1,4 +1,5 @@
 import { generateKeyPairSync } from "node:crypto";
+import dgram from "node:dgram";
 import * as fs from "node:fs";
 import net from "node:net";
 import * as os from "node:os";
@@ -621,5 +622,82 @@ describe("ResourceTunnelManager (SLNT-1632)", () => {
     await Effect.runPromise(runtime2.reconcileRunningContainers());
     expect(docker.sidecars.size).toBe(1);
     await Effect.runPromise(runtime2.closeRelays());
+  });
+
+  it("persists and rebinds the UDP carrier relay port across daemon restarts on macOS (darwin)", async () => {
+    const stateRoot = makeStateRoot();
+    const docker = createFakeTunnelDocker();
+    const manager1 = createResourceTunnelManager({
+      nodeId: "node_pc_1",
+      nodeStateRoot: stateRoot,
+      runner: docker.runner,
+      platform: "darwin",
+    });
+
+    const cfg = makeConfigureParams({ runId: "run_darwin_udp", streamId: 55, keyGeneration: 1 });
+    const ack = await Effect.runPromise(manager1.configure(cfg));
+    expect(ack.accepted).toBe(true);
+
+    // Future-generation teardown must be refused without tearing down or poisoning the active tunnel.
+    const futureTeardown = await Effect.runPromise(
+      manager1.teardown({
+        nodeId: "node_pc_1",
+        runId: "run_darwin_udp",
+        streamId: 55,
+        keyGeneration: 9,
+      }),
+    );
+    expect(futureTeardown.tornDown).toBe(false);
+    expect(manager1.getActiveForRun("run_darwin_udp")?.keyGeneration).toBe(1);
+
+    const persistedRaw = parseJsonRecord(
+      fs.readFileSync(path.join(stateRoot, "tunnels", "state.json"), "utf8"),
+    );
+    const activeTunnels = persistedRaw["activeTunnels"];
+    const darwinEntry =
+      typeof activeTunnels === "object" && activeTunnels !== null
+        ? Reflect.get(activeTunnels, "run_darwin_udp")
+        : undefined;
+    const udpPort =
+      typeof darwinEntry === "object" && darwinEntry !== null
+        ? Reflect.get(darwinEntry, "udpPort")
+        : undefined;
+    expect(typeof udpPort).toBe("number");
+    if (typeof udpPort !== "number") throw new Error("expected persisted udpPort");
+    expect(udpPort).toBeGreaterThan(0);
+
+    // Simulate `mend node up` restart: close relays, reconcile on a fresh manager, verify same UDP port rebinds.
+    await Effect.runPromise(manager1.closeRelays());
+
+    const manager2 = createResourceTunnelManager({
+      nodeId: "node_pc_1",
+      nodeStateRoot: stateRoot,
+      runner: docker.runner,
+      platform: "darwin",
+    });
+    const outbound: Array<{ streamId: number; text: string }> = [];
+    const detach = manager2.attachOutboundSender((streamId, payload) => {
+      outbound.push({ streamId, text: Buffer.from(payload).toString("utf8") });
+    });
+    await Effect.runPromise(manager2.reconcileOnStartup());
+
+    const peer = dgram.createSocket("udp4");
+    const inboundReceived = new Promise<string>((resolve) => {
+      peer.once("message", (msg) => resolve(msg.toString("utf8")));
+    });
+    await new Promise<void>((resolve, reject) => {
+      peer.send(Buffer.from("darwin-out"), udpPort, "127.0.0.1", (err) =>
+        err ? reject(err) : resolve(),
+      );
+    });
+    await new Promise((r) => setTimeout(r, 30));
+    expect(outbound).toEqual([{ streamId: 55, text: "darwin-out" }]);
+
+    manager2.deliverInboundDatagram(55, new TextEncoder().encode("darwin-in"));
+    expect(await inboundReceived).toBe("darwin-in");
+
+    await new Promise<void>((resolve) => peer.close(() => resolve()));
+    detach();
+    await Effect.runPromise(manager2.closeRelays());
   });
 });
