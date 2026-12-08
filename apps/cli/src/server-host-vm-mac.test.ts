@@ -135,7 +135,7 @@ const installHelperRelease = (
 
 describe("mac-vmd release pin and SemVer comparisons", () => {
   it("pins a valid SemVer release version and non-empty 64-hex SHA-256 digest", () => {
-    expect(MAC_VMD_RELEASE_VERSION).toBe("0.21.0-next.247");
+    expect(MAC_VMD_RELEASE_VERSION).toBe("0.21.0-next.248");
     expect(compareMacVmdVersions(MAC_VMD_RELEASE_VERSION, MAC_VMD_RELEASE_VERSION)).toBe(0);
     expect(MAC_VMD_ASSET_URL).toBe(
       `https://github.com/sealant-sh/sealantd/releases/download/v${MAC_VMD_RELEASE_VERSION}/sealant-vmd-darwin-arm64.tar.gz`,

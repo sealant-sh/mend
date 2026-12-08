@@ -30,13 +30,13 @@ export const MAC_MIN_DARWIN_MAJOR = 23;
  * Pinned macOS helper bundle built by `sealant-sh/sealantd`'s `macos-15` release workflow.
  * `MEND_MAC_VMD_BUNDLE` overrides this with a local `.tar.gz` path for offline / development runs.
  */
-export const MAC_VMD_RELEASE_VERSION = "0.21.0-next.247";
+export const MAC_VMD_RELEASE_VERSION = "0.21.0-next.248";
 const macVmdAssetUrl = (version: string): string =>
   `https://github.com/sealant-sh/sealantd/releases/download/v${version}/sealant-vmd-darwin-arm64.tar.gz`;
 export const MAC_VMD_ASSET_URL = macVmdAssetUrl(MAC_VMD_RELEASE_VERSION);
 /** Pinned SHA-256 of `sealant-vmd-darwin-arm64.tar.gz` for `MAC_VMD_RELEASE_VERSION`; required for remote downloads. */
 export const MAC_VMD_SHA256: string =
-  "e11b917e9318a7a5fd73f21706afebf144713e1171e0fce9a53f17df2cbe0bd9";
+  "2bfeda66de08173f6ef47301fc9c6f57b8eb39bd2deaa07c7d56a7ea10e0d973";
 
 /** Per-install macOS `host-vm` settings persisted in `server.json`. */
 export interface ServerMacHostVm {
