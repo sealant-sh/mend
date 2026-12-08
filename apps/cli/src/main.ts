@@ -7178,7 +7178,7 @@ const main = async () => {
     case "stop":
       return stopCommand(config, rest);
     case "move":
-      return moveCommand(boundApi(config), rest);
+      return moveCommand(boundApi(config), rest, { spin: withSpinner });
     case "shell":
       return withAgentShare(config, () => shellCommand(config, rest));
     case "service":
@@ -7270,7 +7270,9 @@ const main = async () => {
       );
     case "session":
       if (rest[0] === "share") return sessionShareCommand(boundApi(config), rest.slice(1));
-      if (rest[0] === "move") return moveCommand(boundApi(config), rest.slice(1));
+      if (rest[0] === "move") {
+        return moveCommand(boundApi(config), rest.slice(1), { spin: withSpinner });
+      }
       return fail(`unknown session command "${rest[0] ?? ""}" · mend help session share`);
     case "workspace":
       return workspaceCommand(

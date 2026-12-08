@@ -141,6 +141,15 @@ export const HOME_UPLINK_PACE_MAX_DELAY_MS = 2_000;
 /** Rolling window for paired-node home-uplink pacing. */
 export const HOME_UPLINK_WINDOW_MS = 60_000;
 
+/** Effective multipart part size for a capture scope's uplink policy (5 MiB for home-uplink, 16 MiB standard). */
+export const effectivePartSizeFor = (
+  policy: { readonly partSizeBytes: number; readonly homeUplinkPartSizeBytes: number },
+  uplinkPolicy: "standard" | "home-uplink" | undefined,
+): number =>
+  uplinkPolicy === "home-uplink"
+    ? Math.min(policy.partSizeBytes, policy.homeUplinkPartSizeBytes)
+    : policy.partSizeBytes;
+
 /**
  * How `upload.urls` plans an upload — single PUT below the threshold, parts of `partSizeBytes`
  * above it — how many calls a session may make per rolling hour, of how many keys each, and

@@ -1,44 +1,30 @@
-import * as fs from "node:fs";
-import * as os from "node:os";
-import * as path from "node:path";
-
-import { afterEach, describe, expect, it } from "vitest";
+import { describe, expect, it } from "vitest";
 
 import {
   BULK_CACHE_CONTAINER_PATH,
   BULK_CACHE_DEFAULT_ENV,
-  ensureBulkCacheDir,
-  removeBulkCacheDir,
-  resolveBulkCacheDir,
+  bulkCacheMountSpec,
+  bulkCacheVolumeName,
+  removeBulkCacheVolumeArgs,
 } from "./bulk-cache.ts";
 
-const tempRoots: Array<string> = [];
+describe("paired-node Docker named volume bulk cache (ADR 0030 §5.A, SLNT-1588)", () => {
+  it("derives a pairing-scoped Docker volume name, mount spec, removal args, and safe download cache env", () => {
+    const volA = bulkCacheVolumeName("node_pc_alpha");
+    const volB = bulkCacheVolumeName("node_pc_beta");
+    expect(volA).toMatch(/^mend-node-bulk-[0-9a-f]{16}$/);
+    expect(volA).not.toBe(volB);
+    expect(bulkCacheVolumeName("node_pc_alpha")).toBe(volA);
 
-afterEach(() => {
-  for (const root of tempRoots.splice(0)) {
-    fs.rmSync(root, { recursive: true, force: true });
-  }
-});
+    expect(bulkCacheMountSpec("node_pc_alpha")).toBe(`${volA}:${BULK_CACHE_CONTAINER_PATH}`);
+    expect(removeBulkCacheVolumeArgs("node_pc_alpha")).toEqual(["volume", "rm", "-f", volA]);
 
-describe("paired-node local bulk cache (ADR 0030 §5.A, SLNT-1588)", () => {
-  it("creates mode-0700 parent state root and writable package cache subdirectories, then removes cleanly", () => {
-    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "mend-bulk-cache-test-"));
-    tempRoots.push(tmp);
-    const nodeStateRoot = path.join(tmp, "n-abc123");
-
-    const cacheDir = ensureBulkCacheDir(nodeStateRoot);
-    expect(cacheDir).toBe(resolveBulkCacheDir(nodeStateRoot));
-    expect(fs.statSync(nodeStateRoot).mode & 0o777).toBe(0o700);
-    expect(fs.existsSync(path.join(cacheDir, "pnpm"))).toBe(true);
-    expect(fs.existsSync(path.join(cacheDir, "npm"))).toBe(true);
-    expect(fs.existsSync(path.join(cacheDir, "pip"))).toBe(true);
-    expect(fs.existsSync(path.join(cacheDir, "uv"))).toBe(true);
-    expect(fs.existsSync(path.join(cacheDir, "gomod"))).toBe(true);
-    expect(fs.existsSync(path.join(cacheDir, "cargo"))).toBe(true);
+    expect(BULK_CACHE_DEFAULT_ENV["NPM_CONFIG_CACHE"]).toBe(`${BULK_CACHE_CONTAINER_PATH}/npm`);
+    expect(BULK_CACHE_DEFAULT_ENV["PIP_CACHE_DIR"]).toBe(`${BULK_CACHE_CONTAINER_PATH}/pip`);
+    expect(BULK_CACHE_DEFAULT_ENV["UV_CACHE_DIR"]).toBe(`${BULK_CACHE_CONTAINER_PATH}/uv`);
+    expect(BULK_CACHE_DEFAULT_ENV["GOMODCACHE"]).toBe(`${BULK_CACHE_CONTAINER_PATH}/gomod`);
     expect(BULK_CACHE_DEFAULT_ENV["PNPM_STORE_DIR"]).toBe(`${BULK_CACHE_CONTAINER_PATH}/pnpm`);
-
-    removeBulkCacheDir(nodeStateRoot);
-    expect(fs.existsSync(cacheDir)).toBe(false);
-    expect(fs.existsSync(nodeStateRoot)).toBe(true);
+    // CARGO_HOME must NOT be overridden on a shared cache volume.
+    expect("CARGO_HOME" in BULK_CACHE_DEFAULT_ENV).toBe(false);
   });
 });

@@ -208,6 +208,7 @@ export const SessionMoveRefusalReason = Schema.Literals([
   "already-moving",
   "target-unavailable",
   "shared-worktree-personal-node",
+  "sibling-sessions-active",
   "drain-failed",
 ]);
 export type SessionMoveRefusalReason = typeof SessionMoveRefusalReason.Type;

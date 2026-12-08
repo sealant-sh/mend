@@ -2,6 +2,7 @@ import { isCaptureObjectKey } from "@mend/store";
 import { Effect } from "effect";
 
 import { bad, CaptureRouteError, storeError } from "./errors.ts";
+import { effectivePartSizeFor } from "./policy.ts";
 import type { SessionContext } from "./session-context.ts";
 import type { UploadCompleteRequest } from "./wire.ts";
 
@@ -9,11 +10,13 @@ import type { UploadCompleteRequest } from "./wire.ts";
 export const makeUploadComplete = (session: SessionContext) => {
   const {
     channel: { blobs, policy },
+    scope,
     ledger,
     underOwnPrefix,
     requireLease,
     requireWorktree,
   } = session;
+  const effectivePartSizeBytes = effectivePartSizeFor(policy, scope.uplinkPolicy);
   const uploadComplete = Effect.fn("SessionCaptureApi.uploadComplete")(function* (
     input: UploadCompleteRequest,
   ) {
@@ -37,7 +40,7 @@ export const makeUploadComplete = (session: SessionContext) => {
     // for its bytes, so a missing or extra part is refused before the bucket assembles it.
     const declared = ledger.get(input.key);
     if (declared !== undefined) {
-      const expected = Math.max(1, Math.ceil(declared / policy.partSizeBytes));
+      const expected = Math.max(1, Math.ceil(declared / effectivePartSizeBytes));
       if (
         input.parts.length !== expected ||
         !input.parts.every((part) => part.part_number <= expected)

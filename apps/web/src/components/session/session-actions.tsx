@@ -38,6 +38,7 @@ import { Fragment, useState } from "react";
 
 import { agentIsLive, type SessionDetailDto } from "#/lib/api";
 import { copyTextChecked } from "#/lib/clipboard";
+import { activeComputeNodes } from "#/lib/compute-placement";
 import { activity, age, type InboxRow } from "#/lib/inbox";
 import { acceptStop, beginStop, type StopKeys, undoStop } from "#/lib/pending-stops";
 import { usePhone } from "#/lib/phone";
@@ -154,6 +155,18 @@ const useMenuFacts = (sessionId: string, context: SessionMenuContext) => {
   const trpc = useTRPC();
   const read = useQuery(sessionDetailQuery(trpc, sessionId));
   const detail = read.isPending || read.isError ? null : read.data;
+  const isOwnerRunningOnServer =
+    detail !== null &&
+    detail.control.own &&
+    detail.session.status === "running" &&
+    detail.session.sealantWorkspaceId !== null &&
+    detail.session.executorNodeId === null;
+  const nodesRead = useQuery({
+    ...trpc.nodes.list.queryOptions(),
+    enabled: isOwnerRunningOnServer,
+  });
+  const hasPairedComputers =
+    !nodesRead.isPending && !nodesRead.isError && activeComputeNodes(nodesRead.data).length > 0;
   const row = context.rowOf(sessionId);
   const status = detail?.session.status ?? row?.session.status ?? null;
   return {
@@ -168,11 +181,13 @@ const useMenuFacts = (sessionId: string, context: SessionMenuContext) => {
           ? STATUS_WORDS[status]
           : `${STATUS_WORDS[status]} · ${age(new Date(activity(row)), new Date())}`,
     // Offered to the owner while the session is running (`POST /sessions/:id/move`, SLNT-1588).
+    // Hidden on server sessions when 0 computers are paired (matching the composer).
     move:
       detail !== null &&
       detail.control.own &&
       detail.session.status === "running" &&
-      detail.session.sealantWorkspaceId !== null
+      detail.session.sealantWorkspaceId !== null &&
+      (detail.session.executorNodeId !== null || hasPairedComputers)
         ? ({
             sessionId: detail.session.id,
             title: sessionTitleOf(row, detail.session.label),

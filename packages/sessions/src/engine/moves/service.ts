@@ -16,7 +16,7 @@ import {
   type Session,
 } from "@mend/domain/workbench";
 import { asSealantUser } from "@mend/sealant";
-import { Clock, Context, Duration, Effect, Layer, Result } from "effect";
+import { Cause, Clock, Context, Duration, Effect, Fiber, Layer, Result } from "effect";
 
 import { LocalAttachTickets } from "../../local-attach-tickets.ts";
 import { DrainRegistry } from "../capture/drain-registry.ts";
@@ -88,12 +88,16 @@ const placementLabel = (placement: MoveSessionPlacement): string =>
   placement.kind === "server" ? "the server" : (placement.nodeName ?? placement.nodeId);
 
 const errorMessageOf = (error: unknown): string => {
+  if (error instanceof Error && error.message.trim().length > 0) return error.message;
   if (typeof error === "object" && error !== null && "message" in error) {
-    const msg = (error as { readonly message?: unknown }).message;
+    const msg = error.message;
     if (typeof msg === "string" && msg.trim().length > 0) return msg;
   }
   return String(error);
 };
+
+const isActiveSiblingStatus = (status: Session["status"]): boolean =>
+  status === "running" || status === "starting" || status === "waiting" || status === "idle";
 
 const refuse = (
   sessionId: SessionId,
@@ -136,7 +140,7 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
     | PreviewPreparations
   > = Effect.gen(function* () {
     const clock = yield* Clock.Clock;
-    const { capture } = yield* SessionPrincipals;
+    const { capture, detach } = yield* SessionPrincipals;
     const sessions = yield* SessionsRepo;
     const sessionLists = yield* SessionListsRepo;
     const sessionLifecycle = yield* SessionLifecycleRepo;
@@ -146,7 +150,7 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
     const computePlacement = yield* ComputePlacement;
     const localAttachTickets = yield* LocalAttachTickets;
     const { drains } = yield* DrainRegistry;
-    const { replacing } = yield* LaunchRegistry;
+    const { replacing, stoppedDuringReplacement } = yield* LaunchRegistry;
     const { drainThenTerminate } = yield* SessionReconciles;
     const { retirementStopsFor } = yield* RetirementChecks;
     const { oneLaunch } = yield* LaunchGating;
@@ -202,7 +206,13 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
       const sharingWorkspace = worktreeSessions.filter(
         (member) => member.sealantWorkspaceId === session.sealantWorkspaceId,
       );
-      const holder = sharingWorkspace.find((member) => member.id === session.id) ?? session;
+      const currentLease = yield* capture.chains.leaseOf(session.worktreeId);
+      const holder =
+        (currentLease?.executorId !== undefined && currentLease.executorId !== null
+          ? sharingWorkspace.find((member) => member.id === currentLease.executorId)
+          : undefined) ??
+        sharingWorkspace.find((member) => member.id === session.id) ??
+        session;
 
       if (input.targetPlacement.kind === "node") {
         const otherOwner = sharingWorkspace.find(
@@ -215,6 +225,18 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
             "This workspace has sessions owned by another member and cannot move to a personal paired computer.",
           );
         }
+      }
+
+      // Protect sibling sessions sharing the same workspace before any mutation or drain.
+      const activeSibling = sharingWorkspace.find(
+        (member) => member.id !== session.id && isActiveSiblingStatus(member.status),
+      );
+      if (activeSibling !== undefined || holder.id !== session.id) {
+        return yield* refuse(
+          session.id,
+          "sibling-sessions-active",
+          "Another session is sharing this workspace. Stop other sessions in this worktree before moving.",
+        );
       }
 
       const fromPlacement = placementOfSession(holder);
@@ -292,15 +314,25 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
       movingWorktrees.add(holder.worktreeId);
       replacing.add(holder.id);
 
-      const runMove = Effect.gen(function* () {
-        // Check for in-flight turns / tool calls before draining.
+      // Run synchronous pre-flight checks (active turns/terminal agents and sibling processes)
+      // before admitting the background move so refusals return immediately on the request.
+      const preflight = yield* Effect.gen(function* () {
         const checked = yield* retirementStopsFor(holder, workspaceId, true);
-        const turnInProgress = checked.stops.some((stop) => stop.kind === "turn");
-        if (turnInProgress && input.force !== true) {
+        if (checked.live.some((row) => row.sessionId !== holder.id)) {
+          return yield* refuse(
+            session.id,
+            "sibling-sessions-active",
+            "Another session has a live process in this workspace. Stop other sessions in this worktree before moving.",
+          );
+        }
+        const activeAgentWork = checked.stops.some(
+          (stop) => stop.kind === "turn" || stop.kind === "terminal",
+        );
+        if (activeAgentWork && input.force !== true) {
           return yield* refuse(
             session.id,
             "turn-in-progress",
-            "An agent turn is still running. Wait for it to finish, or pass force to interrupt and move now.",
+            "An agent turn is still running. Wait for it to finish, or interrupt it and move now.",
           );
         }
 
@@ -319,25 +351,35 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
             restartServices.push(service.name);
           }
         }
+        return { restartServices };
+      }).pipe(
+        Effect.onError(() =>
+          Effect.sync(() => {
+            movingWorktrees.delete(holder.worktreeId);
+            replacing.delete(holder.id);
+            stoppedDuringReplacement.delete(holder.id);
+          }),
+        ),
+      );
 
+      const { restartServices } = preflight;
+      const previousRequestedPlacement = holder.requestedPlacement;
+
+      // Once admitted, run drain + lease-wait + target-resume in the engine's own background scope
+      // so HTTP client disconnect / Ctrl-C only stops waiting and never aborts a move mid-flight.
+      const runMove = Effect.gen(function* () {
         const revokeLocalTickets = () => {
           if (fromPlacement.kind !== "node" || holder.ownerUserId === null) {
             return Effect.void;
           }
-          const ownerId = holder.ownerUserId;
-          const fromNodeId = fromPlacement.nodeId;
-          const targets = sharingWorkspace.length > 0 ? sharingWorkspace : [holder];
-          return Effect.forEach(
-            targets,
-            (member) =>
-              localAttachTickets.revokeForSession(ownerId, fromNodeId, member.id, "session-moved"),
-            { discard: true },
-          ).pipe(
-            Effect.ignore({
-              log: "Debug",
-              message: "session moves: revoking outgoing local attach tickets failed; skipped",
-            }),
-          );
+          return localAttachTickets
+            .revokeForSession(holder.ownerUserId, fromPlacement.nodeId, holder.id, "session-moved")
+            .pipe(
+              Effect.ignore({
+                log: "Debug",
+                message: "session moves: revoking outgoing local attach tickets failed; skipped",
+              }),
+            );
         };
 
         // Cut any active loopback fast-path sockets on the outgoing paired node right away.
@@ -361,37 +403,66 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
           true,
         ).pipe(asSealantUser(holder.ownerUserId));
 
-        if (
-          drainOutcome !== "terminated" &&
-          drainOutcome !== "stop-requested" &&
-          drainOutcome !== "gone"
-        ) {
-          return yield* refuse(
-            session.id,
-            "drain-failed",
-            `Could not save a final capture before moving (${drainOutcome}). The session is still running where it was.`,
-          );
+        if (drainOutcome !== "terminated" && drainOutcome !== "stop-requested") {
+          const message =
+            drainOutcome === "gone"
+              ? "The outgoing workspace ended before Mend could confirm a final capture. Check the session status before resuming."
+              : `Could not save a final capture before moving (${drainOutcome}). The session is still running where it was.`;
+          return yield* refuse(session.id, "drain-failed", message);
         }
 
         yield* revokeLocalTickets();
 
-        // Wait for the source lease to release so the target claims epoch E + 1 cleanly.
+        // Require confirmed lease release before relaunching so the target claims epoch E + 1 cleanly.
+        let leaseReleased = false;
         const releaseDeadline = clock.currentTimeMillisUnsafe() + LEASE_RELEASE_WAIT_MS;
         while (clock.currentTimeMillisUnsafe() < releaseDeadline) {
           const lease = yield* capture.chains.leaseOf(holder.worktreeId);
-          if (lease === null || !lease.live) break;
+          if (lease === null || !lease.live) {
+            leaseReleased = true;
+            break;
+          }
           yield* Effect.sleep(Duration.millis(LEASE_RELEASE_POLL_MS));
+        }
+
+        if (!leaseReleased) {
+          return yield* refuse(
+            session.id,
+            "drain-failed",
+            "The outgoing workspace has not released its worktree lease yet. Wait for it to finish stopping before resuming.",
+          );
         }
 
         const headAfterDrain = yield* capture.chains.headOf(holder.worktreeId);
         const savedCaptureN = headAfterDrain?.head?.n ?? null;
         const headEpochAfterDrain = headAfterDrain?.head?.epoch ?? null;
 
-        // Persist the explicit target placement on the moved session(s) before relaunch.
-        const placementTargets = sharingWorkspace.length > 0 ? sharingWorkspace : [holder];
-        for (const member of placementTargets) {
-          yield* sessions.setRequestedPlacement(member.id, strictTarget);
+        // If the user pressed Stop while the outgoing workspace was draining, honor it instead of
+        // relaunching on the target placement.
+        if (stoppedDuringReplacement.has(holder.id)) {
+          const savedWords =
+            savedCaptureN === null
+              ? "Stopped · capture saved"
+              : `Stopped · saved at capture ${savedCaptureN}`;
+          yield* sessionLifecycle.settle(holder.id, "stopped", savedWords);
+          yield* sessionLifecycle.restate(holder.id, "stopped", savedWords);
+          const settled = yield* sessions.byId(holder.id);
+          return {
+            session: settled,
+            outcome: "stopped-saved" as const,
+            fromPlacement,
+            toPlacement: plannedToPlacement,
+            savedCaptureN,
+            epoch: headEpochAfterDrain,
+            message:
+              savedCaptureN === null
+                ? "Session stopped while moving. Latest capture saved."
+                : `Session stopped while moving at capture ${savedCaptureN}.`,
+          };
         }
+
+        // Persist the explicit target placement on the moved session before relaunch.
+        yield* sessions.setRequestedPlacement(holder.id, strictTarget);
 
         // Resume on target placement (claims epoch E + 1, materializes capture K, restores
         // harness home, and preserves the exact Claude/Codex conversation and T3 thread).
@@ -417,6 +488,9 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
               error: failureReason,
             }),
           );
+          // Restore previous requestedPlacement so the owner isn't stranded on an unreachable strict
+          // target and can immediately resume on the previous placement (e.g. server).
+          yield* sessions.setRequestedPlacement(holder.id, previousRequestedPlacement);
           yield* sessionLifecycle.settle(holder.id, "stopped", savedWords);
           yield* sessionLifecycle.restate(holder.id, "stopped", savedWords);
           const settled = yield* sessions.byId(holder.id);
@@ -427,7 +501,10 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
             toPlacement: plannedToPlacement,
             savedCaptureN,
             epoch: headEpochAfterDrain,
-            message: `${savedWords}. Could not start on ${placementLabel(plannedToPlacement)}: ${failureReason}`,
+            message:
+              savedCaptureN === null
+                ? `Session stopped with its latest capture saved. Could not start on ${placementLabel(plannedToPlacement)}.`
+                : `Session stopped at capture ${savedCaptureN}. Could not start on ${placementLabel(plannedToPlacement)}.`,
           };
         }
 
@@ -459,16 +536,27 @@ export class SessionMoves extends Context.Service<SessionMoves, SessionMovesShap
               ? `Moved session to ${placementLabel(resolvedFinalTo)}.`
               : `Moved session to ${placementLabel(resolvedFinalTo)} at capture ${savedCaptureN}.`,
         };
-      });
-
-      return yield* runMove.pipe(
+      }).pipe(
+        Effect.tapCause((cause) =>
+          Effect.logWarning("session moves: background move exited with error").pipe(
+            Effect.annotateLogs({
+              sessionId: holder.id,
+              worktreeId: holder.worktreeId,
+              cause: Cause.pretty(cause),
+            }),
+          ),
+        ),
         Effect.ensuring(
           Effect.sync(() => {
             movingWorktrees.delete(holder.worktreeId);
             replacing.delete(holder.id);
+            stoppedDuringReplacement.delete(holder.id);
           }),
         ),
       );
+
+      const moveFiber = yield* detach(runMove);
+      return yield* Fiber.join(moveFiber);
     });
 
     return SessionMoves.of({ move, isMoving });

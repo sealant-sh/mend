@@ -578,7 +578,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
     examples: [
       { command: "mend move a1b2c3d4 --to server", text: "move a paired-PC session to the server" },
       {
-        command: "mend move a1b2c3d4 --to yiannis-pc --runtime host-vm",
+        command: "mend move a1b2c3d4 --to work-laptop --runtime host-vm",
         text: "move a server session onto your computer",
       },
     ],

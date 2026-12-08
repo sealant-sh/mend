@@ -407,6 +407,7 @@ export function SharedControlRow({ facts }: { readonly facts: SessionFacts }) {
   const owner = session.ownerUserId === facts.viewerId;
   const onPairedComputer = session.status === "running" && session.executorNodeId !== null;
   const nodeName = session.executorNodeName ?? session.executorNodeId ?? "a paired computer";
+  const hasPendingAsk = (steps.bands ?? []).some((band) => band.key.startsWith("ask:"));
   const line = controlRow(session, detail.control, { id: facts.viewerId, nameOf: facts.nameOf });
   return (
     <>
@@ -415,7 +416,7 @@ export function SharedControlRow({ facts }: { readonly facts: SessionFacts }) {
           ? sharedControlWords(session, facts.viewerId, facts.nameOf)
           : line.line}
       </p>
-      {onPairedComputer && owner ? (
+      {onPairedComputer && owner && hasPendingAsk ? (
         <p className="flex flex-wrap items-baseline gap-x-2 text-meta text-muted-foreground">
           <span>Runs on {nodeName}. Move to the server to share control.</span>
           <Button

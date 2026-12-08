@@ -21,6 +21,7 @@ import {
 } from "#/lib/access-policies";
 import type { SessionDetailDto, WorktreeAccessPolicyDto } from "#/lib/api";
 import { observedChecks } from "#/lib/checks";
+import { activeComputeNodes } from "#/lib/compute-placement";
 import { conversationQuery } from "#/lib/conversation";
 import { inboxQuery } from "#/lib/inbox-live";
 import { dayOf } from "#/lib/organization";
@@ -293,13 +294,27 @@ function WorkspaceGroup({
 }) {
   const [moveDialog, setMoveDialog] = useState<MoveDialogState>({ open: false, target: null });
   const { session } = facts;
+  const trpc = useTRPC();
+  const isOwnerRunningOnServer =
+    facts.detail.control.own &&
+    session.status === "running" &&
+    session.sealantWorkspaceId !== null &&
+    session.executorNodeId === null;
+  const nodesRead = useQuery({
+    ...trpc.nodes.list.queryOptions(),
+    enabled: isOwnerRunningOnServer,
+  });
+  const hasPairedComputers =
+    !nodesRead.isPending && !nodesRead.isError && activeComputeNodes(nodesRead.data).length > 0;
   const canMove =
-    facts.detail.control.own && session.status === "running" && session.sealantWorkspaceId !== null;
+    facts.detail.control.own &&
+    session.status === "running" &&
+    session.sealantWorkspaceId !== null &&
+    (session.executorNodeId !== null || hasPairedComputers);
   const computeName =
     session.executorNodeId === null
       ? "Server"
       : (session.executorNodeName ?? session.executorNodeId);
-  const trpc = useTRPC();
   const now = useMinute();
   const landings = useQuery(trpc.landings.forSession.queryOptions({ id: session.id }));
   // A handed-off worktree says where it came from (`handoff-row`): the project's worktree holds it.

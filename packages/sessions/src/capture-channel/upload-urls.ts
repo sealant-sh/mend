@@ -13,6 +13,7 @@ import { bad, CaptureRouteError, storeError } from "./errors.ts";
 import {
   BOUND_SINGLE_PUT_MAX_BYTES,
   BOUND_URL_LIFETIME_MS,
+  effectivePartSizeFor,
   HOME_UPLINK_WINDOW_MS,
   MULTIPART_MAX_PARTS,
   PUT_URL_CLOCK_MARGIN_SECONDS,
@@ -78,19 +79,25 @@ export const makeUploadUrls = (session: SessionContext) => {
   };
 
   const isHomeUplink = scope.uplinkPolicy === "home-uplink";
-  const effectivePartSizeBytes = isHomeUplink
-    ? Math.min(policy.partSizeBytes, policy.homeUplinkPartSizeBytes)
-    : policy.partSizeBytes;
+  const effectivePartSizeBytes = effectivePartSizeFor(policy, scope.uplinkPolicy);
 
   /**
-   * Home-uplink pacing (ADR 0030 §5.A, SLNT-1588): `small` captures within the rolling fast lane
-   * and every `final` / draining flush pass with zero delay. Sustained non-final `bulk`-sized
-   * batches on a paired node take a bounded sleep before URL minting so interactive turns and
-   * `small` captures never starve on a residential uplink (without returning 413, which would
-   * stall `flush_final` behind `held_back`).
+   * Home-uplink pacing (ADR 0030 §5.A, SLNT-1588): `small` captures (`<= homeUplinkSmallFastLaneBytes`)
+   * and every `final` / draining flush always bypass pacing (`0 ms`) — even during or right after
+   * bulk uploads in the same window. Only non-final `bulk`-sized batches on a paired node take a
+   * bounded sleep before URL minting so interactive turns and `small` captures never starve on a
+   * residential uplink (without returning 413, which would stall `flush_final` behind `held_back`).
    */
   const computeHomeUplinkDelayMs = (requestedBytes: number, finalFlush: boolean): number => {
-    if (!isHomeUplink || preserving || finalFlush || requestedBytes <= 0) return 0;
+    if (
+      !isHomeUplink ||
+      preserving ||
+      finalFlush ||
+      requestedBytes <= 0 ||
+      requestedBytes <= policy.homeUplinkSmallFastLaneBytes
+    ) {
+      return 0;
+    }
     const now = epochMillis();
     const recent = (homeUplinkBytesLog.get(launchId) ?? []).filter(
       (entry) => now - entry.at < HOME_UPLINK_WINDOW_MS,

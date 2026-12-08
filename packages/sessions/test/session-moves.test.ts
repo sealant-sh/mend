@@ -190,6 +190,8 @@ interface HarnessOptions {
   readonly changeOwner?: string | null;
   readonly captureEnabled?: boolean;
   readonly turnInProgress?: boolean;
+  readonly terminalInProgress?: boolean;
+  readonly stopDuringDrain?: boolean;
   readonly drainOutcome?: "terminated" | "kept" | "stop-requested" | "gone";
   readonly targetResolveError?: string | null;
   readonly relaunchError?: string | null;
@@ -287,11 +289,21 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
         mendOrigin: PublicOrigin.make("http://127.0.0.1:3000"),
         helperStagedIn: new Set<string>(),
         captureStoreOn: opts.captureEnabled !== false,
+        detach: (eff) => Effect.forkDetach(eff),
         owned: () => (eff) => eff,
         ownedSocketApi: (_sessionId, api) => api,
       });
     }),
   ).pipe(Layer.provide(captureDepsLayer));
+
+  const stoppedDuringReplacement = new Set<SessionId>();
+  const launchRegistryLayer = Layer.effect(
+    LaunchRegistry,
+    Effect.map(LaunchRegistry.make, (reg) => ({
+      ...reg,
+      stoppedDuringReplacement,
+    })),
+  ).pipe(Layer.provide(Layer.mock(SessionCaptureDrainsRepo, {})));
 
   const layer = SessionMoves.layerNoDeps.pipe(
     Layer.provide(
@@ -312,7 +324,7 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
           discardSealed: new Map(),
           keptDrains: new Map(),
         }),
-        LaunchRegistry.layer.pipe(Layer.provide(Layer.mock(SessionCaptureDrainsRepo, {}))),
+        launchRegistryLayer,
         Layer.mock(SessionsRepo, {
           byId: (id) => {
             const found = state.sessions.get(id);
@@ -414,9 +426,12 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
             }),
         }),
         Layer.mock(SessionReconciles, {
-          drainThenTerminate: (_sessionId, workspaceId) =>
+          drainThenTerminate: (sessionId, workspaceId) =>
             Effect.sync(() => {
               state.drainedWorkspaces.push(workspaceId);
+              if (opts.stopDuringDrain) {
+                stoppedDuringReplacement.add(sessionId);
+              }
               const out = opts.drainOutcome ?? "terminated";
               if (out === "terminated" || out === "stop-requested" || out === "gone") {
                 state.leaseLive = false;
@@ -426,9 +441,11 @@ const makeMovesHarness = (opts: HarnessOptions = {}) => {
         }),
         Layer.mock(RetirementChecks, {
           retirementStopsFor: () => {
-            const stops: Array<RetirementStopRecord> = opts.turnInProgress
-              ? [{ kind: "turn", label: "active agent turn" }]
-              : [];
+            const stops: Array<RetirementStopRecord> = [];
+            if (opts.turnInProgress) stops.push({ kind: "turn", label: "active agent turn" });
+            if (opts.terminalInProgress) {
+              stops.push({ kind: "terminal", label: "running terminal agent" });
+            }
             return Effect.succeed({
               live: recipeNames.length === 0 ? [] : [makeServiceProcess(serviceId)],
               stops,
@@ -684,12 +701,13 @@ describe("SessionMoves (SLNT-1588)", () => {
     }
   });
 
-  it("lands cleanly at stopped-saved with capture K when target launch fails after drain seals", async () => {
+  it("lands cleanly at stopped-saved with capture K, restores previous requestedPlacement, and lets server resume succeed while PC stays offline", async () => {
     const { layer, state } = makeMovesHarness({
       session: makeSession({
         executorNodeId: null,
         executorNodeName: null,
         executorNodeRuntime: null,
+        requestedPlacement: SERVER_COMPUTE_PLACEMENT,
       }),
       headCaptureN: 19,
       relaunchError: "Paired node disconnected during launch.",
@@ -708,13 +726,111 @@ describe("SessionMoves (SLNT-1588)", () => {
     expect(result.savedCaptureN).toBe(19);
     expect(result.session.status).toBe("stopped");
     expect(result.session.summary).toBe("Stopped · saved at capture 19");
-    expect(result.message).toContain("Stopped · saved at capture 19");
+    expect(result.session.requestedPlacement).toEqual(SERVER_COMPUTE_PLACEMENT);
+    expect(result.message).toContain("Session stopped at capture 19.");
+    expect(state.requestedPlacements).toEqual([
+      {
+        sessionId: SESSION_ID,
+        target: { kind: "node", nodeId: "node_pc_1", fallbackToServer: false },
+      },
+      {
+        sessionId: SESSION_ID,
+        target: SERVER_COMPUTE_PLACEMENT,
+      },
+    ]);
     expect(state.settledCalls).toEqual([
       { id: SESSION_ID, outcome: "stopped", summary: "Stopped · saved at capture 19" },
     ]);
     expect(state.restatedCalls).toEqual([
       { id: SESSION_ID, outcome: "stopped", summary: "Stopped · saved at capture 19" },
     ]);
+  });
+
+  it("refuses moving when a sibling session is actively sharing the workspace without draining", async () => {
+    const { layer, state } = makeMovesHarness({
+      siblings: [
+        makeSession({
+          id: SessionId.make("sess_sibling_2"),
+          ownerUserId: OWNER_ID,
+          status: "running",
+        }),
+      ],
+    });
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        Effect.flatMap(SessionMoves, (moves) =>
+          moves.move({
+            sessionId: SESSION_ID,
+            actorUserId: OWNER_ID,
+            targetPlacement: { kind: "server" },
+          }),
+        ).pipe(Effect.provide(layer)),
+      ),
+    );
+    expect(Result.isFailure(outcome)).toBe(true);
+    if (Result.isFailure(outcome) && outcome.failure._tag === "SessionMoveRefusedError") {
+      expect(outcome.failure.reason).toBe("sibling-sessions-active");
+    }
+    expect(state.drainedWorkspaces).toEqual([]);
+    expect(state.requestedPlacements).toEqual([]);
+  });
+
+  it("requires force=true when a terminal agent is actively running", async () => {
+    const blocked = makeMovesHarness({ terminalInProgress: true });
+    const refusal = await Effect.runPromise(
+      Effect.result(
+        Effect.flatMap(SessionMoves, (moves) =>
+          moves.move({
+            sessionId: SESSION_ID,
+            actorUserId: OWNER_ID,
+            targetPlacement: { kind: "server" },
+          }),
+        ).pipe(Effect.provide(blocked.layer)),
+      ),
+    );
+    expect(Result.isFailure(refusal)).toBe(true);
+    if (Result.isFailure(refusal) && refusal.failure._tag === "SessionMoveRefusedError") {
+      expect(refusal.failure.reason).toBe("turn-in-progress");
+    }
+    expect(blocked.state.drainedWorkspaces).toEqual([]);
+  });
+
+  it("honors stoppedDuringReplacement by settling stopped-saved without relaunching on target", async () => {
+    const { layer, state } = makeMovesHarness({ stopDuringDrain: true, headCaptureN: 27 });
+    const result = await Effect.runPromise(
+      Effect.flatMap(SessionMoves, (moves) =>
+        moves.move({
+          sessionId: SESSION_ID,
+          actorUserId: OWNER_ID,
+          targetPlacement: { kind: "server" },
+        }),
+      ).pipe(Effect.provide(layer)),
+    );
+    expect(result.outcome).toBe("stopped-saved");
+    expect(result.savedCaptureN).toBe(27);
+    expect(state.resumedCalls).toEqual([]);
+    expect(state.requestedPlacements).toEqual([]);
+  });
+
+  it("refuses with drain-failed when the outgoing workspace is gone before final capture is confirmed", async () => {
+    const { layer, state } = makeMovesHarness({ drainOutcome: "gone" });
+    const outcome = await Effect.runPromise(
+      Effect.result(
+        Effect.flatMap(SessionMoves, (moves) =>
+          moves.move({
+            sessionId: SESSION_ID,
+            actorUserId: OWNER_ID,
+            targetPlacement: { kind: "server" },
+          }),
+        ).pipe(Effect.provide(layer)),
+      ),
+    );
+    expect(Result.isFailure(outcome)).toBe(true);
+    if (Result.isFailure(outcome) && outcome.failure._tag === "SessionMoveRefusedError") {
+      expect(outcome.failure.reason).toBe("drain-failed");
+    }
+    expect(state.resumedCalls).toEqual([]);
+    expect(state.settledCalls).toEqual([]);
   });
 
   it("reopens a `run` session as a shell on the target placement", async () => {

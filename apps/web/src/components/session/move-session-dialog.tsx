@@ -5,11 +5,13 @@ import type {
 } from "@mend/domain/workbench";
 import { InlineAlert } from "@mend/ui/components/banner";
 import { Button } from "@mend/ui/components/ui/button";
+import { RadioGroup, RadioGroupItem } from "@mend/ui/components/ui/radio-group";
 import { toast } from "@mend/ui/components/ui/toast";
+import { ToggleGroup, ToggleGroupItem } from "@mend/ui/components/ui/toggle-group";
 import { cn } from "@mend/ui/lib/utils";
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { LaptopIcon, ServerIcon } from "lucide-react";
-import { useState } from "react";
+import { useId, useState } from "react";
 
 import { activeComputeNodes, nodeRuntimesLabel, nodeStatusLabel } from "#/lib/compute-placement";
 import { usePhone } from "#/lib/phone";
@@ -36,6 +38,19 @@ type SelectedDestination =
   | { readonly kind: "server" }
   | { readonly kind: "node"; readonly nodeId: string; readonly runtime: ComputeNodeRuntime };
 
+const defaultRuntimeForNode = (node: ComputeNode, target: MoveTarget): ComputeNodeRuntime => {
+  const runtimes = node.capabilities?.runtimes ?? [];
+  const available: ReadonlyArray<ComputeNodeRuntime> = runtimes.length > 0 ? runtimes : ["docker"];
+  const isCurrentNode = target.currentNodeId === node.id;
+  if (isCurrentNode && target.currentRuntime === "docker" && available.includes("host-vm")) {
+    return "host-vm";
+  }
+  if (isCurrentNode && target.currentRuntime === "host-vm" && available.includes("docker")) {
+    return "docker";
+  }
+  return available.includes("host-vm") ? "host-vm" : (available[0] ?? "docker");
+};
+
 const defaultDestinationFor = (
   target: MoveTarget,
   nodes: ReadonlyArray<ComputeNode>,
@@ -48,15 +63,22 @@ const defaultDestinationFor = (
   }
   const firstOnline = nodes.find((node) => node.status === "online" && node.connected);
   if (firstOnline === undefined) return null;
-  const runtimes = firstOnline.capabilities?.runtimes ?? [];
-  const runtime: ComputeNodeRuntime = runtimes.includes("host-vm") ? "host-vm" : "docker";
-  return { kind: "node", nodeId: firstOnline.id, runtime };
+  return {
+    kind: "node",
+    nodeId: firstOnline.id,
+    runtime: defaultRuntimeForNode(firstOnline, target),
+  };
 };
 
 const isTurnInProgressError = (cause: unknown): boolean => {
   const words = failureWords(cause, "").toLowerCase();
   return words.includes("turn is still running") || words.includes("turn-in-progress");
 };
+
+const stoppedSavedText = (savedCaptureN: number | null, destinationLabel: string): string =>
+  savedCaptureN === null
+    ? `Could not start on ${destinationLabel}. Your session stopped with its latest capture saved, and you can resume it from the session page.`
+    : `Could not start on ${destinationLabel}. Your session stopped and saved at capture ${savedCaptureN}, and you can resume it from the session page.`;
 
 function MoveSessionDialogBody({
   open,
@@ -71,6 +93,7 @@ function MoveSessionDialogBody({
   const client = useTRPCClient();
   const queryClient = useQueryClient();
   const phone = usePhone();
+  const radioId = useId();
 
   const nodesQuery = useQuery({
     ...trpc.nodes.list.queryOptions(),
@@ -107,7 +130,11 @@ function MoveSessionDialogBody({
     onSuccess: (response) => {
       void queryClient.invalidateQueries(trpc.sessions.pathFilter());
       if (response.outcome === "stopped-saved") {
-        setStoppedSavedNotice(response.message);
+        const destLabel =
+          response.toPlacement.kind === "server"
+            ? "the server"
+            : (response.toPlacement.nodeName ?? response.toPlacement.nodeId);
+        setStoppedSavedNotice(stoppedSavedText(response.savedCaptureN, destLabel));
         return;
       }
       onOpenChange(false);
@@ -142,6 +169,8 @@ function MoveSessionDialogBody({
 
   const canMoveToServer = target.currentNodeId !== null;
   const moveDisabled = selected === null || moveMutation.isPending;
+  const radioValue =
+    selected === null ? "" : selected.kind === "server" ? "server" : `node:${selected.nodeId}`;
 
   return (
     <Overlay
@@ -157,30 +186,41 @@ function MoveSessionDialogBody({
           : `Mend saves a final capture, stops the workspace on ${currentLabel}, and resumes the same conversation on the destination you choose.`
       }
       footer={
-        <>
-          <Button
-            type="button"
-            variant="outline"
-            size={phone ? "touch" : "default"}
-            disabled={moveMutation.isPending}
-            onClick={() => onOpenChange(false)}
-          >
-            Cancel
-          </Button>
+        stoppedSavedNotice !== null ? (
           <Button
             type="button"
             variant="default"
             size={phone ? "touch" : "default"}
-            disabled={moveDisabled}
-            onClick={() => submitMove(false)}
+            onClick={() => onOpenChange(false)}
           >
-            {moveMutation.isPending
-              ? "Moving session…"
-              : selected?.kind === "server"
-                ? "Move to server"
-                : "Move session"}
+            Close
           </Button>
-        </>
+        ) : (
+          <>
+            <Button
+              type="button"
+              variant="outline"
+              size={phone ? "touch" : "default"}
+              disabled={moveMutation.isPending}
+              onClick={() => onOpenChange(false)}
+            >
+              Cancel
+            </Button>
+            <Button
+              type="button"
+              variant="default"
+              size={phone ? "touch" : "default"}
+              disabled={moveDisabled}
+              onClick={() => submitMove(false)}
+            >
+              {moveMutation.isPending
+                ? "Moving session…"
+                : selected?.kind === "server"
+                  ? "Move to server"
+                  : "Move session"}
+            </Button>
+          </>
+        )
       }
     >
       <div className="flex flex-col gap-3">
@@ -214,141 +254,168 @@ function MoveSessionDialogBody({
           </InlineAlert>
         ) : null}
 
-        <div
-          role="radiogroup"
-          aria-label="Move destination"
-          className="divide-y divide-border border-y border-border"
-        >
-          <button
-            type="button"
-            role="radio"
-            aria-checked={selected?.kind === "server"}
-            disabled={!canMoveToServer || moveMutation.isPending}
-            onClick={() => setExplicitSelection({ kind: "server" })}
-            className={cn(
-              "flex w-full items-center justify-between gap-3 py-3 text-left transition-colors",
-              phone ? "min-h-11" : "",
-              !canMoveToServer
-                ? "cursor-default opacity-60"
-                : "cursor-pointer hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-              selected?.kind === "server" ? "bg-muted/50" : "",
-            )}
+        {stoppedSavedNotice !== null ? (
+          <InlineAlert tone="warning" size={phone ? "touch" : "default"}>
+            {stoppedSavedNotice}
+          </InlineAlert>
+        ) : (
+          <RadioGroup
+            aria-label="Move destination"
+            value={radioValue}
+            disabled={moveMutation.isPending}
+            onValueChange={(next) => {
+              if (next === "server") {
+                setExplicitSelection({ kind: "server" });
+                return;
+              }
+              if (typeof next === "string" && next.startsWith("node:")) {
+                const nodeId = next.slice("node:".length);
+                const found = activeNodes.find((node) => node.id === nodeId);
+                if (found !== undefined) {
+                  setExplicitSelection({
+                    kind: "node",
+                    nodeId: found.id,
+                    runtime: defaultRuntimeForNode(found, target),
+                  });
+                }
+              }
+            }}
+            className="gap-0 divide-y divide-border border-y border-border"
           >
-            <span className="flex min-w-0 items-center gap-2.5">
-              <ServerIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-              <span className="flex min-w-0 flex-col">
-                <span className="truncate text-sm font-medium text-foreground">Mend server</span>
-                <span className="text-xs text-muted-foreground">
-                  Always available for remote steering and shared control
+            <label
+              htmlFor={`${radioId}-server`}
+              className={cn(
+                "flex w-full items-center justify-between gap-3 py-3 text-left transition-colors",
+                phone ? "min-h-11" : "",
+                !canMoveToServer || moveMutation.isPending
+                  ? "cursor-default opacity-60"
+                  : "cursor-pointer hover:bg-muted/40",
+                selected?.kind === "server" ? "bg-muted/50" : "",
+              )}
+            >
+              <span className="flex min-w-0 items-center gap-2.5">
+                <RadioGroupItem
+                  id={`${radioId}-server`}
+                  value="server"
+                  disabled={!canMoveToServer || moveMutation.isPending}
+                  className="shrink-0"
+                />
+                <ServerIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                <span className="flex min-w-0 flex-col">
+                  <span className="truncate text-sm font-medium text-foreground">Server</span>
+                  <span className="text-xs text-muted-foreground">
+                    Always available for remote steering and shared control
+                  </span>
                 </span>
               </span>
-            </span>
-            <span className="shrink-0 text-xs text-muted-foreground">
-              {canMoveToServer
-                ? selected?.kind === "server"
-                  ? "Selected"
-                  : "Available"
-                : "Current"}
-            </span>
-          </button>
+              <span className="shrink-0 text-xs text-muted-foreground">
+                {canMoveToServer
+                  ? selected?.kind === "server"
+                    ? "Selected"
+                    : "Available"
+                  : "Current"}
+              </span>
+            </label>
 
-          {activeNodes.map((node) => {
-            const online = node.status === "online" && node.connected;
-            const runtimes = node.capabilities?.runtimes ?? [];
-            const availableRuntimes: ReadonlyArray<ComputeNodeRuntime> =
-              runtimes.length > 0 ? runtimes : ["docker"];
-            const isCurrentNode = target.currentNodeId === node.id;
-            const isSelected = selected?.kind === "node" && selected.nodeId === node.id;
-            const chosenRuntime: ComputeNodeRuntime = isSelected
-              ? selected.runtime
-              : availableRuntimes.includes("host-vm")
-                ? "host-vm"
-                : (availableRuntimes[0] ?? "docker");
-            const sameNodeAndRuntime =
-              isCurrentNode &&
-              (target.currentRuntime === null || target.currentRuntime === chosenRuntime);
-            const disabled =
-              !online || (isCurrentNode && availableRuntimes.length <= 1) || moveMutation.isPending;
+            {activeNodes.map((node) => {
+              const online = node.status === "online" && node.connected;
+              const runtimes = node.capabilities?.runtimes ?? [];
+              const availableRuntimes: ReadonlyArray<ComputeNodeRuntime> =
+                runtimes.length > 0 ? runtimes : ["docker"];
+              const isCurrentNode = target.currentNodeId === node.id;
+              const isSelected = selected?.kind === "node" && selected.nodeId === node.id;
+              const chosenRuntime: ComputeNodeRuntime = isSelected
+                ? selected.runtime
+                : defaultRuntimeForNode(node, target);
+              const sameNodeAndRuntime =
+                isCurrentNode &&
+                (target.currentRuntime === null || target.currentRuntime === chosenRuntime);
+              const disabled =
+                !online ||
+                (isCurrentNode && availableRuntimes.length <= 1) ||
+                moveMutation.isPending;
+              const itemId = `${radioId}-node-${node.id}`;
 
-            return (
-              <div key={node.id} className={cn("flex flex-col", isSelected ? "bg-muted/50" : "")}>
-                <button
-                  type="button"
-                  role="radio"
-                  aria-checked={isSelected}
-                  disabled={disabled}
-                  onClick={() =>
-                    setExplicitSelection({
-                      kind: "node",
-                      nodeId: node.id,
-                      runtime:
-                        isCurrentNode &&
-                        target.currentRuntime === "docker" &&
-                        availableRuntimes.includes("host-vm")
-                          ? "host-vm"
-                          : isCurrentNode &&
-                              target.currentRuntime === "host-vm" &&
-                              availableRuntimes.includes("docker")
-                            ? "docker"
-                            : chosenRuntime,
-                    })
-                  }
-                  className={cn(
-                    "flex w-full items-center justify-between gap-3 py-3 text-left transition-colors",
-                    phone ? "min-h-11" : "",
-                    disabled
-                      ? "cursor-default opacity-60"
-                      : "cursor-pointer hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
-                  )}
-                >
-                  <span className="flex min-w-0 items-center gap-2.5">
-                    <LaptopIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-                    <span className="flex min-w-0 flex-col">
-                      <span className="truncate text-sm font-medium text-foreground">
-                        {node.name}
-                      </span>
-                      <span className="font-mono text-xs text-muted-foreground">
-                        {nodeRuntimesLabel(node)}
+              return (
+                <div key={node.id} className={cn("flex flex-col", isSelected ? "bg-muted/50" : "")}>
+                  <label
+                    htmlFor={itemId}
+                    className={cn(
+                      "flex w-full items-center justify-between gap-3 py-3 text-left transition-colors",
+                      phone ? "min-h-11" : "",
+                      disabled ? "cursor-default opacity-60" : "cursor-pointer hover:bg-muted/40",
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-2.5">
+                      <RadioGroupItem
+                        id={itemId}
+                        value={`node:${node.id}`}
+                        disabled={disabled}
+                        className="shrink-0"
+                      />
+                      <LaptopIcon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+                      <span className="flex min-w-0 flex-col">
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {node.name}
+                        </span>
+                        <span className="font-mono text-xs text-muted-foreground">
+                          {nodeRuntimesLabel(node)}
+                        </span>
                       </span>
                     </span>
-                  </span>
-                  <span className="shrink-0 text-xs text-muted-foreground">
-                    {sameNodeAndRuntime
-                      ? "Current"
-                      : isSelected
-                        ? "Selected"
-                        : nodeStatusLabel(node.status)}
-                  </span>
-                </button>
-                {isSelected && availableRuntimes.length > 1 ? (
-                  <div className="flex items-center gap-2 pb-3 pl-7">
-                    <span className="text-xs text-muted-foreground">Runtime</span>
-                    {availableRuntimes.map((rt) => {
-                      const rtDisabled = isCurrentNode && target.currentRuntime === rt;
-                      return (
-                        <Button
-                          key={rt}
-                          type="button"
-                          size="sm"
-                          variant={chosenRuntime === rt ? "default" : "outline"}
-                          disabled={rtDisabled || moveMutation.isPending}
-                          className="font-mono text-xs"
-                          onClick={() =>
-                            setExplicitSelection({ kind: "node", nodeId: node.id, runtime: rt })
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {sameNodeAndRuntime
+                        ? "Current"
+                        : isSelected
+                          ? "Selected"
+                          : nodeStatusLabel(node.status)}
+                    </span>
+                  </label>
+                  {isSelected && availableRuntimes.length > 1 ? (
+                    <div className="flex items-center gap-2 pb-3 pl-9">
+                      <span className="text-xs text-muted-foreground">Runtime</span>
+                      <ToggleGroup
+                        aria-label="Target runtime"
+                        variant="outline"
+                        size="sm"
+                        spacing={1}
+                        value={[chosenRuntime]}
+                        disabled={moveMutation.isPending}
+                        onValueChange={(values) => {
+                          const nextRt = values[0];
+                          if (nextRt === "docker" || nextRt === "host-vm") {
+                            setExplicitSelection({
+                              kind: "node",
+                              nodeId: node.id,
+                              runtime: nextRt,
+                            });
                           }
-                        >
-                          {rt}
-                        </Button>
-                      );
-                    })}
-                  </div>
-                ) : null}
-              </div>
-            );
-          })}
-        </div>
+                        }}
+                      >
+                        {availableRuntimes.map((rt) => (
+                          <ToggleGroupItem
+                            key={rt}
+                            value={rt}
+                            disabled={
+                              (isCurrentNode && target.currentRuntime === rt) ||
+                              moveMutation.isPending
+                            }
+                            className="font-mono text-xs"
+                          >
+                            {rt}
+                          </ToggleGroupItem>
+                        ))}
+                      </ToggleGroup>
+                    </div>
+                  ) : null}
+                </div>
+              );
+            })}
+          </RadioGroup>
+        )}
 
-        {!nodesQuery.isPending &&
+        {stoppedSavedNotice === null &&
+        !nodesQuery.isPending &&
         !nodesQuery.isError &&
         activeNodes.length === 0 &&
         !canMoveToServer ? (
@@ -379,12 +446,6 @@ function MoveSessionDialogBody({
         ) : moveMutation.isError ? (
           <InlineAlert tone="error" size={phone ? "touch" : "default"}>
             {failureWords(moveMutation.error, "Could not move this session. Nothing was lost.")}
-          </InlineAlert>
-        ) : null}
-
-        {stoppedSavedNotice !== null ? (
-          <InlineAlert tone="warning" size={phone ? "touch" : "default"}>
-            {stoppedSavedNotice}
           </InlineAlert>
         ) : null}
       </div>

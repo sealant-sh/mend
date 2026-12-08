@@ -125,11 +125,12 @@ export const parseMoveArgs = (
 };
 
 export interface MoveCommandIo {
-  readonly stdout: (line: string) => void;
-  readonly fail: (message: string) => never;
+  readonly stdout?: (line: string) => void;
+  readonly fail?: (message: string) => never;
+  readonly spin?: <T>(label: string, work: Promise<T>) => Promise<T>;
 }
 
-const defaultIo: MoveCommandIo = {
+const defaultIo: Required<MoveCommandIo> = {
   stdout: (line) => {
     process.stdout.write(`${redactCredentials(line)}\n`);
   },
@@ -137,6 +138,7 @@ const defaultIo: MoveCommandIo = {
     process.stderr.write(`mend: ${redactCredentials(message)}\n`);
     process.exit(1);
   },
+  spin: (_label, work) => work,
 };
 
 export const resolveMoveTarget = async (
@@ -197,28 +199,44 @@ export const moveCommand = async (
   args: ReadonlyArray<string>,
   io: MoveCommandIo = defaultIo,
 ): Promise<void> => {
+  const stdout = io.stdout ?? defaultIo.stdout;
+  const fail = io.fail ?? defaultIo.fail;
+  const spin = io.spin ?? defaultIo.spin;
   const result = parseMoveArgs(args);
-  if (!result.ok) return io.fail(result.error);
+  if (!result.ok) return fail(result.error);
   const { sessionPrefix, to, runtime, force, json } = result.parsed;
 
   const sessions = await api<ReadonlyArray<SessionRowDto>>("GET", "/sessions?retained=1");
   const matches = sessions.filter((session) => session.id.startsWith(sessionPrefix));
   if (matches.length > 1) {
-    return io.fail(`"${sessionPrefix}" matches ${matches.length} sessions; type more of the id`);
+    return fail(`"${sessionPrefix}" matches ${matches.length} sessions; type more of the id`);
   }
   const [session] = matches;
   if (session === undefined) {
-    return io.fail(`no session starts with "${sessionPrefix}"`);
+    return fail(`no session starts with "${sessionPrefix}"`);
   }
 
-  const targetPlacement = await resolveMoveTarget(api, to, runtime, io.fail);
-  const response = await api<MoveResponseDto>("POST", `/sessions/${session.id}/move`, {
+  const targetPlacement = await resolveMoveTarget(api, to, runtime, fail);
+  const targetLabel = targetPlacement.kind === "server" ? "the server" : to.trim();
+  const movePromise = api<MoveResponseDto>("POST", `/sessions/${session.id}/move`, {
     targetPlacement,
     ...(force ? { force: true } : {}),
   });
+  let response: MoveResponseDto;
+  try {
+    response = json
+      ? await movePromise
+      : await spin(`moving session to ${targetLabel}…`, movePromise);
+  } catch (error) {
+    const msg = error instanceof Error ? error.message : String(error);
+    if (!force && msg.includes("An agent turn is still running.")) {
+      return fail(`${msg} Pass --force to interrupt and move now.`);
+    }
+    throw error;
+  }
 
   if (json) {
-    io.stdout(JSON.stringify(response, null, 2));
+    stdout(JSON.stringify(response, null, 2));
     if (response.outcome === "stopped-saved") {
       process.exitCode = 1;
     }
@@ -226,12 +244,12 @@ export const moveCommand = async (
   }
 
   if (response.outcome === "stopped-saved") {
-    io.stdout(`${amber("!")} ${response.message}`);
+    stdout(`${amber("!")} ${response.message}`);
     process.exitCode = 1;
     return;
   }
 
   const id8 = session.id.slice(0, 8);
   const epochNote = response.epoch === null ? "" : ` · epoch ${response.epoch}`;
-  io.stdout(`${green("✓")} ${response.message} ${dim(`· ${session.harness} ${id8}${epochNote}`)}`);
+  stdout(`${green("✓")} ${response.message} ${dim(`· ${session.harness} ${id8}${epochNote}`)}`);
 };
