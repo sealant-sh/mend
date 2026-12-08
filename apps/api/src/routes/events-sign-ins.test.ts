@@ -107,7 +107,11 @@ describe("a sign-in removal", () => {
       expect(await quietFor([caller, callerFrame], 1_000)).toEqual([[], []]);
       expect([caller.ended(), callerFrame.ended()]).toEqual([false, false]);
       // Still live, and nothing it was not sent reads as a gap: the next pointer comes alone.
-      const pointer = { type: "session", sessionId: sharedA.session, projectId: sharedA.project };
+      const pointer = {
+        type: "session",
+        sessionId: sharedA.session,
+        projectId: sharedA.project,
+      } as const;
       await on.notify(pointer);
       expect(await caller.next(1_000)).toBe(`data: ${JSON.stringify(pointer)}`);
     },
