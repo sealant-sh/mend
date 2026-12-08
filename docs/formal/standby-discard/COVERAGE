@@ -527,7 +527,15 @@
 # `provisionWorkspace` to force `"none"` unconditionally. No hot-pool, claim, retire, drain,
 # discard, stop or session-process statement or order changed, so no action changes. Full tlx run
 # at 077d36c334: every row as expected (`code` 129,386,795 states, 120 s on eight workers).
-sync 077d36c33405fac7780b26c5dd31b50ff0d67005
+# 58b4efca49 is the SLNT-1588 M3.1 branch (planned PC <-> server session moves and home-uplink bulk
+# capture policy) on main at d8916c2abb. Its only covered hunk is one line in
+# `packages/sessions/src/engine/capture/capture-apis.ts`, which passes
+# `uplinkPolicy: session.executorNodeId !== null ? "home-uplink" : "standard"` to `capture.channel.apiFor`
+# so paired-node launches use 5 MiB multipart parts and bounded non-final bulk pacing while keeping
+# small captures and final/drain flushes unthrottled. No hot-pool, claim, retire, drain, discard,
+# stop or session-process statement or order changed, so no action changes. Full tlx run at
+# 58b4efca49: every row as expected (`code` 129,386,795 states, 272 s on four workers).
+sync 58b4efca490f753efa672cab16a077f4d0499531
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
