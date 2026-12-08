@@ -1,5 +1,5 @@
 # Mend bundle deployment contract v2. The long-running containers are Mend, official Postgres and
-# Garage. The Mend image supervises its web/API processes plus the Sealant 0.40.0-next.1029 API, worker
+# Garage. The Mend image supervises its web/API processes plus the Sealant 0.40.0-next.1031 API, worker
 # and SSH gateway. Sealant's job queue lives in Postgres and workspace images live in the host
 # Docker Engine. Garage is the capture store's bucket (docs/adr/0002-session-capture-store.md):
 # every session's work product ships there and the executor is disposable. Generate and persist
@@ -55,6 +55,10 @@ services:
       # Access policy may allow.
       MEND_OPERATOR_ALLOWED_PRIVATE_EGRESS: ${MEND_OPERATOR_ALLOWED_PRIVATE_EGRESS:-}
       MEND_HOST_PUBLIC_IPS: ${MEND_HOST_PUBLIC_IPS:-}
+      # Optional overrides for the paired-node WireGuard resource gateway image and UDP
+      # publish/relay host (e.g. on rootless Docker daemons whose bridge IP cannot be bound).
+      SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: ${SEALANT_NODE_RESOURCE_GATEWAY_IMAGE:-}
+      SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: ${SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST:-}
       # sealant creates one private caller network per organization's Executor; 4401 is never published.
       SEALANT_RESOURCE_CALLERS: >-
         [{"kind":"docker","name":"mend","container":"${MEND_CONTAINER_NAME:-mend-mend-1}","callbackPorts":[4401]}]

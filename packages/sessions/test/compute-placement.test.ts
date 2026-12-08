@@ -30,6 +30,7 @@ import { CaptureChannel } from "../src/capture-channel.ts";
 import { CaptureRuntime } from "../src/capture-runtime.ts";
 import { CaptureSeals } from "../src/capture-seals.ts";
 import { ComputePlacement, resolvePlacementFromState } from "../src/engine/placement/index.ts";
+import { ResourceRuntime } from "../src/resources/runtime.ts";
 import { makeMemoryCaptureStore } from "./capture-store-memory.ts";
 import { memoryHotPool } from "./engine/capture-fixture.ts";
 import { makeStandbyClock } from "./engine/clock-fixture.ts";
@@ -1100,6 +1101,71 @@ describe("SessionEngine compute placement and personal node boundaries", () => {
             protocolHostLayer: recordingProtocolHostLayer([], []),
             sealantLayer: sealantLaunchLayer(created),
             computePlacement: placementLayer,
+          },
+        );
+      }),
+  );
+
+  it.effect(
+    "tells sealant a paired-node workspace has no resources only while its worktree binds none",
+    () =>
+      Effect.gen(function* () {
+        const created: Array<CreateOptions> = [];
+        const bindings = { present: false };
+        const resourceRuntime = Layer.effect(
+          ResourceRuntime,
+          Effect.gen(function* () {
+            const none = yield* ResourceRuntime;
+            return { ...none, bindsAny: () => Effect.sync(() => bindings.present) };
+          }),
+        ).pipe(Layer.provide(ResourceRuntime.layerNone));
+        const node = makeNode({
+          id: "node-1",
+          ownerUserId: "user-fixture",
+          organizationId: OrganizationId.make("org-test"),
+          name: "owner-pc",
+        });
+        const placementLayer = makePlacementLayer({
+          nodes: [node],
+          preference: new ComputePlacementPreference({
+            target: { kind: "node", nodeId: "node-1", runtime: "docker", fallbackToServer: false },
+            updatedAt: new Date("2026-12-07T00:00:00Z"),
+          }),
+        });
+
+        yield* withPreparedEngineEffect(
+          (world, tmp) => setup(tmp, world),
+          (_world, _tmp, project) =>
+            Effect.gen(function* () {
+              const engine = yield* engineServices;
+              const session = yield* engine.sessionCreate.provision({
+                projectId: project.id,
+                harness: "claude",
+                label: null,
+                name: null,
+                ownerUserId: "user-fixture",
+                start: { kind: "base", base: null },
+              });
+              yield* engine.launches.launchProtocol(
+                session.id,
+                { mode: "protocol" },
+                "user-fixture",
+              );
+              yield* engine.launches.stop(session.id);
+              bindings.present = true;
+              yield* engine.launches.resumeSession(session.id, null, true, "user-fixture");
+              expect(created.map((options) => options.runtime)).toEqual([
+                "paired-node",
+                "paired-node",
+              ]);
+              expect(created.map((options) => options.resources)).toEqual(["none", undefined]);
+            }),
+          {
+            captured: makeMemoryCaptureStore(),
+            protocolHostLayer: recordingProtocolHostLayer([], []),
+            sealantLayer: sealantLaunchLayer(created),
+            computePlacement: placementLayer,
+            resourceRuntime,
           },
         );
       }),

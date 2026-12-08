@@ -36,6 +36,7 @@ export const PIN_FILES = [
   "Dockerfile",
   "pnpm-workspace.yaml",
   "scripts/bundle-supervisor.mjs",
+  "apps/cli/src/node/resource-tunnel.ts",
   "deploy/docker/compose.v2.yaml",
   "deploy/docker/setup-contract.v2.json",
   "apps/cli/test-fixtures/docker/compose.v2.yaml",

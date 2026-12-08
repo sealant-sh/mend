@@ -520,7 +520,14 @@
 # `standbyApiFor` and `captureApiFor` untouched. Every other covered file is byte-for-byte
 # identical to main at 5da72b7f4 (and capture-channel.ts is unchanged since the full tlx run on
 # this branch: every row as expected, `code` 129,386,795 states, 258 s on four workers).
-sync b9d3db14fba1fa9190f88507774beb797ce426e7
+# 077d36c334 is the SLNT-1632 M2.2b branch (paired-PC WireGuard resource tunnel client and workspace
+# routing) on main at 2b2279cc53. Its only covered hunk is one line in
+# `packages/sessions/src/engine/launches/cold-executors.ts`, which passes `resources: "none"` for
+# paired-node cold launches only when `!bindsResources` (matching Boat) instead of leaving
+# `provisionWorkspace` to force `"none"` unconditionally. No hot-pool, claim, retire, drain,
+# discard, stop or session-process statement or order changed, so no action changes. Full tlx run
+# at 077d36c334: every row as expected (`code` 129,386,795 states, 120 s on eight workers).
+sync 077d36c33405fac7780b26c5dd31b50ff0d67005
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

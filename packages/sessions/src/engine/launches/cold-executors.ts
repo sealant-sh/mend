@@ -264,7 +264,7 @@ export class ColdExecutors extends Context.Service<ColdExecutors, ColdExecutorsS
           pairedNode,
           accessPolicy: launchWorktree.accessPolicy,
           restoredFrom,
-          ...(pairedNode === null && sessionRuntime === "boat" && !bindsResources
+          ...((pairedNode !== null || sessionRuntime === "boat") && !bindsResources
             ? { resources: "none" as const }
             : {}),
           sessionId,

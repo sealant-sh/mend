@@ -666,6 +666,61 @@ test("refuses a gateway with no image pinned, or no route to the Docker host", a
   );
 });
 
+test("hands the worker paired-node resource gateway settings on standard Docker installs without Boat", async () => {
+  const { pairedNodeGatewayEnvironment } = await import("./bundle-supervisor.mjs");
+  assert.deepEqual(pairedNodeGatewayEnvironment({ MEND_BOAT_GATEWAY_IMAGE: IMAGE }, ROUTES), {
+    SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: IMAGE,
+    SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: "172.18.0.1",
+  });
+  // Skips when Boat already supplies the gateway, or when Docker runtime is disabled.
+  assert.deepEqual(
+    pairedNodeGatewayEnvironment(
+      { SEALANT_BOAT_GATEWAY_HOST_ID: HOST, MEND_BOAT_GATEWAY_IMAGE: IMAGE },
+      ROUTES,
+    ),
+    {},
+  );
+  assert.deepEqual(
+    pairedNodeGatewayEnvironment(
+      { DOCKER_RUNTIME_ENABLED: "false", MEND_BOAT_GATEWAY_IMAGE: IMAGE },
+      ROUTES,
+    ),
+    {},
+  );
+  // Operator overrides win.
+  assert.deepEqual(
+    pairedNodeGatewayEnvironment(
+      {
+        MEND_BOAT_GATEWAY_IMAGE: IMAGE,
+        SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: "sha256:" + "3".repeat(64),
+        SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: "10.0.0.2",
+      },
+      null,
+    ),
+    {
+      SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: "sha256:" + "3".repeat(64),
+      SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: "10.0.0.2",
+    },
+  );
+  // Inherited/empty paired-node gateway vars are stripped from worker env when Boat is active
+  // or when only half the pair is configured so Sealant never rejects a half-set pair.
+  const { childEnvironment } = await import("./bundle-supervisor.mjs");
+  const boatContainer = {
+    SEALANT_BOAT_GATEWAY_HOST_ID: HOST,
+    MEND_BOAT_GATEWAY_IMAGE: IMAGE,
+    SEALANT_NODE_RESOURCE_GATEWAY_IMAGE: "",
+    SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: "10.0.0.2",
+  };
+  const workerWithBoat = childEnvironment(
+    boatContainer,
+    "sealant",
+    pairedNodeGatewayEnvironment(boatContainer, ROUTES),
+    { daemons: true },
+  );
+  assert.equal("SEALANT_NODE_RESOURCE_GATEWAY_IMAGE" in workerWithBoat, false);
+  assert.equal("SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST" in workerWithBoat, false);
+});
+
 // The workspace networks, the guard's settings and the host VM runtime, as the supervisor hands them
 // to sealant.
 

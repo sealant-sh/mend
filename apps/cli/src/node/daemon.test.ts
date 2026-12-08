@@ -332,4 +332,110 @@ describe("mend node outbound WSS daemon", () => {
     expect(outcome.outcome).toBe("revoked");
     expect(connections).toBe(2);
   });
+
+  it("multiplexes resource-tunnel RPCs and bidirectional resource-datagram frames over WSS", async () => {
+    let configureAck: unknown = null;
+    let sawOutboundDatagram: { readonly streamId: number; readonly text: string } | null = null;
+    const serverUrl = await startTestWsServer((ws) => {
+      ws.on("message", (raw) => {
+        const bytes = Buffer.isBuffer(raw)
+          ? new Uint8Array(raw.buffer, raw.byteOffset, raw.byteLength)
+          : new Uint8Array();
+        const decoded = decodeNodeFrame(bytes);
+        if (!decoded.ok) return;
+        const { frame } = decoded;
+        if (frame.kind === "event") {
+          ws.send(
+            encodeNodeFrame({
+              kind: "rpc-request",
+              streamId: 501,
+              payload: encodeJsonPayload({
+                method: "resource-tunnel.configure",
+                params: { runId: "run_dgram", streamId: 77, keyGeneration: 1 },
+              }),
+            }),
+          );
+          return;
+        }
+        if (frame.kind === "rpc-response" && frame.streamId === 501) {
+          configureAck = decodeJsonPayload(frame.payload);
+          ws.send(
+            encodeNodeFrame({
+              kind: "resource-datagram",
+              streamId: 77,
+              payload: new TextEncoder().encode("wg-in-1"),
+            }),
+          );
+          return;
+        }
+        if (frame.kind === "resource-datagram" && frame.streamId === 77) {
+          sawOutboundDatagram = {
+            streamId: frame.streamId,
+            text: new TextDecoder().decode(frame.payload),
+          };
+          ws.close(NODE_WS_CLOSE_REVOKED, "done");
+        }
+      });
+    });
+
+    let sendOutbound: ((streamId: number, payload: Uint8Array) => void) | null = null;
+    const runtime: DockerNodeRuntime = {
+      probeCapabilities: () =>
+        Effect.succeed({
+          runtimes: ["docker"],
+          os: "linux",
+          arch: "amd64",
+          cpuCount: 4,
+          memoryBytes: 8_000_000_000,
+          diskFreeBytes: 10_000_000_000,
+          cachedImageDigests: [],
+          nodeAgentVersion: "0.36.0",
+        }),
+      handleRpc: (method, params) => {
+        if (method === "resource-tunnel.configure") {
+          return Effect.succeed({
+            accepted: true,
+            runId: params?.["runId"],
+            streamId: params?.["streamId"],
+            keyGeneration: params?.["keyGeneration"],
+          });
+        }
+        return Effect.succeed({});
+      },
+      openControlSocket: () =>
+        Effect.fail(new NodeRuntimeError({ code: "unused", message: "unused" })),
+      openForwardSocket: () =>
+        Effect.fail(new NodeRuntimeError({ code: "unused", message: "unused" })),
+      watchExits: () => Effect.void,
+      watchSidecarRestarts: () => Effect.void,
+      deliverResourceDatagram: (streamId, payload) => {
+        const text = new TextDecoder().decode(payload);
+        sendOutbound?.(streamId, new TextEncoder().encode(`echo:${text}`));
+      },
+      attachResourceDatagramSender: (sender) => {
+        sendOutbound = sender;
+        return () => {
+          if (sendOutbound === sender) sendOutbound = null;
+        };
+      },
+      reconcileRunningContainers: () => Effect.void,
+      closeRelays: () => Effect.void,
+      stopAllManagedContainers: () => Effect.succeed([]),
+    };
+
+    const outcome = await Effect.runPromise(
+      runNodeDaemon({
+        config: makeConfig(serverUrl),
+        runtime,
+        timing: { heartbeatIntervalMs: 60_000 },
+      }),
+    );
+
+    expect(outcome.outcome).toBe("revoked");
+    expect(configureAck).toEqual({
+      ok: true,
+      result: { accepted: true, runId: "run_dgram", streamId: 77, keyGeneration: 1 },
+    });
+    expect(sawOutboundDatagram).toEqual({ streamId: 77, text: "echo:wg-in-1" });
+  });
 });

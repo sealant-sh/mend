@@ -48,13 +48,14 @@ const expectedPinFiles = [
   "Dockerfile",
   "pnpm-workspace.yaml",
   "scripts/bundle-supervisor.mjs",
+  "apps/cli/src/node/resource-tunnel.ts",
   "deploy/docker/compose.v2.yaml",
   "deploy/docker/setup-contract.v2.json",
   "apps/cli/test-fixtures/docker/compose.v2.yaml",
   "apps/cli/test-fixtures/docker/setup-contract.v2.json",
 ];
 
-test("the pin writer owns seven production consumers and never test expectations", () => {
+test("the pin writer owns eight production consumers and never test expectations", () => {
   assert.deepEqual(PIN_FILES, expectedPinFiles);
 });
 
@@ -70,6 +71,11 @@ test("the checked-in pins are one exact sealant version, by digest, with no prev
       argument,
     );
   }
+  const tunnelSource = await read("apps/cli/src/node/resource-tunnel.ts");
+  assert.ok(
+    tunnelSource.includes(pins.images.MEND_BOAT_GATEWAY_IMAGE),
+    "apps/cli/src/node/resource-tunnel.ts must pin the same gateway digest as Dockerfile",
+  );
 });
 
 test("a prerelease is pinned under the -next names, a release under the plain ones", () => {

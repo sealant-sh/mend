@@ -26,6 +26,7 @@
 
 import { spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { lookup as dnsLookup } from "node:dns/promises";
 import {
   closeSync,
   constants,
@@ -652,7 +653,18 @@ async function cliRun(
   const client =
     home === "client"
       ? ["--workdir", join(mount, home, cwd), ...(await fixtureHost())]
-      : ["--volume", `${state.dockerSocket}:/var/run/docker.sock`, "--env", "NO_COLOR=1"];
+      : [
+          "--volume",
+          `${state.dockerSocket}:/var/run/docker.sock`,
+          "--env",
+          "NO_COLOR=1",
+          ...(state.nodeResourceGatewayRelayHost
+            ? [
+                "--env",
+                `SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST=${state.nodeResourceGatewayRelayHost}`,
+              ]
+            : []),
+        ];
   return docker(
     [
       "run",
@@ -970,6 +982,13 @@ async function upClaimed(flags, specs, { started, phases, logs }) {
   ].join("\n");
   const relay = relayEndpoint(process.env.DOCKER_HOST, flags.port);
   const { socket, rootless } = await daemonSocket();
+  const nodeResourceGatewayRelayHost =
+    rootless && relay.host !== "127.0.0.1"
+      ? await dnsLookup(relay.host, { family: 4 }).then(
+          (entry) => entry.address,
+          () => null,
+        )
+      : null;
 
   // Every build starts as soon as what it needs exists. sealantd's cargo build needs nothing. With
   // `--packages source`, sealant's images wait for sealantd's packages packed from source and Mend's
@@ -1149,6 +1168,7 @@ async function upClaimed(flags, specs, { started, phases, logs }) {
     url: origins.url,
     dockerSocket: socket,
     rootless,
+    nodeResourceGatewayRelayHost,
     phases,
     logs,
   };

@@ -96,6 +96,10 @@ const ABSENT_ON_PURPOSE = {
   MEND_OPERATOR_ALLOWED_PRIVATE_EGRESS:
     "MicroVM workspaces are not behind the Docker private-range guard",
   MEND_HOST_PUBLIC_IPS: "MicroVM workspaces are not behind the Docker private-range guard",
+  SEALANT_NODE_RESOURCE_GATEWAY_IMAGE:
+    "no Docker host runs here, so no paired-node resource gateway container runs here",
+  SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST:
+    "no Docker host runs here, so no paired-node resource gateway container runs here",
 };
 
 test(
