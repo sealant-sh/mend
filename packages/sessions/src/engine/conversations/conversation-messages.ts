@@ -86,6 +86,8 @@ import {
   type AgentTurnSteer,
   type MessageTargetAmbiguousError,
   type HistoryAdmissionRefusedError,
+  WAITING_TURN_NOT_STARTED,
+  isWaitingTurn,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import {
@@ -257,31 +259,30 @@ export class ConversationMessages extends Context.Service<
     const { queueingTurn } = yield* Conversations;
 
     /**
-     * Whether a message to `session` waits on the server for its conversation's first process
-     * (SLNT-1237): it reads `starting`, on an agent the web starts as a conversation, and either a
-     * conversation launch of it is under way or nothing has launched in it yet. In that last case
-     * the start's launch is on its way beside this message (`OPENING_WAIT_MS`): the message waits
-     * for it to begin, so its opening turn goes first. When none comes, the message waits for
-     * whichever launch does; a terminal one ends it (`launch`).
+     * Which launch, if any, a message to `session` waits for on the server, for its conversation's
+     * next process. A first start (SLNT-1237): it reads `starting`, on an agent the web starts as a
+     * conversation, and either a conversation launch of it is under way or nothing has launched in
+     * it yet. In that last case the start's launch is on its way beside this message
+     * (`OPENING_WAIT_MS`): the message waits for it to begin, so its opening turn goes first. When
+     * none comes, the message waits for whichever launch does; a terminal one ends it (`launch`).
+     * A resume (SLNT-1666): it reads settled, as a resumed session does until its agent runs,
+     * while a conversation launch of it is under way here.
      */
     const conversationStartsFor = (session: Session) =>
       Effect.gen(function* () {
         // A Stop under way has ended what waited (`stop`): nothing more waits after it.
         const stopped = () => stopUnderWay(session.id) || stoppedDuringLaunch(session.id);
-        if (
-          session.status !== "starting" ||
-          session.settledAt !== null ||
-          !CONVERSATION_HARNESSES.has(session.harness) ||
-          stopped()
-        )
-          return false;
-        if (conversationStarting(session.id)) return true;
+        if (!CONVERSATION_HARNESSES.has(session.harness) || stopped()) return null;
+        if (session.settledAt !== null)
+          return conversationStarting(session.id) ? ("resume" as const) : null;
+        if (session.status !== "starting") return null;
+        if (conversationStarting(session.id)) return "start" as const;
         // An agent ran in it, and nothing launches it now: not a start.
         if (
           !launchGate.underWay(session.id) &&
           (yield* processes.listForSession(session.id)).length > 0
         )
-          return false;
+          return null;
         // A launch is on its way: the start's, which may not be admitted yet, or one admitted
         // that has not written its opening turn yet. Wait for it to say it is a conversation.
         yield* sessionScopes
@@ -289,7 +290,9 @@ export class ConversationMessages extends Context.Service<
           .pipe(Effect.timeoutOption(Duration.millis(OPENING_WAIT_MS)));
         // None came: the message waits for whichever launch does. One under way that never said
         // it is a conversation (a terminal's, a hold's) takes none.
-        return !stopped() && (conversationStarting(session.id) || !launchGate.underWay(session.id));
+        return !stopped() && (conversationStarting(session.id) || !launchGate.underWay(session.id))
+          ? ("start" as const)
+          : null;
       });
 
     const sendMessage = (input: SendMessageInput) =>
@@ -334,11 +337,27 @@ export class ConversationMessages extends Context.Service<
               const refusal = yield* steeringRefusalOf(session, input.sender);
               if (refusal !== null) return yield* refusedTurn(session.id, refusal);
               const selection = yield* forkSelectionFor(session.id, input.selection);
-              return yield* protocolTurns.sendMessage(
+              const waitingFor = yield* conversationStartsFor(session);
+              const sent = yield* protocolTurns.sendMessage(
                 selection === undefined ? input : { ...input, selection },
                 choice,
-                yield* conversationStartsFor(session),
+                waitingFor,
               );
+              // A resume that ended while this message was admitted, with no process to take it,
+              // ended what waited before the message landed: nothing takes it now (SLNT-1666).
+              if (
+                waitingFor !== "resume" ||
+                sent._tag !== "Turn" ||
+                !isWaitingTurn(sent.turn) ||
+                sent.turn.status !== "queued" ||
+                conversationStarting(session.id)
+              )
+                return sent;
+              yield* conversationAdmissions.endWaitingTurns(session.id, {
+                status: "failed",
+                error: WAITING_TURN_NOT_STARTED,
+              });
+              return yield* conversationAdmissions.messageById(sent.messageId).pipe(Effect.orDie);
             });
             // A concurrent request with the same key may have committed as this one failed.
             return yield* attempt.pipe(

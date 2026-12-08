@@ -88,6 +88,8 @@ import {
   type PermissionMode,
   type Session,
   type HistoryAdmissionRefusedError,
+  WAITING_TURN_NOT_STARTED,
+  WAITING_TURN_STOPPED,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import type {
@@ -103,7 +105,7 @@ import type {
   AgentBridge,
   DeploymentConfig,
 } from "@mend/store";
-import { Effect, Clock, Context, Layer } from "effect";
+import { Cause, Effect, Exit, Clock, Context, Layer } from "effect";
 
 import type { AccessPolicyStore } from "../../access-policy.ts";
 import type { CaptureDrainPolicy, CaptureRuntime } from "../../capture-runtime.ts";
@@ -156,6 +158,7 @@ import {
 } from "../refusals.ts";
 import { SessionScopeRegistry } from "../session-scope-registry.ts";
 import { isLegacyBench } from "../workspace-services.ts";
+import { launchEndWords } from "./fresh-launch-state.ts";
 import { FreshLaunches } from "./fresh-launch.ts";
 import { agentLaunch, promptArgv, savedConversationArgv } from "./launch-plan.ts";
 import { RetainedLaunches } from "./retained-launch.ts";
@@ -350,6 +353,36 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
       // however it ends.
       const starting = (conversationStarting: boolean) =>
         sessionScopes.update(sessionId, (state) => ({ ...state, conversationStarting }));
+      // A resume keeps the session's row settled until its agent runs, so nothing settles it
+      // again if the launch fails. What waited for its agent ends with it, and the session reads
+      // the launch's failure in the launch's own words, as a failed first start does (SLNT-1666).
+      // It runs once the flag is down: a message admitted after it finds no launch under way and
+      // ends its own turn (`ConversationMessages.sendMessage`).
+      const endFailedResume = (exit: Exit.Exit<unknown, unknown>) =>
+        Effect.gen(function* () {
+          if (session.settledAt === null || Exit.isSuccess(exit)) return;
+          if (Cause.hasInterruptsOnly(exit.cause)) return;
+          const current = yield* sessions.byId(sessionId);
+          if (current.settledAt === null) return;
+          const stopped = sessionScopes.peek(sessionId).stoppedDuringLaunch;
+          yield* conversations.endWaitingTurns(
+            sessionId,
+            stopped
+              ? { status: "cancelled", error: WAITING_TURN_STOPPED }
+              : { status: "failed", error: WAITING_TURN_NOT_STARTED },
+          );
+          if (!stopped)
+            yield* sessionLifecycle.restate(
+              sessionId,
+              "failed",
+              launchEndWords(Cause.squash(exit.cause)),
+            );
+        }).pipe(
+          Effect.ignore({
+            log: "Warn",
+            message: "session engine: a failed resume's end was not recorded; skipped",
+          }),
+        );
       return yield* sessionScopes.hold(sessionId)(
         Effect.acquireUseRelease(
           starting(true),
@@ -389,7 +422,7 @@ export class ProtocolLaunches extends Context.Service<ProtocolLaunches, Protocol
                   )
                 : launchFresh();
             }),
-          () => starting(false),
+          (_, exit) => starting(false).pipe(Effect.andThen(endFailedResume(exit))),
         ),
       );
     });

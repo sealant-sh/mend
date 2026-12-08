@@ -7,6 +7,7 @@ import {
   type AgentRequestAlreadyResolvedError,
   type AgentRequestNotFoundError,
   SessionProcessesRepo,
+  type WaitingTurnLaunch,
 } from "@mend/db";
 import { type AgentTurnId, type SessionId, type SessionProcessId } from "@mend/domain";
 import type { HistoryAdmissionRefusedError, TurnSelection } from "@mend/domain/workbench";
@@ -54,14 +55,14 @@ export interface ProtocolTurnsShape {
     selection?: TurnSelection,
   ) => Effect.Effect<AgentTurn, ProtocolHostNotLiveError | HistoryAdmissionRefusedError>;
   /**
-   * `starting`: the session's conversation is starting (SLNT-1237). With no process of it hosted
-   * yet, the message waits on the server as a waiting turn for the process that comes up, in
-   * place of a refusal.
+   * `waitingFor`: the launch the session's conversation is starting with, a first start
+   * (SLNT-1237) or a resume (SLNT-1666). With no process of it hosted yet, the message waits on
+   * the server as a waiting turn for the process that comes up, in place of a refusal.
    */
   readonly sendMessage: (
     input: SendMessageInput,
     choice: MessageChoice,
-    starting?: boolean,
+    waitingFor?: WaitingTurnLaunch | null,
   ) => Effect.Effect<SessionMessageResult, MessageSendError>;
   readonly steerTurn: (input: SteerTurnInput) => Effect.Effect<AgentTurnSteer, TurnSteerError>;
   readonly interruptTurn: (turnId: AgentTurnId) => Effect.Effect<void, ProtocolHostNotLiveError>;
@@ -243,8 +244,14 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
     const waitForStart = Effect.fnUntraced(function* (
       input: SendMessageInput,
       reason: MessageTurnReason,
+      waitingFor: WaitingTurnLaunch,
     ) {
-      const admitted = yield* conversationAdmissions.admitTurnMessage(input, null, reason);
+      const admitted = yield* conversationAdmissions.admitTurnMessage(
+        input,
+        null,
+        reason,
+        waitingFor,
+      );
       if (admitted._tag === "Replay") return admitted.result;
       const { messageId } = admitted.result;
       const entry = [...hosted.values()].findLast(
@@ -264,10 +271,11 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
     const sendTurnMessage = Effect.fnUntraced(function* (
       input: SendMessageInput,
       reason: MessageTurnReason,
-      starting = false,
+      waitingFor: WaitingTurnLaunch | null = null,
     ) {
       const place = yield* placeTurn(input.sessionId);
-      if (place === null && starting) return yield* waitForStart(input, reason);
+      if (place === null && waitingFor !== null)
+        return yield* waitForStart(input, reason, waitingFor);
       if (place === null)
         return yield* new ProtocolHostNotLiveError({ processId: input.sessionId });
       const admitted = yield* conversationAdmissions.admitTurnMessage(
@@ -310,19 +318,19 @@ export class ProtocolTurns extends Context.Service<ProtocolTurns, ProtocolTurnsS
     const sendMessage = Effect.fn("ProtocolTurns.sendMessage")(function* (
       input: SendMessageInput,
       choice: MessageChoice,
-      starting = false,
+      waitingFor: WaitingTurnLaunch | null = null,
     ) {
       const steered =
         choice._tag === "Steer"
           ? steerMessage(input, choice.turnId).pipe(
               Effect.catchTags({
                 AgentTurnNotFoundError: () =>
-                  sendTurnMessage(input, "no-own-running-turn", starting),
+                  sendTurnMessage(input, "no-own-running-turn", waitingFor),
                 TurnSteerForbiddenError: () =>
-                  sendTurnMessage(input, "no-own-running-turn", starting),
+                  sendTurnMessage(input, "no-own-running-turn", waitingFor),
               }),
             )
-          : sendTurnMessage(input, choice.reason, starting);
+          : sendTurnMessage(input, choice.reason, waitingFor);
       return yield* steered.pipe(
         Effect.catchTag("SessionStoppingError", () =>
           Effect.fail(new ProtocolHostNotLiveError({ processId: input.sessionId })),

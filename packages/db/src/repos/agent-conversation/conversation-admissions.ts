@@ -41,11 +41,18 @@ import {
   readMessage,
   readMessageWaitingStorage,
   readMessageKey,
+  readsResuming,
   readsStarting,
   replayUnderLock,
   waitingTurnsOf,
   withdrawUntakenTurn,
 } from "./internal.ts";
+
+/**
+ * The launch a waiting turn waits for: a session's first start, which reads `starting`, or a
+ * resume of a settled session, whose row stays settled until its agent runs (SLNT-1666).
+ */
+export type WaitingTurnLaunch = "start" | "resume";
 
 /** Messages entering a conversation: admitted as a turn or a steer, submitted, queued as the opening turn, and the turns waiting for a process taken, ended, re-keyed or withdrawn. */
 export interface ConversationAdmissionsRepoShape {
@@ -69,13 +76,18 @@ export interface ConversationAdmissionsRepoShape {
   /**
    * A message as a turn queued on `processId`, or, with null, as a waiting turn (SLNT-1237):
    * queued for the session while its conversation starts, before any agent process of it is
-   * hosted, and taken by the one that comes up (`takeWaitingTurns`). A waiting turn is admitted
-   * only while the session reads `starting`; otherwise `SessionStoppingError`.
+   * hosted, and taken by the one that comes up (`takeWaitingTurns`). A waiting turn for a first
+   * start (`waitingFor` "start") is admitted only while the session reads `starting`. One for a
+   * resume ("resume", SLNT-1666) is admitted while the session reads settled, as a resumed
+   * session does until its agent runs, or `starting`; the engine admits it only while that
+   * resume is under way, and the resume ends what no process took. Otherwise
+   * `SessionStoppingError`.
    */
   readonly admitTurnMessage: (
     input: SendMessageInput,
     processId: SessionProcessId | null,
     reason: MessageTurnReason,
+    waitingFor?: WaitingTurnLaunch,
   ) => Effect.Effect<
     MessageAdmission<TurnMessage>,
     MessageKeyConflictError | SessionStoppingError | HistoryAdmissionRefusedError
@@ -212,6 +224,7 @@ export class ConversationAdmissionsRepo extends Context.Service<
       input: SendMessageInput,
       processId: SessionProcessId | null,
       reason: MessageTurnReason,
+      waitingFor: WaitingTurnLaunch = "start",
     ) {
       const messageId = SessionMessageId.make(crypto.randomUUID());
       const admitted = yield* db
@@ -219,10 +232,14 @@ export class ConversationAdmissionsRepo extends Context.Service<
           Effect.gen(function* () {
             const replay = yield* replayUnderLock(tx, input);
             if (replay !== null) return replay;
-            if (
-              !(yield* lockOpenConversation(tx, input.sessionId, input.historyPosition)) ||
-              (processId === null && !(yield* readsStarting(tx, input.sessionId)))
-            )
+            const open = yield* lockOpenConversation(tx, input.sessionId, input.historyPosition);
+            const admits =
+              processId !== null
+                ? open
+                : waitingFor === "start"
+                  ? open && (yield* readsStarting(tx, input.sessionId))
+                  : yield* readsResuming(tx, input.sessionId);
+            if (!admits)
               return yield* new SessionStoppingError({
                 sessionId: input.sessionId,
               });

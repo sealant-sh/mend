@@ -177,6 +177,13 @@ export interface LaunchActionsShape {
    */
   readonly awaitLaunch: (sessionId: SessionId) => Effect.Effect<void>;
   /**
+   * Waits until a conversation launch of the session is under way here, from its admission; at
+   * once when one is. A message sent from then on waits on the server for that launch's agent
+   * (SLNT-1237, SLNT-1666), so a request that resumed the session for a message answers here
+   * rather than once the workspace is up.
+   */
+  readonly awaitConversationStart: (sessionId: SessionId) => Effect.Effect<void>;
+  /**
    * The supervised launch (SDK 0.7.0): a workspace mounting the session's
    * worktree, an interactive PTY session running `argv` inside it, and
    * supervision attached — the record begins here. Every launch verb runs detached from its
@@ -455,7 +462,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
     const sessions = yield* SessionsRepo;
     const removalFences = yield* RemovalFencesRepo;
     const { owned, capture, detach } = yield* SessionPrincipals;
-    const { launchGate, stoppedDuringLaunch } = yield* SessionGates;
+    const { launchGate, stoppedDuringLaunch, awaitConversationStarting } = yield* SessionGates;
     const { layoutSteps } = yield* ExecutorLayouts;
     const { stopSessionReachOf } = yield* SessionLiveness;
     const { detached, admittedLaunch, oneLaunch, gatedLaunch } = yield* LaunchGating;
@@ -478,6 +485,7 @@ export class LaunchActions extends Context.Service<LaunchActions, LaunchActionsS
         launchGate.waitingForRelease(sessionId) ||
         (launchGate.underWay(sessionId) && !stoppedDuringLaunch(sessionId)),
       awaitLaunch: (sessionId) => launchGate.runWhenFree(sessionId)(Effect.void),
+      awaitConversationStart: awaitConversationStarting,
       launch: (sessionId, argv, admission) =>
         detached(
           owned(sessionId)(

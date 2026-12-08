@@ -17,7 +17,7 @@ import {
   SessionTurnRefusedError,
   checkPastedImage,
 } from "@mend/sessions";
-import { Effect, Schema } from "effect";
+import { Deferred, Effect, Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
 import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-api.ts";
@@ -280,6 +280,111 @@ describe("session messages HTTP", () => {
       });
       expect(response.status).toBe(200);
       expect(order).toEqual(expected);
+    } finally {
+      await api.dispose();
+    }
+  });
+
+  it("answers once the resume's conversation launch is admitted, while its workspace still builds (SLNT-1666)", async () => {
+    let starting = false;
+    const order: Array<string> = [];
+    const admitted = Effect.runSync(Deferred.make<void>());
+    const api = await createTenancyApi(
+      {},
+      {
+        implement: {
+          engine: {
+            launchUnderWay: () => false,
+            // Not live until the resume is a conversation start: from then on the engine keeps
+            // the message for its agent and answers at once.
+            sendMessage: () =>
+              Effect.suspend(() => {
+                order.push(starting ? "send" : "send refused: not live");
+                return starting
+                  ? Effect.succeed(
+                      saved(api, { _tag: "Queued", turnId: shared.turn, reason: "not-running" }),
+                    )
+                  : Effect.fail(new ProtocolHostNotLiveError({ processId: shared.session }));
+              }),
+            // The image build never ends while this request is open.
+            resumeSession: () =>
+              Effect.suspend(() => {
+                order.push("resume");
+                starting = true;
+                return Deferred.succeed(admitted, undefined).pipe(Effect.andThen(Effect.never));
+              }),
+            awaitConversationStart: () => Deferred.await(admitted),
+            awaitLaunch: () => Effect.sync(() => order.push("wait for the launch")),
+          },
+        },
+      },
+    );
+    try {
+      const response = await api.request("alice", "POST", route, {
+        input: "pick up where you left off",
+        clientMessageId: key,
+        resume: true,
+      });
+      expect(response.status).toBe(200);
+      expect(order).toEqual(["send refused: not live", "resume", "send"]);
+    } finally {
+      await api.dispose();
+    }
+  });
+
+  it("a resend during another request's resume answers once that resume is a conversation start, without waiting for its workspace (SLNT-1666)", async () => {
+    let starting = false;
+    let refused = false;
+    const order: Array<string> = [];
+    const api = await createTenancyApi(
+      {},
+      {
+        implement: {
+          engine: {
+            launchUnderWay: () => true,
+            sendMessage: () =>
+              Effect.suspend(() => {
+                order.push(starting ? "send" : "send refused: not live");
+                return starting
+                  ? Effect.succeed(
+                      saved(api, { _tag: "Queued", turnId: shared.turn, reason: "not-running" }),
+                    )
+                  : Effect.fail(new ProtocolHostNotLiveError({ processId: shared.session }));
+              }),
+            resumeSession: () =>
+              Effect.suspend(() => {
+                order.push("resume refused: starting");
+                refused = true;
+                return Effect.fail(
+                  new SessionResumeRefusedError({
+                    sessionId: shared.session,
+                    reason: "launch-under-way",
+                    message:
+                      "starting · a launch of this session is already under way · nothing new started",
+                  }),
+                );
+              }),
+            // The first request's launch: still building, and a conversation start by the time
+            // this request finds it.
+            awaitLaunch: () => Effect.never,
+            awaitConversationStart: () =>
+              Effect.suspend(() => {
+                if (!refused) return Effect.never;
+                starting = true;
+                return Effect.void;
+              }),
+          },
+        },
+      },
+    );
+    try {
+      const response = await api.request("alice", "POST", route, {
+        input: "pick up where you left off",
+        clientMessageId: key,
+        resume: true,
+      });
+      expect(response.status).toBe(200);
+      expect(order).toEqual(["send refused: not live", "resume refused: starting", "send"]);
     } finally {
       await api.dispose();
     }

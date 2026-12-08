@@ -5568,12 +5568,12 @@ describe("ProtocolHost message turn admission", () => {
         const first = yield* host.sendMessage(
           said("Fix the login page."),
           { _tag: "Turn", reason: "queue-requested" },
-          true,
+          "start",
         );
         const second = yield* host.sendMessage(
           said("Then add a test."),
           { _tag: "Turn", reason: "queue-requested" },
-          true,
+          "start",
         );
         expect(first).toMatchObject({ _tag: "Turn", turn: { status: "queued" } });
         expect(second).toMatchObject({ _tag: "Turn", turn: { status: "queued" } });
@@ -5607,7 +5607,7 @@ describe("ProtocolHost message turn admission", () => {
       const receipt = yield* host.sendMessage(
         said("Words sent as it came up."),
         { _tag: "Turn", reason: "queue-requested" },
-        true,
+        "start",
       );
       const id = receipt._tag === "Turn" ? receipt.turn.id : AgentTurnId.make("none");
       yield* waitUntil(() => world.turns.get(id)?.providerTurnId === "provider-late");

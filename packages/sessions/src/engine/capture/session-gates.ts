@@ -12,6 +12,7 @@ export interface SessionGatesShape {
   readonly launchGate: LaunchGate;
   readonly stoppedDuringLaunch: (sessionId: SessionId) => boolean;
   readonly conversationStarting: (sessionId: SessionId) => boolean;
+  readonly awaitConversationStarting: (sessionId: SessionId) => Effect.Effect<void>;
   readonly refuseIfStoppedDuringLaunch: (
     sessionId: SessionId,
   ) => Effect.Effect<void, LaunchCancelledError>;
@@ -55,6 +56,10 @@ export class SessionGates extends Context.Service<SessionGates, SessionGatesShap
       const conversationStarting = (sessionId: SessionId) =>
         sessionScopes.peek(sessionId).conversationStarting;
 
+      /** Until a conversation launch of the session is under way here; at once when one is. */
+      const awaitConversationStarting = (sessionId: SessionId) =>
+        Effect.asVoid(sessionScopes.awaitState(sessionId, (state) => state.conversationStarting));
+
       /** The launch stands down before its agent starts: nothing of it runs after the stop. */
       const refuseIfStoppedDuringLaunch = (sessionId: SessionId) =>
         Effect.suspend(() =>
@@ -78,6 +83,7 @@ export class SessionGates extends Context.Service<SessionGates, SessionGatesShap
         launchGate,
         stoppedDuringLaunch,
         conversationStarting,
+        awaitConversationStarting,
         refuseIfStoppedDuringLaunch,
         stopTailRunning,
         stopTailsSettled,
