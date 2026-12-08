@@ -239,7 +239,7 @@ test("only an image whose build time and plan hash the stack's Docker names is t
   assert.deepEqual(loadedImages(new Set(), host), []);
 });
 
-test("down removes the stack's images a paired computer loaded here, and names one still in use", async (t) => {
+test("down removes the stack's images a paired computer loaded here, and names one it could not remove", async (t) => {
   const w = world(t);
   const launched = await up(w);
   const down = world(t, { worktree: launched.stack.worktree });
@@ -292,7 +292,7 @@ test("down removes the stack's images a paired computer loaded here, and names o
   );
   const images = result.steps.find((step) => step.id === "images");
   assert.equal(images.status, "failed");
-  assert.match(images.detail, /built 2; removed 1 from this machine; 1 still in use/);
+  assert.match(images.detail, /built 2; removed 1 from this machine; 1 refused/);
   assert.ok(result.cleanup.left.some((line) => line.endsWith(`docker image rm ${inUse}`)));
   // Read while the stack's Docker is up: before the outer session stops.
   const read = lines.findIndex((line) => line.includes("stack-image "));

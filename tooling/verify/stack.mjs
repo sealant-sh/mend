@@ -656,10 +656,11 @@ const removeLoadedImages = async ({ root, env, exec, state, out, steps }) => {
     title,
     status: kept.length === 0 ? "passed" : "failed",
     log,
-    detail: `the stack built ${built.size}; removed ${removed.length} from this machine${kept.length === 0 ? "" : `; ${kept.length} still in use`}`,
+    detail: `the stack built ${built.size}; removed ${removed.length} from this machine${kept.length === 0 ? "" : `; ${kept.length} refused (images.log says why)`}`,
   });
   return kept.map(
-    (id) => `image ${id.slice(7, 19)}, still used by a container here: docker image rm ${id}`,
+    (id) =>
+      `image ${id.slice(7, 19)}, refused (a container still using it, most often): docker image rm ${id}`,
   );
 };
 
