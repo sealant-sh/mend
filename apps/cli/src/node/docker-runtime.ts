@@ -1054,6 +1054,14 @@ const publicationDigest = (publication: Record<string, unknown>): string | undef
 };
 
 /**
+ * The project a launch is for (`NODE_IMAGE_PROJECT_ENV`). Mend sets it in the create's env, which
+ * sealant hands the node as the blueprint's `runtime.userEnv`; `runtime.env` is read too.
+ */
+const launchProject = (runtimeCfg: Record<string, unknown>): string | undefined =>
+  asString(asStringRecord(runtimeCfg["userEnv"])[NODE_IMAGE_PROJECT_ENV]) ??
+  asString(asStringRecord(runtimeCfg["env"])[NODE_IMAGE_PROJECT_ENV]);
+
+/**
  * Create a local Docker runtime executor implementing the node side of Sealant's
  * `PairedNodeRuntimeAdapter` RPC, control/forward stream, and exit-watch contracts.
  */
@@ -2621,6 +2629,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
 
     // Caller userEnv FIRST so platform-owned env emitted later always wins.
     for (const [k, v] of Object.entries(asStringRecord(runtimeCfg["userEnv"]))) {
+      if (k === NODE_IMAGE_PROJECT_ENV) continue;
       dockerArgs.push("-e", `${k}=${v}`);
     }
 
@@ -2920,10 +2929,7 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
 
     // The image has run for this project: it is now the project's newest, and any image it
     // replaced goes once no container uses it.
-    recordImageRun(
-      publicationDigest(publication),
-      asString(asStringRecord(runtimeCfg["env"])[NODE_IMAGE_PROJECT_ENV]),
-    );
+    recordImageRun(publicationDigest(publication), launchProject(runtimeCfg));
     return {
       resourceId: containerId,
       reference: containerName,

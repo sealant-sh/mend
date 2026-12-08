@@ -1809,8 +1809,9 @@ const launch = async (
         sources: { workspace: { kind: "git", url: "https://example.com/r.git" }, mounts: [] },
         runtime: {
           workingDirectory: "/workspace",
-          env: project === undefined ? {} : { MEND_NODE_IMAGE_PROJECT: project },
-          userEnv: {},
+          env: {},
+          // Where sealant puts the env Mend creates a workspace with.
+          userEnv: project === undefined ? {} : { MEND_NODE_IMAGE_PROJECT: project },
         },
       },
       publication: {
