@@ -19,6 +19,9 @@
 // 3. The same change seen by the second browser: the page is B, and goes to sign-in at once.
 // 4. Signing out: the page is the browser that stays. Browser S signs out and lands on /login; the
 //    page stays signed in and updates live; S's frame ends and the page's stays.
+// 5. Throughout, a paired device (what `mend login` and a phone hold) answers: no sign-in removal
+//    ends it. The stack's own inner CLI is signed in with a sign-in of its own (the first account's
+//    sign-up), so pass 1 signs it out, as Better Auth's revoke always has: run CLI batches first.
 // Each step throws when it does not see what it expects. The recipe puts the password and the
 // session's label back, so it can run again.
 import { createServer } from "node:http";
@@ -50,6 +53,12 @@ const serveTool = () =>
   });
 
 const pathOf = (on) => new URL(on.url()).pathname;
+
+/** Where `on` came to rest: the home page may move on to another route as it opens. */
+const settledPath = async (on) => {
+  await on.waitForTimeout(1_500);
+  return pathOf(on);
+};
 
 const hydrated = (on) =>
   on.waitForFunction(() => window["__TSR_ROUTER__"] !== undefined, null, { timeout: 90_000 });
@@ -104,7 +113,8 @@ export default async ({
     note(`seen · ${what}`);
   };
 
-  // Better Auth lets one address sign in 3 times in 10 seconds: each sign-in waits out the window.
+  // Better Auth lets one address sign in 3 times in 10 seconds, and limits password changes alike:
+  // each sign-in and each change waits out the window.
   let lastSignIn = 0;
   const outOfTheLimit = async () => {
     const wait = lastSignIn + 11_000 - Date.now();
@@ -188,7 +198,11 @@ export default async ({
   const sentToSignIn = async (on, who) => {
     const started = Date.now();
     await on.waitForURL((url) => url.pathname === "/login", { timeout: 15_000 });
-    await on.getByRole("heading", { name: "Sign in", exact: true }).waitFor();
+    await on
+      .getByRole("heading", { name: "Sign in", exact: true })
+      .filter({ visible: true })
+      .first()
+      .waitFor();
     const banner = await on.getByText(REMOVED).count();
     expect(
       banner === 0,
@@ -201,6 +215,24 @@ export default async ({
     expect(pathOf(on) === path, `${who} is still on ${path} ${ms} ms later`);
     expect((await on.getByText(REMOVED).count()) === 0, `${who} shows no "${REMOVED}"`);
   };
+  // A paired device, as `mend login` makes one: its token is not a sign-in.
+  const paired = await page.request.post(`${web}/api/me/devices`, {
+    data: { name: "verify sign-in removal", platform: "other" },
+    headers: { origin: webOrigin },
+  });
+  if (!paired.ok()) throw new Error(`pairing a device answered ${paired.status()}`);
+  const device = await paired.json();
+  await registerSecret("paired-device-token", device.token);
+  // From a browser context with no cookie: only the device's token can answer.
+  const bare = await browser.newContext();
+  /** Whether the paired device's token still reads Mend's API. */
+  const deviceAnswers = async () =>
+    (
+      await bare.request.get(`${web}/api/me/devices`, {
+        headers: { authorization: `Bearer ${device.token}` },
+      })
+    ).status();
+  expect((await deviceAnswers()) === 200, "a paired device reads Mend's API (200)");
   const tool = await serveTool();
   const opened = [];
   const own = async (name) => {
@@ -213,9 +245,11 @@ export default async ({
     // --- 1. Revoking the other sign-ins: the page is the tool ------------------------------------
     const a = await own("A");
     const b = await own("B");
-    await a.tab.goto(`${web}/`);
-    await b.tab.goto(`${web}/`);
+    // The session's own page: its sidebar lists the session by its label.
+    await a.tab.goto(`${web}/sessions/${sessionId}`);
+    await b.tab.goto(`${web}/sessions/${sessionId}`);
     await Promise.all([hydrated(a.tab), hydrated(b.tab)]);
+    const aWhere = await settledPath(a.tab);
     await frameBoth(
       page,
       tool,
@@ -236,7 +270,7 @@ export default async ({
     expect(revoked === 200, "browser A revoked its other sign-ins (200)");
     await sentToSignIn(b.tab, "browser B");
     expect(await frameEnded(page, "b"), `the frame B minted says "${ENDED}"`);
-    await stays(a.tab, "/", "browser A");
+    await stays(a.tab, aWhere, "browser A");
     expect(await frameShowsSession(page, "a"), "the frame A minted still shows the session");
     await captureFrame("revoke-after-a", "#a");
     await captureFrame("revoke-after-b", "#b");
@@ -251,8 +285,9 @@ export default async ({
     note("the page signed in again, as the browser that changes the password");
     await signIn(b.tab);
     const otherTab = await page.context().newPage();
-    await otherTab.goto(`${web}/`);
+    await otherTab.goto(`${web}/sessions/${sessionId}`);
     await hydrated(otherTab);
+    const otherWhere = await settledPath(otherTab);
     const toolTab = await a.context.newPage();
     await frameBoth(
       toolTab,
@@ -265,7 +300,12 @@ export default async ({
     await page.setViewportSize(DESKTOP);
     await page.goto(`${web}/settings/profile`);
     await hydrated(page);
-    await page.getByRole("heading", { name: "Profile", exact: true }).waitFor();
+    await page
+      .getByRole("heading", { name: "Profile", exact: true })
+      .filter({ visible: true })
+      .first()
+      .waitFor();
+    await outOfTheLimit();
     await changeIn(
       page,
       (field) => account.typePassword(field),
@@ -280,11 +320,15 @@ export default async ({
       await frameEnded(toolTab, "a"),
       `the frame this browser minted before the change says "${ENDED}" (its sign-in was replaced)`,
     );
-    expect(pathOf(otherTab) === "/", "this browser's other tab is still on /");
+    expect(pathOf(otherTab) === otherWhere, `this browser's other tab is still on ${otherWhere}`);
     await updatesLive(otherTab, page, "this browser's other tab, its stream opened again");
     await page.reload();
     await hydrated(page);
-    await page.getByRole("heading", { name: "Profile", exact: true }).waitFor();
+    await page
+      .getByRole("heading", { name: "Profile", exact: true })
+      .filter({ visible: true })
+      .first()
+      .waitFor();
     expect(pathOf(page) === "/settings/profile", "this browser is still signed in after a reload");
     await capture("password-changed-after-reload");
     // Browser B, on the sign-in page it was sent to: the old password is refused, the new one works.
@@ -298,6 +342,7 @@ export default async ({
     expect(pathOf(b.tab) !== "/login", "browser B: the new password signs in");
     await toolTab.close();
     // Put the password back (this signs browser B out again).
+    await outOfTheLimit();
     await changeIn(
       page,
       (field) => typeSecret(field, "temporary-password", TEMPORARY),
@@ -313,6 +358,7 @@ export default async ({
     await capture("second-browser-before");
     await c.tab.goto(`${web}/settings/profile`);
     await hydrated(c.tab);
+    await outOfTheLimit();
     await changeIn(
       c.tab,
       (field) => account.typePassword(field),
@@ -322,6 +368,7 @@ export default async ({
     await sentToSignIn(page, "this browser (the second one)");
     await capture("second-browser-sent-to-sign-in");
     await stays(c.tab, "/settings/profile", "browser C");
+    await outOfTheLimit();
     await changeIn(
       c.tab,
       (field) => typeSecret(field, "temporary-password", TEMPORARY),
@@ -332,8 +379,9 @@ export default async ({
 
     // --- 4. Signing out: the page is the browser that stays --------------------------------------
     const s = await own("S");
-    await page.goto(`${web}/`);
+    await page.goto(`${web}/sessions/${sessionId}`);
     await hydrated(page);
+    const pageWhere = await settledPath(page);
     const sTool = await s.context.newPage();
     await frameBoth(
       sTool,
@@ -350,7 +398,7 @@ export default async ({
       `browser S signed out to /login, no "${REMOVED}"`,
     );
     expect(await frameEnded(sTool, "b"), `the frame S minted says "${ENDED}"`);
-    await stays(page, "/", "this browser");
+    await stays(page, pageWhere, "this browser");
     expect(
       await frameShowsSession(sTool, "a"),
       "the frame this browser minted still shows the session",
@@ -361,7 +409,13 @@ export default async ({
     await updatesLive(page, pageOther, "this browser");
     await pageOther.close();
     await capture("other-browser-after-sign-out");
+    const after = await deviceAnswers();
+    expect(after === 200, `after every removal above, the paired device still answers (${after})`);
   } finally {
+    await page.request
+      .delete(`${web}/api/me/devices/${device.device.id}`, { headers: { origin: webOrigin } })
+      .catch(() => undefined);
+    await bare.close().catch(() => undefined);
     await setLabel(page, null).catch(() => undefined);
     for (const context of opened) await context.close().catch(() => undefined);
     tool.server.close();
