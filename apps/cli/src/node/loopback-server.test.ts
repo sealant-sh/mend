@@ -538,16 +538,18 @@ const createFakeSealantdDuplex = (hooks?: {
 
 /** Generate an Ed25519 key pair in OpenSSH format compatible with ssh2 Client + SHA256 fingerprint. */
 const makeTestSshKey = (): { readonly privateKey: string; readonly fingerprint: string } => {
-  const { private: privateKey } = ssh2.utils.generateKeyPairSync("ed25519");
-  const parsed = ssh2.utils.parseKey(privateKey);
-  if (parsed instanceof Error || Array.isArray(parsed)) {
-    throw new Error("failed to parse generated ed25519 private key");
+  for (let attempt = 0; attempt < 16; attempt += 1) {
+    const { private: privateKey } = ssh2.utils.generateKeyPairSync("ed25519");
+    const parsed = ssh2.utils.parseKey(privateKey);
+    if (!(parsed instanceof Error) && !Array.isArray(parsed)) {
+      const pubBlob = parsed.getPublicSSH();
+      return {
+        privateKey,
+        fingerprint: computeOpenSshFingerprint(pubBlob),
+      };
+    }
   }
-  const pubBlob = parsed.getPublicSSH();
-  return {
-    privateKey,
-    fingerprint: computeOpenSshFingerprint(pubBlob),
-  };
+  throw new Error("failed to parse generated ed25519 private key");
 };
 
 const tempDirs: Array<string> = [];
@@ -1018,9 +1020,13 @@ describe("startNodeLoopbackServer end-to-end", () => {
     const control: LoopbackWorkspaceControl = {
       locateLocalContainer: async (query) => {
         locateCalls += 1;
-        return query.workspaceId === "ws-local"
-          ? { resourceId: "container-1", runId: "run-1", workspaceId: "ws-local" }
-          : null;
+        if (query.workspaceId === "ws-local") {
+          return { resourceId: "container-1", runId: "run-1" };
+        }
+        if (query.workspaceId === "ws-person-layout") {
+          return { resourceId: "container-2", runId: "run-2", customSshUser: true };
+        }
+        return null;
       },
       openControlDuplex: async () => {
         const duplex = createFakeSealantdDuplex();
@@ -1079,6 +1085,17 @@ describe("startNodeLoopbackServer end-to-end", () => {
       stateDir: dir,
     });
     expect(remoteCode).toBe(1);
+
+    // Custom launcher Unix identity (ADR 0016 person layout) fails closed on `--check` (exit 1)
+    // so OpenSSH skips Match and connects cleanly through the Mend server SSH gateway.
+    const personLayoutCode = await runSshProxyCommand({
+      args: ["--check", "--user", "ws-ws-person-layout", "--server", "http://127.0.0.1:9999"],
+      configuredServerUrl: "http://127.0.0.1:9999",
+      authHeaders: { authorization: "Bearer test-token" },
+      configPath,
+      stateDir: dir,
+    });
+    expect(personLayoutCode).toBe(1);
 
     // Once in proxy mode (post-Match with HostKeyAlias <alias>-local), NEVER fall back over raw TCP
     // to --host/--port: print diagnostic on stderr and exit 255 to avoid known_hosts poisoning.

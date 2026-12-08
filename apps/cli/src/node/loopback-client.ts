@@ -31,11 +31,16 @@ const LOCAL_TICKET_TIMEOUT_MS = 5_000;
  */
 export const probeLocalNodeWorkspace = async (
   state: NodeLoopbackState,
-  query?: { readonly workspaceId?: string; readonly runId?: string },
+  query?: {
+    readonly workspaceId?: string;
+    readonly runId?: string;
+    readonly kind?: LocalTicketKind;
+  },
 ): Promise<boolean> => {
   const url = new URL(`http://${state.host}:${String(state.port)}/local-check`);
   if (query?.workspaceId !== undefined) url.searchParams.set("workspaceId", query.workspaceId);
   if (query?.runId !== undefined) url.searchParams.set("runId", query.runId);
+  if (query?.kind !== undefined) url.searchParams.set("kind", query.kind);
   try {
     const res = await fetch(url, {
       method: "GET",
@@ -57,6 +62,7 @@ export const probeLocalNodeWorkspace = async (
 export const isWorkspaceHostedLocally = async (input: {
   readonly serverUrl?: string;
   readonly workspaceId: string;
+  readonly kind?: LocalTicketKind;
   readonly configPath?: string;
   readonly stateDir?: string;
   readonly env?: NodeJS.ProcessEnv;
@@ -68,7 +74,10 @@ export const isWorkspaceHostedLocally = async (input: {
     ...(input.serverUrl === undefined ? {} : { expectedServerUrl: input.serverUrl }),
   });
   if (state === null) return null;
-  const ok = await probeLocalNodeWorkspace(state, { workspaceId: input.workspaceId });
+  const ok = await probeLocalNodeWorkspace(state, {
+    workspaceId: input.workspaceId,
+    ...(input.kind === undefined ? {} : { kind: input.kind }),
+  });
   return ok ? state : null;
 };
 

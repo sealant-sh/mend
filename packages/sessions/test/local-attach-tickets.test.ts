@@ -270,7 +270,7 @@ const buildTestLayer = (state: HarnessState, options?: { readonly enabled?: bool
     Layer.mock(PersonLayoutPlatform, {
       dotfilesUser: false,
       sshUser: Effect.sync(() => state.platformSshUser ?? false),
-      withOwnerMap: (options) => options,
+      withOwnerMap: (createOptions) => createOptions,
     }),
     Layer.mock(SealantClients, {
       connectedAccounts: () => {

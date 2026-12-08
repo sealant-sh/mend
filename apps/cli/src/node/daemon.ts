@@ -507,7 +507,7 @@ const runOneConnection = (
       ) {
         const locateLocalContainer = options.runtime.locateLocalContainer;
         // Capture current Effect services once at fiber setup (Effect A22) for the loopback control callback.
-        const loopbackServices = yield* Effect.context<never>();
+        const loopbackServices = yield* Effect.context();
         const runLoopbackSync = Effect.runSyncWith(loopbackServices);
         const runLoopbackPromise = Effect.runPromiseWith(loopbackServices);
         yield* scopedNodeLoopbackServer({

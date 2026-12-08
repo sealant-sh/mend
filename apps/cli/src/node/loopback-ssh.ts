@@ -16,6 +16,20 @@ const RSA_SIG_ALGOS = new Set(["rsa-sha2-256", "rsa-sha2-512"]);
 export const computeOpenSshFingerprint = (blob: Uint8Array): string =>
   `SHA256:${createHash("sha256").update(blob).digest("base64").replace(/=+$/u, "")}`;
 
+const MAX_HOST_KEY_GENERATE_ATTEMPTS = 16;
+
+const generateValidEd25519PrivateKey = (): string => {
+  // Upstream ssh2 occasionally emits an OpenSSH Ed25519 blob its own parser rejects (~1/256);
+  // mirror sealant's ssh-gateway host-key generator by validating before persisting.
+  for (let attempt = 0; attempt < MAX_HOST_KEY_GENERATE_ATTEMPTS; attempt += 1) {
+    const { private: privateKey } = ssh2.utils.generateKeyPairSync("ed25519");
+    if (!(ssh2.utils.parseKey(privateKey) instanceof Error)) {
+      return privateKey;
+    }
+  }
+  throw new Error("Failed to generate a valid local Ed25519 SSH host key.");
+};
+
 /** Ensure one persistent local Ed25519 host key exists (`0600`) inside the scoped node state dir. */
 export const ensureLocalSshHostKey = (scopedNodeStateDir: string): string => {
   fs.mkdirSync(scopedNodeStateDir, { recursive: true, mode: 0o700 });
@@ -23,13 +37,15 @@ export const ensureLocalSshHostKey = (scopedNodeStateDir: string): string => {
   try {
     const stat = fs.lstatSync(keyPath);
     if (!stat.isSymbolicLink() && stat.isFile()) {
-      return fs.readFileSync(keyPath, "utf8");
+      const existing = fs.readFileSync(keyPath, "utf8");
+      if (!(ssh2.utils.parseKey(existing) instanceof Error)) {
+        return existing;
+      }
     }
   } catch {
     // Generate below.
   }
-  const { private: privateKey } = ssh2.utils.generateKeyPairSync("ed25519");
-  const pem = privateKey;
+  const pem = generateValidEd25519PrivateKey();
   const tmp = `${keyPath}.tmp.${String(process.pid)}`;
   fs.writeFileSync(tmp, pem, { encoding: "utf8", mode: 0o600 });
   try {
@@ -237,7 +253,7 @@ export const attachLoopbackSshConnection = (input: {
           ctx.reject(["publickey"]);
           return;
         }
-        const verified = parsed.verify(ctx.blob, ctx.signature, ctx.hashAlgo);
+        const verified: unknown = parsed.verify(ctx.blob, ctx.signature, ctx.hashAlgo);
         // ssh2's `verify()` may return an `Error` instance on crypto failure, which is truthy.
         if (verified !== true) {
           ctx.reject(["publickey"]);

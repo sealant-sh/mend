@@ -120,6 +120,13 @@ const findLocalSessionForWorkspace = async (input: {
   }
 };
 
+const rawDataToBuffer = (raw: RawData): Buffer =>
+  Buffer.isBuffer(raw)
+    ? raw
+    : Array.isArray(raw)
+      ? Buffer.concat(raw)
+      : Buffer.from(new Uint8Array(raw));
+
 const bridgeStdioToWebSocket = async (input: {
   readonly wsUrl: string;
   readonly stdin: NodeJS.ReadableStream;
@@ -130,19 +137,12 @@ const bridgeStdioToWebSocket = async (input: {
   const ws = new WebSocket(input.wsUrl);
   ws.binaryType = "nodebuffer";
 
-  const toBuffer = (raw: RawData): Buffer =>
-    Buffer.isBuffer(raw)
-      ? raw
-      : Array.isArray(raw)
-        ? Buffer.concat(raw)
-        : Buffer.from(new Uint8Array(raw));
-
   // Attach message listener immediately so server SSH banner bytes arriving in the same tick as
   // WebSocket open are never lost before `await opened` resumes.
   let openResolved = false;
   const earlyMessages: Array<Buffer> = [];
   const onWsMessage = (raw: RawData) => {
-    const buf = toBuffer(raw);
+    const buf = rawDataToBuffer(raw);
     if (!openResolved) {
       earlyMessages.push(buf);
       return;
@@ -303,6 +303,7 @@ export const runSshProxyCommand = async (input: {
     if (workspaceId === null || authHeaders === null) return 1;
     const localState = await isWorkspaceHostedLocally({
       workspaceId,
+      kind: "ssh",
       ...(serverUrl === undefined ? {} : { serverUrl }),
       ...(input.configPath === undefined ? {} : { configPath: input.configPath }),
       ...(input.stateDir === undefined ? {} : { stateDir: input.stateDir }),

@@ -20,7 +20,11 @@ export interface LoopbackWorkspaceControl {
   readonly locateLocalContainer: (query: {
     readonly runId?: string;
     readonly workspaceId?: string;
-  }) => Promise<{ readonly resourceId: string; readonly runId: string } | null>;
+  }) => Promise<{
+    readonly resourceId: string;
+    readonly runId: string;
+    readonly customSshUser?: boolean;
+  } | null>;
   /** Open a local Duplex directly to the container's `sealantd` control socket (or mTLS WSS). */
   readonly openControlDuplex: (
     resourceId: string,
@@ -134,6 +138,7 @@ export const startNodeLoopbackServer = async (
       }
       const workspaceId = url.searchParams.get("workspaceId") ?? undefined;
       const runId = url.searchParams.get("runId") ?? undefined;
+      const requestedKind = url.searchParams.get("kind") ?? undefined;
       if (workspaceId === undefined && runId === undefined) {
         res.writeHead(200, { "content-type": "application/json" });
         res.end(JSON.stringify({ local: true, nodeId: options.nodeId }));
@@ -150,6 +155,19 @@ export const startNodeLoopbackServer = async (
             if (found === null) {
               res.writeHead(404, { "content-type": "application/json" });
               res.end(JSON.stringify({ local: false }));
+              return null;
+            }
+            if (requestedKind === "ssh" && found.customSshUser === true) {
+              // Fail closed on local SSH for workspaces with a custom per-person launcher Unix
+              // identity (ADR 0016) so OpenSSH skips Match and uses the Mend server SSH gateway.
+              res.writeHead(200, { "content-type": "application/json" });
+              res.end(
+                JSON.stringify({
+                  local: false,
+                  nodeId: options.nodeId,
+                  reason: "custom-unix-identity",
+                }),
+              );
               return null;
             }
             res.writeHead(200, { "content-type": "application/json" });
