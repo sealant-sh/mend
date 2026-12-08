@@ -55,6 +55,9 @@ services:
       # Access policy may allow.
       MEND_OPERATOR_ALLOWED_PRIVATE_EGRESS: ${MEND_OPERATOR_ALLOWED_PRIVATE_EGRESS:-}
       MEND_HOST_PUBLIC_IPS: ${MEND_HOST_PUBLIC_IPS:-}
+      # Optional override for paired-node WireGuard gateway UDP publish/relay host on rootless
+      # Docker daemons whose bridge gateway IP cannot be bound by rootlesskit.
+      SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST: ${SEALANT_NODE_RESOURCE_GATEWAY_RELAY_HOST:-}
       # sealant creates one private caller network per organization's Executor; 4401 is never published.
       SEALANT_RESOURCE_CALLERS: >-
         [{"kind":"docker","name":"mend","container":"${MEND_CONTAINER_NAME:-mend-mend-1}","callbackPorts":[4401]}]
