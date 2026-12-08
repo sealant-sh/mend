@@ -7,8 +7,8 @@
 //
 // The drive signs in as the box's checker account. In verify-fixture it starts one Codex session,
 // stops it, and changes the project's workspace image between resumes so each resume builds a new
-// one: a package added (the resume builds, then runs), another (stopped while it builds), and a
-// package that does not exist (the build fails). It restores the project's image at the end and prints the session's id: stop it with the
+// one: another OS family (the resume builds, then runs), a third (stopped while it builds), and a
+// custom image whose base cannot be pulled (the build fails). It restores the project's image at the end and prints the session's id: stop it with the
 // checker CLI if the recipe stopped short.
 //
 // On a build before SLNT-1666 the send waits for the whole resume: the message reads Sending… (and
@@ -27,10 +27,8 @@ const AGAIN = "Then reply with the single word again, and nothing else.";
 const STOPPED = "Reply with the single word stopped, and nothing else.";
 const FAILED = "Reply with the single word failed, and nothing else.";
 const RETRIED = "Reply with the single word retried, and nothing else.";
-const ADDED_PACKAGE = "cowsay";
-/** Another package, so the stopped resume builds an image too and the Stop lands while it waits. */
-const STOP_PACKAGE = "figlet";
-const MISSING_PACKAGE = `mend-no-such-package-${STAMP}`;
+/** A base the image build cannot pull, so the resume fails before its agent starts. */
+const MISSING_BASE = `mend-check.invalid/no-such-image:${STAMP.toLowerCase()}`;
 
 /** The one of a locator's matches a person sees: the desktop and phone layouts are both in the page. */
 const visible = (locator) => locator.filter({ visible: true }).first();
@@ -104,13 +102,22 @@ export default async ({ page, web, capture, note }) => {
   const original = project.workspaceImage;
   if (original === undefined || original === null || original.mode !== "family")
     throw new Error(`verify-fixture's image is not a family image: ${JSON.stringify(original)}`);
-  const setImage = (packages) =>
+  const setImage = (workspaceImage) =>
     client(
       page,
       "projects.setWorkspaceImage",
-      { id: project.id, request: { workspaceImage: { ...original, packages } } },
+      { id: project.id, request: { workspaceImage } },
       "mutate",
     );
+  // Other OS families than the project's own: each needs an image of its own, built at the resume.
+  const [buildOs, stopOs] = ["ubuntu", "fedora", "arch"].filter((os) => os !== original.os);
+  const missingBase = {
+    mode: "custom",
+    baseImage: MISSING_BASE,
+    packages: [],
+    setupCommands: [],
+    services: original.services,
+  };
 
   /** Each sessions.sendMessage answer's time, from the request leaving to its answer, in ms. */
   const sends = [];
@@ -167,7 +174,8 @@ export default async ({ page, web, capture, note }) => {
     note("Codex replied ready; the session stopped");
 
     // 2. The resume builds a new image (a package added), then runs: the send answers first.
-    await setImage([...original.packages, ADDED_PACKAGE]);
+    await setImage({ ...original, os: buildOs });
+    note(`verify-fixture's image is now ${buildOs}: the resume builds it`);
     await page.goto(`${web}/sessions/${id}`);
     await hydrated(page);
     const resumesLine = await visible(page.getByText("Sending resumes the session."))
@@ -175,6 +183,10 @@ export default async ({ page, web, capture, note }) => {
       .catch(() => false);
     note(`the composer ${resumesLine ? "reads" : "does not read"} "Sending resumes the session."`);
     const resumed = await send(RESUMED);
+    for (let left = 5_000; left > 0 && !resumed.line.includes("Waits for"); left -= 250) {
+      await page.waitForTimeout(250);
+      resumed.line = await byline(page, RESUMED).catch(() => resumed.line);
+    }
     const resumedStatus = (await detail(id)).session.status;
     note(
       `"${RESUMED}" left Sending… in ${resumed.ms} ms; its line reads "${resumed.line}"; the session reads ${resumedStatus}`,
@@ -210,7 +222,7 @@ export default async ({ page, web, capture, note }) => {
 
     // 3. Stopped while its message waits: the message says the session was stopped.
     await stop(id);
-    await setImage([...original.packages, STOP_PACKAGE]);
+    await setImage({ ...original, os: stopOs });
     await page.goto(`${web}/sessions/${id}`);
     await hydrated(page);
     const waiting = await send(STOPPED);
@@ -240,13 +252,19 @@ export default async ({ page, web, capture, note }) => {
     }
 
     // 4. The resume can't build its image: the session says why, the message was not sent.
-    await setImage([...original.packages, MISSING_PACKAGE]);
+    await setImage(missingBase);
     await page.goto(`${web}/sessions/${id}`);
     await hydrated(page);
     const failing = await send(FAILED);
     note(`"${FAILED}" left Sending… in ${failing.ms} ms: "${failing.line}"`);
     if (failing.ms > ANSWER_MS) fail(`the send to the failing resume took ${failing.ms} ms`);
-    const failed = await untilStatus(id, ["failed", "stopped"], TURN_MS, "the failing resume");
+    const failed = await untilStatus(
+      id,
+      ["failed", "stopped", "running"],
+      TURN_MS,
+      "the failing resume",
+    );
+    if (failed.session.status === "running") throw new Error("the resume over a missing base ran");
     await page.reload();
     await hydrated(page);
     const banner = visible(page.getByText("The session couldn't start."));
@@ -273,7 +291,7 @@ export default async ({ page, web, capture, note }) => {
     await page.setViewportSize(DESKTOP);
 
     // 5. Sent again once the image is right: the session runs and Codex answers.
-    await setImage([...original.packages]);
+    await setImage(original);
     const retried = await send(RETRIED);
     note(`"${RETRIED}" left Sending… in ${retried.ms} ms: "${retried.line}"`);
     await reply(page, "retried").waitFor({ timeout: TURN_MS });
@@ -300,7 +318,7 @@ export default async ({ page, web, capture, note }) => {
     note(`stopped ${id}`);
     note(`sessions.sendMessage answers, in ms: ${sends.join(", ")}`);
   } finally {
-    await setImage([...original.packages]).catch((error) =>
+    await setImage(original).catch((error) =>
       note(`FAILED · verify-fixture's image was not restored: ${String(error)}`),
     );
   }
