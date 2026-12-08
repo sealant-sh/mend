@@ -133,6 +133,8 @@ export class ConnectionRegistry extends Context.Service<
         }
         if (event.type === "sign-in-organization")
           return registry.closeForCredential(event.credential);
+        // Only the account's `access` closes all it holds. A sign-in removal (`sign-ins`) is no
+        // removal of the account: the streams held on a sign-in check it themselves (SLNT-1644).
         if (event.type !== "user" || event.facet !== "access") return Effect.void;
         return event.organizationId === undefined
           ? registry.closeForUser(event.userId)

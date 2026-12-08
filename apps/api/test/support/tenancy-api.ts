@@ -501,7 +501,10 @@ export const createTenancyApi = async (
       readonly t3Gateway?: ExposureConfig["Service"]["t3Gateway"];
     };
     readonly previews?: PreviewSetup;
-    /** Credentials that no longer stand (`session:<account>`): add one to sign that account out. */
+    /**
+     * Credentials that no longer stand (`session:<account>`): add one to sign that sign-in out. Its
+     * requests and streams are refused from then on, and what it minted ends.
+     */
     readonly revokedCredentials?: ReadonlySet<string>;
     /** How often embed grants' open streams are swept (docs/adr/0031); the production default else. */
     readonly embedRecheckSweep?: string;
@@ -712,6 +715,9 @@ export const createTenancyApi = async (
       ...(options.implement?.sessionExecutors === undefined
         ? {}
         : { sessionExecutors: options.implement.sessionExecutors }),
+      ...(options.revokedCredentials === undefined
+        ? {}
+        : { revokedCredentials: options.revokedCredentials }),
     },
     options.profiles,
   );

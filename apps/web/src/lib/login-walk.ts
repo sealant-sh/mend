@@ -19,7 +19,10 @@ export interface LoginWalkWindow {
 export const makeLoginWalk = (window: LoginWalkWindow) => {
   let walking: "refused" | "access" | "organization" | null = null;
   return {
-    /** A request answered 401: sign-in, unless the access walk starts within the grace. */
+    /**
+     * A request answered 401, or the stream said this page's sign-in ended: sign-in, unless the
+     * access walk starts within the grace.
+     */
     refused: () => {
       if (walking !== null || window.pathname() === "/login") return;
       walking = "refused";

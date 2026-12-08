@@ -97,10 +97,21 @@ export const MendPointer = Schema.Union([
     // One account's own facts changed — connected accounts, paired devices and CLI
     // sign-ins, the git access choice or key. The first-run checklist and Settings
     // re-read the facet; nothing project-scoped moves.
+    //
+    // `access`: the account lost access, to its organization (`organizationId`) or to all of it.
+    // Every stream of the account ends on it, and a page says the person was removed.
+    //
+    // `sign-ins`: one or more of the account's sign-ins ended (signing out, a password change,
+    // revoking one). On the bus it asks every stream of the account to check its own sign-in; only
+    // a stream whose sign-in is gone ends. `renewed` names the sign-in a password change replaced
+    // with a new one in the same browser: its streams end without a word, and the page opens its
+    // stream again on the new one. A client hears `sign-ins`, without `renewed`, only on a stream
+    // whose own sign-in ended: that page goes to sign-in.
     type: Schema.Literal("user"),
     userId: Schema.String,
-    facet: Schema.Literals(["accounts", "devices", "git-access", "access"]),
+    facet: Schema.Literals(["accounts", "devices", "git-access", "access", "sign-ins"]),
     organizationId: Schema.optionalKey(Schema.String),
+    renewed: Schema.optionalKey(Schema.String),
   }),
   Schema.Struct({
     type: Schema.Literal("sign-in-organization"),

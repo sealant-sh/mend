@@ -151,7 +151,11 @@ const selectionOf = (signal: BusSignal): Selection | null => {
       return { _tag: "Project", projectId: event.projectId };
     case "user":
       if (event.facet === "devices") return { _tag: "UserDevices", userId: event.userId };
-      return event.facet === "access" ? { _tag: "User", userId: event.userId } : null;
+      // A sign-in removal: every connection of the account checks its own standing, which counts
+      // the credential it runs on, so only those of a sign-in that ended stop (SLNT-1644).
+      return event.facet === "access" || event.facet === "sign-ins"
+        ? { _tag: "User", userId: event.userId }
+        : null;
     case "organization":
       return { _tag: "Organization", organizationId: event.organizationId };
     case "sign-in-organization":

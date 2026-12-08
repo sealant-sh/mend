@@ -8,8 +8,10 @@ import { Budgets, DEFAULT_BUDGET_LIMITS, makeBudgets } from "../budgets.ts";
 import { AuthRoutes } from "./auth-routes.ts";
 
 /**
- * A sign-out that commits tells the streams held on that sign-in at once (docs/adr/0031,
- * finding 9): an embed grant's open stream closes on the event, not at the next sweep.
+ * A committed request that can end sign-ins asks every stream of the account to check its own
+ * sign-in at once (docs/adr/0031, finding 9; SLNT-1644): an embed grant's open stream closes on
+ * the event, not at the next sweep, and only the streams whose sign-in is gone end. It is never
+ * the account's `access` event, which ends every stream and says the person was removed.
  */
 const handlerFor = (answer: number, published: Array<MendPointer>) =>
   HttpRouter.toWebHandler(
@@ -42,34 +44,37 @@ const handlerFor = (answer: number, published: Array<MendPointer>) =>
 const post = (path: string) =>
   new Request(`http://api.internal${path}`, { method: "POST", body: "{}" });
 
-describe("signing out", () => {
-  it("publishes the person's access event once the sign-out commits", async () => {
-    const published: Array<MendPointer> = [];
-    const { handler, dispose } = handlerFor(200, published);
-    await handler(post("/api/auth/sign-out"));
-    await dispose();
-    expect(published).toEqual([{ type: "user", userId: "alice", facet: "access" }]);
+const publishedFor = async (path: string, answer = 200) => {
+  const published: Array<MendPointer> = [];
+  const { handler, dispose } = handlerFor(answer, published);
+  await handler(post(path));
+  await dispose();
+  return published;
+};
+
+describe("a request that can end sign-ins", () => {
+  it.each([
+    "sign-out",
+    "revoke-session",
+    "revoke-sessions",
+    "revoke-other-sessions",
+    "delete-user",
+  ])("publishes the account's sign-in removal once a %s commits", async (path) => {
+    expect(await publishedFor(`/api/auth/${path}`)).toEqual([
+      { type: "user", userId: "alice", facet: "sign-ins" },
+    ]);
   });
 
-  it.each(["change-password", "revoke-session", "revoke-sessions", "revoke-other-sessions"])(
-    "publishes it for a committed %s, which ends sign-ins too",
-    async (path) => {
-      const published: Array<MendPointer> = [];
-      const { handler, dispose } = handlerFor(200, published);
-      await handler(post(`/api/auth/${path}`));
-      await dispose();
-      expect(published).toEqual([{ type: "user", userId: "alice", facet: "access" }]);
-    },
-  );
+  // Better Auth gives the caller's browser a new sign-in in place of the one it changed it with.
+  it("names the caller's sign-in as renewed for a committed password change", async () => {
+    expect(await publishedFor("/api/auth/change-password")).toEqual([
+      { type: "user", userId: "alice", facet: "sign-ins", renewed: "session:alice" },
+    ]);
+  });
 
-  it("publishes nothing for a sign-out that failed, or for anything else", async () => {
-    const published: Array<MendPointer> = [];
-    const failed = handlerFor(500, published);
-    await failed.handler(post("/api/auth/sign-out"));
-    await failed.dispose();
-    const other = handlerFor(200, published);
-    await other.handler(post("/api/auth/sign-in/email"));
-    await other.dispose();
-    expect(published).toEqual([]);
+  it("publishes nothing for one that failed, or for anything else", async () => {
+    expect(await publishedFor("/api/auth/sign-out", 500)).toEqual([]);
+    expect(await publishedFor("/api/auth/change-password", 400)).toEqual([]);
+    expect(await publishedFor("/api/auth/sign-in/email")).toEqual([]);
   });
 });
