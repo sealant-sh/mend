@@ -545,7 +545,19 @@
 # 1b4943e9aa is the rebased SLNT-1588 M3.1 branch on main at aa0d61a3c (covered files byte-for-byte
 # identical to 011da90863, which passed the full tlx check: `code` 129,386,795 states, 231 s on
 # four workers, every row as expected).
-sync 1b4943e9aac695fe407f71d75a3e9a05d667b7bd
+# 62b9d89661 is the SLNT-1666 branch on main at f66fb1b576. Its covered hunks: `session-gates.ts`
+# gains `awaitConversationStarting`, a wait on the session scope's in-memory `conversationStarting`
+# flag that writes nothing, and `launches/protocol-launch.ts`'s release of a conversation launch
+# over a settled session (a resume) ends that session's waiting turns and, after a failed launch,
+# rewrites its settled outcome and summary (`endResume`). Neither touches a hot-pool row, a claim,
+# a retire, a drain, a discard, a Stop's order or a session-process row, so no action changes.
+# Full tlx run at 62b9d89661: every row as expected (`code` 129,386,795 states, 242 s on four
+# workers).
+# 3b3a197626 is the same SLNT-1666 branch: `session-gates.ts`'s `awaitConversationStarting` no
+# longer counts a conversation launch a Stop cancelled (`stoppedDuringLaunch`), an in-memory read
+# that writes nothing. No action changes. Full tlx run at 3b3a197626: every row as expected
+# (`code` 129,386,795 states, 227 s on four workers).
+sync 3b3a19762611e11a8758646b1cea3fb49049cc03
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

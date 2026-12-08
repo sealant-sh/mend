@@ -86,7 +86,7 @@ import {
   takeBackSharedControlHandler,
   withdrawSharedControlHandler,
 } from "./sessions/shared-control.ts";
-import { resumingInto, turnRefusal } from "./sessions/shared.ts";
+import { resumingMessageInto, turnRefusal } from "./sessions/shared.ts";
 import {
   discardPreservationHandler,
   exportPreservationHandler,
@@ -156,11 +156,16 @@ export const SessionsHandlers = HttpApiBuilder.group(MendApi, "sessions", (handl
           intent: payload.queue === true ? "queue" : "default",
         });
         // A message to a stopped conversation resumes it, then goes as its next turn: the
-        // sender never resumes by hand. A keyed retry that meets the resume its first attempt
-        // started waits for it, and the engine replays the message by its key before delivering.
+        // sender never resumes by hand. The answer never waits for the resumed agent: the engine
+        // keeps the message for it (SLNT-1666). A keyed retry that meets the resume its first
+        // attempt started joins it, and the engine replays the message by its key.
         const resumingSend =
           payload.resume === true
-            ? resumingInto(params.id, send, (error) => error._tag === "ProtocolHostNotLiveError")
+            ? resumingMessageInto(
+                params.id,
+                send,
+                (error) => error._tag === "ProtocolHostNotLiveError",
+              )
             : send;
         return yield* resumingSend.pipe(
           // An unnamed session is named from the message it was sent.

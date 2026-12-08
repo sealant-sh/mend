@@ -62,8 +62,30 @@ const isItemKind = Schema.is(AgentItemKind);
 const READ_OLDER_WITHIN = 600;
 
 /** A started session that never got as far as its agent: its failure is about the start. */
+/**
+ * Whether the session's latest launch failed before its agent ran: a first start, or a resume of a
+ * session whose earlier agent ended, which reads failed in the launch's own words (`launch failed`,
+ * `launch refused`; SLNT-1666).
+ */
 const startFailed = (facts: SessionFacts): boolean =>
-  facts.session.status === "failed" && facts.detail.currentAgent === null;
+  facts.session.status === "failed" &&
+  (facts.detail.currentAgent === null ||
+    /^launch (failed|refused)\b/.test(facts.session.summary ?? ""));
+
+/**
+ * Why the session couldn't start, in Mend's words. A reason over several lines (sealant's exit code
+ * and the last lines of the workspace's log, SLNT-1666) keeps its lines, in a box of its own that
+ * scrolls past a few of them so the banner never fills a phone's screen.
+ */
+function StartFailure({ facts }: { readonly facts: SessionFacts }) {
+  const reason = facts.session.summary ?? `${facts.agent} didn't start.`;
+  if (!reason.includes("\n")) return reason;
+  return (
+    <span className="mt-1 block max-h-40 overflow-y-auto whitespace-pre-wrap wrap-anywhere">
+      {reason}
+    </span>
+  );
+}
 
 /**
  * What Mend says about the session before its conversation, each line only when there is
@@ -542,7 +564,7 @@ export function ConversationTile({
     <div className="flex min-h-0 flex-1 flex-col">
       {failedStart ? (
         <Banner tone="error" title="The session couldn't start." className="max-lg:hidden">
-          {facts.session.summary ?? `${facts.agent} didn't start.`}
+          <StartFailure facts={facts} />
         </Banner>
       ) : null}
       {failedStart ? (
@@ -552,7 +574,7 @@ export function ConversationTile({
           title="The session couldn't start."
           className="lg:hidden"
         >
-          {facts.session.summary ?? `${facts.agent} didn't start.`}
+          <StartFailure facts={facts} />
         </Banner>
       ) : null}
       <LoginBand facts={facts} />

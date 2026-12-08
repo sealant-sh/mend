@@ -61,6 +61,61 @@ export const resumingInto = <A, E, R>(
     ),
   );
 
+/**
+ * A message in a stopped conversation the request asks to resume (SLNT-1666). Like
+ * `resumingInto`, except that the request never waits for the resumed agent: a resume can build a
+ * workspace image for many minutes, longer than the server holds a request open. When `attempt`
+ * finds nothing live, Mend starts the resume on the session's own harness, or finds the one
+ * another request started, and waits only until that resume's conversation launch is admitted;
+ * from then on the engine keeps the message for the agent it brings up, and `attempt` answers
+ * at once. The resume goes on without the request. One that ends before that (refused, or
+ * already done) is waited for as before: its refusal is this request's to report.
+ */
+export const resumingMessageInto = <A, E, R>(
+  sessionId: SessionId,
+  attempt: Effect.Effect<A, E, R>,
+  notLive: (error: E) => boolean,
+) =>
+  attempt.pipe(
+    Effect.catchIf(notLive, (refused) =>
+      Effect.gen(function* () {
+        const mode = (yield* (yield* SessionsRepo).byId(sessionId).pipe(Effect.option)).pipe(
+          Option.map((session) => session.mode),
+          Option.getOrNull,
+        );
+        if (runsInTerminal(mode)) return yield* Effect.fail(refused);
+        const launchActions = yield* LaunchActions;
+        const started = launchActions.awaitConversationStart(sessionId);
+        // The resume, raced against its conversation launch's admission: the refusal it answered,
+        // null once it ended with its agent live or once a message can wait for it. The loser of
+        // the race is only this request's wait: the resume runs detached from it (`LaunchActions`).
+        const resumed = Effect.raceFirst(
+          resumeAgent(sessionId, null, false).pipe(
+            Effect.as(null),
+            Effect.catchTag("SessionResumeRefusedError", Effect.succeed),
+          ),
+          started.pipe(Effect.as(null)),
+        );
+        const refusal = yield* resumed;
+        // Another request's resume is still under way (or one a Stop cancelled is standing down):
+        // the message waits for it to end or to be a conversation start.
+        if (refusal !== null && refusal.reason !== "agent-live")
+          yield* Effect.raceFirst(launchActions.awaitLaunch(sessionId), started);
+        // Whatever it waited for left nothing live: this request resumes the session itself, once,
+        // and its refusal is this request's to report.
+        return yield* attempt.pipe(
+          Effect.catchIf(notLive, () =>
+            Effect.gen(function* () {
+              const again = yield* resumed;
+              if (again !== null) return yield* asStoreFailure(again);
+              return yield* attempt;
+            }),
+          ),
+        );
+      }),
+    ),
+  );
+
 /** A refusal a client shows as it is, in the engine's words. */
 export const asStoreFailure = (error: { readonly message: string }) =>
   Effect.fail(new StoreFailure({ message: error.message }));

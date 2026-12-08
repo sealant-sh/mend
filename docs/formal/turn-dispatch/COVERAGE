@@ -326,7 +326,18 @@
 # not-dispatched log of a message names a defect's frames beside its name, never its message. No
 # claim, binding, withdrawal or completion moved. No action changes. Full tlx run at 6e832405f3:
 # every row as expected, counts as check.sh pins.
-sync 6e832405f391692f341a88be843dda6d11c10f39
+# 62b9d89661 (SLNT-1666): a message to a stopped conversation waits on the server for the agent
+# its resume brings up, so its request answers before the workspace is up. The model gained the
+# resume (Resumes, WEnd, LaunchReturns, RLaunchEnd): admitTurnMessage admits a resume's waiting
+# turn on the settled row (readsResuming), guarded only by the engine's read of the launch's flag;
+# ConversationMessages.sendMessage looks at the flag again after the send and ends what waits when
+# it is down (WEnd); launchProtocol's endResume, once the flag is down, ends the waiting turns when
+# the row reads settled (RLaunchEnd). ProtocolTurns.sendMessage's `starting` became `waitingFor`,
+# "start" as before. The model found that endResume, first written for a failed launch only, left a
+# message waiting for good when a Stop settled the session after its agent started; it now runs
+# however the launch ends. Full tlx run at 62b9d89661 (4 workers, 58 s): every row as expected,
+# `resume-never-stranded` and `resume-stopped-never-starts` at 17,914,848 distinct states each.
+sync 62b9d8966105fcfb9e4c18f80986286d091d0ba3
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

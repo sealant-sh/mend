@@ -47,6 +47,9 @@ TLA2TOOLS_SHA256=936a262061c914694dfd669a543be24573c45d5aa0ff20a8b96b23d01e050e8
 # messages sent before its first process is hosted wait on the server, and that process takes them.
 # Rows without it start hosted, as before; the `start-*` rows and their mutants check the start
 # with no restart and no retry, which keeps them small, and every finding row stays where it was.
+# A ninth field, TRUE, makes that start a resume (`Resumes`, SLNT-1666): the session's row stays
+# settled until its agent runs, so the engine's flag, the send's second look at it and the failed
+# resume's end keep what waits; the `resume-*` rows and their mutants check it the same way.
 ROWS=(
   "code-at-most-once|{}|AtMostOnce||holds|4659579|113802"
   "code-at-most-once-no-retry|{}|AtMostOnce|NoRetry|holds|1149125|48903"
@@ -64,6 +67,10 @@ ROWS=(
   "start-stopped-never-starts|{}|StoppedNeverStarts|NoRestartNoRetry|holds|2982896|54483|TRUE"
   "mutant-no-own-take|{\"no-own-take\"}|NeverStranded|NoRestartNoRetry|violated NeverStranded|221|127|TRUE"
   "mutant-attach-no-take|{\"attach-no-take\"}|NeverStranded|NoRestartNoRetry|violated NeverStranded|143|103|TRUE"
+  "resume-never-stranded|{}|NeverStranded AtMostOnce|NoRestartNoRetry|holds|17914848|218304|TRUE|TRUE"
+  "resume-stopped-never-starts|{}|StoppedNeverStarts|NoRestartNoRetry|holds|17914848|218304|TRUE|TRUE"
+  "mutant-resume-no-own-end|{\"resume-no-own-end\"}|NeverStranded|NoRestartNoRetry|violated NeverStranded|14277|4091|TRUE|TRUE"
+  "mutant-resume-no-fail-end|{\"resume-no-fail-end\"}|NeverStranded|NoRestartNoRetry|violated NeverStranded|14502|4160|TRUE|TRUE"
 )
 
 # The help is the comment block at the top of this file.
@@ -177,7 +184,7 @@ progress() {
 }
 
 run_row() {
-  local name=$1 mutant=$2 invariants=$3 constraint=$4 expected=$5 pinned=$6 starts=$7
+  local name=$1 mutant=$2 invariants=$3 constraint=$4 expected=$5 pinned=$6 starts=$7 resumes=$8
   local cfg="$scratch/$name.cfg" log="$scratch/$name.out"
   {
     echo "CONSTANTS"
@@ -186,6 +193,7 @@ run_row() {
     echo "  NoId = NoId"
     echo "  Mutants = $mutant"
     echo "  Starts = $starts"
+    echo "  Resumes = $resumes"
     echo "SPECIFICATION Spec"
     echo "INVARIANT TypeOK"
     for inv in $invariants; do echo "INVARIANT $inv"; done
@@ -232,13 +240,15 @@ echo "$header · Turns = $turns · OwnTurns = $own · $(git -C "$root" rev-parse
 failed=0
 matched=0
 for row in "${ROWS[@]}"; do
-  IFS='|' read -r name mutant invariants constraint expected full_states quick_states starts <<<"$row"
+  IFS='|' read -r name mutant invariants constraint expected full_states quick_states starts resumes <<<"$row"
   [[ -n "$starts" ]] || starts=FALSE
+  [[ -n "$resumes" ]] || resumes=FALSE
   [[ -n "$only" && "$name" != "$only" ]] && continue
   matched=1
   pinned=$full_states
   [[ $quick -eq 1 ]] && pinned=$quick_states
-  run_row "$name" "$mutant" "$invariants" "$constraint" "$expected" "$pinned" "$starts" || failed=1
+  run_row "$name" "$mutant" "$invariants" "$constraint" "$expected" "$pinned" "$starts" "$resumes" \
+    || failed=1
 done
 if [[ $matched -eq 0 ]]; then
   echo "check.sh: no row named $only; rows are:" >&2

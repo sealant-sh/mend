@@ -15,7 +15,9 @@ CONSTANTS
   OwnTurns,  \* turns Codex starts on its own (a goal, its queue, the mailbox)
   NoId,      \* no provider turn id, no turn
   Mutants,   \* a set of names: each breaks one check or order of the code (check.sh)
-  Starts     \* TRUE: the conversation starts with no process hosted, messages wait (SLNT-1237)
+  Starts,    \* TRUE: the conversation starts with no process hosted, messages wait (SLNT-1237)
+  Resumes    \* with Starts: that start is a resume, whose row stays settled until its agent
+             \* runs; the engine's flag guards what waits (SLNT-1666)
 
 \* Codex names each turn it runs: a message's n-th take, or one of its own.
 Ids == (Turns \cup OwnTurns) \X {1, 2}
@@ -37,8 +39,9 @@ VARIABLES
   attached,   \* the launch's process has been hosted (hosted.set in attachInternal)
   took,       \* that process has taken the waiting turns (takeWaitingTurns at attach)
   launchEnded, \* the launch failed before its process was hosted
-  settled,    \* the session settled (settledAt): no waiting turn is admitted after
-  wsend,      \* a waiting send per message: idle | read (saw no process) | admitted | done
+  settled,    \* the session settled (settledAt): no waiting turn is admitted after (not a resume)
+  wsend,      \* a waiting send per message: idle | read (saw no process) | admitted | taken | done
+  failEnd,    \* a resume's end ran, once its flag was down (SLNT-1666)
   \* the dispatcher (dispatchOne under the process's dispatch permit) and its DispatchPhase
   pc,         \* idle | claimed | ready (Writing, before the write) | out | result | applying | end
   dt,         \* the turn it claimed
@@ -71,12 +74,12 @@ VARIABLES
   stopSaw,    \* a Stop read the message queued (cleared by a retry's requeue)
   badWrite    \* a message was written after a Stop saw it queued, or after the adapter closed
 
-vars == <<status, ptid, holder, placed, attached, took, launchEnded, settled, wsend, pc, dt,
+vars == <<status, ptid, holder, placed, attached, took, launchEnded, settled, wsend, failEnd, pc, dt,
           started, held, result, resId, toApply, live, closed,
           inFlight, pending, acur, recorded, replay, creq, ccur, ownUsed, intr, out, sp, ss, restarted, retried,
           accepts, stopSaw, badWrite>>
 turnVars == <<status, ptid, holder>>
-startVars == <<placed, attached, took, launchEnded, settled, wsend>>
+startVars == <<placed, attached, took, launchEnded, settled, wsend, failEnd>>
 dispVars == <<pc, dt, started, held, result, resId, toApply>>
 hostVars == <<live, closed, inFlight, pending, acur, recorded, replay>>
 codexVars == <<creq, ccur, ownUsed, intr, out>>
@@ -91,7 +94,8 @@ TypeOK ==
   /\ holder \in [Turns -> {"none", "cur", "old"}]
   /\ placed \in [Turns -> BOOLEAN]
   /\ attached \in BOOLEAN /\ took \in BOOLEAN /\ launchEnded \in BOOLEAN /\ settled \in BOOLEAN
-  /\ wsend \in [Turns -> {"idle", "read", "admitted", "done"}]
+  /\ wsend \in [Turns -> {"idle", "read", "admitted", "taken", "done"}]
+  /\ failEnd \in BOOLEAN
   /\ pc \in {"idle", "claimed", "ready", "out", "result", "applying", "end"}
   /\ dt \in Turns \cup {NoId}
   /\ started \in Ids \cup {NoId}
@@ -119,7 +123,7 @@ Init ==
   /\ holder = [t \in Turns |-> "none"]
   /\ placed = [t \in Turns |-> FALSE]
   /\ attached = ~Starts /\ took = ~Starts /\ launchEnded = FALSE /\ settled = FALSE
-  /\ wsend = [t \in Turns |-> "idle"]
+  /\ wsend = [t \in Turns |-> "idle"] /\ failEnd = FALSE
   /\ pc = "idle" /\ dt = NoId /\ started = NoId /\ held = {} /\ result = "none"
   /\ resId = NoId /\ toApply = {}
   /\ live = ~Starts /\ closed = FALSE /\ inFlight = FALSE /\ pending = NoId /\ acur = NoId
@@ -171,7 +175,7 @@ Submit(t) ==
   /\ status' = [status EXCEPT ![t] = "queued"]
   /\ placed' = [placed EXCEPT ![t] = TRUE]
   /\ wsend' = [wsend EXCEPT ![t] = "done"]
-  /\ UNCHANGED <<ptid, holder, attached, took, launchEnded, settled, dispVars, hostVars,
+  /\ UNCHANGED <<ptid, holder, attached, took, launchEnded, settled, failEnd, dispVars, hostVars,
                  codexVars, otherVars, ghostVars>>
 
 (* A send while the conversation starts (SLNT-1237), in three steps as     *)
@@ -181,20 +185,23 @@ Submit(t) ==
 WRead(t) ==
   /\ status[t] = "none" /\ wsend[t] = "idle" /\ ss = "no" /\ ~live /\ ~launchEnded
   /\ wsend' = [wsend EXCEPT ![t] = "read"]
-  /\ UNCHANGED <<turnVars, placed, attached, took, launchEnded, settled, dispVars, hostVars,
+  /\ UNCHANGED <<turnVars, placed, attached, took, launchEnded, settled, failEnd, dispVars, hostVars,
                  codexVars, otherVars, ghostVars>>
 
 (* WAdmit: admitTurnMessage(input, null): one transaction under the        *)
 (* conversation's lock, admitted only while the session reads starting     *)
-(* (readsStarting), so never once it settled.                              *)
+(* (readsStarting), so never once it settled. A resume's (Resumes,         *)
+(* SLNT-1666) is admitted on the settled row (readsResuming): only the     *)
+(* engine's read of its flag (WRead) guards it, and the ends below catch   *)
+(* one admitted after the launch ended.                                    *)
 WAdmit(t) ==
   /\ wsend[t] = "read"
-  /\ IF settled
+  /\ IF settled /\ ~Resumes
        THEN wsend' = [wsend EXCEPT ![t] = "done"] /\ UNCHANGED <<status, placed>>
        ELSE /\ status' = [status EXCEPT ![t] = "queued"]
             /\ placed' = [placed EXCEPT ![t] = FALSE]
             /\ wsend' = [wsend EXCEPT ![t] = "admitted"]
-  /\ UNCHANGED <<ptid, holder, attached, took, launchEnded, settled, dispVars, hostVars,
+  /\ UNCHANGED <<ptid, holder, attached, took, launchEnded, settled, failEnd, dispVars, hostVars,
                  codexVars, otherVars, ghostVars>>
 
 \* takeWaitingTurns: every waiting turn still queued moves onto the process, in one statement.
@@ -202,13 +209,29 @@ TakeWaiting ==
   placed' = [u \in Turns |-> IF status[u] = "queued" /\ ~placed[u] THEN TRUE ELSE placed[u]]
 
 (* WTake: waitForStart's own hand-over: a process hosted since its read    *)
-(* takes what waits now. With the "no-own-take" mutant it does not.        *)
+(* takes what waits now. With the "no-own-take" mutant it does not. A      *)
+(* resume's send that found no process goes on to WEnd.                    *)
 WTake(t) ==
   /\ wsend[t] = "admitted"
-  /\ wsend' = [wsend EXCEPT ![t] = "done"]
+  /\ wsend' = [wsend EXCEPT ![t] = IF Resumes /\ ~live THEN "taken" ELSE "done"]
   /\ IF live /\ ~M("no-own-take") THEN TakeWaiting ELSE UNCHANGED placed
-  /\ UNCHANGED <<turnVars, attached, took, launchEnded, settled, dispVars, hostVars, codexVars,
+  /\ UNCHANGED <<turnVars, attached, took, launchEnded, settled, failEnd, dispVars, hostVars, codexVars,
                  otherVars, ghostVars>>
+
+\* endWaitingTurns: every waiting turn still queued ends, in one statement.
+EndWaiting(st) ==
+  status' = [u \in Turns |-> IF status[u] = "queued" /\ ~placed[u] THEN st ELSE status[u]]
+
+(* WEnd: ConversationMessages.sendMessage after a resume's send (SLNT-1666) *)
+(* reads the resume's flag again: down, with no process to take its turn,  *)
+(* it ends what waits (endWaitingTurns failed). With the "resume-no-own-   *)
+(* end" mutant it does not.                                                *)
+WEnd(t) ==
+  /\ wsend[t] = "taken"
+  /\ wsend' = [wsend EXCEPT ![t] = "done"]
+  /\ IF launchEnded /\ ~M("resume-no-own-end") THEN EndWaiting("failed") ELSE UNCHANGED status
+  /\ UNCHANGED <<ptid, holder, placed, attached, took, launchEnded, settled, failEnd, dispVars,
+                 hostVars, codexVars, otherVars, ghostVars>>
 
 (* The launch's process is hosted: hosted.set, then (ATake) the waiting    *)
 (* turns move onto it before it dispatches (attachInternal). A launch that *)
@@ -218,25 +241,51 @@ WTake(t) ==
 Attach ==
   /\ ~attached /\ ~launchEnded /\ ss \in {"no", "asked"}
   /\ attached' = TRUE /\ live' = TRUE
-  /\ UNCHANGED <<turnVars, placed, took, launchEnded, settled, wsend, dispVars, closed,
+  /\ UNCHANGED <<turnVars, placed, took, launchEnded, settled, wsend, failEnd, dispVars, closed,
                  inFlight, pending, acur, recorded, replay, codexVars, otherVars, ghostVars>>
 
 ATake ==
   /\ attached /\ ~took
   /\ took' = TRUE
   /\ IF M("attach-no-take") THEN UNCHANGED placed ELSE TakeWaiting
-  /\ UNCHANGED <<turnVars, attached, launchEnded, settled, wsend, dispVars, hostVars, codexVars,
+  /\ UNCHANGED <<turnVars, attached, launchEnded, settled, wsend, failEnd, dispVars, hostVars, codexVars,
                  otherVars, ghostVars>>
 
 (* The launch fails before its process is hosted: the session settles      *)
 (* failed, and its waiting turns end failed (endWaitingOfSettled; the      *)
-(* API's settleUnlaunched).                                                *)
+(* API's settleUnlaunched). A resume's (SLNT-1666) row is settled already: *)
+(* the launch's flag goes down as it ends (launchProtocol's release), a    *)
+(* stopped one's too, and RLaunchEnd follows.                              *)
 LaunchFails ==
-  /\ ~attached /\ ~launchEnded /\ ss = "no"
-  /\ launchEnded' = TRUE /\ settled' = TRUE
-  /\ status' = [u \in Turns |-> IF status[u] = "queued" /\ ~placed[u] THEN "failed" ELSE status[u]]
-  /\ UNCHANGED <<ptid, holder, placed, attached, took, wsend, dispVars, hostVars, codexVars,
+  /\ ~attached /\ ~launchEnded /\ (ss = "no" \/ Resumes)
+  /\ launchEnded' = TRUE
+  /\ IF Resumes
+       THEN UNCHANGED <<status, settled>>
+       ELSE settled' = TRUE /\ EndWaiting("failed")
+  /\ UNCHANGED <<ptid, holder, placed, attached, took, wsend, failEnd, dispVars, hostVars, codexVars,
                  otherVars, ghostVars>>
+
+(* LaunchReturns: a resume whose agent started ends too, and its flag goes *)
+(* down (launchProtocol's release).                                        *)
+LaunchReturns ==
+  /\ Resumes /\ attached /\ ~launchEnded
+  /\ launchEnded' = TRUE
+  /\ UNCHANGED <<turnVars, placed, attached, took, settled, wsend, failEnd, dispVars, hostVars,
+                 codexVars, otherVars, ghostVars>>
+
+(* RLaunchEnd: launchProtocol's endResume, after the flag is down. When    *)
+(* the row reads settled (the launch failed, or the Stop settled the       *)
+(* session after its agent started), the waiting turns end: failed, or     *)
+(* cancelled when a Stop came. With the "resume-no-fail-end" mutant it     *)
+(* ends none.                                                              *)
+RLaunchEnd ==
+  /\ Resumes /\ launchEnded /\ ~failEnd
+  /\ failEnd' = TRUE
+  /\ IF (~attached \/ settled) /\ ~M("resume-no-fail-end")
+       THEN EndWaiting(IF ss = "no" THEN "failed" ELSE "cancelled")
+       ELSE UNCHANGED status
+  /\ UNCHANGED <<ptid, holder, placed, attached, took, launchEnded, settled, wsend, dispVars,
+                 hostVars, codexVars, otherVars, ghostVars>>
 
 (* A retry: submitTurn again with the same launchCorrelationId requeues a  *)
 (* failed or cancelled row with no provider turn id (same process), never  *)
@@ -253,7 +302,7 @@ Retry(t) ==
   /\ retried' = [retried EXCEPT ![t] = TRUE]
   /\ sp' = [sp EXCEPT ![t] = "idle"]
   /\ stopSaw' = [stopSaw EXCEPT ![t] = FALSE]
-  /\ UNCHANGED <<ptid, holder, attached, took, launchEnded, settled, wsend, dispVars, hostVars,
+  /\ UNCHANGED <<ptid, holder, attached, took, launchEnded, settled, wsend, failEnd, dispVars, hostVars,
                  codexVars, ss, restarted, accepts, badWrite>>
 
 -----------------------------------------------------------------------------
@@ -507,7 +556,7 @@ Settle ==
   /\ settled' = TRUE
   /\ status' = [u \in Turns |-> IF status[u] = "queued" /\ ~placed[u] THEN "cancelled"
                                  ELSE status[u]]
-  /\ UNCHANGED <<ptid, holder, placed, attached, took, launchEnded, wsend, dispVars, hostVars,
+  /\ UNCHANGED <<ptid, holder, placed, attached, took, launchEnded, wsend, failEnd, dispVars, hostVars,
                  codexVars, otherVars, ghostVars>>
 
 (* A Mend restart with Codex's pipe surviving: the dispatch, its held ends *)
@@ -534,9 +583,9 @@ Restart ==
 
 -----------------------------------------------------------------------------
 Next ==
-  \/ \E t \in Turns : Submit(t) \/ WRead(t) \/ WAdmit(t) \/ WTake(t) \/ Retry(t) \/ SRead(t)
-                       \/ SAct(t)
-  \/ Attach \/ ATake \/ LaunchFails
+  \/ \E t \in Turns : Submit(t) \/ WRead(t) \/ WAdmit(t) \/ WTake(t) \/ WEnd(t) \/ Retry(t)
+                       \/ SRead(t) \/ SAct(t)
+  \/ Attach \/ ATake \/ LaunchFails \/ LaunchReturns \/ RLaunchEnd
   \/ DClaim \/ DCheck \/ DWrite \/ DTimeout \/ DSettle \/ DApply \/ DEnd
   \/ Read
   \/ CAccept \/ CReject \/ COwn \/ CEnd
@@ -559,12 +608,15 @@ CompletedOnlyIfTaken == \A t \in Turns : status[t] = "completed" => accepts[t] >
 
 \* No message is stranded (SLNT-1237): a turn waits for a process only until the one that comes
 \* up has taken what waits, or, for a message admitted after that, until its own send hands it
-\* over; a session that settled ends what waits, and a stopped one ends it at its settle.
+\* over; a session that settled ends what waits, and a stopped one ends it at its settle. A
+\* resume's (SLNT-1666) waits until the resume's end has run, which ends what waits once the
+\* row reads settled; one admitted after that end ends itself (WEnd).
 NeverStranded ==
   \A t \in Turns :
     (status[t] = "queued" /\ ~placed[t]) =>
-      \/ wsend[t] = "admitted"
+      \/ wsend[t] \in {"admitted", "taken"}
       \/ (~took /\ ~settled)
       \/ (ss /= "no" /\ ~settled)
+      \/ (Resumes /\ ~failEnd)
 
 =============================================================================

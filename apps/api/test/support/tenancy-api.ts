@@ -1295,6 +1295,8 @@ export const createTenancyApi = async (
       engineRecordings(
         {
           launchUnderWay: () => false,
+          // No conversation launch is ever under way here: a resume is waited for to its end.
+          awaitConversationStart: () => Effect.never,
           // Turning shared control off cancels the turns others queued (docs/adr/0016).
           cancelSteeredTurns: () => Effect.succeed(0),
           cancelQueuedTurnsBy: () => Effect.succeed(0),

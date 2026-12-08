@@ -258,6 +258,27 @@ export const readsStarting = Effect.fnUntraced(function* (
   return starting !== undefined;
 });
 
+/**
+ * Whether the session reads as a resume of it may: settled, as a resumed session reads until its
+ * agent runs, or `starting`; never `stopping` or live. Under the conversation's lock, like
+ * `readsStarting` (SLNT-1666).
+ */
+export const readsResuming = Effect.fnUntraced(function* (
+  tx: ConversationTx,
+  sessionId: SessionId,
+) {
+  const [resuming] = yield* tx
+    .select({ id: agentSessions.id })
+    .from(agentSessions)
+    .where(
+      and(
+        eq(agentSessions.id, sessionId),
+        or(isNotNull(agentSessions.settledAt), eq(agentSessions.status, "starting")),
+      ),
+    );
+  return resuming !== undefined;
+});
+
 /** A waiting turn of the session: queued for it, no process holds it, not imported (SLNT-1237). */
 export const waitingTurnsOf = (sessionId: SessionId) =>
   and(

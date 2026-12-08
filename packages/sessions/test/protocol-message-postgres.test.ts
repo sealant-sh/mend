@@ -13,7 +13,11 @@ import {
 } from "@mend/db";
 import { postgresTestConfig } from "@mend/db/testing";
 import { ClientMessageId, SessionId, SessionProcessId } from "@mend/domain";
-import { MessageInput, type SendMessageInput } from "@mend/domain/workbench";
+import {
+  MessageInput,
+  type SendMessageInput,
+  waitingTurnProcessIdOf,
+} from "@mend/domain/workbench";
 import { Effect, Layer, Redacted } from "effect";
 import { SqlClient } from "effect/sql";
 import { ConnectionError, SqlError } from "effect/sql/SqlError";
@@ -189,7 +193,7 @@ describe.skipIf(postgres.skip)("a message whose commit acknowledgement was lost"
         const receipt = yield* host.sendMessage(
           next,
           { _tag: "Turn", reason: "no-own-running-turn" },
-          true,
+          "start",
         );
         expect(receipt).toMatchObject({ _tag: "Turn", turn: { status: "queued" } });
         // Read again, as a reload would: both are the session's, in order, before its agent runs.
@@ -231,6 +235,68 @@ describe.skipIf(postgres.skip)("a message whose commit acknowledgement was lost"
           yield* Effect.sleep("10 millis");
         expect(starts()).toEqual(["Fix the login page.", "Then add a test."]);
         yield* host.detach(processId);
+      }),
+    );
+  });
+
+  it("keeps a message sent while a settled conversation resumes for the agent it brings up, and none for a stopping one (SLNT-1666)", async () => {
+    const peer = makePipe(["native-next"]);
+    await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const conversationTurns = yield* ConversationTurnsRepo;
+        const host = yield* hostAndTurns;
+        const sessionId = SessionId.make("sess-resume");
+        const processId = SessionProcessId.make("p-resume");
+        // A stopped conversation: its row stays settled while a resume builds its workspace.
+        yield* sql`INSERT INTO agent_sessions (id,project_id,worktree_id,owner_user_id,harness,worktree,branch,base_sha,status,settled_at)
+          VALUES (${sessionId},'proj-1','wt-1','user-1','codex','fixture','mend/fixture',${"a".repeat(40)},'stopped',now())`;
+        const turn = { _tag: "Turn", reason: "no-own-running-turn" } as const;
+        // Not a first start: refused as one, as before.
+        const asStart = yield* host
+          .sendMessage(request(sessionId), turn, "start")
+          .pipe(Effect.flip);
+        expect(asStart._tag).toBe("ProtocolHostNotLiveError");
+        const next = { ...request(sessionId), input: MessageInput.make("Then add a test.") };
+        const receipt = yield* host.sendMessage(next, turn, "resume");
+        expect(receipt).toMatchObject({
+          _tag: "Turn",
+          turn: { status: "queued", processId: waitingTurnProcessIdOf(sessionId) },
+        });
+        // The resumed agent is hosted before its row reopens the session as running.
+        yield* sql`INSERT INTO session_processes (id,session_id,sealant_workspace_id,kind,harness,status)
+          VALUES (${processId},${sessionId},'ws-1','agent-protocol','codex','running')`;
+        const process = yield* (yield* SessionProcessesRepo).byId(processId);
+        if (process === null) return yield* Effect.die("missing process");
+        yield* host.attach({
+          process,
+          pipe: pipeOf(peer.pipe),
+          cwd: "/workspace/repo",
+          permissionMode: "bypass",
+          launchedWithLoginOf: "user-1",
+          hooks: { onRequestChanged: () => Effect.void, onTurnCompleted: () => Effect.void },
+        });
+        const starts = () =>
+          peer.written
+            .filter((frame) => frame.method === "turn/start")
+            .map((frame) => frame.params?.input?.[0]?.text);
+        for (let tries = 0; starts().length < 1 && tries < 200; tries++)
+          yield* Effect.sleep("10 millis");
+        expect(starts()).toEqual(["Then add a test."]);
+        expect((yield* conversationTurns.listTurns(sessionId)).map((row) => row.processId)).toEqual(
+          [processId],
+        );
+        yield* host.detach(processId);
+
+        // A stop drain holds the workspace: nothing waits for an agent there.
+        const draining = SessionId.make("sess-resume-stopping");
+        yield* sql`INSERT INTO agent_sessions (id,project_id,worktree_id,owner_user_id,harness,worktree,branch,base_sha,status)
+          VALUES (${draining},'proj-1','wt-1','user-1','codex','fixture','mend/fixture',${"a".repeat(40)},'stopping')`;
+        const refused = yield* host
+          .sendMessage(request(draining), turn, "resume")
+          .pipe(Effect.flip);
+        expect(refused._tag).toBe("ProtocolHostNotLiveError");
+        expect(yield* conversationTurns.listTurns(draining)).toEqual([]);
       }),
     );
   });
