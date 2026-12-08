@@ -235,6 +235,141 @@ export class SessionMoveRefused extends Schema.TaggedError<SessionMoveRefused>()
   { httpApiStatus: 409 },
 ) {}
 
+/** Explicit owner confirmation for unplanned offline PC takeover (ADR 0030 §5.C, SLNT-1589). */
+export class TakeoverSessionRequest extends Schema.Class<TakeoverSessionRequest>(
+  "TakeoverSessionRequest",
+)({
+  confirmUnsavedLoss: Schema.Boolean,
+}) {}
+
+export const SessionTakeoverOutcome = Schema.Literals(["taken-over", "stopped-saved"]);
+export type SessionTakeoverOutcome = typeof SessionTakeoverOutcome.Type;
+
+export const SessionTakeoverRefusalReason = Schema.Literals([
+  "not-owner",
+  "capture-disabled",
+  "not-on-node",
+  "not-running",
+  "node-online",
+  "node-status-unavailable",
+  "confirmation-required",
+  "already-moving",
+  "sibling-sessions-active",
+  "lease-conflict",
+]);
+export type SessionTakeoverRefusalReason = typeof SessionTakeoverRefusalReason.Type;
+
+/** Response for `POST /sessions/:id/takeover`. */
+export class TakeoverSessionResponse extends Schema.Class<TakeoverSessionResponse>(
+  "TakeoverSessionResponse",
+)({
+  session: Session,
+  outcome: SessionTakeoverOutcome,
+  fencedNodeId: Schema.String,
+  fencedNodeName: Schema.NullOr(Schema.String),
+  fencedEpoch: Schema.Int,
+  newEpoch: Schema.NullOr(Schema.Int),
+  baseCaptureN: Schema.NullOr(Schema.Int),
+  preservationRecordId: Schema.String,
+  message: Schema.String,
+}) {}
+
+/** An offline PC takeover refused (409), naming why or what capture window requires confirmation. */
+export class SessionTakeoverRefused extends Schema.TaggedError<SessionTakeoverRefused>()(
+  "SessionTakeoverRefused",
+  {
+    sessionId: SessionId,
+    reason: SessionTakeoverRefusalReason,
+    message: Schema.String,
+    lastSavedCaptureN: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+    lastSavedAt: Schema.optionalKey(Schema.NullOr(Timestamp)),
+  },
+  { httpApiStatus: 409 },
+) {}
+
+export const FencedPreservationStatus = Schema.Literals([
+  "pending_fence",
+  "cleaned",
+  "preserved",
+  "exported",
+  "discarded",
+]);
+export type FencedPreservationStatus = typeof FencedPreservationStatus.Type;
+
+export class FencedPreservationView extends Schema.Class<FencedPreservationView>(
+  "FencedPreservationView",
+)({
+  id: Schema.String,
+  sessionId: SessionId,
+  nodeId: Schema.String,
+  nodeName: Schema.NullOr(Schema.String),
+  fencedEpoch: Schema.Int,
+  baseCaptureN: Schema.NullOr(Schema.Int),
+  status: FencedPreservationStatus,
+  preservationId: Schema.NullOr(Schema.String),
+  changedFileCount: Schema.NullOr(Schema.Int),
+  changedFiles: Schema.NullOr(Schema.Array(Schema.String)),
+  byteSize: Schema.NullOr(Schema.Int),
+  summary: Schema.NullOr(Schema.String),
+  exportedBranch: Schema.NullOr(Schema.String),
+  createdAt: Timestamp,
+  resolvedAt: Schema.NullOr(Timestamp),
+}) {}
+
+export class ListFencedPreservationsResponse extends Schema.Class<ListFencedPreservationsResponse>(
+  "ListFencedPreservationsResponse",
+)({
+  preservations: Schema.Array(FencedPreservationView),
+  /** Live chain head capture number and registration timestamp for this session's worktree. */
+  lastSavedCaptureN: Schema.optionalKey(Schema.NullOr(Schema.Int)),
+  lastSavedAt: Schema.optionalKey(Schema.NullOr(Timestamp)),
+}) {}
+
+export class ExportFencedPreservationRequest extends Schema.Class<ExportFencedPreservationRequest>(
+  "ExportFencedPreservationRequest",
+)({
+  branchName: Schema.optionalKey(Schema.String),
+}) {}
+
+export class ExportFencedPreservationResponse extends Schema.Class<ExportFencedPreservationResponse>(
+  "ExportFencedPreservationResponse",
+)({
+  preservation: FencedPreservationView,
+  branchName: Schema.String,
+  commitSha: Schema.String,
+  pushed: Schema.Boolean,
+  message: Schema.String,
+}) {}
+
+export class DiscardFencedPreservationResponse extends Schema.Class<DiscardFencedPreservationResponse>(
+  "DiscardFencedPreservationResponse",
+)({
+  preservation: FencedPreservationView,
+  nodeCleaned: Schema.Boolean,
+  message: Schema.String,
+}) {}
+
+export const FencedPreservationRefusalReason = Schema.Literals([
+  "not-owner",
+  "not-preserved",
+  "node-offline",
+  "snapshot-missing",
+  "payload-too-large",
+  "export-failed",
+  "invalid-branch",
+]);
+export type FencedPreservationRefusalReason = typeof FencedPreservationRefusalReason.Type;
+
+export class FencedPreservationRefused extends Schema.TaggedError<FencedPreservationRefused>()(
+  "FencedPreservationRefused",
+  {
+    sessionId: SessionId,
+    reason: FencedPreservationRefusalReason,
+    message: Schema.String,
+  },
+  { httpApiStatus: 409 },
+) {}
+
 export class SendSessionMessageRequest extends Schema.Class<SendSessionMessageRequest>(
   "SendSessionMessageRequest",
 )({
@@ -866,6 +1001,44 @@ export const sessionsGroup = HttpApiGroup.make("sessions")
       success: MoveSessionResponse,
       error: [NotFound, SessionMoveRefused, RemovalInProgress],
     }),
+  )
+  .add(
+    HttpApiEndpoint.post("takeoverSession", "/sessions/:id/takeover", {
+      params: { id: SessionId },
+      payload: TakeoverSessionRequest,
+      success: TakeoverSessionResponse,
+      error: [NotFound, SessionTakeoverRefused, RemovalInProgress],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("listFencedPreservations", "/sessions/:id/preservations", {
+      params: { id: SessionId },
+      success: ListFencedPreservationsResponse,
+      error: [NotFound],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post(
+      "exportFencedPreservation",
+      "/sessions/:id/preservations/:preservationRecordId/export",
+      {
+        params: { id: SessionId, preservationRecordId: Schema.NonEmptyString },
+        payload: ExportFencedPreservationRequest,
+        success: ExportFencedPreservationResponse,
+        error: [NotFound, FencedPreservationRefused],
+      },
+    ),
+  )
+  .add(
+    HttpApiEndpoint.delete(
+      "discardFencedPreservation",
+      "/sessions/:id/preservations/:preservationRecordId",
+      {
+        params: { id: SessionId, preservationRecordId: Schema.NonEmptyString },
+        success: DiscardFencedPreservationResponse,
+        error: [NotFound, FencedPreservationRefused],
+      },
+    ),
   )
   .add(
     // The waiting line's action: the person whose process runs the work, or the session's

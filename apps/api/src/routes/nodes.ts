@@ -11,12 +11,15 @@ import {
 import {
   AuditEventsRepo,
   ComputePlacementRepo,
+  FencedNodePreservationsRepo,
+  type FencedNodePreservationRow,
   OrganizationMembersRepo,
+  SessionChannelTokensRepo,
   UserEvents,
 } from "@mend/db";
 import { OrganizationId } from "@mend/domain";
 import { SealantNodes, SealantPlatformError } from "@mend/sealant";
-import { Effect, Layer } from "effect";
+import { Cause, Effect, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
 import { signInOf } from "../access.ts";
@@ -141,11 +144,34 @@ export const NodesHandlers = HttpApiBuilder.group(MendApi, "nodes", (handlers) =
         const nodes = yield* SealantNodes;
         const organizations = yield* OrganizationMembersRepo;
         const audit = yield* AuditEventsRepo;
+        const fencedPreservations = yield* FencedNodePreservationsRepo;
+        const sessionChannelTokens = yield* SessionChannelTokensRepo;
         const userEvents = yield* UserEvents;
 
         const revoked = yield* nodes
           .revoke(caller.user.id, params.nodeId)
           .pipe(Effect.mapError(mapLookupError(params.nodeId)));
+
+        const revokedRows = yield* fencedPreservations
+          .markNodeRevoked(revoked.node.id)
+          .pipe(
+            Effect.catchCause((cause) =>
+              Effect.logWarning(
+                "nodes: clearing fenced preservations on revoke failed; skipped",
+              ).pipe(
+                Effect.annotateLogs({ cause: Cause.pretty(cause) }),
+                Effect.as<ReadonlyArray<FencedNodePreservationRow>>([]),
+              ),
+            ),
+          );
+        for (const row of revokedRows) {
+          yield* sessionChannelTokens.revokeLaunch(row.fencedLaunchId ?? row.sessionId).pipe(
+            Effect.ignoreCause({
+              log: "Warn",
+              message: "nodes: revoking fenced launch token on node revoke failed; skipped",
+            }),
+          );
+        }
 
         const activeMembership =
           revoked.node.organizationId === null

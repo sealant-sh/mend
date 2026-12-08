@@ -132,6 +132,9 @@ const removalWorld = (
           renewLocalTicket: () => Effect.die("unused"),
           revokeLocalTickets: (_userId, nodeId) =>
             Effect.succeed({ nodeId, revokedCount: 0, online: true }),
+          sendFenceNotice: () => Effect.die("unused"),
+          exportPreservation: () => Effect.die("unused"),
+          discardPreservation: () => Effect.die("unused"),
         });
   const note = (entry: string) =>
     Effect.sync(() => void effects.push(entry)).pipe(

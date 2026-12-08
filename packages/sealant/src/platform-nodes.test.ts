@@ -128,6 +128,33 @@ describe("SealantNodes", () => {
               online: true,
             }),
           ),
+        sendFenceNotice: (nodeId) =>
+          recordOwner.pipe(
+            Effect.as({
+              nodeId,
+              online: true,
+              outcome: "cleaned" as const,
+              hasUnsavedChanges: false,
+            }),
+          ),
+        exportPreservation: (nodeId, preservationId) =>
+          recordOwner.pipe(
+            Effect.as({
+              nodeId,
+              online: true,
+              found: false,
+              preservationId,
+            }),
+          ),
+        discardPreservation: (nodeId, preservationId) =>
+          recordOwner.pipe(
+            Effect.as({
+              nodeId,
+              online: true,
+              discarded: true,
+              preservationId,
+            }),
+          ),
       });
 
       const mockClientsLayer = Layer.mock(SealantClients, {

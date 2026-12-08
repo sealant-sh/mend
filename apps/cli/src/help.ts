@@ -573,6 +573,8 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
         text: 'runtime on the target computer: "docker" or "host-vm"',
       },
       { flag: "--force", text: "interrupt an active turn instead of refusing while a turn runs" },
+      { flag: "--takeover", text: "continue on the server when a paired computer is offline" },
+      { flag: "-y, --yes", text: "confirm continuing from the last saved capture with --takeover" },
       { flag: "--json", text: "print the move result as JSON" },
     ],
     examples: [
@@ -581,8 +583,42 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
         command: "mend move a1b2c3d4 --to work-laptop --runtime host-vm",
         text: "move a server session onto your computer",
       },
+      {
+        command: "mend move a1b2c3d4 --takeover --yes",
+        text: "continue an offline paired-PC session on the server",
+      },
     ],
-    see: ["node status", "stop", "resume", "attach"],
+    see: ["takeover", "node status", "stop", "resume", "attach"],
+  },
+  {
+    name: "takeover",
+    aliases: ["session takeover"],
+    section: "sessions",
+    summary: "continue an offline paired-computer session on the server",
+    synopsis: ["<session> [--yes] [--json]"],
+    description: [
+      "When your paired computer is offline or asleep, fences its worktree lease immediately without waiting for a planned drain and resumes the session on the server from its last saved capture.",
+      "When the computer wakes up later, its stale executor freezes safely and any unsaved edits written after the last capture are kept for recovery rather than overwritten.",
+      "Also available as mend session takeover or mend move <session> --takeover.",
+    ],
+    options: [
+      {
+        flag: "-y, --yes",
+        text: "confirm continuing from the last saved capture without prompting",
+      },
+      { flag: "--json", text: "print the takeover result as JSON" },
+    ],
+    examples: [
+      {
+        command: "mend takeover a1b2c3d4",
+        text: "confirm the unsaved window and continue on the server",
+      },
+      {
+        command: "mend takeover a1b2c3d4 --yes --json",
+        text: "take over non-interactively and print JSON",
+      },
+    ],
+    see: ["move", "node status", "resume"],
   },
   {
     name: "shell",

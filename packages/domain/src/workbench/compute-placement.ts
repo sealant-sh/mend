@@ -146,6 +146,55 @@ export const personalNodeTurnRefusal = (
   return `This session is running on ${nodeLabel}, a personal paired node. Only its owner can send turns there — ask the owner to Move to server first.`;
 };
 
+export const formatCaptureAge = (capturedAt: Date, nowMs: number): string => {
+  const seconds = Math.max(0, Math.floor((nowMs - capturedAt.getTime()) / 1000));
+  if (seconds < 60) return `${seconds} s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)} min`;
+  if (seconds < 86_400) return `${Math.floor(seconds / 3600)} h`;
+  return `${Math.floor(seconds / 86_400)} d`;
+};
+
+/**
+ * Metadata status line when a session's paired computer is offline (ADR 0030 §5.C, SLNT-1589):
+ * e.g. `work-laptop offline · last saved capture 14 · 12 s ago`.
+ */
+export const offlineNodeStatusLine = (
+  nodeName: string,
+  lastCaptureN: number | null,
+  lastCaptureAt: Date | null,
+  nowMs: number,
+): string => {
+  const parts: Array<string> = [`${nodeName} offline`];
+  if (lastCaptureN !== null) {
+    parts.push(`last saved capture ${lastCaptureN}`);
+    if (lastCaptureAt !== null) {
+      parts.push(`${formatCaptureAge(lastCaptureAt, nowMs)} ago`);
+    }
+  } else {
+    parts.push("no saved capture yet");
+  }
+  return parts.join(" · ");
+};
+
+/**
+ * Plain-English owner confirmation message naming the unsaved window before offline takeover
+ * (ADR 0030 §5.C, SLNT-1589).
+ */
+export const takeoverConfirmationWords = (
+  nodeName: string,
+  lastCaptureN: number | null,
+  lastCaptureAt: Date | null,
+  nowMs: number,
+): string => {
+  if (lastCaptureN !== null && lastCaptureAt !== null) {
+    return `Work written on ${nodeName} after capture ${lastCaptureN} (${formatCaptureAge(lastCaptureAt, nowMs)} ago) is not on the server yet.`;
+  }
+  if (lastCaptureN !== null) {
+    return `Work written on ${nodeName} after capture ${lastCaptureN} is not on the server yet.`;
+  }
+  return `Work written on ${nodeName} has not been saved to the server yet.`;
+};
+
 /**
  * Observational compute location line for a session running on a paired node (ADR 0030):
  * e.g. `running on yiannis-pc · host-vm · saved 9 s ago` or `running on yiannis-pc · docker`.
@@ -166,14 +215,7 @@ export const sessionComputeLine = (
   const parts: Array<string> = [`${session.status} on ${nodeLabel}`];
   if (session.executorNodeRuntime !== null) parts.push(session.executorNodeRuntime);
   if (session.captureRegisteredAt !== null) {
-    const seconds = Math.max(0, Math.floor((nowMs - session.captureRegisteredAt.getTime()) / 1000));
-    const age =
-      seconds < 60
-        ? `${seconds} s ago`
-        : seconds < 3600
-          ? `${Math.floor(seconds / 60)} min ago`
-          : `${Math.floor(seconds / 3600)} h ago`;
-    parts.push(`saved ${age}`);
+    parts.push(`saved ${formatCaptureAge(session.captureRegisteredAt, nowMs)} ago`);
   }
   return parts.join(" · ");
 };

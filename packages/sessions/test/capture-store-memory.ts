@@ -207,6 +207,22 @@ export const makeMemoryCaptureStore = (
         lease.expiresAt = clock.now() + ttlSeconds * 1000;
         return true;
       }),
+    fence: (worktreeId, expectedEpoch) =>
+      Effect.suspend(() => {
+        const lease = leases.get(worktreeId);
+        const chain = chains.get(worktreeId);
+        if (lease === undefined || chain === undefined || lease.epoch !== expectedEpoch) {
+          return Effect.fail(new WorktreeLeasedError({ worktreeId }));
+        }
+        lease.epoch += 1;
+        lease.executorId = null;
+        lease.launchId = null;
+        lease.expiresAt = clock.now() - 1000;
+        chain.headEpoch = lease.epoch;
+        return Effect.succeed({
+          epoch: lease.epoch,
+        });
+      }),
     register: (capture: RegisterCapture) =>
       Effect.suspend((): Effect.Effect<{ readonly lostAck: boolean }, CaptureConflictError> => {
         const chain = chains.get(capture.worktreeId);

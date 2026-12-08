@@ -4094,3 +4094,54 @@ export const sessionEmbeds = pgTable(
     index("session_embeds_session_idx").on(table.sessionId),
   ],
 );
+
+export type FencedNodePreservationStatus =
+  | "pending_fence"
+  | "cleaned"
+  | "preserved"
+  | "exported"
+  | "discarded";
+
+/**
+ * Tracks fenced offline paired-node workspaces awaiting `fence-notice` delivery on wake-up and
+ * any preserved unsaved tail edits kept non-destructively on the paired PC (ADR 0030 §5.C–§5.D).
+ */
+export const fencedNodePreservations = pgTable(
+  "fenced_node_preservations",
+  {
+    id: text().primaryKey(),
+    organizationId: text()
+      .$type<OrganizationId>()
+      .notNull()
+      .references(() => organizations.id, { onDelete: "cascade" }),
+    sessionId: text()
+      .$type<SessionId>()
+      .notNull()
+      .references(() => agentSessions.id, { onDelete: "cascade" }),
+    worktreeId: text()
+      .$type<WorktreeId>()
+      .notNull()
+      .references(() => worktrees.id, { onDelete: "cascade" }),
+    ownerUserId: text().notNull(),
+    nodeId: text().notNull(),
+    nodeName: text(),
+    fencedWorkspaceId: text().notNull(),
+    fencedLaunchId: text(),
+    fencedRunId: text(),
+    fencedEpoch: bigint({ mode: "number" }).notNull(),
+    baseCaptureN: integer(),
+    baseCaptureId: text(),
+    status: text().$type<FencedNodePreservationStatus>().notNull(),
+    preservationId: text(),
+    changedFileCount: integer(),
+    changedFiles: jsonb().$type<ReadonlyArray<string>>(),
+    byteSize: integer(),
+    summary: text(),
+    baseCommitSha: text(),
+    exportedBranch: text(),
+    createdAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+    updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
+    resolvedAt: timestamp({ mode: "date", withTimezone: true }),
+  },
+  (table) => [index("fenced_node_preservations_session_idx").on(table.sessionId, table.status)],
+);

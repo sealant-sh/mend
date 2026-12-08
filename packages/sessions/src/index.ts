@@ -72,6 +72,24 @@ export {
   type MoveSessionResult,
   type SessionMovesShape,
 } from "./engine/moves/index.ts";
+export {
+  applyAndPushRecoveryBranch,
+  FencedPreservationRefusedError,
+  FencedPreservations,
+  sanitizeRecoveryBranchName,
+  SessionTakeover,
+  SessionTakeoverRefusedError,
+  verifyTailDiffAgainstCapture,
+  type DiscardFencedPreservationInput,
+  type DiscardFencedPreservationResult,
+  type ExportFencedPreservationInput,
+  type ExportFencedPreservationResult,
+  type FencedPreservationsShape,
+  type SessionPreservationsSnapshot,
+  type SessionTakeoverShape,
+  type TakeoverSessionInput,
+  type TakeoverSessionResult,
+} from "./engine/takeover/index.ts";
 export { ChangeActions, type ChangeActionsShape } from "./engine/actions/change-actions.ts";
 export {
   ConversationActions,

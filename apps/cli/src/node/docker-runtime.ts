@@ -22,6 +22,7 @@ import {
   readStagedClientTls,
   stageControlTlsFiles,
 } from "./control-tls.ts";
+import { createFencedPreservationManager } from "./fenced-preservation.ts";
 import {
   buildLaunchHomeCredentialScript,
   isHomeCredentialProvider,
@@ -2015,6 +2016,29 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
     }
   };
 
+  const fencedPreservation = createFencedPreservationManager({
+    nodeId: options.nodeId,
+    nodeStateRoot,
+    runner,
+    verifyOwnedContainer,
+    closeCaptureRelay,
+    cleanupContainerRuntimeState: ({ id, name, controlScope, removeControlAndTls }) => {
+      cleanupSecretDir(name);
+      if (removeControlAndTls) {
+        controlWssPortByContainer.delete(id);
+        controlScopeByContainer.delete(id);
+        containerNameByContainer.delete(id);
+        cleanupControlTls(controlScope ?? undefined);
+        try {
+          cleanupControlDir(controlScope ?? undefined);
+        } catch {
+          // Best-effort control directory cleanup.
+        }
+      }
+    },
+    createError: (code, message) => new NodeRuntimeError({ code, message }),
+  });
+
   const resolveValidatedControlSocketPath = (controlScope: string): string | null => {
     const rootState = assertOwnedPrivateRoot(controlsRoot);
     if (rootState === "missing") return null;
@@ -3089,7 +3113,38 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
                   }),
           });
         case "fence-notice":
-          return { acknowledged: true };
+          return yield* Effect.tryPromise({
+            try: () => fencedPreservation.handleFenceNotice(params),
+            catch: (cause) =>
+              cause instanceof NodeRuntimeError
+                ? cause
+                : new NodeRuntimeError({
+                    code: "fence-notice-failed",
+                    message: cause instanceof Error ? cause.message : String(cause),
+                  }),
+          });
+        case "preservation.export":
+          return yield* Effect.tryPromise({
+            try: () => fencedPreservation.handlePreservationExport(params),
+            catch: (cause) =>
+              cause instanceof NodeRuntimeError
+                ? cause
+                : new NodeRuntimeError({
+                    code: "preservation-export-failed",
+                    message: cause instanceof Error ? cause.message : String(cause),
+                  }),
+          });
+        case "preservation.discard":
+          return yield* Effect.tryPromise({
+            try: () => fencedPreservation.handlePreservationDiscard(params),
+            catch: (cause) =>
+              cause instanceof NodeRuntimeError
+                ? cause
+                : new NodeRuntimeError({
+                    code: "preservation-discard-failed",
+                    message: cause instanceof Error ? cause.message : String(cause),
+                  }),
+          });
         case "resource-tunnel.configure":
           return yield* resourceTunnel.configure(params).pipe(
             Effect.mapError(
@@ -3418,6 +3473,16 @@ export const createDockerNodeRuntime = (options: DockerNodeRuntimeOptions): Dock
         }
       }
       yield* resourceTunnel.reconcileOnStartup();
+      yield* Effect.tryPromise({
+        try: () => fencedPreservation.pruneExpiredAndOverBudget(),
+        catch: (cause) => (cause instanceof Error ? cause.message : String(cause)),
+      }).pipe(
+        Effect.catch((failure) =>
+          Effect.logWarning(
+            `mend node: failed pruning expired fenced preservations on startup: ${failure}`,
+          ),
+        ),
+      );
     });
 
   const stopAllManagedContainers: DockerNodeRuntime["stopAllManagedContainers"] = () =>

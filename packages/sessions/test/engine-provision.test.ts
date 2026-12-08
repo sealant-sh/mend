@@ -13,9 +13,11 @@ import {
   makeEventPublisherMemory,
   EngineLease,
   CaptureRetentionRepo,
+  FencedNodePreservationsRepo,
   SessionRepositoriesRepo,
   SessionChannelTokensRepo,
   SessionControlEventsRepo,
+  StoreRefsRepo,
 } from "@mend/db";
 import {
   ProjectId,
@@ -32,7 +34,7 @@ import {
   SessionProcess,
   SessionRun,
 } from "@mend/domain/workbench";
-import { SealantPlatformError, PersonLayoutPlatform } from "@mend/sealant";
+import { SealantPlatformError, PersonLayoutPlatform, sealantNodesEmptyLayer } from "@mend/sealant";
 import {
   AccessPoliciesStandardLayer,
   CaptureRuntime,
@@ -50,6 +52,8 @@ import {
   ChangeActions,
 } from "@mend/sessions";
 import {
+  BlobStore,
+  GitOpsRunner,
   StoreConfig,
   harnessHomePathOf,
   processStatePathOf,
@@ -1145,7 +1149,21 @@ describe("SessionEngine", () => {
       Layer.provide(sessionSocketStubLayer),
       Layer.provide(SessionChannelTokensRepo.layerMemory),
       Layer.provide(DeploymentConfig.layerColocated),
-      Layer.provide(Layer.merge(CaptureRuntime.layerOff, Layer.mock(CaptureRetentionRepo, {}))),
+      Layer.provide(
+        Layer.mergeAll(
+          CaptureRuntime.layerOff,
+          Layer.mock(CaptureRetentionRepo, {}),
+          Layer.mock(StoreRefsRepo, {}),
+          Layer.mock(BlobStore, { identity: "test-off" }),
+          Layer.mock(GitOpsRunner, {}),
+          sealantNodesEmptyLayer,
+          Layer.mock(FencedNodePreservationsRepo, {
+            listAllPending: () => Effect.succeed([]),
+            listPendingForNode: () => Effect.succeed([]),
+            listForSession: () => Effect.succeed([]),
+          }),
+        ),
+      ),
       Layer.provide(mendKeysStubLayer),
       Layer.provide(
         // One merged provide: `pipe` is typed to 20 operators and this list outgrew it.

@@ -381,6 +381,23 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "replace retiring workspace",
   ],
   "SessionMoves.move": ["mend.session.move", "move session between placements"],
+  "SessionTakeover.takeover": ["mend.session.takeover", "take over offline paired-node session"],
+  "FencedPreservations.deliverPending": [
+    "mend.session.deliver_fence_notice",
+    "deliver node fence notice",
+  ],
+  "FencedPreservations.sweepPending": [
+    "mend.session.sweep_fence_notices",
+    "sweep pending fence notices",
+  ],
+  "FencedPreservations.exportAsBranch": [
+    "mend.session.export_fenced_preservation",
+    "export fenced preservation as branch",
+  ],
+  "FencedPreservations.discard": [
+    "mend.session.discard_fenced_preservation",
+    "discard fenced preservation",
+  ],
   "HarnessLayoutSteps.resetSshUser": ["mend.workspace.reset_ssh_user", "reset workspace ssh user"],
   "SessionEngine.sweepRetirements": [
     "mend.workspace.sweep_retirements",
@@ -714,6 +731,15 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SealantNodes.revokeLocalTickets": [
     "mend.sealant.revoke_node_local_tickets",
     "revoke node local tickets",
+  ],
+  "SealantNodes.sendFenceNotice": ["mend.sealant.send_node_fence_notice", "send node fence notice"],
+  "SealantNodes.exportPreservation": [
+    "mend.sealant.export_node_preservation",
+    "export node preservation",
+  ],
+  "SealantNodes.discardPreservation": [
+    "mend.sealant.discard_node_preservation",
+    "discard node preservation",
   ],
   "LocalAttachTickets.authorize": [
     "mend.session.authorize_local_ticket",

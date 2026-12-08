@@ -705,6 +705,7 @@ const sessionsLayer = Layer.mergeAll(
     recordExecutorResource: () => Effect.void,
     recordExecutorCreate: () => Effect.void,
     clearExecutorCreate: () => Effect.void,
+    clearFencedExecutor: () => Effect.void,
     executorCreateOf: () => Effect.succeed(null),
     listExecutorCreates: () => Effect.succeed([]),
     executorResourceOf: () => Effect.succeed(null),

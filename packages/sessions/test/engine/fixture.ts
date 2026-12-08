@@ -109,8 +109,10 @@ import {
   makeEventPublisherMemory,
   EngineLease,
   CaptureRetentionRepo,
+  FencedNodePreservationsRepo,
   SessionRepositoriesRepo,
   SessionControlEventsRepo,
+  StoreRefsRepo,
 } from "@mend/db";
 import {
   defaultWorkspaceImage,
@@ -209,6 +211,7 @@ import {
   type WorkspaceCaptureDrainReading,
   type WorkspaceRef,
   type SealantPlatformServices,
+  sealantNodesEmptyLayer,
 } from "@mend/sealant";
 import {
   deadSealantClient,
@@ -3620,6 +3623,24 @@ export const sessionsLayer = (
         }),
     }),
     Layer.succeed(SessionExecutorsRepo, {
+      clearFencedExecutor: (id, workspaceId) =>
+        Effect.sync(() => {
+          const current = world.sessions.get(id);
+          if (current !== undefined && current.sealantWorkspaceId === workspaceId) {
+            world.sessions.set(
+              id,
+              new Session({
+                ...current,
+                sealantWorkspaceId: null,
+                sealantRunId: null,
+                sealantSessionId: null,
+                executorNodeId: null,
+                executorNodeName: null,
+                executorNodeRuntime: null,
+              }),
+            );
+          }
+        }),
       recordExecutorResource: (id, workspaceId, resourceId) =>
         Effect.sync(() => {
           if (world.sessions.get(id)?.sealantWorkspaceId === workspaceId) {
@@ -4895,10 +4916,25 @@ export const withPreparedEngineEffect = <B, A, E>(
       ),
       Layer.provide(deploymentLayer),
       Layer.provide(
-        Layer.merge(
+        Layer.mergeAll(
           captureRuntimeLayer,
           // The engine prices a session's byte budget from the store's packs; off, it reads none.
           options.captured?.layer ?? Layer.mock(CaptureRetentionRepo, {}),
+          blobsLayer,
+          options.captured === undefined ? Layer.mock(StoreRefsRepo, {}) : memoryStoreRefs(),
+          options.captured === undefined
+            ? Layer.mock(GitOpsRunner, {})
+            : GitOpsRunner.layer.pipe(
+                Layer.provide(storeLayer),
+                Layer.provide(storeConfigLayer),
+                Layer.provide(blobsLayer),
+              ),
+          sealantNodesEmptyLayer,
+          Layer.mock(FencedNodePreservationsRepo, {
+            listAllPending: () => Effect.succeed([]),
+            listPendingForNode: () => Effect.succeed([]),
+            listForSession: () => Effect.succeed([]),
+          }),
         ),
       ),
       Layer.provide(

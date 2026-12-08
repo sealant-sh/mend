@@ -308,16 +308,19 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 
 ### settings.new-web-compute
 
-- **Map:** paired-compute (`ADR 0030` / `SLNT-1584` / `SLNT-1632` / `SLNT-1587` / `SLNT-1588`):
-  pairing a personal computer, connecting `mend node up`, configuring account/browser compute
-  placement defaults, picking compute in the New session composer, launching on a paired computer
-  with a header compute badge (including WireGuard-over-WSS resource tunnel reachability with
-  exact-QNAME split DNS, sidecar/workspace restart recovery, and clean teardown when linked to
+- **Map:** paired-compute (`ADR 0030` / `SLNT-1584` / `SLNT-1632` / `SLNT-1587` / `SLNT-1588` /
+  `SLNT-1589`): pairing a personal computer, connecting `mend node up`, configuring account/browser
+  compute placement defaults, picking compute in the New session composer, launching on a paired
+  computer with a header compute badge (including WireGuard-over-WSS resource tunnel reachability
+  with exact-QNAME split DNS, sidecar/workspace restart recovery, and clean teardown when linked to
   server resources), local loopback fast path for terminal attach, TCP Service forwarding, and
   Remote-SSH (`mend ssh proxy` + distinct `HostKeyAlias <alias>-local`) with seamless server
   fallback and SSH key revocation, planned `PC <-> server` session moves (`POST /sessions/:id/move`,
-  `mend move`, web/phone Move dialog) with home-uplink bulk caching, offline fallback or refusal,
-  and revoking a paired computer
+  `mend move`, web/phone Move dialog) with home-uplink bulk caching, offline paired-computer
+  takeover (`POST /sessions/:id/takeover`, `mend takeover`, offline takeover banner and
+  `Continue on server?` confirmation), wake-up `409`/`SIGSTOP` non-destructive preservation and
+  recovery UI (`Unsaved edits from <computer>` with `Export as branch` and `Discard…`), offline
+  fallback or refusal, and revoking a paired computer
 - **Needs:** local Docker daemon; no turn; web + CLI
 - **Do:** On `/settings/compute`, verify the empty state (`No paired computers yet`,
   `Pair computer…`, `Account default` on `Server`, and no Compute picker on `/`). Mint a pairing
@@ -338,28 +341,43 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   dialog in session actions and Workspace Details), confirming files and conversation continuity
   survive with incremented lease epochs, local tickets revoke on move off PC, and an offline target
   refuses without stopping the source workspace (or lands at `stopped · saved at capture K` on
-  mid-move failure). When linked to a server resource, verify the paired-node workspace resolves the
-  bare resource alias over its WireGuard sidecar (without hijacking subdomains), completes a TCP
-  read/write, survives sidecar and workspace restart, and fails closed on teardown. Revoke the
-  computer in `/settings/compute` (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes
-  on `4001` and exits cleanly without reconnecting, while the row shows `Revoked`.
+  mid-move failure). When a paired computer drops offline mid-session (without a planned drain),
+  verify the session shows `<name> offline · last saved capture N · <age>` with
+  `Continue on server…` for the owner (`mend takeover <id>` refuses while online or without explicit
+  confirmation naming capture `N`), confirm takeover to immediately fence the worktree lease epoch
+  (`E -> E+1`) and resume on server from capture `N`, and on reconnect verify the stale PC stops
+  cleanly without overwriting server work—cleaning up silently when no edits followed capture `N`,
+  or showing `Unsaved edits from <computer>` with `Export as branch` (creating `mend/recovered/...`
+  on the server when the PC is online, disabled when offline) and `Discard…`. When linked to a
+  server resource, verify the paired-node workspace resolves the bare resource alias over its
+  WireGuard sidecar (without hijacking subdomains), completes a TCP read/write, survives sidecar and
+  workspace restart, and fails closed on teardown. Revoke the computer in `/settings/compute`
+  (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes on `4001` and exits cleanly
+  without reconnecting, while the row shows `Revoked`.
 - **See:** Compute settings empty, online, and revoked states (light, dark, and 390px phone); New
   session Compute picker; session header `<name> · docker`; Move session dialog and Workspace
-  Details Compute row (light, dark, and 390px phone); captured worktree file round-trip across
-  `PC <-> server` moves; clean `4001` daemon exit on revocation; zero secret hits.
+  Details Compute row (light, dark, and 390px phone); offline takeover banner, `Continue on server?`
+  confirmation overlay, and wake-up preservation recovery banner + `Discard unsaved edits?` dialog
+  (light, dark, and 390px phone); captured worktree file round-trip across `PC <-> server` moves and
+  recovery-branch export; clean `4001` daemon exit on revocation; zero secret hits.
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/cli/src/node/`, `apps/cli/src/session-move.ts`,
-  `apps/api/src/routes/node-transport.ts`, `apps/api/src/routes/workbench/sessions/moves.ts`,
-  `apps/api/src/app-layer.ts`, `apps/api/src/request-budgets.ts`,
-  `packages/sessions/src/engine/moves/`, `scripts/bundle-supervisor.mjs`,
-  `apps/web/src/components/settings/compute-page.tsx`,
+  `apps/cli/src/session-takeover.ts`, `apps/api/src/routes/node-transport.ts`,
+  `apps/api/src/routes/workbench/sessions/moves.ts`,
+  `apps/api/src/routes/workbench/sessions/takeover.ts`, `apps/api/src/app-layer.ts`,
+  `apps/api/src/request-budgets.ts`, `packages/sessions/src/engine/moves/`,
+  `packages/sessions/src/engine/takeover/`, `packages/db/src/repos/fenced-node-preservations.ts`,
+  `scripts/bundle-supervisor.mjs`, `apps/web/src/components/settings/compute-page.tsx`,
   `apps/web/src/routes/_inbox.settings.compute.tsx`,
   `apps/web/src/components/new-session/compute-picker.tsx`,
   `apps/web/src/components/new-session/new-session-page.tsx`,
   `apps/web/src/components/workspace/workspace-header.tsx`,
   `apps/web/src/components/workspace/details-view.tsx`,
   `apps/web/src/components/session/move-session-dialog.tsx`,
+  `apps/web/src/components/session/offline-takeover-band.tsx`,
+  `apps/web/src/components/session/fenced-preservation-band.tsx`,
+  `apps/web/src/components/session/session-notices.tsx`,
   `apps/web/src/components/session/session-actions.tsx`,
   `apps/web/src/components/session/session-sheet.tsx`,
   `apps/web/src/components/session/shared-control.tsx`, `apps/web/src/server/routers/nodes.ts`,

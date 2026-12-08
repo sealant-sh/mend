@@ -88,6 +88,12 @@ import {
 } from "./sessions/shared-control.ts";
 import { resumingInto, turnRefusal } from "./sessions/shared.ts";
 import {
+  discardPreservationHandler,
+  exportPreservationHandler,
+  listPreservationsHandler,
+  takeoverHandler,
+} from "./sessions/takeover.ts";
+import {
   conversationWaitHandler,
   createHandler,
   endBackgroundWorkHandler,
@@ -237,7 +243,11 @@ export const SessionsHandlers = HttpApiBuilder.group(MendApi, "sessions", (handl
     .handle("launch", launchHandler)
     .handle("followUpPending", followUpPendingHandler)
     .handle("followUpDeliver", followUpDeliverHandler)
-    .handle("move", moveHandler),
+    .handle("move", moveHandler)
+    .handle("takeoverSession", takeoverHandler)
+    .handle("listFencedPreservations", listPreservationsHandler)
+    .handle("exportFencedPreservation", exportPreservationHandler)
+    .handle("discardFencedPreservation", discardPreservationHandler),
 ).pipe(
   Layer.satisfiesSuccessType<HttpApiGroup.Service<"mend", "sessions">>(),
   Layer.satisfiesErrorType<never>(),

@@ -660,6 +660,7 @@ const testLayer = (world: TestWorld) => {
       recordExecutorResource: () => Effect.die("not in test"),
       recordExecutorCreate: () => Effect.die("not in test"),
       clearExecutorCreate: () => Effect.die("not in test"),
+      clearFencedExecutor: () => Effect.die("not in test"),
       executorCreateOf: () => Effect.succeed(null),
       listExecutorCreates: () => Effect.succeed([]),
       executorResourceOf: () => Effect.succeed(null),

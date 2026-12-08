@@ -7,12 +7,15 @@ import { Auth } from "@mend/auth";
 import {
   AuditEventsRepo,
   ComputePlacementRepo,
+  FencedNodePreservationsRepo,
+  type FencedNodePreservationRow,
   type NewAuditEvent,
   OrganizationMembersRepo,
+  SessionChannelTokensRepo,
   SessionEmbedsRepo,
   UserEvents,
 } from "@mend/db";
-import { OrganizationId } from "@mend/domain";
+import { OrganizationId, SessionId, WorktreeId } from "@mend/domain";
 import {
   ComputeNode,
   ComputeNodeCapabilities,
@@ -77,6 +80,7 @@ const sampleNode = (overrides: Partial<ComputeNode> = {}) =>
 describe("NodesHandlers", () => {
   const makeHarness = () => {
     const audited: Array<NewAuditEvent> = [];
+    const revokedLaunches: Array<string> = [];
     const prefs = new Map<string, ComputePlacementPreference>();
     const nodes = new Map<string, ComputeNode>([
       ["node-1", sampleNode()],
@@ -168,6 +172,17 @@ describe("NodesHandlers", () => {
       renewLocalTicket: () => Effect.die("unused"),
       revokeLocalTickets: (_userId, nodeId) =>
         Effect.succeed({ nodeId, revokedCount: 0, online: true }),
+      sendFenceNotice: (_userId, nodeId) =>
+        Effect.succeed({
+          nodeId,
+          online: false,
+          outcome: "offline" as const,
+          hasUnsavedChanges: false,
+        }),
+      exportPreservation: (_userId, nodeId, preservationId) =>
+        Effect.succeed({ nodeId, online: false, found: false, preservationId }),
+      discardPreservation: (_userId, nodeId, preservationId) =>
+        Effect.succeed({ nodeId, online: false, discarded: false, preservationId }),
     });
 
     const placementLayer = Layer.succeed(ComputePlacementRepo, {
@@ -222,6 +237,47 @@ describe("NodesHandlers", () => {
     const userEventsLayer = Layer.mock(UserEvents, {
       changed: () => Effect.void,
     });
+    const fencedPreservationsLayer = Layer.mock(FencedNodePreservationsRepo, {
+      markNodeRevoked: (nodeId) =>
+        Effect.succeed<ReadonlyArray<FencedNodePreservationRow>>(
+          nodeId === "node-1"
+            ? [
+                {
+                  id: "fnp_revoked_1",
+                  organizationId: ORG_A,
+                  sessionId: SessionId.make("sess_revoked_1"),
+                  worktreeId: WorktreeId.make("wt_revoked_1"),
+                  ownerUserId: "alice",
+                  nodeId: "node-1",
+                  nodeName: "yiannis-pc",
+                  fencedWorkspaceId: "ws_wrong_id",
+                  fencedLaunchId: "launch_revoked_1",
+                  fencedRunId: null,
+                  fencedEpoch: 2,
+                  baseCaptureN: 5,
+                  baseCaptureId: null,
+                  status: "discarded",
+                  preservationId: null,
+                  changedFileCount: null,
+                  changedFiles: null,
+                  byteSize: null,
+                  summary: null,
+                  baseCommitSha: null,
+                  exportedBranch: null,
+                  createdAt: new Date("2026-12-07T00:00:00Z"),
+                  updatedAt: new Date("2026-12-07T01:10:00Z"),
+                  resolvedAt: new Date("2026-12-07T01:10:00Z"),
+                },
+              ]
+            : [],
+        ),
+    });
+    const sessionChannelTokensLayer = Layer.mock(SessionChannelTokensRepo, {
+      revokeLaunch: (launchId) =>
+        Effect.sync(() => {
+          revokedLaunches.push(launchId);
+        }),
+    });
 
     const api = HttpApi.make("mend").add(nodesGroup).prefix("/api");
     const layer = HttpApiBuilder.layer(api).pipe(
@@ -236,17 +292,19 @@ describe("NodesHandlers", () => {
           orgsLayer,
           auditLayer,
           userEventsLayer,
+          fencedPreservationsLayer,
+          sessionChannelTokensLayer,
         ),
       ),
       Layer.provide(HttpServer.layerServices),
     );
 
     const web = HttpRouter.toWebHandler(layer, { disableLogger: true });
-    return { web, audited };
+    return { web, audited, revokedLaunches };
   };
 
   it("pairs, lists, inspects, and revokes nodes with audit and PersonCredentialOnly enforcement", async () => {
-    const { web, audited } = makeHarness();
+    const { web, audited, revokedLaunches } = makeHarness();
     try {
       // Access key cannot create a pairing code
       const keyPair = await web.handler(
@@ -362,6 +420,8 @@ describe("NodesHandlers", () => {
           subjectId: "node-1",
         }),
       );
+      expect(revokedLaunches).toEqual(["launch_revoked_1"]);
+      expect(revokedLaunches).not.toContain("ws_wrong_id");
     } finally {
       await web.dispose();
     }
