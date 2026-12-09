@@ -235,6 +235,131 @@ export const storePastedImage = Effect.fnUntraced(function* (
   } satisfies StoredPastedImage;
 });
 
+/**
+ * Where Mend keeps a session's pasted images while no workspace of it is up (SLNT-1669), under the
+ * session's state directory on this machine and outside its harness home, so no harvest or restore
+ * ever carries them. A capture-mode paste into a stopped conversation lands here while the resume
+ * builds its workspace; the resumed agent's launch places each image into the workspace, at the path
+ * the paste answered, before the agent is sent any turn (`PastedImages.placeKept`).
+ *
+ * `shared/<name>` is placed into the harness home's `paste/`, as root; `people/<account id>/<name>`
+ * into that person's saved directory, as them where the executor runs per person. A kept image is
+ * published whole by a link of a finished file (`.new/`), and claimed for placing by a rename into
+ * `.claimed/`, so two placers never both place it and a failed placing puts it back.
+ */
+export const KEPT_PASTED_IMAGES_DIR = "pasted-images-kept";
+
+/** One image Mend keeps for a session's next workspace: its file name, and whose it is. */
+export interface KeptPastedImage {
+  readonly name: string;
+  /** The sender, when it goes into their saved directory; null for the harness home's `paste/`. */
+  readonly person: string | null;
+}
+
+/** An image claimed for placing: its bytes, and its end once placed or not. */
+export interface ClaimedPastedImage {
+  readonly bytes: Uint8Array;
+  /** Placed: forgotten. Not placed: kept again for the next workspace. */
+  readonly release: (placed: boolean) => Effect.Effect<void>;
+}
+
+const keptFileOf = (root: string, image: KeptPastedImage): string =>
+  image.person === null
+    ? path.join(root, "shared", image.name)
+    : path.join(root, "people", image.person, image.name);
+
+const plainEntry = (name: string): boolean =>
+  name !== "" && name !== "." && name !== ".." && !name.includes("/") && !name.startsWith(".");
+
+/** Keep `bytes` as `image` under `root` (the session's `KEPT_PASTED_IMAGES_DIR`). */
+export const keepPastedImage = (root: string, image: KeptPastedImage, bytes: Uint8Array) =>
+  Effect.try({
+    try: () => {
+      if (!plainEntry(image.name) || (image.person !== null && !plainEntry(image.person)))
+        throw new Error("not a plain path");
+      const target = keptFileOf(root, image);
+      const staging = path.join(root, ".new");
+      fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+      fs.mkdirSync(staging, { recursive: true, mode: 0o700 });
+      const written = path.join(staging, crypto.randomUUID());
+      fs.writeFileSync(written, bytes, { mode: 0o600, flag: "wx" });
+      try {
+        // A link never replaces a file already there: a name taken fails the paste, not the other.
+        fs.linkSync(written, target);
+      } finally {
+        fs.rmSync(written, { force: true });
+      }
+    },
+    catch: (cause) =>
+      new PastedImageError({
+        reason: "write-failed",
+        message: `Could not keep the image for the session's workspace: ${
+          cause instanceof Error ? cause.message : String(cause)
+        }`,
+      }),
+  });
+
+const entriesOf = (directory: string): ReadonlyArray<string> => {
+  try {
+    return fs.readdirSync(directory).filter(plainEntry);
+  } catch {
+    return [];
+  }
+};
+
+/** The images kept under `root`, oldest name first; none when nothing was ever kept. */
+export const keptPastedImages = (root: string): Effect.Effect<ReadonlyArray<KeptPastedImage>> =>
+  Effect.sync(() =>
+    [
+      ...entriesOf(path.join(root, "shared")).map((name) => ({ name, person: null })),
+      ...entriesOf(path.join(root, "people")).flatMap((person) =>
+        entriesOf(path.join(root, "people", person)).map((name) => ({ name, person })),
+      ),
+    ].toSorted((a, b) => a.name.localeCompare(b.name)),
+  );
+
+/**
+ * Claim one kept image for placing: null when another placer claimed it first or it is gone. The
+ * claim is a rename, so only one placer ever holds it.
+ */
+export const claimKeptPastedImage = (
+  root: string,
+  image: KeptPastedImage,
+): Effect.Effect<ClaimedPastedImage | null> =>
+  Effect.sync(() => {
+    const kept = keptFileOf(root, image);
+    const claims = path.join(root, ".claimed");
+    const claimed = path.join(claims, crypto.randomUUID());
+    try {
+      fs.mkdirSync(claims, { recursive: true, mode: 0o700 });
+      fs.renameSync(kept, claimed);
+    } catch {
+      return null;
+    }
+    let bytes: Uint8Array;
+    try {
+      bytes = new Uint8Array(fs.readFileSync(claimed));
+    } catch {
+      // Unreadable once claimed: put back as it was for the next placer to try.
+      try {
+        fs.renameSync(claimed, kept);
+      } catch {
+        // Left claimed: never placed twice.
+      }
+      return null;
+    }
+    const release = (placed: boolean) =>
+      Effect.sync(() => {
+        try {
+          if (placed) fs.rmSync(claimed, { force: true });
+          else fs.renameSync(claimed, kept);
+        } catch {
+          // Left where it is: never placed twice, at worst not placed again.
+        }
+      });
+    return { bytes, release };
+  });
+
 const codeOf = (error: unknown): string =>
   error instanceof Error && "code" in error && typeof error.code === "string"
     ? error.code

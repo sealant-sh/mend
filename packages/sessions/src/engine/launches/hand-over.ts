@@ -121,6 +121,7 @@ import type { WorkspaceGitHooks } from "../../workspace-git-hooks.ts";
 import type { WorktreeReads } from "../../worktree-reads.ts";
 import { ExecutorIdentity } from "../capture/executor-identity.ts";
 import { ConversationWaits } from "../conversation-state/conversation-waits.ts";
+import { PastedImages } from "../conversation-state/pasted-images.ts";
 import { SteeringRefusals } from "../conversation-state/steering-refusals.ts";
 import { TurnBoundaries } from "../conversation-state/turn-boundaries.ts";
 import { SessionReconciles } from "../drains/session-reconciles.ts";
@@ -187,6 +188,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionReconciles
     | LaunchHooksLink
     | ConversationHandOvers
+    | PastedImages
     | OrganizationMembersRepo
     | SharedConversationsRepo
     | SessionHistoryRepo
@@ -228,6 +230,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     // The launches reach this through the link (`LaunchHooksLink`), bound once it exists.
     const hooksLink = yield* LaunchHooksLink;
     const { handOverConversation } = yield* ConversationHandOvers;
+    const { placeKept } = yield* PastedImages;
 
     /**
      * Shared steering for an agent process that runs as a person (docs/adr/0016, decision 6):
@@ -357,7 +360,12 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
       };
       return {
         ...(sharedControl === undefined ? {} : { sharedControl }),
-        beforeDispatch: () => sealSessionOrigin(agentProcess, fresh),
+        // Images pasted while the agent's workspace was being made go in before any turn does, so
+        // a message naming one never reaches the agent before the file (SLNT-1669).
+        beforeDispatch: () =>
+          sealSessionOrigin(agentProcess, fresh).pipe(
+            Effect.andThen(placeKept(agentProcess.sessionId)),
+          ),
         onSessionReady: (providerSessionId) =>
           Effect.gen(function* () {
             const fork = yield* history.fork(agentProcess.sessionId);
@@ -489,6 +497,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     | SessionReconciles
     | LaunchHooksLink
     | ConversationHandOvers
+    | PastedImages
     | OrganizationMembersRepo
     | SharedConversationsRepo
     | SessionHistoryRepo
@@ -606,6 +615,7 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
           SteeringRefusals.layer,
           ConversationWaits.layer,
           ConversationHandOvers.layer,
+          PastedImages.layer,
           TurnBoundaries.layer,
           TerminalTurns.layer,
           SessionReconciles.layer,

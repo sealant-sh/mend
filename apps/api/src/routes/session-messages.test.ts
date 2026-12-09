@@ -500,6 +500,59 @@ describe("session messages HTTP", () => {
     }
   });
 
+  it("answers an image pasted into a stopped conversation once its resume is a conversation start, though the resume never ends (SLNT-1669)", async () => {
+    let starting = false;
+    const order: Array<string> = [];
+    const admitted = Effect.runSync(Deferred.make<void>());
+    const api = await createTenancyApi(
+      {},
+      {
+        implement: {
+          engine: {
+            launchUnderWay: () => false,
+            // Not live until the resume is a conversation start: from then on the engine keeps
+            // the image for the resumed workspace and answers at once.
+            storePastedImage: () =>
+              Effect.suspend(() => {
+                order.push(starting ? "store" : "store refused: not live");
+                return starting
+                  ? Effect.succeed({
+                      path: "/workspace/harness-home/paste/shot.png",
+                      mediaType: "image/png",
+                      bytes: 8,
+                    })
+                  : Effect.fail(new SessionNotLiveError({ sessionId: shared.session }));
+              }),
+            // The resume's workspace image build never ends while this request is open.
+            resumeSession: () =>
+              Effect.suspend(() => {
+                order.push("resume");
+                starting = true;
+                return Deferred.succeed(admitted, undefined).pipe(Effect.andThen(Effect.never));
+              }),
+            awaitConversationStart: () => Deferred.await(admitted),
+            awaitLaunch: () => Effect.sync(() => order.push("wait for the launch")),
+          },
+        },
+      },
+    );
+    try {
+      const response = await api.request(
+        "alice",
+        "POST",
+        `/api/sessions/${shared.session}/images`,
+        { contentsBase64: "iVBORw0KGgo=", resume: true },
+      );
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({
+        path: "/workspace/harness-home/paste/shot.png",
+      });
+      expect(order).toEqual(["store refused: not live", "resume", "store"]);
+    } finally {
+      await api.dispose();
+    }
+  });
+
   it("refuses a stopped conversation's message that does not ask to resume, resuming nothing", async () => {
     const api = await createTenancyApi(
       {},

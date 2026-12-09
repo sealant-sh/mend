@@ -16,60 +16,15 @@ import { engineFailureAsStoreFailure } from "../../../engine-failure.ts";
 /** What more than one part of the sessions group reads. */
 
 /**
- * `attempt` in a stopped conversation the request asks to resume. When `attempt` finds nothing
- * live, Mend resumes the session on its own harness and tries `attempt` once more. A resume
- * another request already made counts as made; one still under way is waited for. If that one
- * left nothing live, this request resumes the session itself, so its failure is this request's
- * to report. A session that resumes in a terminal is not resumed for a message: it is typed to
- * there.
- */
-export const resumingInto = <A, E, R>(
-  sessionId: SessionId,
-  attempt: Effect.Effect<A, E, R>,
-  notLive: (error: E) => boolean,
-) =>
-  attempt.pipe(
-    Effect.catchIf(notLive, (refused) =>
-      Effect.gen(function* () {
-        // The session's recorded mode (SLNT-1235): a terminal is typed to, never resumed for this.
-        const mode = (yield* (yield* SessionsRepo).byId(sessionId).pipe(Effect.option)).pipe(
-          Option.map((session) => session.mode),
-          Option.getOrNull,
-        );
-        if (runsInTerminal(mode)) return yield* Effect.fail(refused);
-        const launchActions = yield* LaunchActions;
-        // Another request's resume got there first (its agent is live), or is still under way
-        // (waited for): either way this request's resume is made.
-        const joined = yield* resumeAgent(sessionId, null, false).pipe(
-          Effect.as(false),
-          Effect.catchTag("SessionResumeRefusedError", (refusal) =>
-            refusal.reason === "agent-live"
-              ? Effect.succeed(false)
-              : launchActions.awaitLaunch(sessionId).pipe(Effect.as(true)),
-          ),
-        );
-        if (!joined) return yield* attempt;
-        return yield* attempt.pipe(
-          Effect.catchIf(notLive, () =>
-            resumeAgent(sessionId, null, false).pipe(
-              Effect.catchTag("SessionResumeRefusedError", asStoreFailure),
-              Effect.andThen(attempt),
-            ),
-          ),
-        );
-      }),
-    ),
-  );
-
-/**
- * A message in a stopped conversation the request asks to resume (SLNT-1666). Like
- * `resumingInto`, except that the request never waits for the resumed agent: a resume can build a
- * workspace image for many minutes, longer than the server holds a request open. When `attempt`
- * finds nothing live, Mend starts the resume on the session's own harness, or finds the one
- * another request started, and waits only until that resume's conversation launch is admitted;
- * from then on the engine keeps the message for the agent it brings up, and `attempt` answers
- * at once. The resume goes on without the request. One that ends before that (refused, or
- * already done) is waited for as before: its refusal is this request's to report.
+ * A message (SLNT-1666) or a pasted image (SLNT-1669) in a stopped conversation the request asks
+ * to resume. The request never waits for the resumed agent: a resume can build a workspace image
+ * for many minutes, longer than the server holds a request open. When `attempt` finds nothing
+ * live, Mend starts the resume on the session's own harness, or finds the one another request
+ * started, and waits only until that resume's conversation launch is admitted; from then on the
+ * engine keeps the message or the image for the agent it brings up, and `attempt` answers at once.
+ * The resume goes on without the request. One that ends before that (refused, or already done) is
+ * waited for: its refusal is this request's to report. A session that resumes in a terminal is not
+ * resumed for this: a message is typed to there.
  */
 export const resumingMessageInto = <A, E, R>(
   sessionId: SessionId,

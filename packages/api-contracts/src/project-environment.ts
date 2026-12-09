@@ -611,8 +611,10 @@ export class AgentRequestResolved extends Schema.TaggedError<AgentRequestResolve
 export class PastedImageUpload extends Schema.Class<PastedImageUpload>("PastedImageUpload")({
   contentsBase64: Schema.String,
   /**
-   * A session whose workspace is not running is resumed as a conversation first, so the image
-   * has somewhere to go (the composer's Attach on a stopped session).
+   * A session whose workspace is not running is resumed as a conversation (the composer's Attach
+   * on a stopped session). The reply comes once the resume has started, not once its workspace is
+   * up: Mend keeps the image and places it at the path the reply names before the resumed agent
+   * takes any turn (SLNT-1669).
    */
   resume: Schema.optionalKey(Schema.Literal(true)),
 }) {}

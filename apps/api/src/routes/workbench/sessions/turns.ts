@@ -23,7 +23,7 @@ import { engineFailureAsStoreFailure } from "../../../engine-failure.ts";
 import { nameOnMessage } from "../../../session-naming.ts";
 import { SessionStart } from "../../../session-start.ts";
 import { SessionSteering } from "../../../session-steering.ts";
-import { recordControl, resumingInto, turnRefusal } from "./shared.ts";
+import { recordControl, resumingMessageInto, turnRefusal } from "./shared.ts";
 
 /** The sessions group's creates and turns: a new session, a turn, a pasted image, steering and interrupting, and the workspace a conversation runs in. */
 
@@ -105,6 +105,9 @@ export const pasteImageHandler = HttpApiBuilder.handler(
       // Co-located: the mounted harness home on this machine. Capture mode: the live
       // workspace's own, through exec, as the caller in a person executor (docs/adr/0016); no
       // live workspace is `SessionNotLive`, unless the upload asks to resume a conversation.
+      // Then, as a message does (SLNT-1666), the answer never waits for the resumed workspace:
+      // once the resume is a conversation start, the engine keeps the image and its launch
+      // places it before the agent takes any turn (SLNT-1669).
       const store = conversationActions.storePastedImage(
         session.id,
         new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength),
@@ -112,7 +115,7 @@ export const pasteImageHandler = HttpApiBuilder.handler(
       );
       const stored = yield* (
         payload.resume === true
-          ? resumingInto(session.id, store, (error) => error._tag === "SessionNotLiveError")
+          ? resumingMessageInto(session.id, store, (error) => error._tag === "SessionNotLiveError")
           : store
       ).pipe(
         engineFailureAsStoreFailure,
