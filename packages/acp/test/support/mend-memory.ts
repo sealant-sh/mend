@@ -86,6 +86,10 @@ interface State {
   handoffsEntered: number;
   /** How many launches are refused before one is taken. */
   refusedLaunches: number;
+  /** Sessions a handoff made: Mend refuses their messages until an agent is launched in them. */
+  handedOff: Set<string>;
+  /** How many launches meet the handoff's hold still under way before one is taken. */
+  heldLaunches: number;
 }
 
 /** `lost`: Mend makes the session and its answer never arrives. A refusal makes nothing. */
@@ -123,6 +127,11 @@ export interface MendMemoryControl {
   readonly handoffsEntered: Effect.Effect<number>;
   /** The next `count` launches are refused: the agent never starts. */
   readonly refuseLaunches: (count: number) => Effect.Effect<void>;
+  /**
+   * The next `count` launches meet the handoff's hold still bringing the workspace up: refused
+   * `SessionAgentLive`, as Mend refuses any launch over one under way, and nothing launches.
+   */
+  readonly holdLaunches: (count: number) => Effect.Effect<void>;
   /** The sessions stopped so far. */
   readonly stopped: Effect.Effect<ReadonlyArray<string>>;
   /** The next `count` stops are refused, as Mend refuses one while the session is busy. */
@@ -227,6 +236,8 @@ const makeMemory: Effect.Effect<
     handoffFaults: [],
     handoffsEntered: 0,
     refusedLaunches: 0,
+    handedOff: new Set(),
+    heldLaunches: 0,
   });
   const events = yield* PubSub.unbounded<{
     readonly sessionId: string;
@@ -390,6 +401,7 @@ const makeMemory: Effect.Effect<
     failHandoffs: (faults) => update((current) => void current.handoffFaults.push(...faults)),
     handoffsEntered: Effect.map(read, (current) => current.handoffsEntered),
     refuseLaunches: (count) => update((current) => void (current.refusedLaunches = count)),
+    holdLaunches: (count) => update((current) => void (current.heldLaunches = count)),
     emit,
   };
 
@@ -421,6 +433,7 @@ const makeMemory: Effect.Effect<
         launchPermission: null,
       };
       yield* control.addSession(session);
+      yield* update((current) => void current.handedOff.add(session.id));
       if (snapshot !== null)
         yield* update((current) => void current.snapshots.set(snapshot, session.id));
       return {
@@ -484,6 +497,17 @@ const makeMemory: Effect.Effect<
             tag: "StoreFailure",
             message: "the workspace could not start",
           });
+        const held = yield* Ref.modify(state, (current) => {
+          if (current.heldLaunches === 0) return [false, current] as const;
+          current.heldLaunches -= 1;
+          return [true, current] as const;
+        });
+        if (held)
+          return yield* new MendRefused({
+            operation: "launch",
+            tag: "SessionAgentLive",
+            message: "starting · a launch of this session is already under way · nothing restarted",
+          });
         yield* update((current) => {
           current.launched.add(sessionId);
           const session = current.sessions.get(sessionId);
@@ -532,6 +556,14 @@ const makeMemory: Effect.Effect<
           interactionMode: message.selection?.interactionMode,
           permissionMode: message.selection?.permissionMode,
         });
+        // A handed-off session with no agent launched has no conversation to take the message.
+        const target = yield* read;
+        if (target.handedOff.has(sessionId) && !target.launched.has(sessionId))
+          return yield* new MendRefused({
+            operation: "message",
+            tag: "ProtocolSessionNotLive",
+            message: "This session has no live conversation; resume it first.",
+          });
         // Keyed as Mend keys it: the same message id is the same turn, sent once.
         const id = `turn-${message.clientMessageId ?? "x"}`;
         const known = turnsOf(yield* read, sessionId).some((candidate) => candidate.id === id);
