@@ -274,3 +274,87 @@ describe("the live copy and a stopped first prompt", () => {
     30_000,
   );
 });
+
+// SLNT-1676: on Boat the handoff's hold took 46 s, longer than the 30 s the handoff answers
+// within. The launch that followed was refused `SessionAgentLive` while the hold ran, `mend acp`
+// read that as an agent already running, and the prompt went to a session with none: "This
+// session has no live conversation; resume it first."
+describe("a first prompt while the handoff's hold still brings the workspace up (SLNT-1676)", () => {
+  it.live(
+    "waits for the hold, starts the agent, and its turn ends end_turn",
+    () =>
+      Effect.gen(function* () {
+        const state = yield* stateFolder;
+        const top = checkoutOfApp();
+        const memory = yield* MendMemory;
+        yield* memory.holdLaunches(2);
+        // The prompt's answer, completing its turn once one is sent: a refused prompt answers
+        // with the refusal, and no turn ever comes.
+        const answer = yield* Effect.gen(function* () {
+          const client = yield* TestClient;
+          const agent = yield* AcpAgent;
+          yield* agent.run.pipe(Effect.forkScoped);
+          yield* client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+          const created = yield* client.request("session/new", { cwd: top, mcpServers: [] });
+          const { sessionId } = Schema.decodeUnknownSync(Created)(created.answer).result;
+          const answering = yield* client
+            .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go" }] })
+            .pipe(Effect.forkScoped);
+          yield* memory.nextTurn.pipe(
+            Effect.flatMap((turn) => memory.setTurn(turn.id, "completed")),
+            Effect.forkScoped,
+          );
+          return yield* Fiber.join(answering);
+        }).pipe(Effect.scoped, Effect.provide(processIn(state)));
+        expect(answer.answer).not.toHaveProperty("error");
+        expect(answer.answer.result).toEqual({ stopReason: "end_turn" });
+        // Asked again while the hold ran, and the prompt sent only once the agent was launched.
+        expect((yield* memory.calls).map((call) => call._tag)).toEqual([
+          "handOff",
+          "launch",
+          "launch",
+          "launch",
+          "sendTurn",
+        ]);
+        const steps = JSON.stringify(answer.before);
+        expect(steps).toContain("Waiting for the session's workspace to come up");
+        expect(steps).toContain("Starting codex in the session's workspace");
+      }).pipe(Effect.scoped, Effect.provide(layerMendMemory)),
+    30_000,
+  );
+
+  it.live(
+    "stops short when the person stops it while the hold runs, sending nothing",
+    () =>
+      Effect.gen(function* () {
+        const state = yield* stateFolder;
+        const top = checkoutOfApp();
+        const memory = yield* MendMemory;
+        yield* memory.holdLaunches(1_000);
+        const answer = yield* Effect.gen(function* () {
+          const client = yield* TestClient;
+          const agent = yield* AcpAgent;
+          yield* agent.run.pipe(Effect.forkScoped);
+          yield* client.request("initialize", { protocolVersion: 1, clientCapabilities: {} });
+          const created = yield* client.request("session/new", { cwd: top, mcpServers: [] });
+          const { sessionId } = Schema.decodeUnknownSync(Created)(created.answer).result;
+          const answering = yield* client
+            .request("session/prompt", { sessionId, prompt: [{ type: "text", text: "Go" }] })
+            .pipe(Effect.forkScoped);
+          yield* memory.calls.pipe(
+            Effect.repeat({
+              until: (calls) => calls.filter((call) => call._tag === "launch").length >= 2,
+              schedule: Schedule.spaced(Duration.millis(5)),
+            }),
+          );
+          yield* client.send({ method: "session/cancel", params: { sessionId } });
+          return (yield* Fiber.join(answering)).answer;
+        }).pipe(Effect.scoped, Effect.provide(processIn(state)));
+        expect(answer.result).toEqual({ stopReason: "cancelled" });
+        const calls = (yield* memory.calls).map((call) => call._tag);
+        expect(calls).not.toContain("sendTurn");
+        expect(calls.filter((call) => call === "launch").length).toBeLessThanOrEqual(3);
+      }).pipe(Effect.scoped, Effect.provide(layerMendMemory)),
+    30_000,
+  );
+});

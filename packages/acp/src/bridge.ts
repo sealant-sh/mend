@@ -141,6 +141,8 @@ const INTERRUPT_WITHIN = Duration.millis(2_500);
 const SEND_RETRIES = 2;
 /** How often a prompt reads its turn when the stream says nothing. */
 const TURN_POLL = Duration.seconds(5);
+/** How often a first prompt asks again to start its agent while the handoff's hold runs. */
+const HOLD_POLL = Duration.seconds(1);
 /** Items per page of the change feed (`ITEM_PAGE_SIZE` of `@mend/agent-conversation`). */
 const ITEM_PAGE = 500;
 
@@ -571,26 +573,54 @@ export const makeBridge = (
         );
       });
 
-    /** The session's agent started, with the choice the person made. */
+    /**
+     * One ask to start the session's agent: `held` while the handoff's hold is still bringing its
+     * workspace up. Mend refuses a launch over any launch under way as `SessionAgentLive`, the
+     * hold's included, and the handoff answers before a slow hold ends (46 s on Boat, SLNT-1676).
+     * Only a session an agent was launched in takes the turn as it is: a replayed handoff.
+     */
+    const askLaunch = (session: Attached) =>
+      mend
+        .launchConversation(session.sessionId, {
+          model: choice.model,
+          effort: choice.effort,
+          permissionMode: choice.approvals,
+        })
+        .pipe(
+          Effect.as("launched" as const),
+          Effect.catchTag("MendRefused", (refused) =>
+            refused.tag === "SessionAgentLive"
+              ? mend
+                  .agentLaunched(session.sessionId)
+                  .pipe(Effect.map((agent) => (agent ? ("launched" as const) : ("held" as const))))
+              : Effect.fail(refused),
+          ),
+        );
+
+    /**
+     * The session's agent started, with the choice the person made, once the handoff's hold has
+     * brought its workspace up. False when the person stopped the prompt while it waited.
+     */
     const launch = (prompt: Active, session: Attached) =>
       Effect.gen(function* () {
         yield* startTool.open(prompt);
-        yield* mend
-          .launchConversation(session.sessionId, {
-            model: choice.model,
-            effort: choice.effort,
-            permissionMode: choice.approvals,
-          })
-          .pipe(
-            Effect.catchTag("MendRefused", (refused) =>
-              // A replayed handoff whose agent already runs takes the turn as it is.
-              refused.tag === "SessionAgentLive" ? Effect.void : Effect.fail(refused),
-            ),
+        let waiting = false;
+        while ((yield* askLaunch(session)) === "held") {
+          if (!waiting) {
+            waiting = true;
+            yield* startTool.step("Waiting for the session's workspace to come up");
+          }
+          const stopped = yield* Effect.raceFirst(
+            Deferred.await(prompt.cancelled).pipe(Effect.as(true)),
+            Effect.sleep(HOLD_POLL).pipe(Effect.as(false)),
           );
+          if (stopped || prompt.cancelRequested) return false;
+        }
         launched = true;
         yield* startTool.step(
           `Starting ${session.harness} in the session's workspace · ${sessionUrl}`,
         );
+        return true;
       });
 
     /**
@@ -612,7 +642,7 @@ export const makeBridge = (
         if (session === null)
           return yield* new RpcFailure({ code: RpcCode.internalError, message: "No session" });
         if (prompt.cancelRequested) return yield* stoppedShort(prompt);
-        if (!launched) yield* launch(prompt, session);
+        if (!launched && !(yield* launch(prompt, session))) return yield* stoppedShort(prompt);
         yield* ensureFollowing(session);
         if (prompt.cancelRequested) return yield* stoppedShort(prompt);
         const turnId = yield* sendTurn(session, prompt, text);
