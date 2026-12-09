@@ -2836,18 +2836,27 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 - **Do:** Open that session's page `/sessions/<id>`; its composer reads
   `Sending resumes the session.`. Send `Reply with the single word resumed and change nothing.` from
   the composer (`Message Codex`), note how long the message takes to show a line under it, and wait
-  for the turn with `M wait <id> --turn --timeout 10m`. Then `M stop <id8>`, leaving the session as
-  the flows after it read it.
+  for the turn with `M wait <id> --turn --timeout 10m`. Then `M stop <id8>` and, once it reads
+  stopped, reload the page and attach a small PNG of a solid red square with the composer's Attach
+  (make one with any tool), noting how long until the composer holds the image's path. Send, after
+  that path, `What colour is this image? Reply with one word and change nothing.`, wait for the turn
+  the same way, then `M stop <id8>`, leaving the session as the flows after it read it.
 - **See:** the message shows at once and, within seconds and before the workspace is up, the line
   under it reads `Waits for Codex to start.` while the session reads Starting; the session runs
   again, Codex answers `resumed`, the message shows once with nothing under it, and the tab reads
-  `Replied`. Broken (SLNT-1666): the message sits on `Resuming the session…` until the workspace is
-  up, and a workspace slower than five minutes turns it into
-  `Mend didn't confirm this message arrived…` while the session goes on starting.
+  `Replied`. The image attached to the stopped session puts its path
+  (`/workspace/harness-home/…paste/<name>.png`) in the composer within seconds, while the session
+  reads Starting; the resumed Codex answers `red`. Broken (SLNT-1666): the message sits on
+  `Resuming the session…` until the workspace is up, and a workspace slower than five minutes turns
+  it into `Mend didn't confirm this message arrived…` while the session goes on starting. Broken
+  (SLNT-1669): the composer reads `Resuming the session…` until the workspace is up, the attach
+  fails after five minutes on a slow one, or Codex says it cannot find the image at that path.
 - **Mode:** `agent`
 - **Box-only:** `real-agent-turn`
 - **Areas:** `apps/api/src/routes/workbench/sessions/shared.ts`,
+  `apps/api/src/routes/workbench/sessions/turns.ts`,
   `packages/sessions/src/engine/conversations/conversation-messages.ts`,
+  `packages/sessions/src/engine/conversation-state/pasted-images.ts`,
   `packages/sessions/src/engine/launches/protocol-launch.ts`,
   `apps/web/src/components/session/conversation-tile.tsx`
 
