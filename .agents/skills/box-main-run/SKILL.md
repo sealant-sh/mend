@@ -96,6 +96,18 @@ SHA=$(git rev-parse HEAD); TAG=main-${SHA:0:12}; E=$STATE/runs/$TAG
   (`~/.config`, Yiannis's login) included, except a directory under `$STATE/runs/`: a flow's own
   config, such as the empty `no-login` that `pi-extension.chat`'s signed-out step points pi at
   (SLNT-1643). That one they keep, so the step sees `not signed in`.
+- **Every `mend` call goes through `M` or `M2`.** The shell's own `mend`, and its config
+  (`~/.config/mend`), belong to VM 131: on 9 Dec one bare
+  `$STATE/cli/node_modules/.bin/mend --version` read that config and asked `mend.yiannisp.dev` for
+  its version. So `names.sh` installs [mend-guard.sh](mend-guard.sh) as that path: it runs the CLI
+  only when `MEND_URL` (or a login's `--url`) is the address of one of the run's copies and the
+  config is one of the run's own (the two accounts', or a directory under `$STATE`), and otherwise
+  prints `refused` and exits 3 before the CLI starts, writing a line to `$STATE/mend-refused.log`.
+  `M`, `M2`, `fixtures.sh`, `cli-reads.sh`, `cli-log.mjs --step` and the two login recipes all call
+  it that way. To see that the CLI is installed, run `M --version`, never the path itself. Never
+  call the global `mend` nor `node` on the CLI's `main.js`: the guard cannot see those. Every line
+  of `mend-refused.log` dated after the lock is a call that would have left the run's copies: the
+  report names each (report.md).
 - Run the shell steps in `bash`. zsh does not split an unquoted `$MEND_VERIFY_BOX_SSH` into
   arguments, and it may alias `mend` to another checkout's CLI.
 
@@ -305,6 +317,7 @@ again near 03:05.
 | `preview-deploy.sh`, per copy       | 25 min                               |
 | each flow                           | 10 min                               |
 | `bb-plugin.real-bb`                 | 25 min                               |
+| `adopt-project.new-web-projects`    | 25 min                               |
 | the agent turn (`mend wait --turn`) | 8 min                                |
 | the Codex refresh, its run only     | two checks past its window's opening |
 | `vm save`                           | 15 min                               |
@@ -316,6 +329,20 @@ opens the frame. On 8 Dec it ran past the flow cap twice: about 10 minutes for S
 died, and 17 for Opus's careful second look, which still did not reach the Mend tab. It stays Sol's:
 it runs nothing on a copy over ssh, restarts nothing and needs no real `mend login` (Who does what),
 so it gets a longer cap, not Opus. Its Do line starts bb so it outlives Sol's command session.
+
+`adopt-project.new-web-projects` runs the verify recipe `projects.mjs`, which waits out the server's
+purge hold before it purges what it made (SLNT-1300): about 10 minutes of its 15 to 23.
+
+**Long commands run detached.** A subagent's command session can end under a command still running:
+its whole process group gets SIGTERM and the command dies with exit 143, while the subagent made no
+call (Codex's own record of 9 Dec shows the session end and nothing that asked for it). It is no
+fixed cap: 36 s and 4 minutes into two recipes on 4 Dec, about 10 into bb on 8 Dec, and 7.9 into the
+projects recipe on 9 Dec, which Opus then ran again whole. So every command of a flow that can run
+past a minute (a `web` or `web2` recipe, `acp-client.mjs`, `pi-client.mjs`, an `M wait`, bb, Paseo,
+Chromium) is started with [detach.sh](detach.sh) `start`, in a session of its own that SIGTERM does
+not reach, and waited for with `detach.sh wait` in calls of at most four minutes; one cut short is
+called again. sol-task.md tells each subagent so. A flow past its cap is stopped with
+`detach.sh stop`.
 
 Each `gh` call spends a quota a dozen agents share: no polling loops of your own.
 
@@ -538,6 +565,20 @@ any other run, `none`. Wait for its completion, start the lane's next run when i
 (Lanes), then read its evidence. Lanes' subagents share `$E` and its `timeline.txt`: each flow has
 its own directory.
 
+**The run's helpers are the skill's.** Record a CLI command with
+`.agents/skills/box-main-run/cli-log.mjs <flow dir> -- <command>` (its stdout, stderr and exit go to
+that flow's `cli.log`, and a flow dir that is not an absolute path under `$STATE/runs/` is refused),
+a verify batch step with `cli-log.mjs <flow dir> --step <batch.json> <step> --lane <lane>` (it runs
+the step as written with the lane's `M` as its `mend`, and skips a `mend connect` step), and a long
+command with `detach.sh`. Copy no helper from an earlier run's evidence, and keep any script of your
+own (a task filler, a table builder) in a `mktemp -d` directory outside `$E`, where no subagent
+finds or changes it. Until 9 Dec each night copied the last one's Python helpers into its `$E`;
+their paths named the night before, so a subagent rewrote `run-cli.py` to write where it was told,
+and the old calls through it then wrote three `cli.log` files into the run's worktree (on 3 and 8
+Dec the same happened to `run-command.py`). In `$E` the only scripts are flows' own recipe modules,
+each in its `$E/<flow>/`. Before the report, `git status --short` in the run's worktree lists
+nothing the run made.
+
 **Check, do not trust.** A flow counts as `seen` only when its `result.txt`, `cli.log`, the web
 driver's `steps.log` and its screenshots show every part of the flow's See line. Read each
 `restored · … · read back:` line too: a `not restored` line, or a restore the Do line names with no
@@ -594,9 +635,10 @@ How a flow is driven, by you or a subagent:
   lane B left out they run on lane C, or are `not run · would add a member to lane A's saved data`.
   Each recipe runs a real `mend login` with a CLI config of its own, made under `$P`, so the
   checker's saved login is never touched; it reads the server's address from
-  `.verify/stack/current.json` in the worktree and runs the `mend` it finds first on the PATH. The
-  run's worktree holds no stack, so give it that file for the two flows and take it away after, one
-  plain command each. When the file is already there, a stack holds it: the two flows are
+  `.verify/stack/current.json` in the worktree and runs the `mend` it finds first on the PATH: the
+  run's guarded `mend` (Names), which lets `mend login --url <lane B's web>` run in that fresh
+  config. The run's worktree holds no stack, so give it that file for the two flows and take it away
+  after, one plain command each. When the file is already there, a stack holds it: the two flows are
   `not run · a stack's file is in the way`, and you never overwrite or remove it.
 
   ```sh
@@ -731,11 +773,14 @@ the same image. Report `warm-up · second account's image built in <m> min`, `·
    entry, remove each of its worktrees with `M worktrees rm <name> --force --project <project>`, one
    plain command each, after checking each name has the shape `<project>/main-run-<word>-<8 hex>` or
    `<project>/main-run-<8 hex>`, `<project>` one of `boat-check-ubuntu`, `main-run-land`,
-   `main-run-second`. A name of any other shape is not this skill's: leave it and say so. A refusal
-   (a live session) keeps that worktree and its entry: say so. Drop an entry once its worktrees are
-   gone. An entry from before 21 Nov 2026 also names a `dump`, `cliDir` and `image` on VM 131: leave
-   them there, since this skill no longer reaches VM 131, and name them once in the report. Then
-   write the listing for the next run: `M projects --json` and
+   `main-run-second`. A name of any other shape is not this skill's: leave it and say so. The one
+   exception is a worktree `boat-check-ubuntu/master-<n>` (`<n>` digits): the ACP flows' handoffs
+   from a clone on branch `master` (flows.md, group 7), whose Restore removes them. Remove each one
+   left, whatever run made it, the same way; on 9 Dec `master-18` to `master-30` were there. A
+   refusal (a live session) keeps that worktree and its entry: say so. Drop an entry once its
+   worktrees are gone. An entry from before 21 Nov 2026 also names a `dump`, `cliDir` and `image` on
+   VM 131: leave them there, since this skill no longer reaches VM 131, and name them once in the
+   report. Then write the listing for the next run: `M projects --json` and
    `M sessions --all --project boat-check-ubuntu --json` into `$STATE/listing/projects.json` and
    `sessions.json`, and `$TAG` into `$STATE/listing/tag`, replacing what was there.
 3. Read `df -B1 --output=avail /` on lane A's copy, and its logins:

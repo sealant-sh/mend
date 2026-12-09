@@ -1,0 +1,281 @@
+// The run's own helpers against a scratch HOME: mend-guard.sh (the run's `mend`), cli-log.mjs (a
+// flow's cli.log) and detach.sh (a long command that outlives its caller). No copy is reached: the
+// CLI behind the guard is a stand-in that prints what it was given.
+import assert from "node:assert/strict";
+import { spawn, spawnSync } from "node:child_process";
+import {
+  chmodSync,
+  copyFileSync,
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const skill = dirname(fileURLToPath(import.meta.url));
+const COPY = "http://127.0.1.2:3105";
+
+const scratch = () => {
+  const home = mkdtempSync(join(tmpdir(), "box-main-run-helpers-"));
+  const state = join(home, ".local/state/mend-main-run");
+  mkdirSync(join(state, "lanes/b"), { recursive: true });
+  writeFileSync(join(state, "lanes/b/web"), `${COPY}\n`);
+  const bin = join(state, "cli/node_modules/.bin");
+  const cli = join(state, "cli/node_modules/@sealant/mend/dist");
+  mkdirSync(bin, { recursive: true });
+  mkdirSync(cli, { recursive: true });
+  copyFileSync(join(skill, "mend-guard.sh"), join(bin, "mend"));
+  chmodSync(join(bin, "mend"), 0o755);
+  writeFileSync(
+    join(cli, "main.js"),
+    "process.stdout.write(JSON.stringify({ args: process.argv.slice(2), url: process.env.MEND_URL ?? null }));\n",
+  );
+  const kit = join(home, ".local/share/mend-boat-check/cli");
+  mkdirSync(kit, { recursive: true });
+  return {
+    home,
+    state,
+    mend: join(bin, "mend"),
+    kit,
+    done: () => rmSync(home, { recursive: true, force: true }),
+  };
+};
+
+const guard = (box, args, env) =>
+  spawnSync(box.mend, args, {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: box.home, ...env },
+  });
+
+test("the guard refuses tonight's bare call: no MEND_URL, the shell's own config", () => {
+  const box = scratch();
+  try {
+    for (const env of [{}, { XDG_CONFIG_HOME: join(box.home, ".config") }]) {
+      const run = guard(box, ["--version"], env);
+      assert.equal(run.status, 3, run.stderr);
+      assert.equal(run.stdout, "", "the CLI never started");
+      assert.match(run.stderr, /refused/);
+    }
+    assert.match(readFileSync(join(box.state, "mend-refused.log"), "utf8"), /mend --version …/);
+  } finally {
+    box.done();
+  }
+});
+
+test("the guard runs the CLI for a lane wrapper's call and refuses any other server", () => {
+  const box = scratch();
+  try {
+    const ok = guard(box, ["projects"], {
+      XDG_CONFIG_HOME: box.kit,
+      MEND_URL: COPY,
+    });
+    assert.equal(ok.status, 0, ok.stderr);
+    assert.deepEqual(JSON.parse(ok.stdout), { args: ["projects"], url: COPY });
+
+    const owner = guard(box, ["projects"], {
+      XDG_CONFIG_HOME: box.kit,
+      MEND_URL: "https://mend.yiannisp.dev",
+    });
+    assert.equal(owner.status, 3);
+    assert.equal(owner.stdout, "");
+
+    const escape = guard(box, ["projects"], {
+      XDG_CONFIG_HOME: join(box.state, "runs/../../../../.config"),
+      MEND_URL: COPY,
+    });
+    assert.equal(escape.status, 3, "a path out of the run's state is not its config");
+
+    const ownConfig = guard(box, ["projects"], {
+      XDG_CONFIG_HOME: join(box.state, "runs/main-x/flow/no-login"),
+      MEND_URL: COPY,
+    });
+    assert.equal(ownConfig.status, 0, "a flow's own config under runs/ is kept");
+  } finally {
+    box.done();
+  }
+});
+
+test("the guard lets a login recipe sign a fresh config in at a copy, and nowhere else", () => {
+  const box = scratch();
+  try {
+    const fresh = join(box.state, "private/setup-revisit-cli-x");
+    const login = guard(box, ["login", "--url", COPY, "--no-open"], {
+      XDG_CONFIG_HOME: fresh,
+    });
+    assert.equal(login.status, 0, login.stderr);
+    for (const [args, env] of [
+      [["login", "--url", "https://mend.yiannisp.dev", "--no-open"], { XDG_CONFIG_HOME: fresh }],
+      [["login", `--url=${COPY}`], { XDG_CONFIG_HOME: box.kit }],
+      [["projects"], { XDG_CONFIG_HOME: fresh }],
+    ]) {
+      assert.equal(guard(box, args, env).status, 3, args.join(" "));
+    }
+  } finally {
+    box.done();
+  }
+});
+
+test("the guard refuses everything before names.sh wrote a copy's address", () => {
+  const box = scratch();
+  try {
+    rmSync(join(box.state, "lanes"), { recursive: true });
+    assert.equal(guard(box, ["projects"], { XDG_CONFIG_HOME: box.kit, MEND_URL: COPY }).status, 3);
+  } finally {
+    box.done();
+  }
+});
+
+const cliLog = (box, args, env = {}) =>
+  spawnSync(process.execPath, [join(skill, "cli-log.mjs"), ...args], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: box.home, ...env },
+  });
+
+test("cli-log.mjs keeps a command in the flow's cli.log, and refuses a dir outside runs/", () => {
+  const box = scratch();
+  try {
+    const flow = join(box.state, "runs/main-x/organization.read-invite");
+    const run = cliLog(box, [
+      flow,
+      "--",
+      "sh",
+      "-c",
+      "echo http://c/join#s3cret; echo oops >&2; exit 4",
+    ]);
+    assert.equal(run.status, 4);
+    const log = readFileSync(join(flow, "cli.log"), "utf8");
+    assert.match(log, /join#\[redacted\]/);
+    assert.doesNotMatch(log, /s3cret/);
+    assert.match(log, /stderr:\noops/);
+    assert.match(log, /exit 4/);
+
+    for (const dir of ["organization.read-invite", join(box.state, "runs/../x"), "/tmp/x"]) {
+      const refused = cliLog(box, [dir, "--", "true"]);
+      assert.equal(refused.status, 2, dir);
+    }
+    assert.equal(
+      existsSync("organization.read-invite"),
+      false,
+      "nothing lands in the caller's directory",
+    );
+  } finally {
+    box.done();
+  }
+});
+
+test("cli-log.mjs --step runs a batch step with the lane's mend, and refuses mend connect", () => {
+  const box = scratch();
+  try {
+    const path = join(box.state, "lanes/b/path");
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "mend"), '#!/usr/bin/env bash\necho "lane mend $*"\n');
+    chmodSync(join(path, "mend"), 0o755);
+    const batch = join(box.home, "batch.json");
+    writeFileSync(
+      batch,
+      JSON.stringify([
+        {
+          name: "01-codex-login",
+          run: ["sh", "-c", "printf x | mend connect codex --from-stdin"],
+        },
+        { name: "02-models", run: ["mend", "models", "--json"] },
+        {
+          name: "03-sh",
+          run: ["sh", "-c", "mend run --project verify-fixture -- true"],
+        },
+      ]),
+    );
+    const flow = join(box.state, "runs/main-x/adopt-project.new-web-projects");
+    const connect = cliLog(box, [flow, "--step", batch, "01-codex-login", "--lane", "b"]);
+    assert.equal(connect.status, 3);
+    assert.match(connect.stdout, /skipped 01-codex-login: it replaces the copy's agent login/);
+    assert.equal(
+      cliLog(box, [flow, "--step", batch, "01-codex-login", "--lane", "b", "--with-connect"])
+        .status,
+      0,
+    );
+    assert.match(
+      cliLog(box, [flow, "--step", batch, "02-models", "--lane", "b"]).stdout,
+      /lane mend models --json/,
+    );
+    assert.match(
+      cliLog(box, [flow, "--step", batch, "03-sh", "--lane", "b"]).stdout,
+      /lane mend run --project/,
+    );
+  } finally {
+    box.done();
+  }
+});
+
+const detach = (box, args) =>
+  spawnSync("bash", [join(skill, "detach.sh"), ...args], {
+    encoding: "utf8",
+    env: { PATH: process.env.PATH, HOME: box.home },
+  });
+
+test("detach.sh: a command outlives a SIGTERM to its caller's process group (exit 143)", async () => {
+  const box = scratch();
+  try {
+    const flow = join(box.state, "runs/main-x/adopt-project.new-web-projects");
+    // The caller is a process group of its own, as a subagent's command session is; it starts the
+    // command, then the whole group gets SIGTERM, as Codex sent on 9 Dec.
+    const caller = spawn(
+      "bash",
+      [
+        "-c",
+        `bash ${join(skill, "detach.sh")} start ${flow} recipe -- sh -c 'sleep 2; echo done; exit 7'; sleep 30`,
+      ],
+      {
+        detached: true,
+        stdio: "ignore",
+        env: { PATH: process.env.PATH, HOME: box.home },
+      },
+    );
+    const closed = new Promise((resolve) => caller.on("close", (code, signal) => resolve(signal)));
+    for (let i = 0; i < 50 && !existsSync(join(flow, "recipe.pid")); i += 1) {
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    process.kill(-caller.pid, "SIGTERM");
+    assert.equal(await closed, "SIGTERM");
+    const waited = detach(box, ["wait", flow, "recipe", "20"]);
+    assert.equal(waited.status, 7, waited.stdout + waited.stderr);
+    assert.match(waited.stdout, /done\nended recipe · exit 7/);
+    assert.match(
+      readFileSync(join(flow, "cli.log"), "utf8"),
+      /detached as recipe[\s\S]*recipe \(pid \d+\) exit 7/,
+    );
+  } finally {
+    box.done();
+  }
+});
+
+test("detach.sh: wait says running and exits 75 before the end; stop ends the whole session", () => {
+  const box = scratch();
+  try {
+    const flow = join(box.state, "runs/main-x/bb-plugin.real-bb");
+    assert.equal(
+      detach(box, ["start", flow, "bb", "--", "sh", "-c", "sleep 60 & sleep 60"]).status,
+      0,
+    );
+    const running = detach(box, ["wait", flow, "bb", "1"]);
+    assert.equal(running.status, 75);
+    assert.match(running.stdout, /running bb · \d+ s so far/);
+    assert.equal(
+      detach(box, ["start", flow, "bb", "--", "true"]).status,
+      2,
+      "one command per name at a time",
+    );
+    assert.equal(detach(box, ["stop", flow, "bb"]).status, 0);
+    const after = detach(box, ["wait", flow, "bb", "5"]);
+    assert.notEqual(after.status, 75);
+    assert.equal(detach(box, ["start", "relative/dir", "x", "--", "true"]).status, 2);
+  } finally {
+    box.done();
+  }
+});

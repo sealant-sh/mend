@@ -132,7 +132,8 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
    `provider-accounts.read`, `models.list-picker`
 3. `start-session.boat-turn`, `review-change.web-review`, `now-and-sessions.web-now`,
    `attach-resume.boat-stop-resume`, `send-review-back.deliver`, `start-session.go-back`, then
-   `attach-resume.message-resumes` last: it resumes boat-stop-resume's session and stops it again
+   `attach-resume.message-resumes` last: it stops boat-stop-resume's session first (deliver's review
+   resumes it and leaves it Replied), resumes it by a message and stops it again
 4. `start-session.boat-run`, `tui.dashboard`, `start-session.composer`, `start-session.web-write`,
    `start-session.restart-idle-conversation`, `start-session.web-answer`,
    `review-change.web-comments`, `land-change.panel-read`, `pull-change.boat-run`,
@@ -144,7 +145,10 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
    `services.cli-run`, `capture-and-save.live-stop`
 7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`,
    `bb-plugin.real-bb`, `pi-extension.chat`, `now-and-sessions.inbox-settle`,
-   `now-and-sessions.cli-lists`
+   `now-and-sessions.cli-lists`. The four ACP flows each hand off a fresh clone of `<p>`, whose
+   branch is `master`, so every handoff makes a worktree `master-<n>` in `<p>`, in lane A's saved
+   data. Each flow's Restore removes the ones it made; until 9 Dec none did, and `master-18` to
+   `master-30` piled up (SLNT-1677). Wind-down removes any a Restore missed (SKILL.md, step 6).
 8. Reads of a person's and a project's setup, in any order: `sign-in.fresh-browser`,
    `pairing-devices.mint-read`, `git-access.read`, `workspace-ssh.status`, `dotfiles.read`,
    `secret-files.cli-roundtrip`, `git-author.roundtrip`, `skills.read`,
@@ -1063,15 +1067,16 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   `"Server preview (read-only) · capture <n>"` with `Refresh preview` and `Stop server preview`, and
   in place of the app
   `Previews need a preview domain or tailnet setup on this Mend server to open in a browser.`; after
-  a new capture it advances to `"Server preview (read-only) · capture <n+1>"` without dropping
-  service; `Stop server preview` removes the bar and returns to the stopped empty state; a worktree
-  with no saved capture refuses inline under the button and leaves no server preview running. Not
-  seen on a check VM copy: the app served in the preview, and a second shared-project member opening
-  it without workspace lending. A copy has no preview domain or tailnet
-  (`mend server setup --preview-domain` needs the edge, an https Mend URL and a wildcard
-  certificate), so nothing opens in a browser and the member has nothing to open (SLNT-1645). A
-  local stack with a preview domain shows both. Judge the flow on the rest; their absence is not a
-  failure.
+  the new capture it advances to a later capture, `"Server preview (read-only) · capture <m>"` with
+  `<m>` above `<n>`, without dropping service (one `mend run` can save several captures: the bar
+  went from 6 to 11 on 9 Dec, so any number above `<n>` is the new one); `Stop server preview`
+  removes the bar and returns to the stopped empty state; a worktree with no saved capture refuses
+  inline under the button and leaves no server preview running. Not seen on a check VM copy: the app
+  served in the preview, and a second shared-project member opening it without workspace lending. A
+  copy has no preview domain or tailnet (`mend server setup --preview-domain` needs the edge, an
+  https Mend URL and a wildcard certificate), so nothing opens in a browser and the member has
+  nothing to open (SLNT-1645). A local stack with a preview domain shows both. Judge the flow on the
+  rest; their absence is not a failure.
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/workspace/views/preview-view.tsx`,
@@ -2831,16 +2836,18 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 ### attach-resume.message-resumes
 
 - **Map:** attach-resume.md `resume-web`; start-session.md `session-page`
-- **Needs:** real turn (codex); web; `attach-resume.boat-stop-resume` (its session, stopped again at
-  its end)
-- **Do:** Open that session's page `/sessions/<id>`; its composer reads
-  `Sending resumes the session.`. Send `Reply with the single word resumed and change nothing.` from
-  the composer (`Message Codex`), note how long the message takes to show a line under it, and wait
-  for the turn with `M wait <id> --turn --timeout 10m`. Then `M stop <id8>` and, once it reads
-  stopped, reload the page and attach a small PNG of a solid red square with the composer's Attach
-  (make one with any tool), noting how long until the composer holds the image's path. Send, after
-  that path, `What colour is this image? Reply with one word and change nothing.`, wait for the turn
-  the same way, then `M stop <id8>`, leaving the session as the flows after it read it.
+- **Needs:** real turn (codex); web; `attach-resume.boat-stop-resume` (its session)
+- **Do:** First stop that session: `send-review-back.deliver`, before this flow in group 3, sends
+  its review to the same session, which resumes it and leaves it Replied (9 Dec: the text half then
+  had nothing stopped to resume). `M stop <id8>` prints `✓ stopped · codex · <id8> · …`. Then open
+  that session's page `/sessions/<id>`; its composer reads `Sending resumes the session.`. Send
+  `Reply with the single word resumed and change nothing.` from the composer (`Message Codex`), note
+  how long the message takes to show a line under it, and wait for the turn with
+  `M wait <id> --turn --timeout 10m`. Then `M stop <id8>` and, once it reads stopped, reload the
+  page and attach a small PNG of a solid red square with the composer's Attach (make one with any
+  tool), noting how long until the composer holds the image's path. Send, after that path,
+  `What colour is this image? Reply with one word and change nothing.`, wait for the turn the same
+  way, then `M stop <id8>`, leaving the session as the flows after it read it.
 - **See:** the message shows at once and, within seconds and before the workspace is up, the line
   under it reads `Waits for Codex to start.` while the session reads Starting; the session runs
   again, Codex answers `resumed`, the message shows once with nothing under it, and the tab reads
@@ -3178,16 +3185,20 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   `acp-cancel`, `acp-load`, `acp-list`, `acp-exit`, `acp-status`, `acp-stopped-start`; live-copy.md
   `live-copy-acp-folder`, `live-copy-kept`, `live-copy-catch-up`
 - **Needs:** real turn (codex); CLI; a fresh `git clone` of `<p>`'s origin in `<scratch>/acp`
-- **Do:**
+- **Do:** First keep `M worktrees --project <p> --json` in `$E/acp.chat/worktrees-before.json`. Then
   `node .agents/skills/verify/scripts/acp-client.mjs --cwd <scratch>/acp --out $E/acp.chat --mend "M" --project <p>`.
-  Record the session `observations.json` names in the ledger as `session`. Then
+  Write the session `observations.json` names in `result.txt` as `session = <id>`. Then
   `M sessions --project <p>`, and `M acp status <local id> --json` with the local id
   `observations.json` names. Then bb's Stop of a first prompt, three runs in the same clone:
   `... acp-client.mjs --cwd <scratch>/acp --out $E/acp.stop-500 --mend "M" --project <p> --stop-at 500`,
   again with `--stop-at 2000`, with `--stop-on-upload <M's XDG_STATE_HOME>` (the stop lands as the
   upload starts), with that and `--change-folder`, with that and `--sigterm-on-upload`, and with
   `--stop-at 2000 --resume`. Restore: `M stop <id8>` for every session the runs added that is not
-  settled.
+  settled; then remove each worktree of `<p>` that `M worktrees --project <p> --json` lists now and
+  `worktrees-before.json` did not (the handoffs', named after the clone's branch: `master-<n>`) with
+  `M worktrees rm <name> --force --project <p>`, one command each (a refusal that names a save under
+  way lasts until the save ends: run it again then), and read back that the listing has none of
+  them.
 - **See:** every line `seen`, none `NOT SEEN`, exit `0`: `Starting the Mend session` closed
   `completed`; an `edit` tool call with a location under `<scratch>/acp`; an `execute` tool call; at
   least one `session/request_permission` answered; the first prompt `end_turn`; the cancelled prompt
@@ -3220,14 +3231,20 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   `integrations/paseo/paseo-plugin.json` requires) from npm in `<scratch>`, run as paseo.md "Driving
   it with verify" says, with `M` first on its PATH; a fresh `git clone` of `<p>`'s origin in
   `<scratch>/paseo`
-- **Do:** `paseo plugin add <checkout>/integrations/paseo` and allow it in the web UI. In Settings →
-  Plugins → Mend set Agent to Codex, then open the model picker (no reload). Start a Mend agent in
-  `<scratch>/paseo` with the prompt "Create PASEO.md with one line, then run `ls`", and open its
-  panel from the `Mend` pill. Paseo 0.19.3 makes an agent only with its first prompt (New agent is a
-  draft with Send disabled until it has words, and `paseo run` needs a prompt), so the panel has no
-  `No session yet` state to read before it (SLNT-1641). While the turn runs and after it ends, read
-  the panel; then point the daemon's `mend` at an empty login and read it again. Restore:
-  `M stop <id8>`, `paseo plugin remove mend`, stop the daemon.
+- **Do:** First keep `M worktrees --project <p> --json` in
+  `$E/acp.paseo-panel/worktrees-before.json`. Then `paseo plugin add <checkout>/integrations/paseo`
+  and allow it in the web UI. In Settings → Plugins → Mend set Agent to Codex, then open the model
+  picker (no reload). Start a Mend agent in `<scratch>/paseo` with the prompt "Create PASEO.md with
+  one line, then run `ls`", and open its panel from the `Mend` pill. Paseo 0.19.3 makes an agent
+  only with its first prompt (New agent is a draft with Send disabled until it has words, and
+  `paseo run` needs a prompt), so the panel has no `No session yet` state to read before it
+  (SLNT-1641). While the turn runs and after it ends, read the panel; then point the daemon's `mend`
+  at an empty login and read it again. Restore: `M stop <id8>`, `paseo plugin remove mend`, stop the
+  daemon; then remove each worktree of `<p>` that `M worktrees --project <p> --json` lists now and
+  `worktrees-before.json` did not (the handoffs', named after the clone's branch: `master-<n>`) with
+  `M worktrees rm <name> --force --project <p>`, one command each (a refusal that names a save under
+  way lasts until the save ends: run it again then), and read back that the listing has none of
+  them.
 - **See:** Mend in the provider list, labelled `Mend` with its mark; Agent offering Claude, Codex
   and Antigravity only, and after Codex the picker listing Codex's models; the composer's chips
   `Default model` and `Default thinking`, and Ask before acting with `Off` / `On`; while the turn
@@ -3248,10 +3265,12 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   system-wide; a fresh `git clone` of `<p>`'s origin in `<scratch>/bb`; a `mend` wrapper first on
   bb's PATH (`<scratch>/home/.zshenv`) running `M`; headless Chromium on a scratch profile driving
   bb's web UI over CDP
-- **Do:** Start bb's server and Chromium each in a session of its own, so the command that started
-  them can end: `setsid nohup <command> >$E/bb-plugin.real-bb/<name>.log 2>&1 &`, with the PID in
-  `$E/bb-plugin.real-bb/<name>.pid`. On 8 Dec Sol ran bb in its command session, which ended about
-  ten minutes in and took bb with it (exit 143) before the first approval. Then
+- **Do:** First keep `M worktrees --project <p> --json` in
+  `$E/bb-plugin.real-bb/worktrees-before.json`. Start bb's server and Chromium each in a session of
+  its own, so the command that started them can end:
+  `.agents/skills/box-main-run/detach.sh start $E/bb-plugin.real-bb <name> -- <command>`. On 8 Dec
+  Sol ran bb in its command session, which ended about ten minutes in and took bb with it (exit 143)
+  before the first approval. Then
   `bb plugin install git:https://github.com/sealant-sh/mend.git@<run sha> --subdirectory integrations/bb --yes`,
   then `bb plugin config mend set harness codex`. In bb, add `<scratch>/bb` as a project, pick
   **Mend** in the model picker, pick **Accept Edits**, and send: "Use your apply_patch tool, not the
@@ -3265,9 +3284,14 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   shows the switch reached Codex, since under Accept Edits the same command asks. Open the side
   panel's Mend tab and time it to the page. In the frame, click the Preview tab, then the Change
   tab. Reload the frame (over CDP, the embed frame's `location.reload()`) more than a minute after
-  it opened. Click the bar's **Open in Mend** and catch the new tab's URL. Record the session
-  (`M acp sessions --json`, the newest row with `client` `bb`) in the ledger as `session`. Restore:
-  `M stop <id8>`; stop bb and Chromium by PID and remove the scratch folder.
+  it opened. Click the bar's **Open in Mend** and catch the new tab's URL. Write the session
+  (`M acp sessions --json`, the newest row with `client` `bb`) in `result.txt` as `session = <id>`.
+  Restore: `M stop <id8>`; stop bb and Chromium (`detach.sh stop $E/bb-plugin.real-bb <name>` for
+  each) and remove the scratch folder; then remove each worktree of `<p>` that
+  `M worktrees --project <p> --json` lists now and `worktrees-before.json` did not (the handoffs',
+  named after the clone's branch: `master-<n>`) with `M worktrees rm <name> --force --project <p>`,
+  one command each (a refusal that names a save under way lasts until the save ends: run it again
+  then), and read back that the listing has none of them.
 - **See:** bb's agent list and picker show **Mend** with the Mend mark and Codex models, and no Ask
   before acting option; the first turn shows `Starting the Mend session`, an edit of `bb-proof.txt`
   whose diff is `+hello from bb`, and an **Approval needed** prompt for `rm -f approval-check.txt`;
@@ -3332,13 +3356,18 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   `pi-commands`, `pi-troubles`
 - **Needs:** real turn (codex); CLI; `pi` (1.5.2 or later) on the run's machine; a fresh `git clone`
   of `<p>`'s origin in `<scratch>/pi`
-- **Do:**
+- **Do:** First keep `M worktrees --project <p> --json` in
+  `$E/pi-extension.chat/worktrees-before.json`. Then
   `node .agents/skills/verify/scripts/pi-client.mjs --cwd <scratch>/pi --out $E/pi-extension.chat --mend "M" --with codex`.
   pi runs with its `HOME` and agent folder under `$E/pi-extension.chat/pi-home`, never the run
-  machine's own. Record the session `observations.json` names in the ledger as `session`. Restore:
-  `M stop <id8>` for that session and for any new pi session the `tree` and `stop-at-start` steps
-  made (`M acp sessions --json`, client `pi`), then `git -C <scratch>/pi branch -D` the `mend/…`
-  branch `/mend pull` made.
+  machine's own. Write the session `observations.json` names in `result.txt` as `session = <id>`.
+  Restore: `M stop <id8>` for that session and for any new pi session the `tree` and `stop-at-start`
+  steps made (`M acp sessions --json`, client `pi`), then `git -C <scratch>/pi branch -D` the
+  `mend/…` branch `/mend pull` made; then remove each worktree of `<p>` that
+  `M worktrees --project <p> --json` lists now and `worktrees-before.json` did not (the handoffs',
+  named after the clone's branch: `master-<n>`) with `M worktrees rm <name> --force --project <p>`,
+  one command each (a refusal that names a save under way lasts until the save ends: run it again
+  then), and read back that the listing has none of them.
 - **See:** every line `seen`, none `NOT SEEN`, exit `0`: the approved turn with at least one
   approval asked, a `mend_edit` or `mend_write` box not in error and a `mend_bash` box whose output
   holds `written from pi`, every assistant message from provider `mend`, and no `pi-proof.txt` in
