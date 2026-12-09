@@ -4,6 +4,7 @@ import * as fs from "node:fs";
 import * as net from "node:net";
 import * as os from "node:os";
 import * as path from "node:path";
+import { gunzipSync } from "node:zlib";
 
 import {
   DopplerRepo,
@@ -1466,6 +1467,55 @@ export const pickedUpWrites = new WeakMap<
   ReadonlyArray<string>,
   ReadonlyArray<{ readonly path: string; readonly base64: string }>
 >();
+
+const gunzipped = (text: string) => gunzipSync(Buffer.from(text, "base64"));
+
+/**
+ * What the batched write execs put where: absolute workspace path → contents. Reads the writer's
+ * operations (`workspace-files.ts`): `w` writes, `s`/`a` stage, `f` writes what was staged.
+ */
+export const writtenFiles = (
+  execCalls: ReadonlyArray<ReadonlyArray<string>>,
+): Map<string, Buffer> => {
+  const files = new Map<string, Buffer>();
+  const staged = new Map<string, string>();
+  for (const argv of execCalls) {
+    if (argv[3] !== "mend-write") continue;
+    const picked = pickedUpWrites.get(argv);
+    if (picked !== undefined) {
+      for (const file of picked) files.set(file.path, Buffer.from(file.base64, "base64"));
+      continue;
+    }
+    const ops = argv.slice(4);
+    let index = 0;
+    const list = () => {
+      const count = Number(ops[index++]);
+      const out = ops.slice(index, index + count);
+      index += count;
+      return out;
+    };
+    while (index < ops.length) {
+      const op = ops[index++];
+      if (op === "w") {
+        const paths = list();
+        const bytes = gunzipped(list().join(""));
+        for (const target of paths) files.set(target, bytes);
+      } else if (op === "s" || op === "a") {
+        const staging = ops[index++] ?? "";
+        const text = list().join("");
+        staged.set(staging, (op === "a" ? (staged.get(staging) ?? "") : "") + text);
+      } else if (op === "f") {
+        const staging = ops[index++] ?? "";
+        const paths = list();
+        const bytes = gunzipped(staged.get(staging) ?? "");
+        for (const target of paths) files.set(target, bytes);
+      } else {
+        throw new Error(`unknown write operation ${op ?? ""}`);
+      }
+    }
+  }
+  return files;
+};
 
 /** Whether an exec is one that redeems a pickup ticket (`pickup-tickets.ts`), its ticket at `argv[4]`. */
 export const isPickupExec = (argv: ReadonlyArray<string>): boolean =>

@@ -557,7 +557,14 @@
 # longer counts a conversation launch a Stop cancelled (`stoppedDuringLaunch`), an in-memory read
 # that writes nothing. No action changes. Full tlx run at 3b3a197626: every row as expected
 # (`code` 129,386,795 states, 227 s on four workers).
-sync 3b3a19762611e11a8758646b1cea3fb49049cc03
+# e60a865ddb is the SLNT-1669 branch on main at cd493b4531. Its one covered hunk is in
+# `launches/hand-over.ts`: the protocol hooks' `beforeDispatch` places the images Mend kept for the
+# session while its workspace was being made (`PastedImages.placeKept`, a new service outside the
+# covered files) into the live workspace before the agent is sent any turn. It writes files through
+# exec and moves files under the session's state directory on this machine; it touches no hot-pool
+# row, claim, retire, drain, discard, Stop order or session-process row, so no action changes. Full
+# tlx run at e60a865ddb: every row as expected (`code` 129,386,795 states, 271 s on four workers).
+sync e60a865ddb8e143fbec9dc5c9f233857dfa646d2
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

@@ -67,12 +67,7 @@ import {
   ConversationRequestsRepo,
   type EventPublisher,
 } from "@mend/db";
-import {
-  type SessionId,
-  SealantWorkspaceId,
-  type AgentTurnId,
-  type AgentRequestId,
-} from "@mend/domain";
+import { type SessionId, type AgentTurnId, type AgentRequestId } from "@mend/domain";
 import {
   type Session,
   type TurnSelection,
@@ -104,22 +99,13 @@ import type {
   DotfilesStore,
   SecretCipher,
 } from "@mend/store";
-import { harnessHomePathOf } from "@mend/store";
 import { Effect, Context, Layer, type Scope } from "effect";
 
 import type { AccessPolicyStore } from "../access-policy.ts";
 import type { CaptureRuntime, CaptureDrainPolicy } from "../capture-runtime.ts";
 import type { DotfilesCloner } from "../dotfiles.ts";
 import { HarnessLayoutConfig } from "../harness-layout-steps.ts";
-import { HARNESS_HOME_MOUNT_PATH } from "../harness-state.ts";
-import {
-  storePastedImage as storePastedImageOnHost,
-  checkPastedImage,
-  workspacePasteNonce,
-  pastedImagePlacement,
-  PastedImageError,
-} from "../pasted-images.ts";
-import { personPlacesOf } from "../person-deliveries.ts";
+import { type PastedImageError } from "../pasted-images.ts";
 import { ProtocolHost } from "../protocol-host.ts";
 import { ProtocolHostNotLiveError, type TurnSteerError } from "../protocol-host/shared.ts";
 import { ProtocolTurns } from "../protocol-host/turns.ts";
@@ -129,17 +115,15 @@ import type { ResourceStatusReads } from "../resources/status-reads.ts";
 import type { ServiceHost } from "../service-host.ts";
 import type { SessionRepository } from "../session-repository.ts";
 import type { WorktreeReads } from "../worktree-reads.ts";
-import { ExecutorIdentity } from "./capture/executor-identity.ts";
 import { ConversationWaits } from "./conversation-state/conversation-waits.ts";
+import { PastedImages } from "./conversation-state/pasted-images.ts";
 import { SteeringRefusals } from "./conversation-state/steering-refusals.ts";
 import { TurnBoundaries } from "./conversation-state/turn-boundaries.ts";
 import { SteererLogin, SessionTurnRefusedError, type SessionNotLiveError } from "./errors.ts";
-import { type PersonExec } from "./executors.ts";
 import { ExecutorLayouts } from "./executors/layouts.ts";
 import { agentLaunch, type LaunchPlan } from "./launches/launch-plan.ts";
 import { memoizedLayer } from "./memoized-layer.ts";
 import { SessionPrincipals } from "./principals.ts";
-import { WorkspaceFiles } from "./provisioning/workspace-files.ts";
 import { LaunchRefusedError, type LaunchStepFailedError } from "./refusals.ts";
 import { SessionScopeRegistry } from "./session-scope-registry.ts";
 
@@ -258,9 +242,8 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ProtocolTurns
     | HarnessLayoutConfig
     | SessionPrincipals
-    | ExecutorIdentity
     | ExecutorLayouts
-    | WorkspaceFiles
+    | PastedImages
     | SteeringRefusals
     | TurnBoundaries
     | ConversationWaits
@@ -269,7 +252,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ConversationDispatchRepo
     | ConversationRequestsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
     | SessionProcessesRepo
   > = Effect.gen(function* () {
     const conversationTurns = yield* ConversationTurnsRepo;
@@ -279,78 +261,14 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     const protocolTurns = yield* ProtocolTurns;
     const sessions = yield* SessionsRepo;
     const processes = yield* SessionProcessesRepo;
-    const projects = yield* ProjectsRepo;
     const harnessLayoutConfig = yield* HarnessLayoutConfig;
     const { capture, owned } = yield* SessionPrincipals;
-    const { executorLaunchIdOf } = yield* ExecutorIdentity;
     const { layoutSteps, requireReplacementSender, retirementRefusalFor, turnsBeingQueued } =
       yield* ExecutorLayouts;
-    const { workspaceForSupportingProcess, writeWorkspaceFiles } = yield* WorkspaceFiles;
+    const pastedImages = yield* PastedImages;
     const { steeringRefusalOf } = yield* SteeringRefusals;
     const { forkSelectionFor } = yield* TurnBoundaries;
     const { conversationWaits, namesFor } = yield* ConversationWaits;
-
-    const storePastedImage = Effect.fnUntraced(function* (
-      sessionId: SessionId,
-      bytes: Uint8Array,
-      sender: string,
-    ) {
-      const session = yield* sessions.byId(sessionId);
-      if (capture === null) {
-        const project = yield* projects.byId(session.projectId);
-        const stored = yield* storePastedImageOnHost(
-          harnessHomePathOf(project.storePath, session.id),
-          bytes,
-        );
-        return { path: stored.path, mediaType: stored.mediaType, bytes: stored.bytes };
-      }
-      const checked = yield* checkPastedImage(bytes, { nonce: workspacePasteNonce() });
-      const workspace = yield* workspaceForSupportingProcess(session);
-      // A person executor (docs/adr/0016): the write runs as the sender, their user and home
-      // ensured first, with a Mend token of this write's own that redeems its pickup and nothing
-      // else, revoked when the write ends on any path and lapsing on its own soon after (mend#615
-      // reviews 2 and 3). Root writes nothing of theirs. Null: a shared executor, where it runs as
-      // root, as before.
-      const placement = yield* Effect.scoped(
-        Effect.gen(function* () {
-          const home = yield* layoutSteps.homeForWrite({
-            workspace,
-            launchId: yield* executorLaunchIdOf(session, SealantWorkspaceId.make(workspace.id)),
-            accountId: sender,
-            sessionId: session.id,
-            worktreeId: session.worktreeId,
-          });
-          const as: PersonExec | undefined =
-            home === null
-              ? undefined
-              : {
-                  person: home.identity,
-                  user: home.user,
-                  sessionId: session.id,
-                  places: personPlacesOf(HARNESS_HOME_MOUNT_PATH, home.identity),
-                  tokenFile: home.tokenFile,
-                };
-          const placed = pastedImagePlacement(checked.name, as === undefined ? null : sender);
-          yield* writeWorkspaceFiles(
-            session,
-            workspace,
-            [{ path: placed.path, bytes, within: placed.within }],
-            "workspace-files",
-            as,
-          ).pipe(
-            Effect.mapError(
-              (error) =>
-                new PastedImageError({
-                  reason: "write-failed",
-                  message: `Could not place the image in the workspace: ${error.message}`,
-                }),
-            ),
-          );
-          return placed;
-        }),
-      );
-      return { path: placement.path, mediaType: checked.mediaType, bytes: bytes.byteLength };
-    });
 
     const submitTurnChecked = Effect.fn("SessionEngine.submitTurnChecked")(function* (
       session: Session,
@@ -580,7 +498,7 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
       endBackgroundWork,
       cancelSteeredTurns,
       cancelQueuedTurnsBy,
-      storePastedImage,
+      storePastedImage: pastedImages.store,
       queueingTurn,
     });
   });
@@ -591,9 +509,8 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ProtocolTurns
     | HarnessLayoutConfig
     | SessionPrincipals
-    | ExecutorIdentity
     | ExecutorLayouts
-    | WorkspaceFiles
+    | PastedImages
     | SteeringRefusals
     | TurnBoundaries
     | ConversationWaits
@@ -601,7 +518,6 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
     | ConversationDispatchRepo
     | ConversationRequestsRepo
     | ConversationTurnsRepo
-    | ProjectsRepo
     | SessionProcessesRepo
   > = Layer.effect(this, this.make);
   static readonly layer: Layer.Layer<
@@ -694,9 +610,8 @@ export class Conversations extends Context.Service<Conversations, ConversationsS
       Layer.provide(
         Layer.mergeAll(
           SessionPrincipals.layer,
-          WorkspaceFiles.layer,
+          PastedImages.layer,
           ExecutorLayouts.layer,
-          ExecutorIdentity.layer,
           SteeringRefusals.layer,
           TurnBoundaries.layer,
           ConversationWaits.layer,

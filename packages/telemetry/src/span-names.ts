@@ -412,6 +412,10 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionEngine.writeWorkspaceFiles": ["mend.workspace.write_files", "write files into workspace"],
   "SessionEngine.applyGitAuthor": ["mend.workspace.write_git_author", "write git author config"],
   "SessionEngine.appendWorkspaceNote": ["mend.workspace.write_note", "write workspace note"],
+  "SessionEngine.placeKeptPastedImages": [
+    "mend.workspace.place_kept_images",
+    "place kept pasted images",
+  ],
   // home
   "DotfilesCloner.archive": ["mend.home.archive_dotfiles", "clone and pack dotfiles"],
   "SessionEngine.deliverToPerson": ["mend.home.deliver", "deliver person home files"],
