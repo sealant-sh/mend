@@ -195,10 +195,14 @@ export default async ({ page, web, capture, note }) => {
         const status = (await detail(id)).session.status;
         return { ms: Date.now() - at, path, status };
       }
-      const failed = await visible(page.getByText(/wasn't attached|You can attach images once/))
-        .innerText()
-        .catch(() => null);
-      if (failed !== null) return { ms: Date.now() - at, path: null, status: failed };
+      // Read only when shown: a locator's read waits for its element, 30 s when none comes.
+      const refusal = visible(page.getByText(/wasn't attached|You can attach images once/));
+      if (await refusal.isVisible().catch(() => false))
+        return {
+          ms: Date.now() - at,
+          path: null,
+          status: await refusal.innerText(),
+        };
       if (Date.now() - at > ANSWER_MS * 40)
         return {
           ms: Date.now() - at,
