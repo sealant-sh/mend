@@ -224,6 +224,9 @@ async function main() {
         MEND_TEST_S3_MULTIPART_LISTING: backend === "minio" ? "exact-key" : "prefix",
         TEST_S3_ENDPOINT: endpoint,
         TEST_S3_BUCKET: bucket,
+        // The S3 cases need no screen image: keep the sessions package's prebuild off the suite's
+        // two minutes (SLNT-1674).
+        MEND_TEST_FIXTURE_PREBUILD: "0",
       };
       if (backend === "garage") {
         let node;
