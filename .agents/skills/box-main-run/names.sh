@@ -10,7 +10,10 @@
 # `pnpm verify vm up` printed for that lane's copy. Run it from the worktree's root, once the copy
 # is held and before the deploy, one lane after another. It writes, under
 # ~/.local/state/mend-main-run:
-#   cli/                 this commit's mend, installed from the tarball (shared by the lanes)
+#   cli/                 this commit's mend, installed from the tarball (shared by the lanes). Its
+#                        node_modules/.bin/mend is mend-guard.sh, which refuses (exit 3) any call
+#                        that could reach a server other than a copy's: a bare call with the
+#                        shell's own config included.
 #   private/             mode 700: account.json and account2.json (the two accounts' sign-in for
 #                        the web driver), and browser-<lane>.json and browser2-<lane>.json once the
 #                        driver saves them. Only credentials live here: the evidence scan reads
@@ -22,6 +25,7 @@
 #                        at any address of the run's data; nothing signs in and no token is read).
 #                        A caller's XDG_CONFIG_HOME under runs/ is kept (a flow's own config, such
 #                        as pi-client's signed-out step); any other is replaced by the account's.
+#   lanes/<lane>/path/mend  runs bin/M: put first on a verify batch step's PATH by cli-log.mjs --step
 #   lanes/<lane>/bin/box a command on the copy over ssh: box '<command>'
 #   lanes/<lane>/bin/web the verify skill's web driver against the copy, as the checker account
 #                        (web2: as the second account): web <out dir> <recipe> [driver flags…].
@@ -51,6 +55,10 @@ printf '%s\n' "$WEB" >"$L/web"
 printf '%s\n' "$MEND_VERIFY_BOX_SSH" >"$L/ssh"
 chmod 700 "$STATE/private"
 npm install --silent --no-audit --no-fund --prefix "$STATE/cli" "$tarball" >/dev/null
+# The install's own `mend` becomes mend-guard.sh, which runs the CLI only for a call that can reach
+# nothing but a copy (SKILL.md, Names). On 9 Dec a bare call by this path reached VM 131.
+rm -f "$STATE/cli/node_modules/.bin/mend"
+install -m 755 "$root/.agents/skills/box-main-run/mend-guard.sh" "$STATE/cli/node_modules/.bin/mend"
 
 (
   umask 077
@@ -74,6 +82,10 @@ account() {
 }
 account M "$KIT"
 account M2 "$KIT2"
+# A `mend` that is the lane's M, for cli-log.mjs --step: a verify CLI batch step runs as written with
+# this directory first on its PATH, so its own `mend …` reaches the lane's copy as the checker.
+mkdir -p "$L/path"
+printf '%s\n' "#!/usr/bin/env bash" "exec $L/bin/M \"\$@\"" >"$L/path/mend" && chmod 755 "$L/path/mend"
 write box "exec ssh -o BatchMode=yes -o ConnectTimeout=10 $MEND_VERIFY_BOX_SSH \"\$@\""
 driver() {
   printf '%s\n' "cd $root" "out=\${1:?usage: $1 <out dir> <recipe> [driver flags]}; recipe=\${2:?usage: $1 <out dir> <recipe>}; shift 2" \

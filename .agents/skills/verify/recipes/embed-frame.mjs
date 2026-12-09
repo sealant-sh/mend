@@ -572,9 +572,16 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret, 
       expect(await heardFromMend("mend:embed-expired"), "the tool heard mend:embed-expired");
       const endedFrame = page.frames().find((each) => each.url().startsWith(`${webOrigin}/embed/`));
       if (endedFrame === undefined) throw new Error("the ended frame is not in the page");
+      // Every request the ended frame sends counts but one: the browser's Sentry SDK flushing a
+      // telemetry envelope (`/api/<project>/envelope/` on the DSN's host), which a server with
+      // telemetry on (a check VM copy) makes the frame send, and which reaches no Mend server.
       const afterEnd = [];
+      const telemetry = [];
       const watchEnded = (request) => {
-        if (request.frame() === endedFrame) afterEnd.push(request.url());
+        if (request.frame() !== endedFrame) return;
+        const url = new URL(request.url());
+        const envelope = url.origin !== webOrigin && /^\/api\/\d+\/envelope\/?$/.test(url.pathname);
+        (envelope ? telemetry : afterEnd).push(request.url());
       };
       page.on("request", watchEnded);
       for (let round = 0; round < 3; round += 1) {
@@ -586,6 +593,11 @@ export default async ({ page, web, capture, captureFrame, note, registerSecret, 
         await page.waitForTimeout(1_500);
       }
       page.off("request", watchEnded);
+      if (telemetry.length > 0) {
+        note(
+          `left out of the count: ${telemetry.length} Sentry envelope(s) from the ended frame, to ${new URL(telemetry[0]).host}`,
+        );
+      }
       expect(
         afterEnd.length === 0,
         `the ended frame sent nothing on focus, reconnect or visibility (${afterEnd.length} requests)`,

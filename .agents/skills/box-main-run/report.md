@@ -68,6 +68,10 @@ Check VMs:
   `Claude refused by the provider, left so by the owner's choice (SLNT-1219)`, and nothing filed for
   it. Saved: `vm save` <UTC>, <sizes>. Next master: <version>, built <UTC>, or why not.
 - Free on lane A's `/`: <free before> → <free after>.
+- Calls the guard refused: each line of `$STATE/mend-refused.log` dated after the lock, with who
+  made it (SKILL.md, Names), or `none`. A refused call reached nothing; one that ran another way
+  (the global `mend`, or `node` on the CLI) and reached VM 130 or VM 131 is a breach of the run's
+  rules: say so in bold, with the time and what it read or changed.
 
 **Boat image identity** (SLNT-1347), read on each copy before it went, from
 `$E/boat-identity/<lane>.log`:

@@ -38,13 +38,29 @@ worktree is `<worktree path>`; run every command from there.
 - A flow whose Mode is `scripted (recipes/cli-reads.sh <id>)` runs
   `E=<evidence dir> SHA8=<the commit's first 8 characters> LANE=<lane> .agents/skills/box-main-run/recipes/cli-reads.sh <id>`,
   which writes its own `cli.log` and `result.txt`.
+- `.agents/skills/box-main-run/cli-log.mjs <evidence dir>/<flow id> -- <command> [args…]` runs one
+  command and keeps it, with its stdout, stderr and exit code, in that flow's `cli.log`. Run every
+  CLI command of a flow through it. The flow dir is always the full path.
 - A flow that names a CLI batch (`<name>.json`, in `.agents/skills/verify/recipes/`) runs its steps
-  one at a time with `~/.local/state/mend-main-run/lanes/<lane>/bin/M` in place of `mend`, and
-  **skips every step that runs `mend connect`** (named like `00-codex-login` or `02-claude-login`):
-  those put a fake login in place of your copy's real one, and every later real turn on your copy
-  then fails. Write `differs · skipped <step>: it replaces the copy's agent login` in `result.txt`.
-  The one exception is `settings.new-web-agent-logins`, whose flow replaces logins on purpose: run
-  its batch whole.
+  one at a time, each with
+  `.agents/skills/box-main-run/cli-log.mjs <evidence dir>/<flow id> --step .agents/skills/verify/recipes/<name>.json <step name> --lane <lane>`.
+  It runs the step as written, with your lane's `M` as its `mend`, and **skips every step that runs
+  `mend connect`** (named like `00-codex-login` or `02-claude-login`; it prints the `differs` line
+  and exits 3): those put a fake login in place of your copy's real one, and every later real turn
+  on your copy then fails. Write `differs · skipped <step>: it replaces the copy's agent login` in
+  `result.txt`. The one exception is `settings.new-web-agent-logins`, whose flow replaces logins on
+  purpose: run its batch whole, each step with `--with-connect` added.
+- **Start every command that can run past a minute with `detach.sh`**: a `web` or `web2` recipe,
+  `acp-client.mjs`, `pi-client.mjs`, an `M wait`, bb, Paseo, Chromium.
+  `.agents/skills/box-main-run/detach.sh start <evidence dir>/<flow id> <name> -- <command> [args…]`
+  starts it in a session of its own and returns at once; then
+  `.agents/skills/box-main-run/detach.sh wait <evidence dir>/<flow id> <name> 240` waits up to four
+  minutes, prints the end of its output, and exits with the command's own code once it ended
+  (`ended <name> · exit <code>`) or 75 while it runs (`running <name> · …`): call `wait` again until
+  it ends. Your command session can be ended under a long command, which then dies with exit 143 (9
+  Dec: the projects recipe, 8 minutes in, while it waited out the server's purge hold); a detached
+  command lives on, and a `wait` cut short is only called again. A flow past its cap is stopped with
+  `detach.sh stop <evidence dir>/<flow id> <name>`.
 - Your copy's web: `<web>`. Other lanes run other copies at the same time: use only lane `<lane>`'s
   names, and never another lane's. Where flows.md writes `<sha8>`, use
   `<the commit's first 8 characters>`; where it writes `<pg ip>`, use `<pg ip>` (Postgres's address
@@ -159,6 +175,13 @@ snapshot showed both.
   file outside `<evidence dir>`. There is one exception: a value a flow's Do line says to keep in
   `~/.local/state/mend-main-run/private/` (an invitation link), written only to the file it names
   there;
+- write a script into `<evidence dir>` other than a flow's own recipe module in
+  `<evidence dir>/<flow id>/`, or change any file there you did not write. The helpers you need are
+  the files above, in the skill: when one does not do what you need, say so in your reply and do it
+  by hand, one plain command at a time;
+- call `mend` by any name but your lane's `M` and `M2`: not the global `mend`, nor
+  `~/.local/state/mend-main-run/cli/node_modules/.bin/mend`, which refuses a call without a copy's
+  address (exit 3);
 - reach VM 131 (`mend.yiannisp.dev`) or any copy but your lane's;
 - run `mend login`, `mend logout`, or read a token or the account files' contents; print a password;
 - run any `pnpm verify box` or `pnpm verify vm` command, deploy, or touch your copy over ssh: the

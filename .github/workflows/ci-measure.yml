@@ -577,6 +577,7 @@ jobs:
           .agents/skills/verify/scripts/fixtures/claude-standin.test.mjs
           .agents/skills/verify/scripts/fixtures/claude-protocol-standin.test.mjs
           .agents/skills/box-main-run/logins.test.mjs .agents/skills/box-main-run/refresher.test.mjs
+          .agents/skills/box-main-run/helpers.test.mjs
       - name: Installed-CLI smoke from the packed tarball
         run: pnpm --filter @sealant/mend test:package
       - name: Archive per-file test timings
