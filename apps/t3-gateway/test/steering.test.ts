@@ -594,8 +594,14 @@ describe("native steering", () => {
         yield* rpc[methods.dispatchCommand](
           message("ordinary", { type: "start_immediately" }, "steer"),
         );
-        const input = inputOf(yield* rpc[methods.getThreadProjection]({ threadId }), "ordinary");
-        assert.isTrue(input?.type === "user_message" && input.inputIntent === "queued_turn");
+        // Queued behind Mend's turn: T3's Queued panel shows it, the timeline does not (SLNT-1672).
+        const queued = yield* rpc[methods.getThreadProjection]({ threadId });
+        assert.strictEqual(
+          queued.runs.find((run) => run.userMessageId === "ordinary")?.status,
+          "queued",
+        );
+        assert.isDefined(queued.messages.find((m) => m.id === "ordinary"));
+        assert.isUndefined(inputOf(queued, "ordinary"));
         mend.workbench.setTurn(turn, "completed");
         yield* eventually(() => posts(mend, "/turns").length === 1);
         assert.lengthOf(posts(mend, "/steer"), 0);
