@@ -244,6 +244,37 @@ const itemStatusOf = (status: string): OrchestrationV2TurnItemStatus => {
   }
 };
 
+/**
+ * Whether an item Mend still records in progress may really still run after its turn completed
+ * (SLNT-1671). A turn completes only once its foreground tools have answered, so any other item
+ * left in progress lost its end. These outlive a turn, and something else settles them:
+ * - a background task (`task`), whose own lifecycle the native-task projection reads;
+ * - a sub-agent launch (Claude's Agent, Task or Workflow tool; a Codex collaboration call), whose
+ *   card follows the agent;
+ * - a call made inside a sub-agent (`parentToolUseId`), settled when its agent ends
+ *   (`settleClaudeChildCommands`);
+ * - a Codex command: unified exec can return while its PTY runs on, and Codex ends the item when
+ *   the process exits, even after a later turn started.
+ */
+const canOutliveTurn = (item: MendItem, harness: string): boolean => {
+  if (item.kind === "task") return true;
+  if (at(item.data, "parentToolUseId") != null) return true;
+  const name = at(item.data, "name") ?? item.title;
+  if (name === "Agent" || name === "Task" || name === "Workflow") return true;
+  if (at(item.data, "type") === "collabAgentToolCall") return true;
+  return harness === "codex" && item.kind === "command-execution";
+};
+
+/**
+ * How an item left in progress shows once its turn completed and it cannot still run: text
+ * as said, and a call with no recorded result failed, as T3 Code's own Claude driver ends the
+ * calls still open when its turn completes.
+ */
+const settledInCompletedTurnOf = (item: MendItem): OrchestrationV2TurnItemStatus =>
+  item.kind === "assistant-message" || item.kind === "reasoning" || item.kind === "plan"
+    ? "completed"
+    : "failed";
+
 /** What a request's detail says, in a line a person can read. */
 const detailText = (detail: unknown): string | undefined => {
   if (detail === null || detail === undefined) return undefined;
@@ -770,12 +801,16 @@ const turnEntries = (
       const { item } = entry;
       const updated = utc(item.updatedAt);
       // Stop can end a turn without a final item notification. Preserve the recorded item,
-      // while showing that its interrupted attempt is no longer running after reconnect.
+      // while showing that its interrupted attempt is no longer running after reconnect. A
+      // completed turn leaves running only what can outlive it (SLNT-1671).
       const status =
-        item.status === "in-progress" &&
-        (turn.status === "interrupted" || turn.status === "cancelled" || turn.status === "failed")
-          ? turn.status
-          : itemStatusOf(item.status);
+        item.status !== "in-progress"
+          ? itemStatusOf(item.status)
+          : turn.status === "interrupted" || turn.status === "cancelled" || turn.status === "failed"
+            ? turn.status
+            : turn.status === "completed" && !canOutliveTurn(item, source.session.harness)
+              ? settledInCompletedTurnOf(item)
+              : "running";
       const settled =
         status !== "running" && item.status === "in-progress"
           ? utc(turn.endedAt ?? item.updatedAt)
@@ -868,7 +903,12 @@ const turnEntries = (
   return out;
 };
 
-/** A message in the gateway's queue: its user message, and why Mend refused it if it did. */
+/**
+ * A message in the gateway's queue: its user message, and why Mend refused it if it did. While it
+ * waits behind a running turn it is composer state, not conversation history: t3code's own server
+ * gives a queued run its message and no timeline item until the run starts, and shows it only in
+ * the Queued panel (`deriveThreadQueueWorkflowState`). An item here drew it twice (SLNT-1672).
+ */
 const pendingEntries = (
   source: ThreadSource,
   entry: ThreadSource["pending"][number],
@@ -896,6 +936,7 @@ const pendingEntries = (
     createdAt: requested,
     updatedAt: requested,
   });
+  if (entry.state === "queued") return out;
   out.items.push({
     id: userItemIdOf(runId),
     threadId,
@@ -915,8 +956,8 @@ const pendingEntries = (
     creationSource: "web",
     type: "user_message",
     messageId,
-    inputIntent:
-      entry.state === "queued" || entry.state === "cancelled" ? "queued_turn" : "turn_start",
+    // Taken back, it stays hidden as t3code hides a cancelled queued run's input.
+    inputIntent: entry.state === "cancelled" ? "queued_turn" : "turn_start",
     text: entry.text,
     ...(entry.context === undefined ? {} : { context: entry.context }),
     attachments: entry.images.map(attachmentOf),

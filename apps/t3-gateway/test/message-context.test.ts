@@ -277,8 +277,11 @@ describe("inline message context over WebSocket", () => {
             text,
             context: editedContext,
           });
+          // The Queued panel and its edit read the queued run's message (SLNT-1672).
           assert.deepInclude(
-            inputOf(yield* rpc[methods.getThreadProjection]({ threadId }), command.messageId),
+            (yield* rpc[methods.getThreadProjection]({ threadId })).messages.find(
+              (m) => m.id === command.messageId,
+            ),
             { text, context: editedContext },
           );
         }),
@@ -289,7 +292,9 @@ describe("inline message context over WebSocket", () => {
         Effect.gen(function* () {
           const { rpc } = yield* pairAndConnect(mend, "QUEUE-REOPEN");
           assert.deepInclude(
-            inputOf(yield* rpc[methods.getThreadProjection]({ threadId }), "queued-context"),
+            (yield* rpc[methods.getThreadProjection]({ threadId })).messages.find(
+              (m) => m.id === "queued-context",
+            ),
             { text, context: editedContext },
           );
           mend.workbench.setTurn(opening, "completed");

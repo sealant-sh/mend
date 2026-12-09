@@ -150,6 +150,83 @@ describe("a message whose answer has not come back (SLNT-1668)", () => {
   );
 });
 
+describe("a message queued behind a running turn (SLNT-1672)", () => {
+  it.live("shows only in T3's Queued panel until it is sent, then once in the timeline", () =>
+    Effect.gen(function* () {
+      const mend = yield* startFakeMend;
+      mend.workbench.addProject("project-1", "mend");
+      mend.workbench.addSession({
+        id: "session-1",
+        projectId: "project-1",
+        harness: "claude",
+        permissionMode: "bypass",
+      });
+      const working = mend.workbench.addTurn("session-1", "Earlier", "running");
+      yield* Effect.gen(function* () {
+        const { rpc } = yield* pairAndConnect(mend, "QUEUED-ONCE");
+        const projection = rpc[methods.getThreadProjection]({ threadId: THREAD });
+        const thread = yield* feed(rpc[methods.subscribeThread]({ threadId: THREAD }));
+        yield* thread.next(
+          (item): item is Extract<OrchestrationV2ThreadStreamItem, { kind: "snapshot" }> =>
+            item.kind === "snapshot",
+        );
+        /** Whether a stream item draws the message as a timeline row. */
+        const drawsTheMessage = (item: OrchestrationV2ThreadStreamItem) =>
+          item.kind === "snapshot"
+            ? shownAs(item.projection).includes(MessageId.make("message-queued"))
+            : item.kind === "event" &&
+              item.event.type === "turn-item.updated" &&
+              item.event.payload.type === "user_message" &&
+              item.event.payload.messageId === "message-queued";
+
+        yield* rpc[methods.dispatchCommand](send("message-queued"));
+        const queued = yield* projection;
+        // What T3 Code's Queued panel reads: a queued run and its message.
+        assert.strictEqual(
+          queued.runs.find((run) => run.userMessageId === "message-queued")?.status,
+          "queued",
+        );
+        assert.strictEqual(
+          queued.messages.find((message) => message.id === "message-queued")?.text,
+          WORDS,
+        );
+        // What its timeline reads: no row for it, in the projection or on the stream.
+        assert.deepStrictEqual(shownAs(queued), []);
+        assert.isUndefined(
+          queued.turnItems.find(
+            (item) => item.type === "user_message" && item.messageId === "message-queued",
+          ),
+        );
+        assert.isTrue(yield* thread.quiet(drawsTheMessage), "the stream draws no queued row");
+
+        // The running turn ends; the gateway sends the message and Mend opens its turn.
+        mend.workbench.setTurn(working, "completed");
+        yield* thread.next(
+          (item): item is OrchestrationV2ThreadStreamItem => drawsTheMessage(item),
+          "5 seconds",
+        );
+        let sent = yield* projection;
+        for (let attempt = 0; attempt < 100; attempt++) {
+          if (
+            sent.runs.some(
+              (run) => run.userMessageId === "message-queued" && run.status === "running",
+            )
+          )
+            break;
+          yield* Effect.sleep("30 millis");
+          sent = yield* projection;
+        }
+        assert.strictEqual(
+          sent.runs.find((run) => run.userMessageId === "message-queued")?.status,
+          "running",
+        );
+        assert.lengthOf(mendTurnsOf(mend), 2, "Mend took the message once");
+        assert.deepStrictEqual(shownAs(sent), ["message-queued"]);
+      }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(mend.url)));
+    }),
+  );
+});
+
 const turn = (id: string, ordinal: number, input = WORDS, origin = "request") => ({
   id,
   ordinal,

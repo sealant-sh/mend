@@ -13,6 +13,7 @@ import { threadTranscriptHeader } from "@mend/t3-contracts/thread-transcript";
 import { compactDynamicToolOutput, htmlRenderFromToolItem } from "@mend/t3-contracts/tool-output";
 import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import * as Cause from "effect/Cause";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
@@ -608,11 +609,18 @@ const item = (overrides: Partial<MendItem> & Pick<MendItem, "id" | "kind">): Men
   ...overrides,
 });
 
+/** Each turn item's status, and whether it reads as still running (no completion time). */
+const statusesOf = (turnItems: ReadonlyArray<OrchestrationV2TurnItem>) =>
+  Object.fromEntries(
+    turnItems.map((entry) => [entry.id, [entry.status, entry.completedAt === null]]),
+  );
+
 describe("Mend's items as turn items", () => {
   const projectionWith = (
     items: ReadonlyArray<MendItem>,
     turnStatus = "completed",
     error: string | null = null,
+    harness = session.harness,
   ) =>
     threadProjectionOf(
       {
@@ -628,8 +636,8 @@ describe("Mend's items as turn items", () => {
         nextEffort: null,
         nextModel: null,
         project,
-        session,
-        agent,
+        session: { ...session, harness },
+        agent: { ...agent, harness },
         changeId: null,
         turns: [
           {
@@ -655,6 +663,97 @@ describe("Mend's items as turn items", () => {
       },
       items,
     );
+
+  it("settles what a completed turn left in progress, and keeps running what outlives it (SLNT-1671)", () => {
+    const left = (id: string, overrides: Partial<MendItem> & Pick<MendItem, "kind">) =>
+      item({ id, status: "in-progress", updatedAt: "2026-10-04T09:00:02.000Z", ...overrides });
+    const claudeTask = {
+      taskId: "task-shell",
+      taskType: "local_bash",
+      workflow: null,
+      description: "npm run dev",
+      status: "running",
+      summary: null,
+      error: null,
+      phases: [],
+      agents: [],
+      totalTokens: null,
+      toolUses: null,
+      durationMs: null,
+    };
+    const claude = projectionWith(
+      [
+        // A tool whose result Mend never recorded: "Waiting · Read" for good before.
+        left("item-read", {
+          kind: "tool-call",
+          title: "Read",
+          data: { type: "tool_use", name: "Read", input: { file_path: "CHANGELOG.md" } },
+        }),
+        left("item-bash", {
+          kind: "command-execution",
+          title: "Bash",
+          data: { type: "tool_use", name: "Bash", input: { command: "pnpm test" } },
+        }),
+        left("item-words", { kind: "assistant-message", text: "Done." }),
+        // A background shell outlives the turn: its task says it still runs.
+        left("item-task", { kind: "task", title: "npm run dev", data: claudeTask }),
+        // A call made inside a background agent ends with its agent, not with the turn.
+        left("item-child", {
+          kind: "tool-call",
+          title: "Grep",
+          data: { type: "tool_use", name: "Grep", input: {}, parentToolUseId: "toolu-agent" },
+        }),
+      ],
+      "completed",
+      null,
+      "claude",
+    );
+    assert.deepInclude(statusesOf(claude.turnItems), {
+      "item-read": ["failed", false],
+      "item-bash": ["failed", false],
+      "item-words": ["completed", false],
+      "item-task": ["running", true],
+      "item-child": ["running", true],
+    });
+    const read = claude.turnItems.find((entry) => entry.id === "item-read");
+    assert.strictEqual(
+      read === undefined ? null : DateTime.formatIso(read.updatedAt),
+      "2026-10-04T09:00:09.000Z",
+      "settled when its turn ended",
+    );
+    // A settled item no longer reads as background work held open.
+    assert.deepStrictEqual(
+      claude.providerThreads[0]?.pendingBackgroundTasks?.map((task) => task.taskId),
+      ["task-shell"],
+    );
+
+    // Codex's unified exec can return while its process runs on, and ends the item later.
+    const codex = projectionWith(
+      [
+        left("item-exec", {
+          kind: "command-execution",
+          data: { type: "commandExecution", command: "npm run dev" },
+        }),
+        left("item-search", { kind: "web-search", data: { type: "webSearch" } }),
+      ],
+      "completed",
+      null,
+      "codex",
+    );
+    assert.deepInclude(statusesOf(codex.turnItems), {
+      "item-exec": ["running", true],
+      "item-search": ["failed", false],
+    });
+
+    // A turn still running keeps every item as Mend records it.
+    const running = projectionWith(
+      [left("item-read", { kind: "tool-call", title: "Read", data: { name: "Read" } })],
+      "running",
+      null,
+      "claude",
+    );
+    assert.deepInclude(statusesOf(running.turnItems), { "item-read": ["running", true] });
+  });
 
   it("projects a page, hides its published call, and keeps a call that failed", () => {
     const call = (id: string, attachmentId: string | null) =>
