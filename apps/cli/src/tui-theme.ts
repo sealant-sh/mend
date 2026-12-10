@@ -18,12 +18,14 @@ export interface Tone {
 
 /** The ANSI palette slots the TUI uses; the terminal's theme decides what each looks like. */
 export const ANSI = {
+  black: 0,
   red: 1,
   green: 2,
   yellow: 3,
   blue: 4,
   magenta: 5,
   cyan: 6,
+  white: 7,
   brightBlack: 8,
 } as const;
 
@@ -67,6 +69,12 @@ export const GREEN = tone(slot(ANSI.green));
 export const RED = tone(slot(ANSI.red));
 /** Errors: red, and bold, so a failure never reads as a routine deletion. */
 export const ERROR = tone(slot(ANSI.red), TextAttributes.BOLD);
+
+/**
+ * Selected text: the palette's black on its white. Every theme keeps those two slots apart from
+ * each other, where a hue behind the default foreground (blue, say) loses it on light themes.
+ */
+export const SELECTION = { fg: slot(ANSI.black), bg: slot(ANSI.white) } as const;
 
 export const SYNTAX_KEYWORD = slot(ANSI.magenta);
 export const SYNTAX_STRING = slot(ANSI.green);

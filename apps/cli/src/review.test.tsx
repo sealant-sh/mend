@@ -12,7 +12,8 @@ import { afterEach, describe, expect, it } from "vitest";
 
 import { DASHBOARD_RENDERER } from "./dashboard.tsx";
 import { ReviewScreen, type ReviewSession } from "./review.tsx";
-import { fixedColorSpans } from "./tui-native-test-fixtures.ts";
+import { colouredBackgrounds, fixedColorSpans } from "./tui-native-test-fixtures.ts";
+import { ACCENT, GREEN } from "./tui-theme.ts";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -132,6 +133,22 @@ describe("the review in the terminal's own colors", () => {
     await press(setup, "s");
     expect(setup.captureCharFrame()).toContain("send review to session");
     expect(fixedColorSpans(setup)).toEqual([]);
+  });
+
+  it("marks the comment anchor with an accent bar on the terminal's background, not a hue behind its number and sign", async () => {
+    const setup = await draw("codex");
+    // j moves the cursor to the added line, the anchor a comment would take.
+    await press(setup, "j");
+    expect(colouredBackgrounds(setup)).toEqual([]);
+    const row = setup
+      .captureSpans()
+      .lines.find((line) => line.spans.some((span) => span.text.includes("two")));
+    const spans = row?.spans ?? [];
+    const mark = spans.find((span) => span.text.includes("▌"));
+    expect(mark?.fg.equals(ACCENT.fg)).toBe(true);
+    const sign = spans.find((span) => span.text.trim() === "+");
+    expect(sign?.fg.equals(GREEN.fg)).toBe(true);
+    expect(sign?.bg.intent === "default" || sign?.bg.a === 0).toBe(true);
   });
 });
 

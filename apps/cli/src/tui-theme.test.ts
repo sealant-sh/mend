@@ -34,6 +34,8 @@ describe("tui-theme", () => {
     }
     expect(seen).toBeGreaterThan(15);
     for (const slot of Object.values(theme.ANSI)) expect(slot).toBeLessThan(16);
+    expect(theme.SELECTION.fg.slot).toBe(theme.ANSI.black);
+    expect(theme.SELECTION.bg.slot).toBe(theme.ANSI.white);
     const thumb = theme.SCROLL_STYLE.scrollbarOptions.trackOptions.foregroundColor;
     expect(fromTheTerminal(thumb)).toBe(true);
   });

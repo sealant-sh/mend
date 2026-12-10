@@ -7,6 +7,7 @@ import {
   takesReviewFollowUp,
 } from "@mend/domain/workbench";
 import {
+  LineNumberRenderable,
   SyntaxStyle,
   type DiffRenderable,
   type ScrollBoxRenderable,
@@ -40,6 +41,7 @@ import {
   RULE,
   SCROLL_STYLE,
   SELECTED,
+  SELECTION,
   SYNTAX_FUNCTION,
   SYNTAX_KEYWORD,
   SYNTAX_NUMBER,
@@ -218,6 +220,8 @@ type Editor =
     };
 
 const REVIEW_KEY = (changeId: string) => ["review", changeId] as const;
+/** Drawn before the line number of the comment anchor the cursor is on. */
+const ANCHOR_MARK = "▌";
 const EDITOR_KEY_BINDINGS = [{ name: "return", ctrl: true, action: "submit" }] as const;
 
 const syntaxStyle = SyntaxStyle.fromStyles({
@@ -771,9 +775,16 @@ export function ReviewScreen({
   }, [selectedAnchor, view]);
   useEffect(() => {
     // Split can align a deletion and addition on one row; leave it alone there.
-    // Unified has one fact per row, so the accent gutter marks the active
-    // comment anchor while the row keeps its +/− sign.
-    if (view !== "unified" || selectedAnchor === null || diffRef.current === null) return;
+    // Unified has one fact per row: an accent bar before the line number marks
+    // the active comment anchor, on the terminal's own background, so the
+    // number and the row's +/− sign keep the contrast the theme gives them.
+    const gutter =
+      view !== "unified" || selectedAnchor === null || diffRef.current === null
+        ? undefined
+        : diffRef.current
+            .getChildren()
+            .find((child): child is LineNumberRenderable => child instanceof LineNumberRenderable);
+    if (gutter === undefined || selectedAnchor === null) return;
     const start = rangeStart === null ? selectedAnchor.newLine : rangeStart;
     const selectedLine = selectedAnchor.newLine;
     const highlighted =
@@ -785,19 +796,17 @@ export function ReviewScreen({
               anchor.newLine >= Math.min(start, selectedLine) &&
               anchor.newLine <= Math.max(start, selectedLine),
           );
-    for (const anchor of highlighted) {
-      diffRef.current.setLineColor(anchor.unifiedRow, {
-        gutter: ACCENT.fg,
-        content: "transparent",
-      });
+    const signs = gutter.getLineSigns();
+    const before = new Map(
+      highlighted.map((anchor) => [anchor.unifiedRow, signs.get(anchor.unifiedRow)]),
+    );
+    for (const [row, sign] of before) {
+      gutter.setLineSign(row, { ...sign, before: ANCHOR_MARK, beforeColor: ACCENT.fg });
     }
     return () => {
-      if (diffRef.current === null) return;
-      for (const anchor of highlighted) {
-        diffRef.current.setLineColor(anchor.unifiedRow, {
-          gutter: "transparent",
-          content: "transparent",
-        });
+      for (const [row, sign] of before) {
+        if (sign === undefined) gutter.clearLineSign(row);
+        else gutter.setLineSign(row, sign);
       }
     };
   }, [anchors, rangeStart, selectedAnchor, view]);
@@ -1381,8 +1390,8 @@ export function ReviewScreen({
                   removedSignColor={RED.fg}
                   addedLineNumberBg="transparent"
                   removedLineNumberBg="transparent"
-                  selectionBg={ACCENT.fg}
-                  selectionFg={FG}
+                  selectionBg={SELECTION.bg}
+                  selectionFg={SELECTION.fg}
                   width="100%"
                   height={displayRows}
                   flexShrink={0}

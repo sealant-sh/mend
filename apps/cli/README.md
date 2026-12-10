@@ -363,7 +363,9 @@ attribute, since opentui 0.5.3 would otherwise carry a dim or bold run into the 
 
 Diff lines carry no background wash: a line's `+` or `−` sign, in green or red, says what it is.
 Input placeholders and scrollbar thumbs use bright black (slot 8), since neither takes text
-attributes.
+attributes. The TUI paints no hue behind text at all: the review's comment anchor is a blue `▌`
+before its line number, and selected text is the palette's black on its white (slots 0 and 7), a
+pair every theme keeps apart.
 
 ## Herdr
 

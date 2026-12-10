@@ -91,3 +91,21 @@ export const attributesOnScreen = (stream: string): ReadonlyMap<string, number> 
   }
   return screen;
 };
+
+/**
+ * The spans on screen with a colour behind them, described. The theme paints no hue behind text:
+ * a palette slot behind the terminal's own foreground (or a red or green sign) is readable on some
+ * themes and not others, so every background is the terminal's own or see-through.
+ */
+export const colouredBackgrounds = (setup: TestRendererSetup): ReadonlyArray<string> => {
+  const found: Array<string> = [];
+  setup.captureSpans().lines.forEach((line, row) => {
+    for (const span of line.spans) {
+      if (span.bg.intent === "default" || span.bg.a === 0) continue;
+      found.push(
+        `row ${row} bg ${span.bg.intent} ${span.bg.toString()} ${JSON.stringify(span.text)}`,
+      );
+    }
+  });
+  return found;
+};

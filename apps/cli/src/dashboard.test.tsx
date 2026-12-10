@@ -20,7 +20,11 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { helpSections, KEY_BINDINGS } from "./dashboard-model.ts";
 import { fixtureApi, fixtureContext } from "./dashboard.fixture.ts";
 import { App, DASHBOARD_RENDERER, type DashboardContext } from "./dashboard.tsx";
-import { attributesOnScreen, fixedColorSpans } from "./tui-native-test-fixtures.ts";
+import {
+  attributesOnScreen,
+  colouredBackgrounds,
+  fixedColorSpans,
+} from "./tui-native-test-fixtures.ts";
 import { ACCENT, ERROR, INK } from "./tui-theme.ts";
 
 // React's act() checks this flag before it flushes; the dashboard is a React tree like any other.
@@ -497,16 +501,20 @@ describe("the terminal's own colors", () => {
   it("draws the panes, the ? overlay, the / filter and the harness picker in the terminal's colors alone", async () => {
     const drawn = await draw();
     expect(fixedColorSpans(drawn.setup)).toEqual([]);
+    expect(colouredBackgrounds(drawn.setup)).toEqual([]);
     await drawn.press("?");
     expect(drawn.frame()).toContain("keys · [3] sessions");
     expect(fixedColorSpans(drawn.setup)).toEqual([]);
+    expect(colouredBackgrounds(drawn.setup)).toEqual([]);
     await drawn.press("ESCAPE");
     await drawn.press("/");
     expect(fixedColorSpans(drawn.setup)).toEqual([]);
+    expect(colouredBackgrounds(drawn.setup)).toEqual([]);
     await drawn.press("ESCAPE");
     await drawn.press("n");
     expect(drawn.frame()).toContain("pick a harness");
     expect(fixedColorSpans(drawn.setup)).toEqual([]);
+    expect(colouredBackgrounds(drawn.setup)).toEqual([]);
   });
 
   it("stands the ? overlay on the terminal's own background, opaque, so the panes under it stay hidden", async () => {

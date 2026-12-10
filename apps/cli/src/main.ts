@@ -5110,7 +5110,14 @@ _mend() {
         compadd -- --json
       fi
       ;;
-    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed|move|takeover)
+    move|takeover)
+      if (( CURRENT == 3 )); then
+        local -a sessions
+        sessions=(\${(f)"$(command mend __complete session 2>/dev/null | tr '\\t' ':')"})
+        (( \${#sessions} )) && _describe 'session' sessions
+      fi
+      ;;
+    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed)
       local -a sessions
       sessions=(\${(f)"$(command mend __complete session 2>/dev/null | tr '\\t' ':')"})
       (( \${#sessions} )) && _describe 'session' sessions
@@ -5169,7 +5176,10 @@ const BASH_COMPLETIONS = `_mend() {
       fi
       COMPREPLY=( $(compgen -W "$options" -- "$cur") )
       ;;
-    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed|move|takeover)
+    move|takeover)
+      [ "$COMP_CWORD" -eq 2 ] && COMPREPLY=( $(compgen -W "$(command mend __complete session 2>/dev/null | cut -f1)" -- "$cur") )
+      ;;
+    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed)
       COMPREPLY=( $(compgen -W "$(command mend __complete session 2>/dev/null | cut -f1)" -- "$cur") )
       ;;
   esac
