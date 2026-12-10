@@ -4121,7 +4121,7 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 
 ### tui.dashboard
 
-- **Map:** tui.md `tui-open`, `tui-navigate`, `tui-keys`, `tui-filter`, `tui-review`,
+- **Map:** tui.md `tui-open`, `tui-colors`, `tui-navigate`, `tui-keys`, `tui-filter`, `tui-review`,
   `tui-open-web`, `tui-quit`; review-change.md `review-tui`
 - **Needs:** either; no turn; TUI (tmux 200x50, Node 26); `start-session.boat-run`, before any Codex
   turn in its worktree (`start-session.web-answer`'s Deny keeps `refused-check.txt` there by design,
@@ -4130,7 +4130,8 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   session, `v` to review and `esc`, `o`, then `q`. No `w`, `n`, `K` or `D`.
 - **See:** ` mend  <n> projects · <m> live`; the overlay `keys · …`; the review header
   `… · 1 files +1 −0 · <n> open` and `VERIFY.md · unified`; `opened · $WEB/sessions/<id8>…`;
-  `exit 0`.
+  `exit 0`. `tmux capture-pane -e -p` of the dashboard and of the `?` overlay hold no `38;2;` or
+  `48;2;`: every colour is `39`/`49` or a palette slot below 16.
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/cli/src/dashboard.tsx`, `apps/cli/src/dashboard-model.ts`,

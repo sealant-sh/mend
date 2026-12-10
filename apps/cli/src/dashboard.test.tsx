@@ -8,8 +8,9 @@ import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Writable } from "node:stream";
 
-import { RGBA } from "@opentui/core";
+import type { RGBA } from "@opentui/core";
 import type { TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/react/test-utils";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -18,8 +19,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { helpSections, KEY_BINDINGS } from "./dashboard-model.ts";
 import { fixtureApi, fixtureContext } from "./dashboard.fixture.ts";
-import { App, type DashboardContext } from "./dashboard.tsx";
-import { ACCENT, INK } from "./tui-theme.ts";
+import { App, DASHBOARD_RENDERER, type DashboardContext } from "./dashboard.tsx";
+import {
+  attributesOnScreen,
+  colouredBackgrounds,
+  fixedColorSpans,
+} from "./tui-native-test-fixtures.ts";
+import { ACCENT, ERROR, INK } from "./tui-theme.ts";
 
 // React's act() checks this flag before it flushes; the dashboard is a React tree like any other.
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -60,6 +66,7 @@ const draw = async (
       width: options.width ?? 140,
       height: options.height ?? 40,
       kittyKeyboard: options.kittyKeyboard ?? false,
+      ...DASHBOARD_RENDERER,
     },
   );
   const settle = async (): Promise<void> => {
@@ -101,8 +108,8 @@ const titleColor = (drawn: Drawn, title: string): RGBA | null => {
   return null;
 };
 
-const accent = RGBA.fromHex(ACCENT);
-const ink = RGBA.fromHex(INK);
+const accent = ACCENT.fg;
+const ink = INK.fg;
 
 /** Which numbered pane wears the accent; exactly one may. */
 const focusedPane = (drawn: Drawn): string => {
@@ -486,6 +493,152 @@ describe("adoption retry", () => {
         open = null;
         rmSync(directory, { recursive: true, force: true });
       }
+    }
+  });
+});
+
+describe("the terminal's own colors", () => {
+  it("draws the panes, the ? overlay, the / filter and the harness picker in the terminal's colors alone", async () => {
+    const drawn = await draw();
+    expect(fixedColorSpans(drawn.setup)).toEqual([]);
+    expect(colouredBackgrounds(drawn.setup)).toEqual([]);
+    await drawn.press("?");
+    expect(drawn.frame()).toContain("keys · [3] sessions");
+    expect(fixedColorSpans(drawn.setup)).toEqual([]);
+    expect(colouredBackgrounds(drawn.setup)).toEqual([]);
+    await drawn.press("ESCAPE");
+    await drawn.press("/");
+    expect(fixedColorSpans(drawn.setup)).toEqual([]);
+    expect(colouredBackgrounds(drawn.setup)).toEqual([]);
+    await drawn.press("ESCAPE");
+    await drawn.press("n");
+    expect(drawn.frame()).toContain("pick a harness");
+    expect(fixedColorSpans(drawn.setup)).toEqual([]);
+    expect(colouredBackgrounds(drawn.setup)).toEqual([]);
+  });
+
+  it("stands the ? overlay on the terminal's own background, opaque, so the panes under it stay hidden", async () => {
+    const drawn = await draw({ height: 60 });
+    await drawn.press("?");
+    const lines = drawn.setup.captureSpans().lines;
+    const top = lines.findIndex((line) =>
+      line.spans.some((span) => span.text.includes("keys · [3]")),
+    );
+    expect(top).toBeGreaterThan(-1);
+    // The overlay's own rows: the first below its title, well inside the frame.
+    for (const line of lines.slice(top + 1, top + 4)) {
+      const inside = line.spans.filter((span) => span.text.trim().length > 0);
+      expect(inside.length).toBeGreaterThan(0);
+      for (const span of inside.slice(1, -1)) {
+        expect(span.bg.intent, JSON.stringify(span.text)).toBe("default");
+        expect(span.bg.a, JSON.stringify(span.text)).toBe(1);
+      }
+    }
+  });
+
+  it("says a workbench it cannot load in bold terminal red, and recovers once the server answers", async () => {
+    let reachable = false;
+    const api: DashboardContext["api"] = (method, route) =>
+      reachable ? fixtureApi(method, route) : Promise.reject(new Error("connect ECONNREFUSED"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const setup = await testRender(
+      <QueryClientProvider client={client}>
+        <App ctx={fixtureContext({ api })} onQuit={() => undefined} />
+      </QueryClientProvider>,
+      { width: 140, height: 40, ...DASHBOARD_RENDERER },
+    );
+    const until = async (text: string): Promise<void> => {
+      for (
+        let waited = 0;
+        waited < 3000 && !setup.captureCharFrame().includes(text);
+        waited += 50
+      ) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        });
+        await setup.renderOnce();
+      }
+    };
+    try {
+      await until("could not load workbench");
+      const failure = setup
+        .captureSpans()
+        .lines.flatMap((line) => line.spans)
+        .find((span) => span.text.includes("could not load workbench"));
+      expect(failure?.fg.equals(ERROR.fg)).toBe(true);
+      expect(failure?.attributes).toBe(ERROR.attributes);
+      expect(fixedColorSpans(setup)).toEqual([]);
+      reachable = true;
+      // The workbench query retries once a second.
+      await until("tui-numbered-panels");
+      expect(setup.captureCharFrame()).toContain("tui-numbered-panels");
+      expect(setup.captureCharFrame()).not.toContain("could not load workbench");
+    } finally {
+      setup.renderer.destroy();
+    }
+  });
+
+  it("sends the terminal SGR 39/49, ANSI palette slots and attributes, and never a fixed RGB color", async () => {
+    // A terminal that says it has color: opentui then sends a palette slot as 38;5;n.
+    vi.stubEnv("COLORTERM", "truecolor");
+    const sent: Array<string> = [];
+    const terminal = Object.assign(
+      new Writable({
+        write(chunk: Buffer, _encoding, done) {
+          sent.push(chunk.toString("utf8"));
+          done();
+        },
+      }),
+      { isTTY: true, columns: 140, rows: 40 },
+    );
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const setup = await testRender(
+      <QueryClientProvider client={client}>
+        <App ctx={fixtureContext()} onQuit={() => undefined} />
+      </QueryClientProvider>,
+      {
+        width: 140,
+        height: 40,
+        ...DASHBOARD_RENDERER,
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test fake: the renderer only writes to its stdout and reads isTTY, columns and rows, which this Writable carries
+        stdout: terminal as unknown as NodeJS.WriteStream,
+        bufferedOutput: "stdout",
+        forwardEnvKeys: ["COLORTERM"],
+      },
+    );
+    try {
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 30));
+      });
+      await setup.renderOnce();
+      await setup.renderOnce();
+      const stream = sent.join("");
+      expect(stream).toContain("tui-numbered-panels");
+      // eslint-disable-next-line no-control-regex -- matching the escape byte is the point
+      const sgr = new Set(stream.match(/\x1b\[[0-9;:]*m/g) ?? []);
+      expect([...sgr].filter((code) => /[34]8;2[;:]/.test(code))).toEqual([]);
+      expect(sgr).toContain("\x1b[39m");
+      expect(sgr).toContain("\x1b[49m");
+      // The focused pane's border is the palette's blue slot, the quiet text is dim.
+      expect(sgr).toContain("\x1b[38;5;4m");
+      expect(sgr).toContain("\x1b[2m");
+      for (const code of sgr) {
+        for (const [, slot] of code.matchAll(/[34]8;5;(\d+)/g))
+          expect(Number(slot)).toBeLessThan(16);
+      }
+      // What the terminal holds is what was drawn: no dim or bold carries past its own cells.
+      const drawn = setup.renderer.currentRenderBuffer;
+      const meant = drawn.buffers.attributes;
+      const carried: Array<string> = [];
+      for (const [cell, held] of attributesOnScreen(stream)) {
+        const [row = 0, column = 0] = cell.split(":").map(Number);
+        const attributes = (meant[row * drawn.width + column] ?? 0) & 0xff;
+        if (held !== attributes) carried.push(`${cell} held ${held}, drawn ${attributes}`);
+      }
+      expect(carried).toEqual([]);
+    } finally {
+      setup.renderer.destroy();
+      vi.unstubAllEnvs();
     }
   });
 });

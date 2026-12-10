@@ -7,7 +7,7 @@ import {
   takesReviewFollowUp,
 } from "@mend/domain/workbench";
 import {
-  RGBA,
+  LineNumberRenderable,
   SyntaxStyle,
   type DiffRenderable,
   type ScrollBoxRenderable,
@@ -28,22 +28,25 @@ import { isPendingId, pendingId } from "./shared.ts";
 import { openUrl } from "./terminal.ts";
 import {
   ACCENT,
-  ADD_WASH,
   CANVAS,
-  DELETE_WASH,
   ERROR,
   FAINT,
+  FG,
   GREEN,
   INK,
   INK_2,
   MUTED,
+  PLACEHOLDER,
   RED,
   RULE,
+  SCROLL_STYLE,
+  SELECTED,
+  SELECTION,
   SYNTAX_FUNCTION,
   SYNTAX_KEYWORD,
   SYNTAX_NUMBER,
   SYNTAX_STRING,
-  WASH,
+  type Tone,
 } from "./tui-theme.ts";
 
 export interface ReviewContext {
@@ -217,16 +220,18 @@ type Editor =
     };
 
 const REVIEW_KEY = (changeId: string) => ["review", changeId] as const;
+/** Drawn before the line number of the comment anchor the cursor is on. */
+const ANCHOR_MARK = "▌";
 const EDITOR_KEY_BINDINGS = [{ name: "return", ctrl: true, action: "submit" }] as const;
 
 const syntaxStyle = SyntaxStyle.fromStyles({
-  keyword: { fg: RGBA.fromHex(SYNTAX_KEYWORD) },
-  string: { fg: RGBA.fromHex(SYNTAX_STRING) },
-  comment: { fg: RGBA.fromHex(FAINT), italic: true },
-  number: { fg: RGBA.fromHex(SYNTAX_NUMBER) },
-  function: { fg: RGBA.fromHex(SYNTAX_FUNCTION) },
-  variable: { fg: RGBA.fromHex(INK) },
-  default: { fg: RGBA.fromHex(INK) },
+  keyword: { fg: SYNTAX_KEYWORD },
+  string: { fg: SYNTAX_STRING },
+  comment: { fg: FG, dim: true, italic: true },
+  number: { fg: SYNTAX_NUMBER },
+  function: { fg: SYNTAX_FUNCTION },
+  variable: { fg: FG },
+  default: { fg: FG },
 });
 
 const truncate = (text: string, width: number): string => {
@@ -285,7 +290,7 @@ const orderedComments = (comments: ReadonlyArray<ReviewCommentDto>) =>
     return byState === 0 ? b.createdAt.localeCompare(a.createdAt) : byState;
   });
 
-const stateColor = (state: ReviewCommentDto["state"]): string =>
+const stateColor = (state: ReviewCommentDto["state"]): Tone =>
   state === "draft" || state === "open" ? INK : state === "addressed" ? INK_2 : FAINT;
 
 const anchorOf = (comment: ReviewCommentDto): string =>
@@ -293,7 +298,7 @@ const anchorOf = (comment: ReviewCommentDto): string =>
     ? "change"
     : `${comment.file}${comment.line === null ? "" : `:${comment.line}${comment.endLine === null || comment.endLine === comment.line ? "" : `-${comment.endLine}`}`}`;
 
-const passFact = (pass: ChangePassDto): { readonly text: string; readonly color: string } => {
+const passFact = (pass: ChangePassDto): { readonly text: string; readonly color: Tone } => {
   const label = pass.kind === "suggest" ? "suggestions" : pass.kind;
   if (pass.status === "queued") return { text: `${label} queued`, color: MUTED };
   if (pass.status === "running") return { text: `${label} running`, color: INK_2 };
@@ -305,19 +310,19 @@ const passFact = (pass: ChangePassDto): { readonly text: string; readonly color:
 };
 
 const FileRow = ({ file, selected }: { readonly file: ReviewFile; readonly selected: boolean }) => (
-  <box height={2} flexShrink={0} backgroundColor={selected ? WASH : "transparent"}>
+  <box height={2} flexShrink={0} backgroundColor="transparent">
     <text height={1} bg="transparent">
-      <span fg={selected ? ACCENT : FAINT}>{selected ? "▌ " : "  "}</span>
-      <span fg={INK}>{file.path}</span>
-      {file.binary ? <span fg={MUTED}> · binary</span> : null}
-      {file.likelyGenerated ? <span fg={FAINT}> · inferred · likely generated</span> : null}
+      <span {...(selected ? ACCENT : FAINT)}>{selected ? "▌ " : "  "}</span>
+      <span {...(selected ? SELECTED : INK)}>{file.path}</span>
+      {file.binary ? <span {...MUTED}> · binary</span> : null}
+      {file.likelyGenerated ? <span {...FAINT}> · inferred · likely generated</span> : null}
     </text>
     <text height={1} bg="transparent">
       <span>{"    "}</span>
-      <span fg={GREEN}>+{file.additions}</span>
-      <span fg={FAINT}> </span>
-      <span fg={RED}>−{file.deletions}</span>
-      <span fg={FAINT}>
+      <span {...GREEN}>+{file.additions}</span>
+      <span {...FAINT}> </span>
+      <span {...RED}>−{file.deletions}</span>
+      <span {...FAINT}>
         {" "}
         · {file.status} · {file.hunks.length} hunks
       </span>
@@ -332,16 +337,16 @@ const CommentRow = ({
   readonly comment: ReviewCommentDto;
   readonly selected: boolean;
 }) => (
-  <box height={2} flexShrink={0} backgroundColor={selected ? WASH : "transparent"}>
+  <box height={2} flexShrink={0} backgroundColor="transparent">
     <text height={1} bg="transparent">
-      <span fg={selected ? ACCENT : FAINT}>{selected ? "▌ " : "  "}</span>
-      <span fg={stateColor(comment.state)}>{comment.state}</span>
-      <span fg={FAINT}> · {anchorOf(comment)}</span>
+      <span {...(selected ? ACCENT : FAINT)}>{selected ? "▌ " : "  "}</span>
+      <span {...stateColor(comment.state)}>{comment.state}</span>
+      <span {...FAINT}> · {anchorOf(comment)}</span>
     </text>
     <text height={1} bg="transparent">
       <span>{"    "}</span>
-      <span fg={MUTED}>{comment.authorKind === "mend" ? "Mend · " : "You · "}</span>
-      <span fg={INK}>{truncate(comment.body, 27)}</span>
+      <span {...MUTED}>{comment.authorKind === "mend" ? "Mend · " : "You · "}</span>
+      <span {...INK}>{truncate(comment.body, 27)}</span>
     </text>
   </box>
 );
@@ -368,7 +373,7 @@ const Description = ({
       border
       borderStyle="rounded"
       borderColor={RULE}
-      titleColor={INK}
+      titleColor={INK.fg}
       title=" change description "
       titleAlignment="left"
       backgroundColor="transparent"
@@ -378,29 +383,29 @@ const Description = ({
     >
       <text height={1} bg="transparent">
         {data.tour === null ? (
-          <span fg={INK}>
+          <span {...INK}>
             No description yet — t composes one from the diff and session record.
           </span>
         ) : (
           <>
-            <span fg={MUTED}>Mend uses inference · </span>
-            {stale ? <span fg={MUTED}>diff changed since · </span> : null}
-            <span fg={INK}>{truncate(data.tour.summary, Math.max(20, width - 50))}</span>
+            <span {...MUTED}>Mend uses inference · </span>
+            {stale ? <span {...MUTED}>diff changed since · </span> : null}
+            <span {...INK}>{truncate(data.tour.summary, Math.max(20, width - 50))}</span>
           </>
         )}
       </text>
       {height >= 5 && data.tour !== null ? (
         <text height={1} bg="transparent">
           {tourStop === null ? (
-            <span fg={FAINT}>
+            <span {...FAINT}>
               inferred approach · {truncate(data.tour.approach ?? "No tour stops yet.", width - 24)}
             </span>
           ) : (
             <>
-              <span fg={INK_2}>
+              <span {...INK_2}>
                 stop {tourIndex + 1}/{data.tour.stops.length} · {tourStop.title}
               </span>
-              <span fg={FAINT}>
+              <span {...FAINT}>
                 {tourStop.file === null
                   ? " · change"
                   : ` · ${tourStop.file}${tourStop.line === null ? "" : `:${tourStop.line}`}`}
@@ -412,20 +417,20 @@ const Description = ({
       ) : null}
       {height >= 6 && tourStop !== null ? (
         <text height={1} bg="transparent">
-          <span fg={MUTED}>
+          <span {...MUTED}>
             {tourStop.grounded ? "record-grounded narration · " : "inferred narration · "}
           </span>
-          <span fg={MUTED}>{truncate(tourStop.narration, Math.max(20, width - 24))}</span>
+          <span {...MUTED}>{truncate(tourStop.narration, Math.max(20, width - 24))}</span>
         </text>
       ) : null}
       {height >= 7 && tourStop !== null ? (
         <text height={1} bg="transparent">
-          <span fg={MUTED}>
+          <span {...MUTED}>
             {stopEvidence === null
               ? "no direct evidence · "
               : `evidence seq ${stopEvidence.sequence} · `}
           </span>
-          <span fg={MUTED}>
+          <span {...MUTED}>
             {truncate(
               stopEvidence?.excerpt ?? "this stop is labeled inferred",
               Math.max(20, width - 26),
@@ -435,16 +440,16 @@ const Description = ({
       ) : null}
       <text height={1} bg="transparent">
         {passFacts.length === 0 ? (
-          <span fg={FAINT}>Mend has not read this change.</span>
+          <span {...FAINT}>Mend has not read this change.</span>
         ) : (
           passFacts.map((fact, index) => (
             <span key={`${fact.text}-${index}`}>
-              {index > 0 ? <span fg={FAINT}> · </span> : null}
-              <span fg={fact.color}>{fact.text}</span>
+              {index > 0 ? <span {...FAINT}> · </span> : null}
+              <span {...fact.color}>{fact.text}</span>
             </span>
           ))
         )}
-        {data.followUp?.status === "pending" ? <span fg={INK_2}> · follow-up pending</span> : null}
+        {data.followUp?.status === "pending" ? <span {...INK_2}> · follow-up pending</span> : null}
       </text>
     </box>
   );
@@ -468,7 +473,7 @@ const CompactTourEvidence = ({
       border
       borderStyle="rounded"
       borderColor={RULE}
-      titleColor={INK}
+      titleColor={INK.fg}
       title={` tour stop ${index + 1}/${total} · ${stop.grounded ? "direct record" : "inferred reading"} `}
       titleAlignment="left"
       backgroundColor="transparent"
@@ -476,21 +481,21 @@ const CompactTourEvidence = ({
       flexDirection="column"
       paddingX={1}
     >
-      <text height={1} fg={INK} bg="transparent">
+      <text height={1} {...INK} bg="transparent">
         {truncate(stop.narration, Math.max(12, width - 6))}
       </text>
       <text height={1} bg="transparent">
-        <span fg={MUTED}>
+        <span {...MUTED}>
           {evidence === null ? "no direct record link · " : `seq ${evidence.sequence} · `}
         </span>
-        <span fg={MUTED}>
+        <span {...MUTED}>
           {truncate(
             evidence?.excerpt ?? "the narration is an inferred reading",
             Math.max(12, width - 26),
           )}
         </span>
       </text>
-      <text height={1} fg={FAINT} bg="transparent">
+      <text height={1} {...FAINT} bg="transparent">
         , previous stop · . next stop
       </text>
     </box>
@@ -509,7 +514,7 @@ const EvidenceCard = ({
     border
     borderStyle="rounded"
     borderColor={RULE}
-    titleColor={INK}
+    titleColor={INK.fg}
     title={` ${anchorOf(comment)} · ${comment.authorKind === "mend" ? "Mend" : "You"} `}
     titleAlignment="left"
     backgroundColor="transparent"
@@ -517,19 +522,19 @@ const EvidenceCard = ({
     flexDirection="column"
     paddingX={1}
   >
-    <text height={1} fg={INK} bg="transparent">
+    <text height={1} {...INK} bg="transparent">
       {truncate(comment.body, Math.max(12, width - 6))}
     </text>
     {comment.suggestion === null ? null : (
       <text height={1} bg="transparent">
-        <span fg={MUTED}>proposed · </span>
-        <span fg={MUTED}>{truncate(comment.suggestion, Math.max(12, width - 17))}</span>
+        <span {...MUTED}>proposed · </span>
+        <span {...MUTED}>{truncate(comment.suggestion, Math.max(12, width - 17))}</span>
       </text>
     )}
     {comment.evidence.slice(0, 2).map((evidence) => (
       <text key={`${evidence.sequence}-${evidence.excerpt}`} height={1} bg="transparent">
-        <span fg={FAINT}>seq {evidence.sequence} · </span>
-        <span fg={MUTED}>{truncate(evidence.excerpt, Math.max(12, width - 18))}</span>
+        <span {...FAINT}>seq {evidence.sequence} · </span>
+        <span {...MUTED}>{truncate(evidence.excerpt, Math.max(12, width - 18))}</span>
       </text>
     ))}
   </box>
@@ -554,7 +559,7 @@ const EditorPanel = ({
     <box
       border
       borderStyle="rounded"
-      borderColor={ACCENT}
+      borderColor={ACCENT.fg}
       title={title}
       titleAlignment="left"
       backgroundColor="transparent"
@@ -571,16 +576,16 @@ const EditorPanel = ({
         }
         backgroundColor="transparent"
         focusedBackgroundColor="transparent"
-        textColor={INK}
-        focusedTextColor={INK}
-        placeholderColor={FAINT}
-        cursorColor={INK}
+        textColor={INK.fg}
+        focusedTextColor={INK.fg}
+        placeholderColor={PLACEHOLDER}
+        cursorColor={INK.fg}
         keyBindings={[...EDITOR_KEY_BINDINGS]}
         flexGrow={1}
         onSubmit={onSubmit}
       />
       <text height={1} bg="transparent">
-        <span fg={FAINT}> ctrl+enter {busy ? "working…" : "save"} · esc cancel</span>
+        <span {...FAINT}> ctrl+enter {busy ? "working…" : "save"} · esc cancel</span>
       </text>
     </box>
   );
@@ -769,10 +774,17 @@ export function ReviewScreen({
     diffScrollRef.current?.scrollTo(Math.max(0, row - 3));
   }, [selectedAnchor, view]);
   useEffect(() => {
-    // Split can align a deletion and addition on one row; preserve their
-    // semantic colors there. Unified has one fact per row, so cobalt can mark
-    // the active comment anchor without lying about either side.
-    if (view !== "unified" || selectedAnchor === null || diffRef.current === null) return;
+    // Split can align a deletion and addition on one row; leave it alone there.
+    // Unified has one fact per row: an accent bar before the line number marks
+    // the active comment anchor, on the terminal's own background, so the
+    // number and the row's +/− sign keep the contrast the theme gives them.
+    const gutter =
+      view !== "unified" || selectedAnchor === null || diffRef.current === null
+        ? undefined
+        : diffRef.current
+            .getChildren()
+            .find((child): child is LineNumberRenderable => child instanceof LineNumberRenderable);
+    if (gutter === undefined || selectedAnchor === null) return;
     const start = rangeStart === null ? selectedAnchor.newLine : rangeStart;
     const selectedLine = selectedAnchor.newLine;
     const highlighted =
@@ -784,22 +796,17 @@ export function ReviewScreen({
               anchor.newLine >= Math.min(start, selectedLine) &&
               anchor.newLine <= Math.max(start, selectedLine),
           );
-    for (const anchor of highlighted) {
-      diffRef.current.setLineColor(anchor.unifiedRow, { gutter: ACCENT, content: WASH });
+    const signs = gutter.getLineSigns();
+    const before = new Map(
+      highlighted.map((anchor) => [anchor.unifiedRow, signs.get(anchor.unifiedRow)]),
+    );
+    for (const [row, sign] of before) {
+      gutter.setLineSign(row, { ...sign, before: ANCHOR_MARK, beforeColor: ACCENT.fg });
     }
     return () => {
-      if (diffRef.current === null) return;
-      for (const anchor of highlighted) {
-        const content =
-          anchor.kind === "addition"
-            ? ADD_WASH
-            : anchor.kind === "deletion"
-              ? DELETE_WASH
-              : "transparent";
-        diffRef.current.setLineColor(anchor.unifiedRow, {
-          gutter: "transparent",
-          content,
-        });
+      for (const [row, sign] of before) {
+        if (sign === undefined) gutter.clearLineSign(row);
+        else gutter.setLineSign(row, sign);
       }
     };
   }, [anchors, rangeStart, selectedAnchor, view]);
@@ -1170,7 +1177,7 @@ export function ReviewScreen({
     return (
       <box flexGrow={1} backgroundColor={CANVAS} alignItems="center" justifyContent="center">
         <text bg="transparent">
-          <span fg={failureReason === null ? INK_2 : MUTED}>
+          <span {...(failureReason === null ? INK_2 : MUTED)}>
             {failureReason === null
               ? "Loading the live change…"
               : `${errorMessage(failureReason)} · retrying`}
@@ -1208,8 +1215,8 @@ export function ReviewScreen({
       <box
         border
         borderStyle="rounded"
-        borderColor={focus === "files" ? ACCENT : RULE}
-        titleColor={focus === "files" ? ACCENT : INK}
+        borderColor={focus === "files" ? ACCENT.fg : RULE}
+        titleColor={focus === "files" ? ACCENT.fg : INK.fg}
         title={` files · ${files.length} `}
         titleAlignment="left"
         backgroundColor="transparent"
@@ -1221,17 +1228,12 @@ export function ReviewScreen({
           focused={focus === "files"}
           flexGrow={1}
           minHeight={0}
-          style={{
-            rootOptions: { backgroundColor: "transparent", border: false },
-            wrapperOptions: { backgroundColor: "transparent" },
-            viewportOptions: { backgroundColor: "transparent" },
-            contentOptions: { backgroundColor: "transparent" },
-          }}
+          style={SCROLL_STYLE}
         >
           {files.map((file, index) => (
             <box key={file.path} flexShrink={0} flexDirection="column">
               {index === 0 || files[index - 1]?.status !== file.status ? (
-                <text height={1} fg={FAINT} bg="transparent">
+                <text height={1} {...FAINT} bg="transparent">
                   {`  ${file.status}`}
                 </text>
               ) : null}
@@ -1243,8 +1245,8 @@ export function ReviewScreen({
       <box
         border
         borderStyle="rounded"
-        borderColor={focus === "comments" ? ACCENT : RULE}
-        titleColor={focus === "comments" ? ACCENT : INK}
+        borderColor={focus === "comments" ? ACCENT.fg : RULE}
+        titleColor={focus === "comments" ? ACCENT.fg : INK.fg}
         title={` comments · ${openCount} open${draftCount > 0 ? ` · ${draftCount} draft` : ""} `}
         titleAlignment="left"
         backgroundColor="transparent"
@@ -1256,15 +1258,10 @@ export function ReviewScreen({
           focused={focus === "comments"}
           flexGrow={1}
           minHeight={0}
-          style={{
-            rootOptions: { backgroundColor: "transparent", border: false },
-            wrapperOptions: { backgroundColor: "transparent" },
-            viewportOptions: { backgroundColor: "transparent" },
-            contentOptions: { backgroundColor: "transparent" },
-          }}
+          style={SCROLL_STYLE}
         >
           {comments.length === 0 ? (
-            <text height={1} fg={FAINT} bg="transparent">
+            <text height={1} {...FAINT} bg="transparent">
               {"  no review comments yet"}
             </text>
           ) : (
@@ -1284,17 +1281,17 @@ export function ReviewScreen({
     <box flexGrow={1} flexDirection="column" backgroundColor={CANVAS}>
       <box height={2} flexShrink={0} flexDirection="column" backgroundColor="transparent">
         <text height={1} bg="transparent">
-          <span fg={INK}> mend</span>
-          <span fg={FAINT}> / </span>
-          <span fg={MUTED}>{projectName}</span>
-          <span fg={FAINT}> / </span>
-          <span fg={INK}>review</span>
-          <span fg={FAINT}>
+          <span {...INK}> mend</span>
+          <span {...FAINT}> / </span>
+          <span {...MUTED}>{projectName}</span>
+          <span {...FAINT}> / </span>
+          <span {...INK}>review</span>
+          <span {...FAINT}>
             {" "}
             · {session.harness} {session.id.slice(0, 8)}
           </span>
-          {isFetching ? <span fg={FAINT}> · syncing</span> : null}
-          <span fg={checkpointState === "failed" ? MUTED : FAINT}>
+          {isFetching ? <span {...FAINT}> · syncing</span> : null}
+          <span {...(checkpointState === "failed" ? MUTED : FAINT)}>
             {checkpointState === "recording"
               ? " · checkpointing"
               : checkpointState === "failed"
@@ -1308,12 +1305,12 @@ export function ReviewScreen({
           </span>
         </text>
         <text height={1} bg="transparent">
-          <span fg={FAINT}> {data.wire.change.branch.replace(/^mend\/session\//, "session ")}</span>
-          <span fg={FAINT}> · worktree vs {data.wire.change.baseSha.slice(0, 12)} · </span>
-          <span fg={MUTED}>{files.length} files</span>
-          <span fg={GREEN}> +{additions}</span>
-          <span fg={RED}> −{deletions}</span>
-          <span fg={MUTED}> · {openCount} open</span>
+          <span {...FAINT}> {data.wire.change.branch.replace(/^mend\/session\//, "session ")}</span>
+          <span {...FAINT}> · worktree vs {data.wire.change.baseSha.slice(0, 12)} · </span>
+          <span {...MUTED}>{files.length} files</span>
+          <span {...GREEN}> +{additions}</span>
+          <span {...RED}> −{deletions}</span>
+          <span {...MUTED}> · {openCount} open</span>
         </text>
       </box>
 
@@ -1337,8 +1334,8 @@ export function ReviewScreen({
           <box
             border
             borderStyle="rounded"
-            borderColor={focus === "diff" ? ACCENT : RULE}
-            titleColor={focus === "diff" ? ACCENT : INK}
+            borderColor={focus === "diff" ? ACCENT.fg : RULE}
+            titleColor={focus === "diff" ? ACCENT.fg : INK.fg}
             title={
               selectedFile === null
                 ? " diff "
@@ -1351,7 +1348,7 @@ export function ReviewScreen({
           >
             {selectedFile === null || selectedFile.patch === "" || selectedFile.binary ? (
               <box flexGrow={1} alignItems="center" justifyContent="center">
-                <text fg={FAINT} bg="transparent">
+                <text {...FAINT} bg="transparent">
                   {files.length === 0
                     ? "The worktree matches its base — nothing to review yet."
                     : selectedFile?.binary === true
@@ -1366,12 +1363,7 @@ export function ReviewScreen({
                 flexGrow={1}
                 minHeight={0}
                 scrollX
-                style={{
-                  rootOptions: { backgroundColor: "transparent", border: false },
-                  wrapperOptions: { backgroundColor: "transparent" },
-                  viewportOptions: { backgroundColor: "transparent" },
-                  contentOptions: { backgroundColor: "transparent" },
-                }}
+                style={SCROLL_STYLE}
               >
                 <diff
                   key={`${selectedFile.path}-${view}-${wrap}-${showWhitespace}`}
@@ -1385,21 +1377,21 @@ export function ReviewScreen({
                   syntaxStyle={syntaxStyle}
                   wrapMode={wrap ? "word" : "none"}
                   showLineNumbers
-                  fg={INK}
-                  lineNumberFg={FAINT}
+                  fg={FG}
+                  lineNumberFg={FG}
                   lineNumberBg="transparent"
                   contextBg="transparent"
                   contextContentBg="transparent"
-                  addedBg={ADD_WASH}
-                  addedContentBg={ADD_WASH}
-                  removedBg={DELETE_WASH}
-                  removedContentBg={DELETE_WASH}
-                  addedSignColor={GREEN}
-                  removedSignColor={RED}
+                  addedBg="transparent"
+                  addedContentBg="transparent"
+                  removedBg="transparent"
+                  removedContentBg="transparent"
+                  addedSignColor={GREEN.fg}
+                  removedSignColor={RED.fg}
                   addedLineNumberBg="transparent"
                   removedLineNumberBg="transparent"
-                  selectionBg={WASH}
-                  selectionFg={INK}
+                  selectionBg={SELECTION.bg}
+                  selectionFg={SELECTION.fg}
                   width="100%"
                   height={displayRows}
                   flexShrink={0}
@@ -1430,12 +1422,12 @@ export function ReviewScreen({
           onSubmit={() => void submitEditor()}
         />
       )}
-      <text height={1} fg={status === "" ? FAINT : INK_2} bg="transparent">
+      <text height={1} {...(status === "" ? FAINT : INK_2)} bg="transparent">
         {status === ""
           ? ` m read · g suggest · t tour · ,/. tour stops${takesReviewFollowUp(session.harness) ? " · s draft review" : ""}${data.followUp?.status === "pending" ? " · y deliver & relaunch" : ""} · o web · r refresh`
           : ` ${status}`}
       </text>
-      <text height={1} fg={FAINT} bg="transparent">
+      <text height={1} {...FAINT} bg="transparent">
         {footer}
       </text>
     </box>

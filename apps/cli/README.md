@@ -344,12 +344,28 @@ on first connection, but refuses a changed key. Rerunning setup does not replace
 
 ## Colors
 
-The dashboard and review screen use Ayu Mirage backgrounds and accents, with brighter text and
-borders for terminal legibility. `src/tui-theme.ts` defines the shared palette. Inactive pane titles
-use the primary text color, not the border color.
+The dashboard and review screen draw in your terminal's own theme, so they look right on light, dark
+and transparent terminals alike. They paint no fixed color: backgrounds and text are the terminal's
+default background and foreground (SGR `49` and `39`), and every hue is one of its sixteen ANSI
+palette slots: blue for focus and the selected row's gutter, green and red for diff signs, red and
+bold for errors. Quiet text is the foreground drawn dim (SGR `2`), and the selected row's name is
+bold. Dialogs stand on the default background, which still hides the pane under them.
+`src/tui-theme.ts` defines the colors; the web theme is unchanged.
 
-Palette tests require at least 7:1 text contrast on the main backgrounds and 6:1 on selected rows.
-Selection and diff backgrounds use solid, precomposited colors. The web theme is unchanged.
+The renderer sends a palette slot as `38;5;n` (n below 16), which every terminal paints from its own
+palette, when the terminal says it has color: `COLORTERM=truecolor` or `24bit`, or a `TERM` ending
+in `256color`. Under a bare `TERM=xterm` with no `COLORTERM`, opentui falls back to xterm's stock
+RGB values for those slots.
+
+Each frame passes through `nativeFrame` (`src/tui-theme.ts`) before it is sent: blank cells take the
+terminal's foreground in place of opentui's fixed white, and the last column of every row carries no
+attribute, since opentui 0.5.3 would otherwise carry a dim or bold run into the next row.
+
+Diff lines carry no background wash: a line's `+` or `−` sign, in green or red, says what it is.
+Input placeholders and scrollbar thumbs use bright black (slot 8), since neither takes text
+attributes. The TUI paints no hue behind text at all: the review's comment anchor is a blue `▌`
+before its line number, and selected text is the palette's black on its white (slots 0 and 7), a
+pair every theme keeps apart.
 
 ## Herdr
 

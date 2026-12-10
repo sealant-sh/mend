@@ -17,6 +17,8 @@ that no project matches, the dashboard offers to adopt it. It needs Node 26 or n
 ## Sub-features
 
 - `tui-open` opens with bare `mend` or `mend ui` on a terminal, and refuses on Node older than 26.
+- `tui-colors` draws in the terminal's own theme: its default foreground and background and its
+  sixteen ANSI slots, never a fixed RGB colour; dialogs stand on the opaque default background.
 - `tui-layout` stacks projects, worktrees and sessions beside the session pane, and folds or hides
   what does not fit, saying so in a breadcrumb.
 - `tui-navigate` moves with the arrows, `j` `k`, `h` `l`, Enter, PageUp and PageDown; `1` `2` `3`
@@ -87,8 +89,11 @@ Preconditions:
   `[3] sessions · <n>` frames (the last reads plain `[3] sessions` while no worktree is selected),
   the session pane's frame reads `[0] session · read-only` (or `[0] session` with nothing selected),
   and the footer starts ` ↑↓ move · ←→ panes · a attach · r resume · n new session · w new worktree`
-  and ends `· ? keys`. The focused pane's numbered title is drawn in the accent colour, every other
-  title in the ink colour.
+  and ends `· ? keys`. The focused pane's numbered title is drawn in the accent colour (the
+  terminal's blue, palette slot 4), every other title in the terminal's own foreground. The TUI
+  paints no fixed colour: in `tmux capture-pane -e -p` every colour is `39`/`49` (the terminal's
+  defaults) or `38;5;n`/`48;5;n` with `n` below 16, quiet text carries `2` (dim), and no
+  `38;2;`/`48;2;` appears anywhere.
 - **Jump between the panes.** Send `2`: the footer reads
   ` ↑↓ move · ←→ panes · a attach · r resume · n new session · w new worktree · ⇧K stop all · ⇧D remove worktree · v review · ⇧R refresh · q quit · ? keys`
   (cut with `…` on a narrower terminal, `? keys` kept). Send `0`:

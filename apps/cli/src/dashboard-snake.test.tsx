@@ -7,6 +7,7 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+import type { RGBA } from "@opentui/core";
 import type { KeyInput, TestRendererSetup } from "@opentui/core/testing";
 import { testRender } from "@opentui/react/test-utils";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
@@ -14,8 +15,9 @@ import { act } from "react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 import type { ProjectDetailDto, ProjectDto, SessionDto } from "./dashboard-model.ts";
-import { App, type DashboardContext } from "./dashboard.tsx";
+import { App, DASHBOARD_RENDERER, type DashboardContext } from "./dashboard.tsx";
 import { COUNTDOWN_STEP_MS } from "./snake-play.ts";
+import { fixedColorSpans } from "./tui-native-test-fixtures.ts";
 import { ACCENT, RULE } from "./tui-theme.ts";
 
 const NOW = "2026-10-10T12:00:00.000Z";
@@ -127,7 +129,7 @@ const openDashboard = async (
     <QueryClientProvider client={new QueryClient()}>
       <App ctx={ctx} onQuit={onQuit} />
     </QueryClientProvider>,
-    { width: options.width ?? 120, height: options.height ?? 36 },
+    { width: options.width ?? 120, height: options.height ?? 36, ...DASHBOARD_RENDERER },
   );
   const wait = async (ms: number): Promise<string> => {
     // In small steps, each its own act: React commits between them, so a timer that a commit
@@ -176,13 +178,12 @@ const hasDigits = (frame: string): boolean =>
     .join("")
     .replace(/[^█▀▄]/g, "").length > 4;
 
-/** The colour of the board's frame, as #rrggbb. */
-const boardBorderColor = (setup: TestRendererSetup): string => {
+/** The colour of the board's frame. */
+const boardBorderColor = (setup: TestRendererSetup): RGBA => {
   for (const line of setup.captureSpans().lines) {
-    const corner = line.spans.find((span) => span.text.startsWith("╭─ snake"));
-    if (corner === undefined) continue;
-    const [r, g, b] = corner.fg.toInts();
-    return `#${[r, g, b].map((part) => part.toString(16).padStart(2, "0")).join("")}`;
+    // Spans join runs of one style, so the frame may share its span with the pane beside it.
+    const corner = line.spans.find((span) => span.text.includes("╭─ snake"));
+    if (corner !== undefined) return corner.fg;
   }
   throw new Error("no snake board on screen");
 };
@@ -206,7 +207,8 @@ describe("snake in the session pane", () => {
     expect(frame).toContain("play snake while you wait");
     expect(frame).toContain("enter plays");
     expect(footer(frame)).toContain("↑↓ move");
-    expect(boardBorderColor(setup)).toBe(RULE);
+    expect(boardBorderColor(setup).equals(RULE)).toBe(true);
+    expect(fixedColorSpans(setup)).toEqual([]);
     const start = headOf(frame);
     frame = await wait(5000);
     expect(headOf(frame)).toEqual(start);
@@ -230,7 +232,7 @@ describe("snake in the session pane", () => {
       expect(headOf(frame)).toEqual(start);
       expect(footer(frame)).toBe(SNAKE_KEYS);
     }
-    expect(boardBorderColor(setup)).toBe(ACCENT);
+    expect(boardBorderColor(setup).equals(ACCENT.fg)).toBe(true);
     // Go is over: the digits go and the snake moves.
     const running = await wait(COUNTDOWN_STEP_MS);
     expect(hasDigits(running)).toBe(false);
@@ -268,7 +270,7 @@ describe("snake in the session pane", () => {
     expect(footer(frame)).toContain("↑↓ move");
     expect(frame).toContain("enter plays");
     expect(frame).toContain("· paused");
-    expect(boardBorderColor(setup)).toBe(RULE);
+    expect(boardBorderColor(setup).equals(RULE)).toBe(true);
     const paused = headOf(frame);
     frame = await wait(3000);
     expect(headOf(frame)).toEqual(paused);
@@ -431,7 +433,7 @@ describe("mend snake", () => {
     frame = await press("escape");
     expect(footer(frame)).toContain("↑↓ move");
     expect(frame).toContain("enter plays");
-    expect(boardBorderColor(setup)).toBe(RULE);
+    expect(boardBorderColor(setup).equals(RULE)).toBe(true);
     setup.renderer.destroy();
   });
 });

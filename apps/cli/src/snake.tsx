@@ -19,7 +19,7 @@ import {
   type SnakeEvent,
   type SnakePlay,
 } from "./snake-play.ts";
-import { ACCENT, FAINT, GREEN, INK, MUTED, RULE } from "./tui-theme.ts";
+import { ACCENT, FAINT, GREEN, INK, MUTED, RULE, type Tone } from "./tui-theme.ts";
 
 export interface SnakeHandle {
   readonly play: SnakePlay;
@@ -73,10 +73,10 @@ export const SnakeHeading = ({ play }: { readonly play: SnakePlay }) => {
   return (
     <text height={1} bg="transparent">
       <span>{"  "}</span>
-      <span fg={INK}>play snake while you wait</span>
-      <span fg={FAINT}>{" · score "}</span>
-      <span fg={game.over ? MUTED : ACCENT}>{String(game.score)}</span>
-      {state === null ? null : <span fg={FAINT}>{` · ${state}`}</span>}
+      <span {...INK}>play snake while you wait</span>
+      <span {...FAINT}>{" · score "}</span>
+      <span {...(game.over ? MUTED : ACCENT)}>{String(game.score)}</span>
+      {state === null ? null : <span {...FAINT}>{` · ${state}`}</span>}
     </text>
   );
 };
@@ -97,12 +97,12 @@ export const SnakeFooter = ({
   readonly play: SnakePlay;
   readonly idle: string;
 }) => (
-  <text height={1} bg="transparent" fg={FAINT}>
+  <text height={1} bg="transparent" {...FAINT}>
     {`  ${play.focused ? snakeHints(play) : idle}`}
   </text>
 );
 
-const cellColor = (cell: string): string =>
+const cellColor = (cell: string): Tone =>
   cell === "◆" ? ACCENT : cell === "█" ? GREEN : cell === "●" ? INK : FAINT;
 
 /**
@@ -119,7 +119,7 @@ export const SnakeRows = ({ play }: { readonly play: SnakePlay }) => {
         {board.map((row, index) => (
           <text key={index} height={1} bg="transparent">
             {[...row].map((cell, x) => (
-              <span key={x} fg={cellColor(cell)}>
+              <span key={x} {...cellColor(cell)}>
                 {cell === "·" ? " " : cell}
               </span>
             ))}
@@ -138,11 +138,11 @@ export const SnakeRows = ({ play }: { readonly play: SnakePlay }) => {
         <text key={index} height={1} bg="transparent">
           {row.map((cell, x) =>
             cell.board !== "·" || cell.art === null ? (
-              <span key={x} fg={cellColor(cell.board)}>
+              <span key={x} {...cellColor(cell.board)}>
                 {cell.board === "·" ? " " : cell.board}
               </span>
             ) : (
-              <span key={x} fg={ACCENT}>
+              <span key={x} {...ACCENT}>
                 {cell.art}
               </span>
             ),
@@ -168,7 +168,7 @@ export const SnakeBoard = ({
       <box
         border
         borderStyle="rounded"
-        borderColor={play.focused ? ACCENT : RULE}
+        borderColor={play.focused ? ACCENT.fg : RULE}
         title=" snake "
         titleAlignment="left"
         width={play.game.width + 2}
