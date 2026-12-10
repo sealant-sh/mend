@@ -1,13 +1,17 @@
-// The page's words: the claim, the capabilities, the integrations, the FAQ,
-// and the install line. Layout lives in page.tsx; the words live here.
+// The page's words: the claim, the pillars, the capabilities, the integrations,
+// the FAQ, and the install line. Layout lives in page.tsx; the words live here.
 
 import {
   AppWindow,
   Boxes,
+  Cloud,
+  Cpu,
   FolderSync,
+  Laptop,
   MessagesSquare,
   Network,
   Pi,
+  Plug,
   Smartphone,
   Terminal,
   Wand2,
@@ -24,9 +28,11 @@ const DOCS_REMOTE_URL = `${DOCS_URL}/guides/remote-access/`;
 const DOCS_KUBERNETES_URL = `${DOCS_URL}/operate/deploy-kubernetes/`;
 export const INSTALL_COMMAND = "npm install --global @sealant/mend";
 
+export const SLOGAN = "Your own cloud for coding agents.";
+
 export const SUBLINE =
-  "Your coding agents are scattered across laptops, terminals and worktrees. Mend runs them all on one server you own, each session in its own worktree and container. None of the usual remote pain. Your dev setup comes along, dev servers show up on localhost, and you can attach from anywhere.";
-export const REQUIREMENTS_LINE = "Node 22.13+ · Docker · Linux or macOS";
+  "Keep the AI tools and apps you already use. Mend sits underneath them on hardware you own, running every session in its own worktree and container or microVM. Your dotfiles, skills and bound secrets come along, dev servers show up on localhost with a live preview link for every change, and you can steer the same live session from any app.";
+export const REQUIREMENTS_LINE = "Node 22.13+ · Docker or Apple Silicon · Linux or macOS";
 
 /** The three commands from nothing to a running session. */
 export const START_STEPS: ReadonlyArray<{ command: string; text: string }> = [
@@ -36,11 +42,42 @@ export const START_STEPS: ReadonlyArray<{ command: string; text: string }> = [
   },
   {
     command: "mend server setup",
-    text: "Starts the server on this machine, in Docker.",
+    text: "Starts the server on this machine, in Docker or Apple Silicon microVMs.",
   },
   {
     command: "mend claude",
     text: "Run it in any repository with a remote. Mend adopts the repository, checks out a worktree and starts the agent in it.",
+  },
+];
+
+// ── pillars ─────────────────────────────────────────────────────────────────
+
+export interface Pillar {
+  readonly label: string;
+  readonly title: string;
+  readonly body: string;
+  readonly examples: string;
+}
+
+/** The three halves of tool-agnostic ownership, shown above the deep dive. */
+export const PILLARS: ReadonlyArray<Pillar> = [
+  {
+    label: "Use every app that wins",
+    title: "Any app on top",
+    body: "The best AI app changes every six months. Use whichever ones fit the moment, even on the same live session, without rebuilding your setup.",
+    examples: "Terminal · T3 Code · Paseo · bb · VS Code · Browser · Phone · Slack",
+  },
+  {
+    label: "Keep your agents",
+    title: "Any agent inside",
+    body: "Agents run unchanged on your own logins, with your dotfiles, skills and secrets. Start a session in Codex and pick it up in Claude Code tomorrow.",
+    examples: "Claude Code · Codex · OpenCode · Pi",
+  },
+  {
+    label: "Own everything underneath",
+    title: "Any hardware below",
+    body: "Run on a box under your desk, a Mac Mini, a VPS, Kubernetes or Boat microVMs. Pair your laptop with mend node and move live sessions to the server when you close the lid.",
+    examples: "Docker · macOS microVMs · Boat · Kubernetes · mend node",
   },
 ];
 
@@ -53,19 +90,19 @@ export interface Feature {
 
 export const FEATURES: ReadonlyArray<Feature> = [
   {
-    title: "All your sessions and worktrees in one place",
+    title: "Use any agent, from any app",
     body: (
       <>
         <p>
-          Agent sessions tend to spread out. Some run on the laptop, some on the desktop, a few in
-          tmux panes, next to worktrees nobody remembers making. Mend keeps every project, worktree
-          and session on one machine. Adopt a repository once and Mend clones it into its store.
-          Every session checks out its worktree from there.
+          A new AI coding app takes over every six months. You should not have to pick one, and you
+          should not trap your worktrees, secrets and sessions inside whichever tool you use today.
+          Mend keeps the repository, the worktree and the live session underneath.
         </p>
         <p>
-          Open the web app or run <Cmd>mend ui</Cmd> and it's all in one list. You can see every
-          project and every session, which ones are running and which are waiting on you. It's the
-          same list from your laptop, your phone or a terminal on another machine.
+          Start a session in the terminal or T3 Code, then steer the same live session from Paseo,
+          bb, Pi, VS Code, a browser, your phone or Slack. Every session runs unchanged on your own
+          agent login, and you can resume a conversation across Claude Code and Codex whenever you
+          want.
         </p>
       </>
     ),
@@ -75,18 +112,51 @@ export const FEATURES: ReadonlyArray<Feature> = [
     body: (
       <>
         <p>
-          Your agents run on the Mend server. That can be a box under your desk, a VPS or a
-          Kubernetes cluster. Close your laptop and they keep working. Attach again from a terminal,
-          the browser or your phone and the live terminal is right where you left it. Want to poke
-          around yourself? <Cmd>mend shell</Cmd> opens a terminal inside the session's workspace,
-          right next to the agent.
+          Put Mend on a box under your desk, a Mac Mini running native Apple Silicon microVMs, a
+          VPS, a Kubernetes cluster or Boat microVMs. Close your laptop and your agents keep
+          working. Want local speed at your desk? Pair your laptop or workstation with{" "}
+          <Cmd>mend node</Cmd>, run sessions locally, and move them to the server before you head
+          out.
         </p>
         <p>
-          Remote agents usually lose everything that made your own machine useful. Mend keeps it.
-          Sessions start with your dotfiles, your skills, the project's environment and secrets, and
-          your git access. Dev servers run as Services, and Mend tunnels each one to the same port
-          on the machine you're attached from. Open <Cmd>localhost:5173</Cmd> and you're looking at
-          the agent's dev server.
+          Vendor clouds strip away everything that makes your own machine good. Mend brings it
+          along. Every session starts with your dotfiles, your skills, bound secrets and your git
+          access. Dev servers run as Services and tunnel to the same port on the machine you attach
+          from, so <Cmd>localhost:5173</Cmd> points straight at the agent's dev server.
+        </p>
+      </>
+    ),
+  },
+  {
+    title: "All your sessions and worktrees in one place",
+    body: (
+      <>
+        <p>
+          Agent sessions spread out fast. Some live on a laptop, some on a desktop, a few in tmux
+          panes next to worktrees nobody remembers making. Mend keeps every project, worktree and
+          session under one roof. Adopt a repository once and every session checks out its own
+          worktree from Mend's store.
+        </p>
+        <p>
+          Open the web app, T3 Code, an ACP client or <Cmd>mend ui</Cmd> and it is all in one live
+          list. You can see every project and session, which ones are running and which are waiting
+          on you, from your desk or your phone.
+        </p>
+      </>
+    ),
+  },
+  {
+    title: "A live link to every change",
+    body: (
+      <>
+        <p>
+          When a session changes your app, Mend gives you a link to that change running live. You do
+          not check out a branch or start anything yourself. Open the link and try it.
+        </p>
+        <p>
+          The link shows up wherever Mend reports on the session: in Slack, in the web app, in your
+          ACP client and on your phone. Most of the time you know whether a change works before you
+          read a line of the diff.
         </p>
       </>
     ),
@@ -98,7 +168,7 @@ export const FEATURES: ReadonlyArray<Feature> = [
         <p>
           Put Mend on one server and invite the team with <Cmd>mend invite</Cmd>. Share a project
           with everyone or keep it to yourself. Everyone's sessions sit side by side, so you can
-          open a teammate's session, see where it's at and read its change.
+          open a teammate's session, see where it is at and read its change.
         </p>
         <p>
           Each person signs in with their own Claude, Codex and GitHub accounts and brings their own
@@ -110,51 +180,19 @@ export const FEATURES: ReadonlyArray<Feature> = [
     ),
   },
   {
-    title: "A live link to every change",
-    body: (
-      <>
-        <p>
-          When a session changes your app, Mend gives you a link to that change running live. You
-          don't check out a branch or start anything yourself. Open the link and try it.
-        </p>
-        <p>
-          The link shows up wherever Mend reports on the session: in the Slack thread, in the web
-          app, on your phone. Most of the time you'll know whether the change works before you read
-          a line of the diff.
-        </p>
-      </>
-    ),
-  },
-  {
     title: "Code review that knows more than the diff",
     body: (
       <>
         <p>
-          Mend gives you the kind of review you'd pay CodeRabbit for, running on your own hardware
-          and your own Claude or Codex subscription. There's no per-seat review bill, and your code
-          never goes to another review service.
+          Mend gives you the kind of review you would pay CodeRabbit for, running on your own
+          hardware and your own Claude or Codex subscription. There is no per-seat review bill, and
+          your code never goes to another review service.
         </p>
         <p>
           Sealant's runtime, sealantd, records every session as it runs: the prompts, the commands
           the agent ran, what they printed, and the order the files changed in. Mend reads the
-          change against that complete record and gives you review comments with suggested fixes,
-          plus a tour that walks you through the change in the order it was written.
-        </p>
-      </>
-    ),
-  },
-  {
-    title: "Harness agnostic",
-    body: (
-      <>
-        <p>
-          Mend keeps every session in one store, whichever harness started it. The worktree, the
-          record and the conversation belong to the session, and the harness is just what's running
-          it right now.
-        </p>
-        <p>
-          Any session can be resumed with any harness Mend supports. Start it in Codex and pick it
-          up in Claude Code tomorrow.
+          change against that full record and gives you review comments with suggested fixes, plus a
+          tour that walks you through the change in the order it was written.
         </p>
       </>
     ),
@@ -164,7 +202,7 @@ export const FEATURES: ReadonlyArray<Feature> = [
     body: (
       <p>
         Mention <Cmd>@mend</Cmd> in a thread and it starts a session for you, in the project it
-        reads from the message, the thread or the channel default. When the work is done, Mend
+        reads from the message, the thread or the channel default. When the work finishes, Mend
         replies in the thread with a link to the change running live, so you can try it right from
         Slack. If the request asked for a change, Mend also pushes it to a branch and opens a pull
         request. It never merges and never force-pushes.
@@ -199,7 +237,7 @@ export const INTEGRATION_GROUPS: ReadonlyArray<IntegrationGroup> = [
       {
         name: "Claude Code",
         icon: brand("claude"),
-        body: "Runs in its own terminal, unchanged, on your Claude login.",
+        body: "Runs in its own workspace, unchanged, on your Claude login.",
         fact: "mend claude",
       },
       {
@@ -211,7 +249,7 @@ export const INTEGRATION_GROUPS: ReadonlyArray<IntegrationGroup> = [
       {
         name: "OpenCode",
         icon: brand("opencode"),
-        body: "Gets a worktree, a record and a review like the others.",
+        body: "Gets a worktree, a session record and a review like the others.",
         fact: "mend opencode",
       },
       {
@@ -228,31 +266,37 @@ export const INTEGRATION_GROUPS: ReadonlyArray<IntegrationGroup> = [
       {
         name: "Terminal",
         icon: glyph(Terminal),
-        body: "Attach to the agent, or open a shell in its workspace to run the tests yourself or look at a file. The dashboard keeps every project live.",
+        body: "Attach to the agent, or open a shell in its workspace to run tests or edit a file. The dashboard keeps every project live.",
         fact: "mend attach · mend shell · mend ui",
-      },
-      {
-        name: "VS Code",
-        icon: brand("vscode"),
-        body: "Our extension, published on the VS Code Marketplace. Open any session's workspace over Remote-SSH, and a claude or codex you start in its terminal is recorded.",
-        fact: "VS Code Marketplace · Remote-SSH",
       },
       {
         name: "T3 Code",
         icon: glyph(MessagesSquare),
-        body: "Keep T3 Code as your interface. Its threads, queue, approvals, diffs and terminal work against sessions on your Mend server.",
+        body: "Keep T3 Code as your interface. Its threads, queue, approvals, diffs and terminal run against sessions on your Mend server.",
         fact: "mend server setup --t3-gateway",
+      },
+      {
+        name: "ACP clients",
+        icon: glyph(Plug),
+        body: "Drive live Mend sessions from Paseo, bb, Pi, Zed and other ACP-compatible apps. Worktrees, secrets and previews stay on Mend.",
+        fact: "mend acp · Paseo · bb · Pi · Zed",
+      },
+      {
+        name: "VS Code",
+        icon: brand("vscode"),
+        body: "Our extension on the VS Code Marketplace. Open any session's workspace over Remote-SSH, and a claude or codex you start there stays linked to the session.",
+        fact: "VS Code Marketplace · Remote-SSH",
       },
       {
         name: "Browser",
         icon: glyph(AppWindow),
-        body: "The live terminal, the project's sessions and the review, in the web app.",
-        fact: "sessions · review · settings",
+        body: "The live terminal, the project's sessions, live previews and code review, in the web app.",
+        fact: "sessions · previews · review",
       },
       {
         name: "Phone",
         icon: glyph(Smartphone),
-        body: "Apps for iOS and Android, in review on the App Store and Google Play.",
+        body: "Check live previews, answer agent approvals and steer sessions from your phone.",
         fact: "iOS · Android · mend pair",
       },
     ],
@@ -309,19 +353,37 @@ export const INTEGRATION_GROUPS: ReadonlyArray<IntegrationGroup> = [
       {
         name: "Docker",
         icon: brand("docker"),
-        body: "One command sets up the server containers on any machine with Docker.",
+        body: "One command sets up the server on any Linux box under your desk, home server or VPS.",
         fact: "mend server setup",
+      },
+      {
+        name: "macOS microVMs",
+        icon: glyph(Cpu),
+        body: "Native Apple Silicon microVMs on a Mac or Mac Mini, with each workspace isolated in its own Linux VM.",
+        fact: "mend server setup --runtime host-vm",
+      },
+      {
+        name: "Boat microVMs",
+        icon: glyph(Cloud),
+        body: "Isolated cloud microVMs backed by Boat, with the same worktrees, bound secrets and live previews.",
+        fact: "boat microvms",
       },
       {
         name: "Kubernetes",
         icon: brand("kubernetes"),
-        body: "A Helm chart, with sessions in cluster workspaces.",
+        body: "A Helm chart for teams, running sessions in cluster workspaces.",
         fact: "deploy/helm/mend",
+      },
+      {
+        name: "Paired computers",
+        icon: glyph(Laptop),
+        body: "Pair your laptop or workstation with your server, run sessions on local hardware, and move them to the server before you close the lid.",
+        fact: "mend node pair · mend move",
       },
       {
         name: "Private network",
         icon: glyph(Network),
-        body: "A LAN, a VPN or a tailnet. You declare how the server is reached, and Mend reports what it actually sees.",
+        body: "A LAN, a VPN or a tailnet. You declare how the server is reached, and Mend checks what it actually sees.",
         fact: "loopback · private · public",
       },
     ],
@@ -335,51 +397,50 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "What is Mend?",
     a: (
       <p>
-        A self-hosted workbench for coding agents. It keeps all your agent sessions and worktrees on
-        one machine you run, and gives each session its own worktree and its own workspace. You
-        bring the agent, whether that's Claude Code, Codex, OpenCode, Pi or any other command, and
-        reach it from a terminal, VS Code, a browser, your phone or Slack.
+        Your own cloud for coding agents. Mend keeps every project, worktree and session on hardware
+        you run, with each session isolated in its own container or microVM. You bring your own
+        agents, such as Claude Code, Codex, OpenCode or Pi, and steer live sessions from whichever
+        apps you like: a terminal, T3 Code, Paseo, bb, VS Code, a browser, your phone or Slack.
       </p>
+    ),
+  },
+  {
+    q: "How is this different from T3 Code, OpenCode or Paseo?",
+    a: (
+      <>
+        <p>
+          Those are the tools and apps you work with an agent in. Mend sits underneath them. It runs
+          your workspaces on hardware you pick, keeps every repo and worktree in one place, brings
+          your dotfiles and secrets along, and lets you switch apps or use several at once on the
+          same live session.
+        </p>
+        <p>
+          T3 Code connects straight to your Mend server through{" "}
+          <code>mend server setup --t3-gateway</code>. Paseo, bb, Pi, Zed and other ACP-compatible
+          apps connect through <code>mend acp</code>. OpenCode, Claude Code, Codex and Pi also run
+          as agents inside Mend.
+        </p>
+      </>
     ),
   },
   {
     q: "How is this different from hosted cloud agents?",
     a: (
       <p>
-        Hosted cloud agents run on the vendor's machines, usually in a fresh sandbox, and you mostly
-        see the result. With Mend the agent runs on hardware you pick. The session is a live
-        terminal you can attach to and type into while it works. It starts with your dotfiles, your
+        Hosted cloud agents run on a vendor's machines, usually in a bare sandbox, and mostly show
+        you the end result. With Mend the agent runs on hardware you pick, in a container or microVM
+        you can attach to while it works. It starts with your dotfiles, your skills, your bound
         secrets and your git access, and its dev servers show up on your own localhost.
       </p>
-    ),
-  },
-  {
-    q: "How is this different from OpenCode or T3 Code?",
-    a: (
-      <>
-        <p>
-          Those are the tools you work with an agent in. Mend sits a layer below them. It decides
-          where your sessions run, keeps all of them on one machine, gives each one its own worktree
-          and workspace, and lets you reach any of them from anywhere. Mend already runs OpenCode as
-          one of its agents with <code>mend opencode</code>.
-        </p>
-        <p>
-          From 0.36, T3 Code works as a Mend client for its core workflow: threads, messages and
-          images, the queue, approvals, diffs, files, the terminal, and settle and snooze. You keep
-          T3 Code as your interface, and the sessions run on your Mend server. Turn it on with{" "}
-          <code>mend server setup --t3-gateway</code>. More of T3 Code is coming in 0.36 patch
-          releases, before 0.37.
-        </p>
-      </>
     ),
   },
   {
     q: "Does it replace Claude Code or Codex?",
     a: (
       <p>
-        No. The agent runs unchanged in its own terminal, on your own login. Mend starts it in a
-        worktree, records it, and gives you ways back in. <code>mend resume --with</code> moves a
-        conversation between Claude Code and Codex.
+        No. The agent runs unchanged in its own workspace, on your own login. Mend starts it in a
+        worktree, keeps its full record, and gives you ways back in from any app.{" "}
+        <code>mend resume --with</code> moves a conversation between Claude Code and Codex.
       </p>
     ),
   },
@@ -389,13 +450,25 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
       <>
         <p>
           Node.js 22.13 or newer, or 26 if you want the terminal dashboard. The machine that hosts
-          the server needs Docker. It runs on Linux and macOS.
+          the server needs Docker on Linux or macOS, or an Apple Silicon Mac for native microVMs.
         </p>
         <p>
           Install with <code>{INSTALL_COMMAND}</code>, then run <code>mend server setup</code>. The{" "}
           <a href={DOCS_INSTALL_URL}>install guide</a> covers the rest.
         </p>
       </>
+    ),
+  },
+  {
+    q: "Can I run sessions on my laptop and move them to a server?",
+    a: (
+      <p>
+        Yes. Pair a laptop or desktop with <code>mend node pair</code> to run sessions locally at
+        full speed while keeping them in the same project list. When you are ready to step away, run{" "}
+        <code>mend move</code> or use the web app to move a live session onto your server. If your
+        laptop goes to sleep first, you can continue on the server and recover any unsaved edits
+        once it wakes back up.
+      </p>
     ),
   },
   {
@@ -406,11 +479,11 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
           Yes. The Mend extension lists your projects and sessions in the activity bar. Opening one
           connects VS Code to the session's workspace over Remote-SSH, so the integrated terminal
           runs inside the workspace, and Mend records a <code>claude</code> or <code>codex</code>{" "}
-          you start there. It can also take over a session that's running somewhere else and resume
-          the conversation in the editor's terminal.
+          you start there. It can also take over a session running somewhere else and resume the
+          conversation in the editor's terminal.
         </p>
         <p>
-          It's published on the VS Code Marketplace. Search for Mend by Sealant in the Extensions
+          It is published on the VS Code Marketplace. Search for Mend by Sealant in the Extensions
           view to install it.
         </p>
       </>
@@ -421,7 +494,7 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     a: (
       <p>
         Nothing. Mend is open source under the Apache-2.0 license, and there is no hosted service to
-        pay for. You bring the machine and your own agent subscriptions.
+        pay for. You bring the hardware and your own agent subscriptions.
       </p>
     ),
   },
@@ -429,9 +502,10 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "Where does my code run, and what leaves my machine?",
     a: (
       <p>
-        Sessions run in containers on your Mend server. Mend has no telemetry and uploads no code.
-        Your agent talks to its model provider as it always does. Slack and GitHub only come into it
-        when you connect them.
+        Sessions run in containers or microVMs on your Mend server, or on a computer you paired with{" "}
+        <code>mend node</code>. Mend sends no telemetry by default and uploads no code. Your agent
+        talks to its model provider as it always does. Slack and GitHub only come into it when you
+        connect them.
       </p>
     ),
   },
@@ -462,8 +536,7 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
       <p>
         No. <code>mend land</code> pushes the session's change to a branch on origin and opens or
         updates a pull request. It never merges, never force-pushes, and never moves the session's
-        own branch. It reports what was pushed and what GitHub last said, for example{" "}
-        <code>pull request #412 · open · observed</code>.
+        own branch. It prints what was pushed and the pull request status GitHub returned.
       </p>
     ),
   },
@@ -471,10 +544,9 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "Can I use it from my phone?",
     a: (
       <p>
-        Yes. <code>mend pair</code> prints a QR code. Scan it and your sessions, the live terminal
-        and the review open in the phone's browser. The phone has to reach the server, usually over
+        Yes. <code>mend pair</code> prints a QR code. Scan it and your sessions, the live terminal,
+        previews and code review open on your phone. The phone has to reach the server, usually over
         a private network. The <a href={DOCS_REMOTE_URL}>remote access guide</a> covers the setups.
-        The iOS and Android apps are in review on the App Store and Google Play now.
       </p>
     ),
   },
@@ -485,7 +557,7 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
         Yes. The first account owns the instance and invites the rest with <code>mend invite</code>.
         Each person connects their own Claude, Codex and GitHub accounts. A project is private to
         whoever made it or shared with everyone, and only a session's owner can type into it unless
-        they turn on shared control. For bigger teams there's a{" "}
+        they turn on shared control. For bigger teams there is a{" "}
         <a href={DOCS_KUBERNETES_URL}>Kubernetes deployment</a>.
       </p>
     ),
@@ -494,10 +566,10 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "Can I put it on the public internet?",
     a: (
       <p>
-        We'd rather you didn't. Mend listens on loopback by default and is meant to be reached over
-        a LAN, a VPN or a tailnet. There is a public mode, but it refuses to start while its
-        exposure checklist has open items. The checklist shows what you declared next to what Mend
-        actually observed.
+        We would rather you did not. Mend listens on loopback by default and is meant to be reached
+        over a LAN, a VPN or a tailnet. There is a public mode, but it refuses to start while its
+        exposure checklist has open items. The checklist compares what you declared with what Mend
+        actually found on the network.
       </p>
     ),
   },
