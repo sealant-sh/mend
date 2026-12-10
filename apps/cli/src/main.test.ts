@@ -189,6 +189,34 @@ describe("mend help", spawning, () => {
   });
 });
 
+describe("mend completions", spawning, () => {
+  const NEWER = ["acp", "boat", "dotfiles", "node", "move", "takeover", "import"];
+
+  it("completes the newer top-level commands in zsh", async () => {
+    const cli = startCli("http://127.0.0.1:1", ["completions", "zsh"]);
+    expect((await cli.exited).code).toBe(0);
+    for (const command of NEWER) expect(cli.stdout(), command).toContain(`'${command}:`);
+  });
+
+  it("completes the newer top-level commands in bash, in a script bash accepts", async () => {
+    const cli = startCli("http://127.0.0.1:1", ["completions", "bash"]);
+    expect((await cli.exited).code).toBe(0);
+    const script = cli.stdout();
+    for (const command of NEWER) expect(script, command).toMatch(new RegExp(`[" ]${command}[" ]`));
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "mend-completions-"));
+    try {
+      const file = path.join(dir, "mend.bash");
+      fs.writeFileSync(file, script);
+      // bash -n parses the script and runs nothing.
+      const check = spawn("bash", ["-n", file], { stdio: "ignore" });
+      const [code] = await once(check, "exit");
+      expect(code).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("mend uninstall", spawning, () => {
   it("refuses in words while the server lock is held, naming its owner and the way out", async () => {
     // It crashed with an uncaught ServerStoreError and a Node stack trace (RC 0.36.0-next.754, D-F2).

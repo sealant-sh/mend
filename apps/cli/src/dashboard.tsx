@@ -1,7 +1,13 @@
 import { type GitAuthMode, withoutLaunchPhase } from "@mend/domain/workbench";
 import type { AgentShareHandle, ShareEvent } from "@mend/local-git/agent-share";
 import { matchProjectByCwd, normalizeProjectName } from "@mend/local-git/project-match";
-import { CliRenderEvents, createCliRenderer, type ScrollBoxRenderable } from "@opentui/core";
+import {
+  CliRenderEvents,
+  type CliRendererConfig,
+  type ColorInput,
+  createCliRenderer,
+  type ScrollBoxRenderable,
+} from "@opentui/core";
 import { createRoot, useKeyboard, useRenderer, useTerminalDimensions } from "@opentui/react";
 import {
   QueryClient,
@@ -134,10 +140,14 @@ import {
   INK,
   INK_2,
   MUTED,
+  nativeBlankCells,
   PANEL,
+  PLACEHOLDER,
   RULE,
+  SCROLL_STYLE,
+  SELECTED,
   SURFACE,
-  WASH,
+  type Tone,
 } from "./tui-theme.ts";
 import { eventFamilies, type InvalidateFamily, watchServerEvents } from "./workbench-events.ts";
 
@@ -176,7 +186,7 @@ import { eventFamilies, type InvalidateFamily, watchServerEvents } from "./workb
 
 // Near-mono on purpose: a status is a word, and only an observed failure
 // earns color. Live states read at full ink; settled ones recede.
-const STATUS_COLOR: Record<string, string> = {
+const STATUS_COLOR: Record<string, Tone> = {
   starting: INK_2,
   running: INK,
   waiting: INK_2,
@@ -255,7 +265,7 @@ const WORKTREE_ROW_HEIGHT = 2;
 const SESSION_ROW_HEIGHT = 2;
 
 const Gutter = ({ selected }: { readonly selected: boolean }) => (
-  <span fg={selected ? ACCENT : FAINT}>{selected ? "▌ " : "  "}</span>
+  <span {...(selected ? ACCENT : FAINT)}>{selected ? "▌ " : "  "}</span>
 );
 
 /**
@@ -281,8 +291,8 @@ const Pane = ({
   <box
     border
     borderStyle="rounded"
-    borderColor={focused ? ACCENT : RULE}
-    titleColor={focused ? ACCENT : INK}
+    borderColor={focused ? ACCENT.fg : RULE}
+    titleColor={focused ? ACCENT.fg : INK.fg}
     title={` ${title} `}
     titleAlignment="left"
     backgroundColor={PANEL}
@@ -316,23 +326,16 @@ const SummaryRow = ({
   const nameWidth = Math.max(4, width - factWidth - 3);
   return (
     <text height={1} bg="transparent">
-      <span fg={FAINT}>{"  "}</span>
-      <span fg={empty ? FAINT : INK_2}>{fit(name, nameWidth - 1).padEnd(nameWidth)}</span>
-      {factWidth === 0 ? null : <span fg={FAINT}>{fit(fact, factWidth)}</span>}
+      <span {...FAINT}>{"  "}</span>
+      <span {...(empty ? FAINT : INK_2)}>{fit(name, nameWidth - 1).padEnd(nameWidth)}</span>
+      {factWidth === 0 ? null : <span {...FAINT}>{fit(fact, factWidth)}</span>}
     </text>
   );
 };
 
-const paneScrollStyle = {
-  rootOptions: { backgroundColor: "transparent", border: false },
-  wrapperOptions: { backgroundColor: "transparent" },
-  viewportOptions: { backgroundColor: "transparent" },
-  contentOptions: { backgroundColor: "transparent" },
-} as const;
-
 /** A pane with nothing in it says why, in the pane's own words. */
 const EmptyNote = ({ text }: { readonly text: string }) => (
-  <text height={1} fg={FAINT} bg="transparent">
+  <text height={1} {...FAINT} bg="transparent">
     {`  ${text}`}
   </text>
 );
@@ -348,11 +351,13 @@ const ProjectRow = ({
 }) => {
   const nameWidth = Math.max(6, width - 9);
   return (
-    <box height={1} flexShrink={0} backgroundColor={selected ? WASH : "transparent"}>
+    <box height={1} flexShrink={0} backgroundColor="transparent">
       <text height={1} bg="transparent">
         <Gutter selected={selected} />
-        <span fg={INK}>{fit(item.project.name, nameWidth).padEnd(nameWidth + 1)}</span>
-        <span fg={item.live + item.stopping > 0 ? MUTED : FAINT}>
+        <span {...(selected ? SELECTED : INK)}>
+          {fit(item.project.name, nameWidth).padEnd(nameWidth + 1)}
+        </span>
+        <span {...(item.live + item.stopping > 0 ? MUTED : FAINT)}>
           {item.live + item.stopping > 0
             ? `${item.live + item.stopping}/${item.total}`
             : String(item.total)}
@@ -395,16 +400,18 @@ const WorktreeRow = ({
     factWidth,
   );
   return (
-    <box flexShrink={0} flexDirection="column" backgroundColor={selected ? WASH : "transparent"}>
+    <box flexShrink={0} flexDirection="column" backgroundColor="transparent">
       <box height={1} flexShrink={0} backgroundColor="transparent">
         <text height={1} bg="transparent">
           <Gutter selected={selected} />
-          <span fg={INK}>{fit(group.name, nameWidth - 1).padEnd(nameWidth)}</span>
-          <span fg={color}>{status}</span>
+          <span {...(selected ? SELECTED : INK)}>
+            {fit(group.name, nameWidth - 1).padEnd(nameWidth)}
+          </span>
+          <span {...color}>{status}</span>
         </text>
       </box>
       <box height={1} flexShrink={0} backgroundColor="transparent">
-        <text height={1} bg="transparent" fg={FAINT}>
+        <text height={1} bg="transparent" {...FAINT}>
           {`  ${facts}`}
         </text>
       </box>
@@ -429,16 +436,18 @@ const SessionRow = ({
   const factWidth = Math.max(8, width - 3);
   const facts = sessionRowFacts(item, factWidth);
   return (
-    <box flexShrink={0} flexDirection="column" backgroundColor={selected ? WASH : "transparent"}>
+    <box flexShrink={0} flexDirection="column" backgroundColor="transparent">
       <box height={1} flexShrink={0} backgroundColor="transparent">
         <text height={1} bg="transparent">
           <Gutter selected={selected} />
-          <span fg={INK}>{fit(sessionDisplayName(session), nameWidth - 1).padEnd(nameWidth)}</span>
-          <span fg={color}>{status}</span>
+          <span {...(selected ? SELECTED : INK)}>
+            {fit(sessionDisplayName(session), nameWidth - 1).padEnd(nameWidth)}
+          </span>
+          <span {...color}>{status}</span>
         </text>
       </box>
       <box height={1} flexShrink={0} backgroundColor="transparent">
-        <text height={1} bg="transparent" fg={FAINT}>
+        <text height={1} bg="transparent" {...FAINT}>
           {`  ${facts}`}
         </text>
       </box>
@@ -454,15 +463,15 @@ const HarnessRow = ({
 }: {
   readonly item: HarnessItem;
   readonly selected: boolean;
-  readonly background: string;
+  readonly background: ColorInput;
   /** The row's inner width: a hint naming a long worktree is cut before the border. */
   readonly width: number;
 }) => (
-  <box height={1} flexShrink={0} backgroundColor={selected ? WASH : background}>
-    <text height={1} bg={selected ? WASH : background}>
+  <box height={1} flexShrink={0} backgroundColor={background}>
+    <text height={1} bg={background}>
       <Gutter selected={selected} />
-      <span fg={INK}>{item.label.padEnd(12)}</span>
-      <span fg={FAINT}>{fit(item.hint, Math.max(4, width - 2 - 12))}</span>
+      <span {...(selected ? SELECTED : INK)}>{item.label.padEnd(12)}</span>
+      <span {...FAINT}>{fit(item.hint, Math.max(4, width - 2 - 12))}</span>
     </text>
   </box>
 );
@@ -480,7 +489,7 @@ const PREVIEW_GLYPH: Readonly<Record<PreviewLineKind, string>> = {
   blank: "  ",
 };
 
-const PREVIEW_COLOR: Readonly<Record<PreviewLineKind, string>> = {
+const PREVIEW_COLOR: Readonly<Record<PreviewLineKind, Tone>> = {
   user: INK,
   assistant: INK_2,
   reasoning: FAINT,
@@ -493,8 +502,8 @@ const PREVIEW_COLOR: Readonly<Record<PreviewLineKind, string>> = {
 const PreviewRow = ({ line }: { readonly line: PreviewLine }) => (
   <box height={1} flexShrink={0} backgroundColor="transparent">
     <text height={1} bg="transparent">
-      <span fg={FAINT}>{line.lead ? PREVIEW_GLYPH[line.kind] : "  "}</span>
-      <span fg={PREVIEW_COLOR[line.kind]}>{line.text}</span>
+      <span {...FAINT}>{line.lead ? PREVIEW_GLYPH[line.kind] : "  "}</span>
+      <span {...PREVIEW_COLOR[line.kind]}>{line.text}</span>
     </text>
   </box>
 );
@@ -533,27 +542,27 @@ const SessionFacts = ({
   const lines: ReadonlyArray<ReactNode> = [
     <text key="name" height={1} bg="transparent">
       <span>{"  "}</span>
-      <span fg={INK}>{sessionDisplayName(session)}</span>
-      <span fg={FAINT}>{` · ${session.harness}`}</span>
+      <span {...INK}>{sessionDisplayName(session)}</span>
+      <span {...FAINT}>{` · ${session.harness}`}</span>
     </text>,
     <text key="status" height={1} bg="transparent">
       <span>{"  "}</span>
-      <span fg={color}>{session.status}</span>
+      <span {...color}>{session.status}</span>
       {phase === null ? null : (
         <>
-          <span fg={FAINT}>{" · "}</span>
-          <span fg={INK_2}>{phase}</span>
+          <span {...FAINT}>{" · "}</span>
+          <span {...INK_2}>{phase}</span>
         </>
       )}
       {hold === null ? null : (
         <>
-          <span fg={FAINT}>{" · "}</span>
-          <span fg={INK_2}>{hold}</span>
+          <span {...FAINT}>{" · "}</span>
+          <span {...INK_2}>{hold}</span>
         </>
       )}
-      <span fg={FAINT}>{" · "}</span>
-      <span fg={MUTED}>{session.branch}</span>
-      <span fg={FAINT}>
+      <span {...FAINT}>{" · "}</span>
+      <span {...MUTED}>{session.branch}</span>
+      <span {...FAINT}>
         {session.baseSha === "" ? "" : ` vs ${session.baseRef ?? session.baseSha.slice(0, 12)}`}
       </span>
     </text>,
@@ -564,12 +573,12 @@ const SessionFacts = ({
         key={`workspace-${index}`}
         height={1}
         bg="transparent"
-        fg={row.startsWith("  ") ? MUTED : INK_2}
+        {...(row.startsWith("  ") ? MUTED : INK_2)}
       >
         {`  ${row}`}
       </text>
     )),
-    <text key="started" height={1} bg="transparent" fg={FAINT}>
+    <text key="started" height={1} bg="transparent" {...FAINT}>
       {[
         ...(timeAgo(session.createdAt) === "" ? [] : [`created ${timeAgo(session.createdAt)}`]),
         isPendingId(session.id) ? "provisioning" : session.id.slice(0, 8),
@@ -581,14 +590,14 @@ const SessionFacts = ({
     <text key="services" height={1} bg="transparent">
       <span>{"  "}</span>
       {services.length === 0 ? (
-        <span fg={FAINT}>no services running</span>
+        <span {...FAINT}>no services running</span>
       ) : (
         services.slice(0, 2).map((service, index) => {
           const tunnel = tunnels.find((candidate) => candidate.service.id === service.id);
           return (
             <span key={service.id}>
-              {index > 0 ? <span fg={FAINT}>{" · "}</span> : null}
-              <span fg={service.status === "reachable" ? INK_2 : MUTED}>
+              {index > 0 ? <span {...FAINT}>{" · "}</span> : null}
+              <span {...(service.status === "reachable" ? INK_2 : MUTED)}>
                 {tunnel === undefined
                   ? `${service.label ?? service.id.slice(0, 6)} :${service.workspacePort ?? "?"}${service.protocol === "udp" ? "u" : ""}→${service.hostPort ?? "?"} ${service.status}`
                   : tunnel.line}
@@ -597,31 +606,31 @@ const SessionFacts = ({
           );
         })
       )}
-      {services.length > 2 ? <span fg={FAINT}>{` · +${services.length - 2} more`}</span> : null}
+      {services.length > 2 ? <span {...FAINT}>{` · +${services.length - 2} more`}</span> : null}
     </text>,
     <text key="comments" height={1} bg="transparent">
       <span>{"  "}</span>
       {change === undefined || change.openComments === 0 ? (
-        <span fg={FAINT}>no open review comments</span>
+        <span {...FAINT}>no open review comments</span>
       ) : (
-        <span fg={INK_2}>
+        <span {...INK_2}>
           {change.openComments} open comment{change.openComments === 1 ? "" : "s"}
         </span>
       )}
       {change?.pendingFollowUp === true ? (
         <>
-          <span fg={FAINT}>{" · "}</span>
-          <span fg={INK_2}>follow-up pending</span>
+          <span {...FAINT}>{" · "}</span>
+          <span {...INK_2}>follow-up pending</span>
         </>
       ) : null}
       {change?.changeId == null ? null : (
         <>
-          <span fg={FAINT}>{" · "}</span>
-          <span fg={MUTED}>v reviews the change</span>
+          <span {...FAINT}>{" · "}</span>
+          <span {...MUTED}>v reviews the change</span>
         </>
       )}
     </text>,
-    <text key="summary" height={1} bg="transparent" fg={summary === null ? FAINT : MUTED}>
+    <text key="summary" height={1} bg="transparent" {...(summary === null ? FAINT : MUTED)}>
       {`  ${fit(summary ?? "no summary yet", 200)}`}
     </text>,
   ];
@@ -669,7 +678,7 @@ const StatusLine = ({
         : ""
       : ` ${busy} ${Math.max(0, Math.round((now - busyStarted) / 1000))}s elapsed`;
   return (
-    <text height={1} fg={INK_2} bg="transparent">
+    <text height={1} {...INK_2} bg="transparent">
       {text}
     </text>
   );
@@ -2549,7 +2558,7 @@ export const App = ({
               flexGrow={1}
               flexShrink={1}
               minHeight={0}
-              style={paneScrollStyle}
+              style={SCROLL_STYLE}
             >
               {projectItems.map((item, index) => (
                 <ProjectRow
@@ -2584,7 +2593,7 @@ export const App = ({
               flexGrow={1}
               flexShrink={1}
               minHeight={0}
-              style={paneScrollStyle}
+              style={SCROLL_STYLE}
             >
               {worktreeGroups.map((group, index) => (
                 <WorktreeRow
@@ -2619,7 +2628,7 @@ export const App = ({
               flexGrow={1}
               flexShrink={1}
               minHeight={0}
-              style={paneScrollStyle}
+              style={SCROLL_STYLE}
             >
               {sessionItems.map((item, index) => (
                 <SessionRow
@@ -2641,7 +2650,7 @@ export const App = ({
                 />
               ) : null}
               {loadFailure === null ? null : (
-                <text height={1} fg={INK_2} bg="transparent">
+                <text height={1} {...INK_2} bg="transparent">
                   {`  ${loadFailure} · retrying`}
                 </text>
               )}
@@ -2665,7 +2674,7 @@ export const App = ({
             workspaceRows={workspaceRows}
           />
           {showFactRule ? (
-            <text height={1} bg="transparent" fg={FAINT}>
+            <text height={1} bg="transparent" {...FAINT}>
               {`  ${"─".repeat(Math.max(4, detailWidth - 4))}`}
             </text>
           ) : null}
@@ -2674,8 +2683,8 @@ export const App = ({
               <>
                 <text height={1} bg="transparent">
                   <span>{"  "}</span>
-                  <span fg={INK_2}>starting</span>
-                  <span fg={FAINT}>
+                  <span {...INK_2}>starting</span>
+                  <span {...FAINT}>
                     {` · ${selectedSession === null ? "launching" : startingExplanationOf(selectedSession)}`}
                   </span>
                 </text>
@@ -2703,7 +2712,7 @@ export const App = ({
                 ))
               )
             ) : (
-              <text height={1} fg={INK_2} bg="transparent">
+              <text height={1} {...INK_2} bg="transparent">
                 {`  could not read the record · ${errorText(transcript.error)}`}
               </text>
             )}
@@ -2720,50 +2729,50 @@ export const App = ({
     <box flexGrow={1} flexDirection="column" backgroundColor={CANVAS}>
       <box height={1} flexDirection="row" justifyContent="space-between">
         <text height={1} bg="transparent">
-          <span fg={INK}> mend</span>
-          <span fg={MUTED}>
+          <span {...INK}> mend</span>
+          <span {...MUTED}>
             {"  "}
             {projectItems.length} project{projectItems.length === 1 ? "" : "s"}
           </span>
-          <span fg={FAINT}> · </span>
-          <span fg={liveTotal > 0 ? MUTED : FAINT}>{liveTotal} live</span>
+          <span {...FAINT}> · </span>
+          <span {...(liveTotal > 0 ? MUTED : FAINT)}>{liveTotal} live</span>
           {stoppingTotal > 0 ? (
             <>
-              <span fg={FAINT}> · </span>
-              <span fg={INK_2}>{stoppingTotal} stopping</span>
+              <span {...FAINT}> · </span>
+              <span {...INK_2}>{stoppingTotal} stopping</span>
             </>
           ) : null}
           {gate.count() > 0 ? (
             <>
-              <span fg={FAINT}> · </span>
-              <span fg={INK_2}>{gate.count()} starting</span>
+              <span {...FAINT}> · </span>
+              <span {...INK_2}>{gate.count()} starting</span>
             </>
           ) : null}
           {shareState === "off" ? null : (
             <>
-              <span fg={FAINT}> · </span>
-              <span fg={shareState === "connected" ? MUTED : FAINT}>
+              <span {...FAINT}> · </span>
+              <span {...(shareState === "connected" ? MUTED : FAINT)}>
                 {shareState === "connected" ? "agent shared" : "agent share reconnecting"}
               </span>
             </>
           )}
         </text>
-        <text height={1} fg={FAINT} bg="transparent">
+        <text height={1} {...FAINT} bg="transparent">
           {`${screenMode === "normal" ? "" : `${screenMode} screen · `}${ctx.config.url}  `}
         </text>
       </box>
       {!layout.breadcrumb ? null : (
         <text height={1} bg="transparent">
-          <span fg={FAINT}>{"  "}</span>
+          <span {...FAINT}>{"  "}</span>
           {offNav.map((column, index) => (
             <span key={column}>
-              {index > 0 ? <span fg={FAINT}>{" ▸ "}</span> : null}
-              <span fg={index === offNav.length - 1 ? INK_2 : MUTED}>
+              {index > 0 ? <span {...FAINT}>{" ▸ "}</span> : null}
+              <span {...(index === offNav.length - 1 ? INK_2 : MUTED)}>
                 {fit(breadcrumbValue(column), 28)}
               </span>
             </span>
           ))}
-          <span fg={FAINT}>
+          <span {...FAINT}>
             {detailOffscreen ? `${offNav.length > 0 ? " · " : ""}record hidden · → opens it` : " ▸"}
           </span>
         </text>
@@ -2796,7 +2805,7 @@ export const App = ({
           borderColor={RULE}
           backgroundColor={SURFACE}
         >
-          <text height={1} bg="transparent" fg={FAINT}>
+          <text height={1} bg="transparent" {...FAINT}>
             {fit(
               ` ${snakeTooSmall(terminalRows < 12)} · esc closes`,
               Math.max(1, terminalCols - 4),
@@ -2815,7 +2824,7 @@ export const App = ({
           height={overlayHeight + 4}
           border
           borderStyle="rounded"
-          borderColor={overlayFocused ? ACCENT : RULE}
+          borderColor={overlayFocused ? ACCENT.fg : RULE}
           title=" snake "
           titleAlignment="left"
           backgroundColor={SURFACE}
@@ -2842,14 +2851,14 @@ export const App = ({
           height={2 + pickerItems.length + pickerJoinHeight}
           border
           borderStyle="rounded"
-          borderColor={ACCENT}
+          borderColor={ACCENT.fg}
           title={` ${pickerTitle} `}
           titleAlignment="left"
           backgroundColor={SURFACE}
           flexDirection="column"
         >
           {pickerJoinRows.map((row, index) => (
-            <text key={`join-${index}`} height={1} bg={SURFACE} fg={INK_2}>
+            <text key={`join-${index}`} height={1} bg={SURFACE} {...INK_2}>
               {`  ${row}`}
             </text>
           ))}
@@ -2879,7 +2888,7 @@ export const App = ({
           width={Math.min(74, terminalCols - 4)}
           border
           borderStyle="rounded"
-          borderColor={ACCENT}
+          borderColor={ACCENT.fg}
           title={` label · ${editing.harness} ${editing.id.slice(0, 8)} `}
           titleAlignment="left"
           backgroundColor={SURFACE}
@@ -2892,10 +2901,10 @@ export const App = ({
             placeholder="a few words for what this session is doing (empty clears)"
             backgroundColor={SURFACE}
             focusedBackgroundColor={SURFACE}
-            textColor={INK}
-            focusedTextColor={INK}
-            placeholderColor={FAINT}
-            cursorColor={INK}
+            textColor={INK.fg}
+            focusedTextColor={INK.fg}
+            placeholderColor={PLACEHOLDER}
+            cursorColor={INK.fg}
             flexGrow={1}
             onSubmit={(value: unknown) => {
               if (typeof value === "string") submitRename(editing, value);
@@ -2914,7 +2923,7 @@ export const App = ({
           height={7 + adoptFailureLines.length}
           border
           borderStyle="rounded"
-          borderColor={ACCENT}
+          borderColor={ACCENT.fg}
           title=" adopt this repository URL? "
           titleAlignment="left"
           backgroundColor={SURFACE}
@@ -2922,32 +2931,32 @@ export const App = ({
         >
           <text height={1} bg={SURFACE}>
             <span>{"  "}</span>
-            <span fg={INK}>{adoptOffer.name}</span>
-            <span fg={FAINT}>{" · not in the store yet"}</span>
+            <span {...INK}>{adoptOffer.name}</span>
+            <span {...FAINT}>{" · not in the store yet"}</span>
           </text>
-          <text height={1} bg={SURFACE} fg={MUTED}>
+          <text height={1} bg={SURFACE} {...MUTED}>
             {`  ${adoptOffer.source}`}
           </text>
           <text height={1} bg={SURFACE}>
-            <span fg={FAINT}>{"  auth  "}</span>
+            <span {...FAINT}>{"  auth  "}</span>
             {ADOPT_AUTH_MODES.map((candidate, index) => (
               <span key={candidate.mode}>
-                {index > 0 ? <span fg={FAINT}>{" · "}</span> : null}
-                <span fg={index === adoptOffer.modeIndex ? ACCENT : FAINT}>
+                {index > 0 ? <span {...FAINT}>{" · "}</span> : null}
+                <span {...(index === adoptOffer.modeIndex ? ACCENT : FAINT)}>
                   {index === adoptOffer.modeIndex ? `▸ ${candidate.label}` : candidate.label}
                 </span>
               </span>
             ))}
           </text>
-          <text height={1} bg={SURFACE} fg={FAINT}>
+          <text height={1} bg={SURFACE} {...FAINT}>
             {`        ${ADOPT_AUTH_MODES[adoptOffer.modeIndex]?.hint ?? ""}`}
           </text>
           {adoptFailureLines.map((line, index) => (
-            <text key={`failure-${index}`} height={1} bg={SURFACE} fg={ERROR}>
+            <text key={`failure-${index}`} height={1} bg={SURFACE} {...ERROR}>
               {`  ${line}`}
             </text>
           ))}
-          <text height={1} bg={SURFACE} fg={FAINT}>
+          <text height={1} bg={SURFACE} {...FAINT}>
             {adoptOffer.failure === undefined
               ? "  enter adopt · ←→ auth mode · esc not now"
               : "  enter try again · ←→ auth mode · esc not now"}
@@ -2964,7 +2973,7 @@ export const App = ({
           height={creatingHeight}
           border
           borderStyle="rounded"
-          borderColor={ACCENT}
+          borderColor={ACCENT.fg}
           title={` new worktree · ${selectedProject?.project.name ?? "project"} `}
           titleAlignment="left"
           backgroundColor={SURFACE}
@@ -2973,11 +2982,11 @@ export const App = ({
           <box height={1} flexShrink={0} flexDirection="row" backgroundColor={SURFACE}>
             <text height={1} bg={SURFACE}>
               <Gutter selected={creating.step === "name"} />
-              <span fg={FAINT}>{"name     "}</span>
+              <span {...FAINT}>{"name     "}</span>
               {creating.step === "name" ? null : (
-                <span fg={INK}>{creating.name === "" ? "auto" : creating.name}</span>
+                <span {...INK}>{creating.name === "" ? "auto" : creating.name}</span>
               )}
-              {creating.joins ? <span fg={FAINT}>{"  · joins the existing worktree"}</span> : null}
+              {creating.joins ? <span {...FAINT}>{"  · joins the existing worktree"}</span> : null}
             </text>
             {creating.step === "name" ? (
               <input
@@ -2989,10 +2998,10 @@ export const App = ({
                 )}
                 backgroundColor={SURFACE}
                 focusedBackgroundColor={SURFACE}
-                textColor={INK}
-                focusedTextColor={INK}
-                placeholderColor={FAINT}
-                cursorColor={INK}
+                textColor={INK.fg}
+                focusedTextColor={INK.fg}
+                placeholderColor={PLACEHOLDER}
+                cursorColor={INK.fg}
                 flexGrow={1}
                 onInput={(value: string) => {
                   const clean = value.replace(/\t/g, "");
@@ -3009,9 +3018,9 @@ export const App = ({
           <box height={1} flexShrink={0} flexDirection="row" backgroundColor={SURFACE}>
             <text height={1} bg={SURFACE}>
               <Gutter selected={creating.step === "base"} />
-              <span fg={FAINT}>{"base     "}</span>
+              <span {...FAINT}>{"base     "}</span>
               {creating.step === "base" ? null : (
-                <span fg={creating.step === "name" && !creating.joins ? FAINT : INK}>
+                <span {...(creating.step === "name" && !creating.joins ? FAINT : INK)}>
                   {creating.joins
                     ? "fixed by the existing worktree"
                     : (creating.base ?? "default branch")}
@@ -3028,10 +3037,10 @@ export const App = ({
                 )}
                 backgroundColor={SURFACE}
                 focusedBackgroundColor={SURFACE}
-                textColor={INK}
-                focusedTextColor={INK}
-                placeholderColor={FAINT}
-                cursorColor={INK}
+                textColor={INK.fg}
+                focusedTextColor={INK.fg}
+                placeholderColor={PLACEHOLDER}
+                cursorColor={INK.fg}
                 flexGrow={1}
                 onInput={(value: string) => {
                   const clean = value.replace(/\t/g, "");
@@ -3053,7 +3062,7 @@ export const App = ({
               const joinRow = creatingJoinRows[index];
               if (joinRow !== undefined) {
                 return (
-                  <text key={`slot-${index}`} height={1} bg={SURFACE} fg={INK_2}>
+                  <text key={`slot-${index}`} height={1} bg={SURFACE} {...INK_2}>
                     {`     ${joinRow}`}
                   </text>
                 );
@@ -3066,7 +3075,7 @@ export const App = ({
                   key={`slot-${index}`}
                   height={1}
                   bg={SURFACE}
-                  fg={creating.branchError === null ? FAINT : ERROR}
+                  {...(creating.branchError === null ? FAINT : ERROR)}
                 >
                   {index === 0 && notice !== null ? `     ${fit(notice, modalWidth - 7)}` : " "}
                 </text>
@@ -3074,42 +3083,36 @@ export const App = ({
             }
             const highlighted = active && index === creating.baseIndex;
             return (
-              <box
-                key={branch.name}
-                height={1}
-                flexShrink={0}
-                backgroundColor={highlighted ? WASH : SURFACE}
-              >
-                <text height={1} bg={highlighted ? WASH : SURFACE}>
-                  <span fg={FAINT}>{"   "}</span>
+              <box key={branch.name} height={1} flexShrink={0} backgroundColor={SURFACE}>
+                <text height={1} bg={SURFACE}>
+                  <span {...FAINT}>{"   "}</span>
                   <Gutter selected={highlighted} />
-                  <span fg={active ? INK : FAINT}>{branch.name.slice(0, 40).padEnd(41)}</span>
-                  <span fg={FAINT}>{branch.sha.slice(0, 8).padEnd(10)}</span>
-                  <span fg={active ? MUTED : FAINT}>{timeAgo(branch.committedAt).padEnd(9)}</span>
-                  {branch.isDefault ? <span fg={FAINT}>default</span> : null}
+                  <span {...(highlighted ? SELECTED : active ? INK : FAINT)}>
+                    {branch.name.slice(0, 40).padEnd(41)}
+                  </span>
+                  <span {...FAINT}>{branch.sha.slice(0, 8).padEnd(10)}</span>
+                  <span {...(active ? MUTED : FAINT)}>{timeAgo(branch.committedAt).padEnd(9)}</span>
+                  {branch.isDefault ? <span {...FAINT}>default</span> : null}
                 </text>
               </box>
             );
           })}
           <text height={1} bg={SURFACE}>
             <Gutter selected={creating.step === "harness"} />
-            <span fg={FAINT}>{"harness"}</span>
+            <span {...FAINT}>{"harness"}</span>
           </text>
           {deriveHarnesses(null, creating.joins ? creating.name : null).map((item, index) => {
             const active = creating.step === "harness";
             const highlighted = active && index === creating.harnessIndex;
             return (
-              <box
-                key={String(item.harness)}
-                height={1}
-                flexShrink={0}
-                backgroundColor={highlighted ? WASH : SURFACE}
-              >
-                <text height={1} bg={highlighted ? WASH : SURFACE}>
-                  <span fg={FAINT}>{"   "}</span>
+              <box key={String(item.harness)} height={1} flexShrink={0} backgroundColor={SURFACE}>
+                <text height={1} bg={SURFACE}>
+                  <span {...FAINT}>{"   "}</span>
                   <Gutter selected={highlighted} />
-                  <span fg={active ? INK : FAINT}>{item.label.padEnd(12)}</span>
-                  <span fg={FAINT}>
+                  <span {...(highlighted ? SELECTED : active ? INK : FAINT)}>
+                    {item.label.padEnd(12)}
+                  </span>
+                  <span {...FAINT}>
                     {active ? fit(item.hint, Math.max(4, modalWidth - 2 - 3 - 2 - 12)) : ""}
                   </span>
                 </text>
@@ -3122,7 +3125,7 @@ export const App = ({
       {loadFailure === null ? (
         <StatusLine busy={busy} busyStarted={busyStarted} status={status} />
       ) : (
-        <text height={1} fg={ERROR} bg="transparent">
+        <text height={1} {...ERROR} bg="transparent">
           {` could not load workbench · ${loadFailure} · retrying`}
         </text>
       )}
@@ -3136,7 +3139,7 @@ export const App = ({
           height={helpRows + 3}
           border
           borderStyle="rounded"
-          borderColor={ACCENT}
+          borderColor={ACCENT.fg}
           title={` keys · ${fit(columnTitle(focus), Math.max(6, helpWidth - 14))} `}
           titleAlignment="left"
           backgroundColor={SURFACE}
@@ -3148,30 +3151,30 @@ export const App = ({
                 {" "}
               </text>
             ) : line.kind === "title" ? (
-              <text key={line.key} height={1} bg={SURFACE} fg={MUTED}>
+              <text key={line.key} height={1} bg={SURFACE} {...MUTED}>
                 {`  ${line.text}`}
               </text>
             ) : (
               <text key={line.key} height={1} bg={SURFACE}>
-                <span fg={INK}>{`  ${fit(line.row.keys, 18).padEnd(19)}`}</span>
-                <span fg={line.row.here ? INK_2 : FAINT}>
+                <span {...INK}>{`  ${fit(line.row.keys, 18).padEnd(19)}`}</span>
+                <span {...(line.row.here ? INK_2 : FAINT)}>
                   {fit(line.row.help, Math.max(8, helpWidth - 25))}
                 </span>
               </text>
             ),
           )}
-          <text height={1} bg={SURFACE} fg={FAINT}>
+          <text height={1} bg={SURFACE} {...FAINT}>
             {`  ${helpMaxOffset > 0 ? "↑↓ scroll · " : ""}esc closes`}
           </text>
         </box>
       ) : null}
       {filtering === null ? (
-        <text height={1} fg={FAINT} bg="transparent">
+        <text height={1} {...FAINT} bg="transparent">
           {footerText}
         </text>
       ) : (
         <box height={1} flexShrink={0} flexDirection="row">
-          <text height={1} bg="transparent" fg={ACCENT}>
+          <text height={1} bg="transparent" {...ACCENT}>
             {" / "}
           </text>
           <input
@@ -3180,10 +3183,10 @@ export const App = ({
             placeholder={`filter ${columnTitle(filtering)} · enter keeps it · esc clears it`}
             backgroundColor={CANVAS}
             focusedBackgroundColor={CANVAS}
-            textColor={INK}
-            focusedTextColor={INK}
-            placeholderColor={FAINT}
-            cursorColor={INK}
+            textColor={INK.fg}
+            focusedTextColor={INK.fg}
+            placeholderColor={PLACEHOLDER}
+            cursorColor={INK.fg}
             flexGrow={1}
             onInput={(value: string) => {
               const section = filtering;
@@ -3200,8 +3203,18 @@ export const App = ({
 
 // ─── entry ──────────────────────────────────────────────────────────────────
 
+/**
+ * The renderer the dashboard draws through: on the terminal's own background, with blank cells
+ * taking its own foreground too, so nothing it sends is a fixed color (tui-theme.ts).
+ */
+export const DASHBOARD_RENDERER = {
+  exitOnCtrlC: false,
+  backgroundColor: CANVAS,
+  postProcessFns: [nativeBlankCells],
+} satisfies CliRendererConfig;
+
 export const runDashboard = async (ctx: DashboardContext): Promise<void> => {
-  const renderer = await createCliRenderer({ exitOnCtrlC: false, backgroundColor: CANVAS });
+  const renderer = await createCliRenderer(DASHBOARD_RENDERER);
   const queryClient = new QueryClient();
   const controller = new AbortController();
   let eventTimer: ReturnType<typeof setTimeout> | null = null;

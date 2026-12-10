@@ -5049,12 +5049,19 @@ _mend() {
     'embed:print a link that shows a session page inside another tool'
     'settings:see or change your own messaging setting'
     'attach:reattach to a running session' 'stop:stop the agent — record and review remain'
+    'acp:drive a Mend session from bb, Paseo or Zed (ACP)'
+    'move:move a running session between a paired computer and the server'
+    'takeover:continue an offline paired-computer session on the server'
     'shell:open a shell in a live session workspace'
     'service:reachable ports — add, list, stop'
     'server:local server setup, lifecycle and upgrades'
     'uninstall:remove the server, local Mend files, or both'
     'keys:the machine Mend deploy key — init, show, share'
     'git-author:the name and email your workspaces commit as'
+    'dotfiles:your dotfiles on the server — show, repo, sync'
+    'node:this computer as a personal compute node — pair, up, status, revoke'
+    'boat:Boat keys — status, connect, check, disconnect, wallet'
+    'import:bring T3 Code'"'"'s threads into Mend as sessions'
     'skills:skill libraries — list, push'
     'memory:what the agents remember about a project — list, show, rm, import'
     'accounts:your connected accounts on the platform'
@@ -5089,6 +5096,11 @@ _mend() {
     handoff)
       compadd -- --with --project --yes
       ;;
+    acp) (( CURRENT == 3 )) && compadd -- sessions status harnesses --with --project --client --approvals --no-mirror ;;
+    dotfiles) (( CURRENT == 3 )) && compadd -- show repo sync ;;
+    node) (( CURRENT == 3 )) && compadd -- pair up status revoke ;;
+    boat) (( CURRENT == 3 )) && compadd -- status connect check disconnect wallet ;;
+    import) (( CURRENT == 3 )) && compadd -- t3 ;;
     settings)
       if (( CURRENT == 3 )); then
         compadd -- send-steers --json
@@ -5098,7 +5110,7 @@ _mend() {
         compadd -- --json
       fi
       ;;
-    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed)
+    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed|move|takeover)
       local -a sessions
       sessions=(\${(f)"$(command mend __complete session 2>/dev/null | tr '\\t' ':')"})
       (( \${#sessions} )) && _describe 'session' sessions
@@ -5111,7 +5123,7 @@ _mend "$@"
 const BASH_COMPLETIONS = `_mend() {
   local cur=\${COMP_WORDS[COMP_CWORD]}
   if [ "$COMP_CWORD" -eq 1 ]; then
-    COMPREPLY=( $(compgen -W "adopt setup-session codex claude opencode pi antigravity agy run logs wait message embed settings attach stop shell service server uninstall keys git-author skills memory connect pair doctor continue resume rejoin land pull handoff refresh projects sessions status ui help" -- "$cur") )
+    COMPREPLY=( $(compgen -W "adopt setup-session codex claude opencode pi antigravity agy run logs wait message embed settings attach stop acp move takeover shell service server uninstall keys git-author dotfiles node boat import skills memory connect pair doctor continue resume rejoin land pull handoff refresh projects sessions status ui help" -- "$cur") )
     return
   fi
   case \${COMP_WORDS[1]} in
@@ -5135,6 +5147,19 @@ const BASH_COMPLETIONS = `_mend() {
     handoff)
       COMPREPLY=( $(compgen -W "--with --project --yes" -- "$cur") )
       ;;
+    acp|dotfiles|node|boat|import)
+      local options=""
+      if [ "$COMP_CWORD" -eq 2 ]; then
+        case \${COMP_WORDS[1]} in
+          acp) options="sessions status harnesses --with --project --client --approvals --no-mirror" ;;
+          dotfiles) options="show repo sync" ;;
+          node) options="pair up status revoke" ;;
+          boat) options="status connect check disconnect wallet" ;;
+          import) options="t3" ;;
+        esac
+      fi
+      COMPREPLY=( $(compgen -W "$options" -- "$cur") )
+      ;;
     settings)
       local options="--json"
       if [ "$COMP_CWORD" -eq 2 ]; then
@@ -5144,7 +5169,7 @@ const BASH_COMPLETIONS = `_mend() {
       fi
       COMPREPLY=( $(compgen -W "$options" -- "$cur") )
       ;;
-    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed)
+    shell|attach|stop|continue|resume|rejoin|land|pull|logs|wait|message|embed|move|takeover)
       COMPREPLY=( $(compgen -W "$(command mend __complete session 2>/dev/null | cut -f1)" -- "$cur") )
       ;;
   esac

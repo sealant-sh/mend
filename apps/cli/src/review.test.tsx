@@ -10,7 +10,9 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act } from "react";
 import { afterEach, describe, expect, it } from "vitest";
 
+import { DASHBOARD_RENDERER } from "./dashboard.tsx";
 import { ReviewScreen, type ReviewSession } from "./review.tsx";
+import { fixedColorSpans } from "./tui-native-test-fixtures.ts";
 
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
 
@@ -98,7 +100,7 @@ const draw = async (harness: string): Promise<TestRendererSetup> => {
         onQuit={() => undefined}
       />
     </QueryClientProvider>,
-    { width: 140, height: 40 },
+    { width: 140, height: 40, ...DASHBOARD_RENDERER },
   );
   open = setup;
   await settle(setup);
@@ -121,6 +123,17 @@ const press = async (setup: TestRendererSetup, key: string): Promise<void> => {
   });
   await settle(setup);
 };
+
+describe("the review in the terminal's own colors", () => {
+  it("draws the files, the diff and the send editor in the terminal's colors alone", async () => {
+    const setup = await draw("codex");
+    expect(setup.captureCharFrame()).toContain("notes.txt");
+    expect(fixedColorSpans(setup)).toEqual([]);
+    await press(setup, "s");
+    expect(setup.captureCharFrame()).toContain("send review to session");
+    expect(fixedColorSpans(setup)).toEqual([]);
+  });
+});
 
 describe("sending a review back from the dashboard", () => {
   it("opens the send editor for a session with an agent", async () => {

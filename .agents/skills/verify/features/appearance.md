@@ -21,7 +21,8 @@ one fixed dark palette and no setting.
 - Desktop: the titlebar's `Settings` link (or `Ctrl+,` from the cockpit) opens Settings; the
   `Appearance` section has the `Theme` row.
 - Mobile: the `Settings` tab; the panel with `Theme` and `Text size`.
-- TUI: no setting. The dashboard and review screen always use the Ayu Mirage palette.
+- TUI: no setting. The dashboard and review screen follow the terminal's own theme: its default
+  foreground and background and its sixteen ANSI colors, never a fixed RGB color.
 - VS Code: follows the editor's own theme; Mend has no setting there. Slack: none.
 
 ## Driving it with verify
