@@ -4,7 +4,7 @@ import appCss from "../styles.css?url";
 
 const TITLE = "Mend · Your own cloud for coding agents";
 const DESCRIPTION =
-  "Keep the AI tools and apps you already use. Mend sits underneath them on hardware you own, running Claude Code, Codex, OpenCode or Pi in isolated worktrees, containers or microVMs, with your dotfiles, bound secrets, localhost dev servers and live preview links. Steer the same live session from T3 Code, Paseo, bb, VS Code, a terminal, a browser, your phone or Slack. Open source, self-hosted.";
+  "Keep the AI tools and apps you already use. Mend sits underneath them on hardware you own, running Claude Code, Codex, Antigravity, OpenCode or Pi in isolated worktrees, microVMs or containers, with your dotfiles, bound secrets, localhost dev servers and live preview links. Steer the same live session from T3 Code, Paseo, bb, Zed, VS Code, a terminal, a browser, your phone or Slack. Open source, self-hosted.";
 const SITE_URL = "https://mend.run/";
 const OG_IMAGE = "https://mend.run/og.png";
 const OG_IMAGE_ALT = "The mend wordmark with the line: Your own cloud for coding agents.";

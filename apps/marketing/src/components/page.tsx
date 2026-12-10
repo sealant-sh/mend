@@ -267,7 +267,7 @@ export function MarketingPage() {
                   </span>
                 </summary>
                 <div className="px-5 pb-8 sm:px-8">
-                  <div className="max-w-[46rem] text-[15.5px] leading-relaxed text-ink-2 [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_code]:font-mono [&_code]:text-[0.9em] [&_code]:text-foreground [&_p+p]:mt-3">
+                  <div className="max-w-[46rem] text-[15.5px] leading-relaxed text-ink-2 [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_code]:font-mono [&_code]:text-[0.87em] [&_code]:tracking-[-0.02em] [&_code]:text-foreground [&_code]:[word-spacing:-0.2em] [&_p+p]:mt-3">
                     {entry.a}
                   </div>
                 </div>
@@ -281,7 +281,7 @@ export function MarketingPage() {
           <p className="font-mono text-[12px] tracking-[0.08em] text-muted-foreground uppercase">
             In any repository with a remote
           </p>
-          <p className="mt-4 font-mono text-[10.5vw] leading-[0.9] font-medium tracking-[-0.06em] whitespace-nowrap lg:text-[8rem]">
+          <p className="mt-4 font-mono text-[8.2vw] leading-[0.95] font-medium tracking-[-0.06em] whitespace-nowrap lg:text-[6.25rem]">
             <span className="sr-only">mend claude</span>
             <span aria-hidden="true">
               <span className="text-primary">$</span> mend <CyclingHarness tight />
@@ -351,6 +351,11 @@ const HARNESSES: ReadonlyArray<{ word: string; tight: string; plain: string }> =
     word: "codex",
     tight: "[--type-w:calc(5ch-0.3em)] [--type-steps:5] [--type-dur:450ms]",
     plain: "[--type-w:5ch] [--type-steps:5] [--type-dur:450ms]",
+  },
+  {
+    word: "antigravity",
+    tight: "[--type-w:calc(11ch-0.66em)] [--type-steps:11] [--type-dur:880ms]",
+    plain: "[--type-w:11ch] [--type-steps:11] [--type-dur:880ms]",
   },
   {
     word: "opencode",

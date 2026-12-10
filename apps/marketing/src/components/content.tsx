@@ -2,17 +2,16 @@
 // the FAQ, and the install line. Layout lives in page.tsx; the words live here.
 
 import {
-  AppWindow,
   Boxes,
   Cloud,
   Cpu,
   FolderSync,
   Laptop,
   MessagesSquare,
-  Network,
   Pi,
   Plug,
-  Smartphone,
+  Network,
+  Sparkles,
   Terminal,
   Wand2,
 } from "lucide-react";
@@ -31,8 +30,8 @@ export const INSTALL_COMMAND = "npm install --global @sealant/mend";
 export const SLOGAN = "Your own cloud for coding agents.";
 
 export const SUBLINE =
-  "Keep the AI tools and apps you already use. Mend sits underneath them on hardware you own, running every session in its own worktree and container or microVM. Your dotfiles, skills and bound secrets come along, dev servers show up on localhost with a live preview link for every change, and you can steer the same live session from any app.";
-export const REQUIREMENTS_LINE = "Node 22.13+ · Docker or Apple Silicon · Linux or macOS";
+  "Keep the AI tools and apps you already use. Mend sits underneath them on hardware you own, running every session in its own worktree and microVM or container. Your dotfiles, skills and bound secrets come along, dev servers show up on localhost with a live preview link for every change, and you can steer the same live session from any app.";
+export const REQUIREMENTS_LINE = "Node 22.13+ · Linux or macOS · MicroVMs or Docker";
 
 /** The three commands from nothing to a running session. */
 export const START_STEPS: ReadonlyArray<{ command: string; text: string }> = [
@@ -42,7 +41,7 @@ export const START_STEPS: ReadonlyArray<{ command: string; text: string }> = [
   },
   {
     command: "mend server setup",
-    text: "Starts the server on this machine, in Docker or Apple Silicon microVMs.",
+    text: "Starts the server on this machine, using native microVMs where available or Docker.",
   },
   {
     command: "mend claude",
@@ -59,25 +58,25 @@ export interface Pillar {
   readonly examples: string;
 }
 
-/** The three halves of tool-agnostic ownership, shown above the deep dive. */
+/** The three layers of tool-agnostic ownership, shown above the deep dive. */
 export const PILLARS: ReadonlyArray<Pillar> = [
   {
     label: "Use every app that wins",
     title: "Any app on top",
     body: "The best AI app changes every six months. Use whichever ones fit the moment, even on the same live session, without rebuilding your setup.",
-    examples: "Terminal · T3 Code · Paseo · bb · VS Code · Browser · Phone · Slack",
+    examples: "T3 Code · Paseo · bb · Zed · VS Code · Terminal · Browser · Phone · Slack",
   },
   {
-    label: "Keep your agents",
+    label: "Keep your harnesses",
     title: "Any agent inside",
-    body: "Agents run unchanged on your own logins, with your dotfiles, skills and secrets. Start a session in Codex and pick it up in Claude Code tomorrow.",
-    examples: "Claude Code · Codex · OpenCode · Pi",
+    body: "Harnesses run unchanged on your own logins, with your dotfiles, skills and secrets. Start a session in Codex and pick it up in Claude Code tomorrow.",
+    examples: "Claude Code · Codex · Antigravity · OpenCode · Pi",
   },
   {
     label: "Own everything underneath",
     title: "Any hardware below",
-    body: "Run on a box under your desk, a Mac Mini, a VPS, Kubernetes or Boat microVMs. Pair your laptop with mend node and move live sessions to the server when you close the lid.",
-    examples: "Docker · macOS microVMs · Boat · Kubernetes · mend node",
+    body: "Run in native microVMs on Linux or macOS, in Docker, on Kubernetes or on Boat. Pair your laptop with mend node and move live sessions to the server when you close the lid.",
+    examples: "MicroVMs (Linux & macOS) · Docker · Boat · Kubernetes · mend node",
   },
 ];
 
@@ -90,7 +89,7 @@ export interface Feature {
 
 export const FEATURES: ReadonlyArray<Feature> = [
   {
-    title: "Use any agent, from any app",
+    title: "Use any harness, from any app",
     body: (
       <>
         <p>
@@ -99,10 +98,10 @@ export const FEATURES: ReadonlyArray<Feature> = [
           Mend keeps the repository, the worktree and the live session underneath.
         </p>
         <p>
-          Start a session in the terminal or T3 Code, then steer the same live session from Paseo,
-          bb, Pi, VS Code, a browser, your phone or Slack. Every session runs unchanged on your own
-          agent login, and you can resume a conversation across Claude Code and Codex whenever you
-          want.
+          Start a session in a terminal or T3 Code, then steer the same live session from Paseo, bb,
+          Zed, VS Code, a browser, your phone or Slack. Harnesses such as Claude Code, Codex,
+          Antigravity, OpenCode and Pi run unchanged on your own logins, and you can resume a
+          conversation across Claude Code and Codex whenever you want.
         </p>
       </>
     ),
@@ -112,11 +111,11 @@ export const FEATURES: ReadonlyArray<Feature> = [
     body: (
       <>
         <p>
-          Put Mend on a box under your desk, a Mac Mini running native Apple Silicon microVMs, a
-          VPS, a Kubernetes cluster or Boat microVMs. Close your laptop and your agents keep
-          working. Want local speed at your desk? Pair your laptop or workstation with{" "}
-          <Cmd>mend node</Cmd>, run sessions locally, and move them to the server before you head
-          out.
+          Put Mend on a Linux box under your desk, a Mac Mini, a VPS, a Kubernetes cluster or Boat.
+          Sessions run in native microVMs on Linux (KVM) and Apple Silicon Macs, or in Docker
+          containers wherever VMs are not available. Want local speed at your desk? Pair your laptop
+          or workstation with <Cmd>mend node</Cmd>, run sessions locally, and move them to the
+          server before you close the lid.
         </p>
         <p>
           Vendor clouds strip away everything that makes your own machine good. Mend brings it
@@ -138,9 +137,9 @@ export const FEATURES: ReadonlyArray<Feature> = [
           worktree from Mend's store.
         </p>
         <p>
-          Open the web app, T3 Code, an ACP client or <Cmd>mend ui</Cmd> and it is all in one live
-          list. You can see every project and session, which ones are running and which are waiting
-          on you, from your desk or your phone.
+          Open the web app, T3 Code, an ACP client or run <Cmd>mend sessions</Cmd> and it is all in
+          one live list. You can see every project and session, which ones are running and which are
+          waiting on you, from your desk or your phone.
         </p>
       </>
     ),
@@ -171,10 +170,10 @@ export const FEATURES: ReadonlyArray<Feature> = [
           open a teammate's session, see where it is at and read its change.
         </p>
         <p>
-          Each person signs in with their own Claude, Codex and GitHub accounts and brings their own
-          dotfiles and skills. Only a session's owner types into it, until they turn on shared
-          control and a teammate can pick it up and keep going. In Slack, anyone on the team can ask{" "}
-          <Cmd>@mend</Cmd> for work and follow up on it in the thread.
+          Each person signs in with their own Claude, Codex, Antigravity and GitHub accounts and
+          brings their own dotfiles and skills. Only a session's owner types into it, until they
+          turn on shared control and a teammate can pick it up and keep going. In Slack, anyone on
+          the team can ask <Cmd>@mend</Cmd> for work and follow up on it in the thread.
         </p>
       </>
     ),
@@ -232,12 +231,12 @@ const glyph = (Icon: typeof Terminal) => <Icon className="size-[18px]" aria-hidd
 
 export const INTEGRATION_GROUPS: ReadonlyArray<IntegrationGroup> = [
   {
-    label: "Agents",
+    label: "Harnesses",
     items: [
       {
         name: "Claude Code",
         icon: brand("claude"),
-        body: "Runs in its own workspace, unchanged, on your Claude login.",
+        body: "Runs unchanged in its own workspace, on your Claude login.",
         fact: "mend claude",
       },
       {
@@ -245,6 +244,12 @@ export const INTEGRATION_GROUPS: ReadonlyArray<IntegrationGroup> = [
         icon: brand("openai"),
         body: "The Codex CLI on your ChatGPT login. Resume across Codex and Claude Code.",
         fact: "mend codex",
+      },
+      {
+        name: "Antigravity",
+        icon: glyph(Sparkles),
+        body: "Run Google Antigravity inside Mend workspaces on your Google login.",
+        fact: "mend antigravity · mend agy",
       },
       {
         name: "OpenCode",
@@ -255,49 +260,49 @@ export const INTEGRATION_GROUPS: ReadonlyArray<IntegrationGroup> = [
       {
         name: "Pi",
         icon: glyph(Pi),
-        body: "The Pi coding agent, with the same worktree, workspace and review as the rest.",
+        body: "The Pi coding harness, with the same worktree, workspace and review as the rest.",
         fact: "mend pi",
       },
     ],
   },
   {
-    label: "Where you work from",
+    label: "Apps and ACP clients",
     items: [
-      {
-        name: "Terminal",
-        icon: glyph(Terminal),
-        body: "Attach to the agent, or open a shell in its workspace to run tests or edit a file. The dashboard keeps every project live.",
-        fact: "mend attach · mend shell · mend ui",
-      },
       {
         name: "T3 Code",
         icon: glyph(MessagesSquare),
-        body: "Keep T3 Code as your interface. Its threads, queue, approvals, diffs and terminal run against sessions on your Mend server.",
+        body: "Keep T3 Code as your interface. Threads, queue, approvals, diffs and terminal run against sessions on your Mend server.",
         fact: "mend server setup --t3-gateway",
       },
       {
-        name: "ACP clients",
+        name: "Paseo",
         icon: glyph(Plug),
-        body: "Drive live Mend sessions from Paseo, bb, Pi, Zed and other ACP-compatible apps. Worktrees, secrets and previews stay on Mend.",
-        fact: "mend acp · Paseo · bb · Pi · Zed",
+        body: "Drive live Mend sessions from Paseo over ACP with our plugin, complete with embedded Mend views and live previews.",
+        fact: "mend acp · Paseo plugin",
+      },
+      {
+        name: "bb",
+        icon: glyph(Plug),
+        body: "Connect bb straight to Mend over ACP, with diffs, services and live previews embedded inside bb.",
+        fact: "mend acp · bb plugin",
+      },
+      {
+        name: "Zed and ACP",
+        icon: glyph(Plug),
+        body: "Any Agent Client Protocol app works through mend acp, keeping worktrees, bound secrets and previews on Mend.",
+        fact: "mend acp · Zed · ACP",
       },
       {
         name: "VS Code",
         icon: brand("vscode"),
-        body: "Our extension on the VS Code Marketplace. Open any session's workspace over Remote-SSH, and a claude or codex you start there stays linked to the session.",
+        body: "Our extension on the VS Code Marketplace. Open any session's workspace over Remote-SSH and keep terminal agents linked to the session.",
         fact: "VS Code Marketplace · Remote-SSH",
       },
       {
-        name: "Browser",
-        icon: glyph(AppWindow),
-        body: "The live terminal, the project's sessions, live previews and code review, in the web app.",
-        fact: "sessions · previews · review",
-      },
-      {
-        name: "Phone",
-        icon: glyph(Smartphone),
-        body: "Check live previews, answer agent approvals and steer sessions from your phone.",
-        fact: "iOS · Android · mend pair",
+        name: "Terminal, web and phone",
+        icon: glyph(Terminal),
+        body: "Attach from any terminal, inspect workspaces with mend shell, open the web app, or pair your phone for previews and approvals.",
+        fact: "mend attach · mend shell · mend pair",
       },
     ],
   },
@@ -351,22 +356,22 @@ export const INTEGRATION_GROUPS: ReadonlyArray<IntegrationGroup> = [
     label: "Where it runs",
     items: [
       {
+        name: "MicroVMs",
+        icon: glyph(Cpu),
+        body: "Native microVMs on Linux (KVM) and Apple Silicon Macs, isolating each workspace in its own Linux VM.",
+        fact: "mend server setup --session-runtime host-vm",
+      },
+      {
         name: "Docker",
         icon: brand("docker"),
-        body: "One command sets up the server on any Linux box under your desk, home server or VPS.",
+        body: "Container workspaces on any Linux box under your desk, home server or VPS, including hosts without KVM.",
         fact: "mend server setup",
       },
       {
-        name: "macOS microVMs",
-        icon: glyph(Cpu),
-        body: "Native Apple Silicon microVMs on a Mac or Mac Mini, with each workspace isolated in its own Linux VM.",
-        fact: "mend server setup --runtime host-vm",
-      },
-      {
-        name: "Boat microVMs",
+        name: "Boat",
         icon: glyph(Cloud),
         body: "Isolated cloud microVMs backed by Boat, with the same worktrees, bound secrets and live previews.",
-        fact: "boat microvms",
+        fact: "mend boat connect",
       },
       {
         name: "Kubernetes",
@@ -398,9 +403,10 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     a: (
       <p>
         Your own cloud for coding agents. Mend keeps every project, worktree and session on hardware
-        you run, with each session isolated in its own container or microVM. You bring your own
-        agents, such as Claude Code, Codex, OpenCode or Pi, and steer live sessions from whichever
-        apps you like: a terminal, T3 Code, Paseo, bb, VS Code, a browser, your phone or Slack.
+        you run, with each session isolated in its own microVM or container. You bring your own
+        harnesses, such as Claude Code, Codex, Antigravity, OpenCode or Pi, and steer live sessions
+        from whichever apps you like: T3 Code, Paseo, bb, Zed, VS Code, a terminal, a browser, your
+        phone or Slack.
       </p>
     ),
   },
@@ -416,9 +422,9 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
         </p>
         <p>
           T3 Code connects straight to your Mend server through{" "}
-          <code>mend server setup --t3-gateway</code>. Paseo, bb, Pi, Zed and other ACP-compatible
-          apps connect through <code>mend acp</code>. OpenCode, Claude Code, Codex and Pi also run
-          as agents inside Mend.
+          <code>mend server setup --t3-gateway</code>. Paseo, bb, Zed and other ACP-compatible apps
+          connect through <code>mend acp</code>. Claude Code, Codex, Antigravity, OpenCode and Pi
+          run as harnesses inside Mend.
         </p>
       </>
     ),
@@ -428,17 +434,17 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     a: (
       <p>
         Hosted cloud agents run on a vendor's machines, usually in a bare sandbox, and mostly show
-        you the end result. With Mend the agent runs on hardware you pick, in a container or microVM
+        you the end result. With Mend the agent runs on hardware you pick, in a microVM or container
         you can attach to while it works. It starts with your dotfiles, your skills, your bound
         secrets and your git access, and its dev servers show up on your own localhost.
       </p>
     ),
   },
   {
-    q: "Does it replace Claude Code or Codex?",
+    q: "Does it replace Claude Code, Codex or Antigravity?",
     a: (
       <p>
-        No. The agent runs unchanged in its own workspace, on your own login. Mend starts it in a
+        No. Each harness runs unchanged in its own workspace, on your own login. Mend starts it in a
         worktree, keeps its full record, and gives you ways back in from any app.{" "}
         <code>mend resume --with</code> moves a conversation between Claude Code and Codex.
       </p>
@@ -449,8 +455,8 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     a: (
       <>
         <p>
-          Node.js 22.13 or newer, or 26 if you want the terminal dashboard. The machine that hosts
-          the server needs Docker on Linux or macOS, or an Apple Silicon Mac for native microVMs.
+          Node.js 22.13 or newer. The machine that hosts the server runs native microVMs on Linux
+          with KVM and on Apple Silicon Macs, or Docker containers on any Linux or macOS host.
         </p>
         <p>
           Install with <code>{INSTALL_COMMAND}</code>, then run <code>mend server setup</code>. The{" "}
@@ -502,7 +508,7 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     q: "Where does my code run, and what leaves my machine?",
     a: (
       <p>
-        Sessions run in containers or microVMs on your Mend server, or on a computer you paired with{" "}
+        Sessions run in microVMs or containers on your Mend server, or on a computer you paired with{" "}
         <code>mend node</code>. Mend sends no telemetry by default and uploads no code. Your agent
         talks to its model provider as it always does. Slack and GitHub only come into it when you
         connect them.
@@ -555,9 +561,9 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
     a: (
       <p>
         Yes. The first account owns the instance and invites the rest with <code>mend invite</code>.
-        Each person connects their own Claude, Codex and GitHub accounts. A project is private to
-        whoever made it or shared with everyone, and only a session's owner can type into it unless
-        they turn on shared control. For bigger teams there is a{" "}
+        Each person connects their own Claude, Codex, Antigravity and GitHub accounts. A project is
+        private to whoever made it or shared with everyone, and only a session's owner can type into
+        it unless they turn on shared control. For bigger teams there is a{" "}
         <a href={DOCS_KUBERNETES_URL}>Kubernetes deployment</a>.
       </p>
     ),
@@ -588,5 +594,9 @@ export const FAQ: ReadonlyArray<{ q: string; a: ReactNode }> = [
 // ── shared chrome ───────────────────────────────────────────────────────────
 
 export function Cmd({ children }: { children: ReactNode }) {
-  return <code className="font-mono text-[0.9em] text-foreground">{children}</code>;
+  return (
+    <code className="font-mono text-[0.87em] tracking-[-0.02em] text-foreground [word-spacing:-0.2em]">
+      {children}
+    </code>
+  );
 }
