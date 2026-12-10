@@ -19,6 +19,7 @@ import {
   HOST_VM_COMPOSE_OVERLAY,
   VM_RUNNER_IMAGE,
 } from "./server-host-vm.ts";
+import type { GuideUi } from "./server-setup-guide.ts";
 import {
   HOST_HELPER_IMAGE,
   instanceIdOf,
@@ -4698,6 +4699,99 @@ describe("mend server setup, guided and unasked", () => {
         "Setup stopped: could not remove network mend_default: error while removing network: network has active endpoints. Stop what uses it, then run mend server setup again: it offers to remove what is left.",
     });
     expect(transcript).toEqual(["Remove it now? [y/N] y"]);
+  });
+
+  it("on a terminal that draws, keeps the guide on one rail and shows Docker's progress only after it", async () => {
+    const control = makeRuntime({
+      hostKernel: UBUNTU_REFUSES,
+      hostKernelAllowed: UBUNTU_ALLOWS,
+      missingImages: [HOST_HELPER_IMAGE],
+    });
+    const drawn: Array<string> = [];
+    let open = false;
+    const shownWhileOpen: Array<ReadonlyArray<string>> = [];
+    const ui: GuideUi = {
+      intro: (title) => {
+        open = true;
+        drawn.push(`intro ${title}`);
+      },
+      outro: (message) => {
+        open = false;
+        drawn.push(`outro ${message}`);
+      },
+      cancel: (message) => {
+        open = false;
+        drawn.push(`cancel ${message}`);
+      },
+      note: (title) => drawn.push(`note ${title}`),
+      message: (text) => drawn.push(`message ${text}`),
+      info: (text) => drawn.push(`info ${text}`),
+      warn: (text) => drawn.push(`warn ${text}`),
+      // Every question takes the answer Enter takes.
+      select: async (question, options, initial) => {
+        drawn.push(`select ${question}`);
+        return options[initial]?.value ?? null;
+      },
+      confirm: async (question, initial) => {
+        drawn.push(`confirm ${question}`);
+        return initial;
+      },
+      text: async (question, { preferred }) => {
+        drawn.push(`text ${question}`);
+        return preferred ?? null;
+      },
+    };
+    const result = await serverCommand(["setup"], {
+      ...control.runtime,
+      prompter: async () => {
+        throw new Error("a terminal that draws is never asked for a typed line");
+      },
+      guideUi: async () => ui,
+      run: (command, args, options) => {
+        if (open && options?.stdout !== undefined) shownWhileOpen.push(args);
+        return control.runtime.run(command, args, options);
+      },
+    });
+    expect(result).toEqual({ _tag: "ok" });
+    expect(serverJson(control.runtime.configDir)).toMatchObject({ exposure: "loopback" });
+    expect(drawn[0]).toBe("intro Mend server setup");
+    expect(drawn).toContain("message Pulling " + HOST_HELPER_IMAGE);
+    expect(drawn).toContain("confirm Allow them now?");
+    expect(drawn).toContain("note Setup will install");
+    expect(drawn).toContain("confirm Apply?");
+    expect(drawn.at(-1)).toBe("outro Applying the answers.");
+    // The helper's pull ran while the guide talked, its progress kept off the rail.
+    expect(shownWhileOpen).toEqual([]);
+    expect(control.commands.some(([, args]) => args.includes("pull"))).toBe(true);
+    // Setup's own lines after the answers are plain lines again.
+    expect(control.lines).toContain("Mend 0.23.0 is reachable at http://localhost:3105");
+    expect(control.lines).not.toContain("Same as: mend server setup --exposure loopback");
+  });
+
+  it("closes the drawn rail with Nothing changed when the person stops", async () => {
+    const control = makeRuntime();
+    const drawn: Array<string> = [];
+    const stopping: GuideUi = {
+      intro: (title) => drawn.push(`intro ${title}`),
+      outro: (message) => drawn.push(`outro ${message}`),
+      cancel: (message) => drawn.push(`cancel ${message}`),
+      note: () => {},
+      message: () => {},
+      info: () => {},
+      warn: () => {},
+      select: async () => null,
+      confirm: async () => null,
+      text: async () => null,
+    };
+    const result = await serverCommand(["setup"], {
+      ...control.runtime,
+      prompter: async () => null,
+      guideUi: async () => stopping,
+    });
+    expect(result).toEqual({ _tag: "ok" });
+    expect(drawn).toEqual(["intro Mend server setup", "cancel Nothing changed."]);
+    expect(control.lines).not.toContain("Nothing changed.");
+    expect(fs.existsSync(path.join(control.runtime.configDir, "active"))).toBe(false);
   });
 
   it("asks about the host's user namespaces before the guide's first question, pulling only the helper, and not again (RC 761)", async () => {

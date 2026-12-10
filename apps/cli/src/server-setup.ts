@@ -4885,6 +4885,13 @@ const guidedSetup = async (
       if (!open) runtime.writeLine(line);
       else if (line.trim() !== "") ui.message(line);
     },
+    // Docker's own progress (a pull before the questions) would break the rail: captured while it
+    // is open, shown again once the answers are given.
+    run: (command, args, options) => {
+      if (!open || options?.stdout === undefined) return runtime.run(command, args, options);
+      const { stdout: _shown, ...captured } = options;
+      return runtime.run(command, args, captured);
+    },
   };
   try {
     const result = await guidedRun(talking, prompter, hostFlags, existing, ui);
