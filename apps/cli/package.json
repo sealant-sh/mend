@@ -42,6 +42,7 @@
     "typecheck": "tsrs -p tsconfig.json --noEmit --checkers 1"
   },
   "dependencies": {
+    "@clack/prompts": "1.7.0",
     "@opentui/core": "0.5.3",
     "@opentui/react": "0.5.3",
     "@tanstack/react-query": "catalog:",

@@ -209,11 +209,14 @@ import {
   type DockerEngine,
   engineNote,
   GUIDE_INTRO,
+  GUIDE_TITLE,
   type GuideIo,
   type GuideObservations,
+  type GuideUi,
   isPublicAddress,
   offerLeftoverRemoval,
   runGuide,
+  sayObserved,
   type SetupSettings,
   type TailscaleFacts,
   tailscaleFactsOf,
@@ -393,6 +396,12 @@ export interface ServerSetupRuntime {
    * unless `--yes` takes the defaults.
    */
   readonly prompter?: (prompt: string) => Promise<string | null>;
+  /**
+   * A terminal that draws its prompts (server-setup-clack.ts), given only beside `prompter`.
+   * Present, the guide and setup's yes/no questions are drawn: arrow keys, a Yes / No toggle,
+   * notes in a box. Absent, they are typed lines, as a script or a test answers them.
+   */
+  readonly guideUi?: () => Promise<GuideUi>;
   /** The addresses a name resolves to from here; null when it does not resolve. */
   readonly lookupHost?: (host: string) => Promise<ReadonlyArray<string> | null>;
   /** This machine's own addresses, loopback excluded. */
@@ -1957,10 +1966,11 @@ export const resolveSetupSettings = (
   existing: ServerConfig | null,
   flags: ReadonlyArray<string>,
   hostVm: HostVmObservation | null = null,
+  tailnet?: TailnetObservation,
 ): SetupSettings => {
   const options = withChosenRuntimes(parseSetupOptions(flags), existing, hostVm);
   return settingsOf({
-    ...validateExposure(existing, options),
+    ...validateExposure(existing, options, tailnet),
     mirrors: resolveMirrors(existing?.mirrors, options),
   });
 };
@@ -2648,9 +2658,9 @@ const settleHostUserNamespaces = async (
     runtime.writeLine(
       `Allowing them writes ${observed.setting} to ${HOST_USER_NAMESPACE_SYSCTL_FILE} on the Docker host and applies it now. It lifts that restriction for the whole host, not only for Mend.`,
     );
-    const answer = await runtime.prompter("Allow them now? [Y/n] ");
+    const answer = await askYesNo(runtime, "Allow them now?", true, (given) => !/^n/i.test(given));
     if (answer === null) throw setupError("Stopped before setup changed anything.");
-    allow = !/^n/i.test(answer.trim());
+    allow = answer;
   }
   if (allow === false) return printFix("Left as it is (--no-allow-userns or your answer).");
   if (allow !== true) {
@@ -4583,6 +4593,23 @@ const refuseLegacyContract = (existing: ServerInstallation | null): void => {
   }
 };
 
+/**
+ * One yes/no question from setup: a drawn Yes / No toggle where the terminal draws its prompts,
+ * else a typed line with the answer Enter takes in brackets, read by `typed`. Null when the person
+ * stopped, or there is no terminal to ask on.
+ */
+const askYesNo = async (
+  runtime: ServerSetupRuntime,
+  question: string,
+  preferred: boolean,
+  typed: (given: string) => boolean,
+): Promise<boolean | null> => {
+  if (runtime.prompter === undefined) return null;
+  if (runtime.guideUi !== undefined) return (await runtime.guideUi()).confirm(question, preferred);
+  const answer = await runtime.prompter(`${question} ${preferred ? "[Y/n]" : "[y/N]"} `);
+  return answer === null ? null : typed(answer.trim());
+};
+
 /** Tailscale's facts on this machine, or null when `tailscale` did not answer. */
 const readTailscale = async (runtime: ServerSetupRuntime): Promise<TailscaleFacts | null> => {
   const status = await runtime.run("tailscale", ["status", "--json"], { timeoutMs: 5_000 });
@@ -4594,13 +4621,17 @@ const readTailscale = async (runtime: ServerSetupRuntime): Promise<TailscaleFact
 };
 
 /** What the guide looks at on this machine, through the runtime. */
-const guideObservations = (runtime: ServerSetupRuntime): GuideObservations => ({
-  tailscale: () => readTailscale(runtime),
-  lookupHost: runtime.lookupHost ?? (async () => null),
-  localAddresses: runtime.localAddresses ?? (() => []),
-  portTaken: runtime.portTaken ?? (async () => false),
-  portHolder: (address, port, what) => portHolder(runtime, address, port, what),
-});
+const guideObservations = (runtime: ServerSetupRuntime): GuideObservations => {
+  // One look at Tailscale per run: the guide and the previews' name read the same answer.
+  let tailscale: Promise<TailscaleFacts | null> | undefined;
+  return {
+    tailscale: () => (tailscale ??= readTailscale(runtime)),
+    lookupHost: runtime.lookupHost ?? (async () => null),
+    localAddresses: runtime.localAddresses ?? (() => []),
+    portTaken: runtime.portTaken ?? (async () => false),
+    portHolder: (address, port, what) => portHolder(runtime, address, port, what),
+  };
+};
 
 /** How long one Docker engine has to answer before the guide leaves it out. */
 const ENGINE_PING_MS = 5_000;
@@ -4748,11 +4779,13 @@ const settleDockerEngine = async (
   const observed = await observeDockerEngines(runtime);
   if (observed === null) return [];
   for (const row of observed.remote)
-    io.write(
+    sayObserved(
+      io,
       `Observed: Docker context ${row.name} is on another machine (${row.endpoint}); Mend runs in a Docker engine on this machine only.`,
     );
   for (const row of observed.silent)
-    io.write(
+    sayObserved(
+      io,
       `Observed: Docker context ${row.name} (socket ${socketOf(row.endpoint)}) did not answer; start it and run mend server setup again to choose it.`,
     );
   const [only, ...others] = observed.engines;
@@ -4794,11 +4827,12 @@ const settleLeftovers = async (
   const leftovers = found.value.leftovers;
   const remove = await offerLeftoverRemoval(io, leftovers);
   if (remove !== true) {
-    runtime.writeLine(
+    const words =
       remove === null
         ? "Nothing changed."
-        : `Nothing changed. To remove them later: ${leftoversRemoval(dockerContext)}, then run mend server setup again.`,
-    );
+        : `Nothing changed. To remove them later: ${leftoversRemoval(dockerContext)}, then run mend server setup again.`;
+    if (io.ui === undefined) runtime.writeLine(words);
+    else io.ui.cancel(words);
     return { _tag: "ok" };
   }
   const failures = await removeServerLeftovers(runtime, leftovers, runtime.writeLine);
@@ -4829,19 +4863,65 @@ const guidedSetup = async (
   if (read._tag === "error") return { _tag: "error", message: read.error.message };
   const existing = read.value;
   refuseLegacyContract(existing);
-  const io: GuideIo = { write: runtime.writeLine, ask: prompter };
+  const drawn = runtime.guideUi === undefined ? undefined : await runtime.guideUi();
+  if (drawn === undefined) return guidedRun(runtime, prompter, hostFlags, existing, undefined);
+  // On a terminal that draws, the guide is one rail from its title to its end: setup's own lines
+  // join it while the person answers, and it is closed once, by the first of an end or a stop.
+  let open = true;
+  const close = (end: () => void): void => {
+    if (!open) return;
+    open = false;
+    end();
+  };
+  const ui: GuideUi = {
+    ...drawn,
+    outro: (message) => close(() => drawn.outro(message)),
+    cancel: (message) => close(() => drawn.cancel(message)),
+  };
+  ui.intro(GUIDE_TITLE);
+  const talking: ServerSetupRuntime = {
+    ...runtime,
+    writeLine: (line) => {
+      if (!open) runtime.writeLine(line);
+      else if (line.trim() !== "") ui.message(line);
+    },
+  };
+  try {
+    const result = await guidedRun(talking, prompter, hostFlags, existing, ui);
+    if (result._tag === "error") ui.cancel("Setup stopped.");
+    return result;
+  } catch (cause) {
+    ui.cancel("Setup stopped.");
+    throw cause;
+  }
+};
+
+const guidedRun = async (
+  runtime: ServerSetupRuntime,
+  prompter: (prompt: string) => Promise<string | null>,
+  hostFlags: ReadonlyArray<string>,
+  existing: ServerInstallation | null,
+  ui: GuideUi | undefined,
+): Promise<ServerCommandResult> => {
+  const io: GuideIo = {
+    write: runtime.writeLine,
+    ask: prompter,
+    ...(ui === undefined ? {} : { ui }),
+  };
+  const stopped = (): ServerCommandResult => {
+    if (ui === undefined) runtime.writeLine("Nothing changed.");
+    else ui.cancel("Nothing changed.");
+    return { _tag: "ok" };
+  };
   // The Docker engine first: the host's kernel and everything after it are read there. A fresh
   // install with no --context and no DOCKER_CONTEXT asks, when more than one engine answers.
   const hostOptions = parseSetupOptions(hostFlags);
   let given = hostFlags;
   if (existing === null) {
-    io.write(GUIDE_INTRO);
+    if (ui === undefined) io.write(GUIDE_INTRO);
     if (requestedDockerContext(runtime, hostOptions, null).requested === undefined) {
       const engine = await settleDockerEngine(runtime, io);
-      if (engine === null) {
-        runtime.writeLine("Nothing changed.");
-        return { _tag: "ok" };
-      }
+      if (engine === null) return stopped();
       given = [...engine, ...hostFlags];
     }
   }
@@ -4892,20 +4972,32 @@ const guidedSetup = async (
   const chosen = existing === null ? hostVm : null;
   if (chosen !== null && namesNoRuntime(hostOptions, null))
     runtime.writeLine(hostVmChoiceLine(chosen));
+  const observe = guideObservations(runtime);
+  // Previews on the tailnet take their name from Tailscale here: looked at only when the answers
+  // could turn them on, and read by the flags the answers become.
+  let tailnet: TailnetObservation | undefined;
+  const previewTailnet = async () => {
+    tailnet ??= await observeTailnet(observe.tailscale, context.endpoint);
+    return tailnet._tag === "Observed" ? { hostname: tailnet.hostname, self: tailnet.self } : null;
+  };
   const outcome = await runGuide(io, {
     saved: existing === null ? null : resolveSetupSettings(existing.config, []),
     defaults: resolveSetupSettings(null, [], chosen),
-    observe: guideObservations(runtime),
-    resolve: (flags) => resolveSetupSettings(existing?.config ?? null, flags, chosen),
+    observe,
+    resolve: (flags) =>
+      resolveSetupSettings(
+        existing?.config ?? null,
+        flags,
+        chosen,
+        flags.includes("--preview-tailnet") ? tailnet : undefined,
+      ),
     given,
-    introduced: existing === null,
+    introduced: ui !== undefined || existing === null,
     hostVm: hostVm?._tag === "passed",
+    previewTailnet,
   });
   if (outcome._tag === "refused") return { _tag: "error", message: outcome.message };
-  if (outcome._tag === "stopped") {
-    runtime.writeLine("Nothing changed.");
-    return { _tag: "ok" };
-  }
+  if (outcome._tag === "stopped") return stopped();
   const args = [...outcome.flags, ...given];
   const reminder =
     askedFirst !== null
@@ -4913,6 +5005,8 @@ const guidedSetup = async (
       : guideMayChooseBoat && !noDockerSessions(parseSetupOptions(args), saved)
         ? await settleKernel()
         : null;
+  // The answers are given: setup's own lines from here are its progress, below the guide.
+  ui?.outro("Applying the answers.");
   return underLock(
     runtime.configDir,
     (store) =>
@@ -5399,11 +5493,13 @@ const offerCliHere = async (
       : "";
   let move = options.yes && preferred;
   if (!options.yes && runtime.prompter !== undefined) {
-    const answer = await runtime.prompter(
-      `This machine's CLI points at ${url}, where ${what}. Point it at ${config.appUrl}?${signIn} ${preferred ? "[Y/n]" : "[y/N]"} `,
+    const answer = await askYesNo(
+      runtime,
+      `This machine's CLI points at ${url}, where ${what}. Point it at ${config.appUrl}?${signIn}`,
+      preferred,
+      (given) => (given === "" ? preferred : /^y/i.test(given)),
     );
-    const given = answer?.trim() ?? "";
-    move = answer !== null && (given === "" ? preferred : /^y/i.test(given));
+    move = answer === true;
   }
   if (!move) return saved;
   runtime.repointCliLogin(runtime.configDir, config.appUrl, { keepSignIn });
@@ -5462,10 +5558,13 @@ const followUrlChange = async (
   }
   let move = options.yes;
   if (!move && runtime.prompter !== undefined) {
-    const answer = await runtime.prompter(
-      `This machine's CLI is signed in at ${saved.url}, which no longer answers. Point it at ${after.appUrl}? Its sign-in carries over. [Y/n] `,
+    const answer = await askYesNo(
+      runtime,
+      `This machine's CLI is signed in at ${saved.url}, which no longer answers. Point it at ${after.appUrl}? Its sign-in carries over.`,
+      true,
+      (given) => !/^n/i.test(given),
     );
-    move = answer !== null && !/^n/i.test(answer.trim());
+    move = answer === true;
   }
   if (move && runtime.repointCliLogin !== undefined) {
     runtime.repointCliLogin(runtime.configDir, after.appUrl);
@@ -6643,7 +6742,13 @@ export const nodeServerRuntime = (): ServerSetupRuntime => {
     ...(environment["DOCKER_CONTEXT"] === undefined || environment["DOCKER_CONTEXT"].trim() === ""
       ? {}
       : { dockerContextVariable: environment["DOCKER_CONTEXT"].trim() }),
-    ...(process.stdin.isTTY && process.stdout.isTTY ? { prompter: askOnTerminal } : {}),
+    ...(process.stdin.isTTY && process.stdout.isTTY
+      ? {
+          prompter: askOnTerminal,
+          // A terminal that cannot move its cursor (TERM=dumb) is asked in typed lines.
+          ...(environment["TERM"] === "dumb" ? {} : { guideUi: drawnPrompts }),
+        }
+      : {}),
     lookupHost: async (host) => {
       try {
         return (await dns.lookup(host, { all: true })).map((entry) => entry.address);
@@ -6662,6 +6767,13 @@ export const nodeServerRuntime = (): ServerSetupRuntime => {
     askHidden: (label) => promptHidden(label, process.stdin, process.stderr),
   };
 };
+
+/** Clack's prompts, loaded the first time setup asks: no other command pays for them. */
+let drawn: Promise<GuideUi> | undefined;
+const drawnPrompts = (): Promise<GuideUi> =>
+  (drawn ??= import("./server-setup-clack.ts").then(({ clackGuideUi }) =>
+    clackGuideUi({ redact: redactCredentials }),
+  ));
 
 /**
  * One question on the terminal. Null when the terminal closed (Ctrl+D) or the person pressed
@@ -6965,7 +7077,7 @@ export const serverJsonCommand = async (
     }
     return left;
   };
-  const { prompter: _prompter, ...noninteractive } = runtime;
+  const { prompter: _prompter, guideUi: _guideUi, ...noninteractive } = runtime;
   const result = await serverCommand(ownArgs, {
     ...noninteractive,
     observe: (value) => {

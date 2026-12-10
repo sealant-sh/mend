@@ -1,7 +1,7 @@
 import * as net from "node:net";
 
 import type { SessionRuntime } from "@mend/domain";
-import { DEFAULT_TAILNET_PREVIEW_PORTS, writePreviewPorts } from "@mend/network";
+import { DEFAULT_TAILNET_PREVIEW_PORTS, readPreviewPorts, writePreviewPorts } from "@mend/network";
 import { type AddressKind, addressKindOf } from "@mend/network/address-kind";
 
 import { sameBoat, type ServerBoat } from "./server-boat.ts";
@@ -27,6 +27,7 @@ import {
   parseMirrorSize,
   type ServerMirrors,
 } from "./server-mirrors.ts";
+import { tailnetAppUrlProblem } from "./server-preview.ts";
 import {
   parseRemoteEndpoints,
   sameRemoteEndpoints,
@@ -650,11 +651,91 @@ export interface GuideObservations {
   ) => Promise<string | null>;
 }
 
-/** Where the guide talks: a line out, and one answer in (null: the terminal closed, or Ctrl+C). */
+/** One choice as a drawn prompt shows it: its label, and its detail beside it when focused. */
+export interface GuideOption<T> {
+  readonly label: string;
+  readonly hint?: string;
+  readonly value: T;
+}
+
+/**
+ * A terminal that draws its prompts (server-setup-clack.ts): choices picked with the arrow keys, a
+ * Yes / No toggle, typed answers checked as they are typed, and notes in a box, all along one rail.
+ * Each prompt returns null when the person cancelled (Ctrl+C, Esc).
+ */
+export interface GuideUi {
+  readonly intro: (title: string) => void;
+  readonly outro: (message: string) => void;
+  /** Closes the rail on a run that stopped. */
+  readonly cancel: (message: string) => void;
+  readonly note: (title: string, lines: ReadonlyArray<string>) => void;
+  /** A line, or lines, on the rail. */
+  readonly message: (text: string) => void;
+  /** An observation: what the guide looked at and saw. */
+  readonly info: (text: string) => void;
+  readonly warn: (text: string) => void;
+  readonly select: <T>(
+    question: string,
+    options: ReadonlyArray<GuideOption<T>>,
+    initial: number,
+  ) => Promise<T | null>;
+  readonly confirm: (question: string, initial: boolean) => Promise<boolean | null>;
+  /**
+   * A typed answer. `preferred` is what Enter takes; `validate` returns the refusal to show under
+   * the answer, or undefined to take it.
+   */
+  readonly text: (
+    question: string,
+    options: {
+      readonly preferred: string | undefined;
+      readonly validate: (input: string) => string | undefined;
+    },
+  ) => Promise<string | null>;
+}
+
+/**
+ * Where the guide talks: a line out, and one answer in (null: the terminal closed, or Ctrl+C).
+ * With `ui`, the questions are drawn prompts instead; the lines and answers mean the same.
+ */
 export interface GuideIo {
   readonly write: (line: string) => void;
   readonly ask: (prompt: string) => Promise<string | null>;
+  readonly ui?: GuideUi;
 }
+
+/** An observation: a line of its own, or drawn as one. */
+export const sayObserved = (io: GuideIo, line: string): void =>
+  io.ui === undefined ? io.write(line) : io.ui.info(line);
+
+/** Lines that belong together: written one by one, or drawn as one block on the rail. */
+const sayLines = (
+  io: GuideIo,
+  lines: ReadonlyArray<string>,
+  tone: "message" | "warn" = "message",
+): void => {
+  if (io.ui === undefined) for (const line of lines) io.write(line);
+  else io.ui[tone](reflowed(lines));
+};
+
+/** Table lines without the indent a plain terminal gives them; a note's box indents them. */
+const trimmed = (lines: ReadonlyArray<string>): ReadonlyArray<string> =>
+  lines.map((line) => line.trimStart());
+
+/**
+ * Lines wrapped for a plain terminal, as one text the drawn rail wraps itself: a sentence carried
+ * over a line break is joined again, and an indented line, or one after a colon, keeps its own.
+ */
+const reflowed = (lines: ReadonlyArray<string>): string =>
+  lines.reduce((text, line, index) => {
+    if (index === 0) return line;
+    const previous = lines[index - 1] ?? "";
+    const own = line.startsWith(" ") || previous.startsWith(" ") || previous.endsWith(":");
+    return `${text}${own ? "\n" : " "}${line}`;
+  }, "");
+
+/** A refusal the drawn prompts show under the answer; said as its own line where answers are typed. */
+const sayRefused = (io: GuideIo, line: string): void =>
+  io.ui === undefined ? io.write(`  ${line}`) : io.ui.warn(line);
 
 export interface GuideContext {
   /** The saved settings; null on a fresh install. */
@@ -673,6 +754,16 @@ export interface GuideContext {
   readonly introduced?: boolean;
   /** This server's KVM passed setup's host-vm checks: the runtime question offers host-vm. */
   readonly hostVm?: boolean;
+  /**
+   * The name Tailscale here gives live previews on the tailnet (`mend-preview.<tailnet>.ts.net`)
+   * and this machine's own name; null when previews cannot be served on the tailnet here. Looked
+   * at only when the answers could take them; `resolve` reads the same observation, so
+   * `--preview-tailnet` resolves to this name.
+   */
+  readonly previewTailnet?: () => Promise<{
+    readonly hostname: string;
+    readonly self: string | null;
+  } | null>;
 }
 
 export type GuideOutcome =
@@ -706,6 +797,19 @@ const choose = async <T>(
   choices: ReadonlyArray<Choice<T>>,
   preferred: number,
 ): Promise<T> => {
+  if (io.ui !== undefined) {
+    const picked = await io.ui.select(
+      question,
+      choices.map((choice) => ({
+        label: choice.label,
+        ...(choice.detail === "" ? {} : { hint: choice.detail }),
+        value: choice.value,
+      })),
+      choices[preferred] === undefined ? 0 : preferred,
+    );
+    if (picked === null) throw new GuideStopped();
+    return picked;
+  }
   io.write("");
   io.write(question);
   choices.forEach((choice, index) =>
@@ -724,6 +828,11 @@ const choose = async <T>(
 };
 
 const yesNo = async (io: GuideIo, question: string, preferred: boolean): Promise<boolean> => {
+  if (io.ui !== undefined) {
+    const given = await io.ui.confirm(question.trim(), preferred);
+    if (given === null) throw new GuideStopped();
+    return given;
+  }
   for (;;) {
     const given = (await answer(io, `${question} ${preferred ? "[Y/n]" : "[y/N]"} `)).toLowerCase();
     if (given === "") return preferred;
@@ -740,6 +849,25 @@ const typed = async <T>(
   preferred: string | undefined,
   parse: (input: string) => { readonly value: T } | { readonly refused: string },
 ): Promise<T> => {
+  if (io.ui !== undefined) {
+    const read = (raw: string): { readonly value: T } | { readonly refused: string } => {
+      const input = raw.trim() === "" ? preferred : raw.trim();
+      return input === undefined ? { refused: "An answer is needed here." } : parse(input);
+    };
+    for (;;) {
+      const given = await io.ui.text(question.trim(), {
+        preferred,
+        validate: (raw) => {
+          const parsed = read(raw);
+          return "refused" in parsed ? parsed.refused : undefined;
+        },
+      });
+      if (given === null) throw new GuideStopped();
+      const parsed = read(given);
+      if ("value" in parsed) return parsed.value;
+      io.ui.warn(parsed.refused);
+    }
+  }
   for (;;) {
     const given = await answer(
       io,
@@ -761,6 +889,9 @@ const typed = async <T>(
 /** How the guide opens on a fresh install. */
 export const GUIDE_INTRO =
   "Mend server setup. A few questions; enter takes the answer in brackets.";
+
+/** The guide's title where its prompts are drawn: Enter takes the highlighted answer there. */
+export const GUIDE_TITLE = "Mend server setup";
 
 /** A Docker engine on this machine that answered, as the guide offers it. */
 export interface DockerEngine {
@@ -833,17 +964,22 @@ export const offerLeftoverRemoval = async (
 ): Promise<boolean | null> => {
   const count = leftovers.containers.length + leftovers.networks.length + leftovers.volumes.length;
   const them = count === 1 ? "it" : "them";
-  io.write("");
-  io.write(
-    `Docker context ${leftovers.dockerContext} holds what an earlier Mend install left, and no installation owns ${them}:`,
-  );
-  for (const item of leftoverItems(leftovers)) io.write(`  ${item}`);
   const volumes = leftovers.volumes.length;
-  if (volumes > 0)
-    io.write(
-      `The ${volumes === 1 ? "volume" : "volumes"} may hold that install's data (its database, repositories and captures). Removing ${volumes === 1 ? "it" : "them"} deletes that data for good. ${KEEP_THE_DATA}`,
-    );
-  io.write(`Setup does not install beside ${them}.`);
+  io.write("");
+  sayLines(
+    io,
+    [
+      `Docker context ${leftovers.dockerContext} holds what an earlier Mend install left, and no installation owns ${them}:`,
+      ...leftoverItems(leftovers).map((item) => `  ${item}`),
+      ...(volumes > 0
+        ? [
+            `The ${volumes === 1 ? "volume" : "volumes"} may hold that install's data (its database, repositories and captures). Removing ${volumes === 1 ? "it" : "them"} deletes that data for good. ${KEEP_THE_DATA}`,
+          ]
+        : []),
+      `Setup does not install beside ${them}.`,
+    ],
+    "warn",
+  );
   try {
     return await yesNo(io, `Remove ${them} now?`, false);
   } catch (cause) {
@@ -962,11 +1098,15 @@ const askNetwork = async (asked: Asked, settings: SetupSettings): Promise<SetupS
   const { io } = asked;
   const tailscale = await asked.tailscale();
   io.write("");
-  if (tailscale === null) io.write("Observed: tailscale did not answer on this machine.");
+  if (tailscale === null) sayObserved(io, "Observed: tailscale did not answer on this machine.");
   else if (!tailscale.running)
-    io.write("Observed: Tailscale is installed here and not running (tailscale up starts it).");
+    sayObserved(
+      io,
+      "Observed: Tailscale is installed here and not running (tailscale up starts it).",
+    );
   else
-    io.write(
+    sayObserved(
+      io,
       `Observed: Tailscale is up; this machine is ${tailscale.dnsName ?? "unnamed"} at ${[tailscale.ipv4, tailscale.ipv6].filter((ip) => ip !== null).join(" and ") || "no address"} on your tailnet.`,
     );
   const tailnet = tailnetAddress(tailscale);
@@ -977,7 +1117,8 @@ const askNetwork = async (asked: Asked, settings: SetupSettings): Promise<SetupS
     );
   const exposed = publicAddressesHere(asked);
   if (exposed.length > 0)
-    io.write(
+    sayObserved(
+      io,
       `Observed: ${listed(exposed)}. Published there, Mend answers the internet, not a network you control who joins, so setup does not offer ${exposed.length === 1 ? "it" : "them"} here.`,
     );
   const port = settings.appPort;
@@ -1116,19 +1257,25 @@ const askPublic = async (asked: Asked, settings: SetupSettings): Promise<SetupSe
   if (resolved === null || resolved.length === 0) asked.unresolved.add(domain);
   else asked.unresolved.delete(domain);
   if (resolved === null || resolved.length === 0)
-    io.write(
+    sayObserved(
+      io,
       `Observed: ${domain} does not resolve from this machine. Caddy cannot get a certificate until its DNS points here.`,
     );
   else if (resolved.some((address) => own.includes(address)))
-    io.write(`Observed: ${domain} resolves to ${resolved.join(", ")}, an address of this machine.`);
+    sayObserved(
+      io,
+      `Observed: ${domain} resolves to ${resolved.join(", ")}, an address of this machine.`,
+    );
   else
-    io.write(
+    sayObserved(
+      io,
       `Observed: ${domain} resolves to ${resolved.join(", ")}; this machine's own addresses are ${own.length === 0 ? "none" : own.join(", ")}. Setup cannot see a NAT or a load balancer in front of this machine; Caddy gets its certificate once 80 and 443 on this machine answer from the internet.`,
     );
   if (settings.edgeHost === undefined) {
     const taken = [];
     for (const port of [80, 443]) if (await asked.context.observe.portTaken(port)) taken.push(port);
-    io.write(
+    sayObserved(
+      io,
       taken.length === 0
         ? "Observed: nothing on this machine listens on 80 or 443 yet."
         : `Observed: something on this machine already listens on ${taken.join(" and ")}; the edge needs ${taken.length === 1 ? "it" : "them"}.`,
@@ -1270,17 +1417,25 @@ const offerServeOrigins = async (asked: Asked, settings: SetupSettings): Promise
       continue;
     asked.io.write("");
     if (!route.funnel) {
-      asked.io.write(`Observed: Tailscale Serve forwards ${route.origin} to Mend's port here.`);
+      sayObserved(
+        asked.io,
+        `Observed: Tailscale Serve forwards ${route.origin} to Mend's port here.`,
+      );
       if (await yesNo(asked.io, `Allow ${route.origin} as a browser origin too?`, true))
         next = { ...next, allowedOrigins: [...next.allowedOrigins, route.origin] };
       continue;
     }
-    asked.io.write(
+    sayObserved(
+      asked.io,
       `Observed: Tailscale Serve forwards ${route.origin} to Mend's port here, and Tailscale's settings have Funnel on for it: it is public, reached from the internet as well as your tailnet.`,
     );
     if (asked.fresh) {
-      asked.io.write(
-        "Setup does not add a public origin to a fresh install: until the first account exists, whoever reaches it first can register it. Create the first account on this machine, then run mend server setup again.",
+      sayLines(
+        asked.io,
+        [
+          "Setup does not add a public origin to a fresh install: until the first account exists, whoever reaches it first can register it. Create the first account on this machine, then run mend server setup again.",
+        ],
+        "warn",
       );
       continue;
     }
@@ -1321,18 +1476,22 @@ const askReach = async (asked: Asked, settings: SetupSettings): Promise<SetupSet
   let next: SetupSettings;
   if (reach === "public" && asked.fresh) {
     asked.io.write("");
-    for (const line of FRESH_PUBLIC) asked.io.write(line);
+    sayLines(asked.io, FRESH_PUBLIC, "warn");
     next = toThisMachine(settings);
   } else if (reach === "public") next = await askPublic(asked, settings);
   else if (reach === "network") {
     const network = await askNetwork(asked, settings);
     if (network === null) {
       asked.io.write("");
-      for (const line of NO_PRIVATE_NETWORK) asked.io.write(line);
-      asked.io.write(
-        asked.fresh
-          ? "Setup installs Mend on this machine now."
-          : "How Mend is reached stays as it is.",
+      sayLines(
+        asked.io,
+        [
+          ...NO_PRIVATE_NETWORK,
+          asked.fresh
+            ? "Setup installs Mend on this machine now."
+            : "How Mend is reached stays as it is.",
+        ],
+        "warn",
       );
       next = asked.fresh ? toThisMachine(settings) : settings;
     } else
@@ -1467,13 +1626,15 @@ const askT3Origin = async (asked: Asked, settings: SetupSettings): Promise<Setup
     asked.context.observe.lookupHost(edgeHost),
   ]);
   if (resolved === null || resolved.length === 0)
-    io.write(
+    sayObserved(
+      io,
       `Observed: ${host} does not resolve from this machine. Caddy cannot get its certificate until its DNS points where ${edgeHost}'s does.`,
     );
   else if (edge !== null && resolved.every((address) => edge.includes(address)))
-    io.write(`Observed: ${host} resolves to ${resolved.join(", ")}, as ${edgeHost} does.`);
+    sayObserved(io, `Observed: ${host} resolves to ${resolved.join(", ")}, as ${edgeHost} does.`);
   else
-    io.write(
+    sayObserved(
+      io,
       `Observed: ${host} resolves to ${resolved.join(", ")}, and ${edgeHost} to ${edge === null || edge.length === 0 ? "nothing" : edge.join(", ")}.`,
     );
   return { ...settings, t3GatewayOrigin: host };
@@ -1506,11 +1667,13 @@ const askT3 = async (asked: Asked, settings: SetupSettings): Promise<SetupSettin
     const gatewayRoute = tailscale?.serve.find((route) => route.loopbackPort === port);
     const webServed = tailscale?.serve.some((route) => route.loopbackPort === settings.appPort);
     if (tailscale?.running === true && gatewayRoute !== undefined)
-      io.write(
+      sayObserved(
+        io,
         `Observed: Tailscale Serve forwards ${gatewayRoute.origin} to port ${port} here${gatewayRoute.funnel ? ", with Funnel on: public" : ""}. T3 Code on your tailnet uses it as its Remote link.`,
       );
     else if (tailscale?.running === true && tailscale.dnsName !== null && webServed === true)
-      io.write(
+      sayObserved(
+        io,
         `Observed: Tailscale Serve forwards to Mend's port here. The gateway is reached the same way once Serve forwards to it too: tailscale serve --bg --https=${port} http://127.0.0.1:${port}, and T3 Code's Remote link takes https://${tailscale.dnsName}:${port}.`,
       );
   }
@@ -1782,7 +1945,7 @@ const askBoat = async (asked: Asked, settings: SetupSettings): Promise<SetupSett
         blobPort: 13900,
       });
       if (parsed._tag === "ok") remote = parsed.value;
-      else asked.io.write(`  ${parsed.error.message}`);
+      else sayRefused(asked.io, parsed.error.message);
     }
   }
   const resources = await yesNo(
@@ -1822,9 +1985,50 @@ type Topic =
   | "tenancy"
   | "origins";
 
+/**
+ * Previews on the tailnet, where they can be turned on here: Tailscale names them, the instance is
+ * private, and Mend's own URL is on https, which they need (`tailnetAppUrlProblem`). Undefined
+ * where they cannot; setup's flags then say why (`mend server setup --preview-tailnet`).
+ */
+const tailnetPreviewOffer = async (
+  asked: Asked,
+  settings: SetupSettings,
+): Promise<string | undefined> => {
+  if (
+    asked.context.previewTailnet === undefined ||
+    settings.preview !== undefined ||
+    settings.edgeHost !== undefined ||
+    settings.exposure === "public" ||
+    tailnetAppUrlProblem(settings, null) !== null
+  )
+    return undefined;
+  const tailnet = await asked.context.previewTailnet();
+  if (
+    tailnet === null ||
+    [settings.appUrl, ...settings.allowedOrigins].some(
+      (origin) => URL.parse(origin)?.hostname === tailnet.hostname,
+    )
+  )
+    return undefined;
+  return tailnet.hostname;
+};
+
 const askPreviews = async (asked: Asked, settings: SetupSettings): Promise<SetupSettings> => {
   const preview = settings.preview;
-  if (preview === undefined) return settings;
+  if (preview === undefined) {
+    const hostname = await tailnetPreviewOffer(asked, settings);
+    if (hostname === undefined) return settings;
+    asked.io.write("");
+    asked.io.write(
+      `Live previews open what a session serves on a port at https://${hostname}:<port>, from devices on your tailnet. tailscale serve on this machine serves them, a port each from ${DEFAULT_TAILNET_PREVIEW_PORTS}; setup says what it should hold.`,
+    );
+    const on = await yesNo(asked.io, "Serve live previews on your tailnet?", false);
+    if (!on) return settings;
+    const ports = readPreviewPorts(DEFAULT_TAILNET_PREVIEW_PORTS);
+    return ports._tag === "Ports"
+      ? { ...settings, preview: { mode: "tailnet", hostname, ports: ports.ports } }
+      : settings;
+  }
   const kept = await yesNo(
     asked.io,
     `Keep live previews at ${preview.mode === "domain" ? `https://<label>.${preview.domain}` : `https://${preview.hostname}:<port>`}?`,
@@ -1842,6 +2046,8 @@ const askPreviews = async (asked: Asked, settings: SetupSettings): Promise<Setup
 const changeOne = async (asked: Asked, settings: SetupSettings): Promise<SetupSettings> => {
   let next = settings;
   for (;;) {
+    const previewsOffered =
+      next.preview !== undefined || (await tailnetPreviewOffer(asked, next)) !== undefined;
     const topic = await choose<Topic>(
       asked.io,
       "What should change?",
@@ -1857,7 +2063,7 @@ const changeOne = async (asked: Asked, settings: SetupSettings): Promise<SetupSe
               },
             ]),
         { label: "the T3 Code gateway", detail: t3Of(next), value: "t3" },
-        ...(next.preview === undefined
+        ...(!previewsOffered
           ? []
           : [{ label: "live previews", detail: previewsOf(next), value: "previews" as const }]),
         ...(next.exposure === "public"
@@ -1927,7 +2133,7 @@ const settlePorts = async (asked: Asked, settings: SetupSettings): Promise<Setup
     const holder = await context.observe.portHolder(address, port, what);
     if (holder === null) continue;
     io.write("");
-    io.write(`Observed: ${publishedAddress(address, port)} is taken: ${holder}.`);
+    sayObserved(io, `Observed: ${publishedAddress(address, port)} is taken: ${holder}.`);
     const usable = async (candidate: number): Promise<boolean> =>
       candidate !== other &&
       candidate !== next.t3GatewayPort &&
@@ -1958,7 +2164,7 @@ const settlePorts = async (asked: Asked, settings: SetupSettings): Promise<Setup
         ? null
         : await context.observe.portHolder(address, answered, what);
       if (taken === null) picked = answered;
-      else io.write(`  ${publishedAddress(address, answered)} is taken too: ${taken}.`);
+      else sayRefused(io, `${publishedAddress(address, answered)} is taken too: ${taken}.`);
     }
     next = what === "web" ? withAppPort(next, picked) : { ...next, sshPort: picked };
   }
@@ -1982,11 +2188,23 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
   try {
     let target: SetupSettings;
     if (context.saved === null) {
-      if (context.introduced !== true) io.write(GUIDE_INTRO);
+      if (context.introduced !== true) {
+        if (io.ui === undefined) io.write(GUIDE_INTRO);
+        else io.ui.intro(GUIDE_TITLE);
+      }
       target = await walk(asked, base);
     } else {
-      io.write(`Currently: ${headlineOf(base)}.`);
-      for (const line of settingsLines(base)) io.write(line);
+      if (io.ui === undefined) {
+        io.write(`Currently: ${headlineOf(base)}.`);
+        for (const line of settingsLines(base)) io.write(line);
+      } else {
+        if (context.introduced !== true) io.ui.intro(GUIDE_TITLE);
+        io.ui.note("Currently", [
+          `${headlineOf(base)}.`,
+          "",
+          ...settingsLines(base).map((line) => line.trimStart()),
+        ]);
+      }
       const how = await choose(
         io,
         "What would you like to do?",
@@ -2021,20 +2239,31 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
         _tag: "refused",
         message: `Setup could not say these answers as flags: ${setupCommandOf(flags)} would set something else. Nothing changed; please report this.`,
       };
-    io.write("");
-    if (context.saved === null) {
-      io.write("Setup will install:");
-      for (const line of settingsLines(target)) io.write(line);
+    const changes = changeLines(base, target);
+    const command = `Same as: ${setupCommandOf(flags, context.given)}`;
+    if (io.ui !== undefined) {
+      if (context.saved === null)
+        io.ui.note("Setup will install", [...trimmed(settingsLines(target)), "", command]);
+      else if (changes.length === 0)
+        io.ui.note("Nothing changes", [
+          "Setup checks this install and starts it as it is.",
+          "",
+          command,
+        ]);
+      else io.ui.note("What changes", [...trimmed(changes), "", command]);
     } else {
-      const changes = changeLines(base, target);
-      if (changes.length === 0)
+      io.write("");
+      if (context.saved === null) {
+        io.write("Setup will install:");
+        for (const line of settingsLines(target)) io.write(line);
+      } else if (changes.length === 0)
         io.write("Nothing changes: setup checks this install and starts it as it is.");
       else {
         io.write("What changes:");
         for (const line of changes) io.write(line);
       }
+      io.write(command);
     }
-    io.write(`Same as: ${setupCommandOf(flags, context.given)}`);
     // An edge whose domain did not resolve here would start without a certificate: Enter keeps
     // the install as it is, and the reason is said beside the question.
     const unresolvedEdge =
@@ -2042,8 +2271,12 @@ export const runGuide = async (io: GuideIo, context: GuideContext): Promise<Guid
         ? target.edgeHost
         : null;
     if (unresolvedEdge !== null)
-      io.write(
-        `${unresolvedEdge} did not resolve from this machine, so the edge cannot get a certificate yet: Enter changes nothing. Point its DNS here first, or answer y to apply anyway.`,
+      sayLines(
+        io,
+        [
+          `${unresolvedEdge} did not resolve from this machine, so the edge cannot get a certificate yet: Enter changes nothing. Point its DNS here first, or ${io.ui === undefined ? "answer y" : "choose Yes"} to apply anyway.`,
+        ],
+        "warn",
       );
     return (await yesNo(io, "Apply?", unresolvedEdge === null))
       ? { _tag: "apply", flags }
