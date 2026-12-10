@@ -310,8 +310,10 @@ describe("GitOpsRunner", () => {
       git: gitSection([packed.key], { "refs/heads/main": mainSha }, "refs/heads/main"),
     }).manifest;
     const expected = sh(repo, ["diff", "--find-renames", baseSha, mainSha]);
-    // Each ensure yields between its file operations, so only a few run per hundred reads.
-    const reads = 480;
+    // Only a few ensures run per hundred reads, and how few depends on the machine, so the
+    // readers keep going until the sibling has rewritten the cache this many times.
+    const minReads = 480;
+    const minEnsures = 20;
     const result = await run(
       Effect.gen(function* () {
         yield* upload(packed.objects);
@@ -319,23 +321,38 @@ describe("GitOpsRunner", () => {
         const cache = yield* runner.ensure({ projectId: "proj-race", manifest, storeRefs: {} });
         const done = yield* Ref.make(false);
         const ensures = yield* Ref.make(0);
+        const reads = yield* Ref.make(0);
         const ensureLoop = Effect.gen(function* () {
           while (!(yield* Ref.get(done))) {
             yield* runner.ensure({ projectId: "proj-race", manifest, storeRefs: {} });
             yield* Ref.update(ensures, (n) => n + 1);
           }
         });
-        const readLoop = Effect.forEach(
-          Array.from({ length: reads }),
-          () => runner.diffRange(cache, baseSha, mainSha).pipe(Effect.result),
-          { concurrency: 4 },
-        ).pipe(Effect.ensuring(Ref.set(done, true)));
+        const read = () => runner.diffRange(cache, baseSha, mainSha).pipe(Effect.result);
+        const reader = Effect.gen(function* () {
+          const diffs: Array<Effect.Success<ReturnType<typeof read>>> = [];
+          while ((yield* Ref.get(reads)) < minReads || (yield* Ref.get(ensures)) < minEnsures) {
+            yield* Ref.update(reads, (n) => n + 1);
+            diffs.push(yield* read());
+          }
+          return diffs;
+        });
+        const readLoop = Effect.all(
+          Array.from({ length: 4 }, () => reader),
+          {
+            concurrency: 4,
+          },
+        ).pipe(
+          Effect.map((perReader) => perReader.flat()),
+          Effect.ensuring(Ref.set(done, true)),
+        );
         const [diffs] = yield* Effect.all([readLoop, ensureLoop], { concurrency: 2 });
         return { diffs, ensures: yield* Ref.get(ensures) };
       }),
     );
     // The sibling really ran beside the reads; otherwise this proves nothing.
-    expect(result.ensures).toBeGreaterThan(10);
+    expect(result.ensures).toBeGreaterThanOrEqual(minEnsures);
+    expect(result.diffs.length).toBeGreaterThanOrEqual(minReads);
     const failures = result.diffs.flatMap((diff) =>
       Result.isFailure(diff)
         ? [diff.failure._tag === "GitError" ? diff.failure.stderr.trim() : diff.failure._tag]
