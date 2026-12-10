@@ -8,16 +8,18 @@ import { type ReactNode, useState } from "react";
 
 import {
   Cmd,
+  DISCORD_URL,
   DOCS_URL,
   FAQ,
   FEATURES,
   INSTALL_COMMAND,
   INTEGRATION_GROUPS,
-  DISCORD_URL,
+  PILLARS,
   REPO_URL,
   REQUIREMENTS_LINE,
-  SUBLINE,
+  SLOGAN,
   START_STEPS,
+  SUBLINE,
 } from "#/components/content";
 import { MendMark } from "#/components/logo";
 
@@ -109,7 +111,7 @@ export function MarketingPage() {
                 </h1>
                 <div className="pl-[0.07em] font-display text-[34vw] sm:text-[min(31vw,28rem)]">
                   <p className="pb-6 font-mono text-[13px] tracking-[0.08em] uppercase sm:pb-8 sm:text-[17px]">
-                    Run your TUI agents anywhere you want.
+                    {SLOGAN}
                   </p>
                 </div>
               </div>
@@ -152,6 +154,31 @@ export function MarketingPage() {
               </li>
             ))}
           </ol>
+        </section>
+
+        {/* Core pillars: any app on top, any agent inside, any hardware below. */}
+        <section className={`border-t-2 ${RULE} px-5 sm:px-8`} aria-label="Core architecture">
+          <div className="grid md:grid-cols-3">
+            {PILLARS.map((pillar, i) => (
+              <div
+                key={pillar.title}
+                className={`flex flex-col py-8 sm:py-10 md:px-6 ${
+                  i === 0 ? "md:pl-0" : `border-t ${RULE} md:border-t-0 md:border-l`
+                } ${i === PILLARS.length - 1 ? "md:pr-0" : ""}`}
+              >
+                <p className="font-mono text-[11.5px] font-medium tracking-[0.08em] text-primary uppercase">
+                  {pillar.label}
+                </p>
+                <h2 className="mt-3 font-display text-[1.9rem] leading-[1.02] font-bold tracking-[-0.03em] sm:text-[2.15rem]">
+                  {pillar.title}
+                </h2>
+                <p className="mt-3 grow text-[14.5px] leading-relaxed text-ink-2">{pillar.body}</p>
+                <p className="mt-5 font-mono text-[11.5px] leading-relaxed text-muted-foreground">
+                  {pillar.examples}
+                </p>
+              </div>
+            ))}
+          </div>
         </section>
 
         {/* Capabilities: one row each, the title beside the explanation. */}
@@ -240,7 +267,7 @@ export function MarketingPage() {
                   </span>
                 </summary>
                 <div className="px-5 pb-8 sm:px-8">
-                  <div className="max-w-[46rem] text-[15.5px] leading-relaxed text-ink-2 [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_code]:font-mono [&_code]:text-[0.9em] [&_code]:text-foreground [&_p+p]:mt-3">
+                  <div className="max-w-[46rem] text-[15.5px] leading-relaxed text-ink-2 [&_a]:text-foreground [&_a]:underline [&_a]:underline-offset-4 [&_code]:font-mono [&_code]:text-[0.87em] [&_code]:tracking-[-0.02em] [&_code]:text-foreground [&_code]:[word-spacing:-0.2em] [&_p+p]:mt-3">
                     {entry.a}
                   </div>
                 </div>
@@ -254,7 +281,7 @@ export function MarketingPage() {
           <p className="font-mono text-[12px] tracking-[0.08em] text-muted-foreground uppercase">
             In any repository with a remote
           </p>
-          <p className="mt-4 font-mono text-[10.5vw] leading-[0.9] font-medium tracking-[-0.06em] whitespace-nowrap lg:text-[8rem]">
+          <p className="mt-4 font-mono text-[8.2vw] leading-[0.95] font-medium tracking-[-0.06em] whitespace-nowrap lg:text-[6.25rem]">
             <span className="sr-only">mend claude</span>
             <span aria-hidden="true">
               <span className="text-primary">$</span> mend <CyclingHarness tight />
@@ -324,6 +351,11 @@ const HARNESSES: ReadonlyArray<{ word: string; tight: string; plain: string }> =
     word: "codex",
     tight: "[--type-w:calc(5ch-0.3em)] [--type-steps:5] [--type-dur:450ms]",
     plain: "[--type-w:5ch] [--type-steps:5] [--type-dur:450ms]",
+  },
+  {
+    word: "antigravity",
+    tight: "[--type-w:calc(11ch-0.66em)] [--type-steps:11] [--type-dur:880ms]",
+    plain: "[--type-w:11ch] [--type-steps:11] [--type-dur:880ms]",
   },
   {
     word: "opencode",

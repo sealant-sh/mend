@@ -2,12 +2,12 @@ import { createRootRoute, HeadContent, Outlet, Scripts } from "@tanstack/react-r
 
 import appCss from "../styles.css?url";
 
-const TITLE = "Mend — run your TUI agents anywhere you want";
+const TITLE = "Mend · Your own cloud for coding agents";
 const DESCRIPTION =
-  "Run Claude Code, Codex, OpenCode, Pi or any command on hardware you own. Every session and worktree lives on one machine, each session isolated in its own worktree and workspace, with your dotfiles, secrets, dev servers and a live preview link for every change. Reach it from a terminal, VS Code, a browser, your phone or Slack. Open source, self-hosted.";
+  "Keep the AI tools and apps you already use. Mend sits underneath them on hardware you own, running Claude Code, Codex, Antigravity, OpenCode or Pi in isolated worktrees, microVMs or containers, with your dotfiles, bound secrets, localhost dev servers and live preview links. Steer the same live session from T3 Code, Paseo, bb, Zed, VS Code, a terminal, a browser, your phone or Slack. Open source, self-hosted.";
 const SITE_URL = "https://mend.run/";
 const OG_IMAGE = "https://mend.run/og.png";
-const OG_IMAGE_ALT = "The mend wordmark with the line: Run your TUI agents anywhere you want.";
+const OG_IMAGE_ALT = "The mend wordmark with the line: Your own cloud for coding agents.";
 
 export const Route = createRootRoute({
   head: () => ({
