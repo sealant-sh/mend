@@ -358,7 +358,7 @@ in `256color`. Under a bare `TERM=xterm` with no `COLORTERM`, opentui falls back
 RGB values for those slots.
 
 Diff lines carry no background wash: a line's `+` or `−` sign, in green or red, says what it is.
-Input placeholders use bright black (slot 8), since an input's placeholder takes a color and no
+Input placeholders and scrollbar thumbs use bright black (slot 8), since neither takes text
 attributes.
 
 ## Herdr

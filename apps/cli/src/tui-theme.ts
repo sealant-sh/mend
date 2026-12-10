@@ -74,15 +74,17 @@ export const SYNTAX_NUMBER = slot(ANSI.cyan);
 export const SYNTAX_FUNCTION = slot(ANSI.blue);
 
 /**
- * A scrollbox drawn on whatever is under it, its thumb in the terminal's foreground. opentui's
- * own scrollbar defaults are two fixed greys, so every scrollbox takes this.
+ * A scrollbox drawn on whatever is under it, its thumb in the palette's grey, as quiet as the
+ * placeholder. opentui's own scrollbar defaults are two fixed greys, so every scrollbox takes this.
  */
 export const SCROLL_STYLE = {
   rootOptions: { backgroundColor: "transparent", border: false },
   wrapperOptions: { backgroundColor: "transparent" },
   viewportOptions: { backgroundColor: "transparent" },
   contentOptions: { backgroundColor: "transparent" },
-  scrollbarOptions: { trackOptions: { foregroundColor: FG, backgroundColor: "transparent" } },
+  scrollbarOptions: {
+    trackOptions: { foregroundColor: PLACEHOLDER, backgroundColor: "transparent" },
+  },
 } as const;
 
 const SPACE = 0x20;
