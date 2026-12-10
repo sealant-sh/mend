@@ -57,8 +57,10 @@ if [ "$cmd" = build ]; then
       external: Object.keys(manifest.dependencies), logLevel: "warning",
     });
   ' "$src" "$bundle"
-  # The bundle resolves its dependencies from the checkout's node_modules.
+  # The bundle resolves its dependencies from the checkout's node_modules, and reads its version
+  # (and the error reporter's release) from the package.json one level above dist/.
   ln -s "$src/node_modules" "$bundle/node_modules"
+  cp "$src/package.json" "$bundle/package.json"
   # Reached only through the guard (MEND_VERIFY_REAL_MEND); real/ is never on PATH.
   printf '#!/bin/sh\nexec node "%s/dist/main.js" "$@"\n' "$bundle" > "$bundle/real/mend"
   printf '#!/bin/sh\necho "drive-tui: xdg-open not run (a browser would have opened)" >&2\nexit 0\n' > "$bundle/bin/xdg-open"
