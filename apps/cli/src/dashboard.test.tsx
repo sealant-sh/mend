@@ -550,8 +550,7 @@ describe("the terminal's own colors", () => {
         width: 140,
         height: 40,
         ...DASHBOARD_RENDERER,
-        // SAFETY: the renderer only writes to its stdout and reads isTTY, columns and rows; a
-        // Writable carrying those three stands in for the terminal so the bytes can be read.
+        // oxlint-disable-next-line typescript/no-unsafe-type-assertion -- test fake: the renderer only writes to its stdout and reads isTTY, columns and rows, which this Writable carries
         stdout: terminal as unknown as NodeJS.WriteStream,
         bufferedOutput: "stdout",
         forwardEnvKeys: ["COLORTERM"],
@@ -565,6 +564,7 @@ describe("the terminal's own colors", () => {
       await setup.renderOnce();
       const stream = sent.join("");
       expect(stream).toContain("tui-numbered-panels");
+      // eslint-disable-next-line no-control-regex -- matching the escape byte is the point
       const sgr = new Set(stream.match(/\x1b\[[0-9;:]*m/g) ?? []);
       expect([...sgr].filter((code) => /[34]8;2[;:]/.test(code))).toEqual([]);
       expect(sgr).toContain("\x1b[39m");
