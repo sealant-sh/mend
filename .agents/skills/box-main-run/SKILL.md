@@ -107,7 +107,12 @@ SHA=$(git rev-parse HEAD); TAG=main-${SHA:0:12}; E=$STATE/runs/$TAG
   it that way. To see that the CLI is installed, run `M --version`, never the path itself. Never
   call the global `mend` nor `node` on the CLI's `main.js`: the guard cannot see those. Every line
   of `mend-refused.log` dated after the lock is a call that would have left the run's copies: the
-  report names each (report.md).
+  report names each (report.md). The guard takes `$STATE` and the two accounts' configs from where
+  it is installed, never from `$HOME`, so a flow that runs the CLI under a scratch `HOME` of its own
+  (Paseo, bb, `workspace-ssh.status`) keeps the checker's login and logs any refusal to the run's
+  `$STATE`; on 10 Dec a guard that read `$HOME` refused all four (SLNT-1679). Only a login's `--url`
+  names a server: another command's `--url` (`M pair --url …`, a pairing URL) is the copy's to
+  check.
 - Run the shell steps in `bash`. zsh does not split an unquoted `$MEND_VERIFY_BOX_SSH` into
   arguments, and it may alias `mend` to another checkout's CLI.
 
@@ -309,20 +314,21 @@ again near 03:05.
   lane A's boot, start nothing new: wind down (step 6) and report what did not run as
   `not run · run cap`.
 
-| Step                                | Cap                                  |
-| ----------------------------------- | ------------------------------------ |
-| room for the copies (`copies.sh`)   | 20 h                                 |
-| the preview build                   | 45 min                               |
-| the full CI run, after the flows    | 2 h                                  |
-| `preview-deploy.sh`, per copy       | 25 min                               |
-| each flow                           | 10 min                               |
-| `bb-plugin.real-bb`                 | 25 min                               |
-| `adopt-project.new-web-projects`    | 25 min                               |
-| the agent turn (`mend wait --turn`) | 8 min                                |
-| the Codex refresh, its run only     | two checks past its window's opening |
-| `vm save`                           | 15 min                               |
-| `vm build`                          | 30 min                               |
-| any other single command over ssh   | 5 min                                |
+| Step                                  | Cap                                  |
+| ------------------------------------- | ------------------------------------ |
+| room for the copies (`copies.sh`)     | 20 h                                 |
+| the preview build                     | 45 min                               |
+| the full CI run, after the flows      | 2 h                                  |
+| `preview-deploy.sh`, per copy         | 25 min                               |
+| each flow                             | 10 min                               |
+| `bb-plugin.real-bb`                   | 25 min                               |
+| `adopt-project.new-web-projects`      | 25 min                               |
+| `adopt-project.new-web-first-project` | 25 min                               |
+| the agent turn (`mend wait --turn`)   | 8 min                                |
+| the Codex refresh, its run only       | two checks past its window's opening |
+| `vm save`                             | 15 min                               |
+| `vm build`                            | 30 min                               |
+| any other single command over ssh     | 5 min                                |
 
 `bb-plugin.real-bb` installs the published bb with `npx`, walks bb's onboarding, runs two turns and
 opens the frame. On 8 Dec it ran past the flow cap twice: about 10 minutes for Sol before its bb
@@ -330,8 +336,11 @@ died, and 17 for Opus's careful second look, which still did not reach the Mend 
 it runs nothing on a copy over ssh, restarts nothing and needs no real `mend login` (Who does what),
 so it gets a longer cap, not Opus. Its Do line starts bb so it outlives Sol's command session.
 
-`adopt-project.new-web-projects` runs the verify recipe `projects.mjs`, which waits out the server's
-purge hold before it purges what it made (SLNT-1300): about 10 minutes of its 15 to 23.
+`adopt-project.new-web-projects` and `adopt-project.new-web-first-project` run the verify recipes
+`projects.mjs` and `first-project.mjs`, which wait out the server's purge hold before they purge
+what they made (SLNT-1300): about 10 minutes of their 15 to 26. On 10 Dec Sol stopped first-project
+at the 10-minute flow cap inside that wait, and Opus ran it again whole. No order keeps them out of
+it: the hold starts with the project each recipe makes.
 
 **Long commands run detached.** A subagent's command session can end under a command still running:
 its whole process group gets SIGTERM and the command dies with exit 143, while the subagent made no

@@ -342,23 +342,27 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   locally and `1` remotely) while rejecting replayed/expired/wrong-target tickets and terminating
   open local SSH on key removal or lease expiry, with seamless server fallback when the loopback
   listener is absent. Move the running session from the paired computer to the server and back
-  (`mend move <id> --to server`, `mend move <id> --to <computer>`, and the web/phone `Move session?`
-  dialog in session actions and Workspace Details), confirming files and conversation continuity
-  survive with incremented lease epochs, local tickets revoke on move off PC, and an offline target
-  refuses without stopping the source workspace (or lands at `stopped · saved at capture K` on
-  mid-move failure). When a paired computer drops offline mid-session (without a planned drain),
-  verify the session shows `<name> offline · last saved capture N · <age>` with
-  `Continue on server…` for the owner (`mend takeover <id>` refuses while online or without explicit
-  confirmation naming capture `N`), confirm takeover to immediately fence the worktree lease epoch
-  (`E -> E+1`) and resume on server from capture `N`, and on reconnect verify the stale PC stops
-  cleanly without overwriting server work—cleaning up silently when no edits followed capture `N`,
-  or showing `Unsaved edits from <computer>` with `Export as branch` (creating `mend/recovered/...`
-  on the server when the PC is online, disabled when offline) and `Discard…`. When linked to a
-  server resource, verify the paired-node workspace resolves the bare resource alias over its
-  WireGuard sidecar (without hijacking subdomains), completes a TCP read/write, survives sidecar and
-  workspace restart, and fails closed on teardown. Revoke the computer in `/settings/compute`
-  (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes on `4001` and exits cleanly
-  without reconnecting, while the row shows `Revoked`.
+  (`mend move <id> --to server --force`, `mend move <id> --to <computer> --force`, and the web/phone
+  `Move session?` dialog in session actions and Workspace Details). A `run` session's command counts
+  as a running turn, so a move without `--force` refuses with
+  `An agent turn is still running. Wait for it to finish, or interrupt it and move now. Pass --force to interrupt and move now.`:
+  that is Mend's answer, not a failure; note it and move with `--force` (on 8 to 10 Dec Sol stopped
+  there). Confirm that files and conversation continuity survive with incremented lease epochs,
+  local tickets revoke on move off PC, and an offline target refuses without stopping the source
+  workspace (or lands at `stopped · saved at capture K` on mid-move failure). When a paired computer
+  drops offline mid-session (without a planned drain), verify the session shows
+  `<name> offline · last saved capture N · <age>` with `Continue on server…` for the owner
+  (`mend takeover <id>` refuses while online or without explicit confirmation naming capture `N`),
+  confirm takeover to immediately fence the worktree lease epoch (`E -> E+1`) and resume on server
+  from capture `N`, and on reconnect verify the stale PC stops cleanly without overwriting server
+  work—cleaning up silently when no edits followed capture `N`, or showing
+  `Unsaved edits from <computer>` with `Export as branch` (creating `mend/recovered/...` on the
+  server when the PC is online, disabled when offline) and `Discard…`. When linked to a server
+  resource, verify the paired-node workspace resolves the bare resource alias over its WireGuard
+  sidecar (without hijacking subdomains), completes a TCP read/write, survives sidecar and workspace
+  restart, and fails closed on teardown. Revoke the computer in `/settings/compute` (`Revoke…` ->
+  `Revoke computer`) and verify `mend node up` closes on `4001` and exits cleanly without
+  reconnecting, while the row shows `Revoked`.
 - **See:** Compute settings empty, online, and revoked states (light, dark, and 390px phone); New
   session Compute picker; session header `<name> · docker`; Move session dialog and Workspace
   Details Compute row (light, dark, and 390px phone); offline takeover banner, `Continue on server?`
@@ -1056,11 +1060,13 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   SLNT-1586 read-only server previews)
 - **Needs:** either; no turn; web and CLI; `<p>`
 - **Do:** On a captured worktree with `.mend/mend.toml` declaring an HTTP preview service (`web`)
-  whose session has stopped so no workspace is running, open `/sessions/<id>/preview`, click
-  `Preview on server`, confirm the stopped worktree stays stopped while the server preview runs,
-  record a new capture and refresh (or wait for auto-refresh), click `Stop server preview`, and on a
-  separate worktree with no saved capture yet click `Preview on server` to confirm the inline
-  refusal. Do not look for the app itself, nor have a second member open it: see the See line.
+  and no other Service, whose session has stopped so no workspace is running (make a new one for
+  this flow; on 10 Dec a reused worktree also held an adopted port with no command, which
+  `Preview on server` picked and refused), open `/sessions/<id>/preview`, click `Preview on server`,
+  confirm the stopped worktree stays stopped while the server preview runs, record a new capture and
+  refresh (or wait for auto-refresh), click `Stop server preview`, and on a separate worktree with
+  no saved capture yet click `Preview on server` to confirm the inline refusal. Do not look for the
+  app itself, nor have a second member open it: see the See line.
 - **See:** `"This workspace isn't running. Its services stopped when its last session stopped."`
   with `Preview on server` beside `Resume`; clicking `Preview on server` moves through
   `"Starting the server preview…"` to the read-only hairline bar
@@ -1242,7 +1248,9 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 - **Needs:** Boat; real turn (codex); web; `start-session.boat-run` (its worktree)
 - **Do:** On `/`, in the form `New session`: project `<p>`, worktree `main-run-run-<sha8>`, harness
   codex, the prompt `Reply with the single word ready and change nothing.`, then `Start`. Wait for
-  the turn with `M wait <id> --turn --timeout 8m`.
+  the turn with `M wait <id> --turn --timeout 8m`. For the Sentry half, find the trace by its
+  `POST /api/session-starts` span within a minute of the Start, then read the rest of that trace; a
+  search by the session id finds other traces' spans too (10 Dec).
 - **See:** the browser lands on `/sessions/<id>` for a codex session in that worktree; the turn
   completes; `M sessions --project <p> --json` lists it with no file changed by it. When the copy
   was started with this machine's `MEND_VERIFY_SENTRY_DSN`, Sentry's mend-server project
@@ -1264,7 +1272,9 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   `Run the shell command sleep 45, then reply with the single word slept.`; while that turn runs,
   send `Add the word steered after slept.` and wait for the turn. Send
   `Run the shell command sleep 600, then reply with the word done.`, and once the turn shows its
-  first step (the `sleep 600` command), choose `Stop turn` once.
+  first step (the `sleep 600` command), choose `Stop turn` once. Wait for the command's own step
+  row, running `sleep 600`: words Codex writes before it are not a step (on 10 Dec a stop on that
+  prose ended the turn before the command).
 - **See:** each message shows in the conversation as soon as it is sent, and the field empties; the
   first is answered `pong`; the one sent while the turn ran is dashed and reads
   `Sent into this turn. Codex reads it when its current step finishes.` until Codex takes it into
@@ -2094,7 +2104,11 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 - **Map:** workspace-ssh.md `ssh-status`, `no-gateway`, `ssh-keys`
 - **Needs:** no session; no turn; CLI; none
 - **Do:** With a disposable `HOME` and a copy of the signed-in `cli.json` as the map says, run
-  `M ssh`, `M ssh keys`, `M ssh bogus`. Never `ssh setup`.
+  `M ssh`, `M ssh keys`, `M ssh bogus`. Never `ssh setup`. Make both under
+  `$E/workspace-ssh.status/` (`HOME=$E/workspace-ssh.status/home` and
+  `XDG_CONFIG_HOME=$E/workspace-ssh.status/config`, the copy at `config/mend/cli.json`): `M` keeps a
+  config under `$E` and points it at the lane's copy, and replaces one anywhere else with the
+  checker's own. Restore: remove the copied `cli.json`.
 - **See:** either `gateway  <host>:<port> · published for <web>` or
   `workspace ssh   no gateway · this deployment exposes none` (record which), exit `0`; the key list
   or `no workspace ssh keys registered · run: mend ssh setup`; the `Unknown ssh subcommand "bogus"`
@@ -2896,7 +2910,7 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   the grace plus two minutes of the terminal closing, the line "Continued as a conversation after
   the terminal closed", then DELTA answered with every earlier turn shown once; FOXTROT on the
   terminal session's page within 45 s. On a build before SLNT-1235 it fails at BRAVO in the web.
-- **Mode:** `scripted` (recipes/terminal-and-web.mjs)
+- **Mode:** `scripted` (.agents/skills/box-main-run/recipes/terminal-and-web.mjs)
 - **Box-only:** `real-agent-turn`
 - **Areas:** `apps/web/src/lib/session-composer.ts`, `apps/web/src/lib/conversation-rows.ts`,
   `apps/web/src/components/session/`, `apps/cli/src/`, `packages/sessions/`,

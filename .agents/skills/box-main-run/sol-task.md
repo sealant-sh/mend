@@ -29,11 +29,15 @@ worktree is `<worktree path>`; run every command from there.
   `M` in flows.md). `~/.local/state/mend-main-run/lanes/<lane>/bin/M2`: mend as the second account
   (`M2`).
 - `~/.local/state/mend-main-run/lanes/<lane>/bin/web <out dir> <recipe> [flags]`: the web driver
-  against your copy, as the checker account; `…/bin/web2` as the second account. `<recipe>` is the
-  flow's recipe in `.agents/skills/box-main-run/recipes/`, or a module you write into
-  `<evidence dir>/<flow id>/` for a flow with none (default export
-  `async ({ page, web, capture, note }) => {}`; `capture(name)` saves the screen). A recipe that
-  reads a session takes it from the environment:
+  against your copy, as the checker account; `…/bin/web2` as the second account. `<recipe>` is
+  always a path: where the Do line says `Drive the recipe <name>` (or names `recipes/<name>.mjs`
+  without a folder), it is `.agents/skills/verify/recipes/<name>.mjs`; a recipe in
+  `.agents/skills/box-main-run/recipes/` only where the Do line names that folder; or a module you
+  write into `<evidence dir>/<flow id>/` for a flow with none. A bare name or a guessed folder fails
+  to load and leaves a failed first run in `steps.log` (10 Dec: `settings.new-web-agent-logins` and
+  `settings.new-web-mcp-servers`), so check the file exists (`ls <path>`) before you start it
+  (default export `async ({ page, web, capture, note }) => {}`; `capture(name)` saves the screen). A
+  recipe that reads a session takes it from the environment:
   `MAIN_RUN_SESSION=<id> ~/.local/state/mend-main-run/lanes/<lane>/bin/web <out dir> <recipe>`.
 - A flow whose Mode is `scripted (recipes/cli-reads.sh <id>)` runs
   `E=<evidence dir> SHA8=<the commit's first 8 characters> LANE=<lane> .agents/skills/box-main-run/recipes/cli-reads.sh <id>`,
