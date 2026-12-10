@@ -61,20 +61,19 @@ refuse() {
   exit 3
 }
 
-# The command (its first word that is not a flag), and its `--url`, if any.
-command=
+# Whether this is a login (any word `login` before `--`: checking one call too many is the safe way
+# to be wrong), and its `--url`, if any.
+login=false
 url_arg=
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   case ${args[i]} in
+    --) break ;;
     --url) url_arg=${args[i + 1]-} && ((i += 1)) ;;
     --url=*) url_arg=${args[i]#--url=} ;;
-    -*) ;;
-    *) [[ -n $command ]] || command=${args[i]} ;;
+    login) login=true ;;
   esac
 done
-login=false
-[[ $command == login ]] && login=true
 
 config=${XDG_CONFIG_HOME-}
 under_state=false

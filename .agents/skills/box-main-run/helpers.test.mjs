@@ -194,6 +194,7 @@ test("pair --url is the copy's to refuse; only a login's --url must be a copy", 
     for (const args of [
       ["login", "--url", "https://mend.yiannisp.dev"],
       ["--url", "https://mend.yiannisp.dev", "login"],
+      ["--profile", "x", "login", "--url", "https://mend.yiannisp.dev"],
       ["login", "--url=https://mend.yiannisp.dev"],
     ]) {
       assert.equal(guard(box, args, env).status, 3, args.join(" "));
