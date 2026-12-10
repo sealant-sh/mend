@@ -140,7 +140,7 @@ import {
   INK,
   INK_2,
   MUTED,
-  nativeBlankCells,
+  nativeFrame,
   PANEL,
   PLACEHOLDER,
   RULE,
@@ -3204,13 +3204,14 @@ export const App = ({
 // ─── entry ──────────────────────────────────────────────────────────────────
 
 /**
- * The renderer the dashboard draws through: on the terminal's own background, with blank cells
- * taking its own foreground too, so nothing it sends is a fixed color (tui-theme.ts).
+ * The renderer the dashboard draws through: on the terminal's own background, with each frame
+ * passed through `nativeFrame` so nothing it sends is a fixed color or an attribute that outlives
+ * its cells (tui-theme.ts).
  */
 export const DASHBOARD_RENDERER = {
   exitOnCtrlC: false,
   backgroundColor: CANVAS,
-  postProcessFns: [nativeBlankCells],
+  postProcessFns: [nativeFrame],
 } satisfies CliRendererConfig;
 
 export const runDashboard = async (ctx: DashboardContext): Promise<void> => {

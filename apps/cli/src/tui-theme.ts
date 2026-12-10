@@ -92,14 +92,24 @@ const INTENT_RGB = 0;
 const LINED = TextAttributes.UNDERLINE | TextAttributes.STRIKETHROUGH;
 const FG_WORDS = FG.buffer;
 
+/** opentui's text attribute bits; the bits above them name a cell's link. */
+const BASE_ATTRIBUTES = 0xff;
+
 /**
- * A renderer post-process: every blank cell nothing drew a foreground for takes the terminal's
- * own. opentui clears its frame with a fixed white foreground, which it would send as
- * `38;2;255;255;255` before each run of spaces; a space shows no foreground, so giving it the
- * default (SGR 39) changes nothing on screen and leaves no fixed color in the stream. A space
- * underlined or struck through does show its foreground, so it keeps whatever it was given.
+ * A renderer post-process that keeps what opentui sends to the terminal free of fixed colors and
+ * of attributes that outlive their cells:
+ *
+ * - Every blank cell nothing drew a foreground for takes the terminal's own. opentui clears its
+ *   frame with a fixed white foreground, which it would send as `38;2;255;255;255` before each
+ *   run of spaces; a space shows no foreground, so the default (SGR 39) changes nothing on screen.
+ *   A space underlined or struck through does show its foreground, so it keeps what it was given.
+ * - The last column of every row carries no text attribute. opentui 0.5.3 starts each row's first
+ *   run without a reset, so a dim or bold run that reached the end of the row above would stay on
+ *   for it (dim pane borders under the dim top bar). A run that ends before the last column is
+ *   reset by the cell after it. Every screen keeps a border or padding in that column, so it shows
+ *   no attribute of its own.
  */
-export const nativeBlankCells = (buffer: OptimizedBuffer): void => {
+export const nativeFrame = (buffer: OptimizedBuffer): void => {
   const { char, fg, attributes } = buffer.buffers;
   for (let cell = 0; cell < char.length; cell += 1) {
     if (char[cell] !== SPACE || ((attributes[cell] ?? 0) & LINED) !== 0) continue;
@@ -107,5 +117,8 @@ export const nativeBlankCells = (buffer: OptimizedBuffer): void => {
     const at = cell * 4;
     if ((fg[at + 1] ?? 0) >>> 8 !== INTENT_RGB) continue;
     fg.set(FG_WORDS, at);
+  }
+  for (let last = buffer.width - 1; last < attributes.length; last += buffer.width) {
+    attributes[last] = (attributes[last] ?? 0) & ~BASE_ATTRIBUTES;
   }
 };

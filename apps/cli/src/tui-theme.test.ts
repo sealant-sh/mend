@@ -69,20 +69,35 @@ describe("tui-theme", () => {
   });
 
   it("gives a blank cell the terminal's foreground, and leaves glyphs and lined spaces as drawn", () => {
-    const buffer = OptimizedBuffer.create(4, 1, "unicode");
+    const buffer = OptimizedBuffer.create(5, 1, "unicode");
     try {
       const white = RGBA.fromInts(255, 255, 255);
       buffer.setCell(0, 0, " ", white, theme.BG);
       buffer.setCell(1, 0, "x", white, theme.BG);
       buffer.setCell(2, 0, " ", white, theme.BG, TextAttributes.UNDERLINE);
       buffer.setCell(3, 0, " ", theme.GREEN.fg, theme.BG);
-      theme.nativeBlankCells(buffer);
+      theme.nativeFrame(buffer);
       const { fg } = buffer.buffers;
       const at = (cell: number): RGBA => RGBA.fromArray(fg.subarray(cell * 4, cell * 4 + 4));
       expect(at(0).equals(theme.FG)).toBe(true);
       expect(at(1).equals(white)).toBe(true);
       expect(at(2).equals(white)).toBe(true);
       expect(at(3).equals(theme.GREEN.fg)).toBe(true);
+    } finally {
+      buffer.destroy();
+    }
+  });
+
+  it("draws the last column of every row without attributes, so none carries into the next row", () => {
+    const buffer = OptimizedBuffer.create(3, 2, "unicode");
+    try {
+      for (const row of [0, 1]) {
+        buffer.setCell(1, row, "a", theme.FG, theme.BG, TextAttributes.DIM);
+        buffer.setCell(2, row, "b", theme.FG, theme.BG, TextAttributes.BOLD);
+      }
+      theme.nativeFrame(buffer);
+      const { attributes } = buffer.buffers;
+      expect([...attributes]).toEqual([0, TextAttributes.DIM, 0, 0, TextAttributes.DIM, 0]);
     } finally {
       buffer.destroy();
     }

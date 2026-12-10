@@ -20,7 +20,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { helpSections, KEY_BINDINGS } from "./dashboard-model.ts";
 import { fixtureApi, fixtureContext } from "./dashboard.fixture.ts";
 import { App, DASHBOARD_RENDERER, type DashboardContext } from "./dashboard.tsx";
-import { fixedColorSpans } from "./tui-native-test-fixtures.ts";
+import { attributesOnScreen, fixedColorSpans } from "./tui-native-test-fixtures.ts";
 import { ACCENT, INK } from "./tui-theme.ts";
 
 // React's act() checks this flag before it flushes; the dashboard is a React tree like any other.
@@ -576,6 +576,16 @@ describe("the terminal's own colors", () => {
         for (const [, slot] of code.matchAll(/[34]8;5;(\d+)/g))
           expect(Number(slot)).toBeLessThan(16);
       }
+      // What the terminal holds is what was drawn: no dim or bold carries past its own cells.
+      const drawn = setup.renderer.currentRenderBuffer;
+      const meant = drawn.buffers.attributes;
+      const carried: Array<string> = [];
+      for (const [cell, held] of attributesOnScreen(stream)) {
+        const [row = 0, column = 0] = cell.split(":").map(Number);
+        const attributes = (meant[row * drawn.width + column] ?? 0) & 0xff;
+        if (held !== attributes) carried.push(`${cell} held ${held}, drawn ${attributes}`);
+      }
+      expect(carried).toEqual([]);
     } finally {
       setup.renderer.destroy();
       vi.unstubAllEnvs();

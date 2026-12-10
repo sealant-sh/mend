@@ -357,6 +357,10 @@ palette, when the terminal says it has color: `COLORTERM=truecolor` or `24bit`, 
 in `256color`. Under a bare `TERM=xterm` with no `COLORTERM`, opentui falls back to xterm's stock
 RGB values for those slots.
 
+Each frame passes through `nativeFrame` (`src/tui-theme.ts`) before it is sent: blank cells take the
+terminal's foreground in place of opentui's fixed white, and the last column of every row carries no
+attribute, since opentui 0.5.3 would otherwise carry a dim or bold run into the next row.
+
 Diff lines carry no background wash: a line's `+` or `−` sign, in green or red, says what it is.
 Input placeholders and scrollbar thumbs use bright black (slot 8), since neither takes text
 attributes.
