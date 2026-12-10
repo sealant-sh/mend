@@ -121,6 +121,95 @@ test("the guard lets a login recipe sign a fresh config in at a copy, and nowher
   }
 });
 
+// The three shapes the guard refused on 10 Dec (SLNT-1679), each under a HOME that is not the run's.
+const scratchHome = (box) => {
+  const home = join(box.state, "runs/main-x/flow/home");
+  mkdirSync(home, { recursive: true });
+  return home;
+};
+
+test("under a tool's scratch HOME (Paseo, bb) the checker's config runs, and refusals log to the run", () => {
+  const box = scratch();
+  try {
+    const HOME = scratchHome(box);
+    const acp = guard(box, ["acp"], { HOME, XDG_CONFIG_HOME: box.kit, MEND_URL: COPY });
+    assert.equal(acp.status, 0, acp.stderr);
+    assert.deepEqual(JSON.parse(acp.stdout), { args: ["acp"], url: COPY });
+
+    const owner = guard(box, ["acp"], {
+      HOME,
+      XDG_CONFIG_HOME: box.kit,
+      MEND_URL: "https://mend.yiannisp.dev",
+    });
+    assert.equal(owner.status, 3, "a foreign server is refused under any HOME");
+    assert.match(readFileSync(join(box.state, "mend-refused.log"), "utf8"), /mend acp …/);
+    assert.equal(
+      existsSync(join(HOME, ".local/state")),
+      false,
+      "nothing is logged under the scratch HOME",
+    );
+  } finally {
+    box.done();
+  }
+});
+
+test("a disposable HOME with a copied login under the run's state reaches its copy (workspace-ssh)", () => {
+  const box = scratch();
+  try {
+    const HOME = scratchHome(box);
+    const config = join(box.state, "runs/main-x/workspace-ssh.status/config");
+    mkdirSync(join(config, "mend"), { recursive: true });
+    for (const args of [
+      ["ssh", "status"],
+      ["ssh", "keys"],
+      ["ssh", "bogus"],
+    ]) {
+      const run = guard(box, args, { HOME, XDG_CONFIG_HOME: config, MEND_URL: COPY });
+      assert.equal(run.status, 0, `${args.join(" ")}: ${run.stderr}`);
+    }
+    assert.equal(
+      guard(box, ["ssh", "status"], { HOME, XDG_CONFIG_HOME: config }).status,
+      3,
+      "with no MEND_URL it would use whatever server the copied login names",
+    );
+  } finally {
+    box.done();
+  }
+});
+
+test("pair --url is the copy's to refuse; only a login's --url must be a copy", () => {
+  const box = scratch();
+  try {
+    const env = { XDG_CONFIG_HOME: box.kit, MEND_URL: COPY };
+    const pair = guard(box, ["pair", "--url", "http://not-configured.invalid"], env);
+    assert.equal(pair.status, 0, pair.stderr);
+    assert.deepEqual(JSON.parse(pair.stdout).args, [
+      "pair",
+      "--url",
+      "http://not-configured.invalid",
+    ]);
+    assert.equal(guard(box, ["pair", "--url=http://not-configured.invalid"], env).status, 0);
+
+    // A login's --url wins over MEND_URL, so a foreign one is still refused, in either order.
+    for (const args of [
+      ["login", "--url", "https://mend.yiannisp.dev"],
+      ["--url", "https://mend.yiannisp.dev", "login"],
+      ["--profile", "x", "login", "--url", "https://mend.yiannisp.dev"],
+      ["login", "--url=https://mend.yiannisp.dev"],
+    ]) {
+      assert.equal(guard(box, args, env).status, 3, args.join(" "));
+    }
+    assert.equal(
+      guard(box, ["pair", "--url", "http://not-configured.invalid"], { XDG_CONFIG_HOME: box.kit })
+        .status,
+      3,
+      "with no MEND_URL a pair would go to the config's server",
+    );
+  } finally {
+    box.done();
+  }
+});
+
 test("the guard refuses everything before names.sh wrote a copy's address", () => {
   const box = scratch();
   try {

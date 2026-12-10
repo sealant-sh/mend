@@ -7,23 +7,39 @@
 # On 9 Dec the run called that path bare (`… /.bin/mend --version`). With no MEND_URL the CLI read
 # the shell's own config, whose server is VM 131 (mend.yiannisp.dev), and asked it for its version.
 #
+# Every path it trusts comes from where it is installed, never from $HOME: Paseo, bb and
+# workspace-ssh.status run the CLI under a scratch HOME of their own, and on 10 Dec a guard that read
+# $HOME refused the checker's own config there and logged the refusal under the scratch home
+# (SLNT-1679). Installed at <home>/.local/state/mend-main-run/cli/node_modules/.bin/mend, it takes
+# <home>/.local/state/mend-main-run as the run's state and <home>/.local/share/mend-boat-check{,-2}
+# as its two accounts.
+#
 # A call runs when all of these hold:
-#   - XDG_CONFIG_HOME is one of the run's own configs: the checker's (~/.local/share/mend-boat-check/
-#     cli), the second account's (…-2/cli), or a directory under ~/.local/state/mend-main-run/ (a
-#     flow's own, such as pi-client's `no-login`, or a login recipe's under private/). Never unset,
-#     and never the shell's ~/.config, whose token belongs to another server.
-#   - MEND_URL, when set, is a copy's address, as names.sh read it into lanes/<lane>/web.
-#   - `--url`, when given, is a copy's address too.
-#   - With no MEND_URL, `--url` names a copy and the config is under ~/.local/state/mend-main-run/:
-#     only `mend login --url <copy>` in a fresh config, as the two login recipes run it.
-# Each refusal is appended to ~/.local/state/mend-main-run/mend-refused.log, which the report reads.
+#   - XDG_CONFIG_HOME is one of the run's own configs: the checker's (…/mend-boat-check/cli), the
+#     second account's (…-2/cli), or a directory under the run's state (a flow's own, such as
+#     pi-client's `no-login`, workspace-ssh's disposable config with a copied login, or a login
+#     recipe's under private/). Never unset, and never the shell's ~/.config, whose token belongs to
+#     another server.
+#   - MEND_URL, when set, is a copy's address, as names.sh read it into lanes/<lane>/web. The CLI
+#     then talks to that copy whatever its config says.
+#   - `mend login --url <x>`: x is a copy's address too, since a login's `--url` wins over MEND_URL.
+#     Every other command's `--url` is its own flag, not the server (`mend pair --url` names a
+#     pairing URL the copy checks), so the guard leaves it to Mend.
+#   - With no MEND_URL, only `mend login --url <copy>` runs, in a fresh config under the run's
+#     state, as the two login recipes run it.
+# Each refusal is appended to <state>/mend-refused.log, which the report reads.
 set -uo pipefail
 
-STATE=$HOME/.local/state/mend-main-run
-KIT_CONFIG=$HOME/.local/share/mend-boat-check/cli
-KIT2_CONFIG=$HOME/.local/share/mend-boat-check-2/cli
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 cli=$here/../@sealant/mend/dist/main.js
+STATE=$(cd "$here/../../.." 2>/dev/null && pwd)
+if [[ ${STATE##*/} != mend-main-run || $STATE != */.local/state/mend-main-run ]]; then
+  echo "mend (box-main-run guard): refused: it is not installed under <home>/.local/state/mend-main-run/cli (it is at $here)." >&2
+  exit 3
+fi
+ROOT=${STATE%/.local/state/mend-main-run}
+KIT_CONFIG=$ROOT/.local/share/mend-boat-check/cli
+KIT2_CONFIG=$ROOT/.local/share/mend-boat-check-2/cli
 
 copies=()
 for file in "$STATE"/lanes/*/web; do
@@ -45,12 +61,17 @@ refuse() {
   exit 3
 }
 
+# Whether this is a login (any word `login` before `--`: checking one call too many is the safe way
+# to be wrong), and its `--url`, if any.
+login=false
 url_arg=
 args=("$@")
 for ((i = 0; i < ${#args[@]}; i++)); do
   case ${args[i]} in
-    --url) url_arg=${args[i + 1]-} ;;
+    --) break ;;
+    --url) url_arg=${args[i + 1]-} && ((i += 1)) ;;
     --url=*) url_arg=${args[i]#--url=} ;;
+    login) login=true ;;
   esac
 done
 
@@ -65,11 +86,13 @@ fi
 ((${#copies[@]} > 0)) || refuse "no copy's address in $STATE/lanes/*/web: run names.sh first" "$@"
 if [[ -n ${MEND_URL-} ]]; then
   is_copy "$MEND_URL" || refuse "MEND_URL $MEND_URL is not a copy's address" "$@"
-  [[ -z $url_arg ]] || is_copy "$url_arg" || refuse "--url $url_arg is not a copy's address" "$@"
+  [[ $login == false || -z $url_arg ]] || is_copy "$url_arg" ||
+    refuse "mend login --url $url_arg is not a copy's address" "$@"
 else
-  [[ -n $url_arg ]] || refuse "MEND_URL is unset, so the CLI would use the server its config names" "$@"
-  is_copy "$url_arg" || refuse "--url $url_arg is not a copy's address" "$@"
-  [[ $under_state == true ]] || refuse "--url without MEND_URL needs a fresh config under $STATE" "$@"
+  [[ $login == true && -n $url_arg ]] ||
+    refuse "MEND_URL is unset, so the CLI would use the server its config names" "$@"
+  is_copy "$url_arg" || refuse "mend login --url $url_arg is not a copy's address" "$@"
+  [[ $under_state == true ]] || refuse "mend login without MEND_URL needs a fresh config under $STATE" "$@"
 fi
 
 exec node "$cli" "$@"
