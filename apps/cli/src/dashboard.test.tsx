@@ -21,7 +21,7 @@ import { helpSections, KEY_BINDINGS } from "./dashboard-model.ts";
 import { fixtureApi, fixtureContext } from "./dashboard.fixture.ts";
 import { App, DASHBOARD_RENDERER, type DashboardContext } from "./dashboard.tsx";
 import { attributesOnScreen, fixedColorSpans } from "./tui-native-test-fixtures.ts";
-import { ACCENT, INK } from "./tui-theme.ts";
+import { ACCENT, ERROR, INK } from "./tui-theme.ts";
 
 // React's act() checks this flag before it flushes; the dashboard is a React tree like any other.
 Reflect.set(globalThis, "IS_REACT_ACT_ENVIRONMENT", true);
@@ -525,6 +525,48 @@ describe("the terminal's own colors", () => {
         expect(span.bg.intent, JSON.stringify(span.text)).toBe("default");
         expect(span.bg.a, JSON.stringify(span.text)).toBe(1);
       }
+    }
+  });
+
+  it("says a workbench it cannot load in bold terminal red, and recovers once the server answers", async () => {
+    let reachable = false;
+    const api: DashboardContext["api"] = (method, route) =>
+      reachable ? fixtureApi(method, route) : Promise.reject(new Error("connect ECONNREFUSED"));
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const setup = await testRender(
+      <QueryClientProvider client={client}>
+        <App ctx={fixtureContext({ api })} onQuit={() => undefined} />
+      </QueryClientProvider>,
+      { width: 140, height: 40, ...DASHBOARD_RENDERER },
+    );
+    const until = async (text: string): Promise<void> => {
+      for (
+        let waited = 0;
+        waited < 3000 && !setup.captureCharFrame().includes(text);
+        waited += 50
+      ) {
+        await act(async () => {
+          await new Promise((resolve) => setTimeout(resolve, 50));
+        });
+        await setup.renderOnce();
+      }
+    };
+    try {
+      await until("could not load workbench");
+      const failure = setup
+        .captureSpans()
+        .lines.flatMap((line) => line.spans)
+        .find((span) => span.text.includes("could not load workbench"));
+      expect(failure?.fg.equals(ERROR.fg)).toBe(true);
+      expect(failure?.attributes).toBe(ERROR.attributes);
+      expect(fixedColorSpans(setup)).toEqual([]);
+      reachable = true;
+      // The workbench query retries once a second.
+      await until("tui-numbered-panels");
+      expect(setup.captureCharFrame()).toContain("tui-numbered-panels");
+      expect(setup.captureCharFrame()).not.toContain("could not load workbench");
+    } finally {
+      setup.renderer.destroy();
     }
   });
 
