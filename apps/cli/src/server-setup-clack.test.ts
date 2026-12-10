@@ -3,7 +3,7 @@ import { stripVTControlCharacters } from "node:util";
 
 import { afterEach, describe, expect, it } from "vitest";
 
-import { clackGuideUi } from "./server-setup-clack.ts";
+import { clackGuideUi, wrapped } from "./server-setup-clack.ts";
 import {
   type GuideIo,
   type GuideObservations,
@@ -307,6 +307,21 @@ describe("the guided server setup on a terminal that draws", () => {
     );
     expect(outcome).toEqual({ _tag: "apply", flags: ["--preview-tailnet"] });
     expect(shown).toContain("https://mend-preview.tailc79e49.ts.net:<port>");
+  });
+});
+
+describe("wrapping for the rail", () => {
+  it("breaks at words, and an indented line keeps its indent", () => {
+    expect(wrapped("Docker: Mend runs in default, the one engine here", 20)).toEqual([
+      "Docker: Mend runs in",
+      "default, the one",
+      "engine here",
+    ]);
+    expect(wrapped("  reached  this machine only", 16)).toEqual([
+      "  reached  this",
+      "  machine only",
+    ]);
+    expect(wrapped("a-word-longer-than-the-width", 8)).toEqual(["a-word-longer-than-the-width"]);
   });
 });
 

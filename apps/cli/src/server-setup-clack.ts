@@ -20,25 +20,60 @@ export interface ClackGuideOptions {
   readonly redact?: (text: string) => string;
 }
 
+/**
+ * Text wrapped at word boundaries to `width` columns: Clack draws a log line or a question as it
+ * is given, and the terminal would break it mid-word, off the rail. An indented line keeps its
+ * indent on the lines it wraps onto.
+ */
+export const wrapped = (text: string, width: number): ReadonlyArray<string> =>
+  text.split("\n").flatMap((line) => {
+    const indent = /^ */.exec(line)?.[0] ?? "";
+    const words = line.slice(indent.length).split(" ");
+    const lines: Array<string> = [];
+    let current = indent;
+    for (const word of words) {
+      if (current.trim() !== "" && current.length + 1 + word.length > width) {
+        lines.push(current);
+        current = `${indent}${word}`;
+      } else current = current.trim() === "" ? `${indent}${word}` : `${current} ${word}`;
+    }
+    lines.push(current);
+    return lines;
+  });
+
+/** The rail and its gap take three columns before the text. */
+const RAIL = 3;
+
 export const clackGuideUi = (options: ClackGuideOptions = {}): GuideUi => {
   const streams = {
     ...(options.input === undefined ? {} : { input: options.input }),
     ...(options.output === undefined ? {} : { output: options.output }),
   };
+  const output = options.output ?? process.stdout;
+  const width = (): number =>
+    Math.max(
+      20,
+      ("columns" in output && typeof output.columns === "number" ? output.columns : 80) - RAIL,
+    );
   const clean = options.redact ?? ((text: string) => text);
+  /** Lines for the rail: Clack puts the rail before each. */
+  const onRail = (text: string): Array<string> => [...wrapped(clean(text), width())];
+  /** A question: the lines it wraps onto sit under its first word. */
+  const asked = (text: string): string =>
+    wrapped(clean(text), width()).join(`\n${" ".repeat(RAIL)}`);
   return {
     intro: (title) => clack.intro(clean(title), streams),
     outro: (message) => clack.outro(clean(message), streams),
     cancel: (message) => clack.cancel(clean(message), streams),
     note: (title, lines) => clack.note(clean(lines.join("\n")), clean(title), streams),
-    message: (text) => clack.log.message(clean(text), streams),
-    info: (text) => clack.log.info(clean(text), streams),
-    warn: (text) => clack.log.warn(clean(text), streams),
+    message: (text) => clack.log.message(onRail(text), streams),
+    info: (text) => clack.log.info(onRail(text).join("\n"), streams),
+    warn: (text) => clack.log.warn(onRail(text).join("\n"), streams),
     select: async (question, choices, initial) => {
       // Clack picks by value; the index keeps any value the guide offers comparable.
       const picked = await clack.select<number>({
         ...streams,
-        message: clean(question),
+        message: asked(question),
         options: choices.map((choice, index) => ({
           value: index,
           label: clean(choice.label),
@@ -53,7 +88,7 @@ export const clackGuideUi = (options: ClackGuideOptions = {}): GuideUi => {
     confirm: async (question, initial) => {
       const given = await clack.confirm({
         ...streams,
-        message: clean(question),
+        message: asked(question),
         initialValue: initial,
       });
       return clack.isCancel(given) ? null : given;
@@ -61,7 +96,7 @@ export const clackGuideUi = (options: ClackGuideOptions = {}): GuideUi => {
     text: async (question, { preferred, validate }) => {
       const given = await clack.text({
         ...streams,
-        message: clean(question),
+        message: asked(question),
         ...(preferred === undefined ? {} : { placeholder: preferred, defaultValue: preferred }),
         validate: (value) => validate(value ?? ""),
       });
