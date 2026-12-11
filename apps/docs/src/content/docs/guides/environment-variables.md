@@ -14,6 +14,9 @@ workspace processes, but they have different storage and read behavior.
 | Configuration | Plaintext                          | Names and values can be read back        | Ports, modes, feature switches, public URLs              |
 | Secrets       | Encrypted with a machine-local key | Names are visible; values are write-only | Passwords, tokens, private keys, credential-bearing URLs |
 
+A secret can also be [Brokered](#direct-and-brokered-secrets): the workspace gets a placeholder, and
+the value goes only into one header of HTTPS requests to the hosts you name.
+
 On a Kubernetes install a third source exists, [cluster bindings](#cluster-bindings): names of
 cluster Secrets and ConfigMaps whose contents Mend never stores at all.
 
@@ -87,6 +90,59 @@ it.
 
 Renaming a secret without entering another value preserves the stored value. Replacing it writes a
 new encrypted value.
+
+## Direct and Brokered secrets
+
+Each secret is either Direct or Brokered. You choose when you add it, under **Delivery** in the
+**Add secret** dialog, and change it later from the secret's **Delivery…** action.
+
+| Delivery | What the workspace gets                           | Who can read the value                             |
+| -------- | ------------------------------------------------- | -------------------------------------------------- |
+| Direct   | The value, as an environment variable             | The agent and any program in the workspace         |
+| Brokered | A placeholder, `mend_sec_` and 24 more characters | Nobody in the workspace: the value never enters it |
+
+A Brokered secret's variable holds the placeholder. When a program in the workspace sends an HTTPS
+request to one of the secret's hosts with the placeholder in the secret's header, the workspace's
+egress proxy swaps the placeholder for the real value on the way out. A program uses the variable as
+it would use the value:
+
+```sh
+curl -H "Authorization: Bearer $VERCEL_TOKEN" https://api.vercel.com/v2/user
+```
+
+The proxy leaves the placeholder as it is in any other header, and on a request to any other host.
+
+A Brokered secret names:
+
+- **Header**: the one header the value goes into, such as `Authorization`.
+- **Hosts**: the exact host names the value may go to, such as `api.vercel.com`. No wildcards and no
+  IP addresses.
+- **Methods (optional)**: uppercase HTTP methods, such as `GET POST`. Left empty, any method.
+- **Path prefixes (optional)**: each starts with `/` and holds no query, such as `/v1/`. Left empty,
+  any path.
+
+The secret's row reads `Brokered to api.vercel.com`. Sessions that start after you save get the
+secret the new way. Running sessions keep how they got it until they stop.
+
+Whoever manages the project can make a secret Brokered. Turning a Brokered secret back to Direct, or
+changing its header, hosts, methods or path prefixes, takes an Organization Owner: the dialog says
+**Only an owner can save this.**
+
+### The project's policy must allow them
+
+A Brokered secret reaches workspaces only when the project's
+[Access policy](/organizations/access-policies/) allows Brokered secrets. Standard does not. When a
+project has a Brokered secret and its policy doesn't allow them, the page warns **Sessions won't
+start.**, and no session in the project starts until one side changes:
+
+```text
+api's Access policy (Standard) doesn't let Brokered secrets reach its workspaces, so no session in api starts while a secret here is Brokered. An owner can assign a policy that allows them on the Workspace page.
+```
+
+A launch never falls back to putting a Brokered secret's value in the environment. A policy that
+allows Brokered secrets is elevated, so only an Organization Owner can assign it. An Organization
+Owner can also [revoke a secret](/organizations/access-policies/#revoke-access) from every running
+workspace at once.
 
 ## Cluster bindings
 

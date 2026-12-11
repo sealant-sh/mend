@@ -8,10 +8,98 @@ sidebar:
 Each entry says what a release changes and what it leaves as it was. Known limits stay in
 [Known issues](/reference/known-issues/). Run `mend version` to see what you have.
 
+## 0.37
+
+Released on 11 December 2026 as `0.37.0`. The bundled Sealant is the stable 0.40.2, with sealantd
+0.21.0. Upgrading a server needs Docker Engine 25 or newer, since each workspace now runs on a
+network of its own. The full list of changes is in the
+[changelog](https://github.com/sealant-sh/mend/blob/main/apps/cli/CHANGELOG.md).
+
+### Workspaces and their networks
+
+- **A network per workspace.** Docker workspaces no longer join `mend_default`, the network that
+  Postgres, Garage and Mend share. Each one runs on a network of its own, carved from
+  `MEND_WORKSPACE_EGRESS_SUBNETS` (`10.233.0.0/16` by default), behind Sealant's private-range
+  guard. It reaches Mend and Garage through two Unix sockets, `capture.sock` and `session.sock`,
+  which Mend serves again for every running workspace after a restart or upgrade. Open private
+  destinations a workspace still needs with `MEND_OPERATOR_ALLOWED_PRIVATE_EGRESS`. See
+  [Server environment](/reference/server-environment/).
+- **A VM per workspace on Linux.** A server whose KVM passes setup's checks can offer `host-vm`:
+  each workspace runs in a virtual machine of its own, with its own kernel and disks. On a fresh
+  Linux install with `/dev/kvm`, `mend server setup` runs the vm-runner self-test and checks that
+  Docker can make an isolated-gateway network. When both pass it offers `host-vm` and Docker, with
+  new organizations on `host-vm`, writes `compose.host-vm.yaml`, and warns when the VM data volume
+  shares a filesystem with Postgres or Garage. An Apple Silicon Mac server can offer it too. See
+  [Run each workspace in a VM](/operate/host-vm/).
+
+### Access policies and Brokered secrets
+
+- **Access policies.** **Settings → Access policies** lists Standard, which is built in, and the
+  policies Organization Owners add: Restricted egress, a Git transport limit, Executor tools,
+  private destinations within the server's ceiling, a VM requirement, and whether Brokered secrets
+  may be used. Each project holds a copy of one (Standard until someone assigns another), offered
+  **Update from template** when the policy has a newer revision. Each worktree pins the rules it
+  started with, and **Apply updated policy** moves it to the project's current rules. A launch whose
+  runtime cannot hold to its policy is refused.
+- **Revocations.** An Organization Owner revokes a host, a project secret or everything a policy
+  granted. A revocation lasts, and reaches running workspaces at once.
+- **Brokered secrets.** A project secret can be Brokered: the workspace sees only a `mend_sec_…`
+  placeholder, and its egress proxy puts the value into one header, only on HTTPS requests to the
+  hosts you name. Choose it when you add the secret, or later with **Delivery…**. See
+  [Access policies](/organizations/access-policies/) and
+  [Direct and Brokered secrets](/guides/environment-variables/#direct-and-brokered-secrets).
+
+### Local compute
+
+- **Run your sessions on your own computer.** `mend node pair` and `mend node up` pair a laptop or
+  workstation with the server, and your own sessions can run on its Docker. **Settings → Compute**
+  lists your computers and sets where new sessions start. Terminals, Services and Remote-SSH connect
+  on that computer directly, and project resources reach it over an encrypted tunnel.
+- **Move a session.** `mend move` and **Move to computer…** or **Move to server…** save a final
+  capture and resume the same conversation on the other machine.
+- **Continue when the computer goes offline.** `mend takeover` and **Continue on server…** resume an
+  offline computer's session on the server from its last saved capture. When the computer wakes up,
+  Mend keeps edits it made after that capture apart, for the owner to **Export as branch** or
+  **Discard…**. See [Run sessions on your own computer](/operate/local-compute/).
+
+### Agents and other tools
+
+- **bb, Paseo and Zed.** `mend acp` lets a tool that speaks the Agent Client Protocol drive a Mend
+  session, with plugins for bb and Paseo. The session's files follow into the tool's folder. See
+  [bb, Paseo and Zed](/integrations/acp/).
+- **Antigravity.** `mend antigravity` (or `mend agy`) runs Google's Antigravity in a terminal, and
+  the web composer and the phone run it as a conversation. `mend connect antigravity` connects its
+  login.
+- **API keys.** Claude and Codex can run on an API key, beside or instead of a subscription
+  (`mend connect claude --api-key`), and a key can send its requests to a compatible endpoint
+  (`--endpoint`).
+
+### Server setup
+
+- **Arrow-key setup.** `mend server setup` on a terminal shows its choices as a list you move
+  through with the arrow keys, with a Yes / No toggle and boxed notes. Scripts, flags, a terminal
+  that is not a TTY and `TERM=dumb` keep the typed questions.
+- **Previews on a tailnet.** `--preview-tailnet` serves live previews at
+  `https://mend-preview.<tailnet>.ts.net:<port>`, with no edge and no domain. `--preview-domain`
+  serves them on a domain of your own behind the edge.
+- **Several organizations.** A fresh install writes `MEND_TENANCY=multi`, and only the operator
+  creates organizations unless `MEND_ORGANIZATION_CREATION` says otherwise. An install that never
+  declared tenancy stays `single`.
+- **Boat without a server key.** Each organization's owner connects its own Boat key, in **Settings
+  → Boat** or with `mend boat connect`. See [Run sessions on Boat](/operate/boat/).
+
+### Clients
+
+- **The web app is the new one**, at the same address. The sidebar is the inbox, and a session is a
+  set of tabs and tiles.
+- **The terminal dashboard follows your terminal's theme.** It sends no fixed colours: text and
+  backgrounds use the terminal's own, and every hue is one of its sixteen palette colours.
+- **Replies stream word by word** in the web app, the desktop app, the phone and the T3 Code
+  gateway.
+
 ## 0.36
 
-Not released yet. Previews (`0.36.0-next.<n>`) carry what is below; see
-[Try a preview](/getting-started/try-a-preview/).
+Released on 24 October 2026 as `0.36.0`.
 
 Upgrading a server from 0.35.1: read [Upgrade to 0.36](/operate/upgrade-to-0-36/) first. Two things
 need doing before the upgrade: copy out any old upgrade backup you want kept, since the upgrade now

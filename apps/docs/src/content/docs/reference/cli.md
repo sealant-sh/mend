@@ -626,6 +626,48 @@ landing, or any work in a project with no origin) unless forced. The refusal lis
 once, and `mend worktrees rm` prints it as the server said it, with the `--force` form when force
 lifts it. A worktree whose workspace is still saving is refused either way.
 
+## Local compute commands
+
+```text
+mend node pair [name] [--config <path>] [--json]
+mend node pair <server-url> <code> [--config <path>] [--json]
+mend node pair --server <url> --code <code> [--config <path>] [--json]
+mend node up [--runtime docker|host-vm] [--server <url>] [--config <path>] [--state-dir <path>]
+mend node status [--config <path>] [--state-dir <path>] [--json]
+mend node revoke [node-id] [--config <path>] [--json]
+mend move <session> --to server|<computer> [--runtime docker|host-vm] [--force] [--json]
+mend move <session> --takeover [--yes] [--json]
+mend takeover <session> [--yes] [--json]
+```
+
+These run your own sessions on a computer you pair with the server. Read
+[Run sessions on your own computer](/operate/local-compute/).
+
+| Command            | What it does                                                                                                                                                                                         |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mend node pair`   | Pair this computer. Signed in with `mend login`, it makes and uses a one-time code itself; `--server` and `--code` use a code from **Settings → Compute**. Saves the token to `node.json`, mode 0600 |
+| `mend node up`     | Connect this computer to the server over an outbound WebSocket and run the workspaces assigned to it on its Docker. Reconnects after a dropped connection; stops when the computer is revoked        |
+| `mend node status` | Show this computer's pairing, what its Docker can run, and each of your paired computers. `mend node` alone runs it                                                                                  |
+| `mend node revoke` | Revoke a paired computer and close its connection. With no id, revokes this computer, stops its workspaces, removes the images it loaded and deletes `node.json`                                     |
+| `mend move`        | Save a final capture, stop the workspace, and resume the same conversation on the server or on one of your paired computers. Also `mend session move`                                                |
+| `mend takeover`    | Continue the session of an offline paired computer on the server, from its last saved capture. Also `mend session takeover` and `mend move <session> --takeover`                                     |
+
+| Option               | Commands                      | What it does                                                                                                       |
+| -------------------- | ----------------------------- | ------------------------------------------------------------------------------------------------------------------ |
+| `--config <path>`    | `node`                        | Where `node.json` is, instead of `~/.config/mend/node.json`; `MEND_NODE_CONFIG` too                                |
+| `--state-dir <path>` | `node up`, `node status`      | Where control sockets and staged secret files go, instead of `~/.local/state/mend/node`; `MEND_NODE_STATE_DIR` too |
+| `--runtime <kind>`   | `node up`, `move`             | `docker` or `host-vm`. A paired computer runs `docker` only for now, and refuses `host-vm`                         |
+| `--to <target>`      | `move`                        | `server`, or a paired computer's name or id                                                                        |
+| `--force`            | `move`                        | Interrupt an agent turn that is running, instead of refusing the move                                              |
+| `--takeover`         | `move`                        | Do what `mend takeover` does                                                                                       |
+| `-y`, `--yes`        | `takeover`, `move --takeover` | Continue from the last saved capture without asking                                                                |
+| `--json`             | all but `node up`             | Print the result as JSON                                                                                           |
+
+A move whose target cannot start after the capture is saved stops the session at that capture, and
+the command exits 1. `mend takeover` without `--yes` names the work the server does not have yet and
+asks `Continue on the server? [y/N]`; without a terminal it refuses and names `--yes`. A takeover is
+refused while the computer is online: move the session instead.
+
 ## Landing commands
 
 ```text
@@ -736,7 +778,7 @@ with its version, and nothing is created. Read [Hand off local work](/guides/han
 ## ACP command
 
 ```text
-mend acp [--with <harness>] [--project <name>] [--client <name>] [--no-mirror]
+mend acp [--with <harness>] [--project <name>] [--client <name>] [--approvals <ask|bypass>] [--no-mirror]
 mend acp sessions [--thread <id>] [--json]
 mend acp status <acp-session-id> [--no-line-counts] [--json]
 mend acp status --client <name> --thread <id> [--no-line-counts] [--json]
@@ -757,6 +799,10 @@ first, and the thread says so. A file over 64 MiB (`MEND_ACP_FILE_BYTES`) is not
 is written while the session has changed more than 20,000 files. A session opened from the tool's
 list is copied only into a folder that already copies it or a clean checkout of its base commit.
 `--no-mirror` keeps the tool's folder as it is.
+
+`--approvals ask` or `--approvals bypass` makes the tool's own permission setting decide **Ask
+before acting** for every turn, and the tool is not offered a separate Ask before acting option.
+bb's Mend plugin passes `ask` under Accept Edits and `bypass` under Full Access.
 
 `mend acp sessions` lists the ACP sessions this machine opened, from
 `$XDG_STATE_HOME/mend/acp/sessions/`: the local id, the Mend session, the tool, the tool's thread
@@ -810,7 +856,11 @@ Without `--json` the command prints the link alone on one line, and a failure in
 stderr. With `--json` it answers in the v1 command envelope:
 
 ```json
-{ "v": 1, "status": "done", "data": { "url": "<link>", "expiresAt": "2026-12-07T12:01:00.000Z" } }
+{
+  "v": 1,
+  "status": "done",
+  "data": { "url": "<link>", "expiresAt": "2026-12-07T12:01:00.000Z" }
+}
 ```
 
 A failure carries one of four stable codes in `error.code`; a plugin switches on the code, never on
@@ -1187,8 +1237,9 @@ mend completions zsh
 mend completions bash
 ```
 
-The generated hook completes command names and live session IDs. Add its output to the matching
-shell configuration. Fish completion is not currently generated.
+The generated hook completes command names, `acp`, `boat`, `dotfiles`, `node`, `move`, `takeover`
+and `import` among them, and live session IDs. Add its output to the matching shell configuration.
+Fish completion is not currently generated.
 
 ## CLI configuration
 

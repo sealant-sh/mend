@@ -112,3 +112,58 @@ assert.ok(
   !projectEnvironmentPage.includes("top of Setup"),
   "Project docs must not name the retired Setup tab",
 );
+
+const readPage = (path) =>
+  readFile(new URL(`../dist/${path}/index.html`, import.meta.url), "utf8").then((html) =>
+    html.replace(/\s+/g, " "),
+  );
+
+const localComputePage = await readPage("operate/local-compute");
+for (const words of [
+  "mend node pair",
+  "mend node up",
+  "mend node status",
+  "mend node revoke",
+  "mend move",
+  "mend takeover",
+  "Continue on server…",
+  "Export as branch",
+]) {
+  assert.ok(localComputePage.includes(words), `Local compute guide must explain ${words}`);
+}
+assert.ok(
+  !localComputePage.includes("mend node unpair"),
+  "Local compute guide must name mend node revoke, not a command the CLI lacks",
+);
+assert.ok(cliPage.includes('id="local-compute-commands"'), "CLI reference must list mend node");
+
+const hostVmPage = await readPage("operate/host-vm");
+for (const words of ["/dev/kvm", "compose.host-vm.yaml", "MEND_SESSION_RUNTIMES", "vm-runner"]) {
+  assert.ok(hostVmPage.includes(words), `host-vm guide must explain ${words}`);
+}
+
+const accessPoliciesPage = await readPage("organizations/access-policies");
+for (const words of [
+  "Standard",
+  "Restricted egress",
+  "MEND_OPERATOR_ALLOWED_PRIVATE_EGRESS",
+  "Update from template",
+  "Apply updated policy",
+  "Revoke access…",
+]) {
+  assert.ok(accessPoliciesPage.includes(words), `Access policies guide must explain ${words}`);
+}
+
+const environmentPage = await readPage("guides/environment-variables");
+assert.ok(
+  environmentPage.includes('id="direct-and-brokered-secrets"') &&
+    environmentPage.includes("mend_sec_"),
+  "Variables and secrets guide must explain Brokered secrets and their placeholder",
+);
+
+const releaseNotesPage = await readPage("reference/release-notes");
+assert.ok(releaseNotesPage.includes('id="037"'), "Release notes must have a 0.37 section");
+assert.ok(
+  !releaseNotesPage.includes("Not released yet"),
+  "Release notes must not call a shipped release unreleased",
+);
