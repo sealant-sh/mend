@@ -63,8 +63,12 @@ const fixture = (t) => {
         .map(([pkg, bump]) => `"${pkg}": ${bump}\n`)
         .join("")}---\n\nA change.\n`,
     );
-  const check = (from = base, head = git("rev-parse", "HEAD")) =>
-    spawnSync(process.execPath, [script, from, head], { cwd, env, encoding: "utf8" });
+  const check = (from = base, head = git("rev-parse", "HEAD"), extra = {}) =>
+    spawnSync(process.execPath, [script, from, head], {
+      cwd,
+      env: { ...env, ...extra },
+      encoding: "utf8",
+    });
   return { cwd, git, write, commit, changesetFile, check, base };
 };
 
@@ -89,15 +93,21 @@ test("a changeset mixing a private package with the released one fails with the 
     "@mend/api-server": "minor",
   });
   f.commit();
-  const result = f.check();
+  // As on a GitHub runner, where the tool colours its output.
+  const result = f.check(undefined, undefined, { GITHUB_ACTIONS: "true", FORCE_COLOR: "1" });
   assert.equal(result.status, 1);
-  assert.match(result.stderr, /Found mixed changeset planned-session-moves/);
+  assert.match(result.stderr, /^Found mixed changeset planned-session-moves$/m);
   assert.match(
     result.stderr,
     /Mixed changesets that contain both ignored and not ignored packages are not allowed/,
   );
   assert.match(result.stderr, /added or changed: \.changeset\/planned-session-moves\.md/);
   assert.doesNotMatch(result.stderr, /^\s+at /m, "the stack trace is noise");
+  assert.doesNotMatch(result.stderr, /\u001b|🦋/u, "no colour codes or prefixes in the message");
+  assert.match(
+    result.stdout,
+    /^::error title=Changeset::.*%0AFound mixed changeset planned-session-moves%0A/m,
+  );
 });
 
 test("a changeset naming only private packages fails, naming the file and why", (t) => {

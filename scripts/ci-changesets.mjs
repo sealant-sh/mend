@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync } from "node:fs
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 
 // A changeset the release tool cannot use merges green, then fails the Version workflow on every
 // push to main until someone edits it (SLNT-1659, SLNT-1685). When a pull request changes
@@ -43,10 +44,12 @@ export const changes = (cwd, base, head) => {
   };
 };
 
+// The tool's message without its colours (it colours them on a GitHub runner), its line prefix, or
+// the stack trace it prints after the message.
 const toolError = (output) =>
-  output
+  stripVTControlCharacters(output)
     .split("\n")
-    .map((line) => line.replace(/^🦋\s+error\s?/u, ""))
+    .map((line) => line.replace(/^🦋\s+error\s?/u, "").replace(/^Error: /, ""))
     .filter((line) => line.trim() !== "" && !/^\s+at /.test(line))
     .join("\n")
     .trim();
