@@ -118,10 +118,10 @@ removes what SKILL.md's ledger says to remove.
 
 Flows are grouped below as the map's README groups features; within a lane they run in this order,
 because later flows reuse what earlier ones made. SKILL.md's Lanes says which lane runs each group:
-A runs 1, 2, 3, 4, 6, 7, 8 and 13; B runs 5 and 11; C runs 9, 10, 14, 15 and 12, and when C has no
-Boat, the Boat flows of 9 and 10 run on A after its own. Each copy has its own data, so a group on
-one lane never sees what another lane changed. On every lane, a verify CLI batch runs without its
-`mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
+A runs 1, 2, 3, 4, 6, 7, 8 and 13; B runs 5 and 11; C runs 9, 10, 14, 15, 16 and 12, and when C has
+no Boat, the Boat flows of 9 and 10 and group 16 run on A after its own. Each copy has its own data,
+so a group on one lane never sees what another lane changed. On every lane, a verify CLI batch runs
+without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 1. `server.data-intact` (before half), `server.upgrade`, `server.data-intact` (after half),
    `server.status-logs`; then `land-change.web-push`, `land-change.cli-again` and
@@ -134,21 +134,24 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
    `attach-resume.boat-stop-resume`, `send-review-back.deliver`, `start-session.go-back`, then
    `attach-resume.message-resumes` last: it stops boat-stop-resume's session first (deliver's review
    resumes it and leaves it Replied), resumes it by a message and stops it again
-4. `start-session.boat-run`, `tui.dashboard`, `start-session.composer`, `start-session.web-write`,
-   `start-session.restart-idle-conversation`, `start-session.web-answer`,
-   `review-change.web-comments`, `land-change.panel-read`, `pull-change.boat-run`,
-   `attach-resume.rename-web`, then `start-session.antigravity-conversation` last: its turns run in
-   boat-run's worktree, which the flows before it read as boat-run left it
+4. `start-session.boat-run`, `tui.dashboard`, `start-session.composer`, `start-session.web-write`;
+   then Opus's two, `start-session.restart-idle-conversation` (it restarts Mend over ssh, so between
+   two of the lane's subagent runs, never beside one) and `telemetry.web-trace` (it reads Sentry
+   with Opus's token); then `start-session.web-answer`, `review-change.web-comments`,
+   `land-change.panel-read`, `pull-change.boat-run`, `attach-resume.rename-web`, then
+   `start-session.antigravity-conversation` last: its turns run in boat-run's worktree, which the
+   flows before it read as boat-run left it. So the group is two subagent runs, split after
+   `start-session.web-write`, with Opus's two between them.
 5. `start-session.docker-run`, then `session-shell.docker-isolation`
 6. `start-session.boat-live`, `attach-resume.attach-detach`, `attach-resume.terminal-and-web`,
    `session-shell.live-shell`, `git-access.workspace-push`, `shared-control.refuse-script`,
    `services.cli-run`, `capture-and-save.live-stop`
-7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `acp.paseo-panel`,
-   `bb-plugin.real-bb`, `pi-extension.chat`, `now-and-sessions.inbox-settle`,
-   `now-and-sessions.cli-lists`. The four ACP flows each hand off a fresh clone of `<p>`, whose
-   branch is `master`, so every handoff makes a worktree `master-<n>` in `<p>`, in lane A's saved
-   data. Each flow's Restore removes the ones it made; until 9 Dec none did, and `master-18` to
-   `master-30` piled up (SLNT-1677). Wind-down removes any a Restore missed (SKILL.md, step 6).
+7. `worktrees.web-create-remove`, `handoff.held`, `acp.chat`, `pi-extension.chat`,
+   `now-and-sessions.inbox-settle`, `now-and-sessions.cli-lists`. The two ACP flows each hand off a
+   fresh clone of `<p>`, whose branch is `master`, so every handoff makes a worktree `master-<n>` in
+   `<p>`, in lane A's saved data. Each flow's Restore removes the ones it made; until 9 Dec none
+   did, and `master-18` to `master-30` piled up (SLNT-1677). Wind-down removes any a Restore missed
+   (SKILL.md, step 6). Paseo and bb ran here until 11 Dec; they are group 16 now.
 8. Reads of a person's and a project's setup, in any order: `sign-in.fresh-browser`,
    `pairing-devices.mint-read`, `git-access.read`, `workspace-ssh.status`, `dotfiles.read`,
    `secret-files.cli-roundtrip`, `git-author.roundtrip`, `skills.read`,
@@ -221,6 +224,13 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
     is thrown away, so those names are free again on every later night; on lane A, whose data is
     saved, they would be refused from the second night on. It is no Boat flow. On 8 Dec it ran in
     group 7 on lane A and set up a session its recipe could not use (SLNT-1642).
+16. `acp.paseo-panel`, then `bb-plugin.real-bb`, on lane C after group 15 and before group 12, in a
+    subagent run of their own. Each installs its tool in a scratch folder, clones `<p>` afresh and
+    hands it off, and reads nothing another group made. Their sessions run in `<p>`, whose
+    organization default is Boat, so a lane C without Boat sends the group to lane A, after A's own
+    groups. Lane C's data is thrown away, so their `master-<n>` handoff worktrees go with the copy
+    (their Restores still remove them). Until 11 Dec they ran in group 7 on lane A, about 27 of its
+    minutes a night with their second looks (SLNT-1453).
 
 ## The core loop
 
@@ -1247,8 +1257,10 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
 - **Map:** start-session.md `start-composer`; now-and-sessions.md `home-composer`
 - **Needs:** Boat; real turn (codex); web; `start-session.boat-run` (its worktree)
 - **Do:** On `/`, in the form `New session`: project `<p>`, worktree `main-run-run-<sha8>`, harness
-  codex, the prompt `Reply with the single word ready and change nothing.`, then `Start`. Wait for
-  the turn with `M wait <id> --turn --timeout 8m`. For the Sentry half, find the trace by its
+  codex, the prompt `Reply with the single word ready and change nothing.`, then `Start`. The
+  browser lands first on `/sessions/starting-…` and moves to `/sessions/<id>` within a few seconds:
+  wait for the second address before you read the landing (11 Dec). Wait for the turn with
+  `M wait <id> --turn --timeout 8m`. For the Sentry half, find the trace by its
   `POST /api/session-starts` span within a minute of the Start, then read the rest of that trace; a
   search by the session id finds other traces' spans too (10 Dec).
 - **See:** the browser lands on `/sessions/<id>` for a codex session in that worktree; the turn
@@ -1473,17 +1485,19 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   while the session starts, send `Then reply with the word again.` from its composer, and the moment
   the address moves to the session's id send `And say done.`; then, while it still reads Starting,
   go to Projects. Wait there until the session's row under Running in the sidebar no longer reads
-  Starting, then one minute more, and come back; note how long it read Starting, counted from the
-  first send, and write it in `result.txt` as `starting · <s> s from the first send` (the report
-  gives it). A Boat session took 51 to 57 s to start on 24 Nov (SLNT-1323), and the minute is for
-  the three messages, not the start. If it still reads Starting three minutes after the first send,
-  come back then and report that. Then, on `<p>`'s Worktrees tab, open a worktree's "…", New session
-  in this worktree, Codex. Once it has started, wait for its composer to be ready, then send `hi`
-  from it, wait a minute, and send `tell me a joke`. "Ready" is defined in sol-task.md, "Wait for a
-  composer before you type into it". On 6 and 7 Dec a `hi` typed right after the page loaded was
-  never sent. If words you typed were lost, `result.txt` says so in the line that section gives, for
-  SLNT-1498. Drive the recipe `instant-start` for the same steps against a stack, with a refused
-  start and the phone width.
+  Starting, then one minute more, and come back by clicking that row: the row is itself the
+  session's link, with no link inside it (11 Dec: a module that looked for one timed out and came
+  back a minute late). Note how long it read Starting, counted from the first send, and write it in
+  `result.txt` as `starting · <s> s from the first send` (the report gives it). A Boat session took
+  51 to 57 s to start on 24 Nov (SLNT-1323), and the minute is for the three messages, not the
+  start. If it still reads Starting three minutes after the first send, come back then and report
+  that. Then, on `<p>`'s Worktrees tab, open a worktree's "…", New session in this worktree, Codex.
+  Once it has started, wait for its composer to be ready, then send `hi` from it, wait a minute, and
+  send `tell me a joke`. "Ready" is defined in sol-task.md, "Wait for a composer before you type
+  into it". On 6 and 7 Dec a `hi` typed right after the page loaded was never sent. If words you
+  typed were lost, `result.txt` says so in the line that section gives, for SLNT-1498. Drive the
+  recipe `instant-start` for the same steps against a stack, with a refused start and the phone
+  width.
 - **See:** the session's page opens at once at `/sessions/starting-…` with the message,
   `Getting the session ready`, and a Starting row under Running; the composer is open and reads
   `Codex is starting. What you send now goes to it once it's ready.`, never `runs in a terminal`;
@@ -2857,9 +2871,13 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   that session's page `/sessions/<id>`; its composer reads `Sending resumes the session.`. Send
   `Reply with the single word resumed and change nothing.` from the composer (`Message Codex`), note
   how long the message takes to show a line under it, and wait for the turn with
-  `M wait <id> --turn --timeout 10m`. Then `M stop <id8>` and, once it reads stopped, reload the
-  page and attach a small PNG of a solid red square with the composer's Attach (make one with any
-  tool), noting how long until the composer holds the image's path. Send, after that path,
+  `M wait <id> --turn --timeout 10m`; on a resuming session `M wait` can exit 1 `session_ended`
+  while the turn is still queued (9 and 11 Dec), so read the answer on the page then. Then
+  `M stop <id8>` and, once it reads stopped, reload the page and attach a small PNG of a solid red
+  square with the composer's Attach (make one with any tool), noting how long until the composer
+  holds the image's path. Attaching is what starts the resume, so the tab turns Starting a moment
+  after the path shows: read the tab for up to 5 s after the path, before you send (11 Dec: a read
+  at the path's own moment saw Stopped). Send, after that path,
   `What colour is this image? Reply with one word and change nothing.`, wait for the turn the same
   way, then `M stop <id8>`, leaving the session as the flows after it read it.
 - **See:** the message shows at once and, within seconds and before the workspace is up, the line
@@ -3249,16 +3267,18 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   `$E/acp.paseo-panel/worktrees-before.json`. Then `paseo plugin add <checkout>/integrations/paseo`
   and allow it in the web UI. In Settings → Plugins → Mend set Agent to Codex, then open the model
   picker (no reload). Start a Mend agent in `<scratch>/paseo` with the prompt "Create PASEO.md with
-  one line, then run `ls`", and open its panel from the `Mend` pill. Paseo 0.19.3 makes an agent
-  only with its first prompt (New agent is a draft with Send disabled until it has words, and
-  `paseo run` needs a prompt), so the panel has no `No session yet` state to read before it
-  (SLNT-1641). While the turn runs and after it ends, read the panel; then point the daemon's `mend`
-  at an empty login and read it again. Restore: `M stop <id8>`, `paseo plugin remove mend`, stop the
-  daemon; then remove each worktree of `<p>` that `M worktrees --project <p> --json` lists now and
-  `worktrees-before.json` did not (the handoffs', named after the clone's branch: `master-<n>`) with
-  `M worktrees rm <name> --force --project <p>`, one command each (a refusal that names a save under
-  way lasts until the save ends: run it again then), and read back that the listing has none of
-  them.
+  one line, then run `ls`", and open its panel from the `Mend` pill (its accessible name is
+  `Open the Mend session`) as soon as you send: the turn takes seconds, so a slower look misses
+  `Running` (11 Dec). Before the prompt, set Ask before acting to `On`, capture it, and set it back
+  to `Off`. Paseo 0.19.3 makes an agent only with its first prompt (New agent is a draft with Send
+  disabled until it has words, and `paseo run` needs a prompt), so the panel has no `No session yet`
+  state to read before it (SLNT-1641). While the turn runs and after it ends, read the panel; then
+  point the daemon's `mend` at an empty login and read it again. Restore: `M stop <id8>`,
+  `paseo plugin remove mend`, stop the daemon; then remove each worktree of `<p>` that
+  `M worktrees --project <p> --json` lists now and `worktrees-before.json` did not (the handoffs',
+  named after the clone's branch: `master-<n>`) with `M worktrees rm <name> --force --project <p>`,
+  one command each (a refusal that names a save under way lasts until the save ends: run it again
+  then), and read back that the listing has none of them.
 - **See:** Mend in the provider list, labelled `Mend` with its mark; Agent offering Claude, Codex
   and Antigravity only, and after Codex the picker listing Codex's models; the composer's chips
   `Default model` and `Default thinking`, and Ask before acting with `Off` / `On`; while the turn
@@ -3296,16 +3316,23 @@ one lane never sees what another lane changed. On every lane, a verify CLI batch
   with what each command printed." With prompts off Codex refuses any forced `rm` by itself (its
   approval policy is `never`; SLNT-1616), so the `rm -f` there is meant to be refused: the refusal
   shows the switch reached Codex, since under Accept Edits the same command asks. Open the side
-  panel's Mend tab and time it to the page. In the frame, click the Preview tab, then the Change
-  tab. Reload the frame (over CDP, the embed frame's `location.reload()`) more than a minute after
-  it opened. Click the bar's **Open in Mend** and catch the new tab's URL. Write the session
-  (`M acp sessions --json`, the newest row with `client` `bb`) in `result.txt` as `session = <id>`.
-  Restore: `M stop <id8>`; stop bb and Chromium (`detach.sh stop $E/bb-plugin.real-bb <name>` for
-  each) and remove the scratch folder; then remove each worktree of `<p>` that
-  `M worktrees --project <p> --json` lists now and `worktrees-before.json` did not (the handoffs',
-  named after the clone's branch: `master-<n>`) with `M worktrees rm <name> --force --project <p>`,
-  one command each (a refusal that names a save under way lasts until the save ends: run it again
-  then), and read back that the listing has none of them.
+  panel's Mend tab with the recipe `.agents/skills/box-main-run/recipes/bb-mend-tab.mjs`, through
+  the verify driver with `--cdp` on bb's Chromium (its header says how): it opens the tab under a
+  watch in every frame, so it catches `Opening the session…`, which shows for about a second while
+  the link is asked for, and logs every request the frame sends to the copy with whether it carried
+  a `Cookie`. On 11 Dec neither Sol's module nor Opus's caught either (SLNT-1691). Read anything in
+  the frame through visible elements only (`.filter({ visible: true })`): it holds hidden copies of
+  some labels, such as `bb-proof.txt`, and a plain locator on one times out. In the frame, click the
+  Preview tab, then the Change tab. Reload the frame (over CDP, the embed frame's
+  `location.reload()`) more than a minute after it opened. Click the bar's **Open in Mend** and
+  catch the new tab's URL. Write the session (`M acp sessions --json`, the newest row with `client`
+  `bb`) in `result.txt` as `session = <id>`. Restore: `M stop <id8>`; stop bb and Chromium
+  (`detach.sh stop $E/bb-plugin.real-bb <name>` for each) and remove the scratch folder; then remove
+  each worktree of `<p>` that `M worktrees --project <p> --json` lists now and
+  `worktrees-before.json` did not (the handoffs', named after the clone's branch: `master-<n>`) with
+  `M worktrees rm <name> --force --project <p>`, one command each (a refusal that names a save under
+  way lasts until the save ends: run it again then), and read back that the listing has none of
+  them.
 - **See:** bb's agent list and picker show **Mend** with the Mend mark and Codex models, and no Ask
   before acting option; the first turn shows `Starting the Mend session`, an edit of `bb-proof.txt`
   whose diff is `+hello from bb`, and an **Approval needed** prompt for `rm -f approval-check.txt`;

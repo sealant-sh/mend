@@ -33,6 +33,9 @@ observation.
 <Only when the Codex login expired during this run, or its refresh's run saved it unrefreshed: that
 one line first (SKILL.md, step 3 and step 6, item 3), with the times.>
 
+<Only when `undriven.mjs` still named a flow when its lane's copy went (SKILL.md, step 5): one bold
+line, `Not driven: <flow>, <flow> (left out)`, with who should have driven each.>
+
 Full CI: run <link> (dispatched by this run, `formal=full`) on <commit:12>, <conclusion>, <n> min.
 
 - Jobs: <name · conclusion>, … (every job).
@@ -43,9 +46,10 @@ Check VMs:
 
 - Length: <h> h <m> min from the lock to the next master built (or to the save, with why it was not
   built). Wait for room: <m> min from the lock to lane A's copy. Flows: <m> min from the first
-  flow's start to the last flow's end (150 min on 23 Nov), and each lane's own beside 23 Nov's and
-  the split's estimate: A <m> (115; about 121), B <m> (142; about 124), C <m> (146; about 121), each
-  with its minutes between flows and its number of subagent runs. Warm-up: <SKILL.md step 6's line>.
+  flow's start to the last flow's end (178 min on 11 Dec), and each lane's own beside 11 Dec's and
+  the split's estimate from 11 Dec's minutes with group 16 on lane C (SKILL.md, Lanes): A <m> (178;
+  about 151), B <m> (137; about 137), C <m> (121; about 148), each with its minutes between flows
+  and its number of subagent runs. Warm-up: <SKILL.md step 6's line>.
 - Build: preview run <link>, version <version>, <n> min. Copies booted from the master
   <master version>; lanes A (copy <n>, Boat), B (copy <n>), C (copy <n>, Boat or no Boat), or the
   lanes left out.

@@ -368,3 +368,104 @@ test("detach.sh: wait says running and exits 75 before the end; stop ends the wh
     box.done();
   }
 });
+
+// copies.sh against a stand-in `pnpm` that records each `vm up` and reports no copies running.
+const copies = (uptimeSeconds) => {
+  const box = scratch();
+  const bin = join(box.home, "bin");
+  mkdirSync(bin, { recursive: true });
+  const calls = join(box.home, "pnpm-calls");
+  writeFileSync(
+    join(bin, "pnpm"),
+    `#!/usr/bin/env bash\necho "$*" >>"${calls}"\ncase "$*" in *"vm list"*) echo '{"copies":[]}' ;; *"vm up"*) echo '{"status":"failed","steps":[{"id":"funnel","status":"failed","detail":"no public A record"}]}' ;; esac\n`,
+  );
+  chmodSync(join(bin, "pnpm"), 0o755);
+  const uptime = join(box.home, "uptime");
+  writeFileSync(uptime, `${uptimeSeconds}.42 1234.00\n`);
+  const run = spawnSync(
+    "bash",
+    [join(skill, "copies.sh"), String(Math.floor(Date.now() / 1000) + 1), "2"],
+    {
+      encoding: "utf8",
+      env: {
+        PATH: `${bin}:${process.env.PATH}`,
+        HOME: box.home,
+        MAIN_RUN_UPTIME_FILE: uptime,
+        MAIN_RUN_POLL_SECONDS: "1",
+      },
+      timeout: 20_000,
+    },
+  );
+  const upCalls = existsSync(calls)
+    ? readFileSync(calls, "utf8")
+        .split("\n")
+        .filter((l) => l.includes("vm up"))
+    : [];
+  box.done();
+  return { run, upCalls };
+};
+
+test("copies.sh boots nothing while the machine booted under 15 minutes ago (SLNT-1686)", () => {
+  const { run, upCalls } = copies(130);
+  assert.equal(upCalls.length, 0, "no vm up before the Funnel names can resolve");
+  assert.match(run.stdout, /waiting · this machine booted 130 s ago/);
+  assert.match(
+    run.stdout,
+    /^deadline this machine booted/m,
+    "it ends at its deadline, still waiting",
+  );
+});
+
+test("copies.sh boots once the machine has been up 15 minutes", () => {
+  const { run, upCalls } = copies(901);
+  assert.equal(upCalls.length, 1, run.stdout + run.stderr);
+  assert.match(upCalls[0], /vm up --json --boat --will-save/);
+});
+
+test("undriven.mjs names each flow of the lane's groups with no result.txt, not off-box or * entries", () => {
+  const dir = mkdtempSync(join(tmpdir(), "box-main-run-undriven-"));
+  try {
+    const flows = join(dir, "flows.md");
+    writeFileSync(
+      flows,
+      [
+        "# Flows",
+        "## Run order",
+        "1. `a.one`, then Opus's `a.two` (it restarts Mend)",
+        "2. `b.one`, `b.away` and every `c.*` flow",
+        "## The core loop",
+        "### a.one",
+        "- **Do:** x",
+        "### a.two",
+        "- **Do:** x",
+        "### b.one",
+        "- **Do:** x",
+        "### b.away",
+        "- **Not on the box:** a reason",
+        "",
+      ].join("\n"),
+    );
+    const evidence = join(dir, "E");
+    mkdirSync(join(evidence, "a.one"), { recursive: true });
+    writeFileSync(join(evidence, "a.one", "result.txt"), "seen\n");
+    const run = (...groups) =>
+      spawnSync(process.execPath, [join(skill, "undriven.mjs"), evidence, ...groups], {
+        encoding: "utf8",
+        env: { ...process.env, MAIN_RUN_FLOWS: flows },
+      });
+    const lane = run("1", "2");
+    assert.equal(lane.status, 1);
+    assert.equal(
+      lane.stdout,
+      "undriven · a.two · group 1\nundriven · b.one · group 2\nundriven · 2 (1 entries with a * not expanded)\n",
+    );
+    mkdirSync(join(evidence, "a.two"));
+    writeFileSync(join(evidence, "a.two", "result.txt"), "not run · left out\n");
+    const done = run("1");
+    assert.equal(done.status, 0);
+    assert.equal(done.stdout, "undriven · none\n");
+    assert.equal(run("9").status, 2, "a group the Run order lacks is a usage error");
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
