@@ -47,10 +47,10 @@ catalog:
   "@sentry/core": 11.17.0
   # The web app's browser SDK (SLNT-1356): errors and traces, off unless the server names a DSN.
   "@sentry/browser": 11.17.0
-  "@sealant/api-contracts": npm:@sealant/api-contracts-next@0.40.0-next.1039
+  "@sealant/api-contracts": 0.40.2
   "@sealant/runtime-client": 0.20.0
   "@sealant/runtime-protocol": 0.20.0
-  "@sealant/sdk": npm:@sealant/sdk-next@0.40.0-next.1039
+  "@sealant/sdk": 0.40.2
   "@types/ssh2": ^1.15.5
   ssh2: ^1.17.0
   "@slack/socket-mode": ^3.0.1
