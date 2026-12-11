@@ -202,6 +202,25 @@ test("static checks, all test shards and packaging can start without another exe
   assert.deepEqual(commands("vscode-e2e").at(-1), "pnpm --filter ./apps/vscode test:e2e");
 });
 
+test("static checks a pull request's changesets with the release tool, even after a failed step", () => {
+  const steps = jobs.static.steps;
+  const install = steps.findIndex((step) => step.id === "install");
+  const check = steps.findIndex((step) => step.run?.startsWith("node scripts/ci-changesets.mjs"));
+  assert.equal(steps[install]?.run, "pnpm install --frozen-lockfile");
+  assert.ok(install < check, "the changesets CLI comes from the frozen install");
+  assert.equal(steps[check].run, 'node scripts/ci-changesets.mjs "$BASE_SHA" "$HEAD_SHA"');
+  assert.deepEqual(steps[check].env, {
+    BASE_SHA: "${{ github.event.pull_request.base.sha }}",
+    HEAD_SHA: "${{ github.event.pull_request.head.sha }}",
+  });
+  // static is already one of the jobs `checks` requires, so no new required check name.
+  assert.ok(jobs.checks.needs.includes("static"));
+  const when = steps[check].if.replace(/\s+/g, " ");
+  assert.match(when, /!cancelled\(\)/, "a failed build must not hide a bad changeset");
+  assert.match(when, /steps\.install\.outcome == 'success'/);
+  assert.match(when, /github\.event_name == 'pull_request'/);
+});
+
 // Where CI runs each step of `pnpm verify check` (tooling/verify/check.mjs, GATE_STEPS), so a
 // commit CI passes also passes the gate every agent runs before a PR. Each step names the job and
 // command that run the same thing there; `local: true` means CI's command is the gate's own. A

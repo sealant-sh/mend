@@ -129,7 +129,8 @@ jobs:
         with:
           node-version-file: .node-version
           cache: ${{ inputs.runner != 'box' && 'pnpm' || '' }}
-      - run: pnpm install --frozen-lockfile
+      - id: install
+        run: pnpm install --frozen-lockfile
       - name: Configure Turbo cache and runtime identity
         run: node scripts/ci-turbo.mjs configure >> "$GITHUB_ENV"
       - name: Exercise CI guards against both installed Vitest versions
@@ -139,12 +140,12 @@ jobs:
           node --test --test-reporter=spec --test-reporter-destination=stdout
           --test-reporter=./scripts/ci-node-reporter.mjs --test-reporter-destination=stderr
           --test-reporter=./scripts/ci-test-report.mjs --test-reporter-destination=stdout
-          scripts/ci-scope.test.mjs scripts/test-only-imports.test.mjs
-          scripts/remove-package-tests.test.mjs scripts/ci-workflow.test.mjs
-          scripts/ci-images.test.mjs scripts/ci-turbo.test.mjs scripts/ci-cache.test.mjs
-          scripts/ci-web-size.test.mjs scripts/ci-test-inputs.test.mjs tooling/verify/plan.test.mjs
-          tooling/verify/verify.test.mjs tooling/verify/box.test.mjs tooling/verify/stack.test.mjs
-          tooling/verify/health.test.mjs tooling/verify/drive.test.mjs
+          scripts/ci-scope.test.mjs scripts/ci-changesets.test.mjs
+          scripts/test-only-imports.test.mjs scripts/remove-package-tests.test.mjs
+          scripts/ci-workflow.test.mjs scripts/ci-images.test.mjs scripts/ci-turbo.test.mjs
+          scripts/ci-cache.test.mjs scripts/ci-web-size.test.mjs scripts/ci-test-inputs.test.mjs
+          tooling/verify/plan.test.mjs tooling/verify/verify.test.mjs tooling/verify/box.test.mjs
+          tooling/verify/stack.test.mjs tooling/verify/health.test.mjs tooling/verify/drive.test.mjs
           tooling/verify/formal.test.mjs tooling/verify/gate.test.mjs
           tooling/verify/box-tidy.test.mjs tooling/verify/ports.test.mjs tooling/verify/vm.test.mjs
       - name: Verify timing analysis against source budgets
@@ -185,6 +186,18 @@ jobs:
       - run: pnpm format:check
       # This was unconditional in checks, so it remains independent of packaging scope.
       - run: helm lint deploy/helm/mend -f deploy/helm/mend/ci/obc-values.yaml
+      # A changeset the release tool cannot use merges green, then fails Version on every push to
+      # main (SLNT-1659). When a pull request changes .changeset/, this runs `changeset version` on a
+      # scratch copy: it must exit 0 and consume every changeset the pull request added or changed.
+      # Seconds of work; it runs after an earlier step's failure too, so it is never hidden.
+      - name: Changesets the release tool can use
+        if: >-
+          ${{ !cancelled() && steps.install.outcome == 'success' && github.event_name ==
+          'pull_request' }}
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: node scripts/ci-changesets.mjs "$BASE_SHA" "$HEAD_SHA"
 
       - name: Archive Turbo task hashes and cache outcomes
         if: ${{ !cancelled() }}
