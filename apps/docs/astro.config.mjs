@@ -86,6 +86,7 @@ export default defineConfig({
           items: [
             { label: "Organizations and members", slug: "organizations/overview" },
             { label: "Folders", slug: "organizations/folders" },
+            { label: "Access policies", slug: "organizations/access-policies" },
           ],
         },
         {
@@ -104,6 +105,8 @@ export default defineConfig({
             { label: "Mac mini and VS Code", slug: "operate/mac-mini-vscode" },
             { label: "Install Mend with Nix", slug: "operate/nix" },
             { label: "Run sessions on Boat", slug: "operate/boat" },
+            { label: "Run each workspace in a VM", slug: "operate/host-vm" },
+            { label: "Run sessions on your own computer", slug: "operate/local-compute" },
             { label: "Deploy on Kubernetes", slug: "operate/deploy-kubernetes" },
             { label: "Exposure and the public gate", slug: "operate/exposure" },
             { label: "Per-person workspaces", slug: "operate/per-person-workspaces" },

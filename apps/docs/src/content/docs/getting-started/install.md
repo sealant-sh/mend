@@ -56,8 +56,13 @@ On the server machine, in a terminal:
 mend server setup
 ```
 
-Setup asks a few questions, one at a time, and says in a line what each choice means. Enter takes
-the answer in brackets.
+Setup asks a few questions, one at a time, and says in a line what each choice means. On a terminal,
+you pick a choice with the arrow keys, with the details of the focused one beside it, and answer yes
+or no with a toggle. A typed answer that setup can't use is refused under it as you type. What is
+saved, what setup will install and the same command with flags appear in boxed notes. Enter takes
+the highlighted answer, and Ctrl+C or Esc stops setup and changes nothing. Scripts, flags, a
+terminal that is not a TTY and `TERM=dumb` get typed questions instead, as in the examples below,
+where Enter takes the answer in brackets.
 
 - **Which Docker should Mend run in?** Asked first, and only when more than one Docker engine on
   this machine answers: Docker Desktop beside OrbStack, colima, Rancher Desktop, a rootless Docker.
@@ -87,8 +92,15 @@ the answer in brackets.
 - For a private network or public HTTPS, it asks whether VS Code Remote-SSH should reach sessions
   from other machines, and where workspace SSH is published. On a public install it also asks
   whether you checked who can reach that port.
+- **Where can sessions run?** Docker on this server, [Boat](/operate/boat/), or both. On a Linux
+  server whose KVM passes setup's checks, it also offers **This server's KVM or Docker**, a virtual
+  machine of its own per workspace, and a fresh install starts new organizations there. Setup runs
+  those checks before its first question and says what it saw. See
+  [Run each workspace in a VM](/operate/host-vm/).
 - Whether to turn on the **T3 Code gateway**, whether to keep the **mirrors** as they are, and
   whether the server holds **one organization or several**.
+- Whether to **serve live previews on your tailnet**, asked on a private install whose URL is https
+  with Tailscale's MagicDNS on.
 
 Setup never asks which address to bind: that follows from your answers. Each line that starts with
 `Observed:` is something setup looked at on this machine, not a judgment about who can reach it.
