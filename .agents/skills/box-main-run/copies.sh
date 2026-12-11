@@ -34,6 +34,11 @@
 #                                          start it again: lanes already up are kept and not booted again
 #   failed <lane> <what failed>            exit 5: vm up failed for a reason other than room
 #
+# It also waits while this machine has been up under 15 minutes (MAIN_RUN_MIN_UPTIME seconds,
+# default 900): on 11 Dec the run started 2 minutes after a boot, before the Boat slots' Funnel names
+# had public DNS records, and both `vm up --boat` tries failed the Funnel step (SLNT-1686). At 05:35
+# the same day every copy came up on its first try.
+#
 # Run it from the worktree's root.
 set -uo pipefail
 
@@ -41,6 +46,7 @@ deadline=${1:?usage: copies.sh <deadline, epoch seconds> <Boat copies>}
 boat=${2:?usage: copies.sh <deadline, epoch seconds> <Boat copies>}
 [[ $deadline =~ ^[0-9]+$ && $boat =~ ^[0-9]+$ ]] || { echo "usage: copies.sh <deadline, epoch seconds> <Boat copies>" >&2; exit 2; }
 MAX_COPIES=5
+MIN_UPTIME=${MAIN_RUN_MIN_UPTIME:-900}
 LANES=$HOME/.local/state/mend-main-run/lanes
 mkdir -p "$LANES"
 
@@ -106,8 +112,12 @@ up() {
 while (( $(date +%s) < stop )); do
   reads=$((reads + 1))
   load=$(cut -d' ' -f1 /proc/loadavg)
+  uptime=$(cut -d' ' -f1 "${MAIN_RUN_UPTIME_FILE:-/proc/uptime}")
+  uptime=${uptime%.*}
   live=$(running)
-  if awk -v l="$load" 'BEGIN { exit !(l > 24) }'; then
+  if ((uptime < MIN_UPTIME)); then
+    blocked="this machine booted ${uptime} s ago; Boat's Funnel names need about $((MIN_UPTIME / 60)) min to publish (SLNT-1686)"
+  elif awk -v l="$load" 'BEGIN { exit !(l > 24) }'; then
     blocked="this machine's load ${load}"
   elif [[ ! $live =~ ^[0-9]+$ ]]; then
     blocked="vm list could not be read"
@@ -149,7 +159,7 @@ while (( $(date +%s) < stop )); do
     exit 0
   fi
   (( reads % 15 == 1 )) && echo "$(date -u +%FT%TZ) waiting · ${blocked}"
-  sleep 120
+  sleep "${MAIN_RUN_POLL_SECONDS:-120}"
 done
 
 if (( $(date +%s) >= deadline )); then

@@ -588,8 +588,11 @@ await second.exited;
     "mend/default",
   ]);
   await sleep(2000);
+  // The printf runs on its own, so its output reaches the transcript: on 10 and 11 Dec Codex folded
+  // it into `printf … > creds-check.txt`, which printed nothing, and the `mak_[redacted]` marker
+  // this step looks for was never written.
   const ran = await keeper.run(
-    "Run `printf 'https://%s:%s@host.example/ mak_%s%s\\n' user secret fakeid_fake secret0123` once, then create creds-check.txt holding exactly the line it printed. Do nothing else.",
+    "First run exactly `printf 'https://%s:%s@host.example/ mak_%s%s\\n' user secret fakeid_fake secret0123` as a command of its own, with no redirect, so its output shows. Then, as a second step, create creds-check.txt holding exactly the line it printed. Do nothing else.",
   );
   keeper.child.stdin.end();
   await keeper.exited;

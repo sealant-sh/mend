@@ -118,6 +118,13 @@ on (stop a session, remove a worktree) while it runs: on 24 and 25 Nov a subagen
 the recipe had failed to stop, the recipe then took the worktree, and the flow read `seen` while the
 recipe stayed broken for two nights. The agent that started you sees every failed flow again.
 
+**Retry a launch Boat left unanswered, once.** When a session's start fails with
+`Boat did not answer` (the CLI or the page says it may be retried), start it once more the same way,
+with a new name where the command takes one, and write
+`differs · Boat did not answer the first launch; retried once` in `result.txt`. Judge the See line
+on the retry. On 11 Dec one launch went unanswered and the retry started in under a minute; a second
+failure is a failure.
+
 **Wait for what you read.** A page fills some of its parts in after it renders (on 17 Nov the
 account popover drew its machine and exposure lines a moment after it opened). Before you capture a
 state or call a part of the See line missing, wait for that part to appear, up to 20 seconds.

@@ -383,9 +383,17 @@ const stopEarly = async (afterMs) => {
   if (resume) {
     // The live copy follows the resumed session: the turn's file lands in the checkout.
     const endedAt = Date.now();
-    const landed = await waitFor(() => local("acp-resumed.txt") === "resumed\n", 15_000);
+    // Codex writes the prompt's line its own way: on 11 Dec `resumed.`, keeping the prompt's full
+    // stop (SLNT-1690). The live copy is what is checked, so any one line reading `resumed`, with or
+    // without trailing punctuation, is the file landing.
+    const resumedLine = () =>
+      local("acp-resumed.txt")
+        ?.trim()
+        .replace(/[.!]+$/, "");
+    const landed = await waitFor(() => resumedLine() === "resumed", 15_000);
     observe("resume: the live copy brings the turn's file into the checkout", landed !== null, {
       millisecondsAfterTurnEnded: landed === null ? null : landed - endedAt,
+      read: local("acp-resumed.txt"),
     });
   }
   next.child.stdin.end();

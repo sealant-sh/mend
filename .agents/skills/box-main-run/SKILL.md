@@ -40,11 +40,18 @@ run commands on a copy over ssh, which subagents never do (`server.status-logs`,
 C between two of its subagent runs, flows.md's group 10), the two whose recipe runs a real
 `mend login`, which subagents may not (`sign-in.new-web-setup-revisit` and
 `sign-in.new-web-authorize-account`, step 5), `skills.adopt-project-skills` (it makes a repository
-on the copy over ssh), reading every subagent's evidence, step 6's wind-down and save, and step 7's
-report and tickets. The subagents drive the other flows (step 5). Linear is reached through the
-Executor MCP server's `execute` tool, with the `linear_app.org.localLinearMcp` connection; when your
-harness has no such tool, write the report to `$E/report.md` and the tickets to `$E/tickets.md`, and
-say so in your last line.
+on the copy over ssh), `start-session.restart-idle-conversation` (it restarts Mend over ssh: on lane
+A in group 4, after the subagent run that ends with `start-session.web-write` and before the next
+starts), `telemetry.web-trace` (it reads Sentry with the token only you may read: lane A, group 4,
+after `start-session.web-write`), reading every subagent's evidence, step 6's wind-down and save,
+and step 7's report and tickets. The subagents drive the other flows (step 5). Hand none of your own
+flows to a subagent, and before each lane's copy goes, `undriven.mjs` names any flow of its groups,
+yours included, that has no outcome yet (step 5). On 11 Dec
+`start-session.restart-idle-conversation` was in none of lane A's runs and you never drove it, while
+second looks ran beside groups 8 and 13 to keep the run under its cap; it was missing from this list
+until then. Linear is reached through the Executor MCP server's `execute` tool, with the
+`linear_app.org.localLinearMcp` connection; when your harness has no such tool, write the report to
+`$E/report.md` and the tickets to `$E/tickets.md`, and say so in your last line.
 
 You are the only writer of what this skill keeps. Work in the task's worktree of Mend, detached at
 `origin/main`:
@@ -135,11 +142,12 @@ lane, groups run in the order below.
   `start-session.new-web-instant-start` and `start-session.stop-queued` (Opus's, with
   `start-session.new-web-stream-recovers`: both restart Mend, so they run between two of the lane's
   subagent runs, never beside one); then group 14 (`live-copy.changed-files`, in `verify-fixture`)
-  and group 15 (`acp.embed-frame`, in `verify-fixture`); then group 12, last.
+  and group 15 (`acp.embed-frame`, in `verify-fixture`); then group 16 (`acp.paseo-panel` and
+  `bb-plugin.real-bb`, in a subagent run of their own); then group 12, last.
 - **Lane C without Boat** (`BOAT_COPIES` below 2, or every Boat slot held by other checks when it
   booted: its `copy.json` reads `"boat": false`): it runs groups 9, 10, 14, 15 and 12 but their Boat
-  flows, and those run on lane A after A's own groups, in their order. Groups 14 and 15 have no Boat
-  flow.
+  flows, and those and group 16 run on lane A after A's own groups, in their order. Groups 14 and 15
+  have no Boat flow; group 16's sessions run in `<p>`, whose organization default is Boat.
 
 Each lane carries about a third of the lane-minutes. On 23 Nov, the first night of three lanes of
 flows, lanes A, B and C took 115, 142 and 146 minutes against the 105, 107 and 106 planned from 22
@@ -175,11 +183,24 @@ makes worktrees with fixed names, which lane A's saved data would refuse from th
 On a copy without Boat the batch and its recipe took about 3 minutes (the recipe waits 62 s for a
 link to expire), so lane A loses about 3 and lane C gains as much.
 
+On 9, 10 and 11 Dec lane A ran 60, 57 and 57 minutes longer than lane C (A 175, 182, 178; B 150,
+174, 137; C 115, 125, 121), most of it in the ACP tools' flows and their second looks. So
+`acp.paseo-panel` and `bb-plugin.real-bb` became group 16, on lane C after group 15 (SLNT-1453): 7 +
+15, 12 + 21 and 9 + 18 minutes on those nights, Sol's runs and Opus's looks together. They read
+nothing another group made: each clones `<p>` afresh and hands it off, and lane C's data is thrown
+away, so their `master-<n>` handoff worktrees, and any a failed Claude handoff keeps (SLNT-1689), go
+with the copy instead of into the saved data. On those nights' minutes the lanes read A 153, B 150,
+C 137; A 149, B 174, C 158; and A 151, B 137, C 148, plus a few minutes on C for the group's own
+subagent run. 11 Dec is within 15; 10 Dec's B was its own six second looks. Moving `acp.chat` and
+`pi-extension.chat` too (25, 32 and 26 minutes) would put C 49 over A on 11 Dec, so they stay on
+lane A, in group 7.
+
 **Subagent runs on a lane.** A lane's time between flows is mostly waiting for Opus. Keep it short:
 
-- Hand a lane's groups to as few subagent runs as keep each under about 40 minutes: group 8 in one,
-  group 10 in at most two, group 11 in at most four (six on 23 Nov cost lane B 19 minutes between
-  them).
+- Hand a lane's groups to as few subagent runs as keep each under about 40 minutes: group 4 in two,
+  split after `start-session.web-write` with your two flows of the group between them; group 8 in
+  one, group 10 in at most two, group 11 in at most four (six on 23 Nov cost lane B 19 minutes
+  between them), group 16 in one of its own (bb's cap alone is 25 minutes).
 - When a subagent returns and its reply names no failed flow that needs a second look (step 5),
   start the lane's next run at once, and read the evidence of the one that returned while it works.
   When that reading finds a flow whose evidence falls short, see it again on that lane as soon as
@@ -322,6 +343,7 @@ again near 03:05.
 | `preview-deploy.sh`, per copy         | 25 min                               |
 | each flow                             | 10 min                               |
 | `bb-plugin.real-bb`                   | 25 min                               |
+| `acp.chat`                            | 20 min                               |
 | `adopt-project.new-web-projects`      | 25 min                               |
 | `adopt-project.new-web-first-project` | 25 min                               |
 | the agent turn (`mend wait --turn`)   | 8 min                                |
@@ -335,6 +357,9 @@ opens the frame. On 8 Dec it ran past the flow cap twice: about 10 minutes for S
 died, and 17 for Opus's careful second look, which still did not reach the Mend tab. It stays Sol's:
 it runs nothing on a copy over ssh, restarts nothing and needs no real `mend login` (Who does what),
 so it gets a longer cap, not Opus. Its Do line starts bb so it outlives Sol's command session.
+
+`acp.chat` runs `acp-client.mjs` seven times (the chat, then six Stop runs); on 11 Dec Sol's took 14
+minutes with the cap cutting its last, the `--resume` run.
 
 `adopt-project.new-web-projects` and `adopt-project.new-web-first-project` run the verify recipes
 `projects.mjs` and `first-project.mjs`, which wait out the server's purge hold before they purge
@@ -691,9 +716,18 @@ on 4 Dec a projects re-run that stopped left a failed clone recorded, and its di
   remove the lane's own browser file before the lane's next run starts, one plain command:
   `rm -f ~/.local/state/mend-main-run/private/browser-<lane>.json`. The next recipe signs in afresh.
 
-A lane's copy is deleted (`pnpm verify vm down <slot>`, one plain command) only once each of its
-failed flows has had that second look or is one of the two kinds above: it frees room for other
-checks, and nothing on it is kept.
+A lane's copy is deleted (`pnpm verify vm down <slot>`, one plain command) only once every flow of
+its groups has an outcome and each of its failed flows has had that second look or is one of the two
+kinds above. Ask the first with
+`node .agents/skills/box-main-run/undriven.mjs $E <the lane's groups>` (lane A: `1 2 3 4 6 7 8 13`;
+lane B: `5 11`; lane C: `9 10 14 15 16 12`; when lane C had no Boat, check lane A after lane C's
+copy went, with C's groups added, since their Boat flows and group 16 ran on A). It names each flow
+of those groups with no `$E/<flow>/result.txt`, so write one for each flow you drive too, as
+sol-task.md says, and it ends `undriven · none`. Drive each flow it names, or write its `result.txt`
+as `not run · <why>`; one still undriven when the copy must go is `not run · left out`, in bold in
+the report's first lines. Run it before the evidence scan, which deletes a `result.txt` that holds a
+secret. It does not expand group 11's `*` entries: lane B's subagents name those flows in their
+replies. Deleting a copy frees room for other checks, and nothing on it is kept.
 
 **Read the Boat identity log before any copy goes.** When sealant refuses or removes a saved Boat
 image, the copy's worker logs one line for it (SLNT-1347):
