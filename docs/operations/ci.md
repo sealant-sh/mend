@@ -34,7 +34,7 @@ literal `false` path-selection output lets an optional job be skipped.
 | Job               | What it runs                                                                                                                                                                                   |
 | ----------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `changes`         | The path classifier (`scripts/ci-scope.mjs`): which optional jobs a pull request runs.                                                                                                         |
-| `static`          | Frozen install, CI regression tests, shard inventory, lockfile policy, build, typecheck, lint, formatting and Helm lint.                                                                       |
+| `static`          | Frozen install, CI regression tests, shard inventory, lockfile policy, build, typecheck, lint, formatting, Helm lint and changesets (below).                                                   |
 | `test-engines`    | PostgreSQL 17, the zsh fixture, sessions shard 1/2 alongside the eight other backend packages, including database, jobs and store.                                                             |
 | `test-engines-b`  | API server tests alongside sessions shard 2/2, with the same PostgreSQL, zsh fixture, worker limits and evidence uploads as `test-engines`.                                                    |
 | `test-clients-a`  | The first CLI shard and one lane of client packages; locked Chromium for desktop, marketing's installer copy; the AWS shell checks and the Garage and MinIO contracts.                         |
@@ -49,6 +49,19 @@ Run `node scripts/ci-shards.mjs --check` after adding or renaming a workspace pa
 missing or repeated native shard index. The CLI and sessions are each split with Vitest's
 `--shard=1/2` and `--shard=2/2`; every other test script runs once, through Turbo and the package's
 own script.
+
+## Changesets
+
+A changeset the release tool cannot use passes every other check, then fails the Version workflow on
+every push to `main` until someone edits it (SLNT-1659). Two shapes have reached a `main`: one
+naming a private package beside `@sealant/mend`, which `changeset version` refuses as a mixed
+changeset, and one naming only private packages, which it leaves in place with nothing bumped.
+
+When a pull request changes anything under `.changeset/`, `static`'s last check step runs
+`scripts/ci-changesets.mjs`. It runs `changeset version` on a scratch copy of the checkout and fails
+unless the command exits 0 and every changeset the pull request added or changed is gone afterwards.
+The error names the file, or quotes the tool. It takes about a second, and runs even when an earlier
+step of `static` failed. Changesets already on the base are not the pull request's to answer for.
 
 ## Concurrency
 
