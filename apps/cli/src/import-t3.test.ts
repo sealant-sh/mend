@@ -419,7 +419,10 @@ describe("mend import t3 --dry-run", () => {
 const query = (imported: Imported) => imported.query.replace(/=.*$/u, "");
 
 describe("mend import t3", () => {
-  it("snapshots the active Antigravity conversation including committed WAL pages and only its completed chat", async () => {
+  it.each([
+    ["gemini-4-neon", "gemini-4-neon"],
+    ["antigravity-default", null],
+  ] as const)("imports the Antigravity WAL and chat for %s", async (model, expected) => {
     const me = person();
     const app = me.checkout("app");
     const nativeId = claudeId(1);
@@ -429,7 +432,7 @@ describe("mend import t3", () => {
       id: "cart",
       project: "p-app",
       providers: [{ id: "pt", driver: "antigravity", nativeId, instance }],
-      model: { instance, model: "gemini-4-neon", effort: "high" },
+      model: { instance, model, effort: "high" },
     });
     const state = me.t3.database();
     state.exec(`
@@ -472,7 +475,7 @@ describe("mend import t3", () => {
       expect(sent.header).toMatchObject({
         harness: "antigravity",
         nativeId,
-        model: "gemini-4-neon",
+        model: expected,
         effort: "high",
       });
       expect(Object.keys(sent.files)).toEqual([

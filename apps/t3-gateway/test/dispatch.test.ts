@@ -7,6 +7,8 @@ import {
   CommandId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderInstanceId,
+  resolveProjectProviderInstanceEnabled,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -344,6 +346,14 @@ describe("message.dispatch", () => {
         });
         workbench.addTurn(session.id, "Fix the total", "completed");
         const { rpc } = yield* pairAndConnect(mend, "FIRST-SEND");
+        const config = yield* rpc[WS_METHODS.serverGetConfig]({});
+        assert.isTrue(
+          resolveProjectProviderInstanceEnabled(
+            config.settings,
+            null,
+            ProviderInstanceId.make("antigravity"),
+          ),
+        );
         const thread = yield* feed(
           rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
             threadId: ThreadId.make(session.id),

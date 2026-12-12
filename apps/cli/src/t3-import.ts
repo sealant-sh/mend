@@ -901,7 +901,11 @@ export const readT3ImportCandidates = (
         files: conversation.files.toSorted((left, right) =>
           compareText(left.relativePath, right.relativePath),
         ),
-        model: ownSelection?.model ?? null,
+        // T3's placeholder means to keep the resumed conversation's model. ACP rejects it as an id.
+        model:
+          harness === "antigravity" && ownSelection?.model === "antigravity-default"
+            ? null
+            : (ownSelection?.model ?? null),
         effort: typeof effort === "string" ? effort : null,
         permissionMode: row.runtime_mode === "full-access" ? "bypass" : "ask",
         runtimeMode: row.runtime_mode,
