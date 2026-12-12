@@ -512,7 +512,7 @@ describe("mend import t3", () => {
     const claude = me.claude(2, app, {
       text: `wrote ~/.claude/plans/fix-the-build.md and ${me.claudeHome}/plans/other-plan.md, not ~/.claude/plans/gone-plan.md`,
     });
-    me.t3.thread(codexThread("Codex first", "p-app", codex));
+    me.t3.thread({ ...codexThread("Codex first", "p-app", codex), settled: true });
     me.t3.thread(
       claudeThread("Claude second", "p-app", claude, { runtimeMode: "approval-required" }),
     );
@@ -534,6 +534,7 @@ describe("mend import t3", () => {
       nativeId: codex,
       source: { checkout: app, home: me.t3.home },
       title: "Codex first",
+      threadState: { settledOverride: "settled", settledAt: "2026-01-01T00:00:00.000Z" },
       permissionMode: "bypass",
     });
     expect(Object.keys(first.files)).toEqual([
@@ -679,6 +680,9 @@ describe("mend import t3", () => {
     expect(await listed(["--project", "web"])).toEqual(["w1"]);
     expect(await listed(["--project", "web", "--project", app])).toEqual(["a1", "w1"]);
     expect(await listed(["--thread", "w2"])).toEqual(["w2"]);
+    const fake = fakeMend();
+    expect(await me.run(fake, ["--thread", "w2", "--yes"])).toBe(0);
+    expect(fake.imports[0]?.header.threadState?.archivedAt).toBe("2026-01-01T00:00:03.000Z");
   });
 
   it("maps a harness home named .claude by its parent, and leaves one named otherwise behind", async () => {

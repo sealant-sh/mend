@@ -166,6 +166,34 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
     await run(Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DELETE FROM agent_sessions`));
   });
 
+  it("keeps the initial thread choices private to the importer even without a summary", async () => {
+    await run(
+      Effect.gen(function* () {
+        const repo = yield* ImportedConversationsRepo;
+        const id = SessionId.make("s1");
+        yield* addSession(id);
+        const threadState = {
+          settledOverride: "settled" as const,
+          settledAt: "2026-01-01T00:00:00.000Z",
+          unsettledAt: null,
+          snoozedUntil: null,
+          snoozedAt: null,
+          lastSnoozeWakeAt: null,
+          pinnedAt: null,
+          pinOrderKey: null,
+          activeOrderKey: null,
+          autoSettleDisabledAt: null,
+          archivedAt: null,
+        };
+        yield* repo.save(conversationOf(id, { threadState }), bytes, []);
+        expect((yield* repo.threadStatesAmong("alice", [id])).get(id)).toEqual(threadState);
+        expect((yield* repo.threadStatesAmong("bob", [id])).size).toBe(0);
+        yield* repo.markDelivered(id);
+        expect((yield* repo.threadStatesAmong("alice", [id])).size).toBe(0);
+      }),
+    );
+  });
+
   it("lists only the last turn's facts for a waiting import without proposals", async () => {
     const outcome = await run(
       Effect.gen(function* () {

@@ -110,6 +110,11 @@ and without a terminal the command refuses unless `--yes` is given. Then, in ord
    completed user and assistant messages T3 Code recorded for that conversation. The session takes
    the thread's title as its label, and its model, reasoning effort and permission mode.
 
+When you pair T3 Code with Mend, your settled threads stay settled. Pins and snoozes carry over, and
+archived threads you chose to import appear in the archive. These choices belong to your T3 Code
+view. Opening a conversation keeps its place. Sending a new message wakes it. Repeating the import
+leaves any changes you made in Mend in place.
+
 The session shows the conversation's history straight away, before any agent runs. The end of the
 run prints one line per session to carry it on:
 
@@ -147,7 +152,7 @@ code 0, though the first run, which sent the other threads, exited with code 1.
 | Subagent threads and threads started from another thread's agent                         | Not listed. A subagent's conversation travels inside its parent's; a thread another agent started is left out                                                                     |
 | Claude Code's file history                                                               | Stays. The import does not read it                                                                                                                                                |
 | Lock files and compressed transcripts in a conversation's folders                        | Stay. The plan counts them as files Mend does not take                                                                                                                            |
-| T3 Code's checkpoints, queued messages, pins and snoozes                                 | Stay in T3 Code. Mend takes its own checkpoints from the session's first turn                                                                                                     |
+| T3 Code's checkpoints and queued messages                                                | Stay in T3 Code. Mend takes its own checkpoints from the session's first turn                                                                                                     |
 
 When T3 Code has removed a thread's worktree, its uncommitted work is gone with it, and the thread
 can only start again from origin. Mend then needs the T3 Code project's own folder to be a checkout

@@ -1,3 +1,4 @@
+import type { ImportedThreadState } from "@mend/domain/workbench";
 import { ThreadPullRequestLink } from "@mend/t3-contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -23,6 +24,9 @@ import {
   planningKey,
   GatewayDatabase,
 } from "./state.ts";
+
+const importKey = (person: string, session: string) =>
+  "imported-thread:" + encodeURIComponent(person) + ":" + encodeURIComponent(session);
 
 /** What the gateway keeps of each thread: its Mend session, turn ids, pull request links, removals, lifecycle, archive and visits. */
 export interface GatewayThreadStateShape {
@@ -80,6 +84,12 @@ export interface GatewayThreadStateShape {
     mendUserId: string,
     sessionId: string,
   ) => Effect.Effect<void, GatewayStateError>;
+  /** An explicit unarchive or unpin can leave no row. Remember that the import was applied. */
+  readonly importThreadState: (
+    mendUserId: string,
+    sessionId: string,
+    initial: ImportedThreadState,
+  ) => Effect.Effect<boolean, GatewayStateError>;
   /** Archives a person's thread at `at` (ISO), or, for null, takes it out of their archive. */
   readonly setArchived: (
     mendUserId: string,
@@ -264,6 +274,7 @@ export const makeGatewayThreadState: Effect.Effect<
     transaction("forgetThread", () => {
       database.prepare("DELETE FROM meta WHERE key = ?").run(planningKey(mendUserId, sessionId));
       database.prepare("DELETE FROM meta WHERE key = ?").run(contextKey(mendUserId, sessionId));
+      database.prepare("DELETE FROM meta WHERE key = ?").run(importKey(mendUserId, sessionId));
       for (const table of [
         "thread_ids",
         "lifecycle_receipts",
@@ -330,6 +341,40 @@ export const makeGatewayThreadState: Effect.Effect<
           new Map(rows.map((row) => [row.mend_session_id, row.archived_at] as const)),
       ),
     );
+  const writeLifecycle = (
+    mendUserId: string,
+    sessionId: string,
+    lifecycle: ThreadLifecycle | null,
+  ) => {
+    if (lifecycle === null) {
+      database
+        .prepare("DELETE FROM thread_lifecycles WHERE mend_user_id = ? AND mend_session_id = ?")
+        .run(mendUserId, sessionId);
+      return;
+    }
+    database
+      .prepare(
+        `INSERT OR REPLACE INTO thread_lifecycles
+              (mend_user_id, mend_session_id, settled_override, settled_at, unsettled_at, snoozed_until,
+                snoozed_at, pinned_at, pin_order_key, active_order_key, auto_settle_disabled_at,
+                last_snooze_wake_at)
+              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+      )
+      .run(
+        mendUserId,
+        sessionId,
+        lifecycle.settledOverride,
+        lifecycle.settledAt,
+        lifecycle.unsettledAt,
+        lifecycle.snoozedUntil,
+        lifecycle.snoozedAt,
+        lifecycle.pinnedAt,
+        lifecycle.pinOrderKey,
+        lifecycle.activeOrderKey,
+        lifecycle.autoSettleDisabledAt,
+        lifecycle.lastSnoozeWakeAt,
+      );
+  };
   const setLifecycle = (
     mendUserId: string,
     sessionId: string,
@@ -338,34 +383,32 @@ export const makeGatewayThreadState: Effect.Effect<
   ) =>
     transaction("setLifecycle", () => {
       if (receipt !== undefined) writeLifecycleReceipt(mendUserId, receipt);
-      if (lifecycle === null) {
+      writeLifecycle(mendUserId, sessionId, lifecycle);
+    });
+  const importThreadState = (person: string, session: string, initial: ImportedThreadState) =>
+    transaction("importThreadState", () => {
+      const saved = database
+        .prepare("INSERT OR IGNORE INTO meta (key,value) VALUES (?, '1')")
+        .run(importKey(person, session));
+      if (saved.changes === 0) return false;
+      if (
         database
-          .prepare("DELETE FROM thread_lifecycles WHERE mend_user_id = ? AND mend_session_id = ?")
-          .run(mendUserId, sessionId);
-        return;
-      }
-      database
-        .prepare(
-          `INSERT OR REPLACE INTO thread_lifecycles
-              (mend_user_id, mend_session_id, settled_override, settled_at, unsettled_at, snoozed_until,
-                snoozed_at, pinned_at, pin_order_key, active_order_key, auto_settle_disabled_at,
-                last_snooze_wake_at)
-              VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        )
-        .run(
-          mendUserId,
-          sessionId,
-          lifecycle.settledOverride,
-          lifecycle.settledAt,
-          lifecycle.unsettledAt,
-          lifecycle.snoozedUntil,
-          lifecycle.snoozedAt,
-          lifecycle.pinnedAt,
-          lifecycle.pinOrderKey,
-          lifecycle.activeOrderKey,
-          lifecycle.autoSettleDisabledAt,
-          lifecycle.lastSnoozeWakeAt,
-        );
+          .prepare("SELECT 1 FROM thread_lifecycles WHERE mend_user_id = ? AND mend_session_id = ?")
+          .get(person, session) ||
+        database
+          .prepare("SELECT 1 FROM archived_threads WHERE mend_user_id = ? AND mend_session_id = ?")
+          .get(person, session)
+      )
+        return false;
+      const { archivedAt, ...lifecycle } = initial;
+      if (archivedAt !== null)
+        database
+          .prepare(
+            "INSERT INTO archived_threads (mend_user_id,mend_session_id,archived_at) VALUES (?,?,?)",
+          )
+          .run(person, session, archivedAt);
+      writeLifecycle(person, session, lifecycle);
+      return true;
     });
   const keepLifecycleReceipt = (mendUserId: string, receipt: LifecycleReceipt) =>
     run("keepLifecycleReceipt", () => writeLifecycleReceipt(mendUserId, receipt));
@@ -474,6 +517,7 @@ export const makeGatewayThreadState: Effect.Effect<
     keepRemoval,
     listRemovals,
     dropRemoval,
+    importThreadState,
     setArchived,
     listArchived,
     setLifecycle,

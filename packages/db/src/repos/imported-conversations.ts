@@ -1,6 +1,10 @@
 import { PgClient } from "@effect/sql-pg";
 import type { OrganizationId, ProjectId, SessionId } from "@mend/domain";
-import type { ConversationArchiveFile, ImportedHarness } from "@mend/domain/workbench";
+import type {
+  ConversationArchiveFile,
+  ImportedHarness,
+  ImportedThreadState,
+} from "@mend/domain/workbench";
 import { and, asc, desc, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
@@ -30,6 +34,7 @@ export interface ImportedConversation {
   readonly ownerUserId: string;
   readonly harness: ImportedHarness;
   readonly nativeId: string;
+  readonly threadState?: ImportedThreadState;
   /** Where it ran on the person's machine. */
   readonly source: { readonly checkout: string; readonly home: string };
   readonly files: ReadonlyArray<ConversationArchiveFile>;
@@ -73,6 +78,11 @@ export class ImportedConversationsRepo extends Context.Service<
     readonly undeliveredAmong: (
       sessionIds: ReadonlyArray<SessionId>,
     ) => Effect.Effect<ReadonlyMap<SessionId, ImportedConversation["permissionMode"]>>;
+    /** Initial T3 sidebar state belongs to the importer, even on a shared project. */
+    readonly threadStatesAmong: (
+      ownerUserId: string,
+      sessionIds: ReadonlyArray<SessionId>,
+    ) => Effect.Effect<ReadonlyMap<string, ImportedThreadState>>;
     /** Last completed turn of each waiting import a list can show without reading its history. */
     readonly waitingHistoryAmong: (
       sessionIds: ReadonlyArray<SessionId>,
@@ -153,6 +163,30 @@ export class ImportedConversationsRepo extends Context.Service<
             )
             .pipe(Effect.orDie);
           return new Map(rows.map((row) => [row.sessionId, row.permissionMode]));
+        });
+
+        const threadStatesAmong = Effect.fnUntraced(function* (
+          ownerUserId: string,
+          sessionIds: ReadonlyArray<SessionId>,
+        ) {
+          const states = new Map<string, ImportedThreadState>();
+          if (sessionIds.length === 0) return states;
+          const rows = yield* db
+            .select({
+              sessionId: sessionImportedConversations.sessionId,
+              state: sessionImportedConversations.threadState,
+            })
+            .from(sessionImportedConversations)
+            .where(
+              and(
+                eq(sessionImportedConversations.ownerUserId, ownerUserId),
+                inArray(sessionImportedConversations.sessionId, [...sessionIds]),
+                isNull(sessionImportedConversations.deliveredAt),
+              ),
+            )
+            .pipe(Effect.orDie);
+          for (const row of rows) if (row.state !== null) states.set(row.sessionId, row.state);
+          return states;
         });
 
         const waitingHistoryAmong = Effect.fnUntraced(function* (
@@ -256,6 +290,7 @@ export class ImportedConversationsRepo extends Context.Service<
                     files: conversation.files,
                     byteLength: conversation.byteLength,
                     permissionMode: conversation.permissionMode,
+                    threadState: conversation.threadState ?? null,
                   })
                   .onConflictDoNothing({
                     target: [
@@ -361,6 +396,7 @@ export class ImportedConversationsRepo extends Context.Service<
           bySession,
           undeliveredAmong,
           waitingHistoryAmong,
+          threadStatesAmong,
           files,
           save,
           markDelivered,
@@ -381,6 +417,7 @@ const toConversation = (row: Row): ImportedConversation => ({
   files: row.files,
   byteLength: row.byteLength,
   permissionMode: row.permissionMode,
+  ...(row.threadState === null ? {} : { threadState: row.threadState }),
   deliveredAt: row.deliveredAt,
 });
 

@@ -507,6 +507,7 @@ export const makeConversationImport: Effect.Effect<
         files: header.files,
         byteLength: checked.byteLength,
         permissionMode: header.permissionMode ?? null,
+        ...(header.threadState === undefined ? {} : { threadState: header.threadState }),
       },
       checked.entries,
       checked.turns,

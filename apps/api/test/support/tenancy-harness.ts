@@ -1389,6 +1389,20 @@ export const createTenancyWorld = async (
                 }),
               ),
           ),
+        threadStatesAmong: (owner, sessionIds) =>
+          Effect.sync(
+            () =>
+              new Map(
+                sessionIds.flatMap((id) => {
+                  const row = imported.get(id)?.row;
+                  return row?.ownerUserId === owner &&
+                    row.deliveredAt === null &&
+                    row.threadState !== undefined
+                    ? [[id, row.threadState] as const]
+                    : [];
+                }),
+              ),
+          ),
         waitingHistoryAmong: (sessionIds) =>
           Effect.sync(
             () =>

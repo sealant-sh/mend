@@ -12,6 +12,7 @@ import type { ConversationReads } from "./conversation-reads.ts";
 import type { HubReadError } from "./errors.ts";
 import type { FollowLive } from "./follow-live.ts";
 import type { HubState } from "./hub-state.ts";
+import type { KeptChoices } from "./kept-choices.ts";
 import type { KeptQueues } from "./kept-queues.ts";
 import type { KeptThreads } from "./kept-threads.ts";
 import { CHAIN_REREADS, CHAIN_REREAD_MS, TURN_SLICES_READ } from "./limits.ts";
@@ -33,6 +34,7 @@ import type { ThreadSources } from "./thread-sources.ts";
 export const makeRefresh = (
   h: HubBase &
     KeptThreads &
+    KeptChoices &
     KeptQueues &
     HubState &
     ThreadSources &
@@ -103,6 +105,31 @@ export const makeRefresh = (
     }
     return projectableSessionIds(entry, launched).filter((id) => !deferred.has(id));
   };
+  // Run under the hub lock before publishing either a full snapshot or a new import.
+  const seeded = new Set<string>();
+  const installProject = (entry: ProjectEntry) =>
+    Effect.gen(function* () {
+      if (h.keeper !== null) {
+        for (const session of entry.sessions) {
+          const initial = entry.annotations.get(session.id)?.importedThreadState;
+          if (
+            !session.importedConversationWaiting ||
+            initial === undefined ||
+            seeded.has(session.id)
+          )
+            continue;
+          const applied = yield* h.threadState
+            .importThreadState(h.keeper.id, session.id, initial)
+            .pipe(Effect.orDie);
+          seeded.add(session.id);
+          if (!applied) continue;
+          const { archivedAt, ...lifecycle } = initial;
+          if (archivedAt !== null) h.archived.set(session.id, archivedAt);
+          h.lifecycles.set(session.id, lifecycle);
+        }
+      }
+      projects.set(entry.project.id, entry);
+    });
   /** Everything again: every visible project, and the conversations its list does not cover. */
   const refreshAll: Effect.Effect<void, HubReadError> = Effect.gen(function* () {
     const started = projectReadOrder.begin();
@@ -168,7 +195,7 @@ export const makeRefresh = (
           ),
         );
         projects.clear();
-        for (const entry of entries) projects.set(entry.project.id, entry);
+        for (const entry of entries) yield* installProject(entry);
         seen(present);
         const finished = Array.from(removing).filter((sessionId) => !present.has(sessionId));
         for (const sessionId of finished) removing.delete(sessionId);
@@ -272,7 +299,7 @@ export const makeRefresh = (
           if (entry === null) {
             projects.delete(projectId);
           } else {
-            projects.set(projectId, entry);
+            yield* installProject(entry);
             seen(entry.sessions.map((session) => session.id));
           }
           const kept = new Set(entry?.sessions.map((session) => session.id) ?? []);

@@ -343,6 +343,7 @@ const archiveOf = async (
     model: candidate.model === null ? null : candidate.model.slice(0, 200),
     effort: effortOf(candidate.effort),
     permissionMode: candidate.permissionMode,
+    ...(candidate.thread.state === undefined ? {} : { threadState: candidate.thread.state }),
     files: entries.map((entry) => ({
       relativePath: entry.relativePath,
       byteLength: entry.bytes.byteLength,
@@ -629,6 +630,7 @@ const threadFacts = (thread: PlannedThread, limit: number, blocked: boolean): st
   if (plan.leftBehind > 0)
     facts.push(`${plural(plan.leftBehind, "file", "files")} Mend does not take left behind`);
   if (candidate.thread.archived) facts.push("archived");
+  else if (candidate.thread.state?.settledOverride === "settled") facts.push("settled");
   if (plan.bytes > limit)
     return `${amber("!")} ${candidate.thread.title} · ${facts.join(" · ")} · over the server's ${sizeOf(limit)} limit, so it stays here; the server's operator can raise it with MEND_BUDGET_CONVERSATION_BYTES`;
   switch (thread.earlier._tag) {

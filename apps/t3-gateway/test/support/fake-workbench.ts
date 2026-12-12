@@ -9,6 +9,7 @@ import {
   WorktreeBranchAction,
   WorktreeCommitRequest,
   type WorktreeGitStatus,
+  type ImportedThreadState,
 } from "@mend/domain/workbench";
 import * as Schema from "effect/Schema";
 
@@ -77,6 +78,7 @@ export interface FakeSession {
 }
 
 export interface FakeTurn {
+  readonly imported?: boolean;
   withdrawnHistoryRevision?: number | null;
   selection: TurnSelection | null;
   steers: Array<MendTurnSteer>;
@@ -249,6 +251,7 @@ export class FakeWorkbench {
   readonly projectVisibility = new Map<string, "private" | "shared">();
   readonly sessions = new Map<string, FakeSession>();
   readonly agents = new Map<string, FakeProcess>();
+  readonly importedThreadStates = new Map<string, ImportedThreadState>();
   readonly importedHistory = new Map<string, FakeTurn>();
   readonly changes = new Map<string, string>();
   readonly control = new Map<string, boolean>();
@@ -785,6 +788,7 @@ export class FakeWorkbench {
       importedConversationWaiting: true,
       importedPermissionMode: "ask",
     });
+    for (const turn of this.turns.get(id) ?? []) Object.assign(turn, { imported: true });
     this.importedHistory.set(id, last);
     return last;
   }
@@ -1644,6 +1648,7 @@ export class FakeWorkbench {
           pendingFollowUp: false,
           currentAgent: this.agents.get(session.id) ?? null,
           importedHistory: this.importedHistory.get(session.id),
+          importedThreadState: this.importedThreadStates.get(session.id),
           liveServices: 0,
           pullRequest: null,
         })),

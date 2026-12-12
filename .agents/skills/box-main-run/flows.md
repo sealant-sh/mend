@@ -3463,25 +3463,29 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   WAL. Give each Claude thread a distinct native id. In one transcript, repeat a user entry and its
   reply, then add a second reply and a Bash result containing a NUL separator. Give that thread a
   specific Claude model ID absent from the catalog and High effort. Give another Claude thread
-  several thousand turns with checklists and command output, about 40 MiB of history.
+  several thousand turns with checklists and command output, about 40 MiB of history. Mark one
+  thread settled, one pinned and another snoozed in T3 Code. Leave one active.
 - **Do:** Run `M import t3 --dry-run`, then repeat with `--yes` twice. Read both sample histories
   with `M history <session> --json`. Start a fresh held session. On a local stack with the T3
   gateway, pair the stock T3 Code client after the import. Open the Claude sample, check the
-  composer and its model picker, then reconnect. Open a few histories one at a time, then the long
-  Claude thread, a short thread and the long one again. Check snapshots with and without compact
-  items. Stop the held session and remove the disposable worktrees as in `handoff.held`.
+  composer and its model picker. Open the settled thread, unsettle it, then repeat the import and
+  reconnect. Open a few histories one at a time, then the long Claude thread, a short thread and the
+  long one again. Check snapshots with and without compact items. Stop the held session and remove
+  the disposable worktrees as in `handoff.held`.
 - **See:** The dry run names both harnesses and one handoff. All 26 histories arrive and wait for
   their first message without using live slots. The held session starts. Antigravity shows the
   completed chat. Claude shows the repeated question and reply once, the new reply and a visible
   `\u0000` in command output. The second import names the same sessions and creates no worktree. In
   T3 Code the waiting conversations appear with their titles, models and saved permissions. The
-  selected history opens on the first attempt and after reconnecting, without a request limit error
-  or a second load of every conversation. The last Claude reply is still the final answer after the
-  command output. The composer keeps the recorded Claude version and High effort. Its model is under
-  Legacy in the picker. A fresh draft still offers the usual default. The remote stays connected
-  through both opens of the long thread. Both snapshot formats show the same timeline, from the
-  first question through checklists and command output to the last reply. The sidebar and the short
-  thread stay usable.
+  settled thread stays out of the inbox until explicitly unsettled, then stays active after
+  reconnecting. The pinned, snoozed and active threads keep their places. The selected history opens
+  on the first attempt and after reconnecting, without a request limit error or a second load of
+  every conversation. The last Claude reply is still the final answer after the command output. The
+  composer keeps the recorded Claude version and High effort. Its model is under Legacy in the
+  picker. A fresh draft still offers the usual default. The remote stays connected through both
+  opens of the long thread. Both snapshot formats show the same timeline, from the first question
+  through checklists and command output to the last reply. The sidebar and the short thread stay
+  usable.
 - **Mode:** `agent`
 - **Areas:** `apps/cli/src/import-t3.ts`, `apps/cli/src/t3-import.ts`,
   `apps/api/src/conversation-import.ts`, `packages/sessions/src/antigravity-import.ts`,

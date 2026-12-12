@@ -56,17 +56,17 @@ const isAfter = (later: string | null, earlier: string | null): boolean =>
 export const lifecycleOf = (
   kept: ThreadLifecycle | undefined,
   thread: {
-    readonly turns: ReadonlyArray<Pick<MendTurn, "createdAt" | "steers">>;
+    readonly turns: ReadonlyArray<Pick<MendTurn, "createdAt" | "steers" | "imported">>;
     readonly steers: ReadonlyArray<Pick<ShownSteer, "outcome" | "requestedAt">>;
     readonly pending: ReadonlyArray<Pick<PendingRun, "state" | "requestedAt">>;
   },
 ): ThreadLifecycle => {
   if (kept === undefined) return NO_LIFECYCLE;
   const asked = latestOf([
-    ...thread.turns.flatMap((turn) => [
-      turn.createdAt,
-      ...(turn.steers ?? []).map((steer) => steer.createdAt),
-    ]),
+    // Import stamps historical turns when it saves them. Only new work can wake a thread.
+    ...thread.turns.flatMap((turn) =>
+      turn.imported ? [] : [turn.createdAt, ...(turn.steers ?? []).map((steer) => steer.createdAt)],
+    ),
     ...thread.steers
       .filter((steer) => steer.outcome.kind !== "returned")
       .map((steer) => steer.requestedAt),

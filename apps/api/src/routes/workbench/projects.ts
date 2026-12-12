@@ -333,6 +333,13 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         );
         const projectSessions = sessionVisibility.sessions;
         const waiting = projectSessions.filter((session) => session.importedConversationWaiting);
+        const threadStates =
+          waiting.length === 0 || viewer === null
+            ? undefined
+            : yield* (yield* ImportedConversationsRepo).threadStatesAmong(
+                viewer.userId,
+                waiting.map((session) => session.id),
+              );
         const histories =
           waiting.length === 0
             ? undefined
@@ -361,9 +368,11 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
           sessions: projectSessions.map(launching),
           hiddenEndedSessions: sessionVisibility.hiddenEndedSessions,
           annotations: annotations.map((row) => {
+            const importedThreadState = threadStates?.get(row.sessionId);
             const importedHistory = histories?.get(row.sessionId);
             return new SessionAnnotation({
               ...row,
+              ...(importedThreadState === undefined ? {} : { importedThreadState }),
               ...(importedHistory === undefined ? {} : { importedHistory }),
               currentAgent: currentAgentProcess(bySession.get(row.sessionId) ?? []),
               liveServices: liveServices.get(row.sessionId) ?? 0,
