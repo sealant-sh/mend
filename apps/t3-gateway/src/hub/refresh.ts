@@ -12,6 +12,7 @@ import type { ConversationReads } from "./conversation-reads.ts";
 import type { HubReadError } from "./errors.ts";
 import type { FollowLive } from "./follow-live.ts";
 import type { HubState } from "./hub-state.ts";
+import type { KeptQueues } from "./kept-queues.ts";
 import type { KeptThreads } from "./kept-threads.ts";
 import { CHAIN_REREADS, CHAIN_REREAD_MS, TURN_SLICES_READ } from "./limits.ts";
 import {
@@ -32,6 +33,7 @@ import type { ThreadSources } from "./thread-sources.ts";
 export const makeRefresh = (
   h: HubBase &
     KeptThreads &
+    KeptQueues &
     HubState &
     ThreadSources &
     Publishing &
@@ -56,6 +58,7 @@ export const makeRefresh = (
     mend,
     projectReadOrder,
     projects,
+    queues,
     publishAll,
     publishThread,
     readActive,
@@ -81,7 +84,25 @@ export const makeRefresh = (
     setups
       .cancel(launched.get(sessionId)?.threadId ?? sessionId)
       .pipe(logFailure("t3 gateway could not cancel a stopped session's setup", { sessionId }));
-  /** Everything again: every project the person sees, and every thread's turns and requests. */
+  /** A stopped import has no live work. Keep its saved history until a client asks for it. */
+  const conversationsToRead = (entry: ProjectEntry, deferred = new Set<string>()) => {
+    for (const session of entry.sessions) {
+      const annotation = entry.annotations.get(session.id);
+      if (
+        session.importedConversationWaiting === true &&
+        session.status === "stopped" &&
+        session.label?.trim() &&
+        annotation?.currentAgent === null &&
+        annotation.importedHistory !== undefined &&
+        !launched.has(session.id) &&
+        !queues.has(session.id) &&
+        !watches.has(session.id)
+      )
+        deferred.add(session.id);
+    }
+    return projectableSessionIds(entry, launched).filter((id) => !deferred.has(id));
+  };
+  /** Everything again: every visible project, and the conversations its list does not cover. */
   const refreshAll: Effect.Effect<void, HubReadError> = Effect.gen(function* () {
     const started = projectReadOrder.begin();
     const listed = yield* asPerson((token) => mend.listProjects(token)).pipe(
@@ -110,7 +131,8 @@ export const makeRefresh = (
       (entry): entry is ProjectEntry =>
         entry !== null && !projectReadOrder.newerThan(entry.project.id, started),
     );
-    const sessionIds = read.flatMap((entry) => projectableSessionIds(entry, launched));
+    const deferred = new Set<string>();
+    const sessionIds = read.flatMap((entry) => conversationsToRead(entry, deferred));
     const [conversationsRead, retiredRead] = yield* Effect.all(
       [readConversations(sessionIds, facts), readRetirements(sessionIds, facts)],
       { concurrency: 2 },
@@ -154,7 +176,10 @@ export const makeRefresh = (
         yield* followEveryLive;
         applyRetirements(kept(retiredRead));
         const previous = new Map(conversations);
-        for (const id of previous.keys()) if (!supersededSessions.has(id)) conversations.delete(id);
+        // A waiting import may have opened during the read. Keep its turns across resyncs.
+        for (const id of previous.keys()) {
+          if (!supersededSessions.has(id) && !deferred.has(id)) conversations.delete(id);
+        }
         for (const [sessionId, conversation] of kept(conversationsRead)) {
           if (conversation !== null) {
             conversations.set(
@@ -203,7 +228,7 @@ export const makeRefresh = (
         { concurrency: 2 },
       );
       const facts = people ?? cells.active;
-      const sessionIds = entry === null ? [] : projectableSessionIds(entry, launched);
+      const sessionIds = entry === null ? [] : conversationsToRead(entry);
       const beforeRead = projects.get(projectId);
       const fresh = sessionIds.filter((sessionId) => {
         if (!conversations.has(sessionId)) return true;
@@ -306,14 +331,17 @@ export const makeRefresh = (
       );
     });
   /** One thread's turns and requests again, and its new items while someone watches it. */
-  const refreshConversation = (sessionId: string): Effect.Effect<void, HubReadError> =>
+  const refreshConversation = (
+    sessionId: string,
+    reason: "refresh" | "open-import" = "refresh",
+  ): Effect.Effect<void, HubReadError> =>
     Effect.gen(function* () {
       // A session that is not a thread yet becomes one through its project's read.
       if (!isKnownThread(sessionId)) return;
       const watch = watches.get(sessionId);
       const [conversation, items] = yield* Effect.all(
         [
-          readConversation(sessionId, cells.active),
+          readConversation(sessionId, cells.active, reason),
           watch === undefined ? Effect.succeed([]) : readItemsAfter(sessionId, watch.cursor),
         ],
         { concurrency: 2 },

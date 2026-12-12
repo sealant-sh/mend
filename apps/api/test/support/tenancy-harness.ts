@@ -1389,6 +1389,18 @@ export const createTenancyWorld = async (
                 }),
               ),
           ),
+        waitingHistoryAmong: (sessionIds) =>
+          Effect.sync(
+            () =>
+              new Map(
+                sessionIds.flatMap((id) => {
+                  const last = [...turns.values()].findLast((turn) => turn.sessionId === id);
+                  return imported.get(id)?.row.deliveredAt === null && last !== undefined
+                    ? [[id, last] as const]
+                    : [];
+                }),
+              ),
+          ),
         files: (sessionId) => Effect.sync(() => imported.get(sessionId)?.bytes ?? []),
         save: (conversation, bytes, landed) =>
           Effect.sync(() => {

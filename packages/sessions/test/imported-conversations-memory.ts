@@ -40,6 +40,8 @@ export const makeImportedConversationsMemory = () => {
               }),
             ),
         ),
+      // This delivery fixture stores the native files only, with zero landed turns.
+      waitingHistoryAmong: () => Effect.succeed(new Map()),
       files: (sessionId) => Effect.sync(() => rows.get(sessionId)?.bytes ?? []),
       save: (conversation, bytes) =>
         Effect.sync(() => {

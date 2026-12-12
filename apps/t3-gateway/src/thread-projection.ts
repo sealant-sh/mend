@@ -554,25 +554,17 @@ const turnItemOfRequest = (request: MendRequest, base: Base): OrchestrationV2Tur
   };
 };
 
-/**
- * By time, then Mend's own order of one turn's steers, then id: one total order, so a tie never
- * leaves the order to the sort.
- */
-const byRecorded = (
-  left: {
-    readonly createdAt: string;
-    readonly id: string;
-    readonly steerOrdinal?: number | undefined;
-  },
-  right: {
-    readonly createdAt: string;
-    readonly id: string;
-    readonly steerOrdinal?: number | undefined;
-  },
-): number =>
+interface Recorded {
+  readonly createdAt: string;
+  readonly id: string;
+  readonly sourceOrder?: number | undefined;
+}
+
+/** At the same timestamp prefer the order Mend recorded, using id as the final tie-breaker. */
+const byRecorded = (left: Recorded, right: Recorded): number =>
   Date.parse(left.createdAt) - Date.parse(right.createdAt) ||
-  (left.steerOrdinal ?? Number.POSITIVE_INFINITY) -
-    (right.steerOrdinal ?? Number.POSITIVE_INFINITY) ||
+  (left.sourceOrder ?? Number.POSITIVE_INFINITY) -
+    (right.sourceOrder ?? Number.POSITIVE_INFINITY) ||
   left.id.localeCompare(right.id);
 
 interface TurnEntries {
@@ -656,7 +648,7 @@ const turnEntries = (
         readonly kind: "steer";
         readonly createdAt: string;
         readonly id: string;
-        readonly steerOrdinal: number | undefined;
+        readonly sourceOrder: number | undefined;
         readonly steer: ShownSteer | undefined;
         readonly receipt: MendTurnSteer | undefined;
       }
@@ -664,6 +656,7 @@ const turnEntries = (
         readonly kind: "item";
         readonly createdAt: string;
         readonly id: string;
+        readonly sourceOrder: number | undefined;
         readonly item: MendItem;
       }
     | {
@@ -685,7 +678,7 @@ const turnEntries = (
       kind: "steer",
       createdAt: receipt?.createdAt ?? steer.requestedAt,
       id: steer.clientSteerId,
-      steerOrdinal: receipt?.ordinal,
+      sourceOrder: receipt?.ordinal,
       steer,
       receipt,
     });
@@ -696,14 +689,24 @@ const turnEntries = (
         kind: "steer",
         createdAt: receipt.createdAt,
         id: receipt.id,
-        steerOrdinal: receipt.ordinal,
+        sourceOrder: receipt.ordinal,
         steer: undefined,
         receipt,
       });
   }
   const entries: Array<Entry> = [
     ...steering,
-    ...items.map((item): Entry => ({ kind: "item", createdAt: item.createdAt, id: item.id, item })),
+    ...items.map(
+      (item): Entry => ({
+        kind: "item",
+        createdAt: item.createdAt,
+        id: item.id,
+        // Imported items share the transaction timestamp. Their sequence is the transcript order.
+        // A live item's sequence changes as it streams, so it cannot order a live turn.
+        sourceOrder: turn.imported ? item.seq : undefined,
+        item,
+      }),
+    ),
     ...requests.map(
       (request): Entry => ({
         kind: "request",

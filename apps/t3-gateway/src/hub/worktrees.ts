@@ -29,6 +29,7 @@ export const makeWorktrees = (
   const {
     deliveredSkillsOf,
     ensureLoaded,
+    ensureThreadLoaded,
     keeper,
     locked,
     mend,
@@ -59,8 +60,8 @@ export const makeWorktrees = (
     });
   const turnDiff: PersonHub["turnDiff"] = (request) =>
     Effect.gen(function* () {
-      yield* ensureLoaded;
       const sessionId = sessionIdOf(request.threadId);
+      yield* ensureThreadLoaded(sessionId);
       const found = yield* locked(
         Effect.sync(() => {
           const source = sourceOf(sessionId);

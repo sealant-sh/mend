@@ -33,7 +33,7 @@ export const makeThreadHistory = (
   const {
     cells,
     conversations,
-    ensureLoaded,
+    ensureThreadLoaded,
     launched,
     locked,
     mend,
@@ -51,8 +51,8 @@ export const makeThreadHistory = (
   } = h;
   const rollback: ThreadCommands["rollback"] = (command) =>
     Effect.gen(function* () {
-      yield* ensureLoaded;
       const id = sessionIdOf(command.threadId);
+      yield* ensureThreadLoaded(id);
       const source = yield* locked(Effect.sync(() => sourceOf(id)));
       if (source === null) return yield* refused("This thread is unavailable.");
       if (command.scopeId !== `scope:${source.threadId}`)
@@ -87,8 +87,8 @@ export const makeThreadHistory = (
     });
   const mergeBack: ThreadCommands["mergeBack"] = (command) =>
     Effect.gen(function* () {
-      yield* ensureLoaded;
       const sourceId = sessionIdOf(command.sourceThreadId);
+      yield* ensureThreadLoaded(sourceId);
       const targetId = sessionIdOf(command.targetThreadId);
       const source = yield* locked(Effect.sync(() => sourceOf(sourceId)));
       if (source === null) return yield* refused("The fork is unavailable.");
@@ -127,7 +127,7 @@ export const makeThreadHistory = (
     });
   const fork: ThreadCommands["fork"] = (command) =>
     Effect.gen(function* () {
-      yield* ensureLoaded;
+      yield* ensureThreadLoaded(sessionIdOf(command.sourceThreadId));
       const targetId = sessionOfThread.get(command.targetThreadId);
       const token = command.session.deviceToken;
       if (targetId !== undefined && launched.get(targetId)?.commandId === command.commandId) {

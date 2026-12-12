@@ -22,6 +22,7 @@ import {
   OrganizationMembersRepo,
   UserGitAccessRepo,
   SessionListsRepo,
+  ImportedConversationsRepo,
   WorktreeChangesRepo,
   WorktreesRepo,
   SessionProcessesRepo,
@@ -331,6 +332,13 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
           query.deadEnds === "include",
         );
         const projectSessions = sessionVisibility.sessions;
+        const waiting = projectSessions.filter((session) => session.importedConversationWaiting);
+        const histories =
+          waiting.length === 0
+            ? undefined
+            : yield* (yield* ImportedConversationsRepo).waitingHistoryAmong(
+                waiting.map((session) => session.id),
+              );
         const worktreeRows = yield* worktrees.listForProject(params.id);
         const annotations = yield* changes.annotationsForProject(params.id);
         // One read for every session's processes; `currentAgent` is derived per session.
@@ -352,14 +360,15 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
           project,
           sessions: projectSessions.map(launching),
           hiddenEndedSessions: sessionVisibility.hiddenEndedSessions,
-          annotations: annotations.map(
-            (row) =>
-              new SessionAnnotation({
-                ...row,
-                currentAgent: currentAgentProcess(bySession.get(row.sessionId) ?? []),
-                liveServices: liveServices.get(row.sessionId) ?? 0,
-              }),
-          ),
+          annotations: annotations.map((row) => {
+            const importedHistory = histories?.get(row.sessionId);
+            return new SessionAnnotation({
+              ...row,
+              ...(importedHistory === undefined ? {} : { importedHistory }),
+              currentAgent: currentAgentProcess(bySession.get(row.sessionId) ?? []),
+              liveServices: liveServices.get(row.sessionId) ?? 0,
+            });
+          }),
           // Embedded so worktree-aware lists never need a second fetch; the
           // key's presence is how clients detect a worktree-aware server.
           worktrees: worktreeRows,

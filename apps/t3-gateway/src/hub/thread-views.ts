@@ -34,7 +34,7 @@ export const makeThreadViews = (
     cells,
     appReferences,
     applyRetirements,
-    ensureLoaded,
+    ensureThreadLoaded,
     followLive,
     hubScope,
     isKnownThread,
@@ -51,7 +51,7 @@ export const makeThreadViews = (
   } = h;
   const threadSnapshot = (threadId: string) =>
     Effect.gen(function* () {
-      yield* ensureLoaded;
+      yield* ensureThreadLoaded(threadId);
       const watched = watches.has(threadId);
       if (!watched && !(yield* locked(Effect.sync(() => isKnownThread(threadId))))) return null;
       if (!appReferences.has(threadId)) yield* readMcpAppRefs(threadId);
@@ -73,7 +73,7 @@ export const makeThreadViews = (
     });
   const subscribeThread = (threadId: string, afterSequence?: number) =>
     Effect.gen(function* () {
-      yield* ensureLoaded;
+      yield* ensureThreadLoaded(threadId);
       if (!(yield* locked(Effect.sync(() => isKnownThread(threadId))))) return null;
       if (!appReferences.has(threadId)) yield* readMcpAppRefs(threadId);
       const watch = yield* Effect.acquireRelease(

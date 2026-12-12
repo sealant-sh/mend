@@ -2,6 +2,7 @@ import {
   ORCHESTRATION_PROTOCOL_HEADER,
   ORCHESTRATION_PROTOCOL_VERSION_TEXT,
   ORCHESTRATION_V2_WS_METHODS,
+  ThreadId,
   WS_METHODS,
   type OrchestrationV2ShellStreamItem,
 } from "@mend/t3-contracts";
@@ -40,6 +41,93 @@ const isKind =
     item.kind === kind;
 
 describe("the shell", () => {
+  it.live("opens a cold sidebar and reads only the selected import, once", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("shop", "shop");
+        const last = workbench.addWaitingImport("shop", "order");
+        workbench.addWaitingImport("shop", "unopened");
+        const { rpc, access, client } = yield* pairAndConnect(mend, "COLD");
+        const headers = {
+          authorization: `Bearer ${access.access_token}`,
+          [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+        } as const;
+        const first = yield* client.orchestration.shellSnapshot({ headers });
+        const row = first.threads.find((thread) => thread.id === "order");
+        assert.strictEqual(first.threads.length, 2);
+        assert.strictEqual(row?.status, "completed");
+        assert.strictEqual(row?.runtimeMode, "approval-required");
+        assert.strictEqual(row?.latestRunId, last.id);
+        assert.strictEqual(row?.itemCount, 2);
+        assert.strictEqual(row?.visibleItemCount, 2);
+        const reads = (id: string) =>
+          workbench.calls.filter((call) => call.path.startsWith(`/api/sessions/${id}/`));
+        assert.deepStrictEqual(
+          reads("order").map((call) => call.path),
+          [],
+        );
+        const threadId = ThreadId.make("order");
+        const [opened, live] = yield* Effect.all(
+          [
+            client.orchestration.threadBoundedSnapshot({
+              headers,
+              params: { threadId },
+              query: {},
+            }),
+            feed(rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({ threadId })),
+          ],
+          { concurrency: 2 },
+        );
+        const snapshot = yield* live.next((item) => item.kind === "snapshot");
+        assert.strictEqual(opened.projection.runs.length, 2);
+        assert.strictEqual(snapshot.projection.runs.length, 2);
+        const second = yield* client.orchestration.shellSnapshot({ headers });
+        assert.deepStrictEqual(
+          second.threads.find((thread) => thread.id === "order"),
+          row,
+        );
+        assert.strictEqual(
+          workbench.calls.filter((call) => call.path === "/api/projects").length,
+          1,
+        );
+        assert.strictEqual(reads("order").filter((call) => call.path.endsWith("/turns")).length, 1);
+        assert.deepStrictEqual(
+          reads("unopened").map((call) => call.path),
+          [],
+        );
+      }),
+    ),
+  );
+
+  it.live("catches up if the first event subscription opens after the sidebar", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        const stream = Promise.withResolvers<void>();
+        workbench.holds.push({
+          method: "GET",
+          path: /^\/api\/events$/,
+          before: true,
+          reached: () => {},
+          until: stream.promise,
+        });
+        workbench.addProject("shop", "shop");
+        const { rpc } = yield* pairAndConnect(mend, "LATE");
+        const shell = yield* feed(rpc[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}));
+        try {
+          yield* shell.next(isKind("snapshot"));
+          workbench.addWaitingImport("shop", "during-gap");
+        } finally {
+          stream.resolve();
+        }
+        const added = yield* shell.next(isKind("thread.updated"));
+        assert.strictEqual(added.thread.id, "during-gap");
+        assert.strictEqual(added.thread.status, "completed");
+      }),
+    ),
+  );
+
   it.live(
     "shows imported threads with their original model and permission mode before any agent runs",
     () =>

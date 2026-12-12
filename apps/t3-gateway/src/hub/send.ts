@@ -37,7 +37,7 @@ export const makeSending = (
     AuthorizedSends,
 ) => {
   const {
-    ensureLoaded,
+    ensureThreadLoaded,
     handledCommands,
     imagesOfIds,
     locked,
@@ -54,7 +54,7 @@ export const makeSending = (
   } = h;
   const send: ThreadCommands["send"] = (command) =>
     Effect.gen(function* () {
-      yield* ensureLoaded;
+      yield* ensureThreadLoaded(command.threadId);
       // Reserved before anything is read, so a copy sent concurrently is one message; released
       // again if this one is refused, so a retry is taken.
       if (handledCommands.has(command.commandId)) return yield* sendAuthorized(command);

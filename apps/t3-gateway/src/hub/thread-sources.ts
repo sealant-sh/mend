@@ -115,7 +115,7 @@ export const makeThreadSources = (
           ];
         }),
     );
-  const threadSources = (): ReadonlyArray<ThreadSource> => {
+  const threadSources = (onlySessionId?: string): ReadonlyArray<ThreadSource> => {
     const capturedApps = new Map(
       Array.from(appReferences.values()).flatMap((read) =>
         read.refs.map((app) => [app.itemId, app] as const),
@@ -125,6 +125,7 @@ export const makeThreadSources = (
     const names = knownNames();
     for (const entry of projects.values()) {
       for (const session of entry.sessions) {
+        if (onlySessionId !== undefined && session.id !== onlySessionId) continue;
         if (removing.has(session.id) || opening.has(session.id)) continue;
         const annotation = entry.annotations.get(session.id);
         const thread = launched.get(session.id);
@@ -133,13 +134,17 @@ export const makeThreadSources = (
         const agent = current ?? launchingAgentOf(session, thread?.options ?? {});
         const conversation = conversations.get(session.id) ?? EMPTY_CONVERSATION;
         const nativeHistory = nativeHistories.get(session.id)?.view ?? null;
+        const byId =
+          nativeHistory?.turns === undefined
+            ? undefined
+            : new Map(conversation.turns.map((turn) => [turn.id, turn]));
         const queue = queues.get(session.id);
         const steers = shownSteersOf(session.id);
         const coherentTurns =
           nativeHistory?.turns === undefined
             ? conversation.turns
             : nativeHistory.turns.map((turn) => ({
-                ...conversation.turns.find((existing) => existing.id === turn.id),
+                ...byId?.get(turn.id),
                 ...Schema.decodeUnknownSync(MendTurn)(
                   Schema.encodeSync(Schema.toCodecJson(CoreAgentTurn))(turn),
                 ),
@@ -267,6 +272,10 @@ export const makeThreadSources = (
           changeId: annotation?.changeId ?? null,
           pullRequests: pullRequestLinks.get(session.id) ?? [],
           turns,
+          importedHistory:
+            conversation === EMPTY_CONVERSATION && turns.length === 0
+              ? annotation?.importedHistory
+              : undefined,
           requests: conversation.requests,
           runIds: ids.runIds,
           messageIds: ids.messageIds,
@@ -348,8 +357,7 @@ export const makeThreadSources = (
       ]),
     };
   };
-  const sourceOf = (sessionId: string): ThreadSource | null =>
-    threadSources().find((source) => source.session.id === sessionId) ?? null;
+  const sourceOf = (sessionId: string): ThreadSource | null => threadSources(sessionId)[0] ?? null;
   /** The project of a thread the person has, or a refusal naming the thread. */
   const projectOfThread = (threadId: string, sessionId: string) =>
     locked(Effect.sync(() => sourceOf(sessionId)?.project.id ?? null)).pipe(

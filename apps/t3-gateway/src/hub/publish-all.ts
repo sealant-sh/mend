@@ -143,7 +143,8 @@ export const makePublishAll = (
       const shell = settleableShellOf(source, now.getTime());
       if (shell === null) continue;
       const work = quietWork.get(sessionId);
-      if (work === undefined || !isCurrent(work, shell)) {
+      // No process has run for a waiting import. Its transcript cannot hold a live task.
+      if (source.importedHistory === undefined && (work === undefined || !isCurrent(work, shell))) {
         unread ||= !quietWorkUnread.has(sessionId);
         continue;
       }
@@ -152,7 +153,7 @@ export const makePublishAll = (
           ...shell,
           pendingBackgroundTasks: [
             ...(shell.pendingBackgroundTasks ?? []),
-            ...backgroundWorkOf(source, Array.from(work.open.values())),
+            ...(work === undefined ? [] : backgroundWorkOf(source, Array.from(work.open.values()))),
           ],
         },
         now.getTime(),
@@ -192,6 +193,7 @@ export const makePublishAll = (
     const due: Array<{ readonly sessionId: string; readonly after: number }> = [];
     const settleable = new Set<string>();
     for (const source of threadSources()) {
+      if (source.importedHistory !== undefined) continue;
       const sessionId = source.session.id;
       const shell = settleableShellOf(source, nowMs);
       if (shell === null) continue;

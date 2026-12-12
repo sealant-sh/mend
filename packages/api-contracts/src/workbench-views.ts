@@ -163,6 +163,16 @@ export class SessionAnnotation extends Schema.Class<SessionAnnotation>("SessionA
    * where that agent's outcome lives.
    */
   currentAgent: Schema.NullOr(SessionProcess),
+  /** Last completed turn of a waiting import when the list can stand alone. No message bodies. */
+  importedHistory: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      ordinal: Schema.Int,
+      createdAt: Timestamp,
+      startedAt: Schema.NullOr(Timestamp),
+      endedAt: Schema.NullOr(Timestamp),
+    }),
+  ),
   /**
    * Services that keep the session's workspace up: a live attempt or an open forward. A stop
    * leaves them running, so a list reads `agent stopped · 3 services keep the workspace up`

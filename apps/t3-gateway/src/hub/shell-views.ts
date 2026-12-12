@@ -50,10 +50,9 @@ export const makeShellViews = (
       pullRequestLink,
       readQuietWork,
       sequencer,
-      sessionIdOf,
       shellChanges,
       shellLog,
-      sourceOf,
+      threadSources,
       imageState,
     } = h;
     const refreshPullRequests = Effect.gen(function* () {
@@ -67,11 +66,15 @@ export const makeShellViews = (
       cells.refreshingPullRequests = true;
       cells.lastPullRequestRefresh = now;
       yield* discoverLandingPullRequests({
-        threads: () =>
-          currentShell().threads.map((thread) => ({
+        threads: () => {
+          const changes = new Map(
+            threadSources().map((source) => [source.threadId, source.changeId]),
+          );
+          return currentShell().threads.map((thread) => ({
             id: thread.id,
-            changeId: sourceOf(sessionIdOf(thread.id))?.changeId ?? null,
-          })),
+            changeId: changes.get(thread.id) ?? null,
+          }));
+        },
         read: (changeId) => asPerson((token) => mend.changeLandings(token, changeId)),
         apply: pullRequestLink,
       }).pipe(

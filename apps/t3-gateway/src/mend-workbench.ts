@@ -78,6 +78,15 @@ export const MendSessionAnnotation = Schema.Struct({
   sessionId: Schema.String,
   changeId: Schema.NullOr(Schema.String),
   currentAgent: Schema.NullOr(MendProcess),
+  importedHistory: Schema.optionalKey(
+    Schema.Struct({
+      id: Schema.String,
+      ordinal: Schema.Int,
+      createdAt: Schema.String,
+      startedAt: Schema.NullOr(Schema.String),
+      endedAt: Schema.NullOr(Schema.String),
+    }),
+  ),
 });
 export type MendSessionAnnotation = typeof MendSessionAnnotation.Type;
 
@@ -117,6 +126,7 @@ export type MendTurnSteer = typeof MendTurnSteer.Type;
 
 /** `AgentTurn` in @mend/domain/workbench, from `GET /api/sessions/:id/turns`. */
 export const MendTurn = Schema.Struct({
+  imported: Schema.optional(Schema.Boolean),
   bornHistoryRevision: Schema.optional(Schema.Number),
   withdrawnHistoryRevision: Schema.optional(Schema.NullOr(Schema.Number)),
   selection: Schema.optionalKey(Schema.NullOr(TurnSelection)),
