@@ -4,6 +4,7 @@ import {
   Project,
   redactNullableUrlCredentials,
   type ProjectVisibility,
+  type Viewer,
 } from "@mend/domain/workbench";
 import { and, asc, eq, isNotNull } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
@@ -44,9 +45,17 @@ const retained = (row: typeof projects.$inferSelect): RetainedProject | null => 
   };
 };
 
+interface MemberProject {
+  readonly project: Project;
+  readonly viewer: Viewer;
+  readonly removed: RetainedProject["state"] | null;
+}
+
 /** The projects adopted into the instance: created, found, listed, renamed, shared or handed over, and the removed ones still retained. */
 export interface ProjectsRepoShape {
-  readonly create: (project: NewProject) => Effect.Effect<Project, ProjectNameTakenError>;
+  readonly create: (
+    project: NewProject,
+  ) => Effect.Effect<Project, ProjectNameTakenError | ProjectMembershipChanged>;
   readonly byId: (id: ProjectId) => Effect.Effect<Project, ProjectNotFoundError>;
   /** Names are unique within an organization, not across the instance. */
   readonly byName: (organizationId: OrganizationId, name: string) => Effect.Effect<Project | null>;
@@ -56,6 +65,11 @@ export interface ProjectsRepoShape {
   readonly listForOrganization: (
     organizationId: OrganizationId,
   ) => Effect.Effect<ReadonlyArray<Project>>;
+  /** All listed projects in the person's organizations, or one by id including removal state. */
+  readonly forMember: (
+    userId: string,
+    id?: ProjectId,
+  ) => Effect.Effect<ReadonlyArray<MemberProject>>;
   readonly removedById: (id: ProjectId) => Effect.Effect<RetainedProject | null>;
   readonly removedForOrganization: (
     id: OrganizationId,
@@ -124,23 +138,51 @@ export class ProjectsRepo extends Context.Service<ProjectsRepo, ProjectsRepoShap
           .pipe(Effect.orDie);
         return rows.length > 0;
       });
-      const create = Effect.fnUntraced(function* (project: NewProject) {
-        const [row] = yield* db
-          .insert(projects)
-          .values({ ...project, originUrl: redactNullableUrlCredentials(project.originUrl) })
-          .returning()
-          .pipe(
-            Effect.catchTag("EffectDrizzleQueryError", (error) =>
-              isUniqueViolation(error)
-                ? Effect.fail(new ProjectNameTakenError({ name: project.name }))
-                : Effect.die(error),
+      /** A clone can take minutes. Recheck the creator under the same lock as publication. */
+      const holdMembership = Effect.fnUntraced(function* (
+        project: Pick<NewProject, "organizationId" | "createdByUserId">,
+      ) {
+        const [member] = yield* db
+          .select()
+          .from(organizationMembers)
+          .where(
+            and(
+              eq(organizationMembers.userId, project.createdByUserId),
+              eq(organizationMembers.organizationId, project.organizationId),
             ),
+          )
+          .for("share");
+        if (member === undefined) return yield* new ProjectMembershipChanged({});
+      });
+      const create = Effect.fnUntraced(function* (project: NewProject) {
+        return yield* sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* holdMembership(project);
+              const [row] = yield* db
+                .insert(projects)
+                .values({ ...project, originUrl: redactNullableUrlCredentials(project.originUrl) })
+                .returning()
+                .pipe(
+                  Effect.catchTag("EffectDrizzleQueryError", (error) =>
+                    isUniqueViolation(error)
+                      ? Effect.fail(new ProjectNameTakenError({ name: project.name }))
+                      : Effect.die(error),
+                  ),
+                );
+              if (row === undefined)
+                return yield* Effect.die(new Error("project insert returned no row"));
+              const created = toProject(row);
+              yield* notifyEvent(sql, { type: "project", projectId: created.id });
+              return created;
+            }),
+          )
+          .pipe(
+            Effect.catchTags({
+              SqlError: Effect.die,
+              EffectDrizzleQueryError: Effect.die,
+            }),
           );
-        if (row === undefined)
-          return yield* Effect.die(new Error("project insert returned no row"));
-        const created = toProject(row);
-        yield* notifyEvent(sql, { type: "project", projectId: created.id });
-        return created;
       });
       const byId = Effect.fnUntraced(function* (id: ProjectId) {
         const [row] = yield* db
@@ -217,17 +259,7 @@ export class ProjectsRepo extends Context.Service<ProjectsRepo, ProjectsRepoShap
             Effect.gen(function* () {
               if (purpose === "scratch")
                 yield* sql`SELECT 1 FROM "user" WHERE id = ${project.createdByUserId} FOR UPDATE`;
-              const [member] = yield* db
-                .select()
-                .from(organizationMembers)
-                .where(
-                  and(
-                    eq(organizationMembers.userId, project.createdByUserId),
-                    eq(organizationMembers.organizationId, project.organizationId),
-                  ),
-                )
-                .for("share");
-              if (member === undefined) return yield* new ProjectMembershipChanged({});
+              yield* holdMembership(project);
               const [row] = yield* db
                 .insert(projects)
                 .values({
@@ -281,6 +313,26 @@ export class ProjectsRepo extends Context.Service<ProjectsRepo, ProjectsRepoShap
           .orderBy(asc(projects.name))
           .pipe(Effect.orDie);
         return rows.map(toProject);
+      });
+      const forMember = Effect.fnUntraced(function* (userId: string, id?: ProjectId) {
+        const rows = yield* db
+          .select({ project: projects, role: organizationMembers.role })
+          .from(projects)
+          .innerJoin(
+            organizationMembers,
+            and(
+              eq(organizationMembers.organizationId, projects.organizationId),
+              eq(organizationMembers.userId, userId),
+            ),
+          )
+          .where(id === undefined ? projectListed : eq(projects.id, id))
+          .orderBy(asc(projects.name), asc(projects.id))
+          .pipe(Effect.orDie);
+        return rows.map(({ project, role }) => ({
+          project: toProject(project),
+          viewer: { userId, organizationId: project.organizationId, role },
+          removed: retained(project)?.state ?? null,
+        }));
       });
       const listForOrganization = Effect.fnUntraced(function* (organizationId: OrganizationId) {
         const rows = yield* db
@@ -368,6 +420,7 @@ export class ProjectsRepo extends Context.Service<ProjectsRepo, ProjectsRepoShap
         byName,
         listAll,
         listForOrganization,
+        forMember,
         removedById,
         removedForOrganization,
         storeClaimed,

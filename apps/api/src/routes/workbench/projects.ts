@@ -57,13 +57,14 @@ import {
 import { Effect, Schema, Clock, Layer } from "effect";
 import { HttpApiBuilder, type HttpApiGroup } from "effect/http-api";
 
-import { ProjectAccess, signInOf } from "../../access.ts";
+import { ProjectAccess } from "../../access.ts";
 import { removeAdoptedCloneUnlessRecorded } from "../../adopted-clone.ts";
 import { importAdoptedProjectSkills } from "../../adoption-skills.ts";
 import { type AdoptionReporter, Adoptions } from "../../adoptions.ts";
 import { GithubIdentity, HOST_GH_RESERVED } from "../../github-identity.ts";
 import { LIVE_STATES } from "../../live-states.ts";
 import { listProjectBranches } from "../../project-branch-reads.ts";
+import { projectDestination } from "../../project-creation.ts";
 import { ProjectCreation } from "../../project-creation.ts";
 import { renameProject } from "../../project-operations.ts";
 import { RemovedProjects, Removal } from "../../removal.ts";
@@ -186,13 +187,9 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
             if (sourceIssue !== null) return yield* new StoreFailure({ message: sourceIssue });
             const source = RepositoryCloneUrl.make(payload.source);
             const organizations = yield* OrganizationMembersRepo;
-            const membership = yield* organizations.activeMembership(signInOf(caller));
-            if (membership === null) {
-              return yield* new StoreFailure({
-                message: "This account belongs to no organization, so it cannot adopt projects.",
-              });
-            }
-            const organizationId = membership.organization.id;
+            const organizationId = yield* projectDestination(caller, organizations).pipe(
+              Effect.mapError(({ message }) => new StoreFailure({ message })),
+            );
             const nameTaken = new StoreFailure({
               message: `A project named "${payload.name}" already exists.`,
             });
@@ -228,7 +225,10 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
                   // Private unless the request says otherwise (docs/adr/0003): only the adopter
                   // sees a new project until they or an owner share it. Every adopt surface offers
                   // the choice.
-                  visibility: payload.visibility ?? "private",
+                  visibility:
+                    caller.projectScope === "account"
+                      ? "private"
+                      : (payload.visibility ?? "private"),
                   createdByUserId: caller.user.id,
                   name: payload.name,
                   originUrl: source,
@@ -238,7 +238,17 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
                   gitAuthMode: mode,
                   workspaceImage,
                 })
-                .pipe(Effect.catchTag("ProjectNameTakenError", () => Effect.fail(nameTaken)));
+                .pipe(
+                  Effect.catchTags({
+                    ProjectNameTakenError: () => Effect.fail(nameTaken),
+                    ProjectMembershipChanged: () =>
+                      Effect.fail(
+                        new StoreFailure({
+                          message: "You left this organization while the repository was cloning.",
+                        }),
+                      ),
+                  }),
+                );
             }).pipe(removeAdoptedCloneUnlessRecorded(adopted.storePath));
             yield* importAdoptedProjectSkills({
               projectId: created.id,
@@ -305,7 +315,7 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         const changes = yield* WorktreeChangesRepo;
         const worktrees = yield* WorktreesRepo;
         const project = yield* access.project(params.id);
-        const viewer = yield* access.viewer();
+        const viewer = yield* access.viewer(project.id);
         // A settled session with no transcript cannot be resumed or switched to another mode: hidden
         // by default, listed only on request (`mend sessions --all`). Its worktree still lists.
         // With per-person homes possible, each session with the people live in its executor and
@@ -392,7 +402,7 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         // Removal deletes everyone's worktrees, so it is narrower than managing the project.
         const access = yield* ProjectAccess;
         const project = yield* access.manageProject(params.id);
-        const viewer = yield* access.viewer();
+        const viewer = yield* access.viewer(project.id);
         if (viewer === null || !canRemoveProject(project, viewer)) {
           return yield* new NotFound({ id: params.id });
         }

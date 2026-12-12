@@ -6168,4 +6168,14 @@ export const migrations = {
       ON fenced_node_preservations (node_id, status)
       WHERE status = 'pending_fence'`;
   }),
+  "0248_t3_account_projects": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE IF NOT EXISTS t3_project_defaults (
+      user_id text PRIMARY KEY,
+      organization_id text NOT NULL,
+      CONSTRAINT t3_project_defaults_member_fkey FOREIGN KEY (organization_id, user_id)
+        REFERENCES organization_members(organization_id, user_id) ON DELETE CASCADE
+    )`;
+    yield* sql`ALTER TABLE upgrade_tickets ADD COLUMN IF NOT EXISTS project_organization_id text`;
+  }),
 };

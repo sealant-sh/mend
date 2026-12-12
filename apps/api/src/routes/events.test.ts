@@ -5,7 +5,7 @@ import { Deferred, Effect, Exit, PubSub, Queue, Scope, Stream } from "effect";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 
 import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-api.ts";
-import { ids } from "../../test/support/tenancy-harness.ts";
+import { ids, phoneBearerOf } from "../../test/support/tenancy-harness.ts";
 import { admits, audienceOf, type EventView } from "./events.ts";
 
 const event = (value: MendPointer) => ({ value, payload: JSON.stringify(value) });
@@ -212,6 +212,27 @@ describe("GET /api/events over the two-organization world", () => {
 
   const sharedA = ids("shared-a");
   const privateAlice = ids("private-alice");
+
+  it("delivers both organizations to a paired device and withholds private projects", async () => {
+    const device = await api.events(null, {
+      headers: {
+        authorization: `Bearer ${phoneBearerOf("erin")}`,
+        "x-mend-project-scope": "account",
+      },
+    });
+    const sharedB = ids("shared-b");
+    for (const row of [sharedA, sharedB]) {
+      await api.notify({ type: "session", sessionId: row.session, projectId: row.project });
+      expect(await device.next()).toContain(row.session);
+    }
+    await api.notify({
+      type: "session",
+      sessionId: privateAlice.session,
+      projectId: privateAlice.project,
+    });
+    expect(await device.next()).toBeNull();
+    await device.close();
+  });
 
   it("delivers a teammate's shared-project events and withholds everything else", async () => {
     const carol = await api.events("carol");

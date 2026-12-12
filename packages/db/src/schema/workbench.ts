@@ -412,6 +412,22 @@ export const organizationMembers = pgTable(
   ],
 );
 
+/** An account choice, independent of the organization active in each sign-in. */
+export const t3ProjectDefaults = pgTable(
+  "t3_project_defaults",
+  {
+    userId: text().primaryKey(),
+    organizationId: text().$type<OrganizationId>().notNull(),
+  },
+  (table) => [
+    foreignKey({
+      name: "t3_project_defaults_member_fkey",
+      columns: [table.organizationId, table.userId],
+      foreignColumns: [organizationMembers.organizationId, organizationMembers.userId],
+    }).onDelete("cascade"),
+  ],
+);
+
 export const credentialOrganizations = pgTable(
   "credential_organizations",
   {
@@ -1728,6 +1744,7 @@ export const upgradeTickets = pgTable(
     target: text().notNull(),
     scope: text().notNull(),
     credential: text(),
+    projectOrganizationId: text().$type<OrganizationId>(),
     expiresAt: timestamp({ mode: "date", withTimezone: true }).notNull(),
     createdAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
   },

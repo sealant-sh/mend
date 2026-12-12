@@ -378,7 +378,7 @@ export const WorktreesHandlers = HttpApiBuilder.group(MendApi, "worktrees", (han
         yield* (yield* ProjectAccess).project(params.id);
         const rows = yield* worktrees.listForProject(params.id);
         const projectSessions = yield* sessions.listForProject(params.id);
-        const viewer = yield* (yield* ProjectAccess).viewer();
+        const viewer = yield* (yield* ProjectAccess).viewer(params.id);
         const annotations = yield* changes.annotationsForProject(params.id);
         const processRows = yield* processes.listForSessions(
           projectSessions.map((session) => session.id),

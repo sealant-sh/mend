@@ -854,6 +854,10 @@ export const createTenancyWorld = async (
               // One sign-in per account, so a test can strike it (`session:<account>`), and
               // another a test asks for (`otherSignInOf`).
               credential,
+              ...(credential.startsWith("device:") &&
+              headers.get("x-mend-project-scope") === "account"
+                ? { projectScope: "account" as const }
+                : {}),
             })
           : Option.none(),
       );
@@ -905,6 +909,7 @@ export const createTenancyWorld = async (
       "organizations",
       {
         memberships: (userId) => Effect.sync(() => membershipsOf(userId)),
+        t3Destination: () => Effect.succeed(null),
         membershipIn: (organizationId, userId) =>
           Effect.sync(() => membershipIn(organizationId, userId)),
         activeMembership: (signIn) => Effect.sync(() => activeMembership(signIn)),
@@ -1038,6 +1043,25 @@ export const createTenancyWorld = async (
             retainedProjects.has(id)
               ? Effect.fail(new ProjectNotFoundError({ projectId: id }))
               : found(projects, id, () => new ProjectNotFoundError({ projectId: id })),
+          ),
+        forMember: (userId, id) =>
+          Effect.sync(() =>
+            [...projects.values()].flatMap((project) => {
+              const member = membershipIn(project.organizationId, userId);
+              if (
+                member === null ||
+                (id !== undefined && project.id !== id) ||
+                retainedProjects.has(project.id)
+              )
+                return [];
+              return [
+                {
+                  project,
+                  viewer: { userId, organizationId: project.organizationId, role: member.role },
+                  removed: null,
+                },
+              ];
+            }),
           ),
         listForOrganization: (organizationId) =>
           Effect.succeed(

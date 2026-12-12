@@ -174,7 +174,7 @@ export const discardUnsavedHandler = HttpApiBuilder.handler(
           ),
         );
       yield* recordControl(params.id, "discard-unsaved-stop", before.sealantWorkspaceId);
-      const viewer = yield* (yield* ProjectAccess).viewer();
+      const viewer = yield* (yield* ProjectAccess).viewer(before.projectId);
       // Nothing to audit when the save under way finished first: nothing was discarded.
       if (viewer !== null && discarded.discardedAt !== null) {
         yield* (yield* AuditEventsRepo).record({

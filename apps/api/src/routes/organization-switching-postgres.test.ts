@@ -386,6 +386,13 @@ describe.skipIf(postgres.skip)("organizations in PostgreSQL", () => {
             expect([switched.status, field(switched.body, "role")]).toEqual([200, "member"]);
             expect(yield* activeOf("erin-web")).toBe(B);
             expect(yield* activeOf("erin-cli")).toBe(A);
+            const destination = "/api/account/organizations/t3-default";
+            expect(
+              (yield* call("erin-web", "PUT", destination, { organizationId: "gone" })).status,
+            ).toBe(404);
+            expect(
+              (yield* call("erin-web", "PUT", destination, { organizationId: A })).status,
+            ).toBe(204);
             const listed = yield* call("erin-web", "GET", "/api/account/organizations");
             expect(
               Array.isArray(listed.body)
@@ -393,11 +400,12 @@ describe.skipIf(postgres.skip)("organizations in PostgreSQL", () => {
                     field(row, "organization", "name"),
                     field(row, "role"),
                     field(row, "active"),
+                    field(row, "t3Default"),
                   ])
                 : listed.body,
             ).toEqual([
-              ["Acme", "owner", false],
-              ["Beta", "member", true],
+              ["Acme", "owner", false, true],
+              ["Beta", "member", true, false],
             ]);
             expect((yield* call("erin-web", "GET", "/api/organization/audit")).status).toBe(404);
             expect((yield* call("erin-cli", "GET", "/api/organization/audit")).status).toBe(200);
@@ -529,6 +537,11 @@ describe.skipIf(postgres.skip)("organizations in PostgreSQL", () => {
           const removed = yield* call("alice", "DELETE", "/api/organization/members/erin");
           expect(removed.status).toBe(200);
           expect(yield* membershipsOf("erin")).toEqual(["org-b:member"]);
+          expect(
+            yield* query(
+              (sql) => sql`SELECT user_id FROM t3_project_defaults WHERE user_id = 'erin'`,
+            ),
+          ).toEqual([]);
           expect(yield* activeOf("erin-cli")).toBe(B);
           expect(yield* activeOf("erin-web")).toBe(B);
           expect(effects.toSorted()).toEqual(["closeIn:erin:org-a", "windDown:erin:org-a"]);

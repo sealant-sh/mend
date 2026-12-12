@@ -1,6 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
 
 import type { UpgradeTicketTarget as ClientUpgradeTicketTarget } from "@mend/api-contracts";
+import type { OrganizationId } from "@mend/domain";
 import { and, eq, gt, lt, sql } from "drizzle-orm";
 import { Clock, DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
@@ -78,6 +79,7 @@ export const isTicketCredential = (value: string | null | undefined): value is T
 export interface SpentUpgradeTicket {
   readonly userId: string;
   readonly credential: TicketCredential | null;
+  readonly projectOrganizationId?: OrganizationId;
   readonly expiresAt: Date;
 }
 
@@ -88,6 +90,7 @@ type UpgradeTicketMintInput = {
   readonly scope: string;
   /** Null only for a credential with no row, such as the dev token. */
   readonly credential: TicketCredential | null;
+  readonly projectOrganizationId?: OrganizationId;
   /** Evaluation time; omitted uses the implementation's clock. */
   readonly now?: Date;
 } & (
@@ -151,6 +154,9 @@ export class UpgradeTicketsRepo extends Context.Service<
             target: input.target,
             scope: input.scope,
             credential: input.credential,
+            ...(input.projectOrganizationId === undefined
+              ? {}
+              : { projectOrganizationId: input.projectOrganizationId }),
             expiresAt,
             createdAt: now,
           });
@@ -181,6 +187,7 @@ export class UpgradeTicketsRepo extends Context.Service<
         const answer = {
           userId: upgradeTickets.userId,
           credential: upgradeTickets.credential,
+          projectOrganizationId: upgradeTickets.projectOrganizationId,
           expiresAt: upgradeTickets.expiresAt,
         };
         const rows =
@@ -192,6 +199,9 @@ export class UpgradeTicketsRepo extends Context.Service<
         return {
           userId: row.userId,
           credential: isTicketCredential(row.credential) ? row.credential : null,
+          ...(row.projectOrganizationId === null
+            ? {}
+            : { projectOrganizationId: row.projectOrganizationId }),
           expiresAt: row.expiresAt,
         };
       });
@@ -241,6 +251,7 @@ export const makeUpgradeTicketsMemory = (
       readonly target: UpgradeTicketTarget;
       readonly scope: string;
       readonly credential: TicketCredential | null;
+      readonly projectOrganizationId?: OrganizationId;
       readonly expiresAt: number;
     }
   >();
@@ -260,6 +271,9 @@ export const makeUpgradeTicketsMemory = (
             target: input.target,
             scope: input.scope,
             credential: input.credential,
+            ...(input.projectOrganizationId === undefined
+              ? {}
+              : { projectOrganizationId: input.projectOrganizationId }),
             expiresAt,
           });
           return { ticket, expiresAt: new Date(expiresAt) };
@@ -282,6 +296,9 @@ export const makeUpgradeTicketsMemory = (
         return {
           userId: row.userId,
           credential: row.credential,
+          ...(row.projectOrganizationId === undefined
+            ? {}
+            : { projectOrganizationId: row.projectOrganizationId }),
           expiresAt: new Date(row.expiresAt),
         };
       }),

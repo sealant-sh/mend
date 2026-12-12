@@ -323,11 +323,13 @@ const call = Effect.fn(function* (
   route: string,
   body?: unknown,
   scheme = "Bearer",
+  accountProjects = false,
 ) {
   const context = yield* Effect.context<Services>();
   const current = web;
   if (current === undefined) return yield* Effect.die("the API is built with the seeded world");
   const headers = new Headers({ "content-type": "application/json" });
+  if (accountProjects) headers.set("x-mend-project-scope", "account");
   if (bearer !== null) headers.set("authorization", `${scheme} ${bearer}`);
   const response = yield* Effect.promise(() =>
     current.handler(
@@ -387,8 +389,8 @@ const listedIds = Effect.fn(function* (bearer: string, route: "/me/access-keys" 
   expect(answer.status, JSON.stringify(answer.body)).toBe(200);
   return Schema.decodeUnknownSync(Listed)(answer.body).map((row) => row.id);
 });
-const visibleProjects = Effect.fn(function* (bearer: string) {
-  const answer = yield* call(bearer, "GET", "/projects");
+const visibleProjects = Effect.fn(function* (bearer: string, accountProjects = false) {
+  const answer = yield* call(bearer, "GET", "/projects", undefined, "Bearer", accountProjects);
   if (answer.status !== 200) return answer.status;
   return Schema.decodeUnknownSync(WireProjects)(answer.body)
     .map((project) => project.id)
@@ -1039,10 +1041,30 @@ describe.skipIf(postgres.skip)("access keys through real Auth and PostgreSQL", (
                 minted.body,
               ).token;
               expect(yield* activeOf(device)).toBe(acme);
+              const home = yield* visibleProjects(device);
+              if (!Array.isArray(home)) return yield* Effect.die("the paired device was refused");
+              expect(home).toContain(project("a-shared"));
+              expect(home).not.toContain(project("a-private-ben"));
+              expect(home).not.toContain(project("b-shared"));
+              expect(yield* visibleProjects(device, true)).toEqual([...home, project("b-shared")]);
+              for (const token of [fay.bearer, inA.secret]) {
+                expect(yield* visibleProjects(token, true)).toEqual(home);
+              }
+              expect(yield* visibleProjects(device)).toEqual(home);
+              const inOtherOrg = yield* call(
+                device,
+                "GET",
+                `/projects/${project("b-shared")}`,
+                undefined,
+                "Bearer",
+                true,
+              );
+              expect(inOtherOrg.status).toBe(200);
 
               expect(
                 (yield* call(ana.bearer, "DELETE", `/organization/members/${fay.id}`)).status,
               ).toBe(200);
+              expect(yield* visibleProjects(device, true)).toEqual([project("b-shared")]);
               const revokedAt = (id: string) =>
                 sql(
                   (client) =>

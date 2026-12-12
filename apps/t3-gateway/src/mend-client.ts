@@ -453,7 +453,11 @@ export const makeMendHttp: Effect.Effect<
   GatewayConfig | HttpClient.HttpClient
 > = Effect.gen(function* () {
   const config = yield* GatewayConfig;
-  const http = yield* HttpClient.HttpClient;
+  // Pairings for one account share a hub. Every device must read the same projects,
+  // independently of the organization pinned to a web or CLI sign-in.
+  const http = (yield* HttpClient.HttpClient).pipe(
+    HttpClient.mapRequest(HttpClientRequest.setHeader("x-mend-project-scope", "account")),
+  );
   const url = (path: string) => new URL(path, config.mendUrl);
   const send = (operation: string, request: HttpClientRequest.HttpClientRequest) =>
     http.execute(request).pipe(

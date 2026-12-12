@@ -184,6 +184,7 @@ export const SERVED_METHODS: ReadonlySet<WsRpcMethod> = new Set<WsRpcMethod>([
   WS_METHODS.serverDiscoverSourceControl,
   WS_METHODS.sourceControlLookupRepository,
   WS_METHODS.sourceControlCloneRepository,
+  WS_METHODS.projectCloneStart,
   WS_METHODS.gitRunStackedAction,
   WS_METHODS.subscribeWorktreeSetup,
   WS_METHODS.worktreeSetupCancel,
@@ -1210,12 +1211,8 @@ const gatewayRpcHandlers = (
     [WS_METHODS.sourceControlCloneRepository]: projects.clone,
     [WS_METHODS.sourceControlPublishRepository]: () =>
       refuse(WS_METHODS.sourceControlPublishRepository),
-    [WS_METHODS.projectCloneStart]: () =>
-      Effect.fail(
-        new OrchestrationDispatchCommandError({
-          message: notOfferedText(WS_METHODS.projectCloneStart),
-        }),
-      ),
+    // Mend publishes the project once its store is ready. Return its canonical id and path.
+    [WS_METHODS.projectCloneStart]: projects.clone,
     [WS_METHODS.projectCloneCancel]: () => refuse(WS_METHODS.projectCloneCancel),
     [WS_METHODS.projectCloneRetry]: () => refuse(WS_METHODS.projectCloneRetry),
     [WS_METHODS.subscribeProjectClones]: () => Stream.never,

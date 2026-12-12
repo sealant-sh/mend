@@ -28,12 +28,14 @@ export const ProjectLinksHandlers = HttpApiBuilder.group(MendApi, "projectLinks"
         const worktrees = yield* WorktreesRepo;
         const sessionCreateActions = yield* SessionCreateActions;
         const access = yield* ProjectAccess;
-        yield* access.manageProject(params.id);
+        const parent = yield* access.manageProject(params.id);
         if (payload.linkedProjectId === params.id) {
           return yield* new StoreFailure({ message: "A project cannot link itself." });
         }
         // Same organization, and visible to the caller: a private target only to its creator.
         const linked = yield* access.project(payload.linkedProjectId);
+        if (linked.organizationId !== parent.organizationId)
+          return yield* new NotFound({ id: payload.linkedProjectId });
         if (!STORE_NAME.test(payload.name)) {
           return yield* new StoreFailure({
             message: `"${payload.name}" is not a usable link name (lowercase letters, digits, ".", "_", "-").`,
@@ -46,7 +48,7 @@ export const ProjectLinksHandlers = HttpApiBuilder.group(MendApi, "projectLinks"
         );
         if (clash !== undefined && !clash.targetListed) {
           const removed = yield* (yield* ProjectsRepo).removedById(clash.link.linkedProjectId);
-          const viewer = yield* access.viewer();
+          const viewer = yield* access.viewer(params.id);
           const target =
             removed !== null && viewer !== null && canSeeProject(removed.project, viewer)
               ? `the removed project ${removed.project.name}`

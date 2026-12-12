@@ -3,7 +3,7 @@ import { Effect } from "effect";
 import { afterEach, describe, expect, it } from "vitest";
 
 import { createTenancyApi, type TenancyApi } from "../../test/support/tenancy-api.ts";
-import { ids } from "../../test/support/tenancy-harness.ts";
+import { ids, phoneBearerOf } from "../../test/support/tenancy-harness.ts";
 
 /**
  * Upgrade tickets through the real routes (docs/adr/0004, "Upgrade tickets"; MEND-08). The raw
@@ -63,6 +63,29 @@ describe("an upgrade ticket", () => {
     const replay = await tty(api, sharedA.session, ticket);
     expect(replay.status).toBe(401);
     expect(api.world.calls).toEqual([]);
+  });
+
+  it("binds a paired terminal to its process’s organization across the ticket exchange", async () => {
+    api = await createTenancyApi();
+    const process = ids("shared-b").process;
+    const response = await api.request(
+      null,
+      "POST",
+      "/api/upgrade-tickets",
+      { target: "tty", process },
+      {
+        authorization: `Bearer ${phoneBearerOf("erin")}`,
+        "x-mend-project-scope": "account",
+      },
+    );
+    expect(response.status).toBe(200);
+    const ticket = ticketOf(await response.json());
+    const opened = await api.rawRequest(
+      null,
+      `/api/tty?process=${process}&ticket=${encodeURIComponent(ticket)}`,
+    );
+    // Erin can see the project in B but cannot steer Bob's unshared terminal.
+    expect(opened.status).toBe(403);
   });
 
   it("is refused for another session, and that guess does not spend it", async () => {

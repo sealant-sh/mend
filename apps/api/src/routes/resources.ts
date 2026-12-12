@@ -27,7 +27,7 @@ import { ProjectAccess } from "../access.ts";
 const visible = Effect.fnUntraced(function* (id: ProjectId) {
   const access = yield* ProjectAccess;
   const project = yield* access.project(id);
-  const viewer = yield* access.viewer();
+  const viewer = yield* access.viewer(id);
   if (viewer === null) return yield* new NotFound({ id });
   return { project, viewer };
 });

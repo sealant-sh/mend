@@ -107,7 +107,7 @@ export const ProcessLogStreamRoutes = HttpRouter.use((router) =>
         );
         if (overBudget !== null) return overBudget;
 
-        const viewer = yield* access.viewerOf(signIn);
+        const viewer = yield* access.viewerOf(signIn, session.projectId);
         // Removing the account ends the stream; the client's reconnect is then refused.
         const revoked = yield* Deferred.make<void>();
         const origin = yield* currentOrigin;

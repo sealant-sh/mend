@@ -19,6 +19,11 @@ export const organizationsRouter = router({
     .mutation(({ ctx, input: payload }) =>
       run(ctx, (api) => api.accountOrganizations.create({ payload })),
     ),
+  setT3Destination: procedure
+    .input(input(Schema.Struct({ organizationId: OrganizationId })))
+    .mutation(({ ctx, input: payload }) =>
+      run(ctx, (api) => api.accountOrganizations.setT3Destination({ payload })),
+    ),
   switch: procedure
     .input(input(SwitchOrganizationRequest))
     .mutation(({ ctx, input: payload }) =>

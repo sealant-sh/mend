@@ -159,6 +159,37 @@ describe("one account in two organizations", () => {
     expect(idsIn(await read("/api/projects", CLI))).toEqual([sharedA.project]);
   });
 
+  it("a device can open both organizations without carrying its owner role across them", async () => {
+    const scope = { "x-mend-project-scope": "account" };
+    const device = { ...CLI, ...scope };
+    expect(idsIn(await read("/api/projects", device)).toSorted()).toEqual([
+      sharedA.project,
+      sharedB.project,
+    ]);
+    const sessions = idsIn(await read("/api/sessions", device));
+    expect(sessions).toContain(sharedA.session);
+    expect(sessions).toContain(sharedB.session);
+    expect(sessions).not.toContain(ids("private-alice").session);
+    const hidden = await call(
+      "erin",
+      "GET",
+      `/api/sessions/${ids("private-carol").session}`,
+      undefined,
+      device,
+    );
+    expect(hidden.status).toBe(404);
+    const refused = await call(
+      "erin",
+      "PUT",
+      `/api/projects/${sharedB.project}/visibility`,
+      { visibility: "private" },
+      device,
+    );
+    expect(refused.status).toBe(404);
+    expect(idsIn(await read("/api/projects", scope))).toEqual([sharedA.project]);
+    expect(idsIn(await read("/api/projects", CLI))).toEqual([sharedA.project]);
+  });
+
   describe("after the web sign-in switches to B", () => {
     beforeAll(async () => {
       const switched = await switchTo(B);

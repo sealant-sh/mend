@@ -203,6 +203,7 @@ export const projectFor = (storePath: string, baseSha: string) =>
 export const projectsFor = (project: Project): Layer.Layer<ProjectsRepo> =>
   Layer.mergeAll(
     Layer.succeed(ProjectsRepo, {
+      forMember: () => Effect.die("not in test"),
       removedById: () => Effect.succeed(null),
       removedForOrganization: () => Effect.succeed([]),
       storeClaimed: () => Effect.succeed(true),

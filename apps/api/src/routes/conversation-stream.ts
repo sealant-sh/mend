@@ -78,11 +78,11 @@ export const ConversationStreamRoutes = HttpRouter.use((router) =>
         if (id === undefined) return HttpServerResponse.empty({ status: 404 });
         const sessionId = SessionId.make(id);
         // Only a refusal reads as not seeing it: storage that fails is a defect, never `None`.
-        const sees = access
-          .sessionAs(signIn, sessionId)
-          .pipe(Effect.option, Effect.map(Option.isSome));
-        if (!(yield* sees)) return HttpServerResponse.empty({ status: 404 });
-        const stillSees = untraced(sees).pipe(
+        const read = access.sessionAs(signIn, sessionId).pipe(Effect.option);
+        const session = yield* read;
+        if (Option.isNone(session)) return HttpServerResponse.empty({ status: 404 });
+        const stillSees = untraced(read).pipe(
+          Effect.map(Option.isSome),
           Effect.catchCause((cause) =>
             !Cause.hasInterruptsOnly(cause) && isTransientStorageFailure(cause)
               ? Effect.logWarning(
@@ -101,7 +101,7 @@ export const ConversationStreamRoutes = HttpRouter.use((router) =>
 
         const url = new URL(request.url, "http://mend.local");
         const after = resumeFrom(request.headers["last-event-id"], url.searchParams.get("after"));
-        const viewer = yield* access.viewerOf(signIn);
+        const viewer = yield* access.viewerOf(signIn, session.value.projectId);
         // Removing the account ends the stream; the client's reconnect is then refused.
         const revoked = yield* Deferred.make<void>();
         const origin = yield* currentOrigin;

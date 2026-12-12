@@ -8,11 +8,12 @@ import {
   SourceControlProviderKind,
   SourceControlRepositoryError,
   type Project,
+  ProjectId,
+  type ProjectCloneStartResult,
   type AuthEnvironmentScope,
   type SourceControlDiscoveryResult,
   type ProjectMutation,
   type SourceControlCloneRepositoryInput,
-  type SourceControlCloneRepositoryResult,
   type SourceControlRepositoryLookupInput,
   type SourceControlRepositoryInfo,
 } from "@mend/t3-contracts";
@@ -39,7 +40,7 @@ export interface ProjectOperations {
   readonly clone: (
     input: SourceControlCloneRepositoryInput,
   ) => Effect.Effect<
-    SourceControlCloneRepositoryResult,
+    ProjectCloneStartResult,
     SourceControlRepositoryError | EnvironmentAuthorizationError
   >;
   readonly mutate: (
@@ -120,7 +121,12 @@ export const makeProjectOperations = (
       const project = yield* hub
         .createProject(session, { kind: "adopt", name, source: remoteUrl })
         .pipe(Effect.mapError((error) => failed("cloneRepository", error.message)));
-      return { cwd: projectWorkspaceRootOf(project, session.mendUser.id), remoteUrl, repository };
+      return {
+        projectId: ProjectId.make(project.id),
+        cwd: projectWorkspaceRootOf(project, session.mendUser.id),
+        remoteUrl,
+        repository,
+      };
     });
   const discovery: ProjectOperations["discovery"] = () =>
     Effect.gen(function* () {

@@ -1,5 +1,6 @@
 import { Button } from "@mend/ui/components/ui/button";
 import { Input } from "@mend/ui/components/ui/input";
+import { NativeSelect, NativeSelectOption } from "@mend/ui/components/ui/native-select";
 import { Spinner } from "@mend/ui/components/ui/spinner";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
@@ -65,10 +66,70 @@ export function ProfilePage() {
         />
         <PasswordRow />
       </SettingSection>
+      <T3Destination />
       <SettingSection title="Sign out">
         <SignOutRow />
       </SettingSection>
     </SettingsPage>
+  );
+}
+
+function T3Destination() {
+  const trpc = useTRPC();
+  const client = useQueryClient();
+  const organizations = useSuspenseQuery(trpc.organizations.list.queryOptions()).data;
+  const save = useMutation(
+    trpc.organizations.setT3Destination.mutationOptions({
+      onSettled: () => client.invalidateQueries(trpc.organizations.list.queryFilter()),
+    }),
+  );
+  if (organizations.length < 2) return null;
+  const saved = organizations.find((entry) => entry.t3Default)?.organization.id;
+  const selected = save.isPending ? save.variables.organizationId : saved;
+  return (
+    <SettingSection title="T3 Code">
+      <SettingRow
+        layout="stack"
+        label="Default organization"
+        labelFor="t3-destination"
+        description="Projects you create or clone in T3 Code start here, including scratch projects. They’re private to you."
+        note={
+          save.isError ? (
+            <span role="alert" className="text-destructive">
+              Mend couldn’t save that organization. Choose again.
+            </span>
+          ) : save.isPending ? (
+            <span role="status" className="text-muted-foreground">
+              Saving…
+            </span>
+          ) : null
+        }
+        control={
+          <NativeSelect
+            id="t3-destination"
+            size="field"
+            className="w-80 max-lg:w-full"
+            value={selected ?? ""}
+            disabled={save.isPending}
+            onChange={(event) => {
+              const next = organizations.find(
+                ({ organization }) => organization.id === event.target.value,
+              );
+              if (next !== undefined) save.mutate({ organizationId: next.organization.id });
+            }}
+          >
+            <NativeSelectOption value="" disabled>
+              Choose an organization…
+            </NativeSelectOption>
+            {organizations.map(({ organization }) => (
+              <NativeSelectOption key={organization.id} value={organization.id}>
+                {organization.name}
+              </NativeSelectOption>
+            ))}
+          </NativeSelect>
+        }
+      />
+    </SettingSection>
   );
 }
 

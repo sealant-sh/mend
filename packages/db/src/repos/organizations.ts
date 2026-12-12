@@ -77,6 +77,8 @@ export interface OrganizationMembership {
 
 /** An access key (`key:<id>`) acts in its key row's organization, never a pin (docs/adr/0023). */
 export interface SignIn {
+  /** A paired device requesting projects across its account’s memberships. */
+  readonly projectScope?: "account";
   readonly userId: string;
   readonly credential: TicketCredential | null;
 }

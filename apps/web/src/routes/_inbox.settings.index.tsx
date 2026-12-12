@@ -14,7 +14,10 @@ import { oldAnchorPath } from "#/lib/settings-pages";
 export const Route = createFileRoute("/_inbox/settings/")({
   // The roster names the account; the layout's loader already asked for it.
   loader: ({ context: { queryClient, trpc } }) =>
-    queryClient.ensureQueryData(trpc.organization.members.queryOptions()),
+    Promise.all([
+      queryClient.ensureQueryData(trpc.organization.members.queryOptions()),
+      queryClient.ensureQueryData(trpc.organizations.list.queryOptions()),
+    ]),
   component: SettingsHome,
 });
 
