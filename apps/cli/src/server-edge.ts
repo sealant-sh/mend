@@ -12,6 +12,7 @@ import {
   type ServerRemoteEndpoints,
 } from "./server-remote-endpoints.ts";
 import { storeFileGroup } from "./server-store.ts";
+import { TAILSCALE_FILE } from "./server-tailscale.ts";
 import { type ServerTelemetry, TELEMETRY_COMPOSE_FILE } from "./server-telemetry.ts";
 import {
   type ServerWorkspaceImages,
@@ -120,6 +121,7 @@ export interface ServerPosture {
   readonly t3GatewayOrigin?: string;
   /** Existing HTTPS proxy. Does not change the published port or configure Caddy. */
   readonly t3GatewayUrl?: string;
+  readonly tailscaleName?: string;
   readonly preview?: ServerPreview;
 }
 
@@ -521,6 +523,7 @@ export const composeOverlays = (
   ...(posture.telemetry === undefined ? [] : [TELEMETRY_COMPOSE_FILE]),
   ...(namesHostVm(posture) ? [HOST_VM_COMPOSE_FILE] : []),
   ...(posture.t3GatewayPort === undefined ? [] : [T3_GATEWAY_COMPOSE_FILE]),
+  ...(posture.tailscaleName === undefined ? [] : [TAILSCALE_FILE]),
   ...(posture.preview === undefined ? [] : [PREVIEW_COMPOSE_FILE]),
   ...(posture.remoteEndpoints === undefined ? [] : [REMOTE_ENDPOINTS_COMPOSE_FILE]),
   ...(posture.boat === undefined ? [] : [BOAT_COMPOSE_FILE]),

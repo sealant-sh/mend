@@ -232,6 +232,16 @@ import {
   type ServerGeneration,
 } from "./server-store.ts";
 import {
+  connectTailscale,
+  validTailscaleName,
+  nameProblem,
+  tailscaleServices,
+  TAILSCALE_STATE,
+  TAILSCALE_FILE,
+  TAILSCALE_IMAGE,
+  renderTailscale,
+} from "./server-tailscale.ts";
+import {
   parseTelemetryField,
   parseTelemetryValue,
   renderTelemetryOverlay,
@@ -494,6 +504,7 @@ interface SetupOptions {
   readonly offline: boolean;
   /** `--edge <host>`: run the TLS edge for this name. Omitted keeps the saved one. */
   readonly edge: string | undefined;
+  readonly tailscale?: string | null;
   /** `--no-edge`: take a saved edge away. */
   readonly noEdge: boolean;
   /** `--exposure`, `--tenancy`: the posture declared; omitted keeps the saved one. */
@@ -614,6 +625,7 @@ export interface ServerConfig {
    * `https://<edgeHost>`. Absent, no edge runs and nothing is published beyond `bind`.
    */
   readonly edgeHost?: string;
+  readonly tailscaleName?: string;
   /** `MEND_EXPOSURE` as declared on this install; absent, the server's default (`private`). */
   readonly exposure?: Exposure;
   /** `MEND_TENANCY` as declared on this install; absent, the server's default (`single`). */
@@ -998,7 +1010,10 @@ const SETUP_FLAGS = new Set([
   "--assets-dir",
   "--offline",
   "--edge",
+  "--tailscale-name",
   "--no-edge",
+  "--tailscale",
+  "--no-tailscale",
   "--exposure",
   "--tenancy",
   "--declare",
@@ -1050,6 +1065,8 @@ const SWITCHES: ReadonlySet<string> = new Set([
   "--no-boat",
   "--offline",
   "--no-edge",
+  "--tailscale",
+  "--no-tailscale",
   "--npm-mirror",
   "--no-npm-mirror",
   "--docker-mirror",
@@ -1189,6 +1206,12 @@ const parseSetupOptions = (args: ReadonlyArray<string>): SetupOptions => {
   const sshPort = flagValue("--ssh-port");
   const origins = values.get("--origin");
   const edge = flagValue("--edge");
+  const name = flagValue("--tailscale-name");
+  if (name !== undefined && !validTailscaleName(name))
+    throw setupError("--tailscale-name: " + nameProblem);
+  const wantsTailscale = values.has("--tailscale") || name !== undefined;
+  if (wantsTailscale && values.has("--no-tailscale"))
+    throw setupError("Choose either --tailscale or --no-tailscale.");
   const exposure = flagValue("--exposure");
   const tenancy = flagValue("--tenancy");
   const declared = values.get("--declare");
@@ -1425,6 +1448,11 @@ const parseSetupOptions = (args: ReadonlyArray<string>): SetupOptions => {
     offline: values.has("--offline"),
     edge: edge === undefined ? undefined : parseEdge(edge),
     noEdge: values.has("--no-edge"),
+    ...(wantsTailscale
+      ? { tailscale: name ?? "" }
+      : values.has("--no-tailscale")
+        ? { tailscale: null }
+        : {}),
     exposure: exposure === undefined ? undefined : parseExposure(exposure),
     tenancy: tenancy === undefined ? undefined : parseTenancy(tenancy),
     declared: declaredItems,
@@ -1767,6 +1795,7 @@ const validateExposure = (
   | "appPort"
   | "sshPort"
   | "edgeHost"
+  | "tailscaleName"
   | "exposure"
   | "tenancy"
   | "declared"
@@ -1800,7 +1829,37 @@ const validateExposure = (
     throw setupError("--port and --ssh-port must use different ports.");
   }
 
-  const bind = options.bind ?? existing?.bind ?? DEFAULT_BIND;
+  const tailscaleName =
+    options.tailscale === null
+      ? undefined
+      : options.tailscale ||
+        existing?.tailscaleName ||
+        (options.tailscale === "" ? "mend" : undefined);
+  const leaving = existing?.tailscaleName !== undefined && tailscaleName === undefined;
+  const joining = tailscaleName !== undefined && existing?.tailscaleName === undefined;
+  if (tailscaleName !== undefined) {
+    if (existing?.tailscaleName !== undefined && tailscaleName !== existing.tailscaleName)
+      throw setupError(
+        "Rename the devices in Tailscale, then run mend server setup --tailscale to refresh the addresses.",
+      );
+    if (
+      options.edge !== undefined ||
+      (!options.noEdge && existing?.edgeHost !== undefined) ||
+      options.url !== undefined ||
+      options.t3GatewayUrl !== undefined ||
+      options.t3GatewayOrigin !== undefined ||
+      options.noT3GatewayUrl
+    )
+      throw setupError(
+        "Managed Tailscale supplies both HTTPS addresses. Remove the edge or use --no-tailscale before supplying your own addresses.",
+      );
+    if (
+      (options.bind !== undefined && options.bind !== DEFAULT_BIND) ||
+      (options.exposure !== undefined && options.exposure !== "private")
+    )
+      throw setupError("Managed Tailscale needs --bind 127.0.0.1 and --exposure private.");
+  }
+  const bind = joining ? DEFAULT_BIND : (options.bind ?? existing?.bind ?? DEFAULT_BIND);
   if (net.isIP(bind) === 0) {
     throw setupError(
       "--bind must be a literal IPv4 or IPv6 address, such as 127.0.0.1 or 0.0.0.0.",
@@ -1816,7 +1875,8 @@ const validateExposure = (
   const sshBind = requestedSshBind === bind ? undefined : requestedSshBind;
   // The edge and the posture are kept across reruns and upgrades; only a flag changes them.
   const edgeHost = options.noEdge ? undefined : (options.edge ?? existing?.edgeHost);
-  const exposure = options.exposure ?? existing?.exposure;
+  const exposure =
+    tailscaleName !== undefined ? "private" : (options.exposure ?? existing?.exposure);
   // A fresh install serves several organizations unless told otherwise; one that never declared
   // tenancy keeps the server's default, single, across reruns and upgrades (docs/adr/0003).
   const tenancy = options.tenancy ?? (existing === null ? "multi" : existing.tenancy);
@@ -1826,7 +1886,8 @@ const validateExposure = (
     ? undefined
     : (options.t3GatewayPort ??
       existing?.t3GatewayPort ??
-      (options.t3Gateway ||
+      (joining ||
+      options.t3Gateway ||
       options.t3GatewayOrigin !== undefined ||
       options.t3GatewayUrl !== undefined
         ? DEFAULT_T3_GATEWAY_PORT
@@ -1882,7 +1943,7 @@ const validateExposure = (
         : [...new Set([...saved, ...options.declared])];
   const declared = stated.filter((item) => !options.undeclared.includes(item));
   checkPosture(bind, sshBind ?? bind, { appPort, sshPort }, edgeHost, exposure, declared);
-  const appUrl = resolveAppUrl(existing, options, appPort, edgeHost);
+  const appUrl = resolveAppUrl(leaving || joining ? null : existing, options, appPort, edgeHost);
   // Behind the edge, loopback bind and https origin is the pair; everywhere else both must agree.
   if (edgeHost === undefined)
     checkExposurePair(
@@ -1890,7 +1951,7 @@ const validateExposure = (
       appPort,
       appUrl,
       options.url === undefined && existing === null,
-      tailnet,
+      tailscaleName === undefined ? tailnet : undefined,
     );
   if (exposure === "loopback" && !isLoopbackHost(parseUrl(appUrl, "--url").hostname)) {
     throw setupError(
@@ -1906,7 +1967,7 @@ const validateExposure = (
   const t3GatewayUrl =
     options.noT3Gateway || options.noT3GatewayUrl
       ? undefined
-      : (options.t3GatewayUrl ?? existing?.t3GatewayUrl);
+      : (options.t3GatewayUrl ?? (joining || leaving ? undefined : existing?.t3GatewayUrl));
   if (t3GatewayUrl !== undefined) {
     if (
       !t3GatewayUrl.startsWith("https://") ||
@@ -1954,6 +2015,7 @@ const validateExposure = (
   return {
     ...(remoteEndpoints === undefined ? {} : { remoteEndpoints }),
     ...runtimes,
+    ...(tailscaleName === undefined ? {} : { tailscaleName }),
     ...(boat === undefined ? {} : { boat }),
     bind,
     ...(sshBind === undefined ? {} : { sshBind }),
@@ -1987,6 +2049,7 @@ const settingsOf = (
   appPort: config.appPort,
   sshPort: config.sshPort,
   edgeHost: config.edgeHost,
+  ...(config.tailscaleName === undefined ? {} : { tailscaleName: config.tailscaleName }),
   exposure: config.exposure,
   tenancy: config.tenancy,
   declared: config.declared ?? [],
@@ -2069,6 +2132,9 @@ const parseServerConfig = (raw: string): ServerConfig => {
   const t3GatewayPort = fields.has("t3GatewayPort")
     ? requiredInteger(fields, "t3GatewayPort")
     : undefined;
+  const tailscaleName = fields.has("tailscaleName")
+    ? requiredString(fields, "tailscaleName")
+    : undefined;
   const t3GatewayUrl = fields.has("t3GatewayUrl")
     ? requiredString(fields, "t3GatewayUrl")
     : undefined;
@@ -2140,6 +2206,7 @@ const parseServerConfig = (raw: string): ServerConfig => {
     ...(fields.has("registryPort")
       ? { registryPort: requiredInteger(fields, "registryPort") }
       : {}),
+    ...(tailscaleName === undefined ? {} : { tailscaleName }),
     ...(fields.has("bucket") ? { bucket: requiredBucket(fields) } : {}),
     ...(edgeHost === undefined ? {} : { edgeHost }),
     ...(exposure === undefined ? {} : { exposure }),
@@ -2214,6 +2281,16 @@ const parseServerConfig = (raw: string): ServerConfig => {
       config.preview === undefined ? KEEP_PREVIEW : { _tag: "Saved", preview: config.preview },
     allowUserns: undefined,
   });
+  if (
+    tailscaleName !== undefined &&
+    (!validTailscaleName(tailscaleName) ||
+      config.bind !== DEFAULT_BIND ||
+      config.exposure !== "private" ||
+      config.edgeHost !== undefined ||
+      !config.appUrl.endsWith(".ts.net") ||
+      (config.t3GatewayPort !== undefined && !config.t3GatewayUrl?.endsWith(".ts.net")))
+  )
+    throw setupError("Server config is corrupt: invalid managed Tailscale settings.");
   if (config.t3GatewayUrl !== undefined && config.t3GatewayPort === undefined)
     throw setupError("Server config is corrupt: t3GatewayUrl without t3GatewayPort.");
   if (config.t3GatewayOrigin !== undefined && config.t3GatewayPort === undefined) {
@@ -3045,6 +3122,10 @@ const validateOverlays = (
     throw setupError(
       `Server generation is corrupt: ${TELEMETRY_COMPOSE_FILE} does not match the saved telemetry settings.`,
     );
+  if (files.tailscale !== renderTailscale(config))
+    throw setupError(
+      "Server generation is corrupt: compose.tailscale.yaml does not match the saved settings.",
+    );
   if (files.hostVm !== renderHostVmOverlay(config))
     throw setupError(
       `Server generation is corrupt: ${HOST_VM_COMPOSE_FILE} does not match the saved session runtimes.`,
@@ -3371,6 +3452,9 @@ export const readServerInstallationFacts = async (
         config: installation.config,
         compose: generation.files.compose,
         overlays: [
+          ...(generation.files.tailscale === undefined
+            ? []
+            : [{ name: TAILSCALE_FILE, content: generation.files.tailscale }]),
           ...(generation.files.edge === undefined
             ? []
             : [{ name: "compose.edge.yaml", content: generation.files.edge }]),
@@ -3507,6 +3591,7 @@ const generationFiles = (
   const workspaceMemory = renderWorkspaceMemoryOverlay(config.workspaceMemory);
   const telemetry = renderTelemetryOverlay(config.telemetry);
   const hostVm = renderHostVmOverlay(config);
+  const tailscale = renderTailscale(config);
   const t3Gateway = renderT3GatewayOverlay(config);
   const remoteEndpoints = renderRemoteEndpointsOverlay(config.remoteEndpoints, config.edgeHost);
   const remoteEndpointsCaddyfile =
@@ -3523,6 +3608,7 @@ const generationFiles = (
     env: renderSecrets(secrets, config),
     ...assets,
     ...(posture === undefined ? {} : { posture }),
+    ...(tailscale === undefined ? {} : { tailscale }),
     ...(t3Gateway === undefined ? {} : { t3Gateway }),
     ...(remoteEndpoints === undefined ? {} : { remoteEndpoints }),
     ...(remoteEndpointsCaddyfile === undefined ? {} : { remoteEndpointsCaddyfile }),
@@ -3990,6 +4076,16 @@ const inspectImage = async (
   return runtime.run("docker", args);
 };
 
+const checkTailscaleImage = async (
+  runtime: ServerSetupRuntime,
+  context: string,
+  policy: "local" | "pull-missing",
+) => {
+  const result = await inspectImage(runtime, context, TAILSCALE_IMAGE, "{{.Id}}", policy);
+  if (result.status !== 0)
+    throw commandFailure("Preload " + TAILSCALE_IMAGE + " before continuing", result);
+};
+
 const checkLocalImages = async (
   runtime: ServerSetupRuntime,
   installation: Pick<ServerInstallation, "config" | "edgeImage" | "mirrorImages">,
@@ -4134,6 +4230,8 @@ const checkLocalImages = async (
     if (edge.status !== 0)
       throw commandFailure(`Preload ${installation.edgeImage} before continuing`, edge);
   }
+  if (config.tailscaleName !== undefined)
+    await checkTailscaleImage(runtime, config.dockerContext, policy);
   for (const mirrorImage of installation.mirrorImages ?? []) {
     const mirror = await inspectImage(
       runtime,
@@ -4162,6 +4260,7 @@ const checkComposeImages = async (
     "postgres:17-alpine",
     ...(installation.config.bucket === "garage" ? [GARAGE_IMAGE] : []),
     ...(installation.edgeImage === undefined ? [] : [installation.edgeImage]),
+    ...tailscaleServices(installation.config).map(() => TAILSCALE_IMAGE),
     ...(installation.mirrorImages ?? []),
   ].toSorted();
   if (images.join("\n") !== expected.join("\n")) {
@@ -4240,7 +4339,17 @@ interface StrayService {
 }
 
 /** The optional services this generation does not run: the edge, and each mirror turned off. */
-const strayServices = (config: ServerConfig): ReadonlyArray<StrayService> => [
+const strayServices = (
+  config: ServerConfig,
+  hasDeviceState: boolean,
+): ReadonlyArray<StrayService> => [
+  ...(hasDeviceState ? ["tailscale-web", "tailscale-t3"] : [])
+    .filter((service) => !tailscaleServices(config).some((s) => s.service === service))
+    .map((service) => ({
+      service,
+      label: service,
+      holds: "It may still serve this install on your tailnet.",
+    })),
   ...(config.edgeHost === undefined
     ? [{ service: "edge", label: "edge", holds: "It may still hold 80 and 443." }]
     : []),
@@ -4264,7 +4373,8 @@ const removeStrayServices = async (
   runtime: ServerSetupRuntime,
   installation: ServerInstallation,
 ): Promise<void> => {
-  for (const stray of strayServices(installation.config))
+  const hasDeviceState = fs.existsSync(path.join(runtime.configDir, TAILSCALE_STATE));
+  for (const stray of strayServices(installation.config, hasDeviceState))
     await removeStrayService(runtime, installation, stray);
 };
 
@@ -4274,8 +4384,9 @@ const removeStrayService = async (
   stray: StrayService,
 ): Promise<void> => {
   const context = installation.config.dockerContext;
-  // Never fatal: this runs after a restart or an upgrade stopped Mend, and a listing the daemon
-  // refuses must not keep Mend down. What could not be done is said, and status shows the rest.
+  // A disabled tailnet proxy must not keep serving after setup reports success.
+  // Removing the other optional services remains best-effort on restart.
+  const managed = stray.service.startsWith("tailscale-");
   const listed = await runtime.run("docker", [
     "--context",
     context,
@@ -4290,6 +4401,10 @@ const removeStrayService = async (
     '{{.Names}}\t{{.Label "com.docker.compose.project.working_dir"}}',
   ]);
   if (listed.status !== 0 || listed.error !== undefined) {
+    if (managed)
+      throw setupError(
+        `Could not confirm that ${stray.service} stopped. Check Docker and run mend server start again.`,
+      );
     runtime.writeLine(
       `Could not list this project's containers: ${outputDetail(listed)}. An ${stray.label} container left by an earlier generation, if any, stays until the next start. mend server status shows it.`,
     );
@@ -4333,6 +4448,10 @@ const removeStrayService = async (
     ...names,
   ]);
   if (removed.status !== 0 || removed.error !== undefined) {
+    if (managed)
+      throw setupError(
+        `Could not remove ${stray.service}. ${stray.holds} Check Docker and run mend server start again.`,
+      );
     runtime.writeLine(
       `Could not remove the ${stray.label} container ${names.join(", ")}: ${outputDetail(removed)}. ${stray.holds} To remove it: docker --context ${context} container rm --force ${names.join(" ")}`,
     );
@@ -5202,7 +5321,7 @@ const setupServer = async (
   const workspaceImages = resolveWorkspaceImages(existing?.config.workspaceImages, options);
   const workspaceMemory = resolveWorkspaceMemory(existing?.config.workspaceMemory, options);
   const telemetry = resolveTelemetry(existing?.config.telemetry, options.telemetry);
-  const configWithoutBucket: ServerConfig = {
+  const requestedConfig: ServerConfig = {
     schemaVersion: CONFIG_SCHEMA_VERSION,
     assetContract: ASSET_CONTRACT,
     serverVersion,
@@ -5218,6 +5337,31 @@ const setupServer = async (
     ...(workspaceMemory === undefined ? {} : { workspaceMemory }),
     ...(telemetry === undefined ? {} : { telemetry }),
   };
+  let configWithoutBucket = requestedConfig;
+  if (requestedConfig.tailscaleName !== undefined) {
+    if (existing === null)
+      runtime.writeLine(
+        "Anyone granted access to Mend on this tailnet can create the first account until you do.",
+      );
+    if (existing && existing.config.tailscaleName === undefined)
+      runtime.writeLine(
+        "Managed Tailscale replaces the saved web and T3 Code addresses. It leaves any proxy you run yourself unchanged.",
+      );
+    if (!selectedContext.endpoint.startsWith("unix://"))
+      throw setupError("Managed Tailscale needs a local Docker engine for its device state.");
+    if (
+      !options.offline ||
+      existing?.config.tailscaleName === undefined ||
+      (requestedConfig.t3GatewayPort !== undefined && requestedConfig.t3GatewayUrl === undefined)
+    ) {
+      if (options.offline) throw setupError("Run setup online to sign in to Tailscale first.");
+      await checkTailscaleImage(runtime, selectedContext.name, "pull-missing");
+      configWithoutBucket = await connectTailscale(runtime, requestedConfig);
+      // Recheck the assigned origins against the rest of the install before persisting them.
+      const { allowedOrigins } = validateExposure(configWithoutBucket, options, tailnet);
+      configWithoutBucket = { ...configWithoutBucket, allowedOrigins };
+    }
+  }
   const dockerHubToken = await resolveDockerHubToken(runtime, options, mirrors, store);
   const boatKey = await resolveServerBoatKey(runtime, options, configWithoutBucket.boat, store);
   const assets = await resolveAssets(runtime, serverVersion, existing, store, options);
@@ -6514,6 +6658,12 @@ const serverStatus = async (
     "--services",
   ]);
   const runningServices = running.stdout.trim().split(/\s+/);
+  for (const { service } of tailscaleServices(config)) {
+    const address = service === "tailscale-web" ? config.appUrl : config.t3GatewayUrl;
+    runtime.writeLine(
+      `Managed Tailscale · ${service} · ${address} · ${runningServices.includes(service) ? "container running" : "container stopped"}`,
+    );
+  }
   if (config.edgeHost !== undefined) {
     const edgeRunning = runningServices.includes("edge");
     runtime.writeLine(

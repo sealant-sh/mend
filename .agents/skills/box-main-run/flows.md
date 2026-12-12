@@ -4061,11 +4061,13 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Map:** server.md `server-status`, `server-logs`
 - **Needs:** no session; no turn; the box's host CLI over `MEND_VERIFY_BOX_SSH`
 - **Do:** On the box host, `mend server status` and `mend server logs --tail 20`. Change nothing.
-- **See:** `Pinned Mend <version> at …`, the `exposure · declared …` line,
-  `tenancy · declared multi` (multi tenancy is the default since #1916, and every master since 21
-  Nov declares it) and `tenancy · observed multi · multi mode gate · nothing open · …`, a
-  `telemetry · …` line (`off: this server reports its errors and traces to nobody` unless the copy
-  was started with this machine's `MEND_VERIFY_SENTRY_DSN`, then
+- **See:** On an install with managed Tailscale, status also lists the web and any T3 device with
+  its assigned HTTPS address and container state. Leave the box's network settings alone.
+  `Pinned Mend <version> at …`, the `exposure · declared …` line, `tenancy · declared multi` (multi
+  tenancy is the default since #1916, and every master since 21 Nov declares it) and
+  `tenancy · observed multi · multi mode gate · nothing open · …`, a `telemetry · …` line
+  (`off: this server reports its errors and traces to nobody` unless the copy was started with this
+  machine's `MEND_VERIFY_SENTRY_DSN`, then
   `Mend's servers report to sentry.mend.run project 3, …, environment check-vm`; never a DSN's key),
   and the containers up; at most 20 lines per container, exit `0`. On a Boat copy whose CLI is from
   after SLNT-1347,
@@ -4307,7 +4309,7 @@ No flow: every client needs a device, an app or a world the box run does not hav
 | per-person-homes        | `layout-opt-out`, `no-way-back`, `layout-fallback`, `waiting-line`, `retirement` (in workspace-replace)                                                                                                                 | the first two restart the server with `MEND_HARNESS_LAYOUT=shared`; the fallback needs an image that cannot run per person; the waiting line needs a steered turn |
 | operator                | `org-create` (an actual create), `reset-link` (a real link)                                                                                                                                                             | multi tenancy; a reset link nothing revokes                                                                                                                       |
 | exposure                | `public-refusal`, `declared-items`, `budget-refusal`, `upgrade-tickets`, `url-bearers`                                                                                                                                  | each restarts the server with changed exposure variables                                                                                                          |
-| server                  | `server-setup`, `server-repair`, `server-exposure-flags`, `server-edge`, `server-posture`, `server-offline`, `server-lifecycle`, `server-next-channel`, `server-lock`, `server-workspace-memory`                        | changes the box's install; the map drives them on a disposable host                                                                                               |
+| server                  | `server-setup`, `server-repair`, `server-exposure-flags`, `server-tailscale`, `server-edge`, `server-posture`, `server-offline`, `server-lifecycle`, `server-next-channel`, `server-lock`, `server-workspace-memory`    | changes the box's install; the map drives them on a disposable host                                                                                               |
 | uninstall               | all                                                                                                                                                                                                                     | a regression would remove the box's server or the sign-in the run may never touch                                                                                 |
 | cli                     | `help-index`, `help-page`, `help-group`, `help-alias`, `man-page`, `usage-errors`, `unknown-command`, `completions`, `bare-mend`, `qr`                                                                                  | never call the server: `help.test.ts` and `main.test.ts` cover them; `qr` is in pairing-devices                                                                   |
 | tui                     | `tui-new-worktree`, `tui-new-session`, `tui-attach`, `tui-auto-attach`, `tui-resume`, `tui-rename`, `tui-stop`, `tui-remove`, `tui-refresh`, `tui-snake`, `tui-adopt`, `tui-tunnels`, `tui-layout`, `tui-screen-mode`   | a local stack shows them; each new one leaves sessions                                                                                                            |

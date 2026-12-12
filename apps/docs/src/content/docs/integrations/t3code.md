@@ -411,6 +411,10 @@ port, 3120, listens in each setup, beside Mend's web and SSH ports.
 
 - **Just this machine** (`--exposure loopback`, or Mend on `127.0.0.1`): the gateway is published on
   `127.0.0.1:3120`. T3 Code on the same machine uses `http://127.0.0.1:3120`.
+- **[Managed Tailscale](/getting-started/install/#managed-tailscale)**
+  (`mend server setup --tailscale`) gives the gateway its own private HTTPS address, typically
+  `https://mend-t3.<tailnet>.ts.net`. Run `mend pair` on a device with access to both addresses.
+  Mend checks the assigned gateway address from that device.
 - **Your private network or Tailscale** (`--exposure private`, Mend's web port on the tailnet or a
   LAN address): the gateway is published on that same address. T3 Code on any machine that reaches
   Mend reaches the gateway at the same name, on its own port: `http://<tailnet name>:3120`. No

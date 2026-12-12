@@ -33,6 +33,7 @@ import {
   sameRemoteEndpoints,
   type ServerRemoteEndpoints,
 } from "./server-remote-endpoints.ts";
+import { validTailscaleName, nameProblem } from "./server-tailscale.ts";
 import { shellWord } from "./shared.ts";
 
 /**
@@ -74,6 +75,7 @@ export interface SetupSettings {
   readonly appPort: number;
   readonly sshPort: number;
   readonly edgeHost: string | undefined;
+  readonly tailscaleName?: string | undefined;
   readonly exposure: Exposure | undefined;
   readonly tenancy: Tenancy | undefined;
   readonly declared: ReadonlyArray<DeclarableItem>;
@@ -176,6 +178,7 @@ export const sameSettings = (left: SetupSettings, right: SetupSettings): boolean
   left.bind === right.bind &&
   left.sshBind === right.sshBind &&
   left.appUrl === right.appUrl &&
+  left.tailscaleName === right.tailscaleName &&
   sameSet(left.allowedOrigins, right.allowedOrigins) &&
   left.appPort === right.appPort &&
   left.sshPort === right.sshPort &&
@@ -252,11 +255,27 @@ export const flagsFor = (before: SetupSettings, after: SetupSettings): ReadonlyA
           ]),
     );
   }
+  if (after.tailscaleName !== before.tailscaleName) {
+    if (after.tailscaleName === undefined) flags.push("--no-tailscale");
+    else {
+      flags.push(
+        ...(after.tailscaleName === "mend"
+          ? ["--tailscale"]
+          : ["--tailscale-name", after.tailscaleName]),
+      );
+      if (after.t3GatewayPort === undefined && before.t3GatewayPort === undefined)
+        flags.push("--no-t3-gateway");
+    }
+  }
   if (after.edgeHost !== before.edgeHost)
     flags.push(...(after.edgeHost === undefined ? ["--no-edge"] : ["--edge", after.edgeHost]));
   if (after.bind !== before.bind) flags.push("--bind", after.bind);
   // Behind the edge the origin is https://<edge>, derived from --edge.
-  if (after.edgeHost === undefined && after.appUrl !== before.appUrl)
+  if (
+    after.tailscaleName === undefined &&
+    after.edgeHost === undefined &&
+    after.appUrl !== before.appUrl
+  )
     flags.push("--url", after.appUrl);
   if (after.appPort !== before.appPort) flags.push("--port", String(after.appPort));
   if (after.sshPort !== before.sshPort) flags.push("--ssh-port", String(after.sshPort));
@@ -290,7 +309,11 @@ export const flagsFor = (before: SetupSettings, after: SetupSettings): ReadonlyA
     } else flags.push("--t3-gateway-port", String(after.t3GatewayPort));
   }
   // Turning the gateway off takes its origin with it.
-  if (after.t3GatewayPort !== undefined && after.t3GatewayUrl !== before.t3GatewayUrl)
+  if (
+    after.tailscaleName === undefined &&
+    after.t3GatewayPort !== undefined &&
+    after.t3GatewayUrl !== before.t3GatewayUrl
+  )
     flags.push(
       ...(after.t3GatewayUrl === undefined
         ? ["--no-t3-gateway-url"]
@@ -353,11 +376,13 @@ const sshBeyondThisMachine = (settings: SetupSettings): boolean =>
   !isLoopbackAddress(sshAt(settings));
 
 const reachOf = (settings: SetupSettings): string =>
-  settings.edgeHost !== undefined
-    ? `the public internet, over HTTPS at ${settings.edgeHost} (the edge, Caddy, on 80 and 443)`
-    : isLoopbackAddress(settings.bind)
-      ? `this machine only, at ${settings.appUrl}`
-      : `your network, at ${settings.appUrl} (listening on ${settings.bind})`;
+  settings.tailscaleName !== undefined
+    ? `private HTTPS on Tailscale, ${settings.appUrl.startsWith("https://") ? settings.appUrl : "requesting " + settings.tailscaleName}`
+    : settings.edgeHost !== undefined
+      ? `the public internet, over HTTPS at ${settings.edgeHost} (the edge, Caddy, on 80 and 443)`
+      : isLoopbackAddress(settings.bind)
+        ? `this machine only, at ${settings.appUrl}`
+        : `your network, at ${settings.appUrl} (listening on ${settings.bind})`;
 
 const exposureOf = (settings: SetupSettings): string =>
   settings.exposure === undefined
@@ -391,6 +416,11 @@ export const t3PlacementOf = (
 const t3Of = (settings: SetupSettings): string => {
   const placement = t3PlacementOf(settings);
   if (placement === undefined) return "off";
+  if (settings.tailscaleName !== undefined)
+    return (
+      "on, private HTTPS on Tailscale, " +
+      (settings.t3GatewayUrl ?? "requesting " + settings.tailscaleName + "-t3")
+    );
   const published = publishedAddress(placement.bind, placement.port);
   if (placement.proxy) return `on, at ${placement.url} through your proxy (port on ${published})`;
   return placement.edgeHost !== undefined
@@ -477,11 +507,13 @@ export const settingsLines = (settings: SetupSettings): ReadonlyArray<string> =>
 /** The settings in one line, the way a person would say them. */
 export const headlineOf = (settings: SetupSettings): string =>
   [
-    settings.edgeHost !== undefined
-      ? `public HTTPS at ${settings.edgeHost}`
-      : isLoopbackAddress(settings.bind)
-        ? "this machine only"
-        : `your network at ${settings.appUrl}`,
+    settings.tailscaleName !== undefined
+      ? reachOf(settings)
+      : settings.edgeHost !== undefined
+        ? `public HTTPS at ${settings.edgeHost}`
+        : isLoopbackAddress(settings.bind)
+          ? "this machine only"
+          : `your network at ${settings.appUrl}`,
     `VS Code SSH from other machines ${sshBeyondThisMachine(settings) ? "on" : "off"}`,
     `T3 gateway ${settings.t3GatewayPort === undefined ? "off" : "on"}`,
   ].join(", ");
@@ -1000,14 +1032,16 @@ export const offerLeftoverRemoval = async (
 
 // ─── the questions ──────────────────────────────────────────────────────────
 
-type Reach = "machine" | "network" | "public";
+type Reach = "machine" | "network" | "public" | "managed";
 
 const reachModeOf = (settings: SetupSettings): Reach =>
-  settings.edgeHost !== undefined
-    ? "public"
-    : isLoopbackAddress(settings.bind)
-      ? "machine"
-      : "network";
+  settings.tailscaleName !== undefined
+    ? "managed"
+    : settings.edgeHost !== undefined
+      ? "public"
+      : isLoopbackAddress(settings.bind)
+        ? "machine"
+        : "network";
 
 const without = (
   declared: ReadonlyArray<DeclarableItem>,
@@ -1480,9 +1514,33 @@ const askReach = async (asked: Asked, settings: SetupSettings): Promise<SetupSet
         detail: "your domain, and an edge that gets its certificate",
         value: "public" as const,
       },
+      {
+        label: "private HTTPS with managed Tailscale",
+        detail: "Docker runs Tailscale for Mend. No domain required.",
+        value: "managed" as const,
+      },
     ],
-    asked.fresh ? 0 : ["machine", "network", "public"].indexOf(reachModeOf(settings)),
+    asked.fresh ? 0 : ["machine", "network", "public", "managed"].indexOf(reachModeOf(settings)),
   );
+  if (reach === "managed") {
+    if (settings.tailscaleName !== undefined) return settings;
+    asked.io.write(
+      "Enable MagicDNS and HTTPS certificates in Tailscale. After confirmation, sign in once for Mend and once more if you enable T3 Code. Anyone allowed to reach Mend can create the first account until you do.",
+    );
+    const name = await typed(asked.io, "Device name to request for Mend", "mend", (input) =>
+      validTailscaleName(input) ? { value: input } : { refused: nameProblem },
+    );
+    return {
+      ...toThisMachine(settings),
+      bind: LOOPBACK,
+      exposure: "private",
+      tailscaleName: name,
+      t3GatewayUrl: undefined,
+      t3GatewayPort: settings.t3GatewayPort ?? DEFAULT_T3_GATEWAY_PORT,
+    };
+  }
+  if (settings.tailscaleName !== undefined)
+    settings = { ...toThisMachine(settings), tailscaleName: undefined, t3GatewayUrl: undefined };
   let next: SetupSettings;
   if (reach === "public" && asked.fresh) {
     asked.io.write("");
@@ -1658,7 +1716,13 @@ const askT3 = async (asked: Asked, settings: SetupSettings): Promise<SetupSettin
     "The T3 Code gateway lets T3 Code's desktop, mobile and web apps pair with this Mend: in T3 Code, add a Remote link with its address and a code from mend pair. T3 Code's SSH mode is not for Mend: it starts T3 Code's own server on this machine.",
   );
   const placement = t3PlacementOf(settings, port);
-  if (placement !== undefined && settings.edgeHost !== undefined)
+  if (settings.tailscaleName !== undefined)
+    io.write(
+      "T3 Code gets a second Tailscale device, " +
+        settings.tailscaleName +
+        "-t3, with its own private HTTPS address.",
+    );
+  else if (placement !== undefined && settings.edgeHost !== undefined)
     io.write(
       `Behind the edge, its port stays on ${publishedAddress(placement.bind, placement.port)}, as Mend's own does; the edge can serve it on a host of its own${settings.t3GatewayOrigin === undefined ? "" : `, as it does now at https://${settings.t3GatewayOrigin}`}.`,
     );
@@ -1672,7 +1736,11 @@ const askT3 = async (asked: Asked, settings: SetupSettings): Promise<SetupSettin
     );
   // On loopback (this machine, or behind the edge), Tailscale Serve reaches it from the tailnet as
   // it reaches Mend's own port: said when Serve is observed doing that for Mend, or for the gateway.
-  if (placement !== undefined && !t3GatewayBeyondMachine(placement)) {
+  if (
+    settings.tailscaleName === undefined &&
+    placement !== undefined &&
+    !t3GatewayBeyondMachine(placement)
+  ) {
     const tailscale = await asked.tailscale();
     const gatewayRoute = tailscale?.serve.find((route) => route.loopbackPort === port);
     const webServed = tailscale?.serve.some((route) => route.loopbackPort === settings.appPort);

@@ -60,6 +60,7 @@ export interface ServerFiles {
   readonly dockerMirrorGuard?: string;
   /** compose.t3.yaml: the t3code gateway turned on, its port where Mend's web port is. */
   readonly t3Gateway?: string;
+  readonly tailscale?: string;
   /** Caddyfile.t3: the edge's site for the gateway, when the edge serves it on its own origin. */
   readonly t3Caddyfile?: string;
   readonly preview?: string;
@@ -262,6 +263,7 @@ const optionalFileKeys = [
   "npmMirrorConf",
   "dockerMirrorGuard",
   "t3Gateway",
+  "tailscale",
   "t3Caddyfile",
   "preview",
   "previewCaddyfile",
@@ -289,6 +291,7 @@ const fileNames = {
   npmMirrorConf: "npm-mirror.conf",
   dockerMirrorGuard: "docker-mirror-guard.sh",
   t3Gateway: "compose.t3.yaml",
+  tailscale: "compose.tailscale.yaml",
   t3Caddyfile: "Caddyfile.t3",
   preview: "compose.preview.yaml",
   previewCaddyfile: "Caddyfile.preview",
@@ -327,6 +330,7 @@ const fileModes: Readonly<Record<(typeof fileKeys | typeof optionalFileKeys)[num
   npmMirrorConf: 0o644,
   dockerMirrorGuard: 0o644,
   t3Gateway: 0o600,
+  tailscale: 0o600,
   t3Caddyfile: 0o644,
   preview: 0o600,
   previewCaddyfile: 0o644,
@@ -521,6 +525,7 @@ const readActive = (paths: StorePaths): ServerGeneration | null => {
   const npmMirrorConf = optional("npmMirrorConf");
   const dockerMirrorGuard = optional("dockerMirrorGuard");
   const t3Gateway = optional("t3Gateway");
+  const tailscale = optional("tailscale");
   const t3Caddyfile = optional("t3Caddyfile");
   const preview = optional("preview");
   const previewCaddyfile = optional("previewCaddyfile");
@@ -547,6 +552,7 @@ const readActive = (paths: StorePaths): ServerGeneration | null => {
     ...(npmMirrorConf === undefined ? {} : { npmMirrorConf }),
     ...(dockerMirrorGuard === undefined ? {} : { dockerMirrorGuard }),
     ...(t3Gateway === undefined ? {} : { t3Gateway }),
+    ...(tailscale === undefined ? {} : { tailscale }),
     ...(t3Caddyfile === undefined ? {} : { t3Caddyfile }),
     ...(preview === undefined ? {} : { preview }),
     ...(previewCaddyfile === undefined ? {} : { previewCaddyfile }),

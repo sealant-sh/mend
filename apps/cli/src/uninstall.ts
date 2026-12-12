@@ -275,7 +275,13 @@ export interface UninstallPlan {
 }
 
 /** The server files uninstall owns; the lock directory is the store's and everything else stays. */
-const SERVER_FILES = ["identity.env", "active", "generations", "backups"] as const;
+const SERVER_FILES = [
+  "mend-tailscale",
+  "identity.env",
+  "active",
+  "generations",
+  "backups",
+] as const;
 /** What an unfinished uninstall left, for the next run to finish. */
 const LEFT_FILE = "uninstall-left.json";
 
