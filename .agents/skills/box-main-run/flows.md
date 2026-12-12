@@ -4010,8 +4010,13 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Needs:** no session; no turn; lane A's copy over `MEND_VERIFY_BOX_SSH`; the run's data, with
   every earlier run's data in it, and the master's build pinned
 - **Do:** SKILL.md step 4: deploy the preview of this commit over the master's build, on lane A.
+  Compare the bundled image's `dev.sealant.mend.sealant-version` label with `sealantVersion` in the
+  setup contract. When checking the release separately on a Mac with `host-vm`, start a workspace,
+  stop it and resume it. In both runs resolve and reach an allowed HTTPS host from the guest and
+  inspect the runner's interfaces.
 - **See:** `$E/server.upgrade/deploy.log` ends `preview-deploy: finished for <version>`;
-  `verify box identity` reads `the box runs this head`.
+  `verify box identity` reads `the box runs this head`. The two sealant versions agree. On the Mac,
+  both guests resolve and reach the host through the proxy. The Mac link is `vmd0` on both runs.
 - **Mode:** `agent`
 - **Box-only:** `preview-deploy`, `upgrade-real-data`
 - **Sample:** yes
