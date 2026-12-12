@@ -320,9 +320,9 @@ export class Session extends Schema.Class<Session>("Session")({
   ),
   /**
    * The session holds a conversation the person imported (SLNT-895) that no agent has started
-   * over yet, it has not ended, and no launch of it is under way: it waits for its first message,
-   * which starts the agent in conversation mode on that conversation. The session's status says nothing of this
-   * (a session made in a worktree reads `starting`, one a handoff made reads `idle`). Filled on
+   * over yet and no launch of it is under way. Its first message starts the agent in conversation
+   * mode on that conversation. An unopened import normally reads `stopped`. A held workspace
+   * can still be `idle`, and a failed launch can still be waiting for delivery. Filled on
    * the API reads that hand sessions out (as `workspaceLauncherUserId`) and the inbox's rows;
    * false everywhere else and from older servers.
    */

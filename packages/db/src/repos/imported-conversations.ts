@@ -1,16 +1,18 @@
 import { PgClient } from "@effect/sql-pg";
 import type { OrganizationId, ProjectId, SessionId } from "@mend/domain";
 import type { ConversationArchiveFile, ImportedHarness } from "@mend/domain/workbench";
-import { and, asc, eq, inArray, isNull } from "drizzle-orm";
+import { and, asc, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB, type MendDatabase } from "../client.ts";
+import { notifyEvent } from "../events.ts";
 import {
   agentSessions,
   projects,
   sessionImportedConversationFiles,
   sessionImportedConversations,
+  sessionProcesses,
 } from "../schema/workbench.ts";
 import {
   type BackfillTurnInput,
@@ -247,12 +249,42 @@ export class ImportedConversationsRepo extends Context.Service<
                   { imported: true },
                   turns,
                 );
+                // A handoff's first session and its siblings start as launch candidates. Once
+                // their history is saved they wait for a message, so neither the live limits
+                // nor boot recovery should count them. Leave a hold or admitted start alone.
+                const now = yield* DateTime.nowAsDate;
+                yield* tx
+                  .update(agentSessions)
+                  .set({ status: "stopped", settledAt: now, updatedAt: now })
+                  .where(
+                    and(
+                      eq(agentSessions.id, conversation.sessionId),
+                      eq(agentSessions.status, "starting"),
+                      isNull(agentSessions.settledAt),
+                      isNull(agentSessions.startedAt),
+                      isNull(agentSessions.sealantWorkspaceId),
+                      isNull(agentSessions.sealantRunId),
+                      isNull(agentSessions.sealantSessionId),
+                      isNull(agentSessions.executorCreateKey),
+                      isNull(agentSessions.captureDrain),
+                      sql`NOT removal_fence_admitted(${agentSessions.id})`,
+                      notExists(
+                        tx
+                          .select({ id: sessionProcesses.id })
+                          .from(sessionProcesses)
+                          .where(eq(sessionProcesses.sessionId, conversation.sessionId)),
+                      ),
+                    ),
+                  );
                 return { _tag: "Saved", turns: landed } as const;
               }),
             )
             .pipe(Effect.orDie);
-          if (outcome._tag === "Saved" && outcome.turns > 0)
-            yield* notifyAgentConversation(db, pg, conversation.sessionId);
+          if (outcome._tag === "Saved") {
+            const { sessionId, projectId } = conversation;
+            yield* notifyEvent(pg, { type: "session", sessionId, projectId });
+            if (outcome.turns > 0) yield* notifyAgentConversation(db, pg, sessionId);
+          }
           return outcome;
         });
 

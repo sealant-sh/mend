@@ -49,6 +49,30 @@ const claudeTranscript = jsonl([
 ]);
 
 describe("backfillFromNative · claude", () => {
+  it("shows a repeated prefix once and keeps replies found only in the later copy", () => {
+    const question = { type: "user", uuid: "u", message: { content: "Where?" } };
+    const reply = (uuid: string, text: string) => ({
+      type: "assistant",
+      uuid,
+      message: { id: uuid, content: [{ type: "text", text }] },
+    });
+    const transcript = jsonl([
+      question,
+      reply("a", "Here"),
+      { type: "user", uuid: "other", message: { content: "What?" } },
+      reply("b", "There"),
+      question,
+      reply("a", "Here"),
+      reply("c", "And here"),
+    ]);
+    const result = backfillFromNative("claude", "sess", transcript, null);
+    expect(result?.turns.map((turn) => [turn.input, turn.items.map((item) => item.text)])).toEqual([
+      ["Where?", ["Here", "And here"]],
+      ["What?", ["There"]],
+    ]);
+    expect(result?.cursor).toMatchObject({ lastEntryUuid: "c", lineCount: 7 });
+  });
+
   it("keeps a person's first message that is an AGENTS.md block, and Claude's reply to it", () => {
     const pasted =
       "# AGENTS.md instructions for /workspace/repo\n\n<INSTRUCTIONS>\nMend's contract\n</INSTRUCTIONS>";
@@ -114,6 +138,21 @@ describe("backfillFromNative · claude", () => {
     if (first === null) return expect.fail("first parse failed");
     const again = backfillFromNative("claude", "sess-1", claudeTranscript, first.cursor);
     expect(again?.turns).toEqual([]);
+  });
+
+  it("keeps the original command output when the repeated result omits the structured streams", () => {
+    const withStreams = claudeTranscript.replace(
+      '"uuid":"u2"',
+      '"uuid":"u2","toolUseResult":{"stdout":"a\\u0000b"}',
+    );
+    const result = backfillFromNative(
+      "claude",
+      "sess",
+      withStreams + "\n" + claudeTranscript,
+      null,
+    );
+    expect(result?.turns).toHaveLength(2);
+    expect(result?.turns[0]?.items.map((item) => item.text)).toEqual(["hmm", "done", "a\u0000b"]);
   });
 
   it("resumes from a mid-file boundary — only the tail backfills", () => {

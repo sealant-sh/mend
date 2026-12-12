@@ -411,9 +411,33 @@ describe("an imported conversation waiting for its first message", () => {
     api.world.deliverImported(HANDED_OFF);
     expect(await waitingAsRead(api, HANDED_OFF)).toEqual(all(false));
   });
+
+  it("keeps an unopened import in the inbox after a restart found no workspace transcript", async () => {
+    const { api } = await worldWith();
+    await post(api, "alice", archive(claudeFiles), `session=${HANDED_OFF}`);
+    const row = api.world.sessions.get(HANDED_OFF);
+    if (row === undefined) throw new Error("the world holds the handed-off session");
+    api.world.addSession(
+      new Session({ ...row, status: "stopped", settledAt: new Date(), hasTranscript: false }),
+    );
+    expect(await waitingAsRead(api, HANDED_OFF)).toEqual(all(true));
+    const response = await api.request("alice", "GET", `/api/sessions/${HANDED_OFF}/inbox-row`);
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      session: { id: HANDED_OFF, importedConversationWaiting: true },
+    });
+  });
 });
 
 describe("POST /projects/:id/conversations", () => {
+  it("leaves a handoff alone once its agent launch is under way", async () => {
+    const { api, launching } = await worldWith();
+    launching.add(HANDED_OFF);
+    const response = await post(api, "alice", archive(claudeFiles), `session=${HANDED_OFF}`);
+    expect(await response.json()).toMatchObject({ reason: "session-launched" });
+    expect(await (await lookup(api, "alice")).json()).toEqual({ session: null });
+  });
+
   it("keeps the Antigravity database for resume and shows its T3 chat once", async () => {
     const { api, seen } = await worldWith();
     const query = `worktree=${sharedA.worktree}`;

@@ -29,7 +29,7 @@ import {
 } from "@mend/db";
 import type { SessionId } from "@mend/domain";
 import {
-  type Session,
+  Session,
   type Project,
   type Worktree,
   sessionAsk,
@@ -128,7 +128,6 @@ const inboxRowsOf = (input: {
     const firstMessageOf = new Map<string, string>(
       firstMessages.map((message) => [message.sessionId, requestOfTurn(message.input)]),
     );
-    const importedFacts = yield* importedFactsOf(input.sessions);
     return input.sessions.map((session) => {
       const annotation = annotationOf.get(session.id);
       const shown = launching(session);
@@ -154,7 +153,7 @@ const inboxRowsOf = (input: {
           settledAt: shown.settledAt,
           createdAt: shown.createdAt,
           updatedAt: shown.updatedAt,
-          importedConversationWaiting: importedFacts(session).importedConversationWaiting,
+          importedConversationWaiting: session.importedConversationWaiting,
         },
         projectName: projectName.get(session.projectId) ?? "",
         title: sessionTitleFrom(session, firstMessageOf.get(session.id) ?? null),
@@ -195,6 +194,14 @@ const inboxRowsOf = (input: {
 /** The ended sessions the inbox lists, most recently changed first; older ones are on project pages. */
 const INBOX_ENDED_SESSIONS = 100;
 
+/** Before its first launch, an imported conversation has no workspace transcript to find. */
+const visibleInboxSessions = (rows: ReadonlyArray<Session>) =>
+  Effect.gen(function* () {
+    const facts = yield* importedFactsOf(rows);
+    const sessions = rows.map((row) => new Session({ ...row, ...facts(row) }));
+    return projectSessionVisibility(sessions, false).sessions;
+  });
+
 /**
  * The caller's inbox, across every project they can see: every session not ended, the most
  * recently changed ended ones, and those they keep in the inbox or snoozed. Each read is by an
@@ -208,8 +215,7 @@ const sessionInbox = Effect.gen(function* () {
     caller.user.id,
     INBOX_ENDED_SESSIONS,
   );
-  // The project view's filter: an ended session with no transcript is not listed.
-  const sessions = projectSessionVisibility(sessionRows, false).sessions;
+  const sessions = yield* visibleInboxSessions(sessionRows);
   const [worktrees, annotations] = yield* Effect.all(
     [
       (yield* WorktreesRepo).listByIds([...new Set(sessions.map((session) => session.worktreeId))]),
@@ -236,11 +242,12 @@ const sessionInboxRow = (id: SessionId) =>
       ],
       { concurrency: "unbounded" },
     );
-    const listed = projectSessionVisibility(members, false).sessions;
-    if (!listed.some((row) => row.id === session.id)) return yield* new NotFound({ id });
+    const listed = yield* visibleInboxSessions(members);
+    const visible = listed.find((row) => row.id === session.id);
+    if (visible === undefined) return yield* new NotFound({ id });
     const [row] = yield* inboxRowsOf({
       projects: [project],
-      sessions: [session],
+      sessions: [visible],
       members: listed,
       worktrees: worktree === null ? [] : [worktree],
       annotations,
