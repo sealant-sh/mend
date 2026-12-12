@@ -39,6 +39,10 @@
 # had public DNS records, and both `vm up --boat` tries failed the Funnel step (SLNT-1686). At 05:35
 # the same day every copy came up on its first try.
 #
+# Its tests (helpers.test.mjs) hand it the machine's uptime and load as files, MAIN_RUN_UPTIME_FILE
+# and MAIN_RUN_LOADAVG_FILE, and put a clock on its PATH (`date +%s` and `sleep`), so they read
+# neither this machine nor the wall clock.
+#
 # Run it from the worktree's root.
 set -uo pipefail
 
@@ -111,7 +115,7 @@ up() {
 
 while (( $(date +%s) < stop )); do
   reads=$((reads + 1))
-  load=$(cut -d' ' -f1 /proc/loadavg)
+  load=$(cut -d' ' -f1 "${MAIN_RUN_LOADAVG_FILE:-/proc/loadavg}")
   uptime=$(cut -d' ' -f1 "${MAIN_RUN_UPTIME_FILE:-/proc/uptime}")
   uptime=${uptime%.*}
   live=$(running)

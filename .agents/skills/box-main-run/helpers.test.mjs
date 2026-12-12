@@ -369,7 +369,11 @@ test("detach.sh: wait says running and exits 75 before the end; stop ends the wh
   }
 });
 
-// copies.sh against a stand-in `pnpm` that records each `vm up` and reports no copies running.
+// copies.sh against a stand-in `pnpm` that records each `vm up` and reports no copies running, a
+// quiet machine's load, and a test clock: `date +%s` reads a file that only the stand-in `sleep`
+// advances, so the script reads at the clock's start and its deadline is one second later, however
+// long the shell takes to start (SLNT-1716).
+const CLOCK_START = 1_800_000_000;
 const copies = (uptimeSeconds) => {
   const box = scratch();
   const bin = join(box.home, "bin");
@@ -380,22 +384,34 @@ const copies = (uptimeSeconds) => {
     `#!/usr/bin/env bash\necho "$*" >>"${calls}"\ncase "$*" in *"vm list"*) echo '{"copies":[]}' ;; *"vm up"*) echo '{"status":"failed","steps":[{"id":"funnel","status":"failed","detail":"no public A record"}]}' ;; esac\n`,
   );
   chmodSync(join(bin, "pnpm"), 0o755);
+  const clock = join(box.home, "clock");
+  writeFileSync(clock, `${CLOCK_START}\n`);
+  const realDate = spawnSync("bash", ["-c", "type -P date"], { encoding: "utf8" }).stdout.trim();
+  assert.ok(realDate, "date is on PATH");
+  writeFileSync(
+    join(bin, "date"),
+    `#!/usr/bin/env bash\nif [[ $# -eq 1 && $1 == +%s ]]; then cat "${clock}"; else exec "${realDate}" "$@"; fi\n`,
+  );
+  chmodSync(join(bin, "date"), 0o755);
+  writeFileSync(
+    join(bin, "sleep"),
+    `#!/usr/bin/env bash\necho $(( $(cat "${clock}") + $1 )) >"${clock}"\n`,
+  );
+  chmodSync(join(bin, "sleep"), 0o755);
   const uptime = join(box.home, "uptime");
   writeFileSync(uptime, `${uptimeSeconds}.42 1234.00\n`);
-  const run = spawnSync(
-    "bash",
-    [join(skill, "copies.sh"), String(Math.floor(Date.now() / 1000) + 1), "2"],
-    {
-      encoding: "utf8",
-      env: {
-        PATH: `${bin}:${process.env.PATH}`,
-        HOME: box.home,
-        MAIN_RUN_UPTIME_FILE: uptime,
-        MAIN_RUN_POLL_SECONDS: "1",
-      },
-      timeout: 20_000,
+  const loadavg = join(box.home, "loadavg");
+  writeFileSync(loadavg, "0.50 0.40 0.30 1/100 1234\n");
+  const run = spawnSync("bash", [join(skill, "copies.sh"), String(CLOCK_START + 1), "2"], {
+    encoding: "utf8",
+    env: {
+      PATH: `${bin}:${process.env.PATH}`,
+      HOME: box.home,
+      MAIN_RUN_UPTIME_FILE: uptime,
+      MAIN_RUN_LOADAVG_FILE: loadavg,
     },
-  );
+    timeout: 20_000,
+  });
   const upCalls = existsSync(calls)
     ? readFileSync(calls, "utf8")
         .split("\n")
