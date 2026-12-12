@@ -88,6 +88,7 @@ import {
 } from "@mend/domain/workbench";
 import {
   type ConversationArchiveFile,
+  ImportedThreadState,
   type ImportedHarness,
   MergeBackContext,
   type TurnSelection,
@@ -3974,6 +3975,7 @@ export const sessionImportedConversations = pgTable(
     sourceCheckout: text().notNull(),
     sourceHome: text().notNull(),
     /** Each file's path, size and digest, in the order they arrived. */
+    threadState: jsonbOf(ImportedThreadState),
     files: jsonb().$type<ReadonlyArray<ConversationArchiveFile>>().notNull(),
     byteLength: bigint({ mode: "number" }).notNull(),
     permissionMode: text().$type<"bypass" | "ask">(),

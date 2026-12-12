@@ -23,6 +23,7 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
+import { NO_LIFECYCLE } from "../src/lifecycle.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { advanceClock } from "./support/fake-workbench.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";
@@ -215,6 +216,44 @@ describe("a settle stops the session when the person chose that in Mend", () => 
 });
 
 describe("settle", () => {
+  it.live(
+    "keeps a settled import quiet when opened, then remembers an explicit unsettle after restart",
+    () => {
+      const statePath = statePathOf();
+      return Effect.gen(function* () {
+        const mend = yield* startFakeMend;
+        mend.workbench.addProject("project-1", "mend");
+        mend.workbench.addWaitingImport("project-1", THREAD);
+        mend.workbench.importedThreadStates.set(THREAD, {
+          ...NO_LIFECYCLE,
+          archivedAt: null,
+          settledOverride: "settled",
+          settledAt: "2025-01-01T00:00:00.000Z",
+        });
+        yield* Effect.gen(function* () {
+          const { rpc } = yield* pairAndConnect(mend, "IMPORT-SETTLE");
+          const shell = yield* watchShell(rpc);
+          yield* shell.until(
+            (thread) => thread.settledOverride === "settled",
+            "the settled import",
+          );
+          const detail = yield* rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+            threadId: THREAD,
+          }).pipe(Stream.runHead);
+          const first = Option.getOrThrow(detail);
+          if (first.kind !== "snapshot") return assert.fail("missing snapshot");
+          assert.strictEqual(first.projection.thread.settledOverride, "settled");
+          yield* dispatch(rpc, { type: "thread.unsettle" });
+          yield* shell.until((thread) => thread.settledOverride === "active", "the unsettle");
+        }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(mend.url, statePath)));
+        yield* Effect.gen(function* () {
+          const { rpc } = yield* pairAndConnect(mend, "IMPORT-REOPEN");
+          const shell = yield* watchShell(rpc);
+          yield* shell.until((thread) => thread.settledOverride === "active", "the saved choice");
+        }).pipe(Effect.scoped, Effect.provide(gatewayTestLayer(mend.url, statePath)));
+      });
+    },
+  );
   it.live("settles and unsettles a thread, and keeps it settled across a restart", () => {
     const statePath = statePathOf();
     return Effect.gen(function* () {

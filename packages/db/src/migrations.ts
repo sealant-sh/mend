@@ -6185,4 +6185,8 @@ export const migrations = {
       ADD CONSTRAINT session_imported_conversations_harness_check
         CHECK (harness IN ('claude', 'codex', 'antigravity'))`;
   }),
+  "0250_import_thread_state": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`ALTER TABLE session_imported_conversations ADD COLUMN IF NOT EXISTS thread_state jsonb`;
+  }),
 };

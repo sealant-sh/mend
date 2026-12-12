@@ -7,6 +7,7 @@ import {
 } from "@mend/domain";
 import { Timestamp } from "@mend/domain";
 import {
+  ImportedThreadState,
   AutomationChoice,
   ChangePullRequest,
   RequestedGitAuthMode,
@@ -163,6 +164,7 @@ export class SessionAnnotation extends Schema.Class<SessionAnnotation>("SessionA
    * where that agent's outcome lives.
    */
   currentAgent: Schema.NullOr(SessionProcess),
+  importedThreadState: Schema.optionalKey(ImportedThreadState),
   /** Last completed turn of a waiting import when the list can stand alone. No message bodies. */
   importedHistory: Schema.optionalKey(
     Schema.Struct({

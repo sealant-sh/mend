@@ -11,6 +11,7 @@ import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
 
 import { refreshKeyOf } from "../src/hub.ts";
+import { NO_LIFECYCLE } from "../src/lifecycle.ts";
 import { startFakeMend, type FakeMend } from "./support/fake-mend.ts";
 import { feed } from "./support/feed.ts";
 import { gatewayTestLayer } from "./support/gateway.ts";
@@ -140,6 +141,30 @@ describe("the shell", () => {
           legacyCodexModels((yield* owner.rpc[WS_METHODS.serverGetConfig]({})).providers),
           owned,
         );
+      }),
+    ),
+  );
+
+  it.live("shows imported pins and snoozes without putting an archive back in the inbox", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("shop", "shop");
+        const at = "2026-01-01T00:00:00.000Z";
+        for (const [id, marks] of [
+          ["pinned", { pinnedAt: at, pinOrderKey: "a0" }],
+          ["snoozed", { snoozedAt: at, snoozedUntil: "2099-01-01T00:00:00.000Z" }],
+          ["archived", { archivedAt: at }],
+        ] as const) {
+          workbench.addWaitingImport("shop", id);
+          workbench.importedThreadStates.set(id, { ...NO_LIFECYCLE, archivedAt: null, ...marks });
+        }
+        const { rpc } = yield* pairAndConnect(mend, "MARKS");
+        const shell = yield* feed(rpc[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}));
+        const { snapshot } = yield* shell.next(isKind("snapshot"));
+        assert.deepStrictEqual(snapshot.threads.map((t) => t.id).toSorted(), ["pinned", "snoozed"]);
+        assert.strictEqual(snapshot.threads.find((t) => t.id === "pinned")?.pinOrderKey, "a0");
+        assert.isNotNull(snapshot.threads.find((t) => t.id === "snoozed")?.snoozedUntil);
       }),
     ),
   );

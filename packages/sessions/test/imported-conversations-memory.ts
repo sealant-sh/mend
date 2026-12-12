@@ -41,6 +41,20 @@ export const makeImportedConversationsMemory = () => {
             ),
         ),
       // This delivery fixture stores the native files only, with zero landed turns.
+      threadStatesAmong: (owner, ids) =>
+        Effect.sync(
+          () =>
+            new Map(
+              ids.flatMap((id) => {
+                const row = rows.get(id)?.row;
+                return row?.ownerUserId === owner &&
+                  row.deliveredAt === null &&
+                  row.threadState !== undefined
+                  ? [[id, row.threadState] as const]
+                  : [];
+              }),
+            ),
+        ),
       waitingHistoryAmong: () => Effect.succeed(new Map()),
       files: (sessionId) => Effect.sync(() => rows.get(sessionId)?.bytes ?? []),
       save: (conversation, bytes) =>

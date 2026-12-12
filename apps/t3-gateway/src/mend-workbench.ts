@@ -1,4 +1,9 @@
-import { AgentTurnUsage, PullRequestMediaReport, TurnSelection } from "@mend/domain/workbench";
+import {
+  AgentTurnUsage,
+  ImportedThreadState,
+  PullRequestMediaReport,
+  TurnSelection,
+} from "@mend/domain/workbench";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
@@ -78,6 +83,7 @@ export const MendSessionAnnotation = Schema.Struct({
   sessionId: Schema.String,
   changeId: Schema.NullOr(Schema.String),
   currentAgent: Schema.NullOr(MendProcess),
+  importedThreadState: Schema.optionalKey(ImportedThreadState),
   importedHistory: Schema.optionalKey(
     Schema.Struct({
       id: Schema.String,

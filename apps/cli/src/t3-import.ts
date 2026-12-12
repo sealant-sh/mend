@@ -11,13 +11,14 @@ import * as path from "node:path";
 import {
   ANTIGRAVITY_HOME,
   type ImportedHarness,
+  ImportedThreadState,
   isImportedConversationPath,
   type PermissionMode,
   T3Messages,
 } from "@mend/domain/workbench";
 import { checkoutOf } from "@mend/local-git/handoff";
 import { isAntigravityConversation } from "@mend/sessions/antigravity-import";
-import { Effect, Schema } from "effect";
+import { Effect, Schema, Struct } from "effect";
 
 export type ImportHarness = ImportedHarness;
 
@@ -71,6 +72,7 @@ export interface T3ImportThread {
   readonly threadId: string;
   readonly title: string;
   readonly archived: boolean;
+  readonly state?: ImportedThreadState;
   /** Null title and root when T3 Code no longer lists the project. */
   readonly project: {
     readonly id: string;
@@ -222,13 +224,14 @@ const ThreadRow = Schema.Struct({
   runtime_mode: Schema.String,
   active_provider_thread_id: NullableString,
   created_at: Schema.String,
-  archived_at: NullableString,
+  archived_at: ImportedThreadState.fields.archivedAt,
   payload_json: Schema.String,
   project_title: NullableString,
   workspace_root: NullableString,
 });
 
 const ThreadPayload = Schema.Struct({
+  ...Struct.map(ImportedThreadState.fields, Schema.optionalKey),
   branch: Schema.optionalKey(NullableString),
   worktreePath: Schema.optionalKey(NullableString),
   modelSelection: Schema.optionalKey(
@@ -824,7 +827,21 @@ export const readT3ImportCandidates = (
 
     const candidateOf = (record: ThreadRecord): ImportCandidate => {
       const { row, payload } = record;
+      const state: ImportedThreadState = {
+        archivedAt: row.archived_at,
+        settledOverride: payload.settledOverride ?? null,
+        settledAt: payload.settledAt ?? null,
+        unsettledAt: payload.unsettledAt ?? null,
+        snoozedUntil: payload.snoozedUntil ?? null,
+        snoozedAt: payload.snoozedAt ?? null,
+        lastSnoozeWakeAt: payload.lastSnoozeWakeAt ?? null,
+        pinnedAt: payload.pinnedAt ?? null,
+        pinOrderKey: payload.pinOrderKey ?? null,
+        activeOrderKey: payload.activeOrderKey ?? null,
+        autoSettleDisabledAt: payload.autoSettleDisabledAt ?? null,
+      };
       const thread: T3ImportThread = {
+        ...(Object.values(state).some((value) => value !== null) ? { state } : {}),
         threadId: row.thread_id,
         title: row.title,
         archived: row.archived_at !== null,

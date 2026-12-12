@@ -120,6 +120,30 @@ export type ConversationArchiveFile = typeof ConversationArchiveFile.Type;
 /** The most files one conversation may carry. */
 export const CONVERSATION_FILES_MAX = 20_000;
 
+const ThreadTime = Schema.NullOr(
+  Schema.String.check(
+    Schema.isPattern(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?Z$/),
+    Schema.makeFilter((s) => (Number.isFinite(Date.parse(s)) ? undefined : "a UTC timestamp")),
+  ),
+);
+const ThreadOrder = Schema.NullOr(Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9]{1,1024}$/)));
+
+/** The importing person's initial sidebar choices. They never start or stop a session. */
+export const ImportedThreadState = Schema.Struct({
+  settledOverride: Schema.NullOr(Schema.Literals(["settled", "active"])),
+  settledAt: ThreadTime,
+  unsettledAt: ThreadTime,
+  snoozedUntil: ThreadTime,
+  snoozedAt: ThreadTime,
+  lastSnoozeWakeAt: ThreadTime,
+  pinnedAt: ThreadTime,
+  pinOrderKey: ThreadOrder,
+  activeOrderKey: ThreadOrder,
+  autoSettleDisabledAt: ThreadTime,
+  archivedAt: ThreadTime,
+});
+export type ImportedThreadState = typeof ImportedThreadState.Type;
+
 export const ConversationArchiveHeader = Schema.Struct({
   format: Schema.Literal(1),
   harness: ImportedHarness,
@@ -132,6 +156,7 @@ export const ConversationArchiveHeader = Schema.Struct({
   model: Schema.optionalKey(Schema.NullOr(Schema.String.check(Schema.isMaxLength(200)))),
   effort: Schema.optionalKey(Schema.NullOr(Schema.Literals(EFFORT_LEVELS))),
   permissionMode: Schema.optionalKey(Schema.NullOr(Schema.Literals(PERMISSION_MODES))),
+  threadState: Schema.optionalKey(ImportedThreadState),
   files: Schema.Array(ConversationArchiveFile).check(
     Schema.isMinLength(1),
     Schema.isMaxLength(CONVERSATION_FILES_MAX),

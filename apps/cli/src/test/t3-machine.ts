@@ -58,6 +58,7 @@ interface ThreadSpec {
   readonly model?: { readonly instance: string; readonly model: string; readonly effort?: string };
   readonly parent?: { readonly id: string; readonly relationship: "subagent" | "fork" };
   readonly archived?: boolean;
+  readonly settled?: boolean;
   readonly deleted?: boolean;
   readonly providers?: ReadonlyArray<ProviderThreadSpec>;
   /** Defaults to the last provider thread; null records none. */
@@ -119,6 +120,13 @@ export const t3Machine = () => {
       id: spec.id,
       title: spec.title ?? spec.id,
       branch: spec.branch ?? null,
+      ...(spec.settled === undefined
+        ? {}
+        : {
+            settledOverride: spec.settled ? "settled" : "active",
+            settledAt: spec.settled ? createdAt : null,
+            unsettledAt: spec.settled ? null : createdAt,
+          }),
       worktreePath: spec.worktreePath ?? null,
       modelSelection:
         spec.model === undefined
