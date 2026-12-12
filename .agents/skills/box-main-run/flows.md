@@ -2077,7 +2077,9 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Needs:** no session; no turn; web and CLI; none
 - **Do:** On Settings → Devices and access keys (`/settings/devices`) choose `Show a code` under
   `Pair a phone` and read the section; read it again at least 60 seconds later, then reload. Run
-  `M pair`, `M pair --url http://not-configured.invalid`, `M qr hello`, `M qr`. Claim no code.
+  `M pair`, `M pair --url http://not-configured.invalid`, `M qr hello`, `M qr`. Claim no code. When
+  a T3 Code gateway is configured, check its descriptor from the CLI machine. Only a reachable
+  gateway gets a pairing link. A remote server advertising loopback gets proxy setup guidance.
 - **See:** under `Pair a phone`, a code `XXXX-XXXX`, the image `QR code for XXXX-XXXX`, and
   `It works once and expires at <hh:mm>, in <n> minutes. The phone reaches this server at <web>.`;
   on the second read the same `<hh:mm>` and a smaller `<n>`; after the reload, `No pairing code yet`

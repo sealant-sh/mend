@@ -3227,6 +3227,21 @@ describe("mend server setup", () => {
     );
   });
 
+  it("advertises an existing HTTPS proxy across reruns without moving the listener", async () => {
+    const { runtime } = makeRuntime({ gatewayLabel: "1" });
+    const env = () => readEnv(path.join(activeDirectory(runtime.configDir), "server.env"));
+    const url = "https://t3.example.test:4443";
+    expect(await serverCommand(["setup", "--t3-gateway-url", url], runtime)).toEqual({
+      _tag: "ok",
+    });
+    expect(env().get("MEND_T3_GATEWAY_URL")).toBe(url);
+    expect(env().get("MEND_T3_GATEWAY_PUBLISHED")).toBe("127.0.0.1:3120");
+    expect(await serverCommand(["setup", "--yes"], runtime)).toEqual({ _tag: "ok" });
+    expect(env().get("MEND_T3_GATEWAY_URL")).toBe(url);
+    expect(await serverCommand(["setup", "--no-t3-gateway-url"], runtime)).toEqual({ _tag: "ok" });
+    expect(env().get("MEND_T3_GATEWAY_URL")).toBe("http://127.0.0.1:3120");
+  });
+
   it("--t3-gateway writes its overlay on loopback for a loopback install, runs it every time, keeps it, and --no-t3-gateway takes it away", async () => {
     const control = makeRuntime({ gatewayLabel: "1" });
     expect(await serverCommand(["setup", "--t3-gateway"], control.runtime)).toEqual({ _tag: "ok" });
@@ -3497,6 +3512,9 @@ describe("mend server setup", () => {
   });
 
   it.each([
+    [["--t3-gateway-url", "http://t3.example.test"], "HTTPS origin"],
+    [["--t3-gateway-url", "https://t3.example.test/path"], "no credentials"],
+    [["--t3-gateway-url", "https://t3.example.test", "--no-t3-gateway"], "contradicts"],
     [["--t3-gateway-origin", "t3.mend.example.test"], "--t3-gateway-origin needs the edge"],
     [["--t3-gateway-origin", "100.64.1.2"], "--t3-gateway-origin must be a DNS name"],
     [["--t3-gateway-origin", "t3.example.test", "--no-t3-gateway"], "contradicts --no-t3-gateway"],
