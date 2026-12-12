@@ -3058,11 +3058,13 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `M shell <id8>` in a second tmux session and, as the map's steps, run `mend repo list`,
   `mend repo projects`, `mend repo add boat-check-ubuntu`, `mend repo add no-such-project`,
   `mend repo add boat-check-arch` (wait for the row),
-  `git -C /workspace/repos/boat-check-arch status -sb`, `mend repo add boat-check-arch` again,
-  `mend repo list`, then write `/workspace/repo/VERIFY.md`. Read the session page's `Repositories`
-  card; choose `Mark checkpoint` and open the review. `exit` the shell, `M stop <id8>`, wait in
-  `M sessions --project <p> --all --json` until it is settled and its capture done, then
-  `M worktrees rm main-run-repo-<sha8> --project <p>`. Restore:
+  `git -C /workspace/repos/boat-check-arch status -sb`. Compare `id -u` with
+  `stat -c %u /workspace/repos/boat-check-arch/.git`, run
+  `git -C /workspace/repos/boat-check-arch fetch origin`, then `mend repo add boat-check-arch`
+  again, `mend repo list`, then write `/workspace/repo/VERIFY.md`. Read the session page's
+  `Repositories` card; choose `Mark checkpoint` and open the review. `exit` the shell,
+  `M stop <id8>`, wait in `M sessions --project <p> --all --json` until it is settled and its
+  capture done, then `M worktrees rm main-run-repo-<sha8> --project <p>`. Restore:
   `M worktrees rm main-run-repo-<sha8> --project <p> --force`, then
   `M worktrees rm main-run-repo-<sha8> --project boat-check-arch`, so neither project keeps this
   run's worktree.
@@ -3071,7 +3073,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `boat-check-ubuntu`; the own-project and unknown-project refusals, each `exit=1`;
   `adding boat-check-arch · /workspace/repos/boat-check-arch · branch mend/main-run-repo-<sha8> · cloning`,
   then the row ending `ready · saved with the main repository`, `exit=0`;
-  `## mend/main-run-repo-<sha8>`; `this session already has a repository named boat-check-arch`,
+  `## mend/main-run-repo-<sha8>`. The Git directory belongs to the shell user and the fetch
+  succeeds. The repeat add says `this session already has a repository named boat-check-arch`,
   `exit=1`; the card's `ready` row (and `adding`, or "not observed"); the review line
   `repositories · /workspace/repos/boat-check-arch ready · nothing of its own to review yet`; the
   removal refusal naming 1 repository added with `mend repo add`, exit `1`; after the restore,

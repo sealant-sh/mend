@@ -382,11 +382,11 @@ export class SocketClosures extends Context.Service<SocketClosures, SocketClosur
           Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       addableProjects: () =>
-        addableProjects(sessionId).pipe(
+        addableProjects(sessionId, actor).pipe(
           Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       addRepository: (input) =>
-        addRepository(sessionId, input).pipe(
+        addRepository(sessionId, input, actor).pipe(
           Effect.mapError((error) => new HelperRequestRefused({ message: error.message })),
         ),
       // The credential seam (docs/GIT-ACCESS.md): session → project → auth

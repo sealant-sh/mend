@@ -29,6 +29,7 @@ import {
 import { type SessionId, type OrganizationId } from "@mend/domain";
 import {
   type Project,
+  MEND_GROUP,
   canUseLink,
   type SessionRepository as SessionRepositoryRow,
   type Session,
@@ -77,11 +78,13 @@ import {
   type SessionRepository,
 } from "../../session-repository.ts";
 import { type WorktreeReads } from "../../worktree-reads.ts";
+import { withEnvArgv } from "../capture.ts";
 import { RepositoryAddError } from "../errors.ts";
 import { WorktreeCreation } from "../executors/worktree-creation.ts";
 import { memoizedLayer } from "../memoized-layer.ts";
 import { SessionPrincipals } from "../principals.ts";
 import { type SessionScopeRegistry } from "../session-scope-registry.ts";
+import { PersonDeliveries } from "./person-delivery.ts";
 import { WorkspaceFiles } from "./workspace-files.ts";
 
 /**
@@ -123,6 +126,7 @@ export interface SessionRepositoryLinksShape {
   ) => Effect.Effect<readonly SessionRepositoryRow[], SessionNotFoundError>;
   readonly addableProjects: (
     sessionId: SessionId,
+    actor?: string | null,
   ) => Effect.Effect<AddableProject[], SessionNotFoundError | ProjectNotFoundError>;
   readonly addRepository: (
     sessionId: SessionId,
@@ -131,6 +135,7 @@ export interface SessionRepositoryLinksShape {
       readonly name: string | null;
       readonly worktree: string | null;
     },
+    actor?: string | null,
   ) => Effect.Effect<
     SessionRepositoryRow,
     SessionNotFoundError | RepositoryAddError | SessionRepositoryError
@@ -147,6 +152,7 @@ export class SessionRepositoryLinks extends Context.Service<
   static readonly make: Effect.Effect<
     SessionRepositoryLinksShape,
     never,
+    | PersonDeliveries
     | WorkspaceFiles
     | SealantPlatformServices
     | WorktreesRepo
@@ -158,6 +164,7 @@ export class SessionRepositoryLinks extends Context.Service<
     | ProjectsRepo
   > = Effect.gen(function* () {
     const { workspaceForSupportingProcess } = yield* WorkspaceFiles;
+    const { startAsPerson } = yield* PersonDeliveries;
     const sealantProcesses = yield* SealantProcesses;
     const sessions = yield* SessionsRepo;
     const projects = yield* ProjectsRepo;
@@ -170,14 +177,14 @@ export class SessionRepositoryLinks extends Context.Service<
     // ─── Repositories in a session (docs/adr/0011) ─────────────────────────────────────────
 
     const viewerOf = Effect.fnUntraced(function* (
-      ownerUserId: string | null,
+      userId: string | null,
       organizationId: OrganizationId,
     ) {
-      if (ownerUserId === null) return null;
-      const membership = yield* organizations.membershipIn(organizationId, ownerUserId);
+      if (userId === null) return null;
+      const membership = yield* organizations.membershipIn(organizationId, userId);
       if (membership === null) return null;
       return {
-        userId: ownerUserId,
+        userId,
         organizationId: membership.organization.id,
         role: membership.role,
       };
@@ -200,10 +207,13 @@ export class SessionRepositoryLinks extends Context.Service<
       return origins.filter((origin) => origin !== null);
     });
 
-    const addableProjects = Effect.fnUntraced(function* (sessionId: SessionId) {
+    const addableProjects = Effect.fnUntraced(function* (
+      sessionId: SessionId,
+      actor?: string | null,
+    ) {
       const session = yield* sessions.byId(sessionId);
       const project = yield* projects.byId(session.projectId);
-      const viewer = yield* viewerOf(session.ownerUserId, project.organizationId);
+      const viewer = yield* viewerOf(actor ?? session.ownerUserId, project.organizationId);
       if (viewer === null) return [];
       const held = new Set(
         (yield* sessionRepositories.listForSession(sessionId)).map((row) => row.projectId),
@@ -249,13 +259,33 @@ export class SessionRepositoryLinks extends Context.Service<
         branch: row.branch,
         baseSha: row.baseSha,
       });
-      const result = yield* sealantProcesses
-        .exec(workspace.id, ["sh", "-c", script])
-        .pipe(
-          Effect.catch((error) =>
-            Effect.succeed({ exitCode: -1, stdout: "", stderr: error.message }),
-          ),
+      const result = yield* Effect.gen(function* () {
+        const person = yield* startAsPerson(
+          session,
+          workspace,
+          Effect.succeed(row.addedByUserId),
+          "shell",
         );
+        if (person !== null) {
+          // /workspace belongs to root. Only the directory for links needs its help, including
+          // when a restore has already created it. Git and the nested files belong to the caller.
+          const prepared = yield* sealantProcesses.exec(workspace.id, [
+            "sh",
+            "-c",
+            `test ! -L /workspace/repos && install -d -g ${MEND_GROUP.gid} -m 2775 /workspace/repos`,
+          ]);
+          if (prepared.exitCode !== 0) return prepared;
+        }
+        return yield* sealantProcesses.exec(
+          workspace.id,
+          withEnvArgv(person?.env ?? {}, ["sh", "-c", script]),
+          person === null ? {} : { user: person.user },
+        );
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.succeed({ exitCode: -1, stdout: "", stderr: error.message }),
+        ),
+      );
       if (result.exitCode === 0) {
         yield* sessionRepositories.setState(row.id, "ready", null);
         yield* Effect.logInfo("session engine: repository added").pipe(
@@ -292,16 +322,17 @@ export class SessionRepositoryLinks extends Context.Service<
         readonly name: string | null;
         readonly worktree: string | null;
       },
+      actor?: string | null,
     ) {
       const session = yield* sessions.byId(sessionId);
       const project = yield* projects.byId(session.projectId);
       const refuse = (reason: RepositoryAddError["reason"], message: string) =>
         new RepositoryAddError({ sessionId, reason, message });
-      const viewer = yield* viewerOf(session.ownerUserId, project.organizationId);
+      const viewer = yield* viewerOf(actor ?? session.ownerUserId, project.organizationId);
       if (viewer === null) {
         return yield* refuse(
           "not-visible",
-          "this session has no owner in an organization, so no project can be added",
+          "you need to belong to this session's organization to add a project",
         );
       }
       const target = yield* projects.byName(project.organizationId, input.project);
@@ -318,10 +349,7 @@ export class SessionRepositoryLinks extends Context.Service<
         );
       }
       if (!canUseLink(project, target, viewer)) {
-        return yield* refuse(
-          "not-visible",
-          `project ${target.name} is not visible to this session's owner`,
-        );
+        return yield* refuse("not-visible", `project ${target.name} is not visible to you`);
       }
       // Its files and history would ride this worktree's captures to whoever opens it: a private
       // project goes only where nobody else can open the worktree (ADR 0011, decision 14).
@@ -416,7 +444,7 @@ export class SessionRepositoryLinks extends Context.Service<
           baseRef: worktree.baseRef,
           capture: "nested",
           source: "origin",
-          addedByUserId: session.ownerUserId,
+          addedByUserId: viewer.userId,
         })
         .pipe(
           Effect.mapError(() =>
@@ -432,7 +460,8 @@ export class SessionRepositoryLinks extends Context.Service<
           origin: workspaceRemoteUrl(target.originUrl),
         }),
       );
-      // In the engine's lifetime, as the owner: the channel answers within its timeout, the
+      // The session owner reaches the workspace. The caller's own Git identity runs the clone.
+      // In the engine's lifetime: the channel answers within its timeout, the
       // clone takes what it takes, and the row says where it stands. A password in an adopted
       // `https://user:token@host/…` origin never enters the workspace, nor the clone's argv,
       // which the platform keeps: the clone asks without it, as the workspace's remotes do.
@@ -548,6 +577,7 @@ export class SessionRepositoryLinks extends Context.Service<
   static readonly layerNoDeps: Layer.Layer<
     SessionRepositoryLinks,
     never,
+    | PersonDeliveries
     | WorkspaceFiles
     | SealantPlatformServices
     | WorktreesRepo
@@ -561,6 +591,7 @@ export class SessionRepositoryLinks extends Context.Service<
   static readonly layer: Layer.Layer<
     SessionRepositoryLinks,
     never,
+    | Layer.Services<typeof PersonDeliveries.layer>
     | SealantPlatformServices
     | SessionChannelTokensRepo
     | UserGitAuthorRepo
@@ -603,7 +634,12 @@ export class SessionRepositoryLinks extends Context.Service<
   > = memoizedLayer(() =>
     this.layerNoDeps.pipe(
       Layer.provide(
-        Layer.mergeAll(WorkspaceFiles.layer, WorktreeCreation.layer, SessionPrincipals.layer),
+        Layer.mergeAll(
+          PersonDeliveries.layer,
+          WorkspaceFiles.layer,
+          WorktreeCreation.layer,
+          SessionPrincipals.layer,
+        ),
       ),
     ),
   );

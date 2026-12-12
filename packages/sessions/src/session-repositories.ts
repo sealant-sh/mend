@@ -72,8 +72,8 @@ export const repositoryReadyMarker = (name: string): string => `${READY_DIR}/${n
 /**
  * Clone the project's origin into the nested place, check out the session's branch at Mend's
  * recorded base, link `/workspace/repos/<name>` to it and leave the ready mark. The clone runs
- * through the workspace's own git transport, so it signs as the session's owner like every `git`
- * there. A directory already at either place is refused before anything is written.
+ * through the workspace's own git transport, so it signs as the person adding it. A directory
+ * already at either place is refused before anything is written.
  */
 export const repositoryCloneScript = (input: {
   readonly originUrl: string;
