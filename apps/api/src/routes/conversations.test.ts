@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import * as fs from "node:fs";
+import * as os from "node:os";
+import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import { SessionId } from "@mend/domain";
 import {
@@ -6,6 +10,7 @@ import {
   type ConversationArchiveHeader,
   encodeConversationArchive,
   Session,
+  T3_MESSAGES,
 } from "@mend/domain/workbench";
 import { type EngineServices } from "@mend/sessions/testing";
 import { Effect, Result, Schema } from "effect";
@@ -123,6 +128,46 @@ const codexHeader: Partial<ConversationArchiveHeader> = {
   title: "Add a test",
   model: null,
   effort: null,
+};
+
+const AGY_ID = "e0c65138-8e74-4c24-9cbf-3581cd6462d2";
+const agyHeader: Partial<ConversationArchiveHeader> = {
+  harness: "antigravity",
+  nativeId: AGY_ID,
+  model: "gemini-4-neon",
+};
+const agyFiles = (cascadeId = AGY_ID): ReadonlyArray<ArchiveFile> => {
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mend-test-agy-"));
+  const file = path.join(directory, "native.db");
+  try {
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`CREATE TABLE trajectory_meta (cascade_id TEXT);
+        CREATE TABLE steps (step_payload BLOB);
+        INSERT INTO steps VALUES (x'00FF80');`);
+      db.prepare("INSERT INTO trajectory_meta VALUES (?)").run(cascadeId);
+    } finally {
+      db.close();
+    }
+    return [
+      {
+        relativePath: `.gemini/antigravity-cli/conversations/${AGY_ID}.db`,
+        bytes: fs.readFileSync(file),
+      },
+      {
+        relativePath: T3_MESSAGES,
+        bytes: text(
+          JSON.stringify([
+            { role: "user", text: "Why?" },
+            { role: "assistant", text: "Rounding" },
+            { role: "user", text: "Fix it" },
+          ]),
+        ),
+      },
+    ];
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
 };
 
 const reasonOf = (body: Uint8Array) => {
@@ -369,6 +414,50 @@ describe("an imported conversation waiting for its first message", () => {
 });
 
 describe("POST /projects/:id/conversations", () => {
+  it("keeps the Antigravity database for resume and shows its T3 chat once", async () => {
+    const { api, seen } = await worldWith();
+    const query = `worktree=${sharedA.worktree}`;
+    const body = archive(agyFiles(), agyHeader);
+    const first = await post(api, "alice", body, query);
+    expect(first.status).toBe(200);
+    const answer = await first.json();
+    expect(answer).toMatchObject({
+      replayed: false,
+      turns: 2,
+      session: { harness: "antigravity", model: "gemini-4-neon" },
+    });
+    const again = await post(api, "alice", body, query);
+    expect(await again.json()).toMatchObject({
+      replayed: true,
+      session: { id: answer.session.id },
+    });
+    expect(seen.made).toHaveLength(1);
+    const turns = [...api.world.turns.values()].filter(
+      (turn) => turn.sessionId === answer.session.id,
+    );
+    expect(turns.map((turn) => turn.input)).toEqual(["Why?", "Fix it"]);
+  });
+
+  it("refuses a mismatched Antigravity database, a second conversation or broken chat before creating a session", async () => {
+    const { api, seen } = await worldWith();
+    const files = agyFiles(CODEX_ID);
+    const query = `worktree=${sharedA.worktree}`;
+    const wrong = await post(api, "alice", archive(files, agyHeader), query);
+    expect(wrong.status).toBe(422);
+    expect(await wrong.json()).toMatchObject({ reason: "transcript-invalid" });
+    const other = {
+      relativePath: `.gemini/antigravity-cli/conversations/${CODEX_ID}.db`,
+      bytes: text("other"),
+    };
+    expect(reasonOf(archive([...files, other], agyHeader))).toBe("path-not-allowed");
+    expect(
+      reasonOf(
+        archive([...files.slice(0, 1), { relativePath: T3_MESSAGES, bytes: text("[") }], agyHeader),
+      ),
+    ).toBe("transcript-invalid");
+    expect(seen.made).toHaveLength(0);
+  });
+
   it("lands a conversation in the session a handoff made, its history shown and its options kept", async () => {
     const { api, seen } = await worldWith();
     expect(await (await lookup(api, "alice")).json()).toEqual({

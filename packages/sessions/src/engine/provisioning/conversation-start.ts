@@ -197,6 +197,7 @@ export interface ConversationStartsShape {
     workspace: WorkspaceRef,
     protocol: boolean,
     conversationOwner: string | null,
+    runsAs: string | null,
   ) => Effect.Effect<
     { providerSessionId: string; resumePath: string | null } | undefined,
     LaunchRefusedError
@@ -350,6 +351,7 @@ export class ConversationStarts extends Context.Service<
       workspace: WorkspaceRef,
       protocol: boolean,
       conversationOwner: string | null,
+      runsAs: string | null,
     ) {
       const imported = yield* undeliveredImportOf(session);
       if (imported === null) return undefined;
@@ -357,17 +359,17 @@ export class ConversationStarts extends Context.Service<
         return yield* nativeBootstrapRefused(
           "Send a message to this imported conversation before opening it in a terminal.",
         );
-      const root =
-        conversationOwner === null
-          ? HARNESS_HOME_MOUNT_PATH
-          : conversationDirOf(HARNESS_HOME_MOUNT_PATH, conversationOwner, session.id);
-      const home =
-        conversationOwner === null ? HARNESS_HOME_MOUNT_PATH : conversationHomeOf(session.id);
+      // agy runs in the person's own home, outside Claude and Codex's shared conversation home.
+      const owner = imported.harness === "antigravity" ? runsAs : conversationOwner;
+      if (owner !== null && owner !== imported.ownerUserId)
+        return yield* nativeBootstrapRefused(
+          "Only the person who imported this conversation can start it.",
+        );
       const person =
-        conversationOwner === null
+        owner === null
           ? null
           : yield* linuxIdentities
-              .ensureIdentity(conversationOwner)
+              .ensureIdentity(owner)
               .pipe(Effect.mapError((error) => nativeBootstrapRefused(error.message)));
       const as: PersonExec | undefined =
         person === null
@@ -379,6 +381,43 @@ export class ConversationStarts extends Context.Service<
               places: personPlacesOf(HARNESS_HOME_MOUNT_PATH, person),
             };
       const stored = yield* importedConversations.files(session.id);
+      const write = (root: string, files: typeof stored) =>
+        writeWorkspaceFiles(
+          session,
+          workspace,
+          files.map((file) => ({
+            path: `${root}/${file.relativePath}`,
+            bytes: file.bytes,
+            within: { root, directoryMode: 0o700, fileMode: 0o600 },
+          })),
+          "workspace-files",
+          as,
+        ).pipe(
+          Effect.mapError(() =>
+            nativeBootstrapRefused(
+              "The imported conversation could not be written into this workspace.",
+            ),
+          ),
+        );
+      const { harness } = imported;
+      if (harness === "antigravity") {
+        const database = stored[0];
+        if (
+          stored.length !== 1 ||
+          database === undefined ||
+          !isConversationTranscript(harness, imported.nativeId, database.relativePath)
+        )
+          return yield* nativeBootstrapRefused("The imported Antigravity conversation is missing.");
+        // ACP takes cwd on session/resume. Changing the binary steps would break signed state.
+        yield* write(as?.places.saved ?? HARNESS_HOME_MOUNT_PATH, stored);
+        return { providerSessionId: imported.nativeId, resumePath: null };
+      }
+      const root =
+        conversationOwner === null
+          ? HARNESS_HOME_MOUNT_PATH
+          : conversationDirOf(HARNESS_HOME_MOUNT_PATH, conversationOwner, session.id);
+      const home =
+        conversationOwner === null ? HARNESS_HOME_MOUNT_PATH : conversationHomeOf(session.id);
       const utf8 = new TextDecoder("utf-8", { fatal: true });
       // Text the rewrite reads as UTF-8 (checked on the way in); a screenshot as its bytes.
       const asText = (file: (typeof stored)[number]) =>
@@ -392,7 +431,7 @@ export class ConversationStarts extends Context.Service<
       }).pipe(
         Effect.flatMap((files) =>
           rewriteNativeConversation({
-            provider: imported.harness,
+            provider: harness,
             files,
             source: imported.source,
             target: { checkout: "/workspace/repo", home },
@@ -405,24 +444,14 @@ export class ConversationStarts extends Context.Service<
           ),
         ),
       );
-      yield* writeWorkspaceFiles(
-        session,
-        workspace,
+      yield* write(
+        root,
         rewritten.files.map((file) => ({
-          path: `${root}/${file.relativePath}`,
+          relativePath: file.relativePath,
           bytes: isTextConversationFile(file.relativePath)
             ? new TextEncoder().encode(file.content)
             : new Uint8Array(Buffer.from(file.content, "latin1")),
-          within: { root, directoryMode: 0o700, fileMode: 0o600 },
         })),
-        "workspace-files",
-        as,
-      ).pipe(
-        Effect.mapError(() =>
-          nativeBootstrapRefused(
-            "The imported conversation could not be written into this workspace.",
-          ),
-        ),
       );
       // Counts only: the conversation's paths are the person's, and never logged.
       yield* Effect.logInfo("session engine: imported conversation delivered").pipe(

@@ -40,6 +40,46 @@ const isKind =
     item.kind === kind;
 
 describe("the shell", () => {
+  it.live(
+    "shows imported threads with their original model and permission mode before any agent runs",
+    () =>
+      withGateway((mend) =>
+        Effect.gen(function* () {
+          const { workbench } = mend;
+          workbench.addProject("shop", "shop");
+          const session = workbench.addSession({
+            id: "imported",
+            projectId: "shop",
+            harness: "antigravity",
+          });
+          workbench.agents.delete(session.id);
+          Object.assign(session, {
+            importedConversationWaiting: true,
+            importedPermissionMode: "ask",
+            status: "starting",
+            model: "gemini-4-neon",
+            effort: "high",
+          });
+          workbench.addTurn(session.id, "Fix the total", "completed");
+          workbench.addSession({ id: "empty", projectId: "shop" });
+          workbench.agents.delete("empty");
+          const { rpc } = yield* pairAndConnect(mend, "IMPORT");
+          const shell = yield* feed(rpc[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}));
+          const { snapshot } = yield* shell.next(isKind("snapshot"));
+          assert.deepStrictEqual(
+            snapshot.threads.map((thread) => thread.id),
+            ["imported"],
+          );
+          const [thread] = snapshot.threads;
+          assert.strictEqual(thread?.title, "Fix the total");
+          assert.strictEqual(thread?.providerInstanceId, "antigravity");
+          assert.strictEqual(thread?.runtimeMode, "approval-required");
+          assert.strictEqual(thread?.modelSelection.model, "gemini-4-neon");
+          assert.strictEqual(thread?.status, "completed");
+        }),
+      ),
+  );
+
   it.live("keeps a session visible while its transcript state is unknown", () =>
     withGateway((mend) =>
       Effect.gen(function* () {

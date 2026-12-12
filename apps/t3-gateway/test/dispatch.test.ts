@@ -7,6 +7,8 @@ import {
   CommandId,
   MessageId,
   ORCHESTRATION_V2_WS_METHODS,
+  ProviderInstanceId,
+  resolveProjectProviderInstanceEnabled,
   RunId,
   RuntimeRequestId,
   ThreadId,
@@ -322,6 +324,66 @@ describe("message.dispatch", () => {
           );
         }),
       ),
+  );
+
+  it.live("starts an imported Antigravity conversation from its first T3 message", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("shop", "shop");
+        const session = workbench.addSession({
+          id: "imported",
+          projectId: "shop",
+          harness: "antigravity",
+        });
+        workbench.agents.delete(session.id);
+        Object.assign(session, {
+          importedConversationWaiting: true,
+          importedPermissionMode: "ask",
+          status: "starting",
+          model: "gemini-4-neon",
+          effort: "high",
+        });
+        workbench.addTurn(session.id, "Fix the total", "completed");
+        const { rpc } = yield* pairAndConnect(mend, "FIRST-SEND");
+        const config = yield* rpc[WS_METHODS.serverGetConfig]({});
+        assert.isTrue(
+          resolveProjectProviderInstanceEnabled(
+            config.settings,
+            null,
+            ProviderInstanceId.make("antigravity"),
+          ),
+        );
+        const thread = yield* feed(
+          rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({
+            threadId: ThreadId.make(session.id),
+          }),
+        );
+        const snapshot = yield* thread.next(
+          (item): item is Extract<Item, { kind: "snapshot" }> => item.kind === "snapshot",
+        );
+        assert.strictEqual(snapshot.projection.providerSessions[0]?.status, "stopped");
+        yield* rpc[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+          message(session.id, "follow-up", "And test it"),
+        );
+        yield* eventually(() => posts(mend, "/turns").length === 1, "the first follow-up");
+        assert.deepStrictEqual(
+          posts(mend, "/launch").map((post) => post.body),
+          [{ mode: "protocol" }],
+        );
+        assert.deepStrictEqual(posts(mend, "/turns")[0]?.body, {
+          ...keyedMessageFields(posts(mend, "/turns")[0]?.body),
+          selection: {
+            harness: "antigravity",
+            model: "gemini-4-neon",
+            effort: "high",
+            permissionMode: "ask",
+            interactionMode: "default",
+          },
+          input: "And test it",
+        });
+      }),
+    ),
   );
 
   it.live(

@@ -3430,6 +3430,23 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/pi/`, `.agents/skills/verify/scripts/pi-client.mjs`
 
+### handoff.t3-import
+
+- **Map:** handoff.md `handoff-t3-import`
+- **Needs:** CLI, capture store, no turn. A disposable clone of `<p>` and an isolated `T3CODE_HOME`
+  with one Antigravity thread in that checkout. Use the T3 schema and fixture in
+  `apps/cli/src/import-t3.test.ts` with a fresh cascade id, a completed chat and an open SQLite WAL.
+- **Do:** Run `M import t3 --thread <id> --dry-run`, then repeat with `--yes` twice. Read the
+  imported session with `M history <session> --json`. Stop the fixture session and remove its
+  disposable worktree as in `handoff.held`.
+- **See:** The dry run names Antigravity and one handoff. The first import shows one session.
+  History contains the fixture question and reply before the first launch. The second import names
+  the same session and creates no worktree.
+- **Mode:** `agent`
+- **Areas:** `apps/cli/src/import-t3.ts`, `apps/cli/src/t3-import.ts`,
+  `apps/api/src/conversation-import.ts`, `packages/sessions/src/antigravity-import.ts`,
+  `packages/domain/src/workbench/imported-conversation.ts`
+
 ### handoff.held
 
 - **Map:** handoff.md `handoff-held`, `handoff-unchanged`, `handoff-row`

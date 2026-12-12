@@ -20,6 +20,8 @@ import {
   ImportedConversationsRepo,
 } from "../src/repos/imported-conversations.ts";
 import { MemberRevocationsRepo } from "../src/repos/member-revocations.ts";
+import { SessionHistoryReposLayer } from "../src/repos/session-history/index.ts";
+import { SessionHistoryRepo } from "../src/repos/session-history/session-history.ts";
 import { SlackLinksRepo } from "../src/repos/slack-links.ts";
 import { UsersRepo } from "../src/repos/users.ts";
 import { postgresTestConfig } from "./postgres.ts";
@@ -34,6 +36,7 @@ const dbLayer = MendDB.layer.pipe(Layer.provideMerge(scratchLayer));
 const layer = Layer.mergeAll(
   ImportedConversationsRepo.layer,
   AgentConversationReposLayer,
+  SessionHistoryReposLayer,
   SessionReposLayer,
   MemberRevocationsRepo.layer.pipe(
     Layer.provide(Layer.mergeAll(UsersRepo.layer, DevicesRepo.layer, SlackLinksRepo.layer)),
@@ -171,7 +174,8 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
         const files = yield* imports.files(SessionId.make("s1"));
         const listed = yield* (yield* ConversationTurnsRepo).listTurns(SessionId.make("s1"));
         const items = yield* (yield* ConversationItemsRepo).listItems(SessionId.make("s1"), 0, 100);
-        return { saved, files, listed, items };
+        const history = yield* (yield* SessionHistoryRepo).read(SessionId.make("s1"));
+        return { saved, files, listed, items, history };
       }),
     );
     expect(outcome.saved).toEqual({ _tag: "Saved", turns: 1 });
@@ -180,6 +184,7 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
       [shotPath, [...shot]],
     ]);
     expect(outcome.listed).toHaveLength(1);
+    expect(outcome.history.turns).toEqual(outcome.listed);
     expect(outcome.listed[0]).toMatchObject({
       imported: true,
       processId: importedTurnProcessIdOf(SessionId.make("s1")),
@@ -286,7 +291,7 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
         };
       }),
     );
-    expect(waiting).toEqual({ all: ["s1"], others: [], none: [] });
+    expect(waiting).toEqual({ all: [["s1", "ask"]], others: [], none: [] });
   });
 
   it("goes when the session is removed", async () => {

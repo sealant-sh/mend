@@ -6,6 +6,8 @@ import {
   BoundaryObservation,
   HistoryNativeBinding,
   AgentTurn,
+  importedTurnProcessIdOf,
+  waitingTurnProcessIdOf,
   type SessionHistoryView,
   ForkProvenance,
   HistoryOperation,
@@ -161,16 +163,19 @@ export class SessionHistoryRepo extends Context.Service<
               }>`SELECT w.history_operation_id AS fence,s.provider_session_id AS "providerSessionId" FROM agent_sessions s JOIN worktrees w ON w.id=s.worktree_id WHERE s.id=${sessionId}`;
               const rows =
                 yield* sql`SELECT * FROM agent_turns WHERE session_id=${sessionId} ORDER BY ordinal`;
-              const turns = rows.map((row) =>
-                Schema.decodeUnknownSync(AgentTurn)(
-                  Object.fromEntries(
-                    Object.entries(row).map(([key, value]) => [
-                      key.replace(/_([a-z])/g, (_whole, letter: string) => letter.toUpperCase()),
-                      typeof value === "bigint" ? Number(value) : value,
-                    ]),
-                  ),
-                ),
-              );
+              const turns = rows.map((row) => {
+                const turn = Object.fromEntries(
+                  Object.entries(row).map(([key, value]) => [
+                    key.replace(/_([a-z])/g, (_whole, letter: string) => letter.toUpperCase()),
+                    typeof value === "bigint" ? Number(value) : value,
+                  ]),
+                );
+                // Match the conversation read for turns that have no process of their own.
+                turn.processId ??= turn.imported
+                  ? importedTurnProcessIdOf(sessionId)
+                  : waitingTurnProcessIdOf(sessionId);
+                return Schema.decodeUnknownSync(AgentTurn)(turn);
+              });
               const [latest] = yield* sql<{
                 readonly operation: unknown;
               }>`SELECT operation FROM session_history_operations WHERE operation->'intent'->>'kind'='rollback' AND operation->'intent'->>'sessionId'=${sessionId} ORDER BY operation->>'createdAt' DESC,id DESC LIMIT 1`;

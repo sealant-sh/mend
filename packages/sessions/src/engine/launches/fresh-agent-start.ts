@@ -256,6 +256,7 @@ export class FreshAgentStarts extends Context.Service<FreshAgentStarts, FreshAge
               workspace,
               protocolStart !== null,
               conversation?.owner ?? null,
+              startAs === null ? null : ownerUserId,
             )
           : undefined;
       const startedArgv =

@@ -455,7 +455,7 @@ const unusedProjectRouteLayers: Layer.Layer<UnusedProjectRouteServices> = Layer.
   Layer.mock(SessionTakeover, {}),
   Layer.mock(FencedPreservations, {}),
   Layer.mock(HotWorkspacesRepo, {}),
-  Layer.mock(ImportedConversationsRepo, { undeliveredAmong: () => Effect.succeed(new Set()) }),
+  Layer.mock(ImportedConversationsRepo, { undeliveredAmong: () => Effect.succeed(new Map()) }),
   sealantPlatformMock({}),
   Layer.mock(SettingsRepo, {}),
   workspaceRuntimesReportOf(UNREAD),

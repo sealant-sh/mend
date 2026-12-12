@@ -1,5 +1,5 @@
 /**
- * A person's own Claude or Codex conversation, carried from their machine into one Mend session
+ * A person's own agent conversation, carried from their machine into one Mend session
  * (SLNT-895): which of a harness home's files belong to it, and how they travel in one request.
  *
  * The body is a conversation archive: one line of JSON, the header, then each file's bytes in the
@@ -16,7 +16,7 @@ export const CONVERSATION_BYTES_DEFAULT = 64 * 1024 * 1024;
 export const CONVERSATION_ARCHIVE_CONTENT_TYPE = "application/vnd.mend.conversation";
 
 /** The harnesses whose own conversations Mend can take and resume. */
-export const IMPORTED_HARNESSES = ["claude", "codex"] as const;
+export const IMPORTED_HARNESSES = ["claude", "codex", "antigravity"] as const;
 export const ImportedHarness = Schema.Literals(IMPORTED_HARNESSES);
 export type ImportedHarness = typeof ImportedHarness.Type;
 
@@ -47,6 +47,22 @@ const CODEX_PATHS: ReadonlyArray<RegExp> = [
   new RegExp(`^\\.codex/archived_sessions/${ROLLOUT}$`),
 ];
 
+export const ANTIGRAVITY_HOME = ".gemini/antigravity-cli";
+const ANTIGRAVITY_DATABASE = new RegExp(`^\\.gemini/antigravity-cli/conversations/${UUID}\\.db$`);
+
+/** T3's display history travels beside the opaque database. It never goes into the agent's home. */
+export const T3_MESSAGES = "t3-messages.json";
+export const T3Messages = Schema.Array(
+  Schema.Struct({ role: Schema.Literals(["user", "assistant"]), text: Schema.String }),
+);
+export type T3Messages = typeof T3Messages.Type;
+
+const PATHS: Readonly<Record<ImportedHarness, ReadonlyArray<RegExp>>> = {
+  claude: CLAUDE_PATHS,
+  codex: CODEX_PATHS,
+  antigravity: [ANTIGRAVITY_DATABASE],
+};
+
 /**
  * Whether `relativePath`, relative to the person's home, is a file of a `harness` conversation
  * Mend takes. A superset of the fork seal's allowlist (`NativeFileRef`): an imported conversation
@@ -58,7 +74,7 @@ export const isImportedConversationPath = (
   relativePath: string,
 ): boolean =>
   !relativePath.split("/").some((part) => part === "" || part === "." || part === "..") &&
-  (harness === "claude" ? CLAUDE_PATHS : CODEX_PATHS).some((pattern) => pattern.test(relativePath));
+  PATHS[harness].some((pattern) => pattern.test(relativePath));
 
 /** The conversation's own transcript among its files, by its harness's naming. */
 export const isConversationTranscript = (
@@ -70,7 +86,9 @@ export const isConversationTranscript = (
     ? relativePath.startsWith(".claude/projects/") &&
       relativePath.split("/").length === 4 &&
       relativePath.endsWith(`/${nativeId}.jsonl`)
-    : relativePath.startsWith(".codex/") && relativePath.endsWith(`-${nativeId}.jsonl`);
+    : harness === "antigravity"
+      ? relativePath === `${ANTIGRAVITY_HOME}/conversations/${nativeId}.db`
+      : relativePath.startsWith(".codex/") && relativePath.endsWith(`-${nativeId}.jsonl`);
 
 /**
  * Files whose bytes are text the path rewrite reads (UTF-8); every other file (a screenshot)
@@ -89,7 +107,7 @@ const AbsolutePath = Schema.String.check(
   ),
 );
 
-/** A native conversation id: Claude's session uuid or Codex's thread id. */
+/** A native conversation id: a Claude session, Codex thread or Antigravity cascade. */
 export const ImportedNativeId = Schema.String.check(Schema.isPattern(/^[A-Za-z0-9-]{1,128}$/));
 
 export const ConversationArchiveFile = Schema.Struct({

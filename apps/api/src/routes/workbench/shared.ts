@@ -118,22 +118,24 @@ const notEnded = (status: SessionStatus): boolean =>
  * remain visible.
  */
 export const projectSessionVisibility = <
-  SessionRow extends { readonly status: SessionStatus; readonly hasTranscript: boolean | null },
+  SessionRow extends {
+    readonly status: SessionStatus;
+    readonly hasTranscript: boolean | null;
+    readonly importedPermissionMode?: string;
+  },
 >(
   sessions: ReadonlyArray<SessionRow>,
   includeDeadEnds: boolean,
 ): ProjectSessionVisibility<SessionRow> => {
   if (includeDeadEnds) return { sessions, hiddenEndedSessions: 0 };
 
-  const hiddenEndedSessions = sessions.filter(
-    (session) => !notEnded(session.status) && session.hasTranscript === false,
+  const visible = sessions.filter(
+    (session) =>
+      notEnded(session.status) ||
+      session.hasTranscript !== false ||
+      session.importedPermissionMode !== undefined,
   );
-  return {
-    sessions: sessions.filter(
-      (session) => notEnded(session.status) || session.hasTranscript !== false,
-    ),
-    hiddenEndedSessions: hiddenEndedSessions.length,
-  };
+  return { sessions: visible, hiddenEndedSessions: sessions.length - visible.length };
 };
 
 /**
@@ -228,14 +230,21 @@ export type ResourceLines = "list" | "full" | "none";
  * first message refused for a missing login, a stop) still waits: nothing ran, and its first
  * message, launched over that settled attempt, is the only way its conversation carries on.
  */
-export const importedWaitingOf = (sessions: ReadonlyArray<Session>) =>
+export const importedFactsOf = (sessions: ReadonlyArray<Session>) =>
   Effect.gen(function* () {
     const undelivered = yield* (yield* ImportedConversationsRepo).undeliveredAmong(
       sessions.map((session) => session.id),
     );
     const launchActions = yield* LaunchActions;
-    return (session: Session): boolean =>
-      undelivered.has(session.id) && !launchActions.launchUnderWay(session.id);
+    return (session: Session) => {
+      const mode = undelivered.get(session.id);
+      return mode === undefined
+        ? { importedConversationWaiting: false }
+        : {
+            importedConversationWaiting: !launchActions.launchUnderWay(session.id),
+            importedPermissionMode: mode ?? ("bypass" as const),
+          };
+    };
   });
 
 /**
@@ -288,7 +297,7 @@ export const withWorkspaceFacts = (rows: ReadonlyArray<Session>, lines: Resource
       missing.length === 0
         ? new Map<string, string>()
         : yield* (yield* SessionExecutorsRepo).launchersOf(missing);
-    const importedWaiting = yield* importedWaitingOf(rows);
+    const importedFacts = yield* importedFactsOf(rows);
     return rows.map((row) => {
       const launcher =
         row.workspaceLauncherUserId === null && row.sealantWorkspaceId !== null
@@ -298,7 +307,7 @@ export const withWorkspaceFacts = (rows: ReadonlyArray<Session>, lines: Resource
         ...row,
         workspaceLauncherUserId: launcher ?? row.workspaceLauncherUserId,
         resourceStatusLines: resourceLines.get(row.worktreeId) ?? [],
-        importedConversationWaiting: importedWaiting(row),
+        ...importedFacts(row),
       });
     });
   });

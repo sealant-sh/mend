@@ -57,7 +57,7 @@ import { CurrentEmbed } from "../../../embed-scope.ts";
 import { sessionControlView, SessionSteering } from "../../../session-steering.ts";
 import {
   asLaunching,
-  importedWaitingOf,
+  importedFactsOf,
   projectSessionVisibility,
   type ResourceLines,
   withWorkspaceFacts,
@@ -128,7 +128,7 @@ const inboxRowsOf = (input: {
     const firstMessageOf = new Map<string, string>(
       firstMessages.map((message) => [message.sessionId, requestOfTurn(message.input)]),
     );
-    const importedWaiting = yield* importedWaitingOf(input.sessions);
+    const importedFacts = yield* importedFactsOf(input.sessions);
     return input.sessions.map((session) => {
       const annotation = annotationOf.get(session.id);
       const shown = launching(session);
@@ -154,7 +154,7 @@ const inboxRowsOf = (input: {
           settledAt: shown.settledAt,
           createdAt: shown.createdAt,
           updatedAt: shown.updatedAt,
-          importedConversationWaiting: importedWaiting(session),
+          importedConversationWaiting: importedFacts(session).importedConversationWaiting,
         },
         projectName: projectName.get(session.projectId) ?? "",
         title: sessionTitleFrom(session, firstMessageOf.get(session.id) ?? null),

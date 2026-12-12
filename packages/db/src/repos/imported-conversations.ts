@@ -62,10 +62,10 @@ export class ImportedConversationsRepo extends Context.Service<
       readonly nativeId: string;
     }) => Effect.Effect<SessionId | null>;
     readonly bySession: (sessionId: SessionId) => Effect.Effect<ImportedConversation | null>;
-    /** Which of `sessionIds` hold an imported conversation no agent has started over yet. */
+    /** The first launch's permission mode for each undelivered import, even during launch. */
     readonly undeliveredAmong: (
       sessionIds: ReadonlyArray<SessionId>,
-    ) => Effect.Effect<ReadonlySet<SessionId>>;
+    ) => Effect.Effect<ReadonlyMap<SessionId, ImportedConversation["permissionMode"]>>;
     /** The files' bytes, in arrival order. */
     readonly files: (
       sessionId: SessionId,
@@ -125,10 +125,14 @@ export class ImportedConversationsRepo extends Context.Service<
         const undeliveredAmong = Effect.fnUntraced(function* (
           sessionIds: ReadonlyArray<SessionId>,
         ) {
-          if (sessionIds.length === 0) return new Set<SessionId>();
+          if (sessionIds.length === 0)
+            return new Map<SessionId, ImportedConversation["permissionMode"]>();
           // By the primary key: one row per session, whatever the list holds.
           const rows = yield* db
-            .select({ sessionId: sessionImportedConversations.sessionId })
+            .select({
+              sessionId: sessionImportedConversations.sessionId,
+              permissionMode: sessionImportedConversations.permissionMode,
+            })
             .from(sessionImportedConversations)
             .where(
               and(
@@ -137,7 +141,7 @@ export class ImportedConversationsRepo extends Context.Service<
               ),
             )
             .pipe(Effect.orDie);
-          return new Set(rows.map((row) => row.sessionId));
+          return new Map(rows.map((row) => [row.sessionId, row.permissionMode]));
         });
 
         const files = Effect.fnUntraced(function* (sessionId: SessionId) {

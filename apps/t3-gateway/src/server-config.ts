@@ -5,6 +5,7 @@ import {
 } from "@mend/domain/default-login";
 import { loginWords } from "@mend/domain/workbench";
 import {
+  ANTIGRAVITY_DEFAULT_MODEL,
   ProviderDriverKind,
   ProviderInstanceId,
   type ExecutionEnvironmentDescriptor,
@@ -87,14 +88,20 @@ const HARNESS_DRIVERS: Readonly<Record<string, HarnessDriver>> = {
  * by hand chooses). A t3code client always sends a model; a launch that sends this one names none
  * to Mend (`launch.ts`), and a session with no model reads it back (`modelSelectionOf`).
  *
- * Namespaced per harness (`mend:claude-default`), so no model id a harness takes can be it: a real
- * model named `default`, in Mend's catalog or a client's own, is sent as it is (review 2 of
- * mend#737). Only the slug of the launch's own harness means "no model".
+ * T3 has its own Antigravity slug for keeping the conversation's model. Other harnesses use
+ * Mend's namespace so a real model named `default` still passes through (review 2 of mend#737).
  */
-export const harnessOwnModelOf = (harness: string): string => `mend:${harness}-default`;
+export const harnessOwnModelOf = (harness: string): string =>
+  harness === "antigravity" ? ANTIGRAVITY_DEFAULT_MODEL : `mend:${harness}-default`;
+
+/** Older gateway selections can still carry Mend's original Antigravity slug. */
+export const isHarnessOwnModel = (harness: string, model: string): boolean =>
+  model === harnessOwnModelOf(harness) ||
+  (harness === "antigravity" && model === "mend:antigravity-default");
 
 /** How the harness's own choice reads in t3code's picker. */
 const OWN_MODEL_NAMES: Readonly<Record<string, string>> = {
+  antigravity: "Antigravity's default",
   claude: "Claude Code's default",
 };
 
@@ -193,7 +200,11 @@ const modelsFor = (
   driver: HarnessDriver,
 ): ReadonlyArray<ServerProviderModel> => {
   const models: Array<ServerProviderModel> = [];
-  if (catalog.defaultModel === null && catalog.models.length > 0) {
+  // Keep the resumed conversation's selection available alongside the default for new threads.
+  if (
+    (catalog.defaultModel === null || catalog.harness === "antigravity") &&
+    catalog.models.length > 0
+  ) {
     const optionDescriptors: Array<ProviderOptionDescriptor> = [];
     const efforts = effortDescriptor(driver.effortOptionId, catalog.efforts);
     if (efforts !== undefined) optionDescriptors.push(efforts);
@@ -201,14 +212,14 @@ const modelsFor = (
       slug: harnessOwnModelOf(catalog.harness),
       name: OWN_MODEL_NAMES[catalog.harness] ?? `${driver.displayName}'s own default`,
       isCustom: false,
-      isDefault: true,
+      isDefault: catalog.defaultModel === null,
       capabilities: optionDescriptors.length === 0 ? null : { optionDescriptors },
     });
   }
   for (const model of catalog.models) {
     const slug = nonEmpty(model.id);
     // An entry named like the harness's own choice would be listed twice; the choice is Mend's.
-    if (slug === undefined || slug === harnessOwnModelOf(catalog.harness)) continue;
+    if (slug === undefined || isHarnessOwnModel(catalog.harness, slug)) continue;
     const optionDescriptors: Array<ProviderOptionDescriptor> = [];
     const efforts = effortDescriptor(driver.effortOptionId, model.efforts ?? catalog.efforts);
     if (efforts !== undefined) optionDescriptors.push(efforts);

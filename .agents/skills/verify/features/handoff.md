@@ -12,6 +12,9 @@ against the merge base `M`.
 
 ## Sub-features
 
+- `handoff-t3-import` brings a T3 Code checkout and its selected Claude, Codex or Antigravity
+  conversation into a session. The session shows the history before its first launch.
+
 - `handoff-held` hands off with no prompt: a held workspace, `✓ held · idle, no agent`. A server
   that answers before the hold is up (Boat: `starting`) is followed until the session is held or has
   failed, for up to 3 minutes, behind

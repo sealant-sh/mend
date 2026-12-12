@@ -6,7 +6,7 @@ import {
   effortLabelOf,
   effortOptionIdOf,
   harnessOfInstance,
-  harnessOwnModelOf,
+  isHarnessOwnModel,
 } from "./server-config.ts";
 import { speedOfOptions } from "./service-tier.ts";
 
@@ -175,7 +175,7 @@ export const nextEffortLineOf = (next: string, _running: string | null): string 
 export const turnSelectionOfOptions = (thread: ThreadModelOptions): TurnSelection | null => {
   const selection = turnSelectionOf(
     thread.harness,
-    shownModelOf(thread) === harnessOwnModelOf(thread.harness) ? null : shownModelOf(thread),
+    isHarnessOwnModel(thread.harness, shownModelOf(thread)) ? null : shownModelOf(thread),
     (thread.nextEffort ?? thread.runningEffort) === DEFAULT_EFFORT
       ? null
       : (thread.nextEffort ?? thread.runningEffort),

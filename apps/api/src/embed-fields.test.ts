@@ -386,6 +386,7 @@ const FIELDS: Readonly<Record<string, ReadonlyArray<string>>> = {
     "id",
     "idleStoppedAt",
     "importedConversationWaiting",
+    "importedPermissionMode",
     "label",
     "lastSeenSequence",
     "liveMark",

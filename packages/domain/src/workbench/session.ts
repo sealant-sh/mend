@@ -14,7 +14,7 @@ import { SequenceNumber, Timestamp } from "../timestamp.ts";
 import { BoatKeyChoice } from "./boat-key.ts";
 import { CaptureDrainReason } from "./capture-drain.ts";
 import { ComputeNodeRuntime, ComputePlacementTarget } from "./compute-placement.ts";
-import { EFFORT_LEVELS } from "./harness-launch.ts";
+import { EFFORT_LEVELS, PERMISSION_MODES } from "./harness-launch.ts";
 import { SessionExtraMount } from "./mount.ts";
 import { SessionReferenceMount } from "./reference.ts";
 
@@ -330,6 +330,8 @@ export class Session extends Schema.Class<Session>("Session")({
     Schema.withDecodingDefaultKey(Effect.succeed(false)),
     Schema.withConstructorDefault(Effect.succeed(false)),
   ),
+  /** Present until delivery, including while the first launch is in flight. */
+  importedPermissionMode: Schema.optionalKey(Schema.Literals(PERMISSION_MODES)),
   /**
    * Whether the harness left a conversation behind — a transcript Mend captured at settle or
    * found in the live harness home. False is a dead end: nothing to resume, nothing to hand

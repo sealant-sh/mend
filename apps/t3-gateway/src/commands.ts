@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect";
 import type { PersonHub, ThreadCommandFailure } from "./hub.ts";
 import type { MendRequestResponse } from "./mend-client.ts";
 import { MEND_EFFORTS } from "./model-options.ts";
-import { harnessOfInstance, harnessOwnModelOf } from "./server-config.ts";
+import { harnessOfInstance, isHarnessOwnModel } from "./server-config.ts";
 import { speedOfOptions } from "./service-tier.ts";
 import type { BearerSession } from "./state.ts";
 
@@ -463,7 +463,7 @@ export const dispatchCommand = (
             ...(speed === "fast" ? { speed } : {}),
             interactionMode: command.interactionMode,
             permissionMode: command.runtimeMode === "full-access" ? "bypass" : "ask",
-            ...(command.modelSelection.model === harnessOwnModelOf(provider.harness)
+            ...(isHarnessOwnModel(provider.harness, command.modelSelection.model)
               ? {}
               : { model: command.modelSelection.model }),
             ...(typeof effort === "string" && MEND_EFFORTS.has(effort) ? { effort } : {}),

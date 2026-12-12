@@ -3,15 +3,23 @@
  * threads an import could bring into Mend. Each top-level thread is either ready, with what the
  * import needs (checkout, harness, native conversation and its files), or skipped with one reason.
  */
+import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 
-import type { PermissionMode } from "@mend/domain/workbench";
+import {
+  ANTIGRAVITY_HOME,
+  type ImportedHarness,
+  isImportedConversationPath,
+  type PermissionMode,
+  T3Messages,
+} from "@mend/domain/workbench";
 import { checkoutOf } from "@mend/local-git/handoff";
+import { isAntigravityConversation } from "@mend/sessions/antigravity-import";
 import { Effect, Schema } from "effect";
 
-export type ImportHarness = "claude" | "codex";
+export type ImportHarness = ImportedHarness;
 
 /** T3 Code's state database is not where it was looked for. */
 export class T3StateMissing extends Schema.TaggedError<T3StateMissing>()("T3StateMissing", {
@@ -99,6 +107,8 @@ export interface NativeConversation {
    * transcript and are not listed. Codex: the rollout and every ancestor named by `history_base`.
    */
   readonly files: ReadonlyArray<ConversationFile>;
+  /** Only Antigravity needs T3's messages for display. Its native steps are binary. */
+  readonly messages?: Uint8Array;
   /** Null when T3 Code's model choice belongs to another provider instance than the conversation. */
   readonly model: string | null;
   readonly effort: string | null;
@@ -134,6 +144,7 @@ export type SkipReason =
   | { readonly reason: "no-native-conversation" }
   | { readonly reason: "several-native-conversations"; readonly nativeIds: ReadonlyArray<string> }
   | { readonly reason: "unsupported-harness"; readonly driver: string }
+  | { readonly reason: "unreadable-antigravity"; readonly what: "conversation" | "messages" }
   | {
       readonly reason: "conversation-not-on-machine";
       readonly harness: ImportHarness;
@@ -270,12 +281,14 @@ const HomeConfig = Schema.Struct({
 });
 
 const HARNESS_OF_DRIVER: Readonly<Record<string, ImportHarness>> = {
+  antigravity: "antigravity",
   claudeAgent: "claude",
   codex: "codex",
 };
 
 // The model-selection option each driver keeps its effort in (t3-gateway's HARNESS_DRIVERS).
 const EFFORT_OPTION: Readonly<Record<ImportHarness, string>> = {
+  antigravity: "thought_level",
   claude: "effort",
   codex: "reasoningEffort",
 };
@@ -305,7 +318,7 @@ const parseJson = (text: string): unknown => {
  * both homes are searched. A Codex shadow home holds credentials only; conversations stay shared.
  */
 const harnessHomesOf = (
-  harness: ImportHarness,
+  harness: "claude" | "codex",
   instance: ProviderInstance | undefined,
   environment: Environment,
   homeDirectory: string,
@@ -437,7 +450,9 @@ type Conversation =
       readonly _tag: "found";
       readonly transcript: string;
       readonly files: ReadonlyArray<ConversationFile>;
+      readonly messages?: Uint8Array;
     }
+  | { readonly _tag: "unreadable"; readonly what: "conversation" | "messages" }
   | { readonly _tag: "missing"; readonly nativeId: string };
 
 const claudeConversation = (
@@ -558,6 +573,75 @@ const nativeOf = (
 
 type SqliteDatabase = import("node:sqlite").DatabaseSync;
 
+/** T3 runs agy with an independent GEMINI_HOME for each provider instance. */
+const antigravityHome = (t3Home: string, instanceId: string) =>
+  path.join(
+    t3Home,
+    "userdata",
+    "providers",
+    "antigravity",
+    createHash("sha256").update(instanceId).digest("hex"),
+    "antigravity-acp",
+  );
+
+const antigravityConversation = (
+  DatabaseSync: typeof import("node:sqlite").DatabaseSync,
+  state: SqliteDatabase,
+  home: string,
+  nativeId: string,
+  threadId: string,
+  providerThreadId: string,
+): Conversation => {
+  const transcript = `conversations/${nativeId}.db`;
+  if (!isImportedConversationPath("antigravity", `${ANTIGRAVITY_HOME}/${transcript}`))
+    return { _tag: "unreadable", what: "conversation" };
+  const databasePath = path.join(home, transcript);
+  if (regularSize(databasePath) === null) return { _tag: "missing", nativeId };
+  let bytes: number;
+  try {
+    const database = new DatabaseSync(databasePath, { readOnly: true });
+    try {
+      if (!isAntigravityConversation(database, nativeId))
+        return { _tag: "unreadable", what: "conversation" };
+      // Include committed WAL pages, even if the main file is still nearly empty.
+      const size = database
+        .prepare(
+          "SELECT (page_count - freelist_count) * page_size AS bytes FROM pragma_page_count, pragma_freelist_count, pragma_page_size",
+        )
+        .get();
+      bytes = Number(size?.["bytes"]);
+    } finally {
+      database.close();
+    }
+  } catch {
+    return { _tag: "unreadable", what: "conversation" };
+  }
+  try {
+    // A provider switch can leave several conversations on the same thread.
+    const rows = state
+      .prepare(
+        `SELECT m.role, json_extract(m.payload_json, '$.text') AS text
+       FROM orchestration_v2_projection_messages m
+       INNER JOIN orchestration_v2_projection_runs r ON r.run_id = m.run_id AND r.thread_id = m.thread_id
+       WHERE m.thread_id = ? AND r.provider_thread_id = ? AND m.role IN ('user', 'assistant')
+         AND m.streaming = 0
+       ORDER BY r.ordinal, m.created_at, m.role = 'assistant', m.message_id`,
+      )
+      .all(threadId, providerThreadId);
+    const messages = Schema.decodeUnknownSync(T3Messages)(rows);
+    if (!messages.some((message) => message.role === "user"))
+      return { _tag: "unreadable", what: "messages" };
+    return {
+      _tag: "found",
+      transcript,
+      files: [{ relativePath: transcript, bytes }],
+      messages: Buffer.from(JSON.stringify(messages)),
+    };
+  } catch {
+    return { _tag: "unreadable", what: "messages" };
+  }
+};
+
 const openReadOnly = (databasePath: string) =>
   Effect.gen(function* () {
     if (regularSize(databasePath) === null) return yield* new T3StateMissing({ databasePath });
@@ -572,7 +656,7 @@ const openReadOnly = (databasePath: string) =>
         // Read-only, never immutable: T3 Code may be writing, and WAL readers see its commits.
         const database = new DatabaseSync(databasePath, { readOnly: true });
         database.exec("PRAGMA query_only = ON");
-        return database;
+        return { database, DatabaseSync };
       },
       catch: (cause) => new T3StateUnreadable({ path: databasePath, message: String(cause) }),
     });
@@ -725,11 +809,11 @@ export const readT3ImportCandidates = (
     const t3Home = input.t3Home ?? defaultT3Home(environment, homeDirectory);
     const databasePath = path.join(t3Home, "userdata", "statev2.sqlite");
     const instances = yield* readProviderInstances(path.join(t3Home, "userdata", "settings.json"));
-    const rawThreads = yield* Effect.acquireUseRelease(
+    const { database, DatabaseSync } = yield* Effect.acquireRelease(
       openReadOnly(databasePath),
-      (database) => readThreads(database, databasePath),
-      (database) => Effect.sync(() => database.close()),
+      (opened) => Effect.sync(() => opened.database.close()),
     );
+    const rawThreads = yield* readThreads(database, databasePath);
     const records: ReadonlyArray<ThreadRecord> = (yield* Effect.forEach(rawThreads, (raw) =>
       decodeThread(raw, databasePath),
     )).flat();
@@ -755,14 +839,22 @@ export const readT3ImportCandidates = (
       if (harness === undefined) return skipped({ reason: "unsupported-harness", driver });
 
       const workingDirectory = payload.worktreePath?.trim() || row.workspace_root?.trim() || null;
-      const harnessHomes = harnessHomesOf(
-        harness,
-        instances[native.providerThread.instanceId],
-        environment,
-        homeDirectory,
-      );
-      const conversationIn = (home: string): Conversation =>
-        harness === "claude"
+      const { instanceId, providerThreadId } = native.providerThread;
+      const harnessHomes =
+        harness === "antigravity"
+          ? [antigravityHome(t3Home, instanceId)]
+          : harnessHomesOf(harness, instances[instanceId], environment, homeDirectory);
+      const conversationIn = (home: string): Conversation => {
+        if (harness === "antigravity")
+          return antigravityConversation(
+            DatabaseSync,
+            database,
+            home,
+            native.nativeId,
+            row.thread_id,
+            providerThreadId,
+          );
+        return harness === "claude"
           ? claudeConversation(
               home,
               cached(claudeIndexes, home, () => claudeTranscripts(home)),
@@ -774,7 +866,11 @@ export const readT3ImportCandidates = (
               cached(codexIndexes, home, () => codexRollouts(home)),
               native.nativeId,
             );
+      };
       const searched = harnessHomes.map((home) => ({ home, conversation: conversationIn(home) }));
+      const first = searched[0]?.conversation;
+      if (first?._tag === "unreadable")
+        return skipped({ reason: "unreadable-antigravity", what: first.what });
       const found = searched.find(({ conversation }) => conversation._tag === "found");
       if (found === undefined || found.conversation._tag !== "found") {
         return skipped({
@@ -801,10 +897,15 @@ export const readT3ImportCandidates = (
         harnessHome,
         nativeId: native.nativeId,
         transcript: conversation.transcript,
+        ...(conversation.messages === undefined ? {} : { messages: conversation.messages }),
         files: conversation.files.toSorted((left, right) =>
           compareText(left.relativePath, right.relativePath),
         ),
-        model: ownSelection?.model ?? null,
+        // T3's placeholder means to keep the resumed conversation's model. ACP rejects it as an id.
+        model:
+          harness === "antigravity" && ownSelection?.model === "antigravity-default"
+            ? null
+            : (ownSelection?.model ?? null),
         effort: typeof effort === "string" ? effort : null,
         permissionMode: row.runtime_mode === "full-access" ? "bypass" : "ask",
         runtimeMode: row.runtime_mode,
@@ -859,4 +960,4 @@ export const readT3ImportCandidates = (
           compareText(left.row.thread_id, right.row.thread_id),
       )
       .map(candidateOf);
-  });
+  }).pipe(Effect.scoped);

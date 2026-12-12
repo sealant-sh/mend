@@ -1,5 +1,7 @@
 import {
   DEFAULT_SERVER_SETTINGS,
+  ProviderDriverKind,
+  ProviderInstanceId,
   type ServerSettings,
   type ServerSettingsPatch,
   type ResolvedKeybindingsConfig,
@@ -70,6 +72,13 @@ export const modelPreferencesUpdateOf = (update: {
 
 export const settingsWith = (preferences: ModelPreferences): ServerSettings => ({
   ...DEFAULT_SERVER_SETTINGS,
+  // T3 disables an unconfigured Antigravity instance even when the provider catalog lists it.
+  providerInstances: {
+    [ProviderInstanceId.make("antigravity")]: {
+      driver: ProviderDriverKind.make("antigravity"),
+      enabled: true,
+    },
+  },
   favorites: preferences.favorites,
   providerModelPreferences: preferences.providerModelPreferences,
 });
