@@ -51,15 +51,8 @@ interface HarnessDriver {
   readonly exposesNativeTurnId: boolean;
 }
 
+// In Automatic, this is the fallback order among equally ready providers.
 const HARNESS_DRIVERS: Readonly<Record<string, HarnessDriver>> = {
-  codex: {
-    driver: ProviderDriverKind.make("codex"),
-    displayName: "Codex",
-    effortOptionId: "reasoningEffort",
-    supportsActiveSteering: true,
-    activeSteeringInterruptsTools: false,
-    exposesNativeTurnId: true,
-  },
   claude: {
     driver: ProviderDriverKind.make("claudeAgent"),
     displayName: "Claude",
@@ -69,6 +62,14 @@ const HARNESS_DRIVERS: Readonly<Record<string, HarnessDriver>> = {
     // sent during a Bash tool landed only after the tool finished (observed 2026-10-30).
     activeSteeringInterruptsTools: true,
     exposesNativeTurnId: false,
+  },
+  codex: {
+    driver: ProviderDriverKind.make("codex"),
+    displayName: "Codex",
+    effortOptionId: "reasoningEffort",
+    supportsActiveSteering: true,
+    activeSteeringInterruptsTools: false,
+    exposesNativeTurnId: true,
   },
   antigravity: {
     driver: ProviderDriverKind.make("antigravity"),
@@ -355,7 +356,7 @@ const messageOf = (login: Login, harness: string): { readonly message?: string }
 };
 
 /**
- * One t3code provider per Mend harness the gateway can show, in Mend's order. Its login is what
+ * One t3code provider per Mend harness the gateway can show. Its login is what
  * Mend observed of the account sessions use (`loginsOf`): signed in is `authenticated`; none is
  * `unauthenticated`, and unsure is `unknown`, each with a warning saying what was observed and how
  * to connect one (t3code otherwise tells the person a provider is "Connected"). A warning, not an
@@ -368,9 +369,9 @@ export const providersFromMend = (
   workspaces: ReadonlyArray<WorkspaceSkills>,
 ): ReadonlyArray<ServerProvider> => {
   const providers: Array<ServerProvider> = [];
-  for (const catalog of catalogs) {
-    const driver = HARNESS_DRIVERS[catalog.harness];
-    if (driver === undefined) continue;
+  for (const [harness, driver] of Object.entries(HARNESS_DRIVERS)) {
+    const catalog = catalogs.find((entry) => entry.harness === harness);
+    if (catalog === undefined) continue;
     const login = logins === null ? null : (logins.get(catalog.harness) ?? null);
     providers.push({
       instanceId: ProviderInstanceId.make(driver.driver),
@@ -413,7 +414,9 @@ export const providersFromMend = (
           }),
     });
   }
-  return providers;
+  // A fresh T3 draft tries the first driver even when it warns of a missing login. Keep every
+  // provider available for saved choices and imports, with this person's ready ones first.
+  return providers.toSorted((a, b) => Number(b.status === "ready") - Number(a.status === "ready"));
 };
 
 /** Where the gateway itself lives, standing in for the paths t3code's config names. */
