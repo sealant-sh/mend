@@ -74,6 +74,39 @@ const attachmentBytes = (
   );
 
 describe("a thread", () => {
+  it.live("shows an imported turn's final answer after its tool output even at one timestamp", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("shop", "shop");
+        const turn = workbench.addWaitingImport("shop", "invoice");
+        Object.assign(turn, { imported: true });
+        const command = workbench.addItem(turn, { kind: "command-execution", title: "Check" });
+        const answer = workbench.addItem(turn, {
+          kind: "assistant-message",
+          text: "Two receipts.",
+        });
+        // The import transaction gives all three items the same timestamp and independent UUIDs.
+        const first = workbench.items.get("invoice")?.[0];
+        assert.isDefined(first);
+        workbench.items.set("invoice", [
+          { ...first, id: "c", createdAt: turn.createdAt },
+          { ...command, id: "b", createdAt: turn.createdAt },
+          { ...answer, id: "a", createdAt: turn.createdAt },
+        ]);
+        const { rpc } = yield* pairAndConnect(mend, "ORDER");
+        const projection = yield* rpc[ORCHESTRATION_V2_WS_METHODS.getThreadProjection]({
+          threadId: ThreadId.make("invoice"),
+        });
+        assert.deepStrictEqual(
+          projection.visibleTurnItems.slice(-3).map((row) => row.item.id),
+          ["c", "b", "a"],
+        );
+        assert.strictEqual(projection.messages.at(-1)?.text, "Two receipts.");
+      }),
+    ),
+  );
+
   it.live("reads a session in full, and follows a turn as it streams", () =>
     withGateway((mend) =>
       Effect.gen(function* () {

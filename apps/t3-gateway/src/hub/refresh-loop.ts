@@ -1,5 +1,6 @@
 import { inOwnTrace, logFailure, survivePass } from "@mend/telemetry";
 import * as Clock from "effect/Clock";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Fiber from "effect/Fiber";
 import * as Queue from "effect/Queue";
@@ -42,11 +43,13 @@ export const makeRefreshLoop = (
       input,
       asPerson,
       conversationKeys,
+      conversations,
       hubScope,
       keys,
       locked,
       mend,
       pendingKeys,
+      projects,
       providerSignals,
       publishAll,
       queues,
@@ -71,26 +74,34 @@ export const makeRefreshLoop = (
       );
     });
     const loadLock = Semaphore.makeUnsafe(1);
-    /**
-     * Full reads started, and how many had when the event stream now open was asked for: a read
-     * that started before may have missed a change made before the stream was subscribed.
-     */
-    let fullReads = 0;
-    let fullReadsBeforeAsk = 0;
+    // Let the first read follow subscription. An unavailable stream must not block opening.
+    const subscribed = yield* Deferred.make<void>();
+    let readStarted = false;
     const readAll = Effect.suspend(() => {
-      fullReads += 1;
+      readStarted = true;
       return refreshAll;
     });
     /** The first full read, made once by whoever needs it first; a failure is theirs to see. */
-    const ensureLoaded = loadLock.withPermits(1)(
-      Effect.suspend(() =>
-        cells.dead
-          ? Effect.fail(new MendDeviceRefused({ operation: "every paired device" }))
-          : cells.loaded
-            ? Effect.void
-            : readAll.pipe(Effect.tap(() => markLoaded)),
-      ),
-    );
+    const load = Effect.gen(function* () {
+      if (cells.dead) return yield* new MendDeviceRefused({ operation: "every paired device" });
+      if (cells.loaded) return;
+      yield* Deferred.await(subscribed).pipe(Effect.timeoutOption("200 millis"));
+      yield* readAll;
+      yield* markLoaded;
+    });
+    const ensureLoaded = loadLock.withPermits(1)(load);
+    /** A cold HTTP snapshot and its socket subscription can ask for the same import together. */
+    const ensureThreadLoaded = (sessionId: string) =>
+      loadLock.withPermits(1)(
+        Effect.gen(function* () {
+          yield* load;
+          if (conversations.has(sessionId)) return;
+          for (const project of projects.values()) {
+            if (project.annotations.get(sessionId)?.importedHistory !== undefined)
+              return yield* refreshConversation(sessionId, "open-import");
+          }
+        }),
+      );
     /**
      * Every device token of the person, checked against Mend: one it refuses (revoked) ends its
      * sockets, even while the hub reads with another device's token.
@@ -196,10 +207,11 @@ export const makeRefreshLoop = (
       if (pointer.type === "user" && pointer.facet === "accounts") {
         return providerSignals.publish(["accounts"]);
       }
-      // The stream is subscribed: a full read that started before it was asked for is made again.
-      // A hub's first stream opens before its first read, so that read is never made twice.
+      // If the bounded wait expired, a change between the read and subscription may be missing.
       if (pointer.type === "opened") {
-        return fullReadsBeforeAsk > 0 ? requestRefresh("all") : Effect.void;
+        return Deferred.succeed(subscribed, undefined).pipe(
+          Effect.andThen(readStarted ? requestRefresh("all") : Effect.void),
+        );
       }
       // The stream came back, or Mend dropped pointers: the logins may have moved too.
       if (pointer.type === "resync") {
@@ -238,7 +250,6 @@ export const makeRefreshLoop = (
           yield* providerSignals.publish(["accounts"]);
         }
         const startedAt = yield* Clock.currentTimeMillis;
-        fullReadsBeforeAsk = fullReads;
         yield* asPerson((token) => mend.events(token).pipe(Stream.runForEach(onPointer))).pipe(
           Effect.catch((error) =>
             Effect.logWarning("t3 gateway lost Mend's event stream", { cause: error.message }),
@@ -293,7 +304,7 @@ export const makeRefreshLoop = (
       logFailure("t3 gateway could not tear down a hub whose devices were all refused"),
       Effect.forkScoped,
     );
-    return { ensureLoaded, loadLock };
+    return { ensureLoaded, ensureThreadLoaded, loadLock };
   });
 
 export type RefreshLoop = Effect.Success<ReturnType<typeof makeRefreshLoop>>;

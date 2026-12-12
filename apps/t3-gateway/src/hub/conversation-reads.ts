@@ -99,7 +99,11 @@ export const makeConversationReads = (
         ),
       );
     });
-  const readConversation = (sessionId: string, facts: ReadonlyMap<string, MendActiveSession>) =>
+  const readConversation = (
+    sessionId: string,
+    facts: ReadonlyMap<string, MendActiveSession>,
+    reason: "refresh" | "open-import" = "refresh",
+  ) =>
     Effect.suspend(() => {
       const generation = ++cells.readGeneration;
       const read = Effect.all(
@@ -107,10 +111,14 @@ export const makeConversationReads = (
           turns: asPerson((token) => mend.listTurns(token, sessionId)),
           requests: asPerson((token) => mend.listRequests(token, sessionId)),
           wait: readWait(sessionId, facts),
-          planRead: readItemsAfter(sessionId, planCursors.get(sessionId) ?? 0).pipe(
-            Effect.tap((items) => Effect.sync(() => rememberPlanItems(sessionId, items))),
-            Effect.catch(() => Effect.succeed([])),
-          ),
+          // A summarized import has no native proposal. The opening view reads its own items.
+          planRead:
+            reason === "open-import"
+              ? Effect.void
+              : readItemsAfter(sessionId, planCursors.get(sessionId) ?? 0).pipe(
+                  Effect.tap((items) => Effect.sync(() => rememberPlanItems(sessionId, items))),
+                  Effect.catch(() => Effect.succeed([])),
+                ),
         },
         { concurrency: 3 },
       ).pipe(
@@ -120,13 +128,14 @@ export const makeConversationReads = (
         })),
         Effect.catchTag("MendNotFound", () => Effect.succeed(null)),
       );
+      const history = readNativeHistory(sessionId, generation).pipe(
+        logFailure("t3 gateway could not read a session's native history", { sessionId }),
+      );
+      // The first follow-up can arrive before any view. Include the native position in that send.
       return Effect.all(
         [
           read,
-          readNativeHistory(sessionId, generation).pipe(
-            logFailure("t3 gateway could not read a session's native history", { sessionId }),
-            Effect.forkIn(hubScope),
-          ),
+          reason === "open-import" ? history : Effect.forkIn(history, hubScope).pipe(Effect.asVoid),
         ],
         { concurrency: 2 },
       ).pipe(Effect.map(([conversation]) => conversation));

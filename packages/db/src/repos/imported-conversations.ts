@@ -1,14 +1,17 @@
 import { PgClient } from "@effect/sql-pg";
 import type { OrganizationId, ProjectId, SessionId } from "@mend/domain";
 import type { ConversationArchiveFile, ImportedHarness } from "@mend/domain/workbench";
-import { and, asc, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
+import { and, asc, desc, eq, inArray, isNull, notExists, sql } from "drizzle-orm";
 import { DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB, type MendDatabase } from "../client.ts";
 import { notifyEvent } from "../events.ts";
 import {
+  type AgentTurnRow,
+  agentItems,
   agentSessions,
+  agentTurns,
   projects,
   sessionImportedConversationFiles,
   sessionImportedConversations,
@@ -41,6 +44,8 @@ export interface ImportedConversationFile {
   readonly bytes: Uint8Array;
 }
 
+type ImportedHistory = Pick<AgentTurnRow, "id" | "ordinal" | "createdAt" | "startedAt" | "endedAt">;
+
 export type SaveImportedConversation =
   | { readonly _tag: "Saved"; readonly turns: number }
   /** The same person already imported this native conversation into this project. */
@@ -68,6 +73,10 @@ export class ImportedConversationsRepo extends Context.Service<
     readonly undeliveredAmong: (
       sessionIds: ReadonlyArray<SessionId>,
     ) => Effect.Effect<ReadonlyMap<SessionId, ImportedConversation["permissionMode"]>>;
+    /** Last completed turn of each waiting import a list can show without reading its history. */
+    readonly waitingHistoryAmong: (
+      sessionIds: ReadonlyArray<SessionId>,
+    ) => Effect.Effect<ReadonlyMap<string, ImportedHistory>>;
     /** The files' bytes, in arrival order. */
     readonly files: (
       sessionId: SessionId,
@@ -144,6 +153,49 @@ export class ImportedConversationsRepo extends Context.Service<
             )
             .pipe(Effect.orDie);
           return new Map(rows.map((row) => [row.sessionId, row.permissionMode]));
+        });
+
+        const waitingHistoryAmong = Effect.fnUntraced(function* (
+          sessionIds: ReadonlyArray<SessionId>,
+        ) {
+          if (sessionIds.length === 0) return new Map<string, ImportedHistory>();
+          // An import lands a contiguous sequence of completed turns starting at zero. A native
+          // proposal needs the person's implementation history, so let its client read that thread.
+          const proposals = db
+            .select({ id: agentItems.id })
+            .from(agentItems)
+            .where(
+              and(
+                eq(agentItems.sessionId, agentTurns.sessionId),
+                eq(agentItems.kind, "plan"),
+                sql`${agentItems.data} ->> '_tag' = 'ProposedPlan'`,
+              ),
+            );
+          const rows = yield* db
+            .selectDistinctOn([agentTurns.sessionId], {
+              sessionId: agentTurns.sessionId,
+              id: agentTurns.id,
+              ordinal: agentTurns.ordinal,
+              createdAt: agentTurns.createdAt,
+              startedAt: agentTurns.startedAt,
+              endedAt: agentTurns.endedAt,
+            })
+            .from(agentTurns)
+            .innerJoin(
+              sessionImportedConversations,
+              eq(sessionImportedConversations.sessionId, agentTurns.sessionId),
+            )
+            .where(
+              and(
+                inArray(agentTurns.sessionId, [...sessionIds]),
+                isNull(sessionImportedConversations.deliveredAt),
+                eq(agentTurns.imported, true),
+                notExists(proposals),
+              ),
+            )
+            .orderBy(asc(agentTurns.sessionId), desc(agentTurns.ordinal))
+            .pipe(Effect.orDie);
+          return new Map(rows.map(({ sessionId, ...turn }) => [sessionId, turn]));
         });
 
         const files = Effect.fnUntraced(function* (sessionId: SessionId) {
@@ -308,6 +360,7 @@ export class ImportedConversationsRepo extends Context.Service<
           sessionOf,
           bySession,
           undeliveredAmong,
+          waitingHistoryAmong,
           files,
           save,
           markDelivered,

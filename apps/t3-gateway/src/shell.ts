@@ -43,6 +43,7 @@ import type {
   MendProject,
   MendRequest,
   MendSession,
+  MendSessionAnnotation,
   MendTurn,
 } from "./mend-workbench.ts";
 import type { MessageContextReceipt } from "./message-context.ts";
@@ -120,6 +121,8 @@ export interface ThreadSource {
   readonly pullRequests?: ReadonlyArray<ThreadPullRequestLink>;
   /** Oldest first. */
   readonly turns: ReadonlyArray<MendTurn>;
+  /** The list's last completed turn, until this waiting import is opened. */
+  readonly importedHistory?: MendSessionAnnotation["importedHistory"];
   readonly requests: ReadonlyArray<MendRequest>;
   /** Mend turn id → the t3code run id the gateway minted for it, when it did. */
   readonly runIds: ReadonlyMap<string, string>;
@@ -584,6 +587,9 @@ export const threadTitleOf = (source: ThreadSource): string => {
 export const threadUpdatedAtOf = (source: ThreadSource): string =>
   latestOf([
     source.session.updatedAt,
+    source.importedHistory?.createdAt,
+    source.importedHistory?.startedAt,
+    source.importedHistory?.endedAt,
     ...source.turns.flatMap((turn) => [turn.createdAt, turn.startedAt, turn.endedAt]),
     ...source.requests.flatMap((request) => [request.createdAt, request.decidedAt]),
     ...source.pending.map((entry) => entry.requestedAt),
@@ -861,9 +867,11 @@ export const threadShellOf = (
     (run) => run.status !== "rolled_back" && !(run.status === "queued" && run.queueHeld === true),
   );
   const activeRun = runs.findLast((run) => isActiveRunStatus(run.status));
+  const imported = source.importedHistory;
   // A message still in the gateway's queue is the person's latest too: t3code's own server has it
   // as a message the moment it is dispatched, and a launched thread's client waits for it.
   const latestUserMessage = latestOf([
+    imported?.createdAt,
     source.turns
       .toSorted(byOrdinal)
       .findLast((t) => t.origin !== "harness" && t.withdrawnHistoryRevision == null)?.createdAt,
@@ -890,10 +898,10 @@ export const threadShellOf = (
     lineage: thread.lineage,
     forkedFrom: thread.forkedFrom,
     activeProviderThreadId: thread.activeProviderThreadId,
-    latestRunId: latestRun?.id ?? null,
-    latestRunRequestedAt: latestRun?.requestedAt ?? null,
-    latestRunStartedAt: latestRun?.startedAt ?? null,
-    latestRunCompletedAt: latestRun?.completedAt ?? null,
+    latestRunId: latestRun?.id ?? (imported === undefined ? null : RunId.make(imported.id)),
+    latestRunRequestedAt: latestRun?.requestedAt ?? utcOrNull(imported?.createdAt ?? null),
+    latestRunStartedAt: latestRun?.startedAt ?? utcOrNull(imported?.startedAt ?? null),
+    latestRunCompletedAt: latestRun?.completedAt ?? utcOrNull(imported?.endedAt ?? null),
     activeRunId: activeRun?.id ?? null,
     activityRunStartedAt:
       activeRun === undefined ? null : (activeRun.startedAt ?? activeRun.requestedAt),
@@ -905,7 +913,7 @@ export const threadShellOf = (
         activeRun.status === "waiting")
         ? activeRun.status
         : null,
-    status: latestRun?.status ?? "idle",
+    status: latestRun?.status ?? (imported === undefined ? "idle" : "completed"),
     lastError: source.turns.toSorted(byOrdinal).at(-1)?.error ?? null,
     pendingRuntimeRequest: pendingRequestSummaryOf(source),
     latestVisibleMessage: null,
@@ -916,8 +924,8 @@ export const threadShellOf = (
     pendingBackgroundTasks: waitingTasksOf(source.notices),
     pullRequests: thread.pullRequests ?? [],
     providerInstanceHistory: [thread.providerInstanceId],
-    itemCount: counts.itemCount,
-    visibleItemCount: counts.visibleItemCount,
+    itemCount: imported === undefined ? counts.itemCount : imported.ordinal + 1,
+    visibleItemCount: imported === undefined ? counts.visibleItemCount : imported.ordinal + 1,
     createdAt: thread.createdAt,
     updatedAt: thread.updatedAt,
     archivedAt: thread.archivedAt,

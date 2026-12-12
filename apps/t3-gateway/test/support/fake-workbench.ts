@@ -249,6 +249,7 @@ export class FakeWorkbench {
   readonly projectVisibility = new Map<string, "private" | "shared">();
   readonly sessions = new Map<string, FakeSession>();
   readonly agents = new Map<string, FakeProcess>();
+  readonly importedHistory = new Map<string, FakeTurn>();
   readonly changes = new Map<string, string>();
   readonly control = new Map<string, boolean>();
   /**
@@ -759,6 +760,22 @@ export class FakeWorkbench {
         projectId: session.projectId,
       });
     }
+  }
+
+  /** A stopped import with no process, as Mend's project read shows it. */
+  addWaitingImport(projectId: string, id: string) {
+    const session = this.addSession({ id, projectId, label: id, live: false });
+    this.agents.delete(id);
+    this.addTurn(id, "Review the order", "completed");
+    const last = this.addTurn(id, "Check the total", "completed");
+    this.addItem(last, { kind: "assistant-message", text: "The total is correct." });
+    Object.assign(session, {
+      hasTranscript: false,
+      importedConversationWaiting: true,
+      importedPermissionMode: "ask",
+    });
+    this.importedHistory.set(id, last);
+    return last;
   }
 
   addTurn(sessionId: string, input: string, status: FakeTurn["status"] = "running"): FakeTurn {
@@ -1596,6 +1613,7 @@ export class FakeWorkbench {
       const sessions = all.filter(
         (s) =>
           url.searchParams.get("deadEnds") === "include" ||
+          this.importedHistory.has(s.id) ||
           s.hasTranscript !== false ||
           !["stopped", "failed", "completed"].includes(s.status),
       );
@@ -1610,6 +1628,7 @@ export class FakeWorkbench {
           totalComments: 0,
           pendingFollowUp: false,
           currentAgent: this.agents.get(session.id) ?? null,
+          importedHistory: this.importedHistory.get(session.id),
           liveServices: 0,
           pullRequest: null,
         })),

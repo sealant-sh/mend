@@ -326,6 +326,25 @@ describe("message.dispatch", () => {
       ),
   );
 
+  it.live("sends to a waiting import before the client subscribes to its history", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("shop", "shop");
+        workbench.addWaitingImport("shop", "order");
+        const position = { historyRevision: 7, worktreeEpoch: 2 };
+        workbench.nativeHistories.set("order", { observations: [], fork: null, position });
+        const { rpc } = yield* pairAndConnect(mend, "BEFORE-VIEW");
+        yield* rpc[ORCHESTRATION_V2_WS_METHODS.dispatchCommand](
+          message("order", "follow-up", "Check tax as well"),
+        );
+        yield* eventually(() => posts(mend, "/turns").length === 1, "the first follow-up");
+        assert.include(posts(mend, "/turns")[0]?.body, { input: "Check tax as well" });
+        assert.deepInclude(posts(mend, "/turns")[0]?.body, { historyPosition: position });
+      }),
+    ),
+  );
+
   it.live("starts an imported Antigravity conversation from its first T3 message", () =>
     withGateway((mend) =>
       Effect.gen(function* () {

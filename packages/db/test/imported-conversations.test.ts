@@ -166,6 +166,42 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
     await run(Effect.flatMap(SqlClient.SqlClient, (sql) => sql`DELETE FROM agent_sessions`));
   });
 
+  it("lists only the last turn's facts for a waiting import without proposals", async () => {
+    const outcome = await run(
+      Effect.gen(function* () {
+        const imports = yield* ImportedConversationsRepo;
+        const id = SessionId.make("s1");
+        yield* addSession(id);
+        yield* imports.save(conversationOf(id), bytes, [
+          ...turns,
+          { providerTurnId: "native:user-2", input: "And the tax?", items: [] },
+        ]);
+        const last = (yield* (yield* ConversationTurnsRepo).listTurns(id)).at(-1);
+        const summary = (yield* imports.waitingHistoryAmong([id])).get(id);
+        const outside = yield* imports.waitingHistoryAmong([SessionId.make("another")]);
+        const sql = yield* SqlClient.SqlClient;
+        yield* sql`UPDATE agent_items SET kind='plan', data='{"_tag":"ProposedPlan"}'::jsonb WHERE session_id=${id}`;
+        const proposal = yield* imports.waitingHistoryAmong([id]);
+        yield* sql`UPDATE agent_items SET data=NULL WHERE session_id=${id}`;
+        const taskList = yield* imports.waitingHistoryAmong([id]);
+        yield* imports.markDelivered(id);
+        const delivered = yield* imports.waitingHistoryAmong([id]);
+        return { last, summary, outside, proposal, taskList, delivered };
+      }),
+    );
+    expect(outcome.summary).toEqual({
+      id: outcome.last?.id,
+      ordinal: 1,
+      createdAt: outcome.last?.createdAt,
+      startedAt: outcome.last?.startedAt,
+      endedAt: outcome.last?.endedAt,
+    });
+    expect(outcome.outside.size).toBe(0);
+    expect(outcome.proposal.size).toBe(0);
+    expect(outcome.taskList.size).toBe(1);
+    expect(outcome.delivered.size).toBe(0);
+  });
+
   it("keeps the files byte for byte and shows the turns as imported, run by no process", async () => {
     const outcome = await run(
       Effect.gen(function* () {
