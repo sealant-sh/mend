@@ -37,6 +37,7 @@ export const makePublishing = (h: HubBase & KeptChoices & HubState & ThreadSourc
     nextSequence,
     projectScripts,
     projects,
+    providerSignals,
     provisionalThreads,
     sequencer,
     shellChanges,
@@ -74,6 +75,7 @@ export const makePublishing = (h: HubBase & KeptChoices & HubState & ThreadSourc
       if (!(print instanceof Error)) nextThreads.set(value.id, { value, print });
     }
     const nextArchived = new Map<string, Printed<OrchestrationV2ThreadShell>>();
+    const models = new Map<string, Set<string>>();
     for (const source of threadSources()) {
       const value = threadShellOf(source, {
         itemCount: source.turns.length,
@@ -89,6 +91,24 @@ export const makePublishing = (h: HubBase & KeptChoices & HubState & ThreadSourc
       }
       // An archived thread leaves the active shell for the archived one, as in t3code.
       (source.archivedAt === null ? nextThreads : nextArchived).set(value.id, { value, print });
+      // Only a thread this person can see contributes a model. Rebuild with the shell so the
+      // last thread's removal or a loss of access drops the option without a history read.
+      const { harness } = source.session;
+      if (harness === "claude" || harness === "codex") {
+        const ids = models.get(harness) ?? new Set<string>();
+        ids.add(value.modelSelection.model);
+        models.set(harness, ids);
+      }
+    }
+    if (
+      models.size !== cells.threadModels.size ||
+      Array.from(models).some(([harness, ids]) => {
+        const previous = cells.threadModels.get(harness);
+        return previous === undefined || ids.size !== previous.size || !ids.isSubsetOf(previous);
+      })
+    ) {
+      cells.threadModels = models;
+      yield* providerSignals.publish(["models"]);
     }
 
     const archivedDeltas: Array<ArchivedShellDelta> = [];

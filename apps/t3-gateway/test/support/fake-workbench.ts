@@ -763,8 +763,15 @@ export class FakeWorkbench {
   }
 
   /** A stopped import with no process, as Mend's project read shows it. */
-  addWaitingImport(projectId: string, id: string) {
-    const session = this.addSession({ id, projectId, label: id, live: false });
+  addWaitingImport(projectId: string, id: string, choice?: { harness: string; model: string }) {
+    const session = this.addSession({
+      id,
+      projectId,
+      label: id,
+      live: false,
+      harness: choice?.harness ?? "codex",
+    });
+    if (choice !== undefined) session.model = choice.model;
     this.agents.delete(id);
     this.addTurn(id, "Review the order", "completed");
     const last = this.addTurn(id, "Check the total", "completed");
