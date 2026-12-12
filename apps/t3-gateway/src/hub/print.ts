@@ -1,3 +1,5 @@
+import { hash } from "node:crypto";
+
 import {
   OrchestrationProjectShell,
   OrchestrationV2ThreadShell,
@@ -26,6 +28,8 @@ import type * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Schema from "effect/Schema";
+
+import { replayBytes } from "./model.ts";
 
 /** Encodes through the vendored schema, so a mapping bug is caught here and never sent. */
 const printer = <S extends Schema.Codec<unknown, unknown>>(schema: S) => {
@@ -75,7 +79,8 @@ const printCheckpoint = printer(OrchestrationV2Checkpoint);
 /** One entity of a thread projection, the event that upserts it, and its print. */
 interface ThreadEntity {
   readonly key: string;
-  readonly print: string;
+  readonly fingerprint: string;
+  readonly bytes: number;
   readonly event: (base: {
     readonly id: EventId;
     readonly threadId: ThreadId;
@@ -142,6 +147,7 @@ const widenToWholeRunGraphs = (
  */
 export const printProjection = (
   projection: OrchestrationV2ThreadProjection,
+  purpose: "snapshot" | "watch",
 ): Effect.Effect<{
   readonly projection: OrchestrationV2ThreadProjection;
   readonly entities: ReadonlyArray<ThreadEntity>;
@@ -158,7 +164,16 @@ export const printProjection = (
           cause: print.message,
         });
       }
-      entities.push({ key, print, event });
+      // HTTP only needs validation. A watch compares sends, but keeping every encoded
+      // command and reply would retain a second copy of the conversation for replay.
+      if (purpose === "watch") {
+        entities.push({
+          key,
+          fingerprint: hash("sha256", print, "base64"),
+          bytes: replayBytes(print),
+          event,
+        });
+      }
       return Effect.void;
     };
     const thread = projection.thread;

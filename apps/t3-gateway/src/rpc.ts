@@ -93,6 +93,7 @@ import {
 import type { WorkspaceSkills } from "./skills.ts";
 import { SocketBearer } from "./socket-bearer.ts";
 import type { BearerSession, GatewayStateError } from "./state.ts";
+import { snapshotItems } from "./thread-projection.ts";
 import { makeVcsHandlers } from "./vcs.ts";
 import type { GatewayWorkers } from "./workers.ts";
 import { createStandaloneWorktree } from "./worktree-launch.ts";
@@ -732,7 +733,15 @@ const gatewayRpcHandlers = (
           const { start, changes } = subscribed;
           const opening: ReadonlyArray<ThreadChange> =
             start.kind === "snapshot" ? [{ kind: "snapshot", ...start.snapshot }] : start.changes;
+          // Compact only at the wire. Other subscribers and the replay log need the full graph.
+          const forClient = (change: ThreadChange) =>
+            change.kind === "snapshot" &&
+            input.acceptBoundedSnapshot &&
+            input.acceptCompactTurnItems
+              ? { ...change, ...snapshotItems(change.projection, true) }
+              : change;
           return Stream.fromIterable(opening).pipe(
+            Stream.map(forClient),
             Stream.concat(
               input.requestCompletionMarker === true
                 ? Stream.make({ kind: "synchronized" as const })
@@ -740,6 +749,7 @@ const gatewayRpcHandlers = (
             ),
             Stream.concat(
               changes.pipe(
+                Stream.map(forClient),
                 Stream.mapError(
                   (error) =>
                     new OrchestrationV2GetThreadProjectionError({

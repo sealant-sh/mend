@@ -13,10 +13,12 @@ import type { HubBase } from "./context.ts";
 import type { ConversationReads } from "./conversation-reads.ts";
 import type { HubReadError } from "./errors.ts";
 import type { HubState } from "./hub-state.ts";
+import { makeImportReaders } from "./import-readers.ts";
 import type { KeptQueues } from "./kept-queues.ts";
 import {
   FULL_READ_RETRY,
   HEALTHY_STREAM_MS,
+  IdleImportBytes,
   TARGETED_RETRY_BASE_MS,
   TARGETED_RETRY_MAX_MS,
   RECONNECT_MAX_MS,
@@ -90,15 +92,17 @@ export const makeRefreshLoop = (
       yield* markLoaded;
     });
     const ensureLoaded = loadLock.withPermits(1)(load);
+    const holdImport = makeImportReaders(h, yield* IdleImportBytes);
     /** A cold HTTP snapshot and its socket subscription can ask for the same import together. */
     const ensureThreadLoaded = (sessionId: string) =>
       loadLock.withPermits(1)(
         Effect.gen(function* () {
           yield* load;
-          if (conversations.has(sessionId)) return;
           for (const project of projects.values()) {
-            if (project.annotations.get(sessionId)?.importedHistory !== undefined)
-              return yield* refreshConversation(sessionId, "open-import");
+            if (project.annotations.get(sessionId)?.importedHistory === undefined) continue;
+            yield* holdImport(sessionId);
+            if (!conversations.has(sessionId)) yield* refreshConversation(sessionId, "open-import");
+            return;
           }
         }),
       );

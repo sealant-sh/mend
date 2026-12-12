@@ -124,8 +124,14 @@ A client that subscribes with `afterSequence` gets only what changed after it, w
 holds it: the last 1,000 shell changes, at most 8 MiB encoded, and the last 128 changes of each
 watched thread, at most 1 MiB encoded (t3code's own limits; t3code has no byte limit for the shell).
 Any other sequence (older than that, from another hub, or ahead of the hub) gets a fresh snapshot,
-which t3code always takes as a reset. A thread stays watched for two minutes after its last
-subscriber leaves, so a client that reconnects resumes it without reloading it.
+which t3code always takes as a reset. A thread normally stays watched for two minutes after its last
+subscriber leaves, so a client that reconnects can resume it without reloading it.
+
+Stopped imports waiting for their first message share an estimated 32 MiB idle history budget per
+person. The hub counts turn data and the watch's encoded size when the last reader leaves. It drops
+a history larger than the budget immediately, otherwise it drops the least recently used idle
+histories until the rest fit. A subscription, active agent or queued message keeps a history in use.
+The sidebar retains the summary and reopening a dropped history reads it again from Mend.
 
 | t3code                                                         | From Mend                                                                                                                     |
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------- |
@@ -148,6 +154,10 @@ changed is one upsert event (`run.updated`, `turn-item.updated`, `message.update
 `runtime-request.updated`, …); one that went away sends a fresh snapshot; a session that is no
 longer a thread sends `thread.deleted`. A subscription opens with a full snapshot, or, resuming
 after a sequence the hub still holds, with only what changed since (see "Replay after a sequence").
+
+Clients can ask for compact snapshots on the bounded HTTP route and the subscription. When the local
+timeline items match the start of `turnItems` in order, the gateway sends them once in
+`visibleTurnItems` and sets `turnItemsOmitLocalVisible`. Otherwise it sends both arrays in full.
 
 | t3code                                     | From Mend                                                                                                                                                                                                                                                 |
 | ------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -816,7 +826,7 @@ It runs confined, as nothing else in the container does (`scripts/bundle-supervi
 - with only its own environment: Mend's API on loopback, where it listens, its state and its label.
   No database URL, secret or key of the bundle's reaches it; it reaches Mend over HTTP with each
   paired person's device token;
-- bounded: a 256 MiB heap, 2 GiB of data, 1,024 descriptors, 256 processes, and nice 10. The data
+- bounded: a 512 MiB heap, 2 GiB of data, 1,024 descriptors, 256 processes, and nice 10. The data
   limit also counts V8's virtual address reservations for find and regex-highlight workers. Find and
   highlighting share four worker slots, with a 64 MiB code range per worker. An idle pooled find
   worker keeps its slot. A slot is returned only after worker termination completes; queued

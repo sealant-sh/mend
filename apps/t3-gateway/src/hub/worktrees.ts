@@ -129,7 +129,7 @@ export const makeWorktrees = (
       // Mend renders a large slice's first files only; the client is told as t3code's own
       // server tells it of output it cut.
       return range.truncated ? `${range.diff}${TRUNCATED_MARKER}` : range.diff;
-    });
+    }).pipe(Effect.scoped);
   const locationOf = (cwd: string) =>
     Effect.gen(function* () {
       yield* ensureLoaded;

@@ -84,7 +84,7 @@ export const makeThreadHistory = (
       );
       yield* requestRefresh(`conversation:${id}`);
       return cells.sequence;
-    });
+    }).pipe(Effect.scoped);
   const mergeBack: ThreadCommands["mergeBack"] = (command) =>
     Effect.gen(function* () {
       const sourceId = sessionIdOf(command.sourceThreadId);
@@ -124,7 +124,7 @@ export const makeThreadHistory = (
       yield* requestRefresh(`conversation:${targetId}`);
       yield* readNativeHistory(targetId, ++cells.readGeneration);
       return cells.sequence;
-    });
+    }).pipe(Effect.scoped);
   const fork: ThreadCommands["fork"] = (command) =>
     Effect.gen(function* () {
       yield* ensureThreadLoaded(sessionIdOf(command.sourceThreadId));
@@ -264,7 +264,7 @@ export const makeThreadHistory = (
       );
       yield* requestRefresh(`project:${source.project.id}`);
       return cells.sequence;
-    });
+    }).pipe(Effect.scoped);
   return { fork, mergeBack, rollback };
 };
 

@@ -763,7 +763,11 @@ export class FakeWorkbench {
   }
 
   /** A stopped import with no process, as Mend's project read shows it. */
-  addWaitingImport(projectId: string, id: string, choice?: { harness: string; model: string }) {
+  addWaitingImport(
+    projectId: string,
+    id: string,
+    choice?: { harness: string; model: string; input?: string },
+  ) {
     const session = this.addSession({
       id,
       projectId,
@@ -774,7 +778,7 @@ export class FakeWorkbench {
     if (choice !== undefined) session.model = choice.model;
     this.agents.delete(id);
     this.addTurn(id, "Review the order", "completed");
-    const last = this.addTurn(id, "Check the total", "completed");
+    const last = this.addTurn(id, choice?.input ?? "Check the total", "completed");
     this.addItem(last, { kind: "assistant-message", text: "The total is correct." });
     Object.assign(session, {
       hasTranscript: false,
@@ -1151,7 +1155,11 @@ export class FakeWorkbench {
       return json(
         200,
         Array.from(this.sessions.values())
-          .filter((session) => canReadProject(session.projectId))
+          .filter(
+            (session) =>
+              canReadProject(session.projectId) &&
+              ["starting", "running", "waiting", "idle"].includes(session.status),
+          )
           .map((session) => ({
             ...session,
             livePeople: this.livePeople.get(session.id) ?? [],

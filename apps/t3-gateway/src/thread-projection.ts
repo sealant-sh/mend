@@ -1206,6 +1206,9 @@ const providerThreadOf = (
   };
 };
 
+const inTimelineOrder = (left: OrchestrationV2TurnItem, right: OrchestrationV2TurnItem) =>
+  left.ordinal - right.ordinal || left.id.localeCompare(right.id);
+
 /** Every turn item in timeline order, as t3code's projection keeps `visibleTurnItems`. */
 const visibleOf = (
   items: ReadonlyArray<OrchestrationV2TurnItem>,
@@ -1226,7 +1229,7 @@ const visibleOf = (
           cancelled.has(item.runId)
         ),
     )
-    .toSorted((left, right) => left.ordinal - right.ordinal || left.id.localeCompare(right.id))
+    .toSorted(inTimelineOrder)
     .map((item, position) => ({
       position,
       visibility: "local",
@@ -1376,7 +1379,12 @@ export const threadProjectionOf = (
     recordedItems.push(...entries.items);
     messages.push(...entries.messages);
   });
-  recordedItems.push(...claudeTaskListsOf(items, recordedItems));
+  const checklists = claudeTaskListsOf(items, recordedItems);
+  recordedItems.push(...checklists);
+  // A compact snapshot restores visible items in timeline order. Put generated checklists
+  // with their turns on import, leaving the raw order of notices and live sessions alone.
+  if (checklists.length > 0 && source.session.importedConversationWaiting)
+    recordedItems.sort(inTimelineOrder);
   recordedItems.push(...noticeItems(source, turns), ...mergeBack.items);
   const native = nativeTaskProjectionOf(source, items, recordedItems);
   const turnItems =
@@ -1455,3 +1463,22 @@ export const latestLocalTurnOrdinalOf = (
     (latest, item) => (latest === null || item.ordinal > latest ? item.ordinal : latest),
     null,
   );
+
+/**
+ * A client opting into compact snapshots restores local timeline rows at the start of
+ * turnItems. Only omit that prefix when every object will be restored in the same order.
+ */
+export const snapshotItems = (projection: OrchestrationV2ThreadProjection, compact: boolean) => {
+  if (!compact) return { projection };
+  let prefix = 0;
+  for (const row of projection.visibleTurnItems) {
+    if (row.visibility !== "local" && row.sourceThreadId !== projection.thread.id) continue;
+    if (projection.turnItems[prefix] !== row.item) return { projection };
+    prefix += 1;
+  }
+  if (prefix === 0) return { projection };
+  return {
+    projection: { ...projection, turnItems: projection.turnItems.slice(prefix) },
+    turnItemsOmitLocalVisible: true as const,
+  };
+};

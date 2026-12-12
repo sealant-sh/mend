@@ -1,3 +1,4 @@
+import * as Context from "effect/Context";
 import * as Schedule from "effect/Schedule";
 
 /** How much of a branch's name a new worktree's name keeps, before its suffix. */
@@ -113,6 +114,12 @@ export const REMOVAL_BYTES = 128;
 
 /** What a replayed change's envelope (its kind, sequence, ids, event fields) adds, at most. */
 export const ENVELOPE_BYTES = 512;
+
+/** Per person, how much saved conversation data to keep for reopening idle imports. */
+export const IdleImportBytes: Context.Reference<number> = Context.Reference<number>(
+  "@mend/t3-gateway/IdleImportBytes",
+  { defaultValue: () => 32 * 1024 * 1024 },
+);
 
 /** How long a thread stays watched after its last subscriber: a reconnect resumes it by replay. */
 export const WATCH_GRACE = "2 minutes";
