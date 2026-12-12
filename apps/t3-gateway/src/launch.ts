@@ -12,7 +12,7 @@ import * as Effect from "effect/Effect";
 
 import type { PersonHub, ThreadCommandFailure, ThreadLaunch } from "./hub.ts";
 import { MEND_EFFORTS } from "./model-options.ts";
-import { harnessOfInstance, harnessOwnModelOf } from "./server-config.ts";
+import { harnessOfInstance, isHarnessOwnModel } from "./server-config.ts";
 import { speedOfOptions } from "./service-tier.ts";
 import type { BearerSession, ThreadLaunchOptions } from "./state.ts";
 
@@ -111,7 +111,7 @@ export const planLaunch = (input: OrchestrationV2ThreadLaunchInput): LaunchPlan 
   const options: ThreadLaunchOptions = {
     ...(speed === "fast" ? { speed } : {}),
     // The harness's own choice names no model: Mend then sends none, and the harness decides.
-    ...(model === harnessOwnModelOf(provider.harness) ? {} : { model }),
+    ...(isHarnessOwnModel(provider.harness, model) ? {} : { model }),
     ...(typeof effort === "string" && MEND_EFFORTS.has(effort) ? { effort } : {}),
     permissionMode,
     interactionMode: input.interactionMode,

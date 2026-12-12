@@ -7,6 +7,7 @@ import { launchRacedOrLive } from "../mend-client.ts";
 import type { MendSession, MendProcess } from "../mend-workbench.ts";
 import { DEFAULT_EFFORT } from "../model-options.ts";
 import * as Queueing from "../queue.ts";
+import { isHarnessOwnModel } from "../server-config.ts";
 import { worktreePathOf } from "../shell.ts";
 import type { ThreadLaunchOptions } from "../state.ts";
 import { makeTerminals, noWebSocket } from "../terminals.ts";
@@ -287,17 +288,24 @@ export const makePreparations = (
    * recorded (mend#493), as for every session, so a mode or model changed in Mend is never undone
    * from here. The mode, effort and model chosen for the next start go over either.
    */
-  const launchOptionsOf = (sessionId: string): ThreadLaunchOptions => {
+  const launchOptionsOf = (
+    sessionId: string,
+    source = sourceOf(sessionId),
+  ): ThreadLaunchOptions => {
     const next = nextModes.get(sessionId);
     const nextEffort = nextEfforts.get(sessionId);
     const nextModel = nextModels.get(sessionId);
+    const useDefaultModel =
+      nextModel === undefined ||
+      source === null ||
+      isHarnessOwnModel(source.session.harness, nextModel);
     const named =
       recordedAgentOf(sessionId) === null ? launched.get(sessionId)?.options : undefined;
     return {
       ...named,
       ...(next === undefined ? {} : { permissionMode: next }),
       ...(nextEffort === undefined || nextEffort === DEFAULT_EFFORT ? {} : { effort: nextEffort }),
-      ...(nextModel === undefined || nextModel.startsWith("mend:") ? {} : { model: nextModel }),
+      ...(useDefaultModel ? {} : { model: nextModel }),
     };
   };
   /** The protocol agent Mend has recorded for a session, or null when it has none yet. */
@@ -317,8 +325,9 @@ export const makePreparations = (
    */
   const launchAgain = (sessionId: string, entry: Queueing.QueueEntry): Effect.Effect<void> =>
     Effect.gen(function* () {
-      const options = launchOptionsOf(sessionId);
-      const launchStartedAt = sourceOf(sessionId)?.session.updatedAt ?? null;
+      const source = sourceOf(sessionId);
+      const options = launchOptionsOf(sessionId, source);
+      const launchStartedAt = source?.session.updatedAt ?? null;
       const answer = yield* mend
         .launchProtocol(entry.token, sessionId, "", nativeLaunchOptions(options))
         .pipe(Effect.result);

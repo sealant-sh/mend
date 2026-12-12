@@ -1113,6 +1113,12 @@ describe("planLaunch", () => {
       permissionMode: "bypass",
       interactionMode: "default",
     });
+    for (const model of ["antigravity-default", "mend:antigravity-default"]) {
+      assert.deepStrictEqual(plan("antigravity", model), {
+        permissionMode: "bypass",
+        interactionMode: "default",
+      });
+    }
     // Review 2 of mend#737: a real model named `default` is sent as it is, for either harness, and
     // only a harness's own choice means "no model" (Claude's slug on a Codex launch is a model id).
     assert.deepStrictEqual(plan("claudeAgent", "default"), {
@@ -1151,6 +1157,12 @@ describe("planLaunch", () => {
           defaultModel: "default",
           efforts: ["low", "high"],
         },
+        {
+          harness: "antigravity",
+          models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true, efforts: null }],
+          defaultModel: "gemini-4-neon",
+          efforts: ["low", "high"],
+        },
       ],
       "2026-10-12T00:00:00.000Z",
       null,
@@ -1167,6 +1179,10 @@ describe("planLaunch", () => {
           ["opus", false],
         ],
         [["default", true]],
+        [
+          ["antigravity-default", false],
+          ["gemini-4-neon", true],
+        ],
       ],
     );
   });
