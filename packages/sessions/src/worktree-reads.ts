@@ -607,7 +607,12 @@ export class WorktreeReads extends Context.Service<
           prepared(projectId, worktreeId, true).pipe(
             Effect.flatMap((ready) =>
               runner
-                .listBranches(ready.cache, { localOnly: true, includeSessionBranches: true })
+                // Project refs can name commits held only in another handoff's pack. This
+                // checkout's local branches and their Git objects come from the same capture.
+                .listBranches(
+                  { ...ready.cache, refs: ready.manifest.sections.git.refs },
+                  { localOnly: true, includeSessionBranches: true },
+                )
                 .pipe(Effect.map((value) => ({ value, stamp: ready.stamp }))),
             ),
           ),
