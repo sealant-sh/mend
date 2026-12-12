@@ -38,6 +38,7 @@ import {
 import { GatewayEnvironment } from "./environment.ts";
 import { authInvalid, internal, notFound, requestInvalid, scopeRequired } from "./http-errors.ts";
 import { Projections } from "./hub.ts";
+import { peerRoutes } from "./peer-routes.ts";
 import { latestLocalTurnOrdinalOf, snapshotItems } from "./thread-projection.ts";
 import { WebSocketTickets } from "./tickets.ts";
 import type { GatewayWorkers } from "./workers.ts";
@@ -170,7 +171,19 @@ export const EnvironmentAuthenticatedAuthLayer: Layer.Layer<
 export const MetadataHandlers = HttpApiBuilder.group(GatewayHttpApi, "metadata", (handlers) =>
   Effect.gen(function* () {
     const environment = yield* GatewayEnvironment;
-    return handlers.handle("descriptor", () => Effect.succeed(environment.descriptor));
+    // The peer flags postdate the vendored client. Its encoder omits fields it doesn't know.
+    return handlers.handle("descriptor", () =>
+      Effect.succeed(
+        HttpServerResponse.jsonUnsafe({
+          ...environment.descriptor,
+          capabilities: {
+            ...environment.descriptor.capabilities,
+            mcpModeLimitHeader: true,
+            linkFence: true,
+          },
+        }),
+      ),
+    );
   }),
 ).pipe(
   Layer.satisfiesSuccessType<HttpApiGroup.Service<"environment", "metadata">>(),
@@ -477,6 +490,7 @@ export const GatewayRoutesLayer: Layer.Layer<
     Layer.provide(OrchestrationHandlers),
     Layer.provide(EnvironmentAuthenticatedAuthLayer),
   ),
+  peerRoutes(forwardedChain),
   WebSocketRouteLayer,
   AssetRouteLayer,
   AttachmentUploadRouteLayer,

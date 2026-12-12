@@ -439,3 +439,12 @@ default branch. If another worktree already checks it out, starting Local refuse
 checkout. Mend never detaches, moves or replaces that checkout. The person must switch it to another
 branch before starting Local. Commits and pushes keep the person's own Git authorization and the
 existing refusal of force-pushes.
+
+### 2026-12-12 · Links from another T3 Code environment
+
+A T3 Code peer can link to the gateway with a new Mend pairing code and the peer's OAuth exchange
+with PKCE. The peer surface follows T3 Code v0.1.16-nightly.20261211.60810293. The client contract
+pin stays unchanged. Device administration and revocation stay with Mend. The gateway keeps peer
+token hashes in a separate namespace so a link cannot open a client socket. The link can read
+projects and threads and, when allowed by both the grant and the call, use the same sidebar commands
+as the paired person. It has no tool to start work, forward a call or mint a credential.

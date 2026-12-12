@@ -207,9 +207,26 @@ t3code shows those controls inert with its own wording, or it refuses them with 
 - **The environment:** providers other than Codex, Claude and Antigravity, provider sign-in and
   setup, settings and keybinding changes, usage and limits, scheduled tasks (the page lists none),
   the in-app browser, devices (the device panel says Mend runs none), diagnostics and resource
-  telemetry, storage cleanup, MCP apps and connecting an agent over MCP, T3 Connect, and updating
-  the server: the gateway updates with Mend. Pairing and revoking are done in Mend, with `mend pair`
-  and your devices.
+  telemetry, storage cleanup, MCP apps and general-purpose MCP sign-in, T3 Connect, and updating the
+  server: the gateway updates with Mend. Pairing and revoking are done in Mend, with `mend pair` and
+  your devices.
+
+## Link another T3 Code environment
+
+In T3 Code versions with linked environments, you can give an agent in another environment access to
+your Mend sidebar. Pairing your app and linking an agent are separate choices.
+
+1. Run `mend pair` for a fresh code. Use the gateway's HTTPS address, or HTTP on loopback.
+2. In T3 Code's linked environments settings, enter that address and choose the access level. Paste
+   the code yourself. Keep it out of chat. The code works once.
+3. Choose read-only to list your projects and threads and read conversation history. The other
+   levels also let the agent organize your threads, including settling and reopening them. A call
+   from plan mode can only read. Settling follows your existing stop-on-settle setting.
+
+The gateway supports these four T3 Code peer tools. It cannot launch agents, send messages, forward
+calls or pair more devices through a link. Unlink in T3 Code or revoke the linked agent's device in
+Mend. For a reverse proxy, preserve the original Host header and forward the gateway's root,
+including `/oauth/mcp/` and `/mcp`.
 
 ## Fork a response
 
