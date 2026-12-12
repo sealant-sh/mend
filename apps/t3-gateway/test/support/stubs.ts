@@ -149,6 +149,7 @@ export const emptyHub: PersonHub = {
   providerChanges: Effect.succeed(Stream.never),
   refreshSkillsAt: () => Effect.succeed(null),
   workspaceSkills: () => [],
+  threadModels: () => new Map(),
   worktreeFileOf: () => Effect.succeed(null),
   settings: () => Effect.succeed({ version: 0, settings: settingsWith(NO_MODEL_PREFERENCES) }),
   updateModelPreferences: () => Effect.succeed(settingsWith(NO_MODEL_PREFERENCES)),

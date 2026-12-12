@@ -5,6 +5,7 @@ import {
   ThreadId,
   WS_METHODS,
   type OrchestrationV2ShellStreamItem,
+  type ServerProvider,
 } from "@mend/t3-contracts";
 import { assert, describe, it, TestClock } from "@mend/test-ci/effect-vitest";
 import * as Effect from "effect/Effect";
@@ -40,7 +41,109 @@ const isKind =
   (item: Item): item is Extract<Item, { kind: K }> =>
     item.kind === kind;
 
+const claudeModels = (providers: ReadonlyArray<ServerProvider>) =>
+  providers.find((provider) => provider.instanceId === "claudeAgent")?.models ?? [];
+
+const legacyCodexModels = (providers: ReadonlyArray<ServerProvider>) =>
+  providers.find((p) => p.instanceId === "codex")?.models.filter((model) => model.isLegacy);
+
 describe("the shell", () => {
+  // A paired client falls back to another model on send if the saved ID is missing in its picker.
+  it.live("keeps a visible import's model in the picker until the last such thread leaves", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        const choice = { harness: "claude", model: "claude-opus-5-5" };
+        workbench.addProject("shop", "shop");
+        workbench.addWaitingImport("shop", "order", choice);
+        workbench.addWaitingImport("shop", "receipt", choice);
+        workbench.addWaitingImport("shop", "catalog", { harness: "claude", model: "opus" });
+        const { rpc } = yield* pairAndConnect(mend, "SAVED-CHOICE");
+        const config = yield* feed(rpc[WS_METHODS.subscribeServerConfig]({}));
+        yield* config.next((event) => event.type === "snapshot");
+        const shell = yield* feed(rpc[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}));
+        yield* shell.next(isKind("snapshot"));
+        const updates = config.next((event) => event.type === "providerStatuses");
+        const options = claudeModels((yield* rpc[WS_METHODS.serverGetConfig]({})).providers);
+        assert.deepStrictEqual(
+          options.map((model) => model.slug),
+          ["mend:claude-default", "fable", "opus", choice.model],
+        );
+        assert.deepStrictEqual(claudeModels((yield* updates).payload.providers), options);
+        const saved = options.at(-1);
+        assert.strictEqual(saved?.name, "Claude Opus 5.5");
+        assert.strictEqual(saved?.isLegacy, true);
+        assert.strictEqual(saved?.isCustom, false);
+        assert.strictEqual(saved?.capabilities?.optionDescriptors?.[0]?.id, "effort");
+        assert.deepStrictEqual(
+          options.filter((model) => model.isDefault).map((model) => model.slug),
+          ["mend:claude-default"],
+        );
+        workbench.removeSession("order");
+        yield* shell.next(isKind("thread.removed"));
+        workbench.removeSession("receipt");
+        yield* shell.next(isKind("thread.removed"));
+        assert.deepStrictEqual(
+          claudeModels((yield* updates).payload.providers),
+          options.slice(0, -1),
+        );
+        assert.strictEqual(mend.modelReads.length, 2);
+        assert.isFalse(workbench.calls.some((call) => call.path.endsWith("/turns")));
+      }),
+    ),
+  );
+
+  it.live("adds only the paired person's visible Codex choices and drops them on access loss", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("shop", "shop");
+        workbench.projectVisibility.set("shop", "private");
+        workbench.addWaitingImport("shop", "order", { harness: "codex", model: "gpt-6.3-astra" });
+        const owner = yield* pairAndConnect(mend, "OWNER");
+        const guest = yield* pairAndConnect(mend, "GUEST", {
+          id: "user-2",
+          name: "Bob",
+          email: "bob@example.com",
+        });
+        for (const { rpc } of [owner, guest]) {
+          const shell = yield* feed(rpc[ORCHESTRATION_V2_WS_METHODS.subscribeShell]({}));
+          yield* shell.next(isKind("snapshot"));
+        }
+        const owned = legacyCodexModels(
+          (yield* owner.rpc[WS_METHODS.serverGetConfig]({})).providers,
+        );
+        assert.deepStrictEqual(
+          owned?.map((model) => model.slug),
+          ["gpt-6.3-astra"],
+        );
+        assert.deepStrictEqual(
+          owned?.[0]?.capabilities?.optionDescriptors?.map((option) => option.id),
+          ["reasoningEffort", "serviceTier"],
+        );
+        const config = yield* feed(guest.rpc[WS_METHODS.subscribeServerConfig]({}));
+        assert.deepStrictEqual(
+          legacyCodexModels(
+            (yield* config.next((event) => event.type === "snapshot")).config.providers,
+          ),
+          [],
+        );
+        const access = () => workbench.emit({ type: "user", userId: "user-2", facet: "access" });
+        const updates = config.next((event) => event.type === "providerStatuses");
+        workbench.projectVisibility.set("shop", "shared");
+        access();
+        assert.deepStrictEqual(legacyCodexModels((yield* updates).payload.providers), owned);
+        workbench.projectVisibility.set("shop", "private");
+        access();
+        assert.deepStrictEqual(legacyCodexModels((yield* updates).payload.providers), []);
+        assert.deepStrictEqual(
+          legacyCodexModels((yield* owner.rpc[WS_METHODS.serverGetConfig]({})).providers),
+          owned,
+        );
+      }),
+    ),
+  );
+
   it.live("opens a cold sidebar and reads only the selected import, once", () =>
     withGateway((mend) =>
       Effect.gen(function* () {

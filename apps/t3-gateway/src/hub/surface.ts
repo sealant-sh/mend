@@ -235,6 +235,7 @@ export const makeSurface = (
       ),
     refreshSkillsAt,
     workspaceSkills: () => Array.from(workspaceSkills.values()),
+    threadModels: () => cells.threadModels,
     settings,
     updateModelPreferences,
     updatePersonPreferences,

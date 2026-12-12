@@ -125,10 +125,11 @@ export interface PersonHub {
   /**
    * A signal each time what t3code shows of the person's providers may have changed: Mend's
    * `accounts` pointer on their event stream, or the stream reconnecting (it may have missed one),
-   * so their logins are read again (review R650-3); or a workspace's skills read again (`skills`).
+   * so their logins are read again (review R650-3), a workspace's skills read again (`skills`),
+   * or a change to the models used in their visible threads (`models`).
    */
   readonly providerChanges: Effect.Effect<
-    Stream.Stream<"accounts" | "skills", SubscriberFellBehind>,
+    Stream.Stream<"accounts" | "skills" | "models", SubscriberFellBehind>,
     never,
     Scope.Scope
   >;
@@ -143,6 +144,8 @@ export interface PersonHub {
   ) => Effect.Effect<WorkspaceSkills | null, HubReadError>;
   /** Every workspace's skills as last read, for the providers t3code is shown. */
   readonly workspaceSkills: () => ReadonlyArray<WorkspaceSkills>;
+  /** Harness to the model IDs in this person's active and archived threads. */
+  readonly threadModels: () => ReadonlyMap<string, ReadonlySet<string>>;
   /**
    * The person's t3code server settings: t3code's defaults with the model preferences the gateway
    * keeps for them (`model-preferences.ts`).

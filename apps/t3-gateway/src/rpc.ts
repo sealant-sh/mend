@@ -507,7 +507,7 @@ const gatewayRpcHandlers = (
    * retries both differently: blocked, or transient). Each provider carries the skills last read
    * for every workspace, and `asked`: a composer's cwd read just now.
    */
-  const providersWith = (asked: ReadonlyArray<WorkspaceSkills>) =>
+  const readProviders = () =>
     Effect.gen(function* () {
       yield* authorize(session);
       const catalogRead = mend.listHarnessModels(session.deviceToken).pipe(
@@ -551,13 +551,21 @@ const gatewayRpcHandlers = (
         concurrency: "unbounded",
       });
       const checkedAt = DateTime.formatIso(yield* DateTime.now);
-      const providers = providersFromMend(catalogs, checkedAt, logins, [
-        ...hub.workspaceSkills(),
-        ...asked,
-      ]);
-      return yield* readable(encodeServerProviders(providers), providers);
+      // The shell can arrive after the initial config. Render its model changes from this
+      // subscription's last read without asking Mend for the catalog and logins again.
+      return (asked: ReadonlyArray<WorkspaceSkills>) => {
+        const providers = providersFromMend(
+          catalogs,
+          checkedAt,
+          logins,
+          [...hub.workspaceSkills(), ...asked],
+          hub.threadModels(),
+        );
+        return readable(encodeServerProviders(providers), providers);
+      };
     });
-  const loadProviders = providersWith([]);
+  const providersWith = (asked: ReadonlyArray<WorkspaceSkills>) =>
+    readProviders().pipe(Effect.flatMap((render) => render(asked)));
 
   const configOf = (providers: ReadonlyArray<ServerProvider>, kept: KeptSettings) => {
     const config = makeServerConfig({
@@ -592,16 +600,24 @@ const gatewayRpcHandlers = (
     [WS_METHODS.subscribeServerConfig]: () =>
       Stream.unwrap(
         Effect.gen(function* () {
-          const opening = yield* loadProviders;
+          // Subscribe before the first read so a shell published during it cannot be missed.
+          const changes = yield* hub.providerChanges;
+          let render = yield* readProviders();
+          const opening = yield* render([]);
           const kept = yield* readSettings;
           const config = yield* configOf(opening, kept);
-          const changes = yield* hub.providerChanges;
           let last = providersPrint(config.providers);
           const updates = Stream.merge(
             changes.pipe(Stream.orElseSucceed(() => "accounts" as const)),
             Stream.tick(LOGINS_LOOK).pipe(Stream.drop(1)),
           ).pipe(
-            Stream.mapEffect(() => loadProviders.pipe(Effect.orElseSucceed(() => null))),
+            Stream.mapEffect((change) =>
+              Effect.gen(function* () {
+                if (change === "models") yield* authorize(session);
+                else render = yield* readProviders();
+                return yield* render([]);
+              }).pipe(Effect.orElseSucceed(() => null)),
+            ),
             Stream.filter((providers): providers is ReadonlyArray<ServerProvider> => {
               if (providers === null) return false;
               const print = providersPrint(providers);

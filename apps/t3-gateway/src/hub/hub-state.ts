@@ -173,7 +173,7 @@ export const makeHubState = (h: HubBase & KeptThreads & KeptQueues) =>
     });
     const shellLog = makeReplayLog<ShellDelta>(SHELL_REPLAY_LIMITS, cells.sequence);
     const archivedChanges = makeFanout<ArchivedShellDelta>();
-    const providerSignals = makeFanout<"accounts" | "skills">();
+    const providerSignals = makeFanout<"accounts" | "skills" | "models">();
     const settingsChanges = makeFanout<KeptSettings>();
     const shellChanges = makeFanout<ShellDelta>();
     const watches = new Map<string, Watch>();

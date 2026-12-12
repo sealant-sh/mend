@@ -22,6 +22,7 @@ import {
   type ServerSettings,
 } from "@mend/t3-contracts";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@mend/t3-contracts/keybindings";
+import { formatModelSlugName } from "@mend/t3-contracts/model";
 
 import type { MendConnectedAccount, MendHarnessCatalog } from "./mend-client.ts";
 import { personProjectPaths } from "./project-paths.ts";
@@ -199,6 +200,7 @@ const effortDescriptor = (
 const modelsFor = (
   catalog: MendHarnessCatalog,
   driver: HarnessDriver,
+  threadModels: ReadonlySet<string> | undefined,
 ): ReadonlyArray<ServerProviderModel> => {
   const models: Array<ServerProviderModel> = [];
   // Keep the resumed conversation's selection available alongside the default for new threads.
@@ -217,21 +219,39 @@ const modelsFor = (
       capabilities: optionDescriptors.length === 0 ? null : { optionDescriptors },
     });
   }
+  const capabilities = (levels: ReadonlyArray<string>) => {
+    const optionDescriptors: Array<ProviderOptionDescriptor> = [];
+    const efforts = effortDescriptor(driver.effortOptionId, levels);
+    if (efforts !== undefined) optionDescriptors.push(efforts);
+    if (catalog.harness === "codex") optionDescriptors.push(CODEX_SERVICE_TIER);
+    return optionDescriptors.length === 0 ? null : { optionDescriptors };
+  };
   for (const model of catalog.models) {
     const slug = nonEmpty(model.id);
     // An entry named like the harness's own choice would be listed twice; the choice is Mend's.
     if (slug === undefined || isHarnessOwnModel(catalog.harness, slug)) continue;
-    const optionDescriptors: Array<ProviderOptionDescriptor> = [];
-    const efforts = effortDescriptor(driver.effortOptionId, model.efforts ?? catalog.efforts);
-    if (efforts !== undefined) optionDescriptors.push(efforts);
-    if (catalog.harness === "codex") optionDescriptors.push(CODEX_SERVICE_TIER);
     models.push({
       slug,
       name: nonEmpty(model.label) ?? slug,
       isCustom: false,
       ...(slug === catalog.defaultModel ? { isDefault: true } : {}),
-      capabilities: optionDescriptors.length === 0 ? null : { optionDescriptors },
+      capabilities: capabilities(model.efforts ?? catalog.efforts),
     });
+  }
+  // T3 sends its picker selection even on an unchanged thread. An absent Claude model can
+  // become the default on send. Legacy keeps the exact ID selectable without promoting it.
+  if (threadModels !== undefined) {
+    const known = new Set(models.map((model) => model.slug));
+    for (const slug of Array.from(threadModels).toSorted()) {
+      if (known.has(slug) || isHarnessOwnModel(catalog.harness, slug)) continue;
+      models.push({
+        slug,
+        name: formatModelSlugName(slug),
+        isLegacy: true,
+        isCustom: false,
+        capabilities: capabilities(catalog.efforts),
+      });
+    }
   }
   return models;
 };
@@ -367,6 +387,7 @@ export const providersFromMend = (
   checkedAt: string,
   logins: PersonLogins,
   workspaces: ReadonlyArray<WorkspaceSkills>,
+  threadModels?: ReadonlyMap<string, ReadonlySet<string>>,
 ): ReadonlyArray<ServerProvider> => {
   const providers: Array<ServerProvider> = [];
   for (const [harness, driver] of Object.entries(HARNESS_DRIVERS)) {
@@ -402,7 +423,7 @@ export const providersFromMend = (
       },
       ...(login === null ? {} : messageOf(login, catalog.harness)),
       checkedAt,
-      models: modelsFor(catalog, driver),
+      models: modelsFor(catalog, driver, threadModels?.get(harness)),
       slashCommands: NATIVE_SLASH_COMMANDS,
       skills: [],
       ...(workspaces.length === 0

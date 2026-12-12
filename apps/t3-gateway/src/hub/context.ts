@@ -70,6 +70,7 @@ export interface HubCells {
   shellProjects: Map<string, Printed<OrchestrationProjectShell>>;
   shellThreads: Map<string, Printed<OrchestrationV2ThreadShell>>;
   shellArchived: Map<string, Printed<OrchestrationV2ThreadShell>>;
+  threadModels: ReadonlyMap<string, ReadonlySet<string>>;
   /** Set once every device of the person was refused: nothing reads Mend for them any more. */
   dead: boolean;
   readingQuietWork: boolean;
@@ -147,6 +148,7 @@ export const makeHubBase = (input: PersonHubInput): Effect.Effect<HubBase, never
         shellProjects: new Map(),
         shellThreads: new Map(),
         shellArchived: new Map(),
+        threadModels: new Map(),
         dead: false,
         readingQuietWork: false,
         busy: false,
