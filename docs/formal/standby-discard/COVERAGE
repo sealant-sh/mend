@@ -568,7 +568,11 @@
 # in fresh-agent-start.ts and retained-agent-start.ts so Antigravity uses the person's own home.
 # Neither call changes a claim, retire, drain, discard, Stop or session-process write. No action
 # changes. Full tlx run at d985b6e509: every row as expected (code 129,386,795 states, 163 s).
-sync d985b6e509b9a5c0485a0a0f93e7ade9549ef70d
+# 1bbe5e7959 (SLNT-1702) passes the authenticated caller to the project list and repository
+# add in socket-closures.ts. The clone runs in an existing workspace. The model's claim,
+# retirement, drain, discard and process transitions still apply. The full tlx run at 1bbe5e7959
+# gave every expected result, including 129,386,795 states for code in 155 seconds.
+sync 1bbe5e7959fdb8ed1426d893696d89afe3a01fe4
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
