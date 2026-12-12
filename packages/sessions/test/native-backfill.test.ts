@@ -51,19 +51,14 @@ const claudeTranscript = jsonl([
 describe("backfillFromNative · claude", () => {
   it("shows a repeated prefix once and keeps replies found only in the later copy", () => {
     const question = { type: "user", uuid: "u", message: { content: "Where?" } };
-    const reply = (uuid: string, text: string) => ({
-      type: "assistant",
-      uuid,
-      message: { id: uuid, content: [{ type: "text", text }] },
-    });
     const transcript = jsonl([
       question,
-      reply("a", "Here"),
+      claudeReply("a", "m1", "end_turn", "Here"),
       { type: "user", uuid: "other", message: { content: "What?" } },
-      reply("b", "There"),
+      claudeReply("b", "m2", "end_turn", "There"),
       question,
-      reply("a", "Here"),
-      reply("c", "And here"),
+      claudeReply("a", "m1", "end_turn", "Here"),
+      claudeReply("c", "m3", "end_turn", "And here"),
     ]);
     const result = backfillFromNative("claude", "sess", transcript, null);
     expect(result?.turns.map((turn) => [turn.input, turn.items.map((item) => item.text)])).toEqual([

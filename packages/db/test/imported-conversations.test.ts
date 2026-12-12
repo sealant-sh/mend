@@ -220,7 +220,7 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
         }
         const sessionId = SessionId.make("idle-0");
         return {
-          owner: (yield* lists.listUnsettledForOwner("alice")).map((s) => s.id).sort(),
+          owner: (yield* lists.listUnsettledForOwner("alice")).map((s) => s.id).toSorted(),
           organization: yield* lists.countUnsettledForOrganization(organization),
           idle: yield* (yield* SessionsRepo).byId(sessionId),
           pending: yield* imports.bySession(sessionId),
