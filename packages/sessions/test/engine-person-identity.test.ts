@@ -47,6 +47,7 @@ import {
   sealantLaunchLayer,
   servedSocketApis,
   setup,
+  setupSibling,
   type World,
   withPreparedEngineEffect,
 } from "./engine/fixture.ts";
@@ -241,6 +242,7 @@ interface LiveJoin {
  */
 interface LivePersonJoinOptions<A> {
   readonly flag: HarnessLayout;
+  readonly sibling?: string;
   readonly gitAuthMode?: GitAuthMode;
   readonly keysAsked?: Array<string>;
   readonly bridgeAsked?: Array<string>;
@@ -310,7 +312,14 @@ const livePersonJoinEffect = <A>(options: LivePersonJoinOptions<A>): Effect.Effe
     };
     let result: { readonly value: A } | null = null;
     yield* withPreparedEngineEffect(
-      (world, tmp) => setup(tmp, world),
+      (world, tmp) =>
+        setup(tmp, world).pipe(
+          Effect.tap((project) =>
+            options.sibling === undefined
+              ? Effect.void
+              : setupSibling(tmp, world, options.sibling, project.originUrl ?? ""),
+          ),
+        ),
       (world, _tmp, project) =>
         Effect.gen(function* () {
           if (options.gitAuthMode !== undefined) {
@@ -778,6 +787,52 @@ describe("git and Mend identity per process (docs/adr/0016, decision 4)", () => 
         }),
     });
   });
+
+  it.effect("repo add in a shared conversation clones with the caller's own Git access", () =>
+    Effect.gen(function* () {
+      const logged = yield* Queue.sliding<void>(1);
+      const logs = watched<string>(logged);
+      const users: Array<string | null> = [];
+      yield* livePersonJoinEffect({
+        flag: "person",
+        sibling: "library",
+        logs,
+        execUsers: users,
+        inspect: (_engine, join) =>
+          Effect.gen(function* () {
+            const grant = yield* grantOf(shareControl(join.world, join.holder), {
+              launchId: join.launchId,
+              accountId: MARIA,
+            });
+            if (!grant.ok) throw new Error(grant.message);
+            const row = yield* grant.api.addRepository({
+              project: "library",
+              name: null,
+              worktree: null,
+            });
+            expect(row.addedByUserId).toBe(MARIA);
+            yield* signalled(logged)(
+              () => logs.some((line) => /repository (not )?added/.test(line)),
+              "the sibling clone settled",
+            );
+            expect((yield* grant.api.listRepositories())[0]?.state).toBe("ready");
+            const clone = join.execs.findIndex((argv) =>
+              argv.join(" ").includes("git clone --quiet"),
+            );
+            expect(users[clone]).toBe(JOINER);
+            expect(join.execs[clone]).toContain(`MEND_SESSION_ID=${join.holder.id}`);
+            expect(join.execs[clone]).toContain(
+              `MEND_SESSION_TOKEN_FILE=/home/${JOINER}/.mend/session-token`,
+            );
+            const prepare = join.execs.findIndex((argv) =>
+              argv.join(" ").includes("2775 /workspace/repos"),
+            );
+            expect(users[prepare]).toBeNull();
+            expect(prepare).toBeLessThan(clone);
+          }),
+      });
+    }),
+  );
 
   it("a joiner's push signs as the joiner, with their own Mend key", async () => {
     const keysAsked: Array<string> = [];
