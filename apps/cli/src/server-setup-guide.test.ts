@@ -128,6 +128,33 @@ const flagsOf = (outcome: GuideOutcome): ReadonlyArray<string> => {
 };
 
 describe("the guided server setup", () => {
+  it("requests private HTTPS for both apps without host Tailscale, or for Mend alone", async () => {
+    const observations = observe({ tailscale: async () => null });
+    const both = await converse(["4", "studio", "", "", "", "", ""], null, observations);
+    expect(resolveSetupSettings(null, flagsOf(both.outcome))).toMatchObject({
+      tailscaleName: "studio",
+      t3GatewayPort: 3120,
+      exposure: "private",
+      bind: "127.0.0.1",
+    });
+    expect(both.transcript).toContain("studio-t3");
+    const web = await converse(["4", "", "n", "", "", "", ""], null, observations);
+    expect(flagsOf(web.outcome)).toContain("--no-t3-gateway");
+    expect(resolveSetupSettings(null, flagsOf(web.outcome)).t3GatewayPort).toBeUndefined();
+  });
+
+  it.each([
+    ["--edge", "mend.test"],
+    ["--url", "https://mend.test"],
+    ["--bind", "0.0.0.0"],
+    ["--exposure", "public"],
+    ["--no-tailscale"],
+    ["--tailscale-name", "bad.name"],
+    ["--t3-gateway-url", "https://other.example"],
+  ])("refuses conflicting managed settings %s", (...flags) => {
+    expect(() => resolveSetupSettings(null, ["--tailscale", ...flags])).toThrow();
+  });
+
   it("asks a fresh install its questions and derives the flags: this machine only", async () => {
     // reach: enter (this machine) · T3: enter (no) · mirrors: keep · tenancy: one · apply
     const { outcome, transcript } = await converse(

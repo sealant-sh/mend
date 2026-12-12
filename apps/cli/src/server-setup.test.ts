@@ -96,6 +96,8 @@ const listen = (onConnection: (socket: net.Socket) => void) =>
     });
   });
 
+const okDockerResponse = (stdout = "") => ({ status: 0, stdout, stderr: "" });
+
 const makeRuntime = (
   options: {
     readonly configDir?: string;
@@ -225,17 +227,16 @@ const makeRuntime = (
           composeFile !== undefined && fs.readFileSync(composeFile, "utf8").includes("\n  garage:");
         // The edge overlay, when the generation has one, brings Caddy's image into the project.
         const withEdge = args.some((arg) => arg.endsWith("/compose.edge.yaml"));
-        // So does the mirrors overlay, with each mirror's image.
-        const mirrorsFile = args.find((arg) => arg.endsWith("/compose.mirrors.yaml"));
-        const mirrorImages =
-          mirrorsFile === undefined
-            ? []
-            : [...fs.readFileSync(mirrorsFile, "utf8").matchAll(/^ {4}image: (\S+)$/gm)].map(
-                (match) => `${match[1]}\n`,
-              );
+        const extraImages = args
+          .filter((arg) => /\/compose\.(mirrors|tailscale)\.yaml$/.test(arg))
+          .flatMap((file) =>
+            [...fs.readFileSync(file, "utf8").matchAll(/^ {4}image: (\S+)$/gm)].map(
+              (match) => `${match[1]}\n`,
+            ),
+          );
         return {
           status: 0,
-          stdout: `ghcr.io/sealant-sh/mend:${version}\npostgres:17-alpine\n${withGarage ? "dxflrs/garage:v2.4.1\n" : ""}${withEdge ? "caddy:2.10-alpine\n" : ""}${mirrorImages.join("")}`,
+          stdout: `ghcr.io/sealant-sh/mend:${version}\npostgres:17-alpine\n${withGarage ? "dxflrs/garage:v2.4.1\n" : ""}${withEdge ? "caddy:2.10-alpine\n" : ""}${extraImages.join("")}`,
           stderr: "",
         };
       }
@@ -3211,6 +3212,109 @@ describe("mend server setup", () => {
     expect(fs.readdirSync(path.join(configDir, "generations"))).toHaveLength(2);
   });
 
+  it("enrolls each private HTTPS name, keeps the assigned names for pairing and disables both without losing state", async () => {
+    const control = makeRuntime({ gatewayLabel: "1" });
+    const { configDir } = control.runtime;
+    let launches = 0;
+    let stops = 0;
+    let signedIn = false;
+    const served: string[] = [];
+
+    const runtime: ServerSetupRuntime = {
+      ...control.runtime,
+      prompter: async () => null,
+      run: async (command, args, opts) => {
+        if (command === "docker" && args[2] === "ps") return okDockerResponse();
+        if (args.includes("tailscaled")) {
+          launches++;
+          signedIn = false;
+          expect(args).toContain("--cap-drop=ALL");
+          return okDockerResponse("abcdef123456");
+        }
+        if (args.includes("abcdef123456")) {
+          if (args.includes("stop")) stops++;
+          if (args.includes("up")) signedIn = true;
+          if (args.includes("serve")) served.push(args.at(-1) ?? "");
+          if (args.includes("status")) {
+            const host = launches === 1 ? "studio-1.demo.ts.net" : "studio-t3.demo.ts.net";
+            return okDockerResponse(
+              JSON.stringify(
+                signedIn
+                  ? {
+                      BackendState: "Running",
+                      Self: { DNSName: host + "." },
+                      CurrentTailnet: { MagicDNSEnabled: true },
+                      CertDomains: [host],
+                    }
+                  : { BackendState: "NeedsLogin" },
+              ),
+            );
+          }
+          return okDockerResponse();
+        }
+        return control.runtime.run(command, args, opts);
+      },
+    };
+    expect(await serverCommand(["setup", "--tailscale-name", "studio"], runtime)).toEqual({
+      _tag: "ok",
+    });
+    expect(served).toEqual(["http://mend:3105", "http://mend:3120"]);
+    expect(stops).toBe(2);
+    const overlay = fs.readFileSync(activeFile(configDir, "compose.tailscale.yaml"), "utf8");
+    expect(overlay).toContain("tailscale-t3:");
+    expect(overlay).not.toMatch(/ports:|docker.sock|NET_ADMIN|Funnel|authkey/i);
+    const env = () => readEnv(activeFile(configDir, "server.env"));
+    expect(env().get("MEND_T3_GATEWAY_URL")).toBe("https://studio-t3.demo.ts.net");
+    expect(env().get("MEND_T3_GATEWAY_PUBLISHED")).toBe("127.0.0.1:3120");
+    expect(control.lines.join("\n")).toContain("https://studio-1.demo.ts.net");
+    expect(await serverCommand(["setup", "--offline", "--no-t3-gateway"], runtime)).toEqual({
+      _tag: "ok",
+    });
+    expect(launches).toBe(2);
+    expect(fs.readFileSync(activeFile(configDir, "compose.tailscale.yaml"), "utf8")).not.toContain(
+      "tailscale-t3:",
+    );
+    expect(await serverCommand(["setup", "--no-tailscale"], runtime)).toEqual({ _tag: "ok" });
+    expect(fs.existsSync(activeFile(configDir, "compose.tailscale.yaml"))).toBe(false);
+    expect(fs.existsSync(path.join(configDir, "mend-tailscale", "tailscale-web"))).toBe(true);
+    expect(fs.readFileSync(activeFile(configDir, "server.env"), "utf8")).not.toContain(".ts.net");
+  });
+
+  it.each([
+    ["NeedsLogin", "in a terminal"],
+    ["Running", "MagicDNS"],
+  ])(
+    "closes the temporary daemon without activating a generation when %s cannot proceed",
+    async (state, reason) => {
+      const { runtime } = makeRuntime({ gatewayLabel: "1" });
+      const stopped = vi.fn();
+      const result = await serverCommand(["setup", "--tailscale"], {
+        ...runtime,
+        run: async (cmd, args, opts) => {
+          if (args[2] === "ps") return { status: 0, stdout: "", stderr: "" };
+          if (args.includes("tailscaled")) return { status: 0, stdout: "123456abcdef", stderr: "" };
+          if (args.includes("123456abcdef")) {
+            if (args.includes("stop")) stopped();
+            return {
+              status: 0,
+              stdout: JSON.stringify({
+                BackendState: state,
+                Self: { DNSName: "demo.test.ts.net." },
+                CurrentTailnet: { MagicDNSEnabled: false },
+                AuthURL: "https://bad.example/sign-in",
+              }),
+              stderr: "",
+            };
+          }
+          return runtime.run(cmd, args, opts);
+        },
+      });
+      expect(JSON.stringify(result)).toContain(reason);
+      expect(stopped).toHaveBeenCalledOnce();
+      expect(fs.existsSync(path.join(runtime.configDir, "active"))).toBe(false);
+    },
+  );
+
   it("behind HTTPS run on this machine, says how the gateway on loopback is reached from other devices", async () => {
     const control = makeRuntime({ gatewayLabel: "1" });
     expect(
@@ -4831,7 +4935,7 @@ describe("mend server setup, guided and unasked", () => {
     });
     expect(result).toEqual({ _tag: "ok" });
     expect(transcript[0]).toBe("Allow them now? [Y/n] ");
-    expect(transcript[1]).toContain("1-3 [1]: 1");
+    expect(transcript[1]).toContain("1-4 [1]: 1");
     expect(transcript.filter((line) => line.startsWith("Allow them now?"))).toHaveLength(1);
     expect(transcript.at(-1)).toBe("Apply? [Y/n] ");
     // Before the question: the helper image and its probe, nothing of the release.
@@ -5158,7 +5262,7 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
       prompter: scriptedPrompter(["1", "", "", "", "", ""], transcript),
     });
     expect(result).toEqual({ _tag: "ok" });
-    expect(transcript[0]).toContain("1-3 [1]: 1");
+    expect(transcript[0]).toContain("1-4 [1]: 1");
     expect(transcript.at(-1)).toBe("Apply? [Y/n] ");
     expect(serverJson(control.runtime.configDir)).toMatchObject({ dockerContext: "orbstack" });
     // The equivalent command picks the same engine.
@@ -5240,7 +5344,7 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
       }),
     ).toEqual({ _tag: "ok" });
     expect(control.lines).not.toContain("Which Docker should Mend run in?");
-    expect(transcript[0]).toContain("1-3 [1]: 1");
+    expect(transcript[0]).toContain("1-4 [1]: 1");
     expect(control.lines).toContain(
       "Docker: Mend runs in default (Docker Engine on Ubuntu 24.04.1 LTS · socket /var/run/docker.sock · nothing of Mend's here yet), the one Docker engine here that answers.",
     );
@@ -5389,7 +5493,7 @@ describe("mend server setup beside another server (the RC on a Mac with two Dock
       }),
     ).toEqual({ _tag: "ok" });
     expect(named.lines).not.toContain("Which Docker should Mend run in?");
-    expect(transcript[0]).toContain("1-3 [1]: 1");
+    expect(transcript[0]).toContain("1-4 [1]: 1");
     expect(serverJson(named.runtime.configDir)).toMatchObject({ dockerContext: "orbstack" });
 
     const variable = makeRuntime(engines);

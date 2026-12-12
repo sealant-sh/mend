@@ -76,12 +76,13 @@ where Enter takes the answer in brackets.
   `Allow them now? [Y/n]`. A yes writes `/etc/sysctl.d/60-mend-rootless-docker.conf`, marked so
   `mend uninstall --all` removes it again; `--allow-userns` answers for a script. See
   [Every session fails to launch on Ubuntu](/operate/troubleshooting/#every-session-fails-to-launch-on-ubuntu).
-- **How will people reach this Mend?** Just this machine, your private network or Tailscale, or the
-  public internet with HTTPS.
-- For **Tailscale**, setup reads `tailscale status` and offers this machine's MagicDNS name and
-  tailnet address. When Tailscale Serve already forwards an https name to Mend's port, it offers
-  that name as a browser origin too. A name with Funnel on is public: setup says so, offers it with
-  No as the answer, and not at all on a fresh install. Setup never changes Tailscale's own settings.
+- **How will people reach this Mend?** Just this machine, your private network, public HTTPS or
+  [private HTTPS with managed Tailscale](#managed-tailscale).
+- For **Tailscale already running on the host**, setup reads `tailscale status` and offers this
+  machine's MagicDNS name and tailnet address. When Tailscale Serve already forwards an https name
+  to Mend's port, it offers that name as a browser origin too. A name with Funnel on is public:
+  setup says so, offers it with No as the answer, and not at all on a fresh install. Setup never
+  changes Tailscale's own settings.
 - For a **private network**, setup offers only this machine's private addresses: the tailnet, a LAN
   or VPN address, carrier-grade NAT space. A public address is never one of them. When the machine
   has no private address, setup says so and installs on this machine; join it to a tailnet, or
@@ -252,11 +253,12 @@ Postgres, Garage and the mirrors publish no port. `--port` and `--ssh-port` move
 So `--bind 127.0.0.1` keeps all three ports on the server. Whatever leads people to `--url` reaches
 the web port only, unless you give the other two a way in as well.
 
-### Four ways to set it up
+### Five ways to set it up
 
 | Setup                     | Flags                                            |
 | ------------------------- | ------------------------------------------------ |
 | Just this machine         | `--yes`                                          |
+| Managed Tailscale         | `--tailscale`                                    |
 | Your network or Tailscale | `--bind 100.70.80.90 --url http://mend-box:3105` |
 | Mend's edge               | `--edge mend.example.com`                        |
 | HTTPS you run             | `--url https://mend.example.com`                 |
@@ -270,6 +272,38 @@ reach it over an SSH tunnel: `ssh -L 3105:127.0.0.1:3105 your-server`, then open
 - The web app: `http://localhost:3105`, on the server.
 - Workspace SSH: `127.0.0.1:2222`, on the server.
 - T3 Code: `http://127.0.0.1:3120`, on the server.
+
+#### Managed Tailscale
+
+Choose **private HTTPS with managed Tailscale** or run this in a terminal on the server.
+
+```sh
+mend server setup --tailscale
+```
+
+1. In your Tailscale DNS settings, enable MagicDNS and HTTPS certificates. Certificate transparency
+   logs make the device names public. The services stay private. Limit access to trusted devices
+   with your tailnet policy, especially before you create the first Mend account.
+2. Follow the sign-in link for Mend and then the link for T3 Code. Use the same tailnet for both.
+   Approve the devices if your tailnet requires it. For Mend alone, add `--no-t3-gateway`.
+3. On a device connected to that tailnet, open the Mend address setup prints and create the first
+   account. Run `mend login --url <Mend address>` there, then `mend pair` for T3 Code. Use the
+   gateway address for T3 Code's Remote link.
+
+The default names are `mend` and `mend-t3`. To request `studio` and `studio-t3`, use
+`mend server setup --tailscale-name studio` on first sign-in. Tailscale may add a suffix, so use the
+actual addresses in `mend server status`. After a device rename or expired login, run
+`mend server setup --tailscale` again.
+
+Docker runs a Tailscale device for each address on the server's local engine. Tailscale Serve
+forwards HTTPS privately. Mend keeps its published web and gateway ports on loopback and leaves the
+host's Tailscale configuration alone. Workspace SSH and live previews need their own setup. A proxy
+you run yourself can still reach the local ports.
+
+`mend server setup --no-tailscale` stops both managed devices and returns to local addresses.
+Restarts, upgrades and turning managed access off keep the device keys under the server's private
+configuration directory for reuse. Uninstalling the server removes those local keys. To revoke the
+devices, remove them in the Tailscale admin console too.
 
 #### Your network or Tailscale
 

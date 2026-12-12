@@ -14,6 +14,12 @@ same way, and an old-style preview moves to the `next` channel once with `--from
 - `server-repair` re-runs setup on an existing install and keeps its pin, secrets and data.
 - `server-exposure-flags` takes `--bind`, `--url`, `--origin`, `--port`, `--ssh-port` and refuses
   pairs that contradict each other.
+- `server-tailscale` gives Mend and the optional T3 gateway separate private HTTPS names. On a
+  disposable host with a test tailnet, run `mend server setup --tailscale-name studio`. Check the
+  two assigned names in status and the gateway address in pairing. Check Serve targets 3105 and 3120
+  privately, the published ports stay local, and restarts and repeat setup retain both identities.
+  With `--no-t3-gateway` only Mend remains. With `--no-tailscale` neither proxy runs. Keep sign-in
+  links and device keys out of evidence.
 - `server-edge` adds a Caddy TLS edge with `--edge <host>`, and removes it with `--no-edge`.
 - `server-posture` declares `--exposure` and `--tenancy` and keeps them across reruns and upgrades.
 - `server-offline` installs from `--assets-dir` and preloaded images with `--offline`.

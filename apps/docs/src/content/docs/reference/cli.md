@@ -280,6 +280,12 @@ Docker engine and answer only that question: on a Mac with Docker Desktop and Or
 `DOCKER_CONTEXT`, as docker does, and with `--yes` or no terminal, the current context, naming the
 others. An existing install stays in the engine its data is in; another engine is a new install.
 
+For [private HTTPS through Tailscale](/getting-started/install/#managed-tailscale), use
+`mend server setup --tailscale` or `--tailscale-name <name>` to request specific device names. First
+sign-in needs an online terminal. Add `--no-t3-gateway` for just the web app. Managed HTTPS supplies
+both URLs and requires private exposure with loopback ports. To switch to your own proxy or the
+edge, remove managed access with `--no-tailscale`.
+
 Before anything is pulled, setup checks that Mend's web and SSH ports are free where they are to be
 published, and names what holds one that is not: another Mend with its version, or something else.
 On a terminal it offers the next free port; with flags it refuses and names `--port` or

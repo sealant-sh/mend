@@ -457,6 +457,11 @@ const READS: Readonly<Record<string, Reads>> = {
   "server-mirrors.ts npmMirrorService": CHILD,
   "server-runtime.ts serverComposeArgs": CHILD,
   // The `mend server setup` command a guide prints for the operator to run.
+  // "-t3" is the suffix of the requested device name.
+  "server-setup-guide.ts t3Of": "copy",
+  "server-tailscale.ts connectTailscale": "copy",
+  "server-tailscale.ts daemon": CHILD,
+  "server-tailscale.ts enroll": CHILD,
   "server-setup-guide.ts flagsFor": SERVER_SETUP,
   "server-setup-guide.ts previewFlagsFor": SERVER_SETUP,
   "server-setup-guide.ts setupCommandOf": SERVER_SETUP,
