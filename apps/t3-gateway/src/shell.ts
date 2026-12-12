@@ -216,7 +216,7 @@ export interface PendingRun {
 
 /**
  * Whether a session is a thread: its current agent is a protocol process of a harness t3code has
- * a driver for, or it has no agent yet and a t3code client launched it (`launched`). PTY and shell
+ * a driver for, or it awaits its first agent after import or a t3code launch. PTY and shell
  * sessions are hidden (ADR 0012, "Out of the MVP").
  */
 export const isProjectable = (
@@ -225,10 +225,14 @@ export const isProjectable = (
   launched = false,
 ): boolean =>
   harnessProvider(session.harness) !== null &&
-  (launched ||
-    session.hasTranscript !== false ||
-    !["stopped", "failed", "completed"].includes(session.status)) &&
-  (agent === null ? launched : agent.kind === "agent-protocol");
+  (agent === null
+    ? launched ||
+      session.importedPermissionMode !== undefined ||
+      session.importedConversationWaiting === true
+    : agent.kind === "agent-protocol" &&
+      (launched ||
+        session.hasTranscript !== false ||
+        !["stopped", "failed", "completed"].includes(session.status)));
 
 /**
  * The agent a launched thread asked for while Mend has none for it: starting while the session
@@ -242,20 +246,27 @@ export const launchingAgentOf = (
     readonly effort?: string | undefined;
     readonly permissionMode?: "bypass" | "ask" | undefined;
   },
-): MendProcess => ({
-  id: `launching:${session.id}`,
-  kind: "agent-protocol",
-  harness: session.harness,
-  status: session.status === "starting" ? "starting" : "exited",
-  providerSessionId: null,
-  protocolOptions: {
-    model: options.model ?? session.model ?? null,
-    effort: options.effort ?? null,
-    permissionMode: options.permissionMode ?? "bypass",
-  },
-  createdAt: session.createdAt,
-  exitedAt: session.status === "starting" ? null : session.updatedAt,
-});
+): MendProcess => {
+  // A session provisioned in an existing worktree can say starting before anyone sends to it.
+  const starting = session.status === "starting" && !session.importedConversationWaiting;
+  return {
+    id: `launching:${session.id}`,
+    kind: "agent-protocol",
+    harness: session.harness,
+    status: starting ? "starting" : "exited",
+    providerSessionId: null,
+    protocolOptions: {
+      model: options.model ?? session.model ?? null,
+      effort: options.effort ?? session.effort ?? null,
+      permissionMode:
+        options.permissionMode ??
+        session.importedPermissionMode ??
+        (session.importedConversationWaiting ? "ask" : "bypass"),
+    },
+    createdAt: session.createdAt,
+    exitedAt: starting ? null : session.updatedAt,
+  };
+};
 
 // ─── Small conversions ───────────────────────────────────────────────────────
 

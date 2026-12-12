@@ -1,11 +1,13 @@
 import { createHash } from "node:crypto";
 import * as fs from "node:fs";
 import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import {
   type ConversationArchiveHeader,
   decodeConversationArchive,
   isImportedConversationPath,
+  T3_MESSAGES,
 } from "@mend/domain/workbench";
 import { fingerprint, handoffWorlds } from "@mend/local-git/testing";
 import { Result } from "effect";
@@ -28,6 +30,7 @@ interface Imported {
   readonly query: string;
   readonly header: ConversationArchiveHeader;
   readonly files: Readonly<Record<string, string>>;
+  readonly database: Uint8Array | undefined;
   readonly sessionId: string;
 }
 
@@ -92,6 +95,7 @@ const fakeMend = (options: FakeOptions = {}) => {
     for (const [index, entry] of entries.entries()) {
       const digest = createHash("sha256").update(entry.bytes).digest("hex");
       if (digest !== header.files[index]?.sha256) return refused("damaged", "a digest differs");
+      if (header.harness === "antigravity" && entry.relativePath === T3_MESSAGES) continue;
       if (!isImportedConversationPath(header.harness, entry.relativePath))
         return refused("path-not-allowed", `${entry.relativePath} is not a conversation file`);
     }
@@ -117,6 +121,7 @@ const fakeMend = (options: FakeOptions = {}) => {
       projectId,
       query,
       header,
+      database: entries.find((entry) => entry.relativePath.endsWith(".db"))?.bytes,
       files: Object.fromEntries(
         entries.map((entry) => [entry.relativePath, new TextDecoder().decode(entry.bytes)]),
       ),
@@ -414,6 +419,85 @@ describe("mend import t3 --dry-run", () => {
 const query = (imported: Imported) => imported.query.replace(/=.*$/u, "");
 
 describe("mend import t3", () => {
+  it("snapshots the active Antigravity conversation including committed WAL pages and only its completed chat", async () => {
+    const me = person();
+    const app = me.checkout("app");
+    const nativeId = claudeId(1);
+    const instance = "agy-work";
+    me.t3.project("p-app", "app", app);
+    me.t3.thread({
+      id: "cart",
+      project: "p-app",
+      providers: [{ id: "pt", driver: "antigravity", nativeId, instance }],
+      model: { instance, model: "gemini-4-neon", effort: "high" },
+    });
+    const state = me.t3.database();
+    state.exec(`
+      CREATE TABLE orchestration_v2_projection_runs (run_id TEXT, thread_id TEXT, provider_thread_id TEXT, ordinal INTEGER);
+      CREATE TABLE orchestration_v2_projection_messages (message_id TEXT, thread_id TEXT, run_id TEXT, role TEXT, payload_json TEXT, streaming INTEGER, created_at TEXT);
+      INSERT INTO orchestration_v2_projection_runs VALUES ('old','cart','other',1), ('new','cart','pt',2);
+      INSERT INTO orchestration_v2_projection_messages VALUES
+        ('a','cart','old','user','{"text":"a different conversation"}',0,'1'),
+        ('b','cart','new','user','{"text":"fix cart"}',0,'2'),
+        ('c','cart','new','assistant','{"text":"fixed"}',0,'3'),
+        ('d','cart','new','assistant','{"text":"unfinished"}',1,'4');
+    `);
+    state.close();
+    const home = path.join(
+      me.t3.t3Home,
+      "userdata",
+      "providers",
+      "antigravity",
+      createHash("sha256").update(instance).digest("hex"),
+      "antigravity-acp",
+    );
+    write(path.join(home, "antigravity-oauth-token"), "private");
+    write(path.join(home, "conversations", `${claudeId(2)}.db`), "other");
+    const live = new DatabaseSync(path.join(home, "conversations", `${nativeId}.db`));
+    try {
+      live.exec(`PRAGMA journal_mode = WAL;
+        CREATE TABLE trajectory_meta (cascade_id TEXT);
+        CREATE TABLE steps (step_payload BLOB);
+        INSERT INTO steps VALUES (x'00FF80');`);
+      live.prepare("INSERT INTO trajectory_meta VALUES (?)").run(nativeId);
+      const fake = fakeMend();
+      expect(await me.run(fake, ["--dry-run"])).toBe(0);
+      expect(fake.handoffs).toHaveLength(0);
+      expect(await me.run(fake, ["--yes"])).toBe(0);
+      expect(await me.run(fake, ["--yes"])).toBe(0);
+      expect(fake.handoffs).toHaveLength(1);
+      expect(fake.imports).toHaveLength(1);
+      const [sent] = fake.imports;
+      if (sent?.database === undefined) throw new Error("expected a database");
+      expect(sent.header).toMatchObject({
+        harness: "antigravity",
+        nativeId,
+        model: "gemini-4-neon",
+        effort: "high",
+      });
+      expect(Object.keys(sent.files)).toEqual([
+        `.gemini/antigravity-cli/conversations/${nativeId}.db`,
+        T3_MESSAGES,
+      ]);
+      expect(JSON.parse(sent.files[T3_MESSAGES] ?? "")).toEqual([
+        { role: "user", text: "fix cart" },
+        { role: "assistant", text: "fixed" },
+      ]);
+      const file = path.join(me.t3.home, "received.db");
+      fs.writeFileSync(file, sent.database);
+      const received = new DatabaseSync(file, { readOnly: true });
+      try {
+        expect(received.prepare("SELECT hex(step_payload) AS bytes FROM steps").get()).toEqual({
+          bytes: "00FF80",
+        });
+      } finally {
+        received.close();
+      }
+    } finally {
+      live.close();
+    }
+  });
+
   it("hands a shared checkout off once and lands its threads in one worktree, whatever their harness", async () => {
     const me = person();
     const app = me.checkout("app");

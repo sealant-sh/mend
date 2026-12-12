@@ -54,25 +54,34 @@ const transcript = (checkout: string) =>
     .join("\n") + "\n";
 // Not UTF-8: a screenshot a tool saved travels byte for byte.
 const SHOT = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe, 0x80]);
+const AGY_FILE = `.gemini/antigravity-cli/conversations/${NATIVE}.db`;
+const AGY_BYTES = Buffer.concat([Buffer.from("SQLite format 3\0/home/ada/src/shop"), SHOT]);
 
 const seedImport = (
   memory: ReturnType<typeof makeImportedConversationsMemory>,
   sessionId: SessionId,
   projectId: string,
+  harness: "claude" | "antigravity" = "claude",
 ) => {
-  const files = [
-    {
-      relativePath: `.claude/projects/${SOURCE_DIR}/${NATIVE}.jsonl`,
-      bytes: new TextEncoder().encode(transcript("/home/ada/src/shop")),
-    },
-    { relativePath: `.claude/projects/${SOURCE_DIR}/${NATIVE}/tool-results/shot.png`, bytes: SHOT },
-  ];
+  const files =
+    harness === "antigravity"
+      ? [{ relativePath: AGY_FILE, bytes: AGY_BYTES }]
+      : [
+          {
+            relativePath: `.claude/projects/${SOURCE_DIR}/${NATIVE}.jsonl`,
+            bytes: new TextEncoder().encode(transcript("/home/ada/src/shop")),
+          },
+          {
+            relativePath: `.claude/projects/${SOURCE_DIR}/${NATIVE}/tool-results/shot.png`,
+            bytes: SHOT,
+          },
+        ];
   memory.rows.set(sessionId, {
     row: {
       sessionId,
       projectId: ProjectId.make(projectId),
       ownerUserId: "user-fixture",
-      harness: "claude",
+      harness,
       nativeId: NATIVE,
       source: { checkout: "/home/ada/src/shop", home: "/home/ada" },
       files: files.map((file) => ({
@@ -131,6 +140,38 @@ const engineWith = () => {
 };
 
 describe("an imported conversation at its session's first launch", () => {
+  it("resumes Antigravity by cascade id with the database byte for byte, only on the first launch", async () => {
+    const world = engineWith();
+    await withEngine(
+      (state, tmp) =>
+        Effect.gen(function* () {
+          const project = yield* setup(tmp, state);
+          const actions = yield* SessionCreateActions;
+          const launches = yield* LaunchActions;
+          const session = yield* actions.provision({
+            projectId: project.id,
+            harness: "antigravity",
+            label: null,
+            name: null,
+            ownerUserId: "user-fixture",
+            start: { kind: "base", base: null },
+          });
+          seedImport(world.memory, session.id, project.id, "antigravity");
+          yield* launches.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          expect(writtenFiles(world.execCalls).get(`${HOME}/${AGY_FILE}`)).toEqual(AGY_BYTES);
+          expect(world.attached[0]?.process.providerSessionId).toBe(NATIVE);
+          expect(world.permissionModes).toEqual(["ask"]);
+          expect(world.memory.rows.get(session.id)?.row.deliveredAt).not.toBeNull();
+          yield* launches.stop(session.id);
+          world.execCalls.length = 0;
+          yield* launches.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          expect(writtenFiles(world.execCalls).has(`${HOME}/${AGY_FILE}`)).toBe(false);
+          expect(world.attached).toHaveLength(2);
+        }),
+      world.options,
+    );
+  });
+
   it("is written into the agent's home for this workspace, resumed by its own id, and delivered once", async () => {
     const world = engineWith();
     await withEngine(
@@ -240,95 +281,105 @@ const isExchange = (argv: ReadonlyArray<string>) =>
   (argv[2] ?? "").includes("nothing is staged for this conversation");
 
 describe("an imported conversation in the person layout", () => {
-  it("lands in the session's conversation home, rewritten for that home, and the agent resumes it from there", async () => {
-    const memory = makeImportedConversationsMemory();
-    const spawned: Array<ReadonlyArray<string>> = [];
-    const opened: Array<SessionOptions | PersonSessionOptions> = [];
-    const execCalls: Array<ReadonlyArray<string>> = [];
-    const attached: Array<{
-      readonly process: SessionProcess;
-      readonly resumePath: string | null;
-    }> = [];
-    const stages: Array<string> = [];
-    let sessionId: SessionId | null = null;
-    // The conversation home's own scripts, as a person's executor answers them: the layout is
-    // ready, the fresh hand-over stages an empty home (no resume yet), and the exchange lands.
-    const exec = (argv: ReadonlyArray<string>) => {
-      if (isPrepare(argv)) return { exitCode: 0, stdout: LAYOUT_READY, stderr: "" };
-      if (isStage(argv)) {
-        stages.push(argv[2] ?? "");
-        return { exitCode: 0, stdout: "mend-conv moved 0\nmend-conv empty\n", stderr: "" };
-      }
-      if (isExchange(argv))
-        return { exitCode: 0, stdout: "mend-conv exchanged renameat2\n", stderr: "" };
-      return undefined;
-    };
-    await withEngine(
-      (state, tmp) =>
-        Effect.gen(function* () {
-          const project = yield* setup(tmp, state);
-          const sessionCreateActions = yield* SessionCreateActions;
-          const launchActions = yield* LaunchActions;
-          const session = yield* sessionCreateActions.provision({
-            projectId: project.id,
-            harness: "claude",
-            label: null,
-            name: null,
-            ownerUserId: "user-fixture",
-            start: { kind: "base", base: null },
-          });
-          sessionId = session.id;
-          seedImport(memory, session.id, project.id);
-          yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
-        }),
-      {
-        captured: makeMemoryCaptureStore(),
-        importedConversations: memory,
-        sealantLayer: sealantLaunchLayer(
-          [],
-          undefined,
-          undefined,
-          spawned,
-          undefined,
-          undefined,
-          undefined,
-          opened,
-          undefined,
-          execCalls,
-          undefined,
-          { exec },
-        ),
-        protocolHostLayer: resumingHost(attached),
-        harnessLayout: {
-          flag: "person",
-          state: makeHarnessLayoutsMemoryState(),
-          platform: personPlatform([], { person: true }),
+  it.each(["claude", "antigravity"] as const)(
+    "lands in the home %s actually uses and resumes by id",
+    async (harness) => {
+      const memory = makeImportedConversationsMemory();
+      const spawned: Array<ReadonlyArray<string>> = [];
+      const opened: Array<SessionOptions | PersonSessionOptions> = [];
+      const execCalls: Array<ReadonlyArray<string>> = [];
+      const attached: Array<{
+        readonly process: SessionProcess;
+        readonly resumePath: string | null;
+      }> = [];
+      const stages: Array<string> = [];
+      let sessionId: SessionId | null = null;
+      // The conversation home's own scripts, as a person's executor answers them: the layout is
+      // ready, the fresh hand-over stages an empty home (no resume yet), and the exchange lands.
+      const exec = (argv: ReadonlyArray<string>) => {
+        if (isPrepare(argv)) return { exitCode: 0, stdout: LAYOUT_READY, stderr: "" };
+        if (isStage(argv)) {
+          stages.push(argv[2] ?? "");
+          return { exitCode: 0, stdout: "mend-conv moved 0\nmend-conv empty\n", stderr: "" };
+        }
+        if (isExchange(argv))
+          return { exitCode: 0, stdout: "mend-conv exchanged renameat2\n", stderr: "" };
+        return undefined;
+      };
+      await withEngine(
+        (state, tmp) =>
+          Effect.gen(function* () {
+            const project = yield* setup(tmp, state);
+            const sessionCreateActions = yield* SessionCreateActions;
+            const launchActions = yield* LaunchActions;
+            const session = yield* sessionCreateActions.provision({
+              projectId: project.id,
+              harness,
+              label: null,
+              name: null,
+              ownerUserId: "user-fixture",
+              start: { kind: "base", base: null },
+            });
+            sessionId = session.id;
+            seedImport(memory, session.id, project.id, harness);
+            yield* launchActions.launchProtocol(session.id, { mode: "protocol" }, "user-fixture");
+          }),
+        {
+          captured: makeMemoryCaptureStore(),
+          importedConversations: memory,
+          sealantLayer: sealantLaunchLayer(
+            [],
+            undefined,
+            undefined,
+            spawned,
+            undefined,
+            undefined,
+            undefined,
+            opened,
+            undefined,
+            execCalls,
+            undefined,
+            { exec },
+          ),
+          protocolHostLayer: resumingHost(attached),
+          harnessLayout: {
+            flag: "person",
+            state: makeHarnessLayoutsMemoryState(),
+            platform: personPlatform([], { person: true }),
+          },
         },
-      },
-    );
-    if (sessionId === null) throw new Error("no session");
-    const home = `/run/mend/conv/${String(sessionId)}`;
-    // Written as the owner into their saved conversation directory (`C`), which the agent sees
-    // as `H`. A person's write redeems its ticket in their own executor, so its bytes are not
-    // read back here; the shared layout's test reads the same rewrite's bytes.
-    const C = `${HOME}/people/user-fixture/conversations/${String(sessionId)}`;
-    const writes = execCalls.map(commandOf).filter((command) => command[3] === "mend-write");
-    expect(
-      writes.flatMap((command) => command.slice(5).filter((arg) => !arg.startsWith("C7"))),
-    ).toEqual([
-      `${C}/.claude/projects/-workspace-repo/${NATIVE}.jsonl`,
-      `${C}/.claude/projects/-workspace-repo/${NATIVE}/tool-results/shot.png`,
-    ]);
-    // The hand-over started the conversation fresh: the files reached the home after it.
-    expect(stages.some((script) => script.includes(NATIVE))).toBe(false);
-    // The agent runs in H and resumes the conversation from there, by its own id.
-    expect(opened.at(-1)?.env?.["CLAUDE_CONFIG_DIR"]).toBe(`${home}/.claude`);
-    const argv = spawned.at(-1) ?? [];
-    expect(argv[argv.indexOf("--resume") + 1]).toBe(NATIVE);
-    expect(attached[0]?.resumePath).toBe(
-      `${home}/.claude/projects/-workspace-repo/${NATIVE}.jsonl`,
-    );
-    expect(attached[0]?.process.providerSessionId).toBe(NATIVE);
-    expect(memory.rows.get(sessionId)?.row.deliveredAt).not.toBeNull();
-  }, 30_000);
+      );
+      if (sessionId === null) throw new Error("no session");
+      const home = `/run/mend/conv/${String(sessionId)}`;
+      // Written as the owner into their saved conversation directory (`C`), which the agent sees
+      // as `H`. A person's write redeems its ticket in their own executor, so its bytes are not
+      // read back here; the shared layout's test reads the same rewrite's bytes.
+      const C = `${HOME}/people/user-fixture/conversations/${String(sessionId)}`;
+      const writes = execCalls.map(commandOf).filter((command) => command[3] === "mend-write");
+      const paths = writes.flatMap((command) =>
+        command.slice(5).filter((arg) => !arg.startsWith("C7")),
+      );
+      expect(attached[0]?.process.providerSessionId).toBe(NATIVE);
+      expect(memory.rows.get(sessionId)?.row.deliveredAt).not.toBeNull();
+      if (harness === "antigravity") {
+        expect(paths).toEqual([`${HOME}/people/user-fixture/${AGY_FILE}`]);
+        expect(attached[0]?.resumePath).toBeNull();
+        return;
+      }
+      expect(paths).toEqual([
+        `${C}/.claude/projects/-workspace-repo/${NATIVE}.jsonl`,
+        `${C}/.claude/projects/-workspace-repo/${NATIVE}/tool-results/shot.png`,
+      ]);
+      // The hand-over started the conversation fresh: the files reached the home after it.
+      expect(stages.some((script) => script.includes(NATIVE))).toBe(false);
+      // The agent runs in H and resumes the conversation from there, by its own id.
+      expect(opened.at(-1)?.env?.["CLAUDE_CONFIG_DIR"]).toBe(`${home}/.claude`);
+      const argv = spawned.at(-1) ?? [];
+      expect(argv[argv.indexOf("--resume") + 1]).toBe(NATIVE);
+      expect(attached[0]?.resumePath).toBe(
+        `${home}/.claude/projects/-workspace-repo/${NATIVE}.jsonl`,
+      );
+    },
+    30_000,
+  );
 });

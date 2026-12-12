@@ -88,6 +88,7 @@ import {
 } from "@mend/domain/workbench";
 import {
   type ConversationArchiveFile,
+  type ImportedHarness,
   MergeBackContext,
   type TurnSelection,
 } from "@mend/domain/workbench";
@@ -3951,7 +3952,7 @@ export const sessionNativeSeedFiles = pgTable(
   (table) => [primaryKey({ columns: [table.seedId, table.relativePath] })],
 );
 /**
- * A person's own Claude or Codex conversation imported into one session (0222, SLNT-895): kept
+ * A person's own agent conversation imported into one session (0222, SLNT-895): kept
  * until the session's first agent starts, when it is written into the workspace, and gone with
  * the session. One per person, project and native conversation, so an import repeats as itself.
  */
@@ -3968,7 +3969,7 @@ export const sessionImportedConversations = pgTable(
       .references(() => projects.id, { onDelete: "cascade" }),
     /** A FK to "user"(id) ON DELETE CASCADE, declared in the migration. */
     ownerUserId: text().notNull(),
-    harness: text().$type<"claude" | "codex">().notNull(),
+    harness: text().$type<ImportedHarness>().notNull(),
     nativeId: text().notNull(),
     sourceCheckout: text().notNull(),
     sourceHome: text().notNull(),

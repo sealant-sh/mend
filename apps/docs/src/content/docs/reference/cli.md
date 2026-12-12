@@ -892,13 +892,14 @@ then offers Open in Mend instead of the frame.
 mend import t3 [--project <p>]... [--thread <id>]... [--archived] [--dry-run] [--yes]
 ```
 
-`mend import t3` turns the T3 Code threads on this machine into sessions. Each Claude or Codex
-thread whose conversation is on the machine becomes a session holding that conversation, its history
-shown. The command prints its plan first and sends nothing with `--dry-run`. It hands off each
-checkout once, as `mend handoff` does, and sends each conversation as the harness's own files. A
-conversation over the server's `MEND_BUDGET_CONVERSATION_BYTES` limit, 64 MiB by default, stays on
-the machine and is named. Running it again imports only new threads.
-`mend message <session> --resume "…"` starts an imported session's agent on its conversation. Read
+`mend import t3` turns the T3 Code threads on this machine into sessions. Each Claude, Codex or
+Antigravity thread whose conversation is on the machine becomes a session holding that conversation,
+its history shown. The command prints its plan first and sends nothing with `--dry-run`. It hands
+off each checkout once, as `mend handoff` does, and sends each conversation as the harness's own
+files. A conversation over the server's `MEND_BUDGET_CONVERSATION_BYTES` limit, 64 MiB by default,
+stays on the machine and is named. Running it again imports only new threads. Send a message from T3
+Code on the Mend remote or run `mend message <session> --resume "…"` to resume the conversation.
+Antigravity uses the login you connect with `mend connect antigravity`. Read
 [Import from T3 Code](/guides/import-from-t3-code/).
 
 ## Dashboard keys

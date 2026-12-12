@@ -258,6 +258,7 @@ const sessionSeamIntact: ExactKeys<
     | "workspaceLauncherUserId"
     | "resourceStatusLines"
     | "importedConversationWaiting"
+    | "importedPermissionMode"
   >
 > = true;
 void sessionSeamIntact;

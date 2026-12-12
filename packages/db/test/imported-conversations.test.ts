@@ -286,7 +286,7 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
         };
       }),
     );
-    expect(waiting).toEqual({ all: ["s1"], others: [], none: [] });
+    expect(waiting).toEqual({ all: [["s1", "ask"]], others: [], none: [] });
   });
 
   it("goes when the session is removed", async () => {

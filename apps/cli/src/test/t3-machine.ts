@@ -132,6 +132,7 @@ export const t3Machine = () => {
                   : [
                       { id: "effort", value: spec.model.effort },
                       { id: "reasoningEffort", value: spec.model.effort },
+                      { id: "thought_level", value: spec.model.effort },
                     ],
             },
       lineage: {

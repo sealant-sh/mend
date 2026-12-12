@@ -348,6 +348,7 @@ export class RetainedAgentStarts extends Context.Service<
               workspace,
               protocolStart !== null,
               conversation?.owner ?? null,
+              personRunsAs,
             ).pipe(Effect.onError(() => releaseRetainedTake))
           : undefined;
       const startedArgv =

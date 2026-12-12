@@ -1,15 +1,15 @@
 ---
 title: Import from T3 Code
 description:
-  Bring your T3 Code threads into Mend with mend import t3. Each Claude or Codex thread becomes a
-  session holding its own conversation, ready for your next message.
+  Bring your T3 Code threads into Mend with mend import t3. Each Claude, Codex or Antigravity thread
+  becomes a session holding its own conversation, ready for your next message.
 sidebar:
   order: 7
 ---
 
-`mend import t3` turns the T3 Code threads on your machine into Mend sessions. Each Claude Code or
-Codex thread whose conversation is on the machine becomes a session that holds that conversation,
-with its history shown. Your next message starts the agent on that conversation.
+`mend import t3` turns the T3 Code threads on your machine into Mend sessions. Each Claude Code,
+Codex or Antigravity thread whose conversation is on the machine becomes a session that holds that
+conversation, with its history shown. Your next message starts the agent on that conversation.
 
 Run it on the machine that holds your T3 Code data, signed in to your Mend server with the CLI. The
 server can be on another machine. Nothing is pushed to origin, and T3 Code's data, the harnesses'
@@ -23,7 +23,7 @@ files and your checkouts are not written to.
 | project       | a project: a repository Mend adopted into its own store, found by its `origin` |
 | thread        | a session: one agent conversation in a worktree                                |
 | worktree      | a worktree in Mend's store; several sessions can share one                     |
-| provider      | the session's harness: `claude` (Claude Code) or `codex` (Codex)               |
+| provider      | the session's harness, `claude`, `codex` or `antigravity`                      |
 | runtime mode  | permission mode: full access is `bypass`, approval required is `ask`           |
 | checkpoint    | a checkpoint Mend takes at each turn's end                                     |
 | changes panel | the change: the worktree against its base, one per worktree                    |
@@ -39,9 +39,10 @@ threads ran in.
   `this Mend server (…) takes no imported conversations · upgrade it, then import again · nothing was imported`.
 - A server on the capture store, which is what `mend server setup` installs. A server set to the
   co-located store takes no handoffs, so it takes no imports either, and the CLI says so.
-- Your own Claude or Codex login connected in Mend
+- Your own Claude, Codex or Antigravity login connected in Mend
   ([Connect provider accounts](/guides/provider-accounts/)). Each session's first message runs on
-  it.
+  it. For Antigravity, run `mend connect antigravity` once. Your T3 Code login stays on your
+  machine.
 - For each thread, its checkout with an `origin` Mend can clone, as for any handoff. When no project
   matches the origin, the import adopts it.
 
@@ -52,7 +53,8 @@ mend import t3 --dry-run
 ```
 
 The command reads T3 Code's data (`T3CODE_HOME`, else `~/.t3`) and the conversations in your Claude
-and Codex homes (`~/.claude` and `~/.codex`, or `CLAUDE_CONFIG_DIR` and `CODEX_HOME`). It asks the
+and Codex homes (`~/.claude` and `~/.codex`, or `CLAUDE_CONFIG_DIR` and `CODEX_HOME`). For
+Antigravity, it looks in the profile T3 Code keeps for the thread's provider instance. It asks the
 server what it takes, then prints its plan per T3 Code project. With `--dry-run` it stops there and
 sends nothing.
 
@@ -103,9 +105,10 @@ and without a terminal the command refuses unless `--yes` is given. Then, in ord
    checkout land in the same worktree, each as its own session, whatever their harness.
 3. It sends each thread's conversation to its session, one at a time. A conversation travels as the
    harness's own files: for Claude Code, the transcript, its tool results, subagents, tasks, todo
-   list and the plan files it names; for Codex, the rollout and the rollouts it continues. The
-   session takes the thread's title as its label, and its model, reasoning effort and permission
-   mode.
+   list and the plan files it names, and for Codex, the rollout and the rollouts it continues. For
+   Antigravity, Mend takes a snapshot of the selected conversation's database. It displays the
+   completed user and assistant messages T3 Code recorded for that conversation. The session takes
+   the thread's title as its label, and its model, reasoning effort and permission mode.
 
 The session shows the conversation's history straight away, before any agent runs. The end of the
 run prints one line per session to carry it on:
@@ -132,14 +135,15 @@ code 0, though the first run, which sent the other threads, exited with code 1.
 
 | In T3 Code                                                                               | In Mend                                                                                                                                                                           |
 | ---------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| A Claude Code or Codex thread with its conversation on this machine                      | A session holding the conversation, its history shown                                                                                                                             |
+| A Claude Code, Codex or Antigravity thread with its conversation on this machine         | A session holding the conversation, its history shown                                                                                                                             |
+| An Antigravity thread with an unreadable database or no readable chat                    | Stays, with the reason                                                                                                                                                            |
 | Its checkout, with commits ahead and uncommitted files                                   | A worktree, by [handoff](/guides/hand-off-local-work/#what-travels-and-what-stays). Gitignored files and `.env*` files stay in your checkout, and the CLI names the `.env*` files |
 | A thread whose checkout T3 Code removed                                                  | A session in a new worktree from origin, on the thread's branch when origin has it, else the default branch. Its uncommitted work went with the checkout                          |
 | A thread with no conversation file on this machine                                       | Stays. T3 Code keeps its own record of the messages, but an agent cannot resume from it                                                                                           |
 | A conversation over the server's limit, 64 MiB by default                                | Stays, named with its size. The server's operator can raise the limit                                                                                                             |
 | A conversation in a Claude or Codex home whose folder is not named `.claude` or `.codex` | Stays. Mend cannot rewrite its paths yet. A `CLAUDE_CONFIG_DIR` of `/srv/dana/.claude` imports; one of `~/.config/claude-work` does not                                           |
 | A thread whose project has no `origin`                                                   | Stays. Mend adopts a repository from its origin                                                                                                                                   |
-| A thread that ran another agent, or switched agents and kept two conversations           | Stays, with the reason                                                                                                                                                            |
+| A thread that switched agents                                                            | Mend takes the current conversation. If T3 Code cannot identify it, the thread stays.                                                                                             |
 | Subagent threads and threads started from another thread's agent                         | Not listed. A subagent's conversation travels inside its parent's; a thread another agent started is left out                                                                     |
 | Claude Code's file history                                                               | Stays. The import does not read it                                                                                                                                                |
 | Lock files and compressed transcripts in a conversation's folders                        | Stay. The plan counts them as files Mend does not take                                                                                                                            |
@@ -151,10 +155,12 @@ with an origin. When it is not, the thread stays, and the plan says so.
 
 ## Paths in an imported conversation
 
-The conversation is written as if it had run in the session's workspace. When the session's agent
-first starts, Mend rewrites the conversation's paths: your checkout becomes the worktree's
-directory, and references to your Claude or Codex home become the session's own. The agent then
-resumes the conversation by its own id.
+Antigravity resumes its database by conversation id in the new worktree. Paths in its earlier
+messages keep their original spelling.
+
+For Claude and Codex, when the session's agent first starts, Mend rewrites the conversation's paths:
+your checkout becomes the worktree's directory, and references to your Claude or Codex home become
+the session's own. The agent then resumes the conversation by its own id.
 
 Two kinds of path keep their old form:
 
@@ -188,11 +194,9 @@ composer shows the server's reason and keeps your words.
 ## In T3 Code, paired with Mend
 
 You can keep using T3 Code's client by pairing it with your Mend server
-([t3code](/integrations/t3code/)). An imported session does not show as a thread there until its
-agent has started: the gateway shows a session as a thread once it has run its agent in conversation
-mode, and an imported session has not yet. Send its first message with `mend message --resume`, and
-it appears as a thread with its history. From then on you can send to it from T3 Code, and T3 Code
-starts its agent again when it has stopped.
+([t3code](/integrations/t3code/)). Open the project on the Mend remote. The imported thread shows
+its history there straight away. Send a message in that thread to start the agent in Mend's
+worktree. Later messages on the remote continue in Mend. The original thread stays on your machine.
 
 T3 Code's own import, the "Import your projects" step when you set up its client, finds nothing on a
 Mend server and reads "No existing Claude Code or Codex projects found." That importer reads files

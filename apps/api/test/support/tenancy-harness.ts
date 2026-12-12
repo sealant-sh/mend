@@ -1381,7 +1381,13 @@ export const createTenancyWorld = async (
         bySession: (sessionId) => Effect.sync(() => imported.get(sessionId)?.row ?? null),
         undeliveredAmong: (sessionIds) =>
           Effect.sync(
-            () => new Set(sessionIds.filter((id) => imported.get(id)?.row.deliveredAt === null)),
+            () =>
+              new Map(
+                sessionIds.flatMap((id) => {
+                  const row = imported.get(id)?.row;
+                  return row?.deliveredAt === null ? [[id, row.permissionMode] as const] : [];
+                }),
+              ),
           ),
         files: (sessionId) => Effect.sync(() => imported.get(sessionId)?.bytes ?? []),
         save: (conversation, bytes, landed) =>

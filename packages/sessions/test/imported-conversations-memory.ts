@@ -32,7 +32,13 @@ export const makeImportedConversationsMemory = () => {
       bySession: (sessionId) => Effect.sync(() => rows.get(sessionId)?.row ?? null),
       undeliveredAmong: (sessionIds) =>
         Effect.sync(
-          () => new Set(sessionIds.filter((id) => rows.get(id)?.row.deliveredAt === null)),
+          () =>
+            new Map(
+              sessionIds.flatMap((id) => {
+                const row = rows.get(id)?.row;
+                return row?.deliveredAt === null ? [[id, row.permissionMode] as const] : [];
+              }),
+            ),
         ),
       files: (sessionId) => Effect.sync(() => rows.get(sessionId)?.bytes ?? []),
       save: (conversation, bytes) =>

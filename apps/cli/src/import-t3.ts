@@ -1,6 +1,6 @@
 /**
  * `mend import t3`: T3 Code's threads on this machine become Mend sessions holding their own
- * Claude or Codex conversations. Each distinct checkout is handed off once, the way `mend handoff`
+ * Claude, Codex or Antigravity conversations. Each checkout is handed off once, the way `mend handoff`
  * does it, with no workspace held and no agent started; each thread's conversation goes to the
  * server as one archive, and the server rewrites its paths when the session first launches.
  * The command shows its plan first and sends nothing on `--dry-run`.
@@ -11,6 +11,7 @@ import * as os from "node:os";
 import * as path from "node:path";
 
 import {
+  ANTIGRAVITY_HOME,
   CONVERSATION_ARCHIVE_CONTENT_TYPE,
   type ConversationArchiveEntry,
   type ConversationArchiveHeader,
@@ -19,8 +20,10 @@ import {
   HANDOFF_SEND_ATTEMPTS,
   isImportedConversationPath,
   readTermsAnswer,
+  T3_MESSAGES,
 } from "@mend/domain/workbench";
 import { checkoutOf } from "@mend/local-git/handoff";
+import { isAntigravityConversation } from "@mend/sessions/antigravity-import";
 import { Effect } from "effect";
 
 import { failureWords, noteRefusal } from "./failure-words.ts";
@@ -105,6 +108,7 @@ const shown = (dir: string): string => {
 };
 
 const HARNESS_DIR: Readonly<Record<ImportHarness, string>> = {
+  antigravity: ANTIGRAVITY_HOME,
   claude: ".claude",
   codex: ".codex",
 };
@@ -115,7 +119,11 @@ const HARNESS_DIR: Readonly<Record<ImportHarness, string>> = {
 const skipWords = (skip: SkipReason): string => {
   switch (skip.reason) {
     case "no-native-conversation":
-      return "T3 Code recorded no Claude or Codex conversation for it";
+      return "T3 Code recorded no native conversation for it";
+    case "unreadable-antigravity":
+      return skip.what === "conversation"
+        ? "its Antigravity database is unreadable or belongs to a different conversation"
+        : "T3 Code has no readable messages for this Antigravity conversation";
     case "several-native-conversations":
       return "it switched agents and T3 Code does not say which conversation is the current one";
     case "unsupported-harness":
@@ -162,6 +170,8 @@ type Sendable = ReadyCandidate | GoneCandidate;
  */
 const homeOf = (harness: ImportHarness, harnessHome: string): string | null => {
   const resolved = path.resolve(harnessHome);
+  // T3's isolated agy profile is the source. ACP supplies the new checkout on resume.
+  if (harness === "antigravity") return resolved;
   const parent = path.dirname(resolved);
   return path.basename(resolved) === HARNESS_DIR[harness] && parent !== resolved ? parent : null;
 };
@@ -214,7 +224,7 @@ const archivePlanOf = (candidate: Sendable): ArchivePlan | { readonly skip: stri
     checkout: sourceCheckoutOf(candidate),
     files,
     leftBehind: all.length - files.length,
-    bytes: files.reduce((total, file) => total + file.bytes, 0),
+    bytes: files.reduce((total, file) => total + file.bytes, candidate.messages?.byteLength ?? 0),
   };
 };
 
@@ -262,21 +272,44 @@ const sha256 = (bytes: Uint8Array): string => createHash("sha256").update(bytes)
 
 const effortOf = (value: string | null) => EFFORT_LEVELS.find((level) => level === value) ?? null;
 
+/** Snapshot SQLite through its pager. Copying the main file alone loses committed WAL frames. */
+const antigravitySnapshot = async (file: string, nativeId: string): Promise<Uint8Array> => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mend-agy-"));
+  const snapshot = path.join(directory, "conversation.db");
+  try {
+    const source = new DatabaseSync(file, { readOnly: true });
+    try {
+      if (!isAntigravityConversation(source, nativeId))
+        throw new Error("the selected Antigravity conversation changed");
+      source.prepare("VACUUM INTO ?").run(snapshot);
+    } finally {
+      source.close();
+    }
+    return fs.readFileSync(snapshot);
+  } finally {
+    fs.rmSync(directory, { recursive: true, force: true });
+  }
+};
+
 /**
  * The conversation's request body, read now: its planned files and, for Claude, the plan files
  * its transcript and subagents name. One conversation's bytes are in memory at a time: these, and
  * the body they are copied into.
  */
-const archiveOf = (
+const archiveOf = async (
   candidate: Sendable,
   plan: ArchivePlan,
-): Uint8Array<ArrayBuffer> | { readonly unreadable: string } => {
+): Promise<Uint8Array<ArrayBuffer> | { readonly unreadable: string }> => {
   const entries: Array<ConversationArchiveEntry> = [];
   for (const file of plan.files) {
     try {
       entries.push({
         relativePath: file.archivePath,
-        bytes: fs.readFileSync(file.absolutePath),
+        bytes:
+          candidate.harness === "antigravity"
+            ? await antigravitySnapshot(file.absolutePath, candidate.nativeId)
+            : fs.readFileSync(file.absolutePath),
       });
     } catch (error) {
       return {
@@ -284,6 +317,8 @@ const archiveOf = (
       };
     }
   }
+  if (candidate.messages !== undefined)
+    entries.push({ relativePath: T3_MESSAGES, bytes: candidate.messages });
   if (candidate.harness === "claude") {
     const texts = entries
       .filter((entry) => entry.relativePath.endsWith(".jsonl"))
@@ -728,7 +763,7 @@ const importGroup = async (
   let session = landing.session;
   for (const thread of threads) {
     const { candidate } = thread;
-    const body = archiveOf(candidate, thread.plan);
+    const body = await archiveOf(candidate, thread.plan);
     if ("unreadable" in body) {
       outcome.failed.push({
         what: candidate.thread.title,
@@ -739,7 +774,7 @@ const importGroup = async (
     if (body.byteLength > limit) {
       outcome.failed.push({
         what: candidate.thread.title,
-        words: `its conversation is ${sizeOf(body.byteLength)} with the plans it names, over the server's ${sizeOf(limit)} limit; the server's operator can raise it with MEND_BUDGET_CONVERSATION_BYTES`,
+        words: `its conversation archive is ${sizeOf(body.byteLength)}, over the server's ${sizeOf(limit)} limit; the server's operator can raise it with MEND_BUDGET_CONVERSATION_BYTES`,
       });
       continue;
     }

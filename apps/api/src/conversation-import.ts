@@ -1,4 +1,8 @@
 import { createHash } from "node:crypto";
+import * as fs from "node:fs/promises";
+import * as os from "node:os";
+import * as path from "node:path";
+import { DatabaseSync } from "node:sqlite";
 
 import {
   BudgetExceeded,
@@ -32,9 +36,12 @@ import {
   isImportedConversationPath,
   isTextConversationFile,
   type Project,
+  T3_MESSAGES,
+  T3Messages,
 } from "@mend/domain/workbench";
 import { backfillFromNative, SessionCreateActions, LaunchActions } from "@mend/sessions";
-import { Deferred, Effect, Layer, Result } from "effect";
+import { isAntigravityConversation } from "@mend/sessions/antigravity-import";
+import { Deferred, Effect, Layer, Result, Schema } from "effect";
 import * as Context from "effect/Context";
 
 import { type ProjectRefusal, ProjectAccess } from "./access.ts";
@@ -97,10 +104,59 @@ const recordsOf = (text: string): Result.Result<ReadonlyArray<JsonObject>, numbe
 export interface CheckedConversation {
   readonly header: ConversationArchiveHeader;
   readonly entries: ReadonlyArray<ConversationArchiveEntry>;
-  /** The transcript's text, for the history the session shows. */
-  readonly transcript: string;
+  readonly turns: ReadonlyArray<BackfillTurnInput>;
   readonly byteLength: number;
 }
+
+/** Project only chat text. The database, never these messages, is what agy resumes. */
+const antigravityTurns = (messages: T3Messages): ReadonlyArray<BackfillTurnInput> => {
+  const turns: Array<BackfillTurnInput> = [];
+  let items: Array<BackfillTurnInput["items"][number]> = [];
+  for (const [index, message] of messages.entries()) {
+    if (message.role === "user") {
+      items = [];
+      turns.push({ providerTurnId: `native:t3:${index}`, input: message.text, items });
+      continue;
+    }
+    const turn = turns.at(-1);
+    if (turn === undefined) continue;
+    items.push({
+      providerTurnId: turn.providerTurnId,
+      providerItemId: `t3:${index}`,
+      kind: "assistant-message",
+      status: "completed",
+      title: null,
+      text: message.text,
+      data: null,
+    });
+  }
+  return turns;
+};
+
+/** Read the one received file in isolation, without any adjacent journal or other profile state. */
+const checkAntigravityDatabase = (bytes: Uint8Array, nativeId: string) =>
+  Effect.tryPromise({
+    try: async () => {
+      const directory = await fs.mkdtemp(path.join(os.tmpdir(), "mend-import-"));
+      const file = path.join(directory, "conversation.db");
+      try {
+        await fs.writeFile(file, bytes, { mode: 0o600 });
+        const db = new DatabaseSync(file, { readOnly: true });
+        try {
+          if (!isAntigravityConversation(db, nativeId)) throw new Error("wrong conversation");
+        } finally {
+          db.close();
+        }
+      } finally {
+        await fs.rm(directory, { recursive: true, force: true });
+      }
+    },
+    catch: () =>
+      refused(
+        "transcript-invalid",
+        "Antigravity's database is unreadable or belongs to another conversation",
+      ),
+  });
 
 /**
  * Everything the server checks of a conversation before it keeps a byte of it, as a refusal a
@@ -124,7 +180,11 @@ export const checkConversation = (
     if (seen.has(file.relativePath))
       return Result.fail(refused("path-duplicated", `${file.relativePath} is listed twice`));
     seen.add(file.relativePath);
-    if (!isImportedConversationPath(harness, file.relativePath))
+    if (harness === "antigravity" && file.relativePath === T3_MESSAGES) continue;
+    if (
+      !isImportedConversationPath(harness, file.relativePath) ||
+      (harness === "antigravity" && !isConversationTranscript(harness, nativeId, file.relativePath))
+    )
       return Result.fail(
         refused(
           "path-not-allowed",
@@ -154,7 +214,7 @@ export const checkConversation = (
             `${entry.relativePath} line ${records.failure} is not a whole JSON record`,
           ),
         );
-    } else if (entry.relativePath.endsWith(".json")) {
+    } else if (entry.relativePath.endsWith(".json") && entry.relativePath !== T3_MESSAGES) {
       try {
         JSON.parse(text);
       } catch {
@@ -176,6 +236,33 @@ export const checkConversation = (
           : `${transcripts.length} ${harness} transcripts of conversation ${nativeId} are among the files`,
       ),
     );
+  if (harness === "antigravity") {
+    const database = entries.find((entry) => entry.relativePath === transcriptFile.relativePath);
+    if (
+      database === undefined ||
+      !Buffer.from(database.bytes.subarray(0, 16)).equals(Buffer.from("SQLite format 3\0"))
+    )
+      return Result.fail(
+        refused("transcript-invalid", "Antigravity's conversation is not a SQLite database"),
+      );
+    const messages = Schema.decodeUnknownResult(Schema.fromJsonString(T3Messages))(
+      texts.get(T3_MESSAGES),
+    );
+    if (Result.isFailure(messages) || !messages.success.some((message) => message.role === "user"))
+      return Result.fail(
+        refused(
+          "transcript-invalid",
+          "T3 Code's Antigravity conversation has no readable messages",
+        ),
+      );
+    // Keep only native files for delivery. The separate display history lands as imported turns.
+    return Result.succeed({
+      header: { ...header, files: [transcriptFile] },
+      entries: [database],
+      turns: antigravityTurns(messages.success),
+      byteLength: database.bytes.byteLength,
+    });
+  }
   const transcript = texts.get(transcriptFile.relativePath) ?? "";
   const records = Result.getOrElse(recordsOf(transcript), () => []);
   if (harness === "claude") {
@@ -234,18 +321,10 @@ export const checkConversation = (
   return Result.succeed({
     header,
     entries,
-    transcript,
+    turns: backfillFromNative(harness, nativeId, transcript, null)?.turns ?? [],
     byteLength: header.files.reduce((total, file) => total + file.byteLength, 0),
   });
 };
-
-/** The history the session shows before any launch: the transcript's turns, as a mode switch's. */
-export const importedTurnsOf = (
-  harness: ImportedHarness,
-  nativeId: string,
-  transcript: string,
-): ReadonlyArray<BackfillTurnInput> =>
-  backfillFromNative(harness, nativeId, transcript, null)?.turns ?? [];
 
 /** What building ConversationImport needs: `makeConversationImport` and `ConversationImport.layer` share it. */
 type ConversationImportRequirements =
@@ -406,11 +485,16 @@ export const makeConversationImport: Effect.Effect<
       nativeId: header.nativeId,
     });
     if (earlier !== null) return yield* replayOf(earlier, project);
+    if (header.harness === "antigravity") {
+      const database = checked.entries[0];
+      if (database === undefined)
+        return yield* refused("transcript-missing", "Antigravity's database is missing");
+      yield* checkAntigravityDatabase(database.bytes, header.nativeId);
+    }
     const session =
       target._tag === "Session"
         ? yield* existingTarget(project, target.session, userId, header.harness)
         : yield* newTarget(project, target.worktree, userId, header);
-    const turns = importedTurnsOf(header.harness, header.nativeId, checked.transcript);
     const saved = yield* imports.save(
       {
         sessionId: session.id,
@@ -424,7 +508,7 @@ export const makeConversationImport: Effect.Effect<
         permissionMode: header.permissionMode ?? null,
       },
       checked.entries,
-      turns,
+      checked.turns,
     );
     if (saved._tag === "AlreadyImported") return yield* replayOf(saved.sessionId, project);
     if (saved._tag === "SessionTaken")

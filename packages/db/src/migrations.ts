@@ -6178,4 +6178,11 @@ export const migrations = {
     )`;
     yield* sql`ALTER TABLE upgrade_tickets ADD COLUMN IF NOT EXISTS project_organization_id text`;
   }),
+  "0249_import_antigravity": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`ALTER TABLE session_imported_conversations
+      DROP CONSTRAINT session_imported_conversations_harness_check,
+      ADD CONSTRAINT session_imported_conversations_harness_check
+        CHECK (harness IN ('claude', 'codex', 'antigravity'))`;
+  }),
 };
