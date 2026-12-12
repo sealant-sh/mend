@@ -1,5 +1,6 @@
 import {
   CommandId,
+  ProjectId,
   ORCHESTRATION_V2_WS_METHODS,
   SourceControlProviderKind,
   WS_METHODS,
@@ -53,7 +54,10 @@ describe("project operations over the paired WebSocket", () => {
       yield* Effect.scoped(
         Effect.gen(function* () {
           const { rpc } = yield* pairAndConnect(mend, "PROJECTS", undefined, undefined, "0.1.2");
-          const cloned = yield* rpc[WS_METHODS.sourceControlCloneRepository]({
+          const cloned = yield* rpc[WS_METHODS.projectCloneStart]({
+            projectId: ProjectId.make("requested-id"),
+            title: "repo",
+            createdAt: "2026-12-01T10:00:00.000Z",
             remoteUrl: "https://github.com/alice/repo.git",
             destinationPath: "/client/checkout/repo",
           });
@@ -66,6 +70,7 @@ describe("project operations over the paired WebSocket", () => {
           const project = shell.projects.find((p) => p.workspaceRoot === cloned.cwd);
           assert.isDefined(project);
           if (project === undefined) return;
+          assert.strictEqual(cloned.projectId, project.id);
           const renamed = yield* rpc[WS_METHODS.projectsMutate]({
             type: "project.update",
             projectId: project.id,

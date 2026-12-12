@@ -528,12 +528,14 @@ export const AccountOrganizationsHandlers = HttpApiBuilder.group(
           const organizations = yield* OrganizationMembersRepo;
           const active = yield* organizations.activeMembership(signInOf(caller));
           const all = yield* organizations.memberships(caller.user.id);
+          const destination = yield* organizations.t3Destination(caller.user.id);
           return all
             .map(
               (held) =>
                 new AccountOrganization({
                   ...held,
                   active: held.organization.id === active?.organization.id,
+                  t3Default: held.organization.id === destination,
                 }),
             )
             .toSorted((a, b) => a.organization.name.localeCompare(b.organization.name));
@@ -582,6 +584,19 @@ export const AccountOrganizationsHandlers = HttpApiBuilder.group(
             .switchActive(signInOf(caller), created.id)
             .pipe(Effect.orDie);
           return new AccountOrganization({ ...switched, active: true });
+        }),
+      )
+      .handle("setT3Destination", ({ payload }) =>
+        Effect.gen(function* () {
+          const caller = yield* CurrentUser;
+          yield* (yield* OrganizationMembersRepo)
+            .setT3Destination(caller.user.id, payload.organizationId)
+            .pipe(
+              Effect.catchTag(
+                "MemberNotFoundError",
+                () => new NotFound({ id: payload.organizationId }),
+              ),
+            );
         }),
       )
       .handle("switch", ({ payload }) =>

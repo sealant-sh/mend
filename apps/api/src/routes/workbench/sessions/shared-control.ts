@@ -36,7 +36,7 @@ const readSharedControl = (sessionId: SessionId) =>
     const people = yield* (yield* SessionSharedControlRepo).people(sessionId);
     return sharedControlView(
       session,
-      yield* access.viewer(),
+      yield* access.viewer(session.projectId),
       people,
       yield* (yield* SessionCreateActions).steersPerPerson(session),
     );
@@ -109,7 +109,7 @@ export const sharedControlHandler = HttpApiBuilder.handler(
     Effect.gen(function* () {
       const access = yield* ProjectAccess;
       const session = yield* access.session(params.id);
-      const viewer = yield* access.viewer();
+      const viewer = yield* access.viewer(session.projectId);
       if (viewer === null || !canToggleSharedControl(session, viewer, payload.enabled)) {
         return yield* new SessionNotSteerable({
           sessionId: session.id,
@@ -209,7 +209,7 @@ export const grantSharedControlHandler = HttpApiBuilder.handler(
         (yield* SessionSharedControlRepo).grant(params.id, params.userId, caller.user.id),
       );
       yield* recordControl(params.id, "shared-control-grant", params.userId);
-      const viewer = yield* access.viewer();
+      const viewer = yield* access.viewer(session.projectId);
       if (viewer !== null) {
         yield* (yield* AuditEventsRepo).record({
           organizationId: viewer.organizationId,
@@ -249,7 +249,7 @@ export const takeBackSharedControlHandler = HttpApiBuilder.handler(
     Effect.gen(function* () {
       const access = yield* ProjectAccess;
       const session = yield* access.session(params.id);
-      const viewer = yield* access.viewer();
+      const viewer = yield* access.viewer(session.projectId);
       // The owner, or an organization owner, as with the switch for everyone (`org-owner-off`).
       if (viewer === null || !canToggleSharedControl(session, viewer, false)) {
         return yield* new SessionNotSteerable({

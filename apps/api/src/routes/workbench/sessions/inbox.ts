@@ -369,7 +369,7 @@ export const detailHandler = HttpApiBuilder.handler(
       const change = yield* changes.byWorktree(session.worktreeId);
       const processes = yield* SessionProcessesRepo;
       const rows = yield* processes.listForSession(params.id);
-      const viewer = yield* (yield* ProjectAccess).viewer();
+      const viewer = yield* (yield* ProjectAccess).viewer(session.projectId);
       // The repositories the session holds beside its worktree (docs/adr/0011): each a worktree
       // of another project with a change of its own, and how far that chain has moved. Only
       // the ones whose project the caller can see: a private sibling stays private.

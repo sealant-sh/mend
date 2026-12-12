@@ -29,6 +29,26 @@ export class ProjectCreationRefused extends Schema.TaggedError<ProjectCreationRe
   { message: Schema.String },
 ) {}
 
+/** Creation is the only project operation with no existing organization to authorize against. */
+export const projectDestination = Effect.fnUntraced(function* (
+  caller: AuthenticatedSession,
+  organizations: OrganizationMembersRepo["Service"],
+) {
+  if (caller.projectScope === "account") {
+    const destination = yield* organizations.t3Destination(caller.user.id);
+    if (destination !== null) return destination;
+    return yield* new ProjectCreationRefused({
+      message: "Choose a default organization for T3 Code in Mend under Settings → Profile.",
+    });
+  }
+  const membership = yield* organizations.activeMembership(signInOf(caller));
+  if (membership === null)
+    return yield* new ProjectCreationRefused({
+      message: "This account belongs to no organization, so it cannot create projects.",
+    });
+  return membership.organization.id;
+});
+
 export interface ProjectCreationShape {
   readonly createNew: (
     name: ProjectName,
@@ -53,12 +73,10 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
     const currentCreator: Effect.Effect<Creator, ProjectCreationRefused, CurrentUser> = Effect.gen(
       function* () {
         const caller = yield* CurrentUser;
-        const membership = yield* organizations.activeMembership(signInOf(caller));
-        if (membership === null)
-          return yield* refuse(
-            "This account belongs to no organization, so it cannot create projects.",
-          );
-        return { user: caller.user, organizationId: membership.organization.id };
+        return {
+          user: caller.user,
+          organizationId: yield* projectDestination(caller, organizations),
+        };
       },
     );
 
@@ -171,6 +189,17 @@ export const make: Effect.Effect<ProjectCreationShape, never, ProjectCreationReq
         return (yield* allocate(yield* currentCreator, name, "named")) ?? (yield* exhausted);
       }),
       ensureScratch: Effect.fnUntraced(function* () {
+        const caller = yield* CurrentUser;
+        if (caller.projectScope === "account") {
+          const existing = yield* projects.byScratchOwner(caller.user.id);
+          if (existing !== null) {
+            if (
+              (yield* organizations.membershipIn(existing.organizationId, caller.user.id)) === null
+            )
+              return yield* refuse("Ask an organization owner to recover your scratch project.");
+            return existing;
+          }
+        }
         const creator = yield* currentCreator;
         return (
           (yield* scratchOf(creator)) ??

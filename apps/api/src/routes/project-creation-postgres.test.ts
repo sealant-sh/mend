@@ -97,6 +97,7 @@ const people: Record<string, Person> = {
   ben: { id: "ben", name: "Ben Other", email: "ben@example.com" },
   cleo: { id: "cleo", name: "", email: "Cleo.Q+mend@example.com" },
   dora: { id: "dora", name: "Dora Elsewhere", email: "dora@example.com" },
+  t3: { id: "t3", name: "Tess", email: "tess@example.com" },
   nobody: { id: "nobody", name: "No Org", email: "nobody@example.com" },
 };
 
@@ -110,6 +111,9 @@ const authLayer: Layer.Layer<Auth> = Layer.succeed(Auth, {
         ? Option.none()
         : Option.some({
             user: { id: person.id, name: person.name, email: person.email },
+            ...(person.id === "t3"
+              ? { credential: "device:t3" as const, projectScope: "account" as const }
+              : {}),
             expiresAt: new Date("2030-01-01T00:00:00.000Z"),
           }),
     );
@@ -333,6 +337,8 @@ describe.skipIf(postgres.skip)("project creation, against PostgreSQL and git", (
       yield* organizationMembers.addMember(home.id, "ben", "member", null);
       yield* organizationMembers.addMember(home.id, "cleo", "member", null);
       yield* organizationMembers.addMember(elsewhere.id, "dora", "owner", null);
+      yield* organizationMembers.addMember(home.id, "t3", "member", null);
+      yield* organizationMembers.addMember(elsewhere.id, "t3", "member", null);
       yield* sql.unsafe(`CREATE FUNCTION public.pg_notify(text, text) RETURNS void
           LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'notification refused'; END $$`);
       return home.id;
@@ -464,6 +470,28 @@ describe.skipIf(postgres.skip)("project creation, against PostgreSQL and git", (
           }),
       );
     });
+
+    it.effect(
+      "T3 requires a destination and preserves existing scratch when the default changes",
+      () =>
+        Effect.gen(function* () {
+          const members = yield* OrganizationMembersRepo;
+          const other = (yield* members.memberships("t3")).find((m) => m.organization.id !== acme);
+          if (other === undefined) return yield* Effect.die("missing second membership");
+          const refused = yield* call("t3", "POST", "/api/projects/new", { name: "unspecified" });
+          expect(refused.status).toBe(422);
+          expect(refused.body).toMatchObject({ message: expect.stringContaining("Settings") });
+          yield* members.setT3Destination("t3", other.organization.id);
+          const scratch = yield* ensureScratch("t3");
+          expect(scratch.organizationId).toBe(other.organization.id);
+          yield* members.setT3Destination("t3", acme);
+          expect((yield* ensureScratch("t3")).id).toBe(scratch.id);
+          expect(yield* create("t3", "selected")).toMatchObject({
+            organizationId: acme,
+            visibility: "private",
+          });
+        }),
+    );
 
     describe("POST /api/projects/scratch", () => {
       it.effect("makes the caller's scratch project on first use, then answers it again", () =>

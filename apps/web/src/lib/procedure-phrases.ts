@@ -232,6 +232,7 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
 
   "organizations.list": "list organizations",
   "organizations.create": "create organization",
+  "organizations.setT3Destination": "save the default organization for T3 Code",
   "organizations.switch": "switch organization",
   "organizations.leave": "leave organization",
   "organizations.acceptInvitation": "accept invitation",

@@ -47,9 +47,15 @@ import { removedProjectWorkRefused } from "./removal-refusal.ts";
 
 export type Actor = SignIn | { readonly userId: string; readonly organizationId: OrganizationId };
 
+const accountProjects = (actor: Actor) =>
+  !("organizationId" in actor) &&
+  actor.projectScope === "account" &&
+  actor.credential?.startsWith("device:") === true;
+
 export const signInOf = (caller: AuthenticatedSession): SignIn => ({
   userId: caller.user.id,
   credential: caller.credential ?? null,
+  ...(caller.projectScope === "account" ? { projectScope: caller.projectScope } : {}),
 });
 
 const viewerFrom = (userId: string, membership: OrganizationMembership | null): Viewer | null =>
@@ -82,8 +88,8 @@ export type ProjectRefusal = NotFound | RemovalInProgress;
 export class ProjectAccess extends Context.Service<
   ProjectAccess,
   {
-    readonly viewer: () => Effect.Effect<Viewer | null, never, CurrentUser>;
-    readonly viewerOf: (actor: Actor) => Effect.Effect<Viewer | null>;
+    readonly viewer: (projectId?: ProjectId) => Effect.Effect<Viewer | null, never, CurrentUser>;
+    readonly viewerOf: (actor: Actor, projectId?: ProjectId) => Effect.Effect<Viewer | null>;
     readonly project: (id: ProjectId) => Effect.Effect<Project, ProjectRefusal, CurrentUser>;
     readonly projectAs: (actor: Actor, id: ProjectId) => Effect.Effect<Project, ProjectRefusal>;
     /** Settings, removal and launch inputs: an owner, or the member who created the project. */
@@ -159,7 +165,11 @@ export class ProjectAccess extends Context.Service<
       const processes = yield* SessionProcessesRepo;
       const services = yield* ServicesRepo;
 
-      const viewerOf = Effect.fnUntraced(function* (actor: Actor) {
+      const viewerOf = Effect.fnUntraced(function* (actor: Actor, projectId?: ProjectId) {
+        if (projectId !== undefined && accountProjects(actor)) {
+          const [row] = yield* projects.forMember(actor.userId, projectId);
+          return row?.viewer ?? null;
+        }
         return viewerFrom(
           actor.userId,
           "organizationId" in actor
@@ -168,8 +178,8 @@ export class ProjectAccess extends Context.Service<
         );
       });
 
-      const viewer = Effect.fnUntraced(function* () {
-        return yield* viewerOf(signInOf(yield* CurrentUser));
+      const viewer = Effect.fnUntraced(function* (projectId?: ProjectId) {
+        return yield* viewerOf(signInOf(yield* CurrentUser), projectId);
       });
 
       /** `RemovalInProgress` when the request would change a removed project `caller` sees. */
@@ -199,6 +209,23 @@ export class ProjectAccess extends Context.Service<
       ) =>
         Effect.gen(function* () {
           yield* embedded(requested, (scope) => scope.projectId === projectId);
+          if (accountProjects(actor)) {
+            const [member] = yield* projects.forMember(actor.userId, projectId);
+            if (member === undefined) return yield* new NotFound({ id: requested });
+            if (member.removed !== null) {
+              const request = yield* Effect.serviceOption(HttpServerRequest.HttpServerRequest);
+              if (
+                Option.isSome(request) &&
+                !READS.has(request.value.method) &&
+                canSeeProject(member.project, member.viewer)
+              )
+                return yield* removedProjectWorkRefused(member.removed);
+              return yield* new NotFound({ id: requested });
+            }
+            if (!allowed(member.project, member.viewer))
+              return yield* new NotFound({ id: requested });
+            return member.project;
+          }
           const found = yield* viewerOf(actor);
           if (found === null) return yield* new NotFound({ id: requested });
           const row = yield* projects
@@ -314,9 +341,19 @@ export class ProjectAccess extends Context.Service<
       const visibleProjectsOf = Effect.fn("ProjectAccess.visibleProjectsOf")(function* (
         actor: Actor,
       ) {
+        const scope = yield* CurrentEmbed;
+        if (accountProjects(actor)) {
+          const rows = yield* projects.forMember(actor.userId);
+          return rows
+            .filter(
+              (row) =>
+                canSeeProject(row.project, row.viewer) &&
+                (scope === null || scope.projectId === row.project.id),
+            )
+            .map((row) => row.project);
+        }
         const found = yield* viewerOf(actor);
         if (found === null) return [];
-        const scope = yield* CurrentEmbed;
         const rows = yield* projects.listForOrganization(found.organizationId);
         return rows.filter(
           (row) => canSeeProject(row, found) && (scope === null || scope.projectId === row.id),

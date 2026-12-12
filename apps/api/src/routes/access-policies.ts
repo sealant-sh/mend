@@ -377,7 +377,7 @@ export const ProjectAccessPolicyHandlers = HttpApiBuilder.group(
               ),
             );
           if (template.elevated) {
-            const viewer = yield* access.viewer();
+            const viewer = yield* access.viewer(project.id);
             if (viewer?.role !== "owner") {
               return yield* new AccessPolicyOwnersOnly({ message: OWNERS_ELEVATED });
             }

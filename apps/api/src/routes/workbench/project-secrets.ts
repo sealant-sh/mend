@@ -197,7 +197,7 @@ export const ProjectSecretsHandlers = HttpApiBuilder.group(MendApi, "projectSecr
         }
         const current = yield* secrets.deliveryOf(params.id, params.secretId);
         if (current === null) return yield* new NotFound({ id: params.secretId });
-        const isOwner = (yield* access.viewer())?.role === "owner";
+        const isOwner = (yield* access.viewer(project.id))?.role === "owner";
         if (delivery.mode === "brokered") {
           // Where an approved Brokered secret goes is the approval: a new header or bind host
           // could hand the value to a host its owner never chose, so only an owner moves it.

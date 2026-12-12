@@ -9,6 +9,7 @@ import { MendDB } from "../../client.ts";
 import { notifyEvent } from "../../events.ts";
 import {
   credentialOrganizations,
+  t3ProjectDefaults,
   deviceTokens,
   organizationMembers,
   organizations,
@@ -50,6 +51,11 @@ export interface OrganizationMembersRepoShape {
     userId: string,
   ) => Effect.Effect<OrganizationMembership | null>;
   readonly activeMembership: (signIn: SignIn) => Effect.Effect<OrganizationMembership | null>;
+  readonly t3Destination: (userId: string) => Effect.Effect<OrganizationId | null>;
+  readonly setT3Destination: (
+    userId: string,
+    organizationId: OrganizationId,
+  ) => Effect.Effect<void, MemberNotFoundError>;
   readonly switchActive: (
     signIn: SignIn,
     organizationId: OrganizationId,
@@ -235,6 +241,39 @@ export class OrganizationMembersRepo extends Context.Service<
         );
       return (yield* pinned(userId, credential)) ?? (yield* memberships(userId))[0] ?? null;
     });
+    // A sole membership needs no choice. With several, only an explicit preference counts.
+    const t3Destination = Effect.fnUntraced(function* (userId: string) {
+      const rows = yield* db
+        .select({
+          id: organizationMembers.organizationId,
+          chosen: t3ProjectDefaults.organizationId,
+        })
+        .from(organizationMembers)
+        .leftJoin(t3ProjectDefaults, eq(t3ProjectDefaults.userId, organizationMembers.userId))
+        .where(eq(organizationMembers.userId, userId))
+        .limit(2)
+        .pipe(Effect.orDie);
+      const [first, second] = rows;
+      if (first === undefined) return null;
+      return second === undefined ? first.id : first.chosen;
+    });
+    const setT3Destination = Effect.fnUntraced(function* (
+      userId: string,
+      organizationId: OrganizationId,
+    ) {
+      // The composite foreign key also covers leaving while the choice is being saved.
+      yield* db
+        .insert(t3ProjectDefaults)
+        .values({ userId, organizationId })
+        .onConflictDoUpdate({ target: t3ProjectDefaults.userId, set: { organizationId } })
+        .pipe(
+          Effect.catchTag("EffectDrizzleQueryError", (error) =>
+            isForeignKeyViolation(error)
+              ? Effect.fail(new MemberNotFoundError({ userId, organizationId }))
+              : Effect.die(error),
+          ),
+        );
+    });
     const switchActive = Effect.fnUntraced(function* (
       signIn: SignIn,
       organizationId: OrganizationId,
@@ -387,6 +426,8 @@ export class OrganizationMembersRepo extends Context.Service<
     return OrganizationMembersRepo.of({
       memberships,
       membershipIn,
+      t3Destination,
+      setT3Destination,
       activeMembership,
       switchActive,
       roleOf,

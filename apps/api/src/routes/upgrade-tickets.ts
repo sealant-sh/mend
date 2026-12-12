@@ -23,7 +23,7 @@ import {
   upgradeTicketScope,
   type UpgradeTicketTarget,
 } from "@mend/db";
-import { SessionId, SessionProcessId } from "@mend/domain";
+import { type OrganizationId, SessionId, SessionProcessId } from "@mend/domain";
 import { REMOVED_PROJECT_START_REFUSED } from "@mend/domain/workbench";
 import { Config, Effect, Layer, Option, Schema } from "effect";
 import * as Context from "effect/Context";
@@ -108,9 +108,22 @@ export const UpgradeTicketsHandlers = HttpApiBuilder.group(MendApi, "upgradeTick
         const session = SessionId.make(payload.session ?? "");
         yield* (yield* ProjectAccess).sessionAs(signInOf(caller), session);
       }
+      // The socket spends a ticket without the original HTTP headers. Bind it to the
+      // process's organization and recheck that membership when the ticket is spent.
+      let projectOrganizationId: OrganizationId | undefined;
+      if (
+        caller.projectScope === "account" &&
+        payload.target === "tty" &&
+        payload.process !== undefined
+      ) {
+        const access = yield* ProjectAccess;
+        const { session } = yield* access.process(SessionProcessId.make(payload.process));
+        projectOrganizationId = (yield* access.project(session.projectId)).organizationId;
+      }
       const minted = yield* tickets
         .mint({
           userId: caller.user.id,
+          ...(projectOrganizationId === undefined ? {} : { projectOrganizationId }),
           // Bound to the sign-in or device that asked: signing out, or revoking the device, ends
           // every ticket it minted, renewals included.
           credential: caller.credential ?? null,
@@ -288,14 +301,24 @@ export const resolveUpgradeCaller = (input: {
 }): Effect.Effect<UpgradeCaller | HttpServerResponse.HttpServerResponse> =>
   Effect.gen(function* () {
     const { auth, tickets, organizations, urlBearers, headers, url, target } = input;
-    const admittedIn = (signIn: SignIn, stands: Effect.Effect<boolean>) =>
+    const admittedIn = (
+      signIn: SignIn,
+      stands: Effect.Effect<boolean>,
+      projectOrganizationId?: OrganizationId,
+    ) =>
       Effect.gen(function* () {
-        const organizationId =
-          (yield* organizations.activeMembership(signIn))?.organization.id ?? null;
+        const readMembership =
+          projectOrganizationId === undefined
+            ? organizations.activeMembership(signIn)
+            : organizations.membershipIn(projectOrganizationId, signIn.userId);
+        const organizationId = (yield* readMembership)?.organization.id ?? null;
+        if (projectOrganizationId !== undefined && organizationId === null)
+          return HttpServerResponse.empty({ status: 401 });
         const caller: UpgradeCaller = {
           ...signIn,
           organizationId,
-          stillAdmitted: Effect.all([stands, organizations.activeMembership(signIn)]).pipe(
+          ...(projectOrganizationId === undefined ? {} : { projectScope: "account" as const }),
+          stillAdmitted: Effect.all([stands, readMembership]).pipe(
             Effect.map(
               ([standing, membership]) =>
                 standing &&
@@ -324,6 +347,7 @@ export const resolveUpgradeCaller = (input: {
       return yield* admittedIn(
         { userId: spent.userId, credential: spent.credential },
         tickets.credentialStands(spent.credential),
+        spent.projectOrganizationId,
       );
     }
     const token = url.searchParams.get("token");

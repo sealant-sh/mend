@@ -3108,6 +3108,7 @@ export const referencesEmptyLayer: Layer.Layer<ReferencesRepo> = Layer.succeed(R
 export const projectsLayer = (world: World): Layer.Layer<ProjectsRepo | ProjectSettingsRepo> =>
   Layer.mergeAll(
     Layer.succeed(ProjectsRepo, {
+      forMember: () => Effect.die("not in test"),
       removedById: () => Effect.succeed(null),
       removedForOrganization: () => Effect.succeed([]),
       storeClaimed: () => Effect.succeed(true),

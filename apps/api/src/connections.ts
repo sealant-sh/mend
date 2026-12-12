@@ -1,4 +1,5 @@
 import { OrganizationMembersRepo, type TicketCredential, EventBus, type BusSignal } from "@mend/db";
+import { OrganizationId } from "@mend/domain";
 import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Layer, Stream } from "effect";
 import * as Context from "effect/Context";
@@ -15,6 +16,7 @@ export interface ConnectionHolder {
   readonly userId: string;
   readonly credential: TicketCredential | null;
   readonly organizationId: string | null;
+  readonly projectScope?: "account";
 }
 
 /** What a long-lived connection is, for its per-account budget (docs/adr/0004, "Budgets"). */
@@ -108,7 +110,13 @@ export class ConnectionRegistry extends Context.Service<
           return Effect.forEach(
             registry.holders(),
             (holder) =>
-              organizations.activeMembership(holder).pipe(
+              (holder.projectScope === "account" && holder.organizationId !== null
+                ? organizations.membershipIn(
+                    OrganizationId.make(holder.organizationId),
+                    holder.userId,
+                  )
+                : organizations.activeMembership(holder)
+              ).pipe(
                 Effect.flatMap((membership) =>
                   membership === null ||
                   (holder.organizationId !== null &&

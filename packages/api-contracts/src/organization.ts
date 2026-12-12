@@ -429,6 +429,7 @@ export class AccountOrganization extends Schema.Class<AccountOrganization>("Acco
   role: OrganizationRole,
   joinedAt: Schema.Date,
   active: Schema.Boolean,
+  t3Default: Schema.optionalKey(Schema.Boolean),
 }) {}
 
 /** The name of the organization to create; trimmed before it is checked and stored. */
@@ -484,6 +485,12 @@ export const accountOrganizationsGroup = HttpApiGroup.make("accountOrganizations
         OrganizationNameTaken,
         OrganizationRejected,
       ],
+    }),
+  )
+  .add(
+    HttpApiEndpoint.put("setT3Destination", "/account/organizations/t3-default", {
+      payload: Schema.Struct({ organizationId: OrganizationId }),
+      error: NotFound,
     }),
   )
   .add(

@@ -55,7 +55,7 @@ export const PreviewsHandlers = HttpApiBuilder.group(MendApi, "previews", (handl
       Effect.gen(function* () {
         const access = yield* ProjectAccess;
         const project = yield* access.project(params.id);
-        const viewer = yield* access.viewer();
+        const viewer = yield* access.viewer(project.id);
         const read = yield* (yield* ProjectPreviews).read(params.id);
         return { ...read, canManage: viewer !== null && canManageProject(project, viewer) };
       }),

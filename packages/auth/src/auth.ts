@@ -37,6 +37,8 @@ export interface AuthUser {
 
 /** A signed-in user's session as the rest of Mend consumes it. */
 export interface AuthSession {
+  /** A paired device requesting projects across its account’s memberships. */
+  readonly projectScope?: "account";
   readonly user: AuthUser;
   readonly expiresAt: Date;
   /**
@@ -419,6 +421,9 @@ export class Auth extends Context.Service<
             user: { id: row.user_id, email: row.email, name: row.name },
             expiresAt: new Date(Date.now() + 86_400_000),
             credential: `device:${row.device_id}`,
+            ...(headers.get("x-mend-project-scope") === "account"
+              ? { projectScope: "account" }
+              : {}),
           });
         });
 

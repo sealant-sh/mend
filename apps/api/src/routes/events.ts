@@ -2,6 +2,7 @@ import type { MendOpened, MendResync, MendResyncReason } from "@mend/api-contrac
 import { Auth, bearsEmbedGrant } from "@mend/auth";
 import {
   ProjectsRepo,
+  OrganizationMembersRepo,
   type MendPointer,
   type SignIn,
   EventBus,
@@ -105,20 +106,25 @@ export const audienceOf = (event: MendPointer): EventAudience => {
 export interface EventView {
   readonly userId: string;
   readonly organizationId: string | null;
+  /** Present on the account feed, including memberships with no projects yet. */
+  readonly organizationIds?: ReadonlySet<string>;
   readonly projectIds: ReadonlySet<string>;
   readonly operator: boolean;
 }
+
+const belongsTo = (view: EventView, id: string) =>
+  view.organizationIds?.has(id) ?? view.organizationId === id;
 
 export const admits = (view: EventView, audience: EventAudience): boolean => {
   switch (audience.kind) {
     case "project":
       return view.projectIds.has(audience.projectId);
     case "organization":
-      return view.organizationId === audience.organizationId;
+      return belongsTo(view, audience.organizationId);
     case "user":
       return view.userId === audience.userId;
     case "member":
-      return view.userId === audience.userId && view.organizationId === audience.organizationId;
+      return view.userId === audience.userId && belongsTo(view, audience.organizationId);
     case "operator":
       return view.operator;
   }
@@ -153,6 +159,7 @@ export const EventsRoutes = HttpRouter.use((router) =>
     const bus = yield* EventBus;
     const access = yield* ProjectAccess;
     const projects = yield* ProjectsRepo;
+    const organizations = yield* OrganizationMembersRepo;
     const connections = yield* ConnectionRegistry;
     const budgets = yield* Budgets;
     const embeds = yield* SessionEmbedsRepo;
@@ -248,11 +255,16 @@ export const EventsRoutes = HttpRouter.use((router) =>
 
     const viewOf = (signIn: SignIn) =>
       Effect.gen(function* () {
-        const viewer = yield* access.viewerOf(signIn);
+        const account = signIn.projectScope === "account";
+        const viewer = account ? null : yield* access.viewerOf(signIn);
+        const held = account ? yield* organizations.memberships(signIn.userId) : [];
         const visible = yield* access.visibleProjectsOf(signIn);
         const view: EventView = {
           userId: signIn.userId,
           organizationId: viewer?.organizationId ?? null,
+          ...(account
+            ? { organizationIds: new Set(held.map(({ organization }) => organization.id)) }
+            : {}),
           projectIds: new Set<string>(visible.map((project) => project.id)),
           operator: yield* access.isOperator(signIn.userId),
         };
@@ -263,11 +275,11 @@ export const EventsRoutes = HttpRouter.use((router) =>
     const concerns = (view: EventView, projectId: string) =>
       Effect.gen(function* () {
         if (view.projectIds.has(projectId)) return true;
-        if (view.organizationId === null) return false;
+        if (view.organizationId === null && view.organizationIds === undefined) return false;
         const row = yield* projects
           .byId(ProjectId.make(projectId))
           .pipe(Effect.catchTag("ProjectNotFoundError", () => Effect.succeed(null)));
-        return row !== null && row.organizationId === view.organizationId;
+        return row !== null && belongsTo(view, row.organizationId);
       });
 
     yield* router.add("GET", "/api/events", (request) =>
@@ -398,6 +410,17 @@ export const EventsRoutes = HttpRouter.use((router) =>
               const after = yield* refresh;
               return admits(before, audience) || admits(after, audience) ? frame : null;
             }
+            if (
+              before.organizationIds !== undefined &&
+              audience.kind === "member" &&
+              audience.userId === userId &&
+              signal.event.type === "user" &&
+              signal.event.facet === "access"
+            ) {
+              // A departure changes only this membership. Drop its ids before the next pointer.
+              yield* refresh;
+              return frame;
+            }
             if (signal.event.type === "organization" && audience.kind === "organization") {
               // A member's own organization, or any organization for an account in none yet:
               // it may have just joined this one.
@@ -420,6 +443,7 @@ export const EventsRoutes = HttpRouter.use((router) =>
             // A removal that landed between sign-in and registration ends the stream too.
             if (Option.isNone(yield* auth.getSession(headers))) yield* end;
             const subscription = yield* bus.subscribe;
+            if (signIn.projectScope === "account") yield* reread;
             // Subscribed first: whatever is published from here on reaches this stream. A
             // reconnect (`Last-Event-ID`) is told it missed what came before. A first connection
             // is told it is subscribed (`opened`), so its client re-reads only what it read before

@@ -59,6 +59,8 @@ export interface AuthenticatedUser {
   readonly name: string;
 }
 export interface AuthenticatedSession {
+  /** A paired device requesting projects across its account’s memberships. */
+  readonly projectScope?: "account";
   readonly user: AuthenticatedUser;
   readonly expiresAt: Date;
   /**

@@ -240,7 +240,7 @@ export class SessionSteering extends Context.Service<
           const project = yield* projects
             .byId(session.projectId)
             .pipe(Effect.mapError(() => new NotFound({ id: session.id })));
-          const viewer = yield* access.viewerOf(actor);
+          const viewer = yield* access.viewerOf(actor, session.projectId);
           return viewer?.organizationId === project.organizationId;
         });
 
@@ -296,7 +296,7 @@ export class SessionSteering extends Context.Service<
         }
         const row = visible.success;
         if (canSteerSession(row, caller.user.id)) return row;
-        const viewer = yield* access.viewer();
+        const viewer = yield* access.viewer(row.projectId);
         if (viewer !== null && viewer.role === "owner") return row;
         return yield* refuse(row);
       });
