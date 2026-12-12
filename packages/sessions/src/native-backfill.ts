@@ -147,22 +147,21 @@ const backfillClaude = (
     return { turns: [], cursor: nextCursor };
   }
 
-  const turns: BackfillTurnInput[] = [];
+  // Claude can repeat a prefix of a conversation and then continue it. Return to the
+  // original question so new replies land once, in the order the questions were asked.
+  const turns = new Map<string, OpenTurn>();
+  const seenReplies = new Set<string>();
   let open: OpenTurn | null = null;
   // The last entry of the newest turn known finished, and how many turns had landed then.
   let finishedUuid: string | null = boundary;
   let finishedTurns = 0;
   let openFinished = false;
   let latestUuid: string | null = boundary;
-  const close = () => {
-    if (open !== null && (open.input !== "" || open.items.length > 0)) turns.push(open);
-    open = null;
-  };
   // A turn is finished once a later one starts, once the person stopped it, or once its newest
   // reply stops for any reason but a tool call. `through` is its last entry.
   const markFinished = (through: string | null) => {
     finishedUuid = through;
-    finishedTurns = turns.length + (open === null ? 0 : 1);
+    finishedTurns = turns.size;
   };
   // The live adapter's identity scheme: block ids come from the wire when the
   // block carries one; text/thinking blocks fall back to the message id plus
@@ -183,7 +182,9 @@ const backfillClaude = (
     if (uuid !== null) latestUuid = uuid;
     if (type === "user") {
       const content = isObject(message) ? message["content"] : null;
-      if (Array.isArray(content)) {
+      // Replayed tool results can omit the structured output on the first copy.
+      if (Array.isArray(content) && (uuid === null || !seenReplies.has(uuid))) {
+        if (uuid !== null) seenReplies.add(uuid);
         const structured =
           content.filter((part) => stringField(part, "type") === "tool_result").length === 1
             ? (entry["toolUseResult"] ?? entry["tool_use_result"])
@@ -208,13 +209,10 @@ const backfillClaude = (
       if (text === "" || text.startsWith("<command-")) continue;
       if (open !== null) markFinished(before);
       openFinished = false;
-      close();
       ordinal += 1;
-      open = {
-        providerTurnId: `native:${uuid ?? `user-${ordinal}`}`,
-        input: text,
-        items: [],
-      };
+      const providerTurnId = `native:${uuid ?? `user-${ordinal}`}`;
+      open = turns.get(providerTurnId) ?? { providerTurnId, input: text, items: [] };
+      turns.set(providerTurnId, open);
       continue;
     }
     if (type !== "assistant" || !isObject(message)) continue;
@@ -223,6 +221,10 @@ const backfillClaude = (
     openFinished = stopReason !== null && stopReason !== "tool_use";
     const content = message["content"];
     if (!Array.isArray(content)) continue;
+    if (uuid !== null) {
+      if (seenReplies.has(uuid)) continue;
+      seenReplies.add(uuid);
+    }
     const messageId = stringField(message, "id");
     for (const block of content) {
       if (!isObject(block)) continue;
@@ -262,10 +264,10 @@ const backfillClaude = (
     }
   }
   if (open !== null && openFinished) markFinished(latestUuid);
-  close();
-  if (options.finishedOnly !== true) return { turns, cursor: nextCursor };
+  const ordered = [...turns.values()];
+  if (options.finishedOnly !== true) return { turns: ordered, cursor: nextCursor };
   return {
-    turns: turns.slice(0, finishedTurns),
+    turns: ordered.slice(0, finishedTurns),
     cursor: { providerSessionId, lastEntryUuid: finishedUuid, lineCount: entries.length },
   };
 };

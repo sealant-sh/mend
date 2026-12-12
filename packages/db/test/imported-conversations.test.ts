@@ -13,6 +13,7 @@ import { ConversationItemsRepo } from "../src/repos/agent-conversation/conversat
 import { ConversationTurnsRepo } from "../src/repos/agent-conversation/conversation-turns.ts";
 import { AgentConversationReposLayer } from "../src/repos/agent-conversation/index.ts";
 import { SessionReposLayer } from "../src/repos/agent-sessions/index.ts";
+import { SessionListsRepo } from "../src/repos/agent-sessions/session-lists.ts";
 import { SessionsRepo } from "../src/repos/agent-sessions/sessions.ts";
 import { DevicesRepo } from "../src/repos/devices.ts";
 import {
@@ -198,6 +199,91 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
     ]);
   });
 
+  it("leaves only live work in both budgets when a collection is imported", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const imports = yield* ImportedConversationsRepo;
+        const lists = yield* SessionListsRepo;
+        for (const id of ["held", "admitted", "creating", "shell"]) yield* addSession(id);
+        yield* sql`UPDATE agent_sessions SET status='idle', sealant_workspace_id='w' WHERE id='held'`;
+        yield* sql`INSERT INTO session_admissions (id, session_id) VALUES ('launch', 'admitted')`;
+        yield* sql`UPDATE agent_sessions SET executor_create_key='key' WHERE id='creating'`;
+        yield* sql`INSERT INTO session_processes (id, session_id, sealant_workspace_id, kind)
+          VALUES ('shell', 'shell', 'ws', 'shell')`;
+        for (const id of ["held", "admitted", "creating", "shell"])
+          yield* imports.save(conversationOf(id, { nativeId: id }), bytes, turns);
+        for (let i = 0; i < 25; i++) {
+          const id = `idle-${i}`;
+          yield* addSession(id);
+          yield* imports.save(conversationOf(id, { nativeId: id }), bytes, turns);
+        }
+        const sessionId = SessionId.make("idle-0");
+        return {
+          owner: (yield* lists.listUnsettledForOwner("alice")).map((s) => s.id).toSorted(),
+          organization: yield* lists.countUnsettledForOrganization(organization),
+          idle: yield* (yield* SessionsRepo).byId(sessionId),
+          pending: yield* imports.bySession(sessionId),
+        };
+      }),
+    );
+    expect(result.owner).toEqual(["admitted", "creating", "held", "shell"]);
+    expect(result.organization).toBe(4);
+    expect(result.idle).toMatchObject({
+      status: "stopped",
+      startedAt: null,
+      settledAt: expect.any(Date),
+    });
+    expect(result.pending?.deliveredAt).toBeNull();
+  });
+
+  it("keeps NUL visible in backfilled text and JSON without changing the native bytes", async () => {
+    const result = await run(
+      Effect.gen(function* () {
+        yield* addSession("s1");
+        const sessionId = SessionId.make("s1");
+        const imports = yield* ImportedConversationsRepo;
+        const turn = {
+          providerTurnId: "native:find",
+          input: "print a\u0000b",
+          items: [
+            {
+              providerTurnId: "native:find",
+              providerItemId: "result",
+              kind: "command-execution" as const,
+              status: "completed" as const,
+              title: "find\u0000",
+              text: "a\u0000b\u0000",
+              data: { nested: [{ "file\u0000": "a\u0000b" }] },
+            },
+          ],
+        };
+        const saved = yield* imports.save(conversationOf("s1"), bytes, [turn, turn, ...turns]);
+        const sql = yield* SqlClient.SqlClient;
+        return {
+          saved,
+          files: yield* imports.files(sessionId),
+          turns: yield* (yield* ConversationTurnsRepo).listTurns(sessionId),
+          items: yield* (yield* ConversationItemsRepo).listItems(sessionId, 0, 100),
+          nulls:
+            yield* sql`SELECT data IS NULL AS absent FROM agent_items WHERE session_id='s1' ORDER BY seq`,
+        };
+      }),
+    );
+    expect(result.saved).toEqual({ _tag: "Saved", turns: 2 });
+    expect(result.files).toEqual(bytes);
+    expect(result.turns.map((turn) => turn.input)).toEqual([
+      "print a\\u0000b",
+      "Fix the cart total",
+    ]);
+    expect(result.items[0]).toMatchObject({
+      title: "find\\u0000",
+      text: "a\\u0000b\\u0000",
+      data: { nested: [{ "file\\u0000": "a\\u0000b" }] },
+    });
+    expect(result.nulls).toEqual([{ absent: false }, { absent: true }]);
+  });
+
   it("answers a repeat with the first session, keeps one copy, and tells another conversation apart", async () => {
     const outcome = await run(
       Effect.gen(function* () {
@@ -227,6 +313,7 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
           another,
           taken,
           s2Files: yield* countOf("session_imported_conversation_files", "s2"),
+          s2: yield* (yield* SessionsRepo).byId(SessionId.make("s2")),
           s2Turns: yield* countOf("agent_turns", "s2"),
           s1Turns: yield* countOf("agent_turns", "s1"),
           found: yield* imports.sessionOf({
@@ -249,6 +336,7 @@ describe.skipIf(postgres.skip)("imported conversations against PostgreSQL", () =
       sessionId: "s1",
     });
     expect(outcome.another).toEqual({ _tag: "Saved", turns: 1 });
+    expect(outcome.s2).toMatchObject({ status: "starting", settledAt: null });
     expect(outcome.taken).toEqual({ _tag: "SessionTaken" });
     expect([outcome.s2Files, outcome.s2Turns, outcome.s1Turns]).toEqual([0, 0, 1]);
     expect(outcome.found).toBe("s1");

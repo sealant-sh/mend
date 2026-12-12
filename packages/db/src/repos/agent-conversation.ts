@@ -37,6 +37,7 @@ import {
   previewPreparations,
 } from "../schema/workbench.ts";
 import { pageItemRow, pagesWithoutItems, publishedPageIdOf } from "./page-items.ts";
+import { escapePostgresText, toPostgresJsonb } from "./postgres-values.ts";
 
 /** A requested protocol turn does not exist. */
 export class AgentTurnNotFoundError extends Schema.TaggedError<AgentTurnNotFoundError>()(
@@ -308,7 +309,7 @@ export const landHistoryTurns = Effect.fnUntraced(function* (
     processId === null
       ? []
       : turns
-          .filter((turn) => !seen.has(turn.providerTurnId))
+          .filter((turn) => !seen.has(escapePostgresText(turn.providerTurnId)))
           .flatMap((turn) => turn.items.flatMap((item) => publishedPageIdOf(item.data) ?? [])),
   );
   // Messages the composer typed into this terminal (SLNT-1235): the turn the transcript shows
@@ -331,8 +332,13 @@ export const landHistoryTurns = Effect.fnUntraced(function* (
           .orderBy(asc(agentTurns.ordinal));
   let count = 0;
   for (const turn of turns) {
-    if (seen.has(turn.providerTurnId)) continue;
-    const bindAt = delivered.findIndex((row) => sameWords(row.input, turn.input));
+    // Native output may contain NUL (for example, find -print0). Escape only the
+    // displayed history. The transcript the harness resumes stays byte-for-byte intact.
+    const providerTurnId = escapePostgresText(turn.providerTurnId);
+    if (seen.has(providerTurnId)) continue;
+    seen.add(providerTurnId);
+    const input = escapePostgresText(turn.input);
+    const bindAt = delivered.findIndex((row) => sameWords(row.input, input));
     const bound = bindAt === -1 ? undefined : delivered.splice(bindAt, 1)[0];
     const [turnRow] =
       bound === undefined
@@ -344,17 +350,17 @@ export const landHistoryTurns = Effect.fnUntraced(function* (
               processId,
               imported: processId === null,
               ordinal: ordinal++,
-              author: turn.author ?? null,
-              input: turn.input,
+              author: turn.author == null ? null : escapePostgresText(turn.author),
+              input,
               status: "completed",
-              providerTurnId: turn.providerTurnId,
+              providerTurnId,
               startedAt: now,
               endedAt: now,
             })
             .returning()
         : yield* tx
             .update(agentTurns)
-            .set({ status: "completed", providerTurnId: turn.providerTurnId, endedAt: now })
+            .set({ status: "completed", providerTurnId, endedAt: now })
             .where(eq(agentTurns.id, bound.id))
             .returning();
     if (turnRow === undefined) {
@@ -384,15 +390,15 @@ export const landHistoryTurns = Effect.fnUntraced(function* (
           processId,
           turnId: turnRow.id,
           seq: seq++,
-          providerItemId: item.providerItemId,
+          providerItemId: escapePostgresText(item.providerItemId),
           providerOutputProcessId: outputProcessId,
           providerOutputSeq: 0n,
           providerEventIndex: eventIndex++,
           kind: item.kind,
           status: item.status,
-          title: item.title,
-          text: item.text,
-          data: item.data,
+          title: item.title === null ? null : escapePostgresText(item.title),
+          text: item.text === null ? null : escapePostgresText(item.text),
+          data: item.data === null ? null : toPostgresJsonb(item.data),
         })
         .onConflictDoNothing();
       const page = unshown.get(publishedPageIdOf(item.data) ?? "");

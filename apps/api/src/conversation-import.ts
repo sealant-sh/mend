@@ -349,7 +349,7 @@ export const makeConversationImport: Effect.Effect<
 > = Effect.gen(function* () {
   const access = yield* ProjectAccess;
   const sessionCreateActions = yield* SessionCreateActions;
-  const { detach } = yield* LaunchActions;
+  const { detach, launchUnderWay } = yield* LaunchActions;
   const budgets = yield* Budgets;
   const sessionLaunchRecords = yield* SessionLaunchRecordsRepo;
   const sessions = yield* SessionsRepo;
@@ -416,6 +416,7 @@ export const makeConversationImport: Effect.Effect<
         `session ${sessionId} runs ${session.harness}, and this is a ${harness} conversation · import it into a ${harness} session`,
       );
     const launched =
+      launchUnderWay(sessionId) ||
       session.sealantRunId !== null ||
       (yield* processes.listForSession(sessionId)).some((process) =>
         isAgentProcessKind(process.kind),
