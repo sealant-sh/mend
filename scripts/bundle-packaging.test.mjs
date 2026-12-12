@@ -414,6 +414,8 @@ test("the t3code gateway is in the bundle, and runs only when the operator turne
     BETTER_AUTH_SECRET: "secret",
     SEALANT_SERVICE_KEY: "slt_svc_secret",
   });
+  assert.ok(specification.command.includes("--max-old-space-size=512"));
+  assert.ok(specification.command.includes("--data=2147483648"));
   assert.deepEqual(specification?.env, {
     PATH: "/usr/local/bin:/usr/bin:/bin",
     NODE_ENV: "production",

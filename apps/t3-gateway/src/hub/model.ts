@@ -98,12 +98,14 @@ export interface Printed<A> {
 /** A thread someone is watching: its items, kept current, and what was last sent of it. */
 export interface Watch {
   count: number;
-  /** Counts the times its subscribers all left: only the latest such time's grace may end it. */
+  /** Unique to the most recent departure, so a stale timer cannot end another watch. */
   idle: number;
   readonly items: Map<string, MendItem>;
   /** The highest item change-feed cursor read so far. */
   cursor: number;
-  /** Entity key → its print as last sent; null until the first subscriber's snapshot. */
+  /** Replay size of the last full projection, used to budget idle watches. */
+  bytes: number;
+  /** Entity key → digest of its last send, null until the first subscriber's snapshot. */
   prints: Map<string, string> | null;
   /** The thread as last sent, for the `thread.deleted` event if it goes. */
   thread: OrchestrationV2AppThread | null;

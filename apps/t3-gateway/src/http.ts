@@ -38,7 +38,7 @@ import {
 import { GatewayEnvironment } from "./environment.ts";
 import { authInvalid, internal, notFound, requestInvalid, scopeRequired } from "./http-errors.ts";
 import { Projections } from "./hub.ts";
-import { latestLocalTurnOrdinalOf } from "./thread-projection.ts";
+import { latestLocalTurnOrdinalOf, snapshotItems } from "./thread-projection.ts";
 import { WebSocketTickets } from "./tickets.ts";
 import type { GatewayWorkers } from "./workers.ts";
 import { WebSocketRouteLayer } from "./ws.ts";
@@ -327,7 +327,7 @@ export const OrchestrationHandlers = HttpApiBuilder.group(
             ),
           )
           // The whole thread, as one window with nothing older: Mend's threads are read in full.
-          .handle("threadBoundedSnapshot", ({ params }) =>
+          .handle("threadBoundedSnapshot", ({ params, query }) =>
             Effect.scoped(
               Effect.gen(function* () {
                 const hub = yield* callerHub;
@@ -340,7 +340,8 @@ export const OrchestrationHandlers = HttpApiBuilder.group(
                   );
                 if (snapshot === null) return yield* notFound("thread_not_found");
                 return {
-                  ...snapshot,
+                  snapshotSequence: snapshot.snapshotSequence,
+                  ...snapshotItems(snapshot.projection, query.compactTurnItems === "1"),
                   historyCursor: null,
                   hasMoreHistory: false,
                   latestLocalTurnOrdinal: latestLocalTurnOrdinalOf(snapshot.projection),

@@ -19,6 +19,7 @@ import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
+import { IdleImportBytes } from "../src/hub/limits.ts";
 import { NO_LIFECYCLE } from "../src/lifecycle.ts";
 import type { MendItem, MendProcess, MendProject, MendSession } from "../src/mend-workbench.ts";
 import { NO_NOTICES } from "../src/notices.ts";
@@ -74,6 +75,123 @@ const attachmentBytes = (
   );
 
 describe("a thread", () => {
+  it.live("restores compact snapshots in timeline order only for clients that ask", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("shop", "shop");
+        const turn = workbench.addWaitingImport("shop", "order", {
+          harness: "claude",
+          model: "opus",
+        });
+        workbench.addItem(turn, {
+          kind: "plan",
+          status: "completed",
+          title: "TaskCreate",
+          data: {
+            name: "TaskCreate",
+            input: { subject: "Inspect" },
+            result: { task: { id: "1", subject: "Inspect" } },
+          },
+        });
+        workbench.addItem(turn, { kind: "command-execution", title: "Check" });
+        workbench.addItem(turn, { kind: "assistant-message", text: "All done." });
+        const { rpc, access, client } = yield* pairAndConnect(mend, "COMPACT");
+        const threadId = ThreadId.make("order");
+        const headers = {
+          authorization: `Bearer ${access.access_token}`,
+          [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+        } as const;
+        const read = client.orchestration.threadBoundedSnapshot;
+        const full = yield* read({ headers, params: { threadId }, query: {} });
+        const compact = yield* read({
+          headers,
+          params: { threadId },
+          query: { compactTurnItems: "1" },
+        });
+        assert.isUndefined(full.turnItemsOmitLocalVisible);
+        assert.isTrue(compact.turnItemsOmitLocalVisible);
+        assert.isEmpty(compact.projection.turnItems);
+        assert.strictEqual(compact.latestLocalTurnOrdinal, full.latestLocalTurnOrdinal);
+        assert.isTrue(full.projection.turnItems.some((item) => item.type === "todo_list"));
+        assert.strictEqual(full.projection.messages.at(-1)?.text, "All done.");
+        assert.deepStrictEqual(
+          compact.projection.visibleTurnItems.map((row) => row.item),
+          full.projection.turnItems,
+        );
+
+        const subscribe = rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread];
+        const live = yield* feed(
+          subscribe({ threadId, acceptBoundedSnapshot: true, acceptCompactTurnItems: true }),
+        );
+        const small = yield* live.next((item) => item.kind === "snapshot");
+        assert.isTrue(small.turnItemsOmitLocalVisible);
+        assert.isEmpty(small.projection.turnItems);
+        const legacy = yield* feed(subscribe({ threadId }));
+        const whole = yield* legacy.next((item) => item.kind === "snapshot");
+        assert.isUndefined(whole.turnItemsOmitLocalVisible);
+        assert.deepStrictEqual(
+          small.projection.visibleTurnItems.map((row) => row.item),
+          whole.projection.turnItems,
+        );
+      }),
+    ),
+  );
+
+  it.live("evicts the oldest idle import, keeps a reader's history and reloads on reopen", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("shop", "shop");
+        for (const id of ["one", "two", "three", "live"]) workbench.addWaitingImport("shop", id);
+        workbench.addWaitingImport("shop", "large", {
+          harness: "codex",
+          model: "gpt-5.4",
+          input: "a".repeat(12 * 1024),
+        });
+        const { rpc, client, access } = yield* pairAndConnect(mend, "IDLE");
+        const headers = {
+          authorization: `Bearer ${access.access_token}`,
+          [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+        } as const;
+        const before = yield* client.orchestration.shellSnapshot({ headers });
+        const open = (id: string) =>
+          client.orchestration.threadSnapshot({ headers, params: { threadId: ThreadId.make(id) } });
+        const reads = (id: string) =>
+          workbench.calls.filter((call) => call.path === `/api/sessions/${id}/turns`).length;
+        const subscriber = yield* feed(
+          rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({ threadId: ThreadId.make("live") }),
+        );
+        const watching = yield* subscriber.next((item) => item.kind === "snapshot");
+        // Each two-turn import accounts for just over 4 KiB without a subscription.
+        const first = yield* open("one");
+        const second = yield* open("two");
+        const large = yield* open("large");
+        assert.deepStrictEqual(
+          (yield* open("large")).projection.messages,
+          large.projection.messages,
+        );
+        assert.strictEqual(reads("large"), 2);
+        yield* open("one");
+        yield* open("three");
+        assert.deepStrictEqual(
+          (yield* open("live")).projection.messages,
+          watching.projection.messages,
+        );
+        assert.deepStrictEqual((yield* open("one")).projection.messages, first.projection.messages);
+        assert.deepStrictEqual(
+          (yield* open("two")).projection.messages,
+          second.projection.messages,
+        );
+        assert.deepStrictEqual(["one", "two", "three", "live"].map(reads), [1, 2, 1, 1]);
+        assert.deepStrictEqual(
+          (yield* client.orchestration.shellSnapshot({ headers })).threads,
+          before.threads,
+        );
+      }),
+    ).pipe(Effect.provideService(IdleImportBytes, 10 * 1024)),
+  );
+
   it.live("shows an imported turn's final answer after its tool output even at one timestamp", () =>
     withGateway((mend) =>
       Effect.gen(function* () {

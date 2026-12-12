@@ -4,7 +4,7 @@ import * as Effect from "effect/Effect";
 
 import { readProjectWithLocal } from "../local-launch.ts";
 import type { MendNotFound } from "../mend-client.ts";
-import type { MendProject } from "../mend-workbench.ts";
+import type { MendProject, MendSession } from "../mend-workbench.ts";
 import { readsWaiting } from "../notices.ts";
 import { turnSlicesOf, sliceKey, type TurnSlice, checkpointFileOf } from "../turn-checkpoints.ts";
 import type { HubBase } from "./context.ts";
@@ -84,21 +84,22 @@ export const makeRefresh = (
     setups
       .cancel(launched.get(sessionId)?.threadId ?? sessionId)
       .pipe(logFailure("t3 gateway could not cancel a stopped session's setup", { sessionId }));
-  /** A stopped import has no live work. Keep its saved history until a client asks for it. */
+  /** Only a stopped import with a complete sidebar summary can give up its history. */
+  const canDeferImport = (entry: ProjectEntry, session: MendSession) => {
+    const annotation = entry.annotations.get(session.id);
+    return (
+      session.importedConversationWaiting === true &&
+      session.status === "stopped" &&
+      Boolean(session.label?.trim()) &&
+      annotation?.currentAgent === null &&
+      annotation.importedHistory !== undefined &&
+      !launched.has(session.id) &&
+      !queues.has(session.id)
+    );
+  };
   const conversationsToRead = (entry: ProjectEntry, deferred = new Set<string>()) => {
     for (const session of entry.sessions) {
-      const annotation = entry.annotations.get(session.id);
-      if (
-        session.importedConversationWaiting === true &&
-        session.status === "stopped" &&
-        session.label?.trim() &&
-        annotation?.currentAgent === null &&
-        annotation.importedHistory !== undefined &&
-        !launched.has(session.id) &&
-        !queues.has(session.id) &&
-        !watches.has(session.id)
-      )
-        deferred.add(session.id);
+      if (canDeferImport(entry, session) && !watches.has(session.id)) deferred.add(session.id);
     }
     return projectableSessionIds(entry, launched).filter((id) => !deferred.has(id));
   };
@@ -467,7 +468,13 @@ export const makeRefresh = (
       Effect.forkIn(hubScope),
       Effect.asVoid,
     );
-  return { readTurnCheckpointsInBackground, refreshAll, refreshConversation, refreshProject };
+  return {
+    canDeferImport,
+    readTurnCheckpointsInBackground,
+    refreshAll,
+    refreshConversation,
+    refreshProject,
+  };
 };
 
 export type Refresh = ReturnType<typeof makeRefresh>;

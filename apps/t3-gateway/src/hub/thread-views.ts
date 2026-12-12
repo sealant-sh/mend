@@ -64,13 +64,31 @@ export const makeThreadViews = (
           const built =
             items === null
               ? yield* publishThread(threadId)
-              : (yield* printProjection(threadProjectionOf(source, items))).projection;
+              : (yield* printProjection(threadProjectionOf(source, items), "snapshot")).projection;
           if (built === null) return null;
           const snapshot: ThreadSnapshot = { snapshotSequence: cells.sequence, projection: built };
           return snapshot;
         }),
       );
-    });
+    }).pipe(Effect.scoped);
+  // A grace timer must not hold an evicted watch's items or remove a later watch.
+  let lastIdle = 0;
+  const expire = (threadId: string, idle: number) =>
+    Effect.sleep(WATCH_GRACE).pipe(
+      Effect.andThen(
+        Effect.suspend(() => {
+          const watch = watches.get(threadId);
+          if (watch === undefined || watch.count !== 0 || watch.idle !== idle) return Effect.void;
+          watches.delete(threadId);
+          const following = watch.following;
+          watch.following = null;
+          return following === null ? Effect.void : Fiber.interrupt(following);
+        }),
+      ),
+      logFailure("t3 gateway: an idle thread watch was not let go", { threadId }),
+      Effect.forkIn(hubScope),
+      Effect.asVoid,
+    );
   const subscribeThread = (threadId: string, afterSequence?: number) =>
     Effect.gen(function* () {
       yield* ensureThreadLoaded(threadId);
@@ -88,6 +106,7 @@ export const makeThreadViews = (
             idle: 0,
             items: new Map(),
             cursor: 0,
+            bytes: 0,
             prints: null,
             thread: null,
             log: null,
@@ -107,22 +126,8 @@ export const makeThreadViews = (
             held.count -= 1;
             if (held.count > 0) return Effect.void;
             // A subscriber that came and went since leaves its own full grace.
-            const idle = ++held.idle;
-            return Effect.sleep(WATCH_GRACE).pipe(
-              Effect.andThen(
-                Effect.suspend(() => {
-                  if (held.count !== 0 || held.idle !== idle || watches.get(threadId) !== held)
-                    return Effect.void;
-                  watches.delete(threadId);
-                  const following = held.following;
-                  held.following = null;
-                  return following === null ? Effect.void : Fiber.interrupt(following);
-                }),
-              ),
-              logFailure("t3 gateway: an idle thread watch was not let go", { threadId }),
-              Effect.forkIn(hubScope),
-              Effect.asVoid,
-            );
+            held.idle = ++lastIdle;
+            return expire(threadId, held.idle);
           }),
       );
       const [read, retired] = yield* Effect.all(

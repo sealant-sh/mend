@@ -553,7 +553,7 @@ export interface AssetLimits {
 /**
  * Sized from how t3code v0.1.2 asks (client-runtime state/assets.ts): one createUrl per visible
  * image or preview, all at once and again every 30 minutes; a page of images loaded in parallel;
- * a video that stops reading when paused. Under the gateway's 256 MiB heap and 1,024 descriptors
+ * a video that stops reading when paused. Under the gateway's 512 MiB heap and 1,024 descriptors
  * (scripts/bundle-supervisor.mjs).
  */
 export const DEFAULT_ASSET_LIMITS: AssetLimits = {
@@ -561,7 +561,7 @@ export const DEFAULT_ASSET_LIMITS: AssetLimits = {
   mints: { total: 32, perKey: 8, queue: 1024 },
   // A read holds the client's socket and one to Mend: 96 × 2 plus 384 waiting sockets.
   reads: { total: 96, perKey: 24, queue: 384 },
-  // A quarter of the heap: six images at the 10 MiB maximum, far more at a screenshot's size.
+  // An eighth of the heap: six images at the 10 MiB maximum, far more at a screenshot's size.
   imageBytes: 64 * 1024 * 1024,
   // A stalled reader frees its slot within `stall`, so a waiter outlasts one.
   wait: Duration.seconds(30),

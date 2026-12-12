@@ -287,7 +287,7 @@ receipt before a new send can be admitted.
 
 ## Limits worth knowing
 
-- **Gateway resources.** The packaged gateway has a 256 MiB heap, a 2 GiB data limit, 1,024 file
+- **Gateway resources.** The packaged gateway has a 512 MiB heap, a 2 GiB data limit, 1,024 file
   descriptors, 256 processes, and nice 10. The data limit includes the virtual address space V8
   reserves for find and regex-highlight workers, so it is not a measure of resident memory. Find and
   highlighting share four worker slots. Each worker has a 64 MiB code range. Extra requests wait for

@@ -232,11 +232,12 @@ export const makePublishing = (h: HubBase & KeptChoices & HubState & ThreadSourc
         }
         return null;
       }
-      const built = yield* printProjection(threadProjectionOf(source, itemsOf(sessionId)));
+      const built = yield* printProjection(threadProjectionOf(source, itemsOf(sessionId)), "watch");
       const occurredAt = yield* DateTime.now;
       if (watch === undefined) return built.projection;
       const previous = watch.prints;
-      const prints = new Map(built.entities.map((entity) => [entity.key, entity.print]));
+      const prints = new Map(built.entities.map((entity) => [entity.key, entity.fingerprint]));
+      watch.bytes = built.entities.reduce((total, entity) => total + entity.bytes, 0);
       // Changing an inherited app removes this sentinel, taking the existing snapshot path.
       prints.set(`mcp-app-view:${inheritedMcpAppRevision(built.projection.visibleTurnItems)}`, "");
       const previousRollback = watch.thread?.rollbackRequestId;
@@ -273,14 +274,14 @@ export const makePublishing = (h: HubBase & KeptChoices & HubState & ThreadSourc
         yield* publish([
           [
             { kind: "snapshot", snapshotSequence: nextSequence(), projection: built.projection },
-            built.entities.reduce((total, entity) => total + replayBytes(entity.print), 0),
+            watch.bytes,
           ],
         ]);
         return built.projection;
       }
       const changes: Array<readonly [ThreadChange, number]> = [];
       for (const entity of built.entities) {
-        if (previous.get(entity.key) === entity.print) continue;
+        if (previous.get(entity.key) === entity.fingerprint) continue;
         const base = eventBase(occurredAt);
         changes.push([
           {
@@ -288,7 +289,7 @@ export const makePublishing = (h: HubBase & KeptChoices & HubState & ThreadSourc
             sequence: cells.sequence,
             event: entity.event({ ...base, threadId: built.projection.thread.id }),
           },
-          replayBytes(entity.print),
+          entity.bytes,
         ]);
       }
       if (changes.length > 0) yield* publish(changes);

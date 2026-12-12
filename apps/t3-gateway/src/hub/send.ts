@@ -63,7 +63,7 @@ export const makeSending = (
         handledCommands.delete(command.commandId);
       });
       return yield* sendOnce(command).pipe(Effect.onError(() => release));
-    });
+    }).pipe(Effect.scoped);
   const sendOnce: ThreadCommands["send"] = (command) =>
     Effect.gen(function* () {
       yield* locked(
