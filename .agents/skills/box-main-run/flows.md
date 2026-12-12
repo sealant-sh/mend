@@ -3085,6 +3085,20 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Areas:** `apps/cli/src/`, `packages/sessions/`, `packages/store/`, `apps/api/src/`,
   `apps/web/src/`
 
+### worktrees.refresh-handoffs
+
+- **Map:** worktrees.md `worktrees-refresh`; handoff.md `handoff-unchanged`
+- **Needs:** no turn, CLI, capture store, two disposable clones of the same project in scratch.
+- **Do:** In each clone create a different branch (`left-<sha8>`, `right-<sha8>`), commit a
+  different file and keep the commit local. Record both tips. Hand off both with `M handoff`. Before
+  opening either checkout's files, run `M refresh <p>` and read the project's branch list. Stop the
+  two new sessions and remove their worktrees as in `handoff.held`.
+- **See:** Refresh exits 0. The project's branches include both new Mend branches at their
+  respective commits and the default branch at origin's tip. Neither original checkout changed.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Areas:** `apps/api/src/project-branch-reads.ts`, `packages/sessions/src/worktree-reads.ts`
+
 ### worktrees.web-create-remove
 
 - **Map:** worktrees.md `worktrees-tab`, `worktrees-new`, `worktrees-menu`, `worktrees-remove`,
@@ -4242,7 +4256,7 @@ No flow: every client needs a device, an app or a world the box run does not hav
 | now-and-sessions        | `now-menus`, `now-mobile`, `now-desktop`                                                                                                                                                                                | a local stack shows the menu; phone, desktop                                                                                                                      |
 | attach-resume           | `resume-cli`, `rejoin-cli`, `delete-web`, `attach-tui`, `pickup-takeover`, `attach-tunnels`, `attach-image-paste`                                                                                                       | delete would remove sessions the next run reads; phone; a local stack shows the rest                                                                              |
 | session-shell           | `shell-session-web`, `shell-session-tui`, `shell-tab-desktop`, `shell-mobile`                                                                                                                                           | a local stack shows them; desktop, phone                                                                                                                          |
-| worktrees               | `worktrees-toggle`, `worktrees-clear-settled`, `worktrees-hidden-ended`, `worktrees-refresh`, `worktrees-tui`                                                                                                           | clear-settled would remove worktrees the next run reads; a local stack shows the rest                                                                             |
+| worktrees               | `worktrees-toggle`, `worktrees-clear-settled`, `worktrees-hidden-ended`, `worktrees-tui`                                                                                                                                | clear-settled would remove worktrees the next run reads; a local stack shows the rest                                                                             |
 | workspace-replace       | all                                                                                                                                                                                                                     | needs a workspace marked to retire, and replacing stops what runs in it                                                                                           |
 | pull-change             | `pull-wrong-origin`, `pull-checked-out`, `pull-too-large`                                                                                                                                                               | a local stack shows them                                                                                                                                          |
 | handoff                 | `handoff-review-base`, `handoff-split`, `handoff-prompt`, `handoff-again`, `handoff-foreign-origin`, `handoff-hidden`                                                                                                   | the prompt case spends a turn; a local stack shows the rest                                                                                                       |

@@ -214,6 +214,48 @@ describe("SessionRepositoryCapturedLayer with a handoff", () => {
     expect(expected).toEqual(["a.txt", "login.ts", "notes.txt", "staged.ts"]);
   });
 
+  it("lists each handoff's branch before and after the other checkout's commits are cached", async () => {
+    await run(
+      Effect.gen(function* () {
+        const store = yield* testStore;
+        const repo = yield* SessionRepository;
+        const rows = yield* WorktreesRepo;
+        const reads = yield* WorktreeReads;
+        const projectId = world.project.id;
+        const handoff = Effect.fnUntraced(function* (name: string) {
+          const checkout = makeCheckout(name);
+          sh(checkout, ["branch", "-m", name]);
+          sh(checkout, ["commit", "-qm", name]);
+          const bundle = buildHandoffBundle(checkout);
+          const admitted = yield* store.admitHandoff(
+            world.storePath,
+            "main",
+            bundle.bytes,
+            noFreshen,
+          );
+          const id = newWorktreeId();
+          const branch = `mend/${name}`;
+          const created = yield* repo.createWorktree(
+            projectId,
+            { id, directory: id, branch },
+            { kind: "handoff", admitted, ownerUserId: "user-dana", previous: null },
+            null,
+          );
+          yield* rows.create({ ...created, id, name, projectId, directory: id });
+          yield* repo.attachWorktree!(projectId, id);
+          return { id, branch, head: bundle.head };
+        });
+        const left = yield* handoff("left");
+        const right = yield* handoff("right");
+        expect(left.head).not.toBe(right.head);
+        for (const { id, branch, head } of [left, right, left]) {
+          const listed = yield* reads.listBranches(projectId, id);
+          expect(listed.value).toEqual([expect.objectContaining({ name: branch, sha: head })]);
+        }
+      }),
+    );
+  });
+
   it("refuses a name whose branch ref exists, even for the same admitted handoff: a retry takes the next name", async () => {
     const checkout = makeCheckout("checkout-two");
     const bundle = buildHandoffBundle(checkout, { cutAt: "2026-10-18T08:00:00.000Z" });
