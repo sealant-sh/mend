@@ -168,6 +168,8 @@ export const grantFor = (
   requested.filter((scope) => GRANTED_SCOPES.includes(scope) || scope === LEGACY_GRANT_MARK);
 
 const hashBearer = (token: string): string => createHash("sha256").update(token).digest("hex");
+// Prefix the stored digest. No input to the ordinary bearer lookup can produce this key.
+const peerHash = (token: string) => "peer:" + hashBearer(token);
 
 const BEARER_PREFIX = "Bearer ";
 const DPOP_PREFIX = "DPoP ";
@@ -230,6 +232,8 @@ export class GatewayPairingRateLimited extends Schema.TaggedError<GatewayPairing
 
 export interface TokenExchangeInput {
   readonly credential: string;
+  /** A substitute for a normal client grant, isolated from HTTP and socket bearer lookups. */
+  readonly peerAccess?: "read" | "organize";
   readonly scope: string | undefined;
   /**
    * The `x-forwarded-for` to send Mend with the claim: the request's own header, if any, then the
@@ -260,9 +264,11 @@ export class GatewayAuth extends Context.Service<
       | GatewayStateError
       | MendUnavailable
     >;
+    readonly revokePeer: (token: string) => Effect.Effect<void, GatewayStateError>;
     /** The bearer behind an `authorization` header, from the gateway's own state. */
     readonly authenticate: (
       authorization: string | undefined,
+      audience?: "peer",
     ) => Effect.Effect<
       AuthenticatedBearer,
       GatewayCredentialMissing | GatewayCredentialInvalid | GatewayStateError
@@ -312,7 +318,12 @@ export class GatewayAuth extends Context.Service<
         if (requested === null)
           return yield* new GatewayRequestInvalid({ reason: "invalid_scope" });
         // Checked before the code is claimed, so a client asking for nothing it can have keeps its code.
-        const granted = grantFor(requested);
+        const granted: ReadonlyArray<AuthEnvironmentScope> =
+          input.peerAccess === undefined
+            ? grantFor(requested)
+            : input.peerAccess === "read"
+              ? [AuthOrchestrationReadScope]
+              : [AuthOrchestrationReadScope, AuthOrchestrationOperateScope];
         // Nothing, or only the mark, which grants nothing by itself: t3code answers the same.
         if (granted.every((scope) => scope === LEGACY_GRANT_MARK)) {
           return yield* new GatewayRequestInvalid({ reason: "scope_not_granted" });
@@ -342,7 +353,7 @@ export class GatewayAuth extends Context.Service<
         const token = randomBytes(32).toString("base64url");
         const session: BearerSession = {
           sessionId: AuthSessionId.make(randomUUID()),
-          tokenHash: hashBearer(token),
+          tokenHash: input.peerAccess === undefined ? hashBearer(token) : peerHash(token),
           deviceToken: claim.token,
           mendUser: claim.user,
           mendDeviceId: claim.device.id,
@@ -398,6 +409,7 @@ export class GatewayAuth extends Context.Service<
 
       const authenticate = Effect.fn("GatewayAuth.authenticate")(function* (
         authorization: string | undefined,
+        audience?: "peer",
       ) {
         if (authorization === undefined) return yield* new GatewayCredentialMissing({});
         if (authorization.startsWith(DPOP_PREFIX)) {
@@ -409,7 +421,15 @@ export class GatewayAuth extends Context.Service<
         const token = authorization.slice(BEARER_PREFIX.length).trim();
         if (token.length === 0) return yield* new GatewayCredentialMissing({});
 
-        return yield* live(yield* stateAuth.findSession(hashBearer(token)));
+        return yield* live(
+          yield* stateAuth.findSession(audience === "peer" ? peerHash(token) : hashBearer(token)),
+        );
+      });
+
+      const revokePeer = Effect.fnUntraced(function* (token: string) {
+        const session = yield* stateAuth.findSession(peerHash(token));
+        if (Option.isSome(session))
+          yield* stateAuth.revokeSession(session.value.sessionId, yield* Clock.currentTimeMillis);
       });
 
       const authenticateSession = Effect.fnUntraced(function* (sessionId: AuthSessionId) {
@@ -486,7 +506,14 @@ export class GatewayAuth extends Context.Service<
         return authenticated;
       });
 
-      return { exchange, authenticate, authenticateSession, confirmDevice, sessionState };
+      return {
+        exchange,
+        revokePeer,
+        authenticate,
+        authenticateSession,
+        confirmDevice,
+        sessionState,
+      };
     }),
   );
 }

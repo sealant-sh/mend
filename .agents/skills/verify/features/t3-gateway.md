@@ -30,6 +30,10 @@ a checkout beside a Mend server.
   orchestration protocol 2.
 - `t3-pair` exchanges a Mend pairing code for a gateway bearer at `POST /oauth/token`; the device
   shows in Mend as `t3code · <client label>`.
+- `t3-peer` links another T3 Code environment with a fresh Mend code and a PKCE exchange at
+  `/oauth/mcp/`. From that peer, list projects and threads, read a conversation, settle it and check
+  the paired client's sidebar. Repeat with read-only access and in plan mode, then revoke the link.
+  Neither restricted call changes the sidebar and the revoked link gets HTTP 401.
 - `t3-session` answers `GET /api/auth/session` as authenticated only while the bearer lives and Mend
   still accepts its device token.
 - `t3-ws-ticket` mints a single-use, thirty-second ticket for `/ws?wsTicket=…` at
