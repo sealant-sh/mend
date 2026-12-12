@@ -328,7 +328,11 @@ describe("native steering", () => {
               ? message("carried", { type: "steer_active", targetRunId: RunId.make(turn.id) })
               : promote(queuedId, turn.id),
           );
-          const projection = yield* rpc[methods.getThreadProjection]({ threadId });
+          const projection = yield* projectionWhen(rpc, (current) =>
+            current.runs.some(
+              (run) => run.userMessageId === "carried" && run.activeAttemptId !== null,
+            ),
+          );
           assert.lengthOf(
             projection.messages.filter((item) => item.id === "carried"),
             1,
@@ -366,18 +370,24 @@ describe("native steering", () => {
           mend.workbench.queuedDestination = destination;
           const { rpc } = yield* pairAndConnect(mend, "DESTINATION");
           const before = yield* rpc[methods.getThreadProjection]({ threadId });
-          yield* rpc[methods.dispatchCommand](
+          // Check the first reply with its destination visible. A later read can legitimately
+          // retry an unconfirmed steer, so keep it outside the one-request assertion.
+          const held = mend.workbench.holdNextSteer("response");
+          yield* Effect.addFinalizer(() => Effect.sync(held.release));
+          const sending = yield* rpc[methods.dispatchCommand](
             message("misplaced", { type: "steer_active", targetRunId: RunId.make(turn.id) }),
+          ).pipe(Effect.forkScoped);
+          yield* Effect.promise(() => held.entered);
+          yield* projectionWhen(rpc, (projection) =>
+            projection.runs.some(
+              (run) => run.id === turn.steers[0]?.queuedTurnId || run.userMessageId === "misplaced",
+            ),
           );
-          let after = yield* rpc[methods.getThreadProjection]({ threadId });
-          for (
-            let attempt = 0;
-            attempt < 150 && inputOf(after, "misplaced") === undefined;
-            attempt++
-          ) {
-            yield* Effect.sleep("20 millis");
-            after = yield* rpc[methods.getThreadProjection]({ threadId });
-          }
+          const later = mend.workbench.holdNextRequestsRead(threadId);
+          yield* Effect.addFinalizer(() => Effect.sync(later.release));
+          held.release();
+          yield* Fiber.join(sending);
+          const after = yield* rpc[methods.getThreadProjection]({ threadId });
           assert.strictEqual(inputOf(after, "misplaced")?.runId, turn.id);
           assert.strictEqual(
             after.runs.find((run) => run.id === turn.id)?.userMessageId,
