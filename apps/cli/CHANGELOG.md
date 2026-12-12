@@ -1,5 +1,42 @@
 # @sealant/mend
 
+## 0.38.0
+
+### Minor Changes
+
+- 73d36ad: Import Antigravity conversations with `mend import t3`. Open imported Antigravity, Claude
+  and Codex threads on your Mend remote in T3 Code and send the first message there.
+- ce58fd6: Open projects from all your Mend organizations in one T3 Code remote. Choose a default
+  organization in Settings → Profile for new projects, clones and your first scratch project. They
+  start private.
+
+### Patch Changes
+
+- 1425dc8: In a workspace with per-person logins, `mend repo add` now uses your own Git access to
+  clone a sibling project. You can edit and fetch the checkout from your session.
+- f8ed406: When you pair T3 Code with Mend and leave the model on Automatic, your first draft now
+  starts with a provider you have connected. Saved model choices and imported conversations keep
+  their provider.
+- 970a346: Keep T3 Code connected when you open a long imported conversation or switch between large
+  histories. You can reopen the full conversation, including checklists and command output.
+- b3f14b0: On a Mac, starting or resuming a workspace could leave the agent reconnecting because
+  Docker assigned the workspace networks in a different order. Mend now bundles sealant
+  0.40.3-next.1048, which gives the Mac link a fixed name so DNS and HTTPS keep working through the
+  workspace proxy.
+- fec66e9: Opening a T3 Code remote with many imported conversations could exhaust Mend's request
+  limit before the first thread opened. Mend now sends the sidebar a summary and reads the selected
+  conversation when you open it or send a message. Replies and tool output keep their original
+  order, so the last reply appears as the final answer.
+- f8953db: You can refresh a project and choose a branch after handing off multiple checkouts with
+  unpushed commits. Previously, Mend could report a missing Git object until you opened each
+  checkout's files.
+- e2ffa11: Import a collection of T3 Code conversations without using a live session slot for each
+  unopened thread. Claude histories can now include repeated messages and command output with NUL
+  separators.
+- e5f9375: When you reopen a Claude or Codex conversation in T3 Code, the composer keeps the model
+  saved with it, even if it is missing from Mend’s usual list. You can find these models under
+  Legacy.
+
 ## 0.37.0
 
 ### Minor Changes
