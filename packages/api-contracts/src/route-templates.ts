@@ -8,6 +8,7 @@ export const MEND_API_ROUTE_TEMPLATES: ReadonlyArray<string> = [
   "/api/account/organizations",
   "/api/account/organizations/:id",
   "/api/account/organizations/active",
+  "/api/account/organizations/t3-default",
   "/api/adoptions/:id",
   "/api/changes/:changeId/proof-artifacts",
   "/api/changes/:id/bundle",
