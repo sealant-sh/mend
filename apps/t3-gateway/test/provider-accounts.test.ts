@@ -4,7 +4,8 @@ import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
 
-import { startFakeMend } from "./support/fake-mend.ts";
+import { loginsOf, providersFromMend } from "../src/server-config.ts";
+import { MEND_MODEL_CATALOG, startFakeMend } from "./support/fake-mend.ts";
 import { gatewayTestLayer, PERSON } from "./support/gateway.ts";
 import { pairAndConnect } from "./support/rpc.ts";
 
@@ -13,6 +14,47 @@ const CLAUDE = ProviderInstanceId.make("claudeAgent");
 const BOB = { id: "user-2", name: "Bob", email: "bob@example.com" } as const;
 
 describe("provider account controls", () => {
+  // On a fresh pairing T3 uses the first driver for Automatic, even if it has a login warning.
+  it("offers a connected provider first without hiding the others on a fresh draft", () => {
+    const catalogs = [
+      {
+        harness: "antigravity",
+        models: [{ id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true, efforts: null }],
+        defaultModel: "gemini-4-neon",
+        efforts: ["low", "high"],
+      },
+      ...MEND_MODEL_CATALOG,
+    ];
+    const checkedAt = "2026-12-12T00:00:00.000Z";
+    const order = (connected: ReadonlyArray<string> | null) => {
+      const logins =
+        connected === null
+          ? null
+          : loginsOf(
+              connected.map((provider) => ({
+                provider,
+                name: "default",
+                isDefault: true,
+                status: "active",
+              })),
+              Date.parse(checkedAt),
+            );
+      return providersFromMend(catalogs, checkedAt, logins, []).map((p) => p.instanceId);
+    };
+    const fallback = ["claudeAgent", "codex", "antigravity"];
+    assert.deepStrictEqual(order(["claude"]), fallback);
+    assert.deepStrictEqual(order(["codex"]), ["codex", "claudeAgent", "antigravity"]);
+    assert.deepStrictEqual(order(["antigravity"]), ["antigravity", "claudeAgent", "codex"]);
+    assert.deepStrictEqual(order(["antigravity", "codex"]), [
+      "codex",
+      "antigravity",
+      "claudeAgent",
+    ]);
+    assert.deepStrictEqual(order(["codex", "claude", "antigravity"]), fallback);
+    assert.deepStrictEqual(order([]), fallback);
+    assert.deepStrictEqual(order(null), fallback);
+  });
+
   // Someone checks the connected login or removes it in T3 Settings. Ordinary account use.
   it.live("shows only the chosen caller's display fields and disconnects that exact login", () =>
     Effect.gen(function* () {
@@ -82,12 +124,10 @@ describe("provider account controls", () => {
           after.providers.find((provider) => provider.instanceId === CODEX)?.auth.canLogout,
           undefined,
         );
-        assert.strictEqual(
-          (yield* bob.rpc[WS_METHODS.serverGetConfig]({})).providers.find(
-            (provider) => provider.instanceId === CODEX,
-          )?.auth.email,
-          "bob@example.com",
-        );
+        const bobConfig = yield* bob.rpc[WS_METHODS.serverGetConfig]({});
+        assert.strictEqual(after.providers[0]?.instanceId, CLAUDE);
+        assert.strictEqual(bobConfig.providers[0]?.instanceId, CODEX);
+        assert.strictEqual(bobConfig.providers[0]?.auth.email, "bob@example.com");
         yield* rpc[WS_METHODS.providerAuthLogout]({ instanceId: CODEX }).pipe(Effect.flip);
         assert.lengthOf(mend.accountDisconnections, 1);
         assert.strictEqual(
