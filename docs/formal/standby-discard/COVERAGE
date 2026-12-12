@@ -564,7 +564,11 @@
 # exec and moves files under the session's state directory on this machine; it touches no hot-pool
 # row, claim, retire, drain, discard, Stop order or session-process row, so no action changes. Full
 # tlx run at e60a865ddb: every row as expected (`code` 129,386,795 states, 271 s on four workers).
-sync e60a865ddb8e143fbec9dc5c9f233857dfa646d2
+# d985b6e509 (SLNT-1697) passes the launcher's identity to imported conversation delivery
+# in fresh-agent-start.ts and retained-agent-start.ts so Antigravity uses the person's own home.
+# Neither call changes a claim, retire, drain, discard, Stop or session-process write. No action
+# changes. Full tlx run at d985b6e509: every row as expected (code 129,386,795 states, 163 s).
+sync d985b6e509b9a5c0485a0a0f93e7ade9549ef70d
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
