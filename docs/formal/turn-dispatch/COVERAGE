@@ -337,7 +337,11 @@
 # message waiting for good when a Stop settled the session after its agent started; it now runs
 # however the launch ends. Full tlx run at 62b9d89661 (4 workers, 58 s): every row as expected,
 # `resume-never-stranded` and `resume-stopped-never-starts` at 17,914,848 distinct states each.
-sync 62b9d8966105fcfb9e4c18f80986286d091d0ba3
+# 98112b2e1a (SLNT-1706) changes only landHistoryTurns in the covered files. It escapes
+# NULs and skips already landed native turns within the same batch. These turns are history.
+# No dispatch, admission, binding or completion of a protocol turn changed. Full tlx run at
+# 98112b2e1a matched every expected result and state count, including both resume checks.
+sync 98112b2e1a41844d6f63d23ef0ad92901966a4cd
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
