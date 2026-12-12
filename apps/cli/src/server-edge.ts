@@ -12,7 +12,6 @@ import {
   type ServerRemoteEndpoints,
 } from "./server-remote-endpoints.ts";
 import { storeFileGroup } from "./server-store.ts";
-import { TAILSCALE_FILE } from "./server-tailscale.ts";
 import { type ServerTelemetry, TELEMETRY_COMPOSE_FILE } from "./server-telemetry.ts";
 import {
   type ServerWorkspaceImages,
@@ -53,6 +52,7 @@ export const EDGE_COMPOSE_FILE = "compose.edge.yaml";
 export const EDGE_CADDYFILE_NAME = "Caddyfile";
 export const POSTURE_COMPOSE_FILE = "compose.posture.yaml";
 export const T3_GATEWAY_COMPOSE_FILE = "compose.t3.yaml";
+export const TAILSCALE_COMPOSE_FILE = "compose.tailscale.yaml";
 /** The t3code gateway's port in the `mend` container (`scripts/bundle-supervisor.mjs`). */
 export const T3_GATEWAY_CONTAINER_PORT = 3120;
 /** The host port `--t3-gateway` publishes it on unless `--t3-gateway-port` names another. */
@@ -523,7 +523,7 @@ export const composeOverlays = (
   ...(posture.telemetry === undefined ? [] : [TELEMETRY_COMPOSE_FILE]),
   ...(namesHostVm(posture) ? [HOST_VM_COMPOSE_FILE] : []),
   ...(posture.t3GatewayPort === undefined ? [] : [T3_GATEWAY_COMPOSE_FILE]),
-  ...(posture.tailscaleName === undefined ? [] : [TAILSCALE_FILE]),
+  ...(posture.tailscaleName === undefined ? [] : [TAILSCALE_COMPOSE_FILE]),
   ...(posture.preview === undefined ? [] : [PREVIEW_COMPOSE_FILE]),
   ...(posture.remoteEndpoints === undefined ? [] : [REMOTE_ENDPOINTS_COMPOSE_FILE]),
   ...(posture.boat === undefined ? [] : [BOAT_COMPOSE_FILE]),

@@ -118,6 +118,7 @@ import {
   T3_GATEWAY_CADDYFILE_NAME,
   T3_GATEWAY_IMAGE_LABEL,
   T3_GATEWAY_VOLUME,
+  TAILSCALE_COMPOSE_FILE,
   t3GatewayBeyondMachine,
   type T3GatewayPlacement,
   t3GatewayPlacement,
@@ -237,7 +238,6 @@ import {
   nameProblem,
   tailscaleServices,
   TAILSCALE_STATE,
-  TAILSCALE_FILE,
   TAILSCALE_IMAGE,
   renderTailscale,
 } from "./server-tailscale.ts";
@@ -3454,7 +3454,7 @@ export const readServerInstallationFacts = async (
         overlays: [
           ...(generation.files.tailscale === undefined
             ? []
-            : [{ name: TAILSCALE_FILE, content: generation.files.tailscale }]),
+            : [{ name: TAILSCALE_COMPOSE_FILE, content: generation.files.tailscale }]),
           ...(generation.files.edge === undefined
             ? []
             : [{ name: "compose.edge.yaml", content: generation.files.edge }]),

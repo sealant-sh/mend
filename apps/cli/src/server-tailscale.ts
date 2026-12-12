@@ -5,7 +5,6 @@ import { setupError } from "./server-setup-error.ts";
 import type { ServerConfig, ServerSetupRuntime } from "./server-setup.ts";
 
 export const TAILSCALE_IMAGE = "tailscale/tailscale:v1.102.3";
-export const TAILSCALE_FILE = "compose.tailscale.yaml";
 export const TAILSCALE_STATE = "mend-tailscale";
 const socket = "--socket=/tmp/tailscaled.sock";
 const daemon = ["--tun=userspace-networking", "--statedir=/state", socket];
