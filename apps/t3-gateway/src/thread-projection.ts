@@ -1206,6 +1206,9 @@ const providerThreadOf = (
   };
 };
 
+const inTimelineOrder = (left: OrchestrationV2TurnItem, right: OrchestrationV2TurnItem) =>
+  left.ordinal - right.ordinal || left.id.localeCompare(right.id);
+
 /** Every turn item in timeline order, as t3code's projection keeps `visibleTurnItems`. */
 const visibleOf = (
   items: ReadonlyArray<OrchestrationV2TurnItem>,
@@ -1226,6 +1229,7 @@ const visibleOf = (
           cancelled.has(item.runId)
         ),
     )
+    .toSorted(inTimelineOrder)
     .map((item, position) => ({
       position,
       visibility: "local",
@@ -1375,16 +1379,18 @@ export const threadProjectionOf = (
     recordedItems.push(...entries.items);
     messages.push(...entries.messages);
   });
-  recordedItems.push(...claudeTaskListsOf(items, recordedItems));
+  const checklists = claudeTaskListsOf(items, recordedItems);
+  recordedItems.push(...checklists);
+  // A compact snapshot restores visible items in timeline order. Put generated checklists
+  // with their turns on import, leaving the raw order of notices and live sessions alone.
+  if (checklists.length > 0 && source.session.importedConversationWaiting)
+    recordedItems.sort(inTimelineOrder);
   recordedItems.push(...noticeItems(source, turns), ...mergeBack.items);
   const native = nativeTaskProjectionOf(source, items, recordedItems);
-  // Generated task lists can be appended after later turns. Order the items once so
-  // a compact client can restore them directly from the timeline, including those lists.
-  const turnItems = (
+  const turnItems =
     source.session.harness === "claude"
       ? settleClaudeChildCommands(items, turns, native.turnItems)
-      : native.turnItems
-  ).toSorted((left, right) => left.ordinal - right.ordinal || left.id.localeCompare(right.id));
+      : native.turnItems;
   const graph = turnGraphOf(source);
   const thread = appThreadOf(source);
   const latestItem = items.reduce<DateTime.Utc>((latest, item) => {
