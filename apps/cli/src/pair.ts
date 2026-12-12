@@ -1,3 +1,5 @@
+import { isIPv4 } from "node:net";
+
 import type { QRCodeToStringOptions } from "qrcode";
 
 import { redactCredentials, takeFlagValue } from "./shared.ts";
@@ -73,10 +75,75 @@ export const t3PairingLink = (url: string, code: string): string =>
 const isLoopbackUrl = (url: string): boolean => {
   try {
     const host = new URL(url).hostname;
-    return host === "localhost" || host === "[::1]" || host.startsWith("127.");
+    return host === "localhost" || host === "[::1]" || (isIPv4(host) && host.startsWith("127."));
   } catch {
     return false;
   }
+};
+
+const originOf = (value: string): string | null => {
+  const url = URL.parse(value);
+  if (
+    !url ||
+    !["http:", "https:"].includes(url.protocol) ||
+    (value !== url.origin && value !== url.origin + "/")
+  )
+    return null;
+  return url.origin;
+};
+
+// A pairing code lets its holder sign in. Never send it or the CLI's credentials to a probe.
+const probe = async (origin: string, path: string): Promise<unknown> => {
+  try {
+    const response = await fetch(origin + path, {
+      redirect: "error",
+      credentials: "omit",
+      signal: AbortSignal.timeout(3000),
+    });
+    if (response.status !== 200 || !response.body) return null;
+    const reader = response.body.getReader();
+    const decoder = new TextDecoder();
+    let text = "";
+    try {
+      while (text.length <= 65536) {
+        const { done, value } = await reader.read();
+        if (done) return JSON.parse(text + decoder.decode());
+        text += decoder.decode(value, { stream: true });
+      }
+      return null;
+    } finally {
+      await reader.cancel();
+    }
+  } catch {
+    return null;
+  }
+};
+
+const instanceAt = async (origin: string) => {
+  const data = await probe(origin, "/api/health");
+  return typeof data === "object" &&
+    data !== null &&
+    "instance" in data &&
+    typeof data.instance === "string" &&
+    data.instance !== ""
+    ? data.instance
+    : null;
+};
+
+export const gatewayReachable = async (server: string, address: string): Promise<boolean> => {
+  const origin = originOf(address);
+  // A listener on the CLI machine cannot identify a gateway bound to another machine's loopback.
+  if (!origin || (isLoopbackUrl(origin) && !isLoopbackUrl(server))) return false;
+  const data = await probe(origin, "/.well-known/t3/environment");
+  return (
+    typeof data === "object" &&
+    data !== null &&
+    "environmentId" in data &&
+    typeof data.environmentId === "string" &&
+    data.environmentId.trim() !== "" &&
+    "orchestrationProtocolVersion" in data &&
+    data.orchestrationProtocolVersion === 2
+  );
 };
 
 /**
@@ -120,6 +187,7 @@ export const renderQr = async (text: string): Promise<string> => {
 export const pairCommand = async (
   args: ReadonlyArray<string>,
   api: ApiCall,
+  server: string,
   t3Gateway: () => Promise<T3GatewayDto | null> = async () => null,
 ): Promise<void> => {
   const pairing = await api<PairingDto>("POST", "/me/devices/pairings");
@@ -127,13 +195,24 @@ export const pairCommand = async (
   if (args.includes("--url") && override === null) {
     return fail("--url requires an exact URL configured on the server");
   }
-  const url = chooseUrl(pairing.urls, override);
+  const current = new URL(server).origin;
+  const preferred = pairing.urls.find((address) => originOf(address) === current);
+  const url = chooseUrl(pairing.urls, override ?? preferred ?? null);
   if (url === null) {
     return fail(
       override === null
         ? "the server returned no configured pairing URLs; configure APP_URL on the server"
         : "--url must exactly match one of the server's configured pairing URLs",
     );
+  }
+  const origin = originOf(url);
+  if (origin === null) return fail("the server returned an invalid pairing address");
+  if (origin !== current) {
+    const [expected, actual] = await Promise.all([instanceAt(current), instanceAt(origin)]);
+    if (!expected || expected !== actual)
+      return fail(
+        "could not reach the same Mend server at the pairing address from here. Check the server's --url and --origin settings.",
+      );
   }
   const minutes = minutesUntil(pairing.expiresAt);
   say(await renderQr(pairingLink(url, pairing.code)));
@@ -142,7 +221,14 @@ export const pairCommand = async (
   say(
     `  ${dim("expires")} ${minutes === null ? pairing.expiresAt : `in ${minutes} min`} ${dim("· one device, once")}`,
   );
-  for (const line of t3GatewayLines(await t3Gateway(), pairing.code)) say(line);
+  const gateway = await t3Gateway();
+  if (gateway?.url != null && !(await gatewayReachable(current, gateway.url))) {
+    say(
+      "  t3 code  Cannot reach the T3 Code gateway from here. Check its address and network. For an existing HTTPS proxy, run mend server setup --t3-gateway-url <origin> on the server.",
+    );
+  } else {
+    for (const line of t3GatewayLines(gateway, pairing.code)) say(line);
+  }
   say("");
   say(dim("  scan it in the Mend app, or enter the url and the code there by hand"));
   say(dim("  the app is apps/mobile — build it yourself; it is not published yet"));

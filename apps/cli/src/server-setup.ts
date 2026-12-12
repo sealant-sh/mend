@@ -548,6 +548,8 @@ interface SetupOptions {
   readonly t3GatewayOrigin: string | undefined;
   /** `--no-t3-gateway-origin`: the edge stops serving it; the gateway stays on. */
   readonly noT3GatewayOrigin: boolean;
+  readonly t3GatewayUrl: string | undefined;
+  readonly noT3GatewayUrl: boolean;
   /**
    * `--preview-domain`, `--preview-certificate`, `--preview-key`, `--preview-tailnet`,
    * `--preview-tailnet-ports` and their `--no-` forms: what they ask of live previews.
@@ -648,6 +650,7 @@ export interface ServerConfig {
    * with an edge. Absent, the gateway is not served by the edge.
    */
   readonly t3GatewayOrigin?: string;
+  readonly t3GatewayUrl?: string;
   readonly preview?: ServerPreview;
 }
 
@@ -1018,7 +1021,9 @@ const SETUP_FLAGS = new Set([
   "--t3-gateway-port",
   "--no-t3-gateway",
   "--t3-gateway-origin",
+  "--t3-gateway-url",
   "--no-t3-gateway-origin",
+  "--no-t3-gateway-url",
   "--preview-domain",
   "--preview-certificate",
   "--preview-key",
@@ -1055,6 +1060,7 @@ const SWITCHES: ReadonlySet<string> = new Set([
   "--t3-gateway",
   "--no-t3-gateway",
   "--no-t3-gateway-origin",
+  "--no-t3-gateway-url",
   "--no-preview-domain",
   "--preview-tailnet",
   "--no-preview-tailnet",
@@ -1283,6 +1289,12 @@ const parseSetupOptions = (args: ReadonlyArray<string>): SetupOptions => {
   ) {
     throw setupError("--no-t3-gateway contradicts --t3-gateway and --t3-gateway-port.");
   }
+  const t3GatewayUrl = flagValue("--t3-gateway-url");
+  if (
+    t3GatewayUrl !== undefined &&
+    (values.has("--no-t3-gateway") || values.has("--no-t3-gateway-url"))
+  )
+    throw setupError("--t3-gateway-url contradicts --no-t3-gateway or --no-t3-gateway-url.");
   const t3GatewayOrigin = flagValue("--t3-gateway-origin");
   if (
     t3GatewayOrigin !== undefined &&
@@ -1438,6 +1450,9 @@ const parseSetupOptions = (args: ReadonlyArray<string>): SetupOptions => {
       t3GatewayOrigin === undefined
         ? undefined
         : parseHostFlag(t3GatewayOrigin, "--t3-gateway-origin"),
+    t3GatewayUrl:
+      t3GatewayUrl === undefined ? undefined : parseHttpOrigin(t3GatewayUrl, "--t3-gateway-url"),
+    noT3GatewayUrl: values.has("--no-t3-gateway-url"),
     noT3GatewayOrigin: values.has("--no-t3-gateway-origin"),
     preview,
     allowUserns: pair("--allow-userns", "--no-allow-userns"),
@@ -1757,6 +1772,7 @@ const validateExposure = (
   | "declared"
   | "t3GatewayPort"
   | "t3GatewayOrigin"
+  | "t3GatewayUrl"
   | "preview"
   | "remoteEndpoints"
   | "sessionRuntime"
@@ -1810,7 +1826,9 @@ const validateExposure = (
     ? undefined
     : (options.t3GatewayPort ??
       existing?.t3GatewayPort ??
-      (options.t3Gateway || options.t3GatewayOrigin !== undefined
+      (options.t3Gateway ||
+      options.t3GatewayOrigin !== undefined ||
+      options.t3GatewayUrl !== undefined
         ? DEFAULT_T3_GATEWAY_PORT
         : undefined));
   if (t3GatewayPort !== undefined && [appPort, sshPort].includes(t3GatewayPort)) {
@@ -1885,6 +1903,25 @@ const validateExposure = (
   const allowedOrigins = [
     ...new Set((requestedOrigins ?? inheritedOrigins).filter((origin) => origin !== appUrl)),
   ];
+  const t3GatewayUrl =
+    options.noT3Gateway || options.noT3GatewayUrl
+      ? undefined
+      : (options.t3GatewayUrl ?? existing?.t3GatewayUrl);
+  if (t3GatewayUrl !== undefined) {
+    if (
+      !t3GatewayUrl.startsWith("https://") ||
+      parseHttpOrigin(t3GatewayUrl, "--t3-gateway-url") !== t3GatewayUrl
+    )
+      throw setupError("--t3-gateway-url needs the HTTPS origin of an existing proxy.");
+    if (t3GatewayOrigin !== undefined)
+      throw setupError(
+        "Choose either --t3-gateway-url for your proxy or --t3-gateway-origin for the edge. Clear the previous setting first.",
+      );
+    if ([appUrl, ...allowedOrigins].includes(t3GatewayUrl))
+      throw setupError("--t3-gateway-url must be separate from Mend's web address.");
+    if (exposure === "loopback" && !isLoopbackHost(new URL(t3GatewayUrl).hostname))
+      throw setupError("--t3-gateway-url names another machine with --exposure loopback.");
+  }
   const preview = resolvePreview(existing?.preview, options.preview, {
     edgeHost,
     hosts: [
@@ -1892,6 +1929,9 @@ const validateExposure = (
         host: parseUrl(origin, "an origin").hostname,
         what: "Mend's origin's host",
       })),
+      ...(t3GatewayUrl === undefined
+        ? []
+        : [{ host: new URL(t3GatewayUrl).hostname, what: "the T3 Code proxy" }]),
       ...(t3GatewayOrigin === undefined
         ? []
         : [{ host: t3GatewayOrigin, what: "the t3code gateway's origin" }]),
@@ -1927,6 +1967,7 @@ const validateExposure = (
     ...(declared.length === 0 ? {} : { declared }),
     ...(t3GatewayPort === undefined ? {} : { t3GatewayPort }),
     ...(t3GatewayOrigin === undefined ? {} : { t3GatewayOrigin }),
+    ...(t3GatewayUrl === undefined ? {} : { t3GatewayUrl }),
     ...(preview === undefined ? {} : { preview }),
   };
 };
@@ -1951,6 +1992,7 @@ const settingsOf = (
   declared: config.declared ?? [],
   t3GatewayPort: config.t3GatewayPort,
   t3GatewayOrigin: config.t3GatewayOrigin,
+  t3GatewayUrl: config.t3GatewayUrl,
   preview: config.preview,
   mirrors: config.mirrors,
   ...(config.remoteEndpoints === undefined ? {} : { remoteEndpoints: config.remoteEndpoints }),
@@ -2026,6 +2068,9 @@ const parseServerConfig = (raw: string): ServerConfig => {
     : [];
   const t3GatewayPort = fields.has("t3GatewayPort")
     ? requiredInteger(fields, "t3GatewayPort")
+    : undefined;
+  const t3GatewayUrl = fields.has("t3GatewayUrl")
+    ? requiredString(fields, "t3GatewayUrl")
     : undefined;
   const t3GatewayOrigin = fields.has("t3GatewayOrigin")
     ? requiredString(fields, "t3GatewayOrigin")
@@ -2106,6 +2151,7 @@ const parseServerConfig = (raw: string): ServerConfig => {
     ...(telemetry === undefined ? {} : { telemetry }),
     ...(t3GatewayPort === undefined ? {} : { t3GatewayPort }),
     ...(t3GatewayOrigin === undefined ? {} : { t3GatewayOrigin }),
+    ...(t3GatewayUrl === undefined ? {} : { t3GatewayUrl }),
     ...(preview === undefined ? {} : { preview }),
   };
   if (
@@ -2161,11 +2207,15 @@ const parseServerConfig = (raw: string): ServerConfig => {
     t3GatewayPort: config.t3GatewayPort,
     noT3Gateway: false,
     t3GatewayOrigin: config.t3GatewayOrigin,
+    t3GatewayUrl: config.t3GatewayUrl,
     noT3GatewayOrigin: false,
+    noT3GatewayUrl: false,
     preview:
       config.preview === undefined ? KEEP_PREVIEW : { _tag: "Saved", preview: config.preview },
     allowUserns: undefined,
   });
+  if (config.t3GatewayUrl !== undefined && config.t3GatewayPort === undefined)
+    throw setupError("Server config is corrupt: t3GatewayUrl without t3GatewayPort.");
   if (config.t3GatewayOrigin !== undefined && config.t3GatewayPort === undefined) {
     throw setupError("Server config is corrupt: t3GatewayOrigin without t3GatewayPort.");
   }
@@ -3596,6 +3646,8 @@ const t3GatewayReachLine = (placement: T3GatewayPlacement, appUrl: string): stri
   const published = publishedAddress(placement.bind, placement.port);
   if (placement.edgeHost !== undefined)
     return `Its port is published on ${published} only; the edge serves it at ${placement.url} once ${placement.edgeHost} resolves to this machine and Caddy holds its certificate. In T3 Code, add a Remote link to ${placement.url} and pair with a code from mend pair.`;
+  if (placement.proxy)
+    return `Its port is published on ${published}. Run mend pair from the device using T3 Code to check your proxy at ${placement.url}.`;
   if (t3GatewayBeyondMachine(placement))
     return `It is published on ${published}, where Mend's web port is: T3 Code on a machine that reaches Mend reaches it too, with no tunnel. In T3 Code, add a Remote link to ${placement.url} and pair with a code from mend pair.`;
   // HTTPS run on this machine in front of Mend's port reaches Mend alone: the gateway needs its

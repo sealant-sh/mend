@@ -78,8 +78,9 @@ same protocol 2. A protocol-1 client, such as the stable `v0.0.45`, is refused w
 later nightly that still speaks protocol 2 may have changed what it sends: the gateway follows newer
 clients only when its pinned contracts are moved to them, deliberately.
 
-1. Run `mend pair`. It prints a pairing code, good for one device for ten minutes, and the gateway's
-   address:
+1. Run `mend pair` on the machine running T3 Code. It checks the gateway from there before printing
+   a link. The pairing code works for one device for ten minutes. If only the phone code appears,
+   check [where the gateway is reached](#where-it-is-reached).
 
    ```text
    ✓ pairing code ABCD-EFGH
@@ -414,6 +415,16 @@ port, 3120, listens in each setup, beside Mend's web and SSH ports.
   (`https://mend.example.com:3120`) works too, but it has to be open in the firewall, and
   Cloudflare's proxy does not carry port 3120. A path under Mend's origin does not work: a T3 Code
   client always uses a server's root path.
+
+  Once your proxy forwards the gateway, save its address on the server so `mend pair` can check it
+  from each device.
+
+  ```sh
+  mend server setup --t3-gateway-url https://t3.mend.example.com
+  ```
+
+  This keeps the listener and firewall as they are. Setup remembers the address across upgrades. Use
+  `--no-t3-gateway-url` to clear it. If Mend manages your edge, use the edge option below.
 
 - **The public internet, with the edge** (`--exposure public`): the gateway's own port stays on
   `127.0.0.1`; setup never publishes it on a public address. The edge serves it over HTTPS on a host

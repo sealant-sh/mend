@@ -80,6 +80,7 @@ export interface SetupSettings {
   readonly t3GatewayPort: number | undefined;
   /** The host the edge serves the gateway on; only with an edge. */
   readonly t3GatewayOrigin: string | undefined;
+  readonly t3GatewayUrl?: string | undefined;
   readonly preview: ServerPreview | undefined;
   readonly mirrors: ServerMirrors;
 }
@@ -183,6 +184,7 @@ export const sameSettings = (left: SetupSettings, right: SetupSettings): boolean
   left.tenancy === right.tenancy &&
   sameSet(left.declared, right.declared) &&
   left.t3GatewayPort === right.t3GatewayPort &&
+  left.t3GatewayUrl === right.t3GatewayUrl &&
   left.t3GatewayOrigin === right.t3GatewayOrigin &&
   samePreview(left.preview, right.preview) &&
   sameMirrors(left.mirrors, right.mirrors);
@@ -288,6 +290,12 @@ export const flagsFor = (before: SetupSettings, after: SetupSettings): ReadonlyA
     } else flags.push("--t3-gateway-port", String(after.t3GatewayPort));
   }
   // Turning the gateway off takes its origin with it.
+  if (after.t3GatewayPort !== undefined && after.t3GatewayUrl !== before.t3GatewayUrl)
+    flags.push(
+      ...(after.t3GatewayUrl === undefined
+        ? ["--no-t3-gateway-url"]
+        : ["--t3-gateway-url", after.t3GatewayUrl]),
+    );
   if (after.t3GatewayPort !== undefined && after.t3GatewayOrigin !== before.t3GatewayOrigin)
     flags.push(
       ...(after.t3GatewayOrigin === undefined
@@ -374,6 +382,7 @@ export const t3PlacementOf = (
     ...(settings.edgeHost === undefined ? {} : { edgeHost: settings.edgeHost }),
     ...(settings.exposure === undefined ? {} : { exposure: settings.exposure }),
     ...(port === undefined ? {} : { t3GatewayPort: port }),
+    ...(settings.t3GatewayUrl === undefined ? {} : { t3GatewayUrl: settings.t3GatewayUrl }),
     ...(settings.t3GatewayOrigin === undefined
       ? {}
       : { t3GatewayOrigin: settings.t3GatewayOrigin }),
@@ -383,6 +392,7 @@ const t3Of = (settings: SetupSettings): string => {
   const placement = t3PlacementOf(settings);
   if (placement === undefined) return "off";
   const published = publishedAddress(placement.bind, placement.port);
+  if (placement.proxy) return `on, at ${placement.url} through your proxy (port on ${published})`;
   return placement.edgeHost !== undefined
     ? `on, at ${placement.url} through the edge (its port on ${published})`
     : t3GatewayBeyondMachine(placement)
@@ -1637,7 +1647,7 @@ const askT3Origin = async (asked: Asked, settings: SetupSettings): Promise<Setup
       io,
       `Observed: ${host} resolves to ${resolved.join(", ")}, and ${edgeHost} to ${edge === null || edge.length === 0 ? "nothing" : edge.join(", ")}.`,
     );
-  return { ...settings, t3GatewayOrigin: host };
+  return { ...settings, t3GatewayOrigin: host, t3GatewayUrl: undefined };
 };
 
 const askT3 = async (asked: Asked, settings: SetupSettings): Promise<SetupSettings> => {
@@ -1683,6 +1693,7 @@ const askT3 = async (asked: Asked, settings: SetupSettings): Promise<SetupSettin
       ...settings,
       t3GatewayPort: undefined,
       t3GatewayOrigin: undefined,
+      t3GatewayUrl: undefined,
       declared: without(settings.declared, "t3code-gateway"),
     };
   return askT3Origin(asked, { ...settings, t3GatewayPort: port });

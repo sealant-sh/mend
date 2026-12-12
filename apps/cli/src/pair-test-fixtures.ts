@@ -14,7 +14,9 @@ type Handler = (request: IncomingMessage, response: ServerResponse) => void;
  */
 export const startFakeMend = async (handle: Handler) => {
   const server = createServer((request, response) =>
-    request.url?.startsWith("/api/") === true ? handle(request, response) : response.end(),
+    request.url?.startsWith("/api/") === true || request.url === "/.well-known/t3/environment"
+      ? handle(request, response)
+      : response.end(),
   );
   server.listen(0, "127.0.0.1");
   await once(server, "listening");

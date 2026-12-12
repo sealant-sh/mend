@@ -7282,7 +7282,7 @@ const main = async () => {
         ),
       );
     case "pair":
-      return pairCommand(rest, boundApi(config), async () => {
+      return pairCommand(rest, boundApi(config), config.url, async () => {
         // The gateway's address is an addition: a server that predates it, or a failed read,
         // leaves the code as it was.
         try {

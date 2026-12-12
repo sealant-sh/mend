@@ -118,6 +118,8 @@ export interface ServerPosture {
   readonly t3GatewayPort?: number;
   /** The host the edge serves the gateway on, its own origin (`--t3-gateway-origin`). */
   readonly t3GatewayOrigin?: string;
+  /** Existing HTTPS proxy. Does not change the published port or configure Caddy. */
+  readonly t3GatewayUrl?: string;
   readonly preview?: ServerPreview;
 }
 
@@ -189,6 +191,7 @@ export interface T3GatewayPlacement {
   readonly url: string;
   /** Where this machine reads it: its published address, every address read as loopback. */
   readonly probeUrl: string;
+  readonly proxy?: boolean;
   /** The host the edge serves it on, when it does. */
   readonly edgeHost?: string;
 }
@@ -209,6 +212,8 @@ export const t3GatewayPlacement = (posture: ServerPosture): T3GatewayPlacement |
       edgeHost: posture.t3GatewayOrigin,
     };
   }
+  if (posture.t3GatewayUrl !== undefined)
+    return { bind, port, url: posture.t3GatewayUrl, probeUrl, proxy: true };
   if (isLoopbackBindAddress(bind)) return { bind, port, url: probeUrl, probeUrl };
   // The name people already reach Mend by, on the gateway's port; the address when there is none.
   const named = (() => {
@@ -579,11 +584,13 @@ const t3GatewayDeclaredLines = (posture: ServerPosture): ReadonlyArray<string> =
   if (placement === undefined) return [];
   const published = publishedAddress(placement.bind, placement.port);
   return [
-    placement.edgeHost !== undefined
-      ? `t3code gateway · on · served by the edge at ${placement.url} · its port published on ${published} only`
-      : t3GatewayBeyondMachine(placement)
-        ? `t3code gateway · on · published on ${published}, where Mend's web port is · T3 Code's Remote link takes ${placement.url}`
-        : `t3code gateway · on · published on ${published} only · reached from this machine${posture.edgeHost === undefined ? "" : "; mend server setup --t3-gateway-origin <host> serves it through the edge"}`,
+    placement.proxy
+      ? `t3code gateway · on · proxy at ${placement.url} · port published on ${published}`
+      : placement.edgeHost !== undefined
+        ? `t3code gateway · on · served by the edge at ${placement.url} · its port published on ${published} only`
+        : t3GatewayBeyondMachine(placement)
+          ? `t3code gateway · on · published on ${published}, where Mend's web port is · T3 Code's Remote link takes ${placement.url}`
+          : `t3code gateway · on · published on ${published} only · reached from this machine${posture.edgeHost === undefined ? "" : "; mend server setup --t3-gateway-origin <host> serves it through the edge"}`,
   ];
 };
 
