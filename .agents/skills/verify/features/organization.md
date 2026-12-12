@@ -32,6 +32,10 @@ someone cannot see answers as a missing one does.
   organization only that membership goes: its sign-ins stay and its browser reloads at `/`.
 - `org-cli` prints the CLI sign-in's organization and every membership with `mend org`, the active
   one marked `▸`.
+- `org-t3-default` chooses where T3 Code creates private projects in Settings → Profile. An account
+  with one membership uses that organization automatically. With several, choose a destination
+  first. The web and CLI keep their own active organizations. Changing the default affects future
+  creations, including clones and the first scratch project.
 - `org-switch-cli` moves the CLI's sign-in with `mend org switch <name|id>`; the web stays put.
 - `org-switch-web` moves the browser's sign-in from the organization menu in the shell header and
   opens Now (`/`) in the chosen organization.

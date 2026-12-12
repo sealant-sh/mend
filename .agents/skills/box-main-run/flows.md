@@ -196,16 +196,16 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     nothing after it needs one; then `doctor.bundle-web` last.
 12. The organization's own pages, with no session, last on their lane and in this order:
     `organization.new-web-create-leave`, `organization.new-web-general`,
-    `organization.new-web-members`, then `organization.new-web-operator-create`. `general` and
-    `members` add a person and remove them. `operator-create` makes an organization that no command
-    removes, so it comes last; `create-leave`'s recipe shows the page only the organization it acts
-    in when the account is in two, so its second look can come after `operator-create` (SLNT-1508).
-    The create moves the owner's sign-in into the new organization, and its recipe switches back to
-    the one it started in, reading that back (a flow after it would otherwise read the new
-    organization's pages, not Default's: `general` timed out that way in a trial on 23 Nov, and
-    Default's sessions read Not found on 26 Nov). Nothing after the group on the lane counts members
-    or organizations. Never on lane A, whose data is saved: with lane C left out they run on lane B,
-    before its two `mend login` flows.
+    `organization.new-web-members`, `organization.new-web-operator-create`, then
+    `organization.t3-default`. `general` and `members` add a person and remove them. `t3-default`
+    uses the organization that `operator-create` leaves behind. `create-leave`'s recipe shows the
+    page only the organization it acts in when the account is in two, so its second look can come
+    after `operator-create` (SLNT-1508). The create moves the owner's sign-in into the new
+    organization, and its recipe switches back to the one it started in, reading that back (a flow
+    after it would otherwise read the new organization's pages, not Default's: `general` timed out
+    that way in a trial on 23 Nov, and Default's sessions read Not found on 26 Nov). Nothing after
+    the group on the lane counts members or organizations. Never on lane A, whose data is saved:
+    with lane C left out they run on lane B, before its two `mend login` flows.
 13. The second account's sessions in `<second>`, on lane A after group 8 and one at a time:
     `shared-control.two-people`, `shared-control.ask-and-grant`,
     `shared-control.new-web-ask-and-grant`, `per-person-homes.two-people`. Each makes `<second>`
@@ -3632,6 +3632,25 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Box-only:** no
 - **Areas:** `apps/api/src/tenancy.ts`, `apps/api/src/routes/organization.ts`,
   `apps/web/src/lib/server-settings.ts`
+
+### organization.t3-default
+
+- **Map:** organization.md `org-t3-default`
+- **Needs:** web on the same disposable copy as `organization.new-web-operator-create`, after that
+  flow creates the second organization. Use the operator and the second account in separate
+  browsers.
+- **Do:** As the operator, open Settings → Profile and capture the T3 Code section. Choose the
+  second organization in Default organization. Reload Profile and capture it again. Open the
+  organization switcher and record the active organization. As the second account, open Profile and
+  capture it alongside that account's membership count.
+- **See:** With two memberships and no previous choice, the field reads `Choose an organization…`.
+  After reload it names the second organization. The switcher still names the original organization.
+  With one membership the second account sees Profile without the T3 Code section.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Areas:** `apps/web/src/components/settings/profile-page.tsx`,
+  `apps/web/src/server/routers/organizations.ts`, `apps/api/src/routes/organization.ts`,
+  `packages/db/src/repos/organizations/organization-members.ts`
 
 ### organization.new-web-audit-log
 
