@@ -1584,6 +1584,8 @@ const ADMITTED: Readonly<
     status: 200,
     calls: [
       "changes.annotationsForSessions",
+      // Check for a waiting import before hiding settled sessions without a transcript.
+      "importedConversations.undeliveredAmong",
       // Which sessions are running, for their newest item: the engine's memory, not a read.
       "engine.launchUnderWay",
       "processes.listForSessions",
@@ -1594,7 +1596,6 @@ const ADMITTED: Readonly<
       "conversation.inboxTurnFacts",
       // An unnamed session's title: its first message.
       "conversation.firstMessages",
-      "importedConversations.undeliveredAmong",
       "engine.launchUnderWay",
     ],
   },
