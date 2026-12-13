@@ -521,11 +521,12 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Do:** Drive the recipe `settings-automation`: `/settings/review`, `/settings/landing` and
   `/settings/sessions` open Your automation; under "Only you" the four switches (Change description
   and tour, Suggested fixes, Automatic landing, Stop the session when you settle its thread) show
-  what the server holds, with no Inherit; turning each saves it, says so in a toast, and the server
-  keeps it without changing `autoName` or `backgroundSessions`; the home composer's "Land when a
-  turn completes" starts from Automatic landing, on and off; a slow save shows Saving…; a refused
-  one goes back with Try again; a failed read shows Try again; the phone width. The recipe puts both
-  settings back.
+  what the server holds. Stop on settle starts on for a new person. Settling an idle thread in T3
+  Code stops its session unless the person switched this off. Turning each switch saves it, says so
+  in a toast, and the server keeps it without changing `autoName` or `backgroundSessions`; the home
+  composer's "Land when a turn completes" starts from Automatic landing, on and off; a slow save
+  shows Saving…; a refused one goes back with Try again; a failed read shows Try again; the phone
+  width. The recipe puts both settings back.
 - **See:** each step's note in the recipe's `steps.log`, and its captures; the account's automation
   and settle settings are what they were before the run.
 - **Mode:** `scripted` (recipes/settings-automation.mjs)

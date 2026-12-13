@@ -6218,4 +6218,8 @@ export const migrations = {
         WHERE harness = 'codex' AND id = 'gpt-6.3-astra'`;
     }
   }),
+  "0252_stop_on_settle_default": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`ALTER TABLE user_settle_settings ALTER COLUMN stop_session_on_settle SET DEFAULT true`;
+  }),
 };

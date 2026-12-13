@@ -3,6 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
+import { DEFAULT_SETTLE_SETTINGS } from "@mend/domain/workbench";
 import {
   CommandId,
   MessageId,
@@ -167,8 +168,8 @@ const stopsOf = (mend: FakeMend) =>
 /** Waits a moment for the gateway's own work after a settle, which runs after its answer. */
 const settleWork = Effect.promise(() => new Promise((done) => setTimeout(done, 300)));
 
-describe("a settle stops the session when the person chose that in Mend", () => {
-  it.live("stops an idle session, and only when the setting is on", () => {
+describe("settling a T3 thread", () => {
+  it.live("respects an opt-out and stops an idle session by default", () => {
     const statePath = statePathOf();
     return Effect.gen(function* () {
       const mend = yield* startFakeMend;
@@ -178,15 +179,16 @@ describe("a settle stops the session when the person chose that in Mend", () => 
         const { rpc } = yield* pairAndConnect(mend, "SETTLE-STOP");
         const shell = yield* watchShell(rpc);
         yield* shell.until((thread) => thread.settledOverride === null, "the thread");
-        // Off, the default: a settle is the person's view only.
+        // A person can opt out without losing the ability to settle.
+        mend.setStopSessionOnSettle(false);
         yield* dispatch(rpc, { type: "thread.settle" });
         yield* shell.until((thread) => thread.settledOverride === "settled", "the settle");
         yield* settleWork;
         assert.strictEqual(stopsOf(mend).length, 0);
-        // On: the settle stops the session too.
+        // A fresh account gets Mend's default.
         yield* dispatch(rpc, { type: "thread.unsettle" });
         yield* shell.until((thread) => thread.settledOverride === "active", "the unsettle");
-        mend.setStopSessionOnSettle(true);
+        mend.setStopSessionOnSettle(DEFAULT_SETTLE_SETTINGS.stopSessionOnSettle);
         yield* dispatch(rpc, { type: "thread.settle" });
         yield* shell.until((thread) => thread.settledOverride === "settled", "the settle");
         yield* settleWork;
@@ -200,7 +202,7 @@ describe("a settle stops the session when the person chose that in Mend", () => 
     return Effect.gen(function* () {
       const mend = yield* startFakeMend;
       withSession(mend);
-      mend.setStopSessionOnSettle(true);
+      mend.setStopSessionOnSettle(DEFAULT_SETTLE_SETTINGS.stopSessionOnSettle);
       mend.workbench.addTurn("session-1", "Still going", "running");
       yield* Effect.gen(function* () {
         const { rpc } = yield* pairAndConnect(mend, "SETTLE-WORKING");

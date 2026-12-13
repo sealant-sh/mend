@@ -3694,7 +3694,7 @@ export const userMessageSettings = pgTable("user_message_settings", {
 /** What settling a thread in T3 Code does for one person (`SettleSettings`); no row is the default. */
 export const userSettleSettings = pgTable("user_settle_settings", {
   userId: text().primaryKey(),
-  stopSessionOnSettle: boolean().notNull().default(false),
+  stopSessionOnSettle: boolean().notNull().default(true),
   updatedAt: timestamp({ mode: "date", withTimezone: true }).notNull().defaultNow(),
 });
 
