@@ -34,6 +34,7 @@ import type {
   SessionProcessId,
   ContextSnapshotId,
 } from "@mend/domain";
+import type { SpeedMode } from "@mend/domain/workbench";
 import type {
   Session,
   NativeHistorySeed,
@@ -133,7 +134,7 @@ export interface NativeHistoriesShape {
           readonly effort: EffortLevel | null;
           readonly harness: "claude" | "codex" | "antigravity";
           readonly interactionMode: "default" | "plan";
-          readonly speed?: "standard" | "fast";
+          readonly speed?: SpeedMode;
           readonly permissionMode?: "bypass" | "ask";
         };
         readonly anchor:

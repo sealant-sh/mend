@@ -27,7 +27,7 @@ import { formatModelSlugName } from "@mend/t3-contracts/model";
 import type { MendConnectedAccount, MendHarnessCatalog } from "./mend-client.ts";
 import { personProjectPaths } from "./project-paths.ts";
 import { accountAuthOf } from "./provider-accounts.ts";
-import { CODEX_SERVICE_TIER } from "./service-tier.ts";
+import { codexTier } from "./service-tier.ts";
 import { NATIVE_SLASH_COMMANDS, workspaceSnapshotOf, type WorkspaceSkills } from "./skills.ts";
 
 /**
@@ -220,11 +220,12 @@ const modelsFor = (
       capabilities: optionDescriptors.length === 0 ? null : { optionDescriptors },
     });
   }
-  const capabilities = (levels: ReadonlyArray<string>) => {
+  const capabilities = (levels: ReadonlyArray<string>, speeds?: ReadonlyArray<string>) => {
     const optionDescriptors: Array<ProviderOptionDescriptor> = [];
     const efforts = effortDescriptor(driver.effortOptionId, levels);
     if (efforts !== undefined) optionDescriptors.push(efforts);
-    if (catalog.harness === "codex") optionDescriptors.push(CODEX_SERVICE_TIER);
+    if (catalog.harness === "codex" && (speeds === undefined || speeds.length > 1))
+      optionDescriptors.push(codexTier(speeds));
     return optionDescriptors.length === 0 ? null : { optionDescriptors };
   };
   for (const model of catalog.models) {
@@ -236,7 +237,7 @@ const modelsFor = (
       name: nonEmpty(model.label) ?? slug,
       isCustom: false,
       ...(slug === catalog.defaultModel ? { isDefault: true } : {}),
-      capabilities: capabilities(model.efforts ?? catalog.efforts),
+      capabilities: capabilities(model.efforts ?? catalog.efforts, model.speeds),
     });
   }
   // T3 sends its picker selection even on an unchanged thread. An absent Claude model can

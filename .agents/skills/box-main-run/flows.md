@@ -2152,13 +2152,16 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Map:** models.md `models-list`, `web-picker`
 - **Needs:** no session; no turn; CLI and web; `<p>`
 - **Do:** `M models` and `M models --json`; on `/` pick `<p>` in the composer and open the agent
-  menu, pick `codex`, read the `Model` and `Thinking` groups, `Escape`, and start nothing.
+  menu, pick `codex` and read the `Model` and `Thinking` groups. Choose `Refresh models`, reopen the
+  menu and choose `Enter model ID…`. Type `custom-model`, then cancel and start nothing.
 - **See:** one block per harness (including `antigravity`); codex's and antigravity's blocks with
   `default` on one model, claude's and opencode's with no `default` (neither names one, by design);
   JSON `"version": 1` with the same ids, `defaultModel` set for codex and antigravity and `null` for
   claude and opencode; codex's `Model` group with its default row (`<label> default`)
   `aria-checked="true"`, and Antigravity selectable in the `Agent` menu with its seeded models and
-  thinking options.
+  thinking options. Refresh reports whether the list came from the workspace, its last saved list or
+  the server. Cancel keeps the checked model. Only a Codex model reporting `ultrafast` in its speeds
+  can show Ultrafast.
 - **Waiting on:** SLNT-1270 · the web picker's codex `Model` group marks no row `default`
   (`<label> default`); the row the account will use is checked. The CLI half and the menu's groups
   are still checked; the missing `default` is known.

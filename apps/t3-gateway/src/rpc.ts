@@ -508,10 +508,10 @@ const gatewayRpcHandlers = (
    * retries both differently: blocked, or transient). Each provider carries the skills last read
    * for every workspace, and `asked`: a composer's cwd read just now.
    */
-  const readProviders = () =>
+  const readProviders = (refresh = false) =>
     Effect.gen(function* () {
       yield* authorize(session);
-      const catalogRead = mend.listHarnessModels(session.deviceToken).pipe(
+      const catalogRead = mend.listHarnessModels(session.deviceToken, refresh).pipe(
         Effect.catchTags({
           MendDeviceRefused: () =>
             Effect.fail(
@@ -565,8 +565,8 @@ const gatewayRpcHandlers = (
         return readable(encodeServerProviders(providers), providers);
       };
     });
-  const providersWith = (asked: ReadonlyArray<WorkspaceSkills>) =>
-    readProviders().pipe(Effect.flatMap((render) => render(asked)));
+  const providersWith = (asked: ReadonlyArray<WorkspaceSkills>, refresh = false) =>
+    readProviders(refresh).pipe(Effect.flatMap((render) => render(asked)));
 
   const configOf = (providers: ReadonlyArray<ServerProvider>, kept: KeptSettings) => {
     const config = makeServerConfig({
@@ -582,10 +582,10 @@ const gatewayRpcHandlers = (
     });
     return readable(encodeServerConfig(config), config);
   };
-  const configWith = (asked: ReadonlyArray<WorkspaceSkills>) =>
+  const configWith = (asked: ReadonlyArray<WorkspaceSkills>, refresh = false) =>
     authorize(session).pipe(
       Effect.andThen(
-        Effect.all([providersWith(asked), readSettings], { concurrency: "unbounded" }),
+        Effect.all([providersWith(asked, refresh), readSettings], { concurrency: "unbounded" }),
       ),
       Effect.flatMap(([providers, kept]) => configOf(providers, kept)),
     );
@@ -893,7 +893,7 @@ const gatewayRpcHandlers = (
     [WS_METHODS.serverRefreshProviders]: (input) =>
       Effect.gen(function* () {
         const cwd = input.cwd;
-        if (cwd === undefined) return yield* loadServerConfig;
+        if (cwd === undefined) return yield* configWith([], true);
         yield* authorize(session);
         const notTheirs = yield* hub.refreshSkillsAt(session.deviceToken, cwd).pipe(
           Effect.map((workspace) => workspace === null),

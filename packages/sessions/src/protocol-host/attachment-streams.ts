@@ -64,6 +64,7 @@ export interface AttachmentState {
 
 /** A process's output and input, opened before its adapter starts: what the attach goes on with. */
 export interface OpenedAttachment {
+  readonly processScope: Scope.Scope;
   readonly abort: AbortController;
   /** Ends the attachment's own scope: its pipe is held exactly as long as the process is hosted. */
   readonly release: Effect.Effect<void>;
@@ -532,6 +533,7 @@ export class ProtocolAttachmentStreams extends Context.Service<
       };
       // Only Claude replays its controls; Codex acknowledges a steer on the wire.
       return {
+        processScope,
         abort,
         activeTurns,
         state,

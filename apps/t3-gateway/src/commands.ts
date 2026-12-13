@@ -444,8 +444,9 @@ export const dispatchCommand = (
       const provider = harnessOfInstance(command.modelSelection.instanceId);
       if (provider === null) return refuse("Mend runs Codex and Claude sessions.");
       const speed = speedOfOptions(command.modelSelection.options ?? []);
-      if (speed === null) return refuse("Mend supports Standard and Fast service tiers.");
-      if (speed === "fast" && provider.harness !== "codex")
+      if (speed === null)
+        return refuse("Mend supports Standard, Fast and Ultrafast service tiers.");
+      if (speed !== "standard" && provider.harness !== "codex")
         return refuse("Fast is available for Codex turns only.");
       const effort = command.modelSelection.options?.find(
         (option) => option.id === provider.effortOptionId,
@@ -460,7 +461,7 @@ export const dispatchCommand = (
           harness: provider.harness,
           workspace: { kind: "join", worktreePath: command.worktreePath },
           options: {
-            ...(speed === "fast" ? { speed } : {}),
+            ...(speed !== "standard" ? { speed } : {}),
             interactionMode: command.interactionMode,
             permissionMode: command.runtimeMode === "full-access" ? "bypass" : "ask",
             ...(isHarnessOwnModel(provider.harness, command.modelSelection.model)

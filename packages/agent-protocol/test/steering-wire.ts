@@ -44,6 +44,7 @@ export const readTranscript = (name: string): ReadonlyArray<TranscriptStep> =>
 export const makeWire = Effect.fn("test.makeWire")(function* (
   onSend: (frame: JsonObject) => void = () => undefined,
   acknowledgeMode = true,
+  serviceTiers: ReadonlyArray<{ readonly id: string }> = [],
 ) {
   const output = yield* Queue.unbounded<Uint8Array, AgentProtocolError | Cause.Done>();
   const acknowledged = yield* Queue.unbounded<true>();
@@ -78,7 +79,12 @@ export const makeWire = Effect.fn("test.makeWire")(function* (
               id: frame["id"],
               result: {
                 data: [
-                  { model: "test-default", isDefault: true, defaultReasoningEffort: "medium" },
+                  {
+                    model: "test-default",
+                    isDefault: true,
+                    defaultReasoningEffort: "medium",
+                    serviceTiers,
+                  },
                 ],
               },
             }),

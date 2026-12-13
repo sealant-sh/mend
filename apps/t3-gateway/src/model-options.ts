@@ -1,3 +1,4 @@
+import type { SpeedMode } from "@mend/domain/workbench";
 import { turnSelectionOf, type InteractionMode, type TurnSelection } from "@mend/domain/workbench";
 import type { ModelSelection, ProviderOptionSelection } from "@mend/t3-contracts";
 
@@ -39,7 +40,7 @@ export interface ThreadModelOptions {
   /** The effort the person chose for the next new turn; null when none waits. */
   readonly nextEffort: string | null;
   /** The person's choice for new turns, independent of an already running turn. */
-  readonly speed?: "standard" | "fast";
+  readonly speed?: SpeedMode;
 }
 
 export const shownModelOf = (thread: ThreadModelOptions): string =>
@@ -54,8 +55,8 @@ export const modelOptionsOf = (
   const effort = thread.nextEffort ?? thread.runningEffort;
   if (effortId !== null && effort !== null && effort !== DEFAULT_EFFORT)
     options.push({ id: effortId, value: effort });
-  if (thread.harness === "codex" && thread.speed === "fast")
-    options.push({ id: "serviceTier", value: "fast" });
+  if (thread.harness === "codex" && thread.speed !== undefined && thread.speed !== "standard")
+    options.push({ id: "serviceTier", value: thread.speed });
   return options.length === 0 ? undefined : options;
 };
 
@@ -76,7 +77,7 @@ export type OptionsChange =
       readonly _tag: "Next";
       readonly model: NextChoice;
       readonly effort: NextChoice;
-      readonly speed?: "standard" | "fast";
+      readonly speed?: SpeedMode;
     }
   | { readonly _tag: "Refused"; readonly reason: string };
 
@@ -100,8 +101,8 @@ export const optionsChangeOf = (
   const model = choiceOf(selection.model, thread.runningModel);
   const selections = selection.options ?? [];
   const speed = speedOfOptions(selections);
-  if (speed === null) return refusal("Mend supports Standard and Fast service tiers.");
-  if (speed === "fast" && thread.harness !== "codex")
+  if (speed === null) return refusal("Mend supports Standard, Fast and Ultrafast service tiers.");
+  if (speed !== "standard" && thread.harness !== "codex")
     return refusal("Fast is available for Codex turns only.");
   const tier = thread.harness === "codex" ? { speed } : {};
   const effortId = effortOptionIdOf(thread.harness);
@@ -181,7 +182,7 @@ export const turnSelectionOfOptions = (thread: ThreadModelOptions): TurnSelectio
       ? null
       : (thread.nextEffort ?? thread.runningEffort),
     thread.interactionMode ?? "default",
-    thread.speed === "fast" ? "fast" : undefined,
+    thread.speed === "standard" ? undefined : thread.speed,
   );
   return selection === null || thread.permissionMode === undefined
     ? selection

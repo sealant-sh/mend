@@ -18,14 +18,19 @@ const seeded = (harness: string) =>
     ),
   );
 
-/** The catalog is the machine's: the same list for every signed-in account, none for a stranger. */
+/** The stock catalog is shared. Only a signed-in caller can request a personal refresh. */
 describe("harness models", () => {
   let api: TenancyApi;
   beforeAll(async () => {
     api = await createTenancyApi(undefined, {
       implement: {
         harnessModels: {
-          list: () => Effect.succeed([seeded("claude"), seeded("codex")]),
+          list: (person, refresh) =>
+            Effect.succeed([
+              seeded("claude"),
+              seeded("codex"),
+              ...(refresh && person === "carol" ? [seeded("antigravity")] : []),
+            ]),
         },
       },
     });
@@ -68,6 +73,14 @@ describe("harness models", () => {
     const other = await api.request("carol", "GET", "/api/harnesses/models");
     expect(other.status).toBe(200);
     expect(await response.json()).toEqual(await other.json());
+  });
+
+  it("passes the caller and explicit refresh to the catalog", async () => {
+    const path = "/api/harnesses/models?refresh=true";
+    const carol = await api.request("carol", "GET", path);
+    expect(await carol.json()).toHaveLength(3);
+    const bob = await api.request("bob", "GET", path);
+    expect(await bob.json()).toHaveLength(2);
   });
 
   it("asks for a signed-in account", async () => {

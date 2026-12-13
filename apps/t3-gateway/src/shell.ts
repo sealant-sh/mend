@@ -1,5 +1,6 @@
 import { dirname, join } from "node:path";
 
+import type { SpeedMode } from "@mend/domain/workbench";
 import type { SessionHistoryView, McpAppRef } from "@mend/domain/workbench";
 import type { TurnSelection } from "@mend/domain/workbench";
 import type { OrchestrationMessageContext } from "@mend/t3-contracts";
@@ -161,7 +162,7 @@ export interface ThreadSource {
    */
   readonly nextEffort: string | null;
   /** The viewer's service tier for new turns; running and queued turns keep their own. */
-  readonly speed?: "standard" | "fast";
+  readonly speed?: SpeedMode;
   /**
    * The images a message the gateway sent carried when Mend took its turn, by the message's
    * t3code id (`images.ts`), each with the path its turn named.

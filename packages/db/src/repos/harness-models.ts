@@ -20,9 +20,12 @@ export class HarnessModelsRepo extends Context.Service<
   HarnessModelsRepo,
   {
     /** Every harness that lists models, each with its catalog, harnesses in alphabetical order. */
-    readonly list: () => Effect.Effect<ReadonlyArray<HarnessModelCatalog>>;
+    readonly list: (
+      person?: string,
+      refresh?: boolean,
+    ) => Effect.Effect<ReadonlyArray<HarnessModelCatalog>>;
     /** One harness's catalog; a harness nobody listed models for gets an empty one. */
-    readonly forHarness: (harness: string) => Effect.Effect<HarnessModelCatalog>;
+    readonly forHarness: (harness: string, person?: string) => Effect.Effect<HarnessModelCatalog>;
   }
 >()("@mend/db/repos/HarnessModelsRepo") {
   static readonly layer: Layer.Layer<HarnessModelsRepo, never, MendDB> = Layer.effect(

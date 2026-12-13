@@ -575,7 +575,10 @@
 # 3ab9a26745 replaces the hand-over's local effort union with the shared EffortLevel type.
 # Both hunks are type-only. No claim, process, retirement or discard action changed.
 # The full tlx run at 3ab9a26745 gave every expected result (code 129,386,795 states in 182 s).
-sync 3ab9a26745c1c3e86aca44d78ece1d5d4349c0f6
+# ba4913c494 passes the placed Antigravity login to its protocol adapter. This changes
+# no standby claim, re-plan, adoption, retirement or discard action. Every row matched
+# in the full tlx run, including 129,386,795 states for code.
+sync ba4913c4949ce24fb6d2b6099098d9a51ff504f8
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

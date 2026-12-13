@@ -10,6 +10,7 @@ import * as Context from "effect/Context";
 import * as Semaphore from "effect/Semaphore";
 
 import { ProtocolProcessError } from "../engine/refusals.ts";
+import { RuntimeModels } from "../runtime-models.ts";
 import { ProtocolAttachmentStreams } from "./attachment-streams.ts";
 import { HostedProcesses } from "./registry.ts";
 import {
@@ -47,6 +48,7 @@ export class ProtocolAttachments extends Context.Service<
   static readonly make: Effect.Effect<
     ProtocolAttachmentsShape,
     never,
+    | RuntimeModels
     | ConversationProtocolStateRepo
     | ConversationAdmissionsRepo
     | Scope.Scope
@@ -54,6 +56,7 @@ export class ProtocolAttachments extends Context.Service<
     | ProtocolTurnDispatch
     | ProtocolAttachmentStreams
   > = Effect.gen(function* () {
+    const runtimeModels = yield* RuntimeModels;
     const conversationProtocolState = yield* ConversationProtocolStateRepo;
     const conversationAdmissions = yield* ConversationAdmissionsRepo;
     const scope = yield* Effect.scope;
@@ -66,6 +69,7 @@ export class ProtocolAttachments extends Context.Service<
       rehydrateInput: AgentRehydrateOptions | null,
     ) {
       const {
+        processScope,
         abort,
         activeTurns,
         state,
@@ -185,6 +189,24 @@ export class ProtocolAttachments extends Context.Service<
       };
       state.activeEntry = entry;
       hosted.set(input.process.id, entry);
+      const person = input.runsAs ?? input.launchedWithLoginOf;
+      const account = input.login?.connectedAccountId;
+      if (
+        person &&
+        account &&
+        input.process.harness &&
+        adapter.models &&
+        input.historyCandidate === undefined &&
+        rehydrateInput === null
+      ) {
+        yield* runtimeModels.attach(
+          person,
+          input.process.harness,
+          account,
+          adapter.models,
+          processScope,
+        );
+      }
       // What was sent while the conversation started waits for its first process (SLNT-1237):
       // this one takes it, the opening turn first, before anything here dispatches. Hosted first,
       // so a message admitted as waiting from here on finds this entry and is taken by its own
@@ -282,5 +304,5 @@ export class ProtocolAttachments extends Context.Service<
     | HostedProcesses
     | ProtocolTurnDispatch
     | ProtocolAttachmentStreams
-  > = Layer.effect(this, this.make);
+  > = Layer.effect(this, this.make).pipe(Layer.provide(RuntimeModels.layer));
 }

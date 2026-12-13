@@ -356,10 +356,13 @@ export const switchModeHandler = HttpApiBuilder.handler(
       // the harness natively, on the conversation's own model: nothing is resolved or rewritten.
       const resolved =
         payload.to === "protocol"
-          ? resolveLaunchOptions(yield* (yield* HarnessModelsRepo).forHarness(session.harness), {
-              model: payload.model ?? session.model,
-              effort: payload.effort ?? session.effort,
-            })
+          ? resolveLaunchOptions(
+              yield* (yield* HarnessModelsRepo).forHarness(session.harness, caller.user.id),
+              {
+                model: payload.model ?? session.model,
+                effort: payload.effort ?? session.effort,
+              },
+            )
           : null;
       return yield* launchActions
         .switchMode(

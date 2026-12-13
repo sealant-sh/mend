@@ -269,7 +269,7 @@ export const startFakeMend: Effect.Effect<FakeMend, never, Scope.Scope> = Effect
         accountDisconnections.push({ userId, id });
         return json(200, removed);
       }
-      if (request.method === "GET" && request.url === "/api/harnesses/models") {
+      if (request.method === "GET" && request.url?.split("?")[0] === "/api/harnesses/models") {
         const authorization = request.headers.authorization;
         modelReads.push(authorization);
         if (!accepted(authorization)) return json(401, { _tag: "Unauthorized" });

@@ -422,7 +422,7 @@ const make: Effect.Effect<
     // argv is the person's own command and names its own model, so nothing is resolved for it.
     const resolved =
       composed.argv === undefined
-        ? resolveLaunchOptions(yield* harnessModels.forHarness(session.harness), {
+        ? resolveLaunchOptions(yield* harnessModels.forHarness(session.harness, userId), {
             model: composed.model ?? session.model,
             effort: composed.effort ?? session.effort,
           })

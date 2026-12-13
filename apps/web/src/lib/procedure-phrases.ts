@@ -183,6 +183,7 @@ export const PROCEDURE_PHRASES: Readonly<Record<string, string>> = {
   "github.owners": "list github owners",
   "github.repos": "list github repositories",
 
+  "harnesses.refreshModels": "refresh models",
   "harnesses.models": "list harness models",
 
   "landings.forChange": "load change landings",

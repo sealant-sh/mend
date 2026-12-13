@@ -11,6 +11,7 @@ import type {
 } from "@mend/domain/workbench";
 import { Deferred, Effect, PubSub, Schema, Stream } from "effect";
 
+import { acpModelsFrom } from "./advertised-models.ts";
 import { withoutEndpoint } from "./endpoint-words.ts";
 import { capItemText } from "./item-text.ts";
 import { createNdjsonDecoder, logDroppedNdjsonLines } from "./ndjson.ts";
@@ -285,6 +286,7 @@ const optionsOf = (params: JsonObject): ReadonlyArray<PermissionOption> =>
 
 /** A session config option and the value agy applied to it. */
 const ConfigOptionWire = Schema.Struct({
+  options: tolerant(Schema.Array(Schema.Unknown)),
   id: Schema.String,
   currentValue: tolerant(Schema.String),
 });
@@ -467,11 +469,13 @@ export const AntigravityAdapter: AgentAdapter = {
           ),
         );
 
+      let models: ReturnType<typeof acpModelsFrom> = [];
       const readConfig = (result: unknown): void => {
         for (const option of configOptionsOf(objectOf(result)?.["configOptions"])) {
           const value = option.currentValue ?? null;
           switch (option.id) {
             case MODEL_OPTION:
+              if (option.options !== undefined) models = acpModelsFrom(option.options);
               applied.model = value;
               break;
             case EFFORT_OPTION:
@@ -1104,6 +1108,7 @@ export const AntigravityAdapter: AgentAdapter = {
       });
 
       return {
+        models: Effect.sync(() => models),
         sendTurn,
         interrupt,
         activeSteering: { supported: false, interruptsTools: false },

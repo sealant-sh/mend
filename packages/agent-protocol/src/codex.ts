@@ -14,6 +14,7 @@ import type {
 } from "@mend/domain/workbench";
 import { Effect, Deferred, PubSub, Schema, Stream } from "effect";
 
+import { codexModelsFrom } from "./advertised-models.ts";
 import {
   CodexRpcNotSent,
   CodexRpcRejected,
@@ -368,6 +369,7 @@ export const CodexAdapter: AgentAdapter = {
           Effect.mapError((error) => new CodexRpcMaybeSent({ error })),
         );
         return yield* Deferred.await(deferred).pipe(
+          Effect.onInterrupt(() => Effect.sync(() => pendingRpc.delete(requestKey(id)))),
           Effect.timeoutOrElse({
             duration: REQUEST_TIMEOUT,
             orElse: () =>
@@ -949,6 +951,29 @@ export const CodexAdapter: AgentAdapter = {
         yield* publish({ _tag: "session.ready", providerSessionId: options.providerSessionId });
       }
 
+      const listModels = Effect.fnUntraced(function* (includeHidden: boolean) {
+        const rows: Array<unknown> = [];
+        let cursor: string | null = null;
+        // Keep the read bounded even when a workspace repeats its cursor.
+        for (let page = 0; page < 5; page++) {
+          const result: unknown = yield* request("model/list", {
+            includeHidden,
+            cursor,
+            limit: 100,
+          });
+          rows.push(
+            ...(arrayField(result, "data") ?? [])
+              .filter((row) => includeHidden || objectOf(row)?.["hidden"] !== true)
+              .slice(0, 100),
+          );
+          cursor = stringField(result, "nextCursor");
+          if (!cursor) return rows;
+        }
+        return [];
+      });
+
+      const advertisedModels = listModels(false).pipe(Effect.map(codexModelsFrom));
+
       const sendTurn = Effect.fn("CodexAdapter.sendTurn")(function* (
         input: string,
         selection?: TurnSelection | null,
@@ -1006,8 +1031,7 @@ export const CodexAdapter: AgentAdapter = {
         if (model === null || effort === null) {
           // Public null preserves Codex's sticky settings. Compile explicit defaults from its
           // own catalog instead, so a previous turn's override cannot leak into this one.
-          const catalog = yield* request("model/list", { includeHidden: true });
-          const models = codexModelsOf(objectOf(catalog)?.["data"]);
+          const models = codexModelsOf(yield* listModels(true));
           const selected =
             model === null
               ? models.find((entry) => entry.isDefault === true)
@@ -1021,6 +1045,18 @@ export const CodexAdapter: AgentAdapter = {
               null,
             );
         }
+        // A queued choice can outlive a login change. Check the actual sender's
+        // entitlement before asking Codex for the more expensive tier.
+        if (requested?.speed === "ultrafast") {
+          const advertised = yield* advertisedModels;
+          if (!advertised.some((row) => row.id === model && row.speeds?.includes("ultrafast"))) {
+            return yield* protocolError(
+              "selection",
+              "Codex didn’t offer Ultrafast for this model and login. Choose another speed. No prompt was sent.",
+              null,
+            );
+          }
+        }
         sendInFlight = true;
         const result = yield* call("turn/start", {
           threadId,
@@ -1028,7 +1064,10 @@ export const CodexAdapter: AgentAdapter = {
           model,
           effort,
           // Codex keeps the last tier when omitted. A complete Standard selection clears Fast.
-          serviceTier: requested?.speed === "fast" ? "fast" : "default",
+          serviceTier:
+            requested?.speed === "fast" || requested?.speed === "ultrafast"
+              ? requested.speed
+              : "default",
           approvalPolicy:
             (requested?.permissionMode ?? options.permissionMode) === "ask"
               ? "on-request"
@@ -1278,6 +1317,7 @@ export const CodexAdapter: AgentAdapter = {
       });
 
       return {
+        models: advertisedModels,
         mcpApps: makeCodexMcpApps(request, () => (closed ? null : threadId)),
         sendTurn,
         interrupt,

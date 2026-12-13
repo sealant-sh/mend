@@ -483,6 +483,16 @@ describe("the live platform (sealant 0.39)", () => {
       });
     const withAccounts = (accounts: ReadonlyArray<ConnectedAccount>, asked: Array<string>) =>
       clientsWith(PLACEMENTS, Effect.succeed(accounts), asked);
+    it("carries the exact subscription receipt for model discovery", async () => {
+      const written = await put(
+        withAccounts([], []),
+        answering([{ ...subscription, provider: "codex" }]),
+      );
+      expect(written.placed.codex).toEqual({
+        kind: "subscription",
+        connectedAccountId: subscription.accountId,
+      });
+    });
     it("answers each provider's placed login from sealant's receipts, a Claude key's file path included", async () => {
       const asked: Array<string> = [];
       const written = await put(withAccounts([], asked), answering([claudeKey, codexKey]));

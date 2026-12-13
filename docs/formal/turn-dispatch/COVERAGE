@@ -341,7 +341,11 @@
 # NULs and skips already landed native turns within the same batch. These turns are history.
 # No dispatch, admission, binding or completion of a protocol turn changed. Full tlx run at
 # 98112b2e1a matched every expected result and state count, including both resume checks.
-sync 98112b2e1a41844d6f63d23ef0ad92901966a4cd
+# ba4913c494 reads model lists when an adapter attaches. The read sends no prompt.
+# A Codex turn can refuse a missing service tier before turn/start, like the existing
+# missing-default refusal. Claims, binding, completion and cancellation are unchanged.
+# The full tlx run gave every expected verdict and state count.
+sync ba4913c4949ce24fb6d2b6099098d9a51ff504f8
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

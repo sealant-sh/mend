@@ -5,9 +5,10 @@
  * each person's home (decision 5). With `MEND_HARNESS_LAYOUT=shared` (the operator's opt-out) and
  * nothing recorded, nothing here reads the store, execs or calls sealant.
  */
-import { type HarnessLayout, linuxHomeOf } from "@mend/domain/workbench";
+import { type HarnessLayout, type LinuxIdentity, linuxHomeOf } from "@mend/domain/workbench";
 import {
   type LoginProvider,
+  type PlacedLogin,
   workspaceProcessUserObstacleOf,
   type WorkspaceRef,
 } from "@mend/sealant";
@@ -52,6 +53,32 @@ export const makeLayoutPrepares = (
   decisions: LayoutDecisions,
 ) => {
   const { flag, repo, platform } = deps;
+
+  // Create writes the launcher's logins without a later credentials POST. Use the same
+  // receipts as a join. An unavailable receipt only skips model discovery.
+  const launcherSubscriptions = (
+    workspace: WorkspaceRef,
+    launcher: LinuxIdentity,
+    held: ReadonlySet<LoginProvider>,
+  ) =>
+    Effect.gen(function* () {
+      const subscriptions: Partial<Record<LoginProvider, PlacedLogin>> = {};
+      if (!held.has("codex") && !held.has("antigravity")) return subscriptions;
+      const homes = yield* platform.listCredentials(workspace);
+      const home = homes.find((entry) => entry.home === linuxHomeOf(launcher));
+      if (!home || home.onBehalfOf !== (yield* platform.sealantUserOf(launcher.accountId)))
+        return subscriptions;
+      for (const provider of ["codex", "antigravity"] as const) {
+        const receipt = home.placed[provider];
+        if (held.has(provider) && receipt?.kind === "subscription")
+          subscriptions[provider] = receipt;
+      }
+      return subscriptions;
+    }).pipe(
+      Effect.timeout("1 second"),
+      Effect.orElseSucceed(() => ({})),
+    );
+
   const { layoutByLaunch, madeIn, lastIn, executorOf, nothingRecorded, prepareSettled } = state;
   const { freshLaunchLayout } = decisions;
   // A standby boots before any worktree is known, and sealantd reads its capture owner map only
@@ -190,7 +217,16 @@ export const makeLayoutPrepares = (
       // The workspace's own answer (sealant#343): a person launch runs only where its processes can
       // start as a person. `unsupported` is the image's sealantd, recorded against it like a probe's
       // finding; `unknown` is not a yes, and is not held against the image.
-      const capability = yield* platform.workspaceProcessUser(input.workspace);
+      const held = new Set(loginsOfCreate(input.fallback.credentials));
+      const [capability, placed] = yield* Effect.all(
+        [
+          platform.workspaceProcessUser(input.workspace),
+          prepared.ready
+            ? launcherSubscriptions(input.workspace, layout.launcher, held)
+            : Effect.succeed({}),
+        ],
+        { concurrency: 2 },
+      );
       const workspaceObstacle = workspaceProcessUserObstacleOf(capability);
       const report =
         workspaceObstacle === null || !prepared.ready
@@ -234,7 +270,6 @@ export const makeLayoutPrepares = (
         // for them while the executor lives, so it is never released (decision 5).
         const executor = executorOf(input.workspace.id, input.launchId);
         executor.launcher = layout.launcher.accountId;
-        const held = new Set(loginsOfCreate(input.fallback.credentials));
         const deferred = new Set(input.fallback.deferred ?? []);
         executor.people.set(layout.launcher.accountId, {
           identity: layout.launcher,
@@ -245,8 +280,7 @@ export const makeLayoutPrepares = (
             ),
           ),
           unusable: new Set(),
-          // A create writes no Claude key (sealant refuses one), so nothing here needs a helper.
-          placed: {},
+          placed,
         });
         const opencode = new Set(report.opencode);
         return {

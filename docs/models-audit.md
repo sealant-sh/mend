@@ -129,6 +129,26 @@ phone names a model.
 10. **Slack** keeps reading the seed for the words it recognises offline; a model the seed does not
     know is still passed through as text, as before. Reading the live catalog there is a follow-up.
 
+## Refreshing the list (December 2026)
+
+The server still owns the defaults and labels. It starts with the installed catalog and adds models
+available to the signed-in person. A new Codex conversation reads the app server’s `model/list`.
+Antigravity reads the model choices in its ACP session. Neither read sends a prompt or starts
+another workspace. Claude and OpenCode use the server list.
+
+Only the chosen subscription can supply extra models. Mend matches its account ID to the login
+placed in the workspace. Switching logins, disconnecting, or failing to confirm that account leaves
+the old list out. The live list is reused for five minutes. **Refresh models** asks again
+(`GET /api/harnesses/models?refresh=true`). If the process has stopped or the read fails, Mend can
+show the same login’s last good list for up to a day. That cache holds at most 128 lists in memory
+and disappears on restart. The response’s optional `source` is `workspace` or `cached`. Without it,
+the picker has the installed catalog alone.
+
+The model’s reported reasoning levels and speeds take precedence. Mend and T3 Code offer Ultrafast
+only on models that advertise it. Codex checks the tier again before sending a turn. A provider can
+still refuse access to a listed model. In the web composer, **Enter model ID** also accepts an ID
+missing from the list. For a Codex ID with no reported defaults, choose a reasoning effort too.
+
 ## Known limits
 
 - The catalog is a table an operator edits by SQL; Slack's offline vocabulary reads the seed.

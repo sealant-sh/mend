@@ -60,6 +60,7 @@ export interface MendAccountsShape {
   /** `GET /api/harnesses/models`, as the person who paired: Mend's model catalog. */
   readonly listHarnessModels: (
     deviceToken: string,
+    refresh?: boolean,
   ) => Effect.Effect<ReadonlyArray<MendHarnessCatalog>, MendDeviceRefused | MendUnavailable>;
 }
 
@@ -187,11 +188,12 @@ export const makeMendAccounts: Effect.Effect<MendAccountsShape, never, MendHttp>
           });
       },
     );
-    const listHarnessModels = Effect.fnUntraced(function* (deviceToken: string) {
+    const listHarnessModels = Effect.fnUntraced(function* (deviceToken: string, refresh = false) {
       const operation = "GET /api/harnesses/models";
       const response = yield* send(
         operation,
         HttpClientRequest.get(url("/api/harnesses/models")).pipe(
+          HttpClientRequest.setUrlParams(refresh ? { refresh: "true" } : {}),
           HttpClientRequest.acceptJson,
           HttpClientRequest.bearerToken(deviceToken),
         ),

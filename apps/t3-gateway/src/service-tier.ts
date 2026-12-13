@@ -4,6 +4,7 @@ import type { ProviderOptionDescriptor, ProviderOptionSelection } from "@mend/t3
 /** T3 v0.1.2's service-tier picker, including its legacy Fast toggle. */
 export function speedOfOptions(options: ReadonlyArray<ProviderOptionSelection>): SpeedMode | null {
   const tier = options.find((option) => option.id === "serviceTier")?.value;
+  if (tier === "ultrafast") return "ultrafast";
   if (tier === "fast" || tier === "priority") return "fast";
   if (tier === "default" || tier === "standard") return "standard";
   if (tier !== undefined) return null;
@@ -12,13 +13,16 @@ export function speedOfOptions(options: ReadonlyArray<ProviderOptionSelection>):
     : "standard";
 }
 
-/** Mend supports Codex's Standard and Fast tiers; the provider decides account eligibility. */
-export const CODEX_SERVICE_TIER: ProviderOptionDescriptor = {
+/** Old servers have no per-model report. Only a native report enables Ultrafast. */
+export const codexTier = (
+  speeds: ReadonlyArray<string> = ["standard", "fast"],
+): ProviderOptionDescriptor => ({
   id: "serviceTier",
   label: "Service Tier",
   type: "select",
   options: [
     { id: "default", label: "Standard", isDefault: true },
-    { id: "fast", label: "Fast" },
+    ...(speeds.includes("fast") ? [{ id: "fast", label: "Fast" }] : []),
+    ...(speeds.includes("ultrafast") ? [{ id: "ultrafast", label: "Ultrafast" }] : []),
   ],
-};
+});

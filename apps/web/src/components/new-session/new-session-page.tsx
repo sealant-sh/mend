@@ -39,6 +39,7 @@ import { type ReactNode, useEffect, useState } from "react";
 
 import { SidebarToggle } from "#/components/app-sidebar";
 import { WorkspacesRefusedBanner } from "#/components/host-user-namespaces";
+import { CustomModel } from "#/components/model-actions";
 import { loginBlock } from "#/lib/new-session";
 import { keepToastsClear } from "#/lib/toast-clearance";
 
@@ -76,6 +77,7 @@ export function NewSessionPage() {
     <>
       <DesktopComposer composer={composer} />
       <PhoneComposer composer={composer} />
+      <CustomModel actions={composer.modelActions} pick={composer.pickModel} />
     </>
   );
 }

@@ -4,10 +4,12 @@ import type {
   EffortLevel,
   ModelPicker,
   PermissionMode,
+  SpeedMode,
 } from "@mend/domain/workbench";
 import { useMutation, useQuery, useQueryClient, useSuspenseQuery } from "@tanstack/react-query";
 import { useEffect, useState } from "react";
 
+import { useModelActions } from "#/components/model-actions";
 import { adoptionProgressOptions, clonePercent, useAdoptionAttempt } from "#/lib/adoptions";
 import { startSessionNow, type ProjectDto, queueSession, type SessionDefaultsDto } from "#/lib/api";
 import {
@@ -94,8 +96,9 @@ export interface Composer {
   readonly picker: ModelPicker;
   readonly pickModel: (model: string) => void;
   readonly pickEffort: (effort: EffortLevel | null) => void;
-  readonly fast: boolean;
-  readonly setFast: (fast: boolean) => void;
+  readonly modelActions: ReturnType<typeof useModelActions>;
+  readonly speed: SpeedMode;
+  readonly setSpeed: (speed: SpeedMode) => void;
   /** The agent asks before it acts, instead of skipping its permission prompts. */
   readonly askFirst: boolean;
   readonly setAskFirst: (ask: boolean) => void;
@@ -230,7 +233,8 @@ export function useComposer(place?: ComposerPlace): Composer {
   const agent = startingAgent(defaults);
   const picker = pickerFor(catalogs, defaults, agent);
 
-  const [fastFor, setFastFor] = useState<KeptFor<Agent, boolean> | null>(null);
+  const modelActions = useModelActions(agent);
+  const [speedFor, setSpeedFor] = useState<KeptFor<Agent, SpeedMode> | null>(null);
   const [askFor, setAskFor] = useState<KeptFor<Agent, boolean> | null>(null);
   const [landFor, setLandFor] = useState<KeptFor<string, boolean> | null>(null);
   const [targetFor, setTargetFor] = useState<KeptFor<string, WorktreeTarget> | null>(null);
@@ -300,7 +304,8 @@ export function useComposer(place?: ComposerPlace): Composer {
     landingOf === undefined || automation.isPending || automation.isError
       ? null
       : landingChoice(landingOf, automation.data.effective.autoLand, keptFor(landFor, projectId));
-  const fast = picker.fastCapable && keptFor(fastFor, agent) === true;
+  const preferred = keptFor(speedFor, agent) ?? "standard";
+  const speed = picker.speeds.includes(preferred) ? preferred : "standard";
   const askFirst = keptFor(askFor, agent) === true;
   const permission: PermissionMode | null = askFirst ? "ask" : null;
   const target: WorktreeTarget = onClone
@@ -339,8 +344,9 @@ export function useComposer(place?: ComposerPlace): Composer {
       save({ harness: agent, byHarness: byHarnessWith(agent, { model, effort: picker.effort }) }),
     pickEffort: (effort) =>
       save({ harness: agent, byHarness: byHarnessWith(agent, { model: picker.model, effort }) }),
-    fast,
-    setFast: (value) => setFastFor({ key: agent, value }),
+    modelActions,
+    speed,
+    setSpeed: (value) => setSpeedFor({ key: agent, value }),
     askFirst,
     setAskFirst: (value) => setAskFor({ key: agent, value }),
     landing,
@@ -379,7 +385,7 @@ export function useComposer(place?: ComposerPlace): Composer {
         prompt: text,
         model: picker.model,
         effort: picker.effort,
-        speed: fast ? "fast" : null,
+        speed: speed === "standard" ? null : speed,
         permission,
         autoLand,
         ...(effectiveOverride === null ? {} : { placement: effectiveOverride }),

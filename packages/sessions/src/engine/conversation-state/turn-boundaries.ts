@@ -39,6 +39,7 @@ import {
   type SessionCaptureDrainsRepo,
 } from "@mend/db";
 import { type SessionId, type SealantRunId } from "@mend/domain";
+import type { SpeedMode } from "@mend/domain/workbench";
 import {
   type SessionProcess,
   type AgentTurn,
@@ -111,7 +112,7 @@ export interface TurnBoundariesShape {
           readonly harness: "codex" | "claude" | "antigravity";
           readonly interactionMode: "default" | "plan";
           readonly permissionMode?: "bypass" | "ask";
-          readonly speed?: "standard" | "fast";
+          readonly speed?: SpeedMode;
         }
       | undefined,
   ) => Effect.Effect<
@@ -121,7 +122,7 @@ export interface TurnBoundariesShape {
         readonly harness: "codex" | "claude" | "antigravity";
         readonly interactionMode: "default" | "plan";
         readonly permissionMode?: "bypass" | "ask";
-        readonly speed?: "standard" | "fast";
+        readonly speed?: SpeedMode;
       }
     | undefined
   >;

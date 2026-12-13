@@ -30,6 +30,12 @@ import {
   useSyncExternalStore,
 } from "react";
 
+import {
+  CustomModel,
+  ModelActions,
+  SpeedChoices,
+  useModelActions,
+} from "#/components/model-actions";
 import { ASK_LABEL } from "#/components/new-session/pickers";
 import { askOf, isPending, waitingRequest } from "#/lib/agent-requests";
 import { answeredHere } from "#/lib/answered-here";
@@ -352,96 +358,98 @@ function NextTurnMenu({
     harness,
     { model: selection.model, effort: selection.effort },
   );
-  const fast = selection.speed === "fast";
+  const actions = useModelActions(harness);
+  const pickModel = (value: string) => {
+    const next = modelPickerFor(
+      catalogs.isPending || catalogs.isError ? undefined : catalogs.data,
+      harness,
+      { model: value, effort: selection.effort },
+    );
+    const speed = selection.speed ?? "standard";
+    onPick({
+      ...selection,
+      model: next.model,
+      effort: next.effort,
+      ...(next.speeds.includes(speed) ? {} : { speed: "standard" }),
+    });
+  };
   const ask = selection.permissionMode === "ask";
   return (
-    <DropdownMenu>
-      <DropdownMenuTrigger
-        render={
-          <PromptInputModel
-            size={size}
-            aria-label={`Model for the next turn: ${picker.modelLabel}`}
-          >
-            <span className="truncate">{picker.modelLabel}</span>
-          </PromptInputModel>
-        }
-      />
-      <DropdownMenuContent width="lg" className="max-h-[min(var(--available-height),32rem)]">
-        {picker.hasModels ? (
-          <DropdownMenuGroup>
-            <DropdownMenuLabel>Model</DropdownMenuLabel>
-            <DropdownMenuRadioGroup
-              value={picker.model ?? ""}
-              onValueChange={(value: string) => {
-                const next = modelPickerFor(
-                  catalogs.isPending || catalogs.isError ? undefined : catalogs.data,
-                  harness,
-                  { model: value, effort: selection.effort },
-                );
-                onPick({ ...selection, model: next.model, effort: next.effort });
-              }}
+    <>
+      <CustomModel actions={actions} pick={pickModel} />
+      <DropdownMenu>
+        <DropdownMenuTrigger
+          render={
+            <PromptInputModel
+              size={size}
+              aria-label={`Model for the next turn: ${picker.modelLabel}`}
             >
-              {picker.models.map((model) => (
-                <DropdownMenuRadioItem key={model.id} value={model.id}>
-                  {model.label}
-                </DropdownMenuRadioItem>
-              ))}
-            </DropdownMenuRadioGroup>
-          </DropdownMenuGroup>
-        ) : null}
-        {picker.efforts.length > 1 ? (
-          <>
-            <DropdownMenuSeparator />
+              <span className="truncate">{picker.modelLabel}</span>
+            </PromptInputModel>
+          }
+        />
+        <DropdownMenuContent width="lg" className="max-h-[min(var(--available-height),32rem)]">
+          {picker.hasModels ? (
             <DropdownMenuGroup>
-              <DropdownMenuLabel>Thinking</DropdownMenuLabel>
-              <DropdownMenuRadioGroup
-                value={picker.effort ?? "default"}
-                onValueChange={(value: string) =>
-                  onPick({
-                    ...selection,
-                    effort:
-                      picker.efforts.find((row) => (row.effort ?? "default") === value)?.effort ??
-                      null,
-                  })
-                }
-              >
-                {picker.efforts.map((row) => (
-                  <DropdownMenuRadioItem
-                    key={row.effort ?? "default"}
-                    value={row.effort ?? "default"}
-                  >
-                    {row.label}
+              <DropdownMenuLabel>Model</DropdownMenuLabel>
+              <DropdownMenuRadioGroup value={picker.model ?? ""} onValueChange={pickModel}>
+                {picker.models.map((model) => (
+                  <DropdownMenuRadioItem key={model.id} value={model.id}>
+                    {model.label}
                   </DropdownMenuRadioItem>
                 ))}
               </DropdownMenuRadioGroup>
             </DropdownMenuGroup>
-          </>
-        ) : null}
-        <DropdownMenuSeparator />
-        <DropdownMenuGroup>
-          <DropdownMenuLabel>Next turn</DropdownMenuLabel>
-          {picker.fastCapable ? (
+          ) : null}
+          <ModelActions actions={actions} />
+          {picker.efforts.length > 1 ? (
+            <>
+              <DropdownMenuSeparator />
+              <DropdownMenuGroup>
+                <DropdownMenuLabel>Thinking</DropdownMenuLabel>
+                <DropdownMenuRadioGroup
+                  value={picker.effort ?? "default"}
+                  onValueChange={(value: string) =>
+                    onPick({
+                      ...selection,
+                      effort:
+                        picker.efforts.find((row) => (row.effort ?? "default") === value)?.effort ??
+                        null,
+                    })
+                  }
+                >
+                  {picker.efforts.map((row) => (
+                    <DropdownMenuRadioItem
+                      key={row.effort ?? "default"}
+                      value={row.effort ?? "default"}
+                    >
+                      {row.label}
+                    </DropdownMenuRadioItem>
+                  ))}
+                </DropdownMenuRadioGroup>
+              </DropdownMenuGroup>
+            </>
+          ) : null}
+          <DropdownMenuSeparator />
+          <DropdownMenuGroup>
+            <DropdownMenuLabel>Next turn</DropdownMenuLabel>
+            <SpeedChoices
+              speeds={picker.speeds}
+              speed={selection.speed ?? "standard"}
+              pick={(speed) => onPick({ ...selection, speed })}
+            />
             <DropdownMenuCheckboxItem
-              checked={fast}
+              checked={ask}
               onCheckedChange={(on: boolean) =>
-                onPick({ ...selection, speed: on ? "fast" : "standard" })
+                onPick({ ...selection, permissionMode: on ? "ask" : "bypass" })
               }
             >
-              <span className="flex-1">Fast</span>
-              <span className="text-meta text-muted-foreground">Uses more of the plan</span>
+              {ASK_LABEL}
             </DropdownMenuCheckboxItem>
-          ) : null}
-          <DropdownMenuCheckboxItem
-            checked={ask}
-            onCheckedChange={(on: boolean) =>
-              onPick({ ...selection, permissionMode: on ? "ask" : "bypass" })
-            }
-          >
-            {ASK_LABEL}
-          </DropdownMenuCheckboxItem>
-        </DropdownMenuGroup>
-      </DropdownMenuContent>
-    </DropdownMenu>
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </>
   );
 }
 

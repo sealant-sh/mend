@@ -1,3 +1,4 @@
+import type { SpeedMode } from "@mend/domain/workbench";
 import type { ProjectScript } from "@mend/t3-contracts";
 import * as Effect from "effect/Effect";
 
@@ -131,14 +132,14 @@ export const makeKeptChoices = (h: HubBase & KeptQueues) =>
             ),
           ),
     );
-    const nextSpeeds = new Map<string, "standard" | "fast">(
+    const nextSpeeds = new Map<string, SpeedMode>(
       keeper === null
         ? []
         : yield* choiceState.listNextSpeeds(keeper.id).pipe(
             Effect.catch((error) =>
               Effect.logError("t3 gateway could not read its service tiers", {
                 cause: error.message,
-              }).pipe(Effect.as(new Map<string, "standard" | "fast">())),
+              }).pipe(Effect.as(new Map<string, SpeedMode>())),
             ),
           ),
     );

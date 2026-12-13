@@ -1,6 +1,6 @@
 import { Schema } from "effect";
 
-import { EFFORT_LEVELS } from "./harness-launch.ts";
+import { EFFORT_LEVELS, SPEED_MODES } from "./harness-launch.ts";
 import { harnessCatalogFields } from "./model-catalog.ts";
 
 // The model catalog's Schemas; `./model-catalog.ts` holds the rules a picker reads, free of
@@ -12,6 +12,8 @@ export class HarnessModel extends Schema.Class<HarnessModel>("HarnessModel")({
   label: Schema.String,
   /** The model a launch runs when the request names none; one per harness. */
   isDefault: Schema.Boolean,
+  /** Only a provider report grants Ultrafast. Older servers leave this absent. */
+  speeds: Schema.optionalKey(Schema.Array(Schema.Literals(SPEED_MODES))),
   /** The efforts this model takes when fewer than its harness's; null means the harness's. */
   efforts: Schema.NullOr(Schema.Array(Schema.Literals(EFFORT_LEVELS))),
 }) {}
@@ -19,6 +21,8 @@ export class HarnessModel extends Schema.Class<HarnessModel>("HarnessModel")({
 /** A harness's model list, with what a picker needs beside it. */
 export class HarnessModelCatalog extends Schema.Class<HarnessModelCatalog>("HarnessModelCatalog")({
   harness: Schema.String,
+  /** Absent when only the server catalog was read. */
+  source: Schema.optionalKey(Schema.Literals(["workspace", "cached"])),
   /** In the order the picker shows them; empty when the harness takes no model flag Mend knows. */
   models: Schema.Array(HarnessModel),
   /**

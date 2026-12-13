@@ -1479,6 +1479,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     options: {
       readonly grace?: Duration.Duration;
       readonly prepared?: boolean;
+      readonly createHome?: (home: string) => CoreCalls["homes"];
       readonly execTakes?: Duration.Duration;
       readonly selectedOnly?: ReadonlySet<string>;
       /** What Alice's create named first, when it named more than it was made with. */
@@ -1506,6 +1507,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       });
       const layout = yield* first.steps.decide(decideInput("launch-1"));
       const alice = yield* first.identities.ensureIdentity("user-alice");
+      if (options.createHome) core.homes = options.createHome("/home/" + alice.name);
       const settle = settleInput(
         "launch-1",
         `mend-layout probed\nmend-layout made ${alice.name}\nmend-layout ready\n`,
@@ -1593,7 +1595,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
         return { afterLauncher, maria, alice, started, execs };
       }),
     );
-    expect(result.afterLauncher).toEqual([]);
+    expect(result.afterLauncher).toEqual(["list"]);
     // Exactly one sealant call for the join, naming Maria and Maria's home, with her numeric owner,
     // and her own other agent login beside her Claude one.
     expect(core.posts).toEqual([
@@ -1614,6 +1616,28 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
   });
 
   describe("what a person's placed logins spend (docs/adr/0018)", () => {
+    it("takes the launcher's subscription receipt only from their own home and user", async () => {
+      for (const source of ["launcher", "other home", "other user"] as const) {
+        const core = coreCalls();
+        const codex = { kind: "subscription", connectedAccountId: "work" } as const;
+        const launched = await withPersonExecutor(
+          core,
+          ({ steps }) => start(steps, "user-alice", "codex"),
+          {
+            createHome: (home) => [
+              {
+                home: source === "other home" ? "/home/elsewhere" : home,
+                onBehalfOf: source === "other user" ? "su-user-maria" : "su-user-alice",
+                providers: ["codex"],
+                placed: { codex },
+              },
+            ],
+          },
+        );
+        expect(launched?.logins.codex).toEqual(source === "launcher" ? codex : undefined);
+      }
+    });
+
     it("a joiner's later start reads the key sealant placed at their first, with no second write", async () => {
       const core = coreCalls();
       core.placed = (onBehalfOf) =>
@@ -2067,7 +2091,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       "exec-done:root",
     ]);
     expect(core.posts).toHaveLength(1);
-    expect(core.calls).toEqual([`post:user-maria:/home/${result.maria.name}`]);
+    expect(core.calls).toEqual(["list", `post:user-maria:/home/${result.maria.name}`]);
     expect(result.execs.at(-1)?.script).toContain(`mend_person ${result.maria.name}`);
     expect(result.started?.user.name).toBe(result.maria.name);
   });
@@ -2110,9 +2134,10 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       );
       expect(core.posts).toHaveLength(posts);
       // Every write was hers, into her home: never the launcher's.
-      expect(
-        core.calls.every((call) => call === `post:user-maria:/home/${result.maria.name}`),
-      ).toBe(true);
+      expect(core.calls).toEqual([
+        "list",
+        ...Array.from({ length: posts }, () => `post:user-maria:/home/${result.maria.name}`),
+      ]);
       // Her first exec (with her pickup), then the ensure before the second write (without).
       expect(result.homeExecs).toHaveLength(2);
       expect(result.homeExecs[1]).toContain(`mend_person ${result.maria.name}`);
@@ -2587,7 +2612,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
         }),
       { prepared: false },
     );
-    expect(core.calls).toEqual(["list", `delete:/home/${result.maria.name}`]);
+    expect(core.calls).toEqual(["list", "list", `delete:/home/${result.maria.name}`]);
     expect(result.execs).toEqual([]);
     expect(result.log.filter((line) => line.startsWith("revoke:"))).toEqual(["revoke:user-maria"]);
   });

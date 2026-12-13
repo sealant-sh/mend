@@ -223,7 +223,8 @@ export const gateDeviceCalls = (
     connectedAccounts: (token) => guard(token, mend.accounts.connectedAccounts(token)),
     settleSettings: (token) => guard(token, mend.accounts.settleSettings(token)),
     disconnectAccount: (token, id) => guard(token, mend.accounts.disconnectAccount(token, id)),
-    listHarnessModels: (token) => guard(token, mend.accounts.listHarnessModels(token)),
+    listHarnessModels: (token, refresh) =>
+      guard(token, mend.accounts.listHarnessModels(token, refresh)),
     adoptProject: (token, name, source) =>
       guard(token, mend.projects.adoptProject(token, name, source)),
     renameProject: (token, id, name) => guard(token, mend.projects.renameProject(token, id, name)),

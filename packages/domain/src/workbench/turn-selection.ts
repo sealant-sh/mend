@@ -68,7 +68,7 @@ export function selectionMatches(
 /** Refuse a provider change or unsupported effort before any provider controls or prompt. */
 export function turnSelectionRefusal(harness: string, selection: TurnSelection): string | null {
   if (selection.harness !== harness) return "A turn cannot switch this conversation's provider.";
-  if (selection.speed === "fast" && harness !== "codex")
+  if (selection.speed !== undefined && selection.speed !== "standard" && harness !== "codex")
     return "Fast is available for Codex turns only.";
   if (selection.effort !== null && !HARNESS_EFFORTS[harness]?.includes(selection.effort))
     return `${harness} does not accept ${selection.effort} reasoning effort.`;
