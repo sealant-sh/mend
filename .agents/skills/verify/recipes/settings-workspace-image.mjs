@@ -171,6 +171,22 @@ export default async ({ page, web, capture, note }) => {
     // --- A family image: make sure of the mode, then add packages -------------------------------
     if (original.mode !== "family") {
       await visible(page.getByRole("button", { name: "Build from a family" })).click();
+    } else {
+      const screen = visible(
+        page.getByRole("switch", { name: "Screen for the agent", exact: true }),
+      );
+      for (const expected of [!original.screen, original.screen]) {
+        await screen.click();
+        const saving = saved();
+        await button("Save").click();
+        await saving;
+        await reopen();
+        await screen.waitFor();
+        if ((await screen.getAttribute("aria-checked")) !== String(expected))
+          throw new Error("the screen switch did not keep its saved value");
+        note(`Screen for the agent after reopening: ${expected}`);
+        await shot(expected ? "screen-on" : "screen-off");
+      }
     }
     const fresh = ["htop", "less"].filter((name) => !original.packages.includes(name));
     await addPackage(fresh.join(", "));

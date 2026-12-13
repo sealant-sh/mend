@@ -19,7 +19,6 @@ import {
   builtInSettingsFor,
   defaultSettings,
   defaultWorkspaceImage,
-  screenRefusal,
   type WorkspaceImage,
 } from "../src/settings.ts";
 
@@ -124,23 +123,31 @@ describe("a new project's environment", () => {
 
 describe("the instance's settings before its operator saves any", () => {
   it("start on an environment the server's default runtime runs", () => {
-    const boat = builtInSettingsFor("boat", "x86_64");
+    const boat = builtInSettingsFor("boat");
     expect(environmentRefusal(BOAT_SUPPORT, boat.workspaceImage)).toBeNull();
     expect(environmentRefusal(BOAT_SUPPORT, defaultSettings.workspaceImage)).not.toBeNull();
     expect(boat).toMatchObject({
       ...defaultSettings,
       workspaceImage: { ...defaultWorkspaceImage, os: "ubuntu" },
     });
-    expect(builtInSettingsFor("docker", "x86_64")).toBe(defaultSettings);
-    expect(builtInSettingsFor(null, "x86_64")).toBe(defaultSettings);
+    expect(builtInSettingsFor("docker")).toBe(defaultSettings);
+    expect(builtInSettingsFor(null)).toBe(defaultSettings);
   });
 
-  it("give the agent a screen on a server that can run one, and none elsewhere", () => {
-    expect(builtInSettingsFor(null, "x86_64").workspaceImage).toMatchObject({ screen: true });
-    for (const runtime of [null, "boat"] as const) {
-      const image = builtInSettingsFor(runtime, "aarch64").workspaceImage;
-      expect(image).toMatchObject({ screen: false });
-      expect(screenRefusal(image, "aarch64")).toBeNull();
+  it("accepts the default screen on an Apple Silicon host VM", () => {
+    const host = new RuntimeSupport({
+      ...DOCKER_SUPPORT,
+      runtime: "host-vm",
+      screen: { supported: true, architectures: ["aarch64"] },
+    });
+    const image = builtInSettingsFor("host-vm").workspaceImage;
+    expect(image).toMatchObject({ screen: true });
+    expect(environmentRefusal(host, image)).toBeNull();
+  });
+
+  it("gives local and remote workspaces a screen by default", () => {
+    for (const runtime of [null, "docker", "boat"] as const) {
+      expect(builtInSettingsFor(runtime).workspaceImage).toMatchObject({ screen: true });
     }
   });
 });

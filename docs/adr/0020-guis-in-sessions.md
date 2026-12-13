@@ -867,8 +867,13 @@ What the build changed against this text, with the PR that carries each. Yiannis
 - **Ubuntu screens use a pinned upstream Chromium build** (2026-11-05, sealant#448, pinned from
   0.40.0-next.792). On amd64 Ubuntu, sealant installs the official `chromium-browser-snapshots`
   revision 1735811 with a verified checksum instead of the snap stub. Ubuntu projects can have a
-  session screen. On arm64 Ubuntu, sealant refuses Chromium at image planning with its reason. The
-  pinned build gets no automatic security updates until the pin is bumped, tracked as SLNT-536.
+  session screen. The pinned build gets no automatic security updates until the pin is bumped,
+  tracked as SLNT-536.
+
+- **ARM64 screens** (2026-12-13, sealant#816). Ubuntu on ARM64 uses Google's checksum-pinned Chrome
+  for Testing under the same `chromium` command. Managed images start with a screen on ARM64 and
+  x86_64. The runtime reports whether it supports a screen. Mend no longer infers that from the
+  server's CPU.
 
 - **The agent process names itself with an id, not a credential** (#1175). `MEND_AGENT_PROCESS_ID`
   in the launch env, sent by the helper and resolved against the session's process rows; the channel

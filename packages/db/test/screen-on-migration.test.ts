@@ -6,6 +6,7 @@ import { afterAll, describe, expect, it } from "vitest";
 
 import { BuiltInSettings } from "../src/built-in-settings.ts";
 import { migrations } from "../src/migrations.ts";
+import { armScreenMigration } from "../src/screen-on-migration.ts";
 import { postgresTestConfig } from "./postgres.ts";
 
 /**
@@ -29,7 +30,7 @@ const untouched = { ...defaultWorkspaceImage, screen: false };
 
 const upgraded = async (
   seed: Effect.Effect<unknown, unknown, SqlClient.SqlClient>,
-  architecture: "x86_64" | "aarch64",
+  migration: (typeof migrations)[typeof MIGRATION],
 ) => {
   const database = `mend_screen_on_${process.pid}_${Date.now()}_${made.length}`;
   made.push(database);
@@ -41,13 +42,12 @@ const upgraded = async (
     Effect.runPromise(work.pipe(Effect.provide(layer), Effect.scoped));
   await run(
     Effect.gen(function* () {
-      const builtIn = builtInSettingsFor(null, architecture);
+      const builtIn = builtInSettingsFor(null);
       const ordered = Object.entries(migrations).toSorted(([a], [b]) => a.localeCompare(b));
-      for (const [name, migration] of ordered)
-        if (name < MIGRATION)
-          yield* migration.pipe(Effect.provideService(BuiltInSettings, builtIn));
+      for (const [name, earlier] of ordered)
+        if (name < MIGRATION) yield* earlier.pipe(Effect.provideService(BuiltInSettings, builtIn));
       yield* seed;
-      yield* migrations[MIGRATION].pipe(Effect.provideService(BuiltInSettings, builtIn));
+      yield* migration.pipe(Effect.provideService(BuiltInSettings, builtIn));
     }),
   );
   return {
@@ -125,19 +125,29 @@ afterAll(async () => {
 }, 60_000);
 
 describe.skipIf(config.skip)("0234: the agent's screen is on by default", () => {
-  it("turns the screen on in every image nobody edited, and leaves edited ones alone", async () => {
-    const server = await upgraded(seed, "x86_64");
-    expect(await server.instance()).toEqual(defaultWorkspaceImage);
-    expect(await server.organization("acme")).toEqual(defaultWorkspaceImage);
-    expect(await server.project("default")).toEqual(defaultWorkspaceImage);
-    expect(await server.project("on-boat")).toMatchObject({ os: "ubuntu", screen: true });
-    expect(await server.organization("beta")).toMatchObject({ shell: "bash", screen: false });
-    expect(await server.project("own-packages")).toMatchObject({ packages: ["jq"], screen: false });
-    expect(await server.project("custom")).not.toHaveProperty("screen");
-  }, 120_000);
+  it.each([
+    ["original upgrade", migrations[MIGRATION]],
+    ["ARM upgrade", armScreenMigration("arm64")],
+  ] as const)(
+    "%s enables untouched images only",
+    async (_, migration) => {
+      const server = await upgraded(seed, migration);
+      expect(await server.instance()).toEqual(defaultWorkspaceImage);
+      expect(await server.organization("acme")).toEqual(defaultWorkspaceImage);
+      expect(await server.project("default")).toEqual(defaultWorkspaceImage);
+      expect(await server.project("on-boat")).toMatchObject({ os: "ubuntu", screen: true });
+      expect(await server.organization("beta")).toMatchObject({ shell: "bash", screen: false });
+      expect(await server.project("own-packages")).toMatchObject({
+        packages: ["jq"],
+        screen: false,
+      });
+      expect(await server.project("custom")).not.toHaveProperty("screen");
+    },
+    120_000,
+  );
 
-  it("changes no image on a server that can't run a screen", async () => {
-    const server = await upgraded(seed, "aarch64");
+  it("preserves x86 opt-outs when ARM screens become available", async () => {
+    const server = await upgraded(seed, armScreenMigration("x64"));
     expect(await server.instance()).toEqual(untouched);
     expect(await server.organization("acme")).toEqual(untouched);
     expect(await server.project("default")).toEqual(untouched);

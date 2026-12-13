@@ -445,7 +445,7 @@ function ImageEditor({
         {draft.mode === "family" ? (
           <FeatureRow
             label="Screen for the agent"
-            description="The agent gets a display it can see and click, for testing in a browser. This only works on x86_64 servers."
+            description="The agent gets a display it can see and click, for testing in a browser."
             checked={draft.screen}
             disabled={pending}
             onChange={(screen) => edit({ ...draft, screen })}

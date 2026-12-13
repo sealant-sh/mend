@@ -9,7 +9,7 @@ import { SqlClient } from "effect/sql";
 import { executorIdentityMigration } from "./executor-identity-migration.ts";
 import { projectLocalWorktreesMigration } from "./local-worktrees-migration.ts";
 import { mcpAppsMigration } from "./mcp-apps-migration.ts";
-import { screenOnMigration } from "./screen-on-migration.ts";
+import { armScreenMigration, screenOnMigration } from "./screen-on-migration.ts";
 import { workspaceImageOwnMigration } from "./workspace-image-own-migration.ts";
 
 /**
@@ -6222,4 +6222,5 @@ export const migrations = {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`ALTER TABLE user_settle_settings ALTER COLUMN stop_session_on_settle SET DEFAULT true`;
   }),
+  "0253_arm_screens": armScreenMigration(process.arch),
 };

@@ -7,7 +7,6 @@ import {
   dotfilesRepositoryUrlCredentialIssue,
   MendSettings,
   screenPackageIds,
-  screenRefusal,
   WorkspaceImage,
   workspaceImagePackages,
   type WorkspaceImageOs,
@@ -236,12 +235,6 @@ describe("a workspace image's screen", () => {
     expect(screenPackageIds("fedora")).not.toContain("ffmpeg");
     expect(screenPackageIds("nix")).toEqual(expect.arrayContaining(["openbox"]));
     expect(screenPackageIds("nix")).not.toContain("dbus");
-  });
-
-  it("is refused off x86_64 and allowed on an x86_64 family image", () => {
-    expect(screenRefusal(family("arch", true), "aarch64")).toMatch(/x86_64 machine/);
-    expect(screenRefusal(family("arch", false), "aarch64")).toBeNull();
-    expect(screenRefusal(family("arch", true), "x86_64")).toBeNull();
   });
 
   it("cannot be asked of a custom base, whose package manager Mend cannot name packages for", () => {

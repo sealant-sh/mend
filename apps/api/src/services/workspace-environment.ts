@@ -4,8 +4,8 @@ import {
   WorkspacePackageResolutionView,
 } from "@mend/api-contracts";
 import { SettingsRepo } from "@mend/db";
-import { MendSettings, screenRefusal, workspaceImagePackages } from "@mend/domain";
-import type { ImageArchitecture, WorkspaceImage, WorkspaceImageOs } from "@mend/domain";
+import { MendSettings, workspaceImagePackages } from "@mend/domain";
+import type { WorkspaceImage, WorkspaceImageOs } from "@mend/domain";
 import { SealantControlPlane } from "@mend/sealant";
 import type { WorkspacePackageResolution } from "@mend/sealant";
 import { Effect } from "effect";
@@ -15,15 +15,7 @@ export interface ResolvedWorkspaceEnvironment {
   readonly resolutions: ReadonlyArray<WorkspacePackageResolution>;
 }
 
-/**
- * The machine a workspace image builds for, taken as the machine Mend's server runs on: the SDK
- * reports no executor's architecture.
- */
-export const serverImageArchitecture: ImageArchitecture =
-  process.arch === "arm64" ? "aarch64" : "x86_64";
-
 interface WorkspaceEnvironmentPersistence<E> {
-  readonly architecture: ImageArchitecture;
   readonly getSettings: () => Effect.Effect<MendSettings, E>;
   readonly modifySettings: (
     update: (current: MendSettings) => MendSettings,
@@ -40,15 +32,12 @@ interface WorkspaceEnvironmentPersistence<E> {
  */
 export const resolveWorkspaceEnvironment = <E>(
   workspaceImage: WorkspaceImage,
-  architecture: ImageArchitecture,
   resolvePackage: (
     packageName: string,
     os: WorkspaceImageOs,
   ) => Effect.Effect<WorkspacePackageResolution, E>,
-): Effect.Effect<ResolvedWorkspaceEnvironment, E | SettingsFailure> =>
+): Effect.Effect<ResolvedWorkspaceEnvironment, E> =>
   Effect.gen(function* () {
-    const refusal = screenRefusal(workspaceImage, architecture);
-    if (refusal !== null) return yield* new SettingsFailure({ message: refusal });
     // Custom bases have no managed package catalog: names pass through verbatim to whatever
     // package manager the base itself carries (the platform fails the build readable when it
     // has none). There is nothing to resolve, so the draft saves as-is.
@@ -97,7 +86,6 @@ export const resolveWorkspaceEnvironmentWithSealant = (workspaceImage: Workspace
     const sealantControlPlane = yield* SealantControlPlane;
     return yield* resolveWorkspaceEnvironment(
       workspaceImage,
-      serverImageArchitecture,
       sealantControlPlane.resolveWorkspacePackage,
     );
   }).pipe(
@@ -133,11 +121,7 @@ export const saveResolvedWorkspaceEnvironmentWith = <E>(
   persistence: WorkspaceEnvironmentPersistence<E>,
 ) =>
   Effect.gen(function* () {
-    const resolved = yield* resolveWorkspaceEnvironment(
-      workspaceImage,
-      persistence.architecture,
-      persistence.resolvePackage,
-    );
+    const resolved = yield* resolveWorkspaceEnvironment(workspaceImage, persistence.resolvePackage);
     const resolutions = resolved.resolutions.map(
       (resolution) => new WorkspacePackageResolutionView(resolution),
     );
@@ -164,7 +148,6 @@ export const saveResolvedWorkspaceEnvironment = (
     const settings = yield* SettingsRepo;
     const sealantControlPlane = yield* SealantControlPlane;
     return yield* saveResolvedWorkspaceEnvironmentWith(workspaceImage, merge, {
-      architecture: serverImageArchitecture,
       getSettings: settings.get,
       modifySettings: settings.modify,
       resolvePackage: sealantControlPlane.resolveWorkspacePackage,
