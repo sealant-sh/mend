@@ -420,31 +420,29 @@ describe("a remembered model the catalog no longer lists", () => {
   const unread = facts({ catalogs: null, remembered: { [newsroom.id]: remembered } });
   const read = { ...unread, catalogs: facts().catalogs };
 
-  it("is dropped once the catalog is read, said once on the dim line, and remembered dropped", () => {
+  it("keeps the explicit model on launch when the catalog arrives", () => {
     const opening = opened({}, unread);
     expect(dim(opening, unread)).toBe("claude · claude-retired · from main");
     const checked = run(opening, [{ kind: "catalogsRead" }], read);
-    expect(checked.effects).toEqual([
-      { kind: "remember", projectId: newsroom.id, options: DEFAULT_OPTIONS },
-    ]);
-    expect(dim(checked.state, checked.facts)).toBe(
-      "claude · default model · from main · the server no longer lists claude-retired",
-    );
+    expect(checked.effects).toEqual([]);
+    expect(dim(checked.state, checked.facts)).toBe("claude · claude-retired · from main");
     const started = run(checked.state, [{ kind: "typed", value: "go" }, ENTER], checked.facts);
-    expect(starts(started.effects)[0]?.launch).toEqual({ mode: "pty", prompt: "go" });
+    expect(starts(started.effects)[0]?.launch).toEqual({
+      mode: "pty",
+      prompt: "go",
+      model: "claude-retired",
+    });
   });
 
-  it("is dropped for a project picked after the catalog is read", () => {
+  it("is kept for a project picked after the catalog is read", () => {
     const given = { ...read, remembered: { [mend.id]: remembered } };
     const picked = run(
       opened({ project: null }, given),
       [{ kind: "accept", item: "project:p2" }],
       given,
     );
-    expect(picked.effects).toEqual([
-      { kind: "remember", projectId: mend.id, options: DEFAULT_OPTIONS },
-    ]);
-    expect(picked.state.draft?.options.model).toBeNull();
+    expect(picked.effects).toEqual([]);
+    expect(picked.state.draft?.options.model).toBe("claude-retired");
   });
 
   it("leaves a model the catalog lists alone", () => {

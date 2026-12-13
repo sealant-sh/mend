@@ -142,7 +142,6 @@ export const HARNESS_MODEL_SEED: Readonly<Record<string, ReadonlyArray<HarnessMo
     },
     { id: "gemini-4-hydrogen", label: "Gemini 4 Hydrogen", isDefault: false },
     { id: "gemini-pro-orchestrator-neon", label: "Orchestrator (Neon)", isDefault: false },
-    { id: "gemini-pro-orchestrator-g1-pro", label: "Orchestrator (Argon)", isDefault: false },
     {
       id: "gemini-3.8-flash",
       label: "Gemini 3.8 Flash",

@@ -6206,6 +6206,10 @@ export const migrations = {
       ('antigravity', 'gemini-pro-orchestrator', 'Orchestrator (Carbon)', NULL, 3),
       ('antigravity', 'gemini-pro-orchestrator-argon', 'Orchestrator (Argon)', NULL, 4)
       ON CONFLICT (harness, id) DO NOTHING`;
+    // Antigravity changed this ID. Avoid two identical labels while keeping customized rows.
+    yield* sql`DELETE FROM harness_models WHERE harness='antigravity'
+      AND id='gemini-pro-orchestrator-g1-pro' AND NOT is_default
+      AND label='Orchestrator (Argon)' AND position=4 AND efforts IS NULL`;
     const old = yield* sql`UPDATE harness_models SET is_default = false
       WHERE harness = 'codex' AND id = 'gpt-6.1-sol' AND is_default
       AND label = 'GPT-6.1 Sol' AND position = 0 AND efforts IS NULL RETURNING id`;

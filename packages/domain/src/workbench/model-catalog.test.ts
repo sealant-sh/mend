@@ -197,10 +197,10 @@ describe("modelPicker", () => {
     ]);
   });
 
-  it("reads a sticky id the catalog no longer lists as the default", () => {
+  it("keeps an unlisted saved ID selected on the next launch", () => {
     const picker = modelPicker(seeded("codex"), { model: "gpt-5.4", effort: "high" });
-    expect(picker.model).toBe("gpt-6.3-astra");
-    expect(picker.effort).toBe("high");
+    expect(picker.models.filter((row) => row.selected).map((row) => row.id)).toEqual(["gpt-5.4"]);
+    expect(pickerLaunchFields(picker)).toEqual({ model: "gpt-5.4", effort: "high" });
   });
 
   it("hides the model control for a harness with nothing to pick", () => {
@@ -238,8 +238,8 @@ describe("modelPickerFor", () => {
       "gpt-6.3-astra",
     );
     const unlisted = modelPickerFor(catalogs, "opencode", { model: "x", effort: "high" });
-    expect(unlisted.hasModels).toBe(false);
-    expect(unlisted.model).toBeNull();
+    expect(unlisted.hasModels).toBe(true);
+    expect(unlisted.model).toBe("x");
     expect(unlisted.effort).toBeNull();
   });
 });
