@@ -3052,7 +3052,11 @@ describe("per-person standbys (docs/adr/0016)", () => {
         );
         // Every standby the pool made (the claimed one, and the one warmed in its place) was made
         // without Claude, and so says it holds none.
-        expect(world.created[0]?.credentials).toEqual({ codex: true, github: true });
+        expect(world.created[0]?.credentials).toEqual({
+          codex: true,
+          antigravity: true,
+          github: true,
+        });
         expect(world.created.every((options) => options.credentials?.claude === undefined)).toBe(
           true,
         );
