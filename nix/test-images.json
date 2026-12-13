@@ -1,10 +1,10 @@
 {
-  "ghcr.io/sealant-sh/mend:0.36.0": {
+  "ghcr.io/sealant-sh/mend:0.37.0": {
     "imageName": "ghcr.io/sealant-sh/mend",
-    "imageDigest": "sha256:213116d120f3f2ece2b7477d92945f2e31a73703e8bc08d062bd3c3d27a0046a",
-    "hash": "sha256-ooMSQdU48BUnyapmle+CvLBMmEFDikJ0WzK/rJL4Ito=",
+    "imageDigest": "sha256:147a7051cdad33721e62091c3c26259188efa2ad8be7e9ae01255a6df4f4d9ee",
+    "hash": "sha256-TEeeyjoNBM0L1P+ERBeVG5jU/SOf/pCDcoTWRRR4CqE=",
     "finalImageName": "ghcr.io/sealant-sh/mend",
-    "finalImageTag": "0.36.0"
+    "finalImageTag": "0.37.0"
   },
   "caddy:2.10-alpine": {
     "imageName": "caddy",
