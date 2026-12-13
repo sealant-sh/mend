@@ -1786,6 +1786,15 @@ class FailsThenHolds extends FakeMend {
   }
 }
 
+/** Waits for `ready` between turns of the event loop, without moving a fake clock. */
+const until = async (ready: () => boolean, what: string): Promise<void> => {
+  const deadline = performance.now() + SETTLE.timeout;
+  while (!ready()) {
+    if (performance.now() > deadline) throw new Error(`never saw ${what}`);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+  }
+};
+
 describe("a send another window left behind, which this window cannot pick up at once", () => {
   /** A window that left its send on its way to Mend, and one that finds its lease stale. */
   const left = async (files: KeptFiles, connection: ReturnType<typeof withAgent>["connection"]) => {
@@ -1819,13 +1828,24 @@ describe("a send another window left behind, which this window cannot pick up at
     };
     const store = await left(files, async () => ({ url: "http://mend", token: null }));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    // A look's failure is done only once its write is cleaned up on disk, and only then is the next
+    // look armed: the clock moves once it is, never while the test waits for it.
+    const armedAfter = (writesLeft: number) =>
+      until(
+        () => failWrites === writesLeft && vi.getTimerCount() === 1,
+        `a failed look arm the next with ${writesLeft} failing writes left`,
+      );
     try {
       failWrites = 2;
       store.reread();
-      await vi.waitFor(() => expect(failWrites).toBe(1), SETTLE);
-      await vi.advanceTimersByTimeAsync(2_000);
-      await vi.waitFor(() => expect(failWrites).toBe(0), SETTLE);
-      await vi.advanceTimersByTimeAsync(4_000);
+      await armedAfter(1);
+      await vi.advanceTimersByTimeAsync(1_999);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
+      await armedAfter(0);
+      await vi.advanceTimersByTimeAsync(3_999);
+      expect(vi.getTimerCount()).toBe(1);
+      await vi.advanceTimersByTimeAsync(1);
       vi.useRealTimers();
       await vi.waitFor(
         () => expect(store.review().sends.map(({ phase }) => phase.kind)).toEqual(["failed"]),
