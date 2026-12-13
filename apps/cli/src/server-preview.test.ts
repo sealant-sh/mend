@@ -234,6 +234,20 @@ describe("previews on the tailnet, as setup resolves them", () => {
   };
   const hostname = "mend-preview.tailc79e49.ts.net";
 
+  it("rechecks the proxy on later changes to exposure, origins or published ports", () => {
+    const saved = { mode: "external", domain: "previews.example.com" } as const;
+    const keep = (change: Partial<PreviewContext>) =>
+      refusal(() => resolvePreview(saved, { _tag: "Keep" }, { ...mend, ...change }));
+    expect(keep({ exposure: "public", declared: ["preview-gateway"] })).toContain(
+      "--exposure private",
+    );
+    expect(keep({ appUrl: "http://localhost:3105" })).toContain("HTTPS --url");
+    expect(
+      keep({ hosts: [{ host: "t3.previews.example.com", what: "the T3 Code proxy" }] }),
+    ).toContain("holds the T3 Code proxy");
+    expect(keep({ ports: [3105, 3130] })).toContain("already publishes port 3130");
+  });
+
   it("takes the default ports, the one set the server reads too", () => {
     expect(resolvePreview(undefined, { _tag: "Tailnet", ports: undefined }, mend)).toEqual({
       mode: "tailnet",

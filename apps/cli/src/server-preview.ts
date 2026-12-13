@@ -16,6 +16,7 @@ import {
   type DeclarableItem,
   type DomainPreview,
   type Exposure,
+  type ExternalPreview,
   PREVIEW_GATEWAY_PORT,
   PREVIEW_PUBLISHED,
   type ServerPreview,
@@ -248,6 +249,8 @@ export const resolvePreview = (
       const domain = request.domain ?? saved?.domain;
       if (domain === undefined)
         throw setupError("--preview-certificate and --preview-key need --preview-domain <domain>.");
+      if (mend.edgeHost === undefined && request.files === undefined)
+        return resolveExternal(domain, mend);
       return resolveDomain(domain, request.files ?? saved, request.domain !== undefined, mend);
     }
     case "Tailnet": {
@@ -265,6 +268,8 @@ export const resolvePreview = (
 
 const recheck = (preview: ServerPreview, mend: PreviewContext): ServerPreview => {
   switch (preview.mode) {
+    case "external":
+      return resolveExternal(preview.domain, mend);
     case "domain":
       return resolveDomain(preview.domain, preview, false, mend);
     case "tailnet":
@@ -280,6 +285,21 @@ const refuseGatewayPortTaken = (mend: PreviewContext): void => {
   }
 };
 
+function resolveExternal(domain: string, mend: PreviewContext): ExternalPreview {
+  if (mend.edgeHost !== undefined)
+    throw setupError(
+      `Previews under ${domain} use your HTTPS proxy. To switch to --edge, supply --preview-domain ${domain} with --preview-certificate and --preview-key, or turn previews off with --no-preview-domain.`,
+    );
+  if ((mend.exposure ?? "private") !== "private" || !mend.appUrl.startsWith("https://"))
+    throw setupError(
+      "Using --preview-domain with your own proxy needs --exposure private and an HTTPS --url. For public previews use --edge with --preview-certificate and --preview-key.",
+    );
+  const problem = previewDomainProblem(domain, mend.hosts, mend.appUrl);
+  if (problem !== null) throw setupError(problem);
+  refuseGatewayPortTaken(mend);
+  return { mode: "external", domain };
+}
+
 const resolveDomain = (
   domain: string,
   files: PreviewFiles | undefined,
@@ -289,7 +309,7 @@ const resolveDomain = (
   if (mend.edgeHost === undefined) {
     throw setupError(
       named
-        ? "--preview-domain needs the edge (--edge <host>): it is the edge that serves each preview's host over https."
+        ? "--preview-domain needs the edge (--edge <host>) when supplying a certificate. For an existing HTTPS proxy, omit --preview-certificate and --preview-key."
         : `The edge serves previews under ${domain}; without the edge nothing does. Add --no-preview-domain to take them away with the edge.`,
     );
   }
@@ -426,14 +446,22 @@ const leftLines = (
 ): ReadonlyArray<string> => {
   if (before === undefined || before.mode === after?.mode) return [];
   switch (before.mode) {
+    case "external":
+      return [
+        `Mend no longer uses the external preview proxy for *.${before.domain}. Remove its forwarding rule from your proxy.`,
+      ];
     case "domain":
+      if (after?.mode === "external")
+        return [
+          `Your HTTPS proxy now serves previews under ${after.domain}. The certificate files stay where they are.`,
+        ];
       return [
         after === undefined
           ? `Previews under ${before.domain} are off: the edge no longer serves them, and the gateway is not listening. The certificate files stay where they are.`
           : `Previews under ${before.domain} move to the tailnet: the edge no longer serves them, and the certificate files stay where they are.`,
       ];
     case "tailnet":
-      return after?.mode !== "domain"
+      return after === undefined || after.mode === "tailnet"
         ? []
         : [
             `Previews on the tailnet move to ${after.domain}: tailscale serve on this machine no longer has a gateway for them.`,
@@ -460,7 +488,7 @@ export const checkPreview = async (
       `${PREVIEW_PUBLISHED} is already in use on this machine, so the preview gateway cannot be published there and Mend would not start. Free it, then run mend server setup again.`,
     );
   }
-  if (preview.mode === "tailnet" || certificate === null) return { pem: undefined, lines: left };
+  if (preview.mode !== "domain" || certificate === null) return { pem: undefined, lines: left };
   const { pem, until, days } = certificate;
   const line =
     days <= 0
@@ -473,6 +501,8 @@ export const checkPreview = async (
 
 const servedAt = (preview: ServerPreview): string => {
   switch (preview.mode) {
+    case "external":
+      return `configure your HTTPS proxy to forward *.${preview.domain} to http://${PREVIEW_PUBLISHED} with the original Host header. Keep ticket queries out of proxy logs`;
     case "domain":
       return "the edge serves each preview at https://<label>.<domain>";
     case "tailnet":
@@ -597,11 +627,23 @@ export const previewDomainLine = async (
   runtime: ServerSetupRuntime,
   config: ServerConfig,
 ): Promise<string | null> => {
-  const edgeHost = config.edgeHost;
-  const domain = config.preview?.mode === "domain" ? config.preview.domain : undefined;
-  if (edgeHost === undefined || domain === undefined || runtime.lookupHost === undefined)
-    return null;
+  const { preview, edgeHost } = config;
+  if (preview === undefined || runtime.lookupHost === undefined) return null;
+  if (preview.mode === "tailnet") {
+    const addresses = await runtime.lookupHost(preview.hostname);
+    return addresses?.length
+      ? null
+      : `Observed: ${preview.hostname} does not resolve from this machine. Check MagicDNS and the ${TAILNET_PREVIEW_SERVICE} service before opening previews.`;
+  }
+  const { domain } = preview;
   const probe = `mend-preview-probe.${domain}`;
+  if (preview.mode === "external") {
+    const addresses = await runtime.lookupHost(probe);
+    return addresses?.length
+      ? `Observed: ${probe} resolves to ${addresses.join(", ")} from this machine. Check that your proxy serves *.${domain} over HTTPS.`
+      : `Observed: ${probe} does not resolve from this machine. Point *.${domain} at your HTTPS proxy before opening previews.`;
+  }
+  if (edgeHost === undefined) return null;
   const [names, edge] = await Promise.all([
     runtime.lookupHost(probe),
     runtime.lookupHost(edgeHost),

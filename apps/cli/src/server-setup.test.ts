@@ -4217,6 +4217,29 @@ describe("mend server setup --preview-tailnet (ADR 0017, decision 6)", () => {
     expect(activeDirectory(configDir)).toBe(active);
   });
 
+  it("warns about a missing Tailscale service and replaces it with an existing wildcard proxy", async () => {
+    const { configDir, control, runtime } = await onTailnet("preview-proxy");
+    const noDns = { ...runtime, lookupHost: async () => null };
+    expect(
+      await serverCommand(
+        ["setup", "--url", "https://mend.example.com", "--preview-tailnet"],
+        noDns,
+      ),
+    ).toEqual({ _tag: "ok" });
+    expect(control.lines.join("\n")).toContain(`mend-preview.${TAILNET} does not resolve`);
+    expect(
+      await serverCommand(["setup", "--preview-domain", "previews.example.com"], noDns),
+    ).toEqual({ _tag: "ok" });
+    expect(control.lines.join("\n")).toContain("Point *.previews.example.com at your HTTPS proxy");
+    const env = readEnv(activeFile(configDir, "server.env"));
+    expect(env.get("MEND_PREVIEW_DOMAIN")).toBe("previews.example.com");
+    expect(env.has("MEND_PREVIEW_TAILNET_HOSTNAME")).toBe(false);
+    expect(env.has("MEND_PREVIEW_TAILNET_PORTS")).toBe(false);
+    expect(fs.readFileSync(activeFile(configDir, "compose.preview.yaml"), "utf8")).not.toContain(
+      "MEND_PREVIEW_TAILNET_HOSTNAME",
+    );
+  });
+
   it("takes a tailnet name on a loopback bind only for this machine", async () => {
     const { configDir, runtime } = await onTailnet("tailnet-url");
     const active = activeDirectory(configDir);

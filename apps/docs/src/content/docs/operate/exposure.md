@@ -360,7 +360,22 @@ shares one address window, so item 4 stays open. A team that meets
 ### Previews
 
 Live previews are served on hosts of their own, `https://<label>.<preview domain>`, apart from
-Mend's host, so a page on a preview cannot act as Mend. On the Caddy edge, setup adds their site:
+Mend's host, so a page on a preview cannot act as Mend.
+
+If your private install already uses an HTTPS proxy, point `*.previews.example.net` at that proxy.
+Have it serve the wildcard certificate and forward requests to `http://127.0.0.1:3130` on the Mend
+machine with the original `Host` header. Keep paths, queries and `Referer` out of its access log.
+Save the domain in Mend.
+
+```sh
+mend server setup --url https://mend.example.com --preview-domain previews.example.net
+```
+
+The proxy keeps its keys. Setup replaces any previous tailnet preview address and keeps the domain
+across upgrades. Check the domain and DNS lookup with `mend server status`. Run
+`mend server setup --no-preview-domain` to turn previews off.
+
+If you use Mend's packaged Caddy edge (`--edge`), give setup the wildcard certificate and key.
 
 ```sh
 mend server setup --preview-domain previews.example.net \
@@ -376,8 +391,8 @@ registrable domain of their own if any of those hosts keeps a session in a cooki
 Without a domain, `mend server setup --preview-tailnet` serves previews on a tailnet's `ts.net`
 name.
 
-A wildcard certificate needs the DNS-01 challenge, which the packaged Caddy cannot do, so you supply
-a certificate for `*.previews.example.net` and its key, issued elsewhere. Setup copies both into the
+With the packaged edge, a wildcard certificate needs the DNS-01 challenge, so you supply a
+certificate for `*.previews.example.net` and its key, issued elsewhere. Setup copies both into the
 install on every run, after the edge's own container has loaded them; to serve a renewed
 certificate, replace the files and run `mend server setup --yes`. The preview gateway's port is
 published on `127.0.0.1` only, and the edge logs no path, query or `Referer` for preview hosts: the

@@ -126,18 +126,24 @@ export interface ServerPosture {
 }
 
 /**
- * Live previews (docs/adr/0017), in one of two modes.
+ * Live previews (docs/adr/0017).
  *
  * - `domain`: the edge serves each preview at `https://<label>.<domain>`. A wildcard certificate
  *   needs ACME DNS-01, which the packaged Caddy image cannot do, so the operator supplies one
  *   issued elsewhere.
+ * - `external`: the operator's HTTPS proxy serves the wildcard and holds the key.
  * - `tailnet` (decision 6): `tailscale serve` on this machine serves each preview at
  *   `https://<hostname>:<port>`, one port each from `ports`, under one Tailscale Service. No edge,
  *   no certificate of Mend's own.
  *
  * A config written before the tailnet mode has no `mode` and reads as `domain`.
  */
-export type ServerPreview = DomainPreview | TailnetPreview;
+export type ServerPreview = DomainPreview | ExternalPreview | TailnetPreview;
+
+export interface ExternalPreview {
+  readonly mode: "external";
+  readonly domain: string;
+}
 
 export interface DomainPreview {
   readonly mode: "domain";
@@ -317,6 +323,7 @@ export const previewEnvLines = (posture: ServerPosture): ReadonlyArray<string> =
   const preview = posture.preview;
   if (preview === undefined) return [];
   switch (preview.mode) {
+    case "external":
     case "domain":
       return [
         `MEND_PREVIEW_DOMAIN=${preview.domain}`,
@@ -421,37 +428,44 @@ export const renderPreviewOverlay = (posture: ServerPosture): string | undefined
   const preview = posture.preview;
   if (preview === undefined) return undefined;
   switch (preview.mode) {
+    case "external":
     case "domain":
-      return domainPreviewOverlay();
+      return domainPreviewOverlay(preview.mode);
     case "tailnet":
       return TAILNET_PREVIEW_OVERLAY;
   }
 };
 
-const domainPreviewOverlay = (): string =>
+const domainPreviewOverlay = (mode: "domain" | "external"): string =>
   [
     "# Written by mend server setup --preview-domain: live previews (docs/adr/0017), each at",
-    "# https://<label>.<domain>, served by the edge with setup's copy of the certificate you supplied.",
+    mode === "external"
+      ? "# https://<label>.<domain>, served by your own HTTPS proxy."
+      : "# https://<label>.<domain>, served by the edge with setup's copy of the certificate you supplied.",
     "# The gateway's port is published on this machine's loopback only. mend server setup",
     "# --no-preview-domain removes it.",
     "services:",
     "  mend:",
     "    environment:",
     `      MEND_PREVIEW_PORT: "${PREVIEW_GATEWAY_PORT}"`,
-    "      # Where the edge's container reaches it, on the edge network.",
+    "      # Where Docker's published port reaches it, inside the container.",
     "      MEND_PREVIEW_BIND: 0.0.0.0",
     `      MEND_PREVIEW_DOMAIN: ${required("MEND_PREVIEW_DOMAIN")}`,
     `      MEND_PREVIEW_PUBLISHED: ${required("MEND_PREVIEW_PUBLISHED")}`,
     "    ports:",
     `      - "127.0.0.1:${PREVIEW_GATEWAY_PORT}:${PREVIEW_GATEWAY_PORT}"`,
-    "  edge:",
-    "    environment:",
-    `      MEND_PREVIEW_DOMAIN: ${required("MEND_PREVIEW_DOMAIN")}`,
-    `    group_add: ["${storeFileGroup()}"]`,
-    "    volumes:",
-    `      - ./${PREVIEW_CADDYFILE_NAME}:${PREVIEW_CADDY_SITE}:ro`,
-    `      - ./${PREVIEW_CERTIFICATE_COPY_NAME}:${PREVIEW_CERTIFICATE_TARGET}:ro`,
-    `      - ./${PREVIEW_KEY_COPY_NAME}:${PREVIEW_KEY_TARGET}:ro`,
+    ...(mode === "external"
+      ? []
+      : [
+          "  edge:",
+          "    environment:",
+          `      MEND_PREVIEW_DOMAIN: ${required("MEND_PREVIEW_DOMAIN")}`,
+          `    group_add: ["${storeFileGroup()}"]`,
+          "    volumes:",
+          `      - ./${PREVIEW_CADDYFILE_NAME}:${PREVIEW_CADDY_SITE}:ro`,
+          `      - ./${PREVIEW_CERTIFICATE_COPY_NAME}:${PREVIEW_CERTIFICATE_TARGET}:ro`,
+          `      - ./${PREVIEW_KEY_COPY_NAME}:${PREVIEW_KEY_TARGET}:ro`,
+        ]),
     "",
   ].join("\n");
 
@@ -601,6 +615,10 @@ const t3GatewayDeclaredLines = (posture: ServerPosture): ReadonlyArray<string> =
 const previewDeclaredLines = (preview: ServerPreview | undefined): ReadonlyArray<string> => {
   if (preview === undefined) return [];
   switch (preview.mode) {
+    case "external":
+      return [
+        `previews · https://<label>.${preview.domain} · external HTTPS proxy · gateway published only on ${PREVIEW_PUBLISHED}`,
+      ];
     case "domain":
       return [
         `previews · https://<label>.${preview.domain} · served by the edge with setup's copy of ${preview.certificate} · the gateway's port published on ${PREVIEW_PUBLISHED} only`,

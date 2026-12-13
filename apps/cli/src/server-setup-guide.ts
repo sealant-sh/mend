@@ -128,6 +128,8 @@ const samePreview = (
 ): boolean => {
   if (left === undefined || right === undefined) return left === right;
   switch (left.mode) {
+    case "external":
+      return right.mode === "external" && left.domain === right.domain;
     case "domain":
       return (
         right.mode === "domain" &&
@@ -203,7 +205,9 @@ const previewFlagsFor = (
     case undefined:
       return before === undefined
         ? []
-        : [before.mode === "domain" ? "--no-preview-domain" : "--no-preview-tailnet"];
+        : [before.mode === "tailnet" ? "--no-preview-tailnet" : "--no-preview-domain"];
+    case "external":
+      return samePreview(before, after) ? [] : ["--preview-domain", after.domain];
     case "domain": {
       const was = before?.mode === "domain" ? before : undefined;
       return [
@@ -435,6 +439,8 @@ const previewsOf = (settings: SetupSettings): string => {
   switch (preview?.mode) {
     case undefined:
       return "off";
+    case "external":
+      return `on, at https://<label>.${preview.domain} through your HTTPS proxy`;
     case "domain":
       return `on, at https://<label>.${preview.domain} through the edge, with ${preview.certificate}`;
     case "tailnet":
@@ -1605,6 +1611,7 @@ const DECLARATIONS: ReadonlyArray<{
       switch (preview?.mode) {
         case undefined:
           return "";
+        case "external":
         case "domain":
           return `*.${preview.domain} resolves to this machine's edge, https://<label>.${preview.domain} answers over the certificate you supplied and it chains to a public root, and ${PREVIEW_PUBLISHED} answers nothing from another machine`;
         case "tailnet":
@@ -2110,7 +2117,7 @@ const askPreviews = async (asked: Asked, settings: SetupSettings): Promise<Setup
   }
   const kept = await yesNo(
     asked.io,
-    `Keep live previews at ${preview.mode === "domain" ? `https://<label>.${preview.domain}` : `https://${preview.hostname}:<port>`}?`,
+    `Keep live previews at ${preview.mode !== "tailnet" ? `https://<label>.${preview.domain}` : `https://${preview.hostname}:<port>`}?`,
     true,
   );
   return kept

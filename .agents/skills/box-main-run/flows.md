@@ -1097,10 +1097,10 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   removes the bar and returns to the stopped empty state; a worktree with no saved capture refuses
   inline under the button and leaves no server preview running. Not seen on a check VM copy: the app
   served in the preview, and a second shared-project member opening it without workspace lending. A
-  copy has no preview domain or tailnet (`mend server setup --preview-domain` needs the edge, an
-  https Mend URL and a wildcard certificate), so nothing opens in a browser and the member has
-  nothing to open (SLNT-1645). A local stack with a preview domain shows both. Judge the flow on the
-  rest; their absence is not a failure.
+  copy has no preview domain or tailnet (a preview domain needs a wildcard HTTPS proxy, either the
+  packaged edge or an existing proxy on a private install), so nothing opens in a browser and the
+  member has nothing to open (SLNT-1645). A local stack with a preview domain shows both. Judge the
+  flow on the rest; their absence is not a failure.
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/workspace/views/preview-view.tsx`,

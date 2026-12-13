@@ -1356,7 +1356,7 @@ const parseSetupOptions = (args: ReadonlyArray<string>): SetupOptions => {
     );
   }
   const offModes = [
-    ...(values.has("--no-preview-domain") ? (["domain"] as const) : []),
+    ...(values.has("--no-preview-domain") ? (["domain", "external"] as const) : []),
     ...(values.has("--no-preview-tailnet") ? (["tailnet"] as const) : []),
   ];
   const preview: PreviewRequest = previewTailnet
@@ -2305,8 +2305,18 @@ const parsePreviewField = (raw: unknown): ServerPreview => {
   if (fields === null) throw setupError("Server config is corrupt: preview must be an object.");
   const mode = fields.get("mode");
   if (mode === "tailnet") return parseTailnetPreview(fields);
+  if (mode === "external") {
+    const domain = requiredString(fields, "domain");
+    if (parseEdgeHost(domain) !== domain)
+      throw setupError(
+        "Server config is corrupt: the external preview domain must be a lowercase DNS name.",
+      );
+    return { mode, domain };
+  }
   if (mode !== undefined && mode !== "domain")
-    throw setupError("Server config is corrupt: preview's mode must be domain or tailnet.");
+    throw setupError(
+      "Server config is corrupt: preview's mode must be domain, external or tailnet.",
+    );
   return parseDomainPreview(fields);
 };
 
@@ -3526,7 +3536,7 @@ export const readServerInstallationFacts = async (
 
 /**
  * The preview files a generation holds for its config: the domain mode's overlay, edge site and
- * certificate copies; the tailnet mode's overlay alone; nothing when previews are off.
+ * certificate copies; only an overlay for an external proxy or Tailscale; nothing when previews are off.
  */
 const previewFilesMatch = (
   preview: ServerPreview | undefined,
@@ -3541,9 +3551,12 @@ const previewFilesMatch = (
         files.preview?.includes(PREVIEW_CADDY_SITE) === true &&
         edgeFiles.every((file) => file !== undefined)
       );
+    case "external":
     case "tailnet":
       return (
-        files.preview?.includes("MEND_PREVIEW_TAILNET_HOSTNAME") === true &&
+        files.preview?.includes(
+          preview.mode === "external" ? "MEND_PREVIEW_DOMAIN" : "MEND_PREVIEW_TAILNET_HOSTNAME",
+        ) === true &&
         !files.preview.includes(PREVIEW_CADDY_SITE) &&
         edgeFiles.every((file) => file === undefined)
       );
@@ -3568,6 +3581,7 @@ const renderPreviewFiles = (
             previewCertificate: pem.certificate,
             previewKey: pem.key,
           };
+    case "external":
     case "tailnet":
       return preview === undefined ? {} : { preview };
   }
@@ -6640,6 +6654,8 @@ const serverStatus = async (
   runtime.writeLine(`Active generation: ${installation.directory}`);
   // What this install declares, from its own config: facts about the generation, whatever runs.
   for (const line of declaredPostureLines(config)) runtime.writeLine(line);
+  const resolves = await previewDomainLine(runtime, config);
+  if (resolves !== null) runtime.writeLine(resolves);
   runtime.writeLine(workspaceImagesLine(config.workspaceImages));
   runtime.writeLine(workspaceMemoryLine(config.workspaceMemory));
   runtime.writeLine(telemetryLine(config.telemetry));

@@ -20,7 +20,10 @@ same way, and an old-style preview moves to the `next` channel once with `--from
   privately, the published ports stay local, and restarts and repeat setup retain both identities.
   With `--no-t3-gateway` only Mend remains. With `--no-tailscale` neither proxy runs. Keep sign-in
   links and device keys out of evidence.
-- `server-edge` adds a Caddy TLS edge with `--edge <host>`, and removes it with `--no-edge`.
+- `server-edge` adds a Caddy TLS edge with `--edge <host>`, and removes it with `--no-edge`. On a
+  private install with an existing HTTPS proxy, set `--url https://mend.example.com` and
+  `--preview-domain previews.example.com` without the edge. Check that status shows the wildcard and
+  loopback port 3130, setup and upgrade retain them, and `--no-preview-domain` removes them.
 - `server-posture` declares `--exposure` and `--tenancy` and keeps them across reruns and upgrades.
 - `server-offline` installs from `--assets-dir` and preloaded images with `--offline`.
 - `server-workspace-images` sets how many workspace images the bundled worker keeps
