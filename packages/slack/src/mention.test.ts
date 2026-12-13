@@ -82,7 +82,7 @@ describe("parsing a mention", () => {
       {
         option: "effort",
         value: "extreme",
-        reason: "not one of low, medium, high, xhigh, max, ultra",
+        reason: "not one of low, medium, high, xhigh, max, ultra, persistent",
       },
       { option: "harness", value: "vim", reason: "not one of claude, codex" },
       { option: "branch", value: "", reason: "no value" },
