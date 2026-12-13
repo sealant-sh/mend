@@ -130,7 +130,7 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
    worktree `main-run-land-<sha8>` stays in lane A's saved data, in the ledger's `worktrees`, until
    a later wind-down removes it.
 2. `doctor.checklist`, `cli.version`, `exposure.read`, `operator.read`, `organization.read-invite`,
-   `provider-accounts.read`, `models.list-picker`
+   `provider-accounts.read`, `provider-accounts.other-agent-logins`, `models.list-picker`
 3. `start-session.boat-turn`, `review-change.web-review`, `now-and-sessions.web-now`,
    `attach-resume.boat-stop-resume`, `send-review-back.deliver`, `start-session.go-back`, then
    `attach-resume.message-resumes` last: it stops boat-stop-resume's session first (deliver's review
