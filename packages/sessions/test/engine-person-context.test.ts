@@ -418,7 +418,8 @@ describe("per-person harness homes (docs/adr/0016)", () => {
         expect(run.joinPersonHomes + run.joinRepairs).toBe(0);
         expect(state.worktrees.get(run.worktreeId)?.layout).toBe("person");
         expect([...state.launches.values()].every((launch) => launch.confirmed)).toBe(true);
-        expect(calls).toEqual([]);
+        // One read of the subscription receipts per new executor, none on the same-person join.
+        expect(calls).toEqual(["list", "list"]);
       }),
   );
 
@@ -470,8 +471,8 @@ describe("per-person harness homes (docs/adr/0016)", () => {
         });
         const aliceHome = `/home/${LAUNCHER}`;
         const mariaHome = `/home/${JOINER}`;
-        // The cold launch wrote Alice's logins at create (`credentialsHome`): no sealant call of its own.
-        expect(calls.slice(0, marks["cold"])).toEqual([]);
+        // The cold launch reads the receipts for the logins already written at create.
+        expect(calls.slice(0, marks["cold"])).toEqual(["list"]);
         expect(run.homes[0]).toBe(`${aliceHome} 40001:40000`);
         // The join adds exactly one sealant call: Maria's own logins, into Maria's own home.
         expect(calls.slice(marks["cold"], marks["joined"])).toEqual([`post:${MARIA}:${mariaHome}`]);
@@ -596,7 +597,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
     expect(tokenEvents.filter((event) => event.startsWith("revokePerson:"))).toEqual([
       expect.stringContaining(`:${MARIA}`),
     ]);
-    expect(calls).toEqual([`post:${MARIA}:/home/${JOINER}`]);
+    expect(calls).toEqual(["list", `post:${MARIA}:/home/${JOINER}`]);
   });
 
   it("refuses a fresh worktree's first claude launch the way it refuses a join when the launcher has not connected Claude", async () => {
