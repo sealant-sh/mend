@@ -485,3 +485,52 @@ test("undriven.mjs names each flow of the lane's groups with no result.txt, not 
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+// Every flow in flows.md has a lane, or a line saying a check VM copy cannot run it. A PR that adds
+// a flow and no place for it fails here, with what to add (SLNT-1718: four flows went a night with
+// no lane, the last two on 13 Dec).
+test("every flow in flows.md is in a Run order group or has a Not on the box line", () => {
+  const run = spawnSync(process.execPath, [join(skill, "undriven.mjs"), "--groupless"], {
+    encoding: "utf8",
+  });
+  assert.equal(run.status, 0, `\n${run.stdout}${run.stderr}`);
+  assert.equal(run.stdout, "groupless · none\n");
+});
+
+test("undriven.mjs --groupless names a flow in no group, and passes * entries and off-box flows", () => {
+  const dir = mkdtempSync(join(tmpdir(), "box-main-run-groupless-"));
+  try {
+    const flows = join(dir, "flows.md");
+    writeFileSync(
+      flows,
+      [
+        "# Flows",
+        "## Run order",
+        "1. `a.one`, and every `b.new-web-*` flow",
+        "## The core loop",
+        "### a.one",
+        "- **Do:** x",
+        "### b.new-web-page",
+        "- **Do:** x",
+        "### c.homeless",
+        "- **Do:** x",
+        "### d.away",
+        "- **Not on the box:** a reason",
+        "",
+      ].join("\n"),
+    );
+    const run = spawnSync(process.execPath, [join(skill, "undriven.mjs"), "--groupless"], {
+      encoding: "utf8",
+      env: { ...process.env, MAIN_RUN_FLOWS: flows },
+    });
+    assert.equal(run.status, 1);
+    assert.match(
+      run.stdout,
+      /^groupless · c\.homeless · no lane runs it: name it in a group of flows\.md's "Run order"/m,
+    );
+    assert.doesNotMatch(run.stdout, /a\.one|b\.new-web-page|d\.away/);
+    assert.match(run.stdout, /^groupless · 1$/m);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
