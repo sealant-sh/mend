@@ -1750,6 +1750,7 @@ describe.skipIf(postgres.skip)("0109 opencode models", () => {
             ('opencode', 'anthropic/claude-opus-5', 'Opus 5 · API key', true, NULL, 0),
             ('opencode', 'openai/gpt-5.5', 'Their label', false, NULL, 9)`;
         yield* migrations["0109_opencode_models"];
+        yield* migrations["0251_workspace_models"];
         return yield* opencodeRows;
       }),
     );
@@ -1765,6 +1766,7 @@ describe.skipIf(postgres.skip)("0109 opencode models", () => {
         const sql = yield* SqlClient.SqlClient;
         yield* sql`DELETE FROM harness_models WHERE harness = 'opencode'`;
         yield* migrations["0109_opencode_models"];
+        yield* migrations["0251_workspace_models"];
         return yield* opencodeRows;
       }),
     );
@@ -3068,5 +3070,34 @@ describe.skipIf(postgres.skip)("0210 organization switching", () => {
     });
     expect(outcomes.pinsLeft).toEqual([]);
     expect(outcomes.kept).toHaveLength(1);
+  });
+});
+
+describe.skipIf(postgres.skip)("0251 workspace models", () => {
+  beforeAll(emptyScratch);
+  it("moves the stock default once and preserves operator choices on another upgrade", async () => {
+    const result = await withScratch(
+      Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        yield* upTo("0250_import_thread_state");
+        const defaults = sql<{
+          readonly id: string;
+        }>`SELECT id FROM harness_models WHERE harness='codex' AND is_default`;
+        yield* migrations["0251_workspace_models"];
+        const stock = yield* defaults;
+        yield* sql`UPDATE harness_models SET is_default=false WHERE harness='codex'`;
+        yield* sql`UPDATE harness_models SET is_default=true WHERE harness='codex' AND id='gpt-6-sol'`;
+        yield* sql`UPDATE harness_models SET label='Custom' WHERE id='gpt-6.2-sol'`;
+        yield* migrations["0251_workspace_models"];
+        const changed = yield* defaults;
+        const custom = yield* sql<{
+          readonly label: string;
+        }>`SELECT label FROM harness_models WHERE id='gpt-6.2-sol'`;
+        return { stock, changed, custom };
+      }),
+    );
+    expect(result.stock.map((row) => row.id)).toEqual(["gpt-6.3-astra"]);
+    expect(result.changed.map((row) => row.id)).toEqual(["gpt-6-sol"]);
+    expect(result.custom.map((row) => row.label)).toEqual(["Custom"]);
   });
 });

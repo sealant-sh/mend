@@ -6189,4 +6189,33 @@ export const migrations = {
     const sql = yield* SqlClient.SqlClient;
     yield* sql`ALTER TABLE session_imported_conversations ADD COLUMN IF NOT EXISTS thread_state jsonb`;
   }),
+  // New entries precede the previous seed without renumbering an operator's rows. Move only
+  // the old stock Codex default. Existing sessions keep their own model and effort.
+  "0251_workspace_models": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`INSERT INTO harness_models (harness, id, label, efforts, position) VALUES
+      ('codex', 'gpt-6.3-astra', 'GPT-6.3 Astra', '["low","medium","high","xhigh","max","ultra","persistent"]'::jsonb, -4),
+      ('codex', 'gpt-6.2-sol', 'GPT-6.2 Sol', NULL, -3),
+      ('codex', 'gpt-6.2-astra', 'GPT-6.2 Astra', NULL, -2),
+      ('codex', 'gpt-6.1-terra', 'GPT-6.1 Terra', NULL, -1),
+      ('opencode', 'openai/gpt-6.3-astra', 'GPT-6.3 Astra', NULL, -4),
+      ('opencode', 'openai/gpt-6.2-sol', 'GPT-6.2 Sol', NULL, -3),
+      ('opencode', 'openai/gpt-6.2-astra', 'GPT-6.2 Astra', NULL, -2),
+      ('opencode', 'openai/gpt-6.1-terra', 'GPT-6.1 Terra', NULL, -1),
+      ('antigravity', 'gemini-4-carbon', 'Gemini 4 Carbon', '["low","medium","high"]'::jsonb, 1),
+      ('antigravity', 'gemini-pro-orchestrator', 'Orchestrator (Carbon)', NULL, 3),
+      ('antigravity', 'gemini-pro-orchestrator-argon', 'Orchestrator (Argon)', NULL, 4)
+      ON CONFLICT (harness, id) DO NOTHING`;
+    // Antigravity changed this ID. Avoid two identical labels while keeping customized rows.
+    yield* sql`DELETE FROM harness_models WHERE harness='antigravity'
+      AND id='gemini-pro-orchestrator-g1-pro' AND NOT is_default
+      AND label='Orchestrator (Argon)' AND position=4 AND efforts IS NULL`;
+    const old = yield* sql`UPDATE harness_models SET is_default = false
+      WHERE harness = 'codex' AND id = 'gpt-6.1-sol' AND is_default
+      AND label = 'GPT-6.1 Sol' AND position = 0 AND efforts IS NULL RETURNING id`;
+    if (old.length > 0) {
+      yield* sql`UPDATE harness_models SET is_default = true
+        WHERE harness = 'codex' AND id = 'gpt-6.3-astra'`;
+    }
+  }),
 };

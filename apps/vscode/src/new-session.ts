@@ -261,8 +261,7 @@ const modelWords = (facts: FlowFacts, options: SessionOptions): string =>
     : catalogModelLabel(catalogOf(facts.catalogs, options.harness), options.model);
 
 /**
- * Remembered options against the catalog just read: a model it no longer lists, and an effort the
- * model no longer takes, are dropped, and `dropped` says which.
+ * Keep the saved ID even if the catalog changed. Drop only incompatible thinking levels.
  */
 export const reconcileOptions = (
   options: SessionOptions,
@@ -270,21 +269,12 @@ export const reconcileOptions = (
 ): { readonly options: SessionOptions; readonly dropped: string | null } => {
   if (options.harness === SHELL) return { options, dropped: null };
   const catalog = catalogOf(catalogs, options.harness);
-  const model =
-    options.model !== null && !catalog.models.some((entry) => entry.id === options.model)
-      ? null
-      : options.model;
-  const effort =
-    options.effort !== null && !catalogEfforts(catalog, model).includes(options.effort)
-      ? null
-      : options.effort;
-  const dropped = [
-    ...(model === options.model ? [] : [`the server no longer lists ${options.model}`]),
-    ...(effort === options.effort ? [] : [`${options.effort} thinking isn't offered`]),
-  ];
-  return dropped.length === 0
-    ? { options, dropped: null }
-    : { options: { ...options, model, effort }, dropped: dropped.join(" · ") };
+  if (options.effort === null || catalogEfforts(catalog, options.model).includes(options.effort))
+    return { options, dropped: null };
+  return {
+    options: { ...options, effort: null },
+    dropped: `${options.effort} thinking isn't offered`,
+  };
 };
 
 /**
@@ -920,7 +910,15 @@ export const render = (state: FlowState, facts: FlowFacts): QuickInputView => {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const EFFORTS: ReadonlyArray<Effort> = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const EFFORTS: ReadonlyArray<Effort> = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+];
 
 const isBaseChoice = (value: unknown): value is BaseChoice =>
   isRecord(value) &&

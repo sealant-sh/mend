@@ -39,8 +39,8 @@ describe("the new-session model rows", () => {
     const rows = modelPickRows(seeded("codex"), "codex");
     expect(rows[0]?.model).toBeNull();
     expect(rows[0]?.label).toBe("default model");
-    expect(rows[1]?.model).toBe("gpt-6.1-sol");
-    expect(rows[1]?.description).toBe("gpt-6.1-sol · the catalog's default");
+    expect(rows[1]?.model).toBe("gpt-6.3-astra");
+    expect(rows[1]?.description).toBe("gpt-6.3-astra · the catalog's default");
     expect(rows.filter((row) => row.model === null)).toHaveLength(1);
   });
 

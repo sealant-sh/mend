@@ -45,7 +45,11 @@ export const harnessCatalogFields = <M extends HarnessModelCatalogView["models"]
     models.find((model) => model.isDefault)?.id ??
     (HARNESSES_CHOOSING_THEIR_OWN_MODEL.has(harness) ? null : models[0]?.id) ??
     null,
-  efforts: HARNESS_EFFORTS[harness] ?? EFFORT_LEVELS,
+  // Only an explicit model row can grant Persistent, including when restoring an unknown ID.
+  efforts:
+    harness === "codex"
+      ? EFFORT_LEVELS.filter((level) => level !== "persistent")
+      : (HARNESS_EFFORTS[harness] ?? EFFORT_LEVELS),
   fastCapable: FAST_CAPABLE_HARNESSES.has(harness),
 });
 
@@ -132,7 +136,7 @@ export interface ModelPickerChoice {
  * once here; each client only draws it (docs/models-audit.md, decision 7).
  */
 export interface ModelPicker {
-  /** The effective model: the sticky choice when the catalog still lists it, else the default. */
+  /** An explicit ID survives a catalog refresh. Only an absent choice takes the default. */
   readonly model: string | null;
   /** The effective effort: the sticky choice when the model takes it, else the highest it does. */
   readonly effort: EffortLevel | null;
@@ -153,8 +157,11 @@ export const modelPicker = (
   catalog: HarnessModelCatalogView,
   choice: ModelPickerChoice,
 ): ModelPicker => {
-  const listed = choice.model !== null && catalog.models.some((entry) => entry.id === choice.model);
-  const model = listed ? choice.model : catalog.defaultModel;
+  const model = trimmed(choice.model) ?? catalog.defaultModel;
+  const rows = [...catalog.models];
+  if (model !== null && !rows.some((entry) => entry.id === model)) {
+    rows.push({ id: model, label: model, isDefault: false, efforts: null });
+  }
   const effort = clampEffort(catalog, model, choice.effort);
   return {
     model,
@@ -165,7 +172,7 @@ export const modelPicker = (
         : catalog.models.length > 0
           ? "default"
           : "model",
-    models: catalog.models.map((entry) => ({
+    models: rows.map((entry) => ({
       id: entry.id,
       label: entry.label,
       // The one a launch runs when none is named: the flagged row, else the first (`defaultModel`).
@@ -180,7 +187,7 @@ export const modelPicker = (
         selected: effort === level,
       })),
     ],
-    hasModels: catalog.models.length > 0,
+    hasModels: rows.length > 0,
     fastCapable: catalog.fastCapable,
   };
 };

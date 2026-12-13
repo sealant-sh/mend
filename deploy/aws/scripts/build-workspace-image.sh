@@ -76,6 +76,6 @@ for name in ("Dockerfile", "Dockerfile.docker"):
     old = 'npm install -g pnpm@10'
     if source.count(old) != 1:
         raise SystemExit(f'Platform recipe changed: expected package installation line missing in {name}')
-    path.write_text(source.replace(old, 'npm install -g pnpm@10.32.1 @openai/codex@0.154.0 @anthropic-ai/claude-code@2.1.273'))
+    path.write_text(source.replace(old, 'npm install -g pnpm@10.32.1 @openai/codex@0.177.4 @anthropic-ai/claude-code@2.1.346'))
 PY
 bash "$CONTEXT/build-image.sh" "$@"

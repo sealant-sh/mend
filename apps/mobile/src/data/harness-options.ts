@@ -12,8 +12,8 @@ import { useSyncExternalStore } from "react";
 export type { EffortLevel };
 
 /**
- * `model` null means nothing chosen yet: the picker preselects the server's default, and reads a
- * saved id the catalog no longer lists the same way. `effort` null is the harness's own default.
+ * `model` null means nothing chosen yet: the picker preselects the server's default, and keeps a
+ * saved id even when the catalog no longer lists it. `effort` null is the harness's own default.
  */
 export interface LaunchOptions {
   readonly model: string | null;

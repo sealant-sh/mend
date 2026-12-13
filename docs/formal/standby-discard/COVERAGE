@@ -572,7 +572,10 @@
 # add in socket-closures.ts. The clone runs in an existing workspace. The model's claim,
 # retirement, drain, discard and process transitions still apply. The full tlx run at 1bbe5e7959
 # gave every expected result, including 129,386,795 states for code in 155 seconds.
-sync 1bbe5e7959fdb8ed1426d893696d89afe3a01fe4
+# 3ab9a26745 replaces the hand-over's local effort union with the shared EffortLevel type.
+# Both hunks are type-only. No claim, process, retirement or discard action changed.
+# The full tlx run at 3ab9a26745 gave every expected result (code 129,386,795 states in 182 s).
+sync 3ab9a26745c1c3e86aca44d78ece1d5d4349c0f6
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

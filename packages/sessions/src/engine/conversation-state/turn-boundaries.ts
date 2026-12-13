@@ -48,6 +48,7 @@ import {
   turnSelectionOf,
   type TurnSelection,
   type BoundaryUnavailableReason,
+  type EffortLevel,
 } from "@mend/domain/workbench";
 import { type NetworkConfig } from "@mend/network";
 import { type PersonLayoutPlatform, type SealantPlatformServices } from "@mend/sealant";
@@ -106,7 +107,7 @@ export interface TurnBoundariesShape {
     selected:
       | {
           readonly model: string | null;
-          readonly effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+          readonly effort: EffortLevel | null;
           readonly harness: "codex" | "claude" | "antigravity";
           readonly interactionMode: "default" | "plan";
           readonly permissionMode?: "bypass" | "ask";
@@ -116,7 +117,7 @@ export interface TurnBoundariesShape {
   ) => Effect.Effect<
     | {
         readonly model: string | null;
-        readonly effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+        readonly effort: EffortLevel | null;
         readonly harness: "codex" | "claude" | "antigravity";
         readonly interactionMode: "default" | "plan";
         readonly permissionMode?: "bypass" | "ask";

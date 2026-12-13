@@ -21,6 +21,7 @@ export const MEND_EFFORTS: ReadonlySet<string> = new Set([
   "xhigh",
   "max",
   "ultra",
+  "persistent",
 ]);
 
 /** What the thread runs with, or will on its next new turn. */
