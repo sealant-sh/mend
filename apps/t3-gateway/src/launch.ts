@@ -104,12 +104,13 @@ export const planLaunch = (input: OrchestrationV2ThreadLaunchInput): LaunchPlan 
   const selections = input.modelSelection.options ?? [];
   const effort = selections.find((option) => option.id === provider.effortOptionId)?.value;
   const speed = speedOfOptions(selections);
-  if (speed === null) return refusedPlan("Mend supports Standard and Fast service tiers.");
-  if (speed === "fast" && provider.harness !== "codex")
+  if (speed === null)
+    return refusedPlan("Mend supports Standard, Fast and Ultrafast service tiers.");
+  if (speed !== "standard" && provider.harness !== "codex")
     return refusedPlan("Fast is available for Codex turns only.");
   const model = input.modelSelection.model;
   const options: ThreadLaunchOptions = {
-    ...(speed === "fast" ? { speed } : {}),
+    ...(speed !== "standard" ? { speed } : {}),
     // The harness's own choice names no model: Mend then sends none, and the harness decides.
     ...(isHarnessOwnModel(provider.harness, model) ? {} : { model }),
     ...(typeof effort === "string" && MEND_EFFORTS.has(effort) ? { effort } : {}),

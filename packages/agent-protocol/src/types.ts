@@ -1,5 +1,10 @@
 import type { EndpointUrl } from "@mend/domain/endpoint-url";
-import type { McpAppModelContext, NativeTurnCutoff, TurnSelection } from "@mend/domain/workbench";
+import type {
+  HarnessModel,
+  McpAppModelContext,
+  NativeTurnCutoff,
+  TurnSelection,
+} from "@mend/domain/workbench";
 import type { AgentApprovalDecision, AgentEvent, AgentInputAnswers } from "@mend/domain/workbench";
 import { type Effect, Schema, type Scope, type Stream } from "effect";
 
@@ -272,6 +277,8 @@ export interface AgentQuiescence {
 
 /** One live provider conversation over a byte transport. */
 export interface AgentSession {
+  /** The models this signed-in instance reports, without sending a prompt. */
+  readonly models?: Effect.Effect<ReadonlyArray<HarnessModel>, AgentProtocolError>;
   /** Absent for providers without MCP-app callbacks (including Claude at T3 v0.1.2). */
   readonly mcpApps?: AgentMcpApps;
   /** `AgentProtocolError`: the harness answered and refused the turn. */

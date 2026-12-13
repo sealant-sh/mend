@@ -13,6 +13,7 @@ import { AuthMiddleware } from "./common.ts";
 export const harnessModelsGroup = HttpApiGroup.make("harnessModels")
   .add(
     HttpApiEndpoint.get("list", "/harnesses/models", {
+      query: { refresh: Schema.optionalKey(Schema.Literal("true")) },
       success: Schema.Array(HarnessModelCatalog),
     }),
   )

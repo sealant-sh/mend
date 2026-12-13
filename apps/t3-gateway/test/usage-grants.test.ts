@@ -53,10 +53,7 @@ describe("usage grants", () => {
             .map((table) => table["name"]),
           ["next_speeds", "thread_pull_requests"],
         );
-        const row = before.prepare("PRAGMA user_version").get();
-        const version = row?.["user_version"];
-        if (typeof version !== "number") throw new Error("Missing schema version");
-        before.exec(`DROP TABLE person_settings; PRAGMA user_version = ${version - 3}`);
+        before.exec("DROP TABLE person_settings; PRAGMA user_version = 24");
         before.close();
         yield* Effect.scoped(
           Effect.gen(function* () {

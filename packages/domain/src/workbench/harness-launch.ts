@@ -53,7 +53,7 @@ const effortFor = (harness: string, effort: EffortLevel | undefined): EffortLeve
  * launch-time flag for fast mode (it is the in-session `/fast` toggle), so
  * only harnesses in FAST_CAPABLE_HARNESSES surface the control.
  */
-export const SPEED_MODES = ["standard", "fast"] as const;
+export const SPEED_MODES = ["standard", "fast", "ultrafast"] as const;
 export type SpeedMode = (typeof SPEED_MODES)[number];
 
 /** Harnesses whose composed argv can request priority processing. */
@@ -509,6 +509,7 @@ export const composeLaunchArgv = (harness: string, start: LaunchStart): Readonly
       // Priority processing; codex warns and omits the tier when the model
       // doesn't advertise it, so this degrades harmlessly.
       if (start.speed === "fast") argv.push("-c", "service_tier=priority");
+      if (start.speed === "ultrafast") argv.push("-c", "service_tier=ultrafast");
       if (start.permissionMode === "ask") argv.push(...permissionArgs("codex", "ask").flags);
       if (prompt !== null) argv.push(prompt);
       return argv;

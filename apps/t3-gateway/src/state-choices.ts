@@ -1,3 +1,4 @@
+import type { SpeedMode } from "@mend/domain/workbench";
 import { ProjectScript } from "@mend/t3-contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -60,7 +61,7 @@ export interface GatewayChoiceStateShape {
   /** Each person's service tier for the next new turn, independent of queued turns. */
   readonly listNextSpeeds: (
     mendUserId: string,
-  ) => Effect.Effect<ReadonlyMap<string, "standard" | "fast">, GatewayStateError>;
+  ) => Effect.Effect<ReadonlyMap<string, SpeedMode>, GatewayStateError>;
   /** A person's model favorites, hidden models and model order; unset until a client sets them. */
   readonly modelPreferences: (
     mendUserId: string,
@@ -204,7 +205,7 @@ export const makeGatewayChoiceState: Effect.Effect<
     ).pipe(
       Effect.flatMap(decoded("listNextSpeeds", decodeSpeedRows)),
       Effect.map(
-        (rows): ReadonlyMap<string, "standard" | "fast"> =>
+        (rows): ReadonlyMap<string, SpeedMode> =>
           new Map(rows.map((row) => [row.mend_session_id, row.speed] as const)),
       ),
     );

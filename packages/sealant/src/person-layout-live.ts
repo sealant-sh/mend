@@ -144,7 +144,14 @@ export const placedLoginsOf = (
       held.length === 1
         ? held[0]
         : held.find((one) => one.accountId === chosen(ACCOUNT_PROVIDER_OF[provider]));
-    if (receipt !== undefined) placed[provider] = receipt.login;
+    if (receipt !== undefined) {
+      // Only a subscription's own native model list is authoritative. A key can point elsewhere.
+      placed[provider] =
+        receipt.login.kind === "subscription" &&
+        (provider === "codex" || provider === "antigravity")
+          ? { ...receipt.login, connectedAccountId: receipt.accountId }
+          : receipt.login;
+    }
   }
   return placed;
 };

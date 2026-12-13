@@ -337,6 +337,7 @@ import { NodeRevocationScheduleLayer } from "./node-revocation-schedule.ts";
 import { NodeRevoker } from "./node-revocation.ts";
 import { OwnerLanding } from "./owner-landing.ts";
 import { PageViewTokens } from "./page-view-tokens.ts";
+import { PersonalModels } from "./personal-models.ts";
 import { PreviewSetupConfig, type PreviewConfigRefused } from "./preview-config.ts";
 import type { PreviewListenFailed } from "./preview-gateway.ts";
 import { PreviewIdentity } from "./preview-identity.ts";
@@ -1200,6 +1201,7 @@ const overPlatform = <A, E, R>(upper: Layer.Layer<A, E, R>) =>
     Layer.provide(SealantPlatformByWorkspaceCreatorLayer),
     Layer.provide(WorkspaceCaller.layer),
     Layer.provide(WorkspaceRuntimesReport.layer),
+    Layer.provide(PersonalModels),
     Layer.provide(SealantClientsLayer),
     Layer.provide(Layer.merge(DataLayer, HostLayer)),
     Layer.provide(RepositoriesLayer),

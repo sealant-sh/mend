@@ -3,7 +3,13 @@ import { chmod, mkdir, open } from "node:fs/promises";
 import { dirname } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 
-import { HistoryPosition, InteractionMode, TurnSelection } from "@mend/domain/workbench";
+import type { SpeedMode } from "@mend/domain/workbench";
+import {
+  SPEED_MODES,
+  HistoryPosition,
+  InteractionMode,
+  TurnSelection,
+} from "@mend/domain/workbench";
 import {
   AuthClientMetadataDeviceType,
   AuthEnvironmentScope,
@@ -65,7 +71,7 @@ export interface BearerSession {
 export interface NextChoices {
   readonly model?: string | null;
   readonly effort?: string | null;
-  readonly speed?: "standard" | "fast" | null;
+  readonly speed?: SpeedMode | null;
 }
 
 /**
@@ -86,7 +92,7 @@ export interface TurnIds {
  * Mend nothing recorded to reuse.
  */
 export const ThreadLaunchOptions = Schema.Struct({
-  speed: Schema.optionalKey(Schema.Literals(["standard", "fast"])),
+  speed: Schema.optionalKey(Schema.Literals(SPEED_MODES)),
   model: Schema.optional(Schema.String),
   effort: Schema.optional(Schema.String),
   permissionMode: Schema.optional(Schema.Literals(["bypass", "ask"])),
@@ -548,6 +554,17 @@ export const MIGRATIONS: ReadonlyArray<string> = [
                     'source-control:write', 'filesystem:read', 'filesystem:write')
   ) = 9;
   `,
+  `
+  ALTER TABLE next_speeds RENAME TO previous_speeds;
+  CREATE TABLE next_speeds (
+    mend_user_id TEXT NOT NULL,
+    mend_session_id TEXT NOT NULL,
+    speed TEXT NOT NULL CHECK (speed IN ('standard', 'fast', 'ultrafast')),
+    PRIMARY KEY (mend_user_id, mend_session_id)
+  );
+  INSERT INTO next_speeds SELECT mend_user_id,mend_session_id,speed FROM previous_speeds;
+  DROP TABLE previous_speeds;
+  `,
 ];
 
 /** The gateway's sequence high-water mark in `meta` (`reserveSequences`). */
@@ -785,7 +802,7 @@ export const EffortRow = Schema.Struct({ mend_session_id: Schema.String, effort:
 export const decodeEffortRows = Schema.decodeUnknownEffect(Schema.Array(EffortRow));
 export const SpeedRow = Schema.Struct({
   mend_session_id: Schema.String,
-  speed: Schema.Literals(["standard", "fast"]),
+  speed: Schema.Literals(SPEED_MODES),
 });
 export const decodeSpeedRows = Schema.decodeUnknownEffect(Schema.Array(SpeedRow));
 export const ModelRow = Schema.Struct({ mend_session_id: Schema.String, model: Schema.String });

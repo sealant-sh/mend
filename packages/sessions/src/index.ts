@@ -148,6 +148,7 @@ export type { WorktreeCommitContext } from "./worktree-commit.ts";
 export { readWorktreeGitStatus } from "./worktree-git-status.ts";
 export * from "./dependency-cache.ts";
 export * from "./protocol-host.ts";
+export * from "./runtime-models.ts";
 export * from "./protocol-host/shared.ts";
 export * from "./protocol-host/turns.ts";
 export * from "./protocol-steer.ts";

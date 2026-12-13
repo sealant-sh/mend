@@ -24,6 +24,8 @@ describe("the id map", () => {
         yield* state.setNextChoices("ada", "session-1", { speed: "fast" });
         yield* state.setNextChoices("bea", "session-1", { speed: "standard" });
         assert.strictEqual((yield* state.listNextSpeeds("ada")).get("session-1"), "fast");
+        yield* state.setNextChoices("ada", "session-1", { speed: "ultrafast" });
+        assert.strictEqual((yield* state.listNextSpeeds("ada")).get("session-1"), "ultrafast");
         assert.strictEqual((yield* state.listNextSpeeds("bea")).get("session-1"), "standard");
         yield* state.setNextChoices("ada", "session-1", { speed: null });
         assert.isFalse((yield* state.listNextSpeeds("ada")).has("session-1"));
@@ -148,10 +150,7 @@ describe("stored grants", () => {
         }),
       );
       const database = new DatabaseSync(path);
-      const version = database.prepare("PRAGMA user_version").get()?.user_version;
-      assert.strictEqual(typeof version, "number");
-      if (typeof version !== "number") return assert.fail("Expected the current schema version.");
-      database.exec(`DROP TABLE person_settings; PRAGMA user_version = ${version - 2}`);
+      database.exec("DROP TABLE person_settings; PRAGMA user_version = 25");
       database.close();
       for (let reopen = 0; reopen < 2; reopen++)
         yield* Effect.scoped(

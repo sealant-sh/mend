@@ -4,6 +4,7 @@ import {
   HARNESS_EFFORTS,
   HARNESSES_CHOOSING_THEIR_OWN_MODEL,
   type EffortLevel,
+  type SpeedMode,
 } from "./harness-launch.ts";
 
 /**
@@ -24,6 +25,7 @@ export interface HarnessModelCatalogView {
     readonly label: string;
     readonly isDefault: boolean;
     readonly efforts: ReadonlyArray<EffortLevel> | null;
+    readonly speeds?: ReadonlyArray<SpeedMode>;
   }>;
   readonly defaultModel: string | null;
   readonly efforts: ReadonlyArray<EffortLevel>;
@@ -150,6 +152,7 @@ export interface ModelPicker {
   readonly efforts: ReadonlyArray<EffortPickerItem>;
   /** Whether there is anything to pick: a harness with no catalog hides the model control. */
   readonly hasModels: boolean;
+  readonly speeds: ReadonlyArray<SpeedMode>;
   readonly fastCapable: boolean;
 }
 
@@ -163,6 +166,9 @@ export const modelPicker = (
     rows.push({ id: model, label: model, isDefault: false, efforts: null });
   }
   const effort = clampEffort(catalog, model, choice.effort);
+  const speeds: ReadonlyArray<SpeedMode> =
+    catalog.models.find((row) => row.id === model)?.speeds ??
+    (catalog.fastCapable ? ["standard", "fast"] : ["standard"]);
   return {
     model,
     effort,
@@ -188,7 +194,8 @@ export const modelPicker = (
       })),
     ],
     hasModels: rows.length > 0,
-    fastCapable: catalog.fastCapable,
+    speeds,
+    fastCapable: speeds.includes("fast"),
   };
 };
 
@@ -215,6 +222,7 @@ export const pendingModelPicker = (harness: string, choice: ModelPickerChoice): 
       })),
     ],
     hasModels: false,
+    speeds: catalog.fastCapable ? ["standard", "fast"] : ["standard"],
     fastCapable: catalog.fastCapable,
   };
 };

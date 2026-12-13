@@ -48,7 +48,9 @@ export const protocolLoginOf = (
   conversation: { readonly login: PlacedLogin | undefined } | null,
 ): PlacedLogin | undefined => {
   if (conversation !== null) return conversation.login;
-  return harness === "claude" || harness === "codex" ? logins?.[harness] : undefined;
+  return harness === "claude" || harness === "codex" || harness === "antigravity"
+    ? logins?.[harness]
+    : undefined;
 };
 
 /**

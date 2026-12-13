@@ -27,6 +27,7 @@ import {
 } from "lucide-react";
 import type { ReactNode } from "react";
 
+import { ModelActions, SpeedChoices } from "#/components/model-actions";
 import type { ProjectDto } from "#/lib/api";
 import { age } from "#/lib/inbox";
 import { type Agent, agentLoginWord, agentOf, type WorktreeTarget } from "#/lib/new-session";
@@ -333,6 +334,7 @@ export function AgentMenuItems({ composer }: { readonly composer: Composer }) {
           </DropdownMenuGroup>
         </>
       ) : null}
+      <ModelActions actions={composer.modelActions} />
       {picker.efforts.length > 1 ? (
         <>
           <DropdownMenuSeparator />
@@ -361,12 +363,7 @@ export function AgentMenuItems({ composer }: { readonly composer: Composer }) {
       <DropdownMenuSeparator />
       <DropdownMenuGroup>
         <DropdownMenuLabel>This session</DropdownMenuLabel>
-        {picker.fastCapable ? (
-          <DropdownMenuCheckboxItem checked={composer.fast} onCheckedChange={composer.setFast}>
-            <span className="flex-1">Fast</span>
-            <span className="text-meta text-muted-foreground">Uses more of the plan</span>
-          </DropdownMenuCheckboxItem>
-        ) : null}
+        <SpeedChoices speeds={picker.speeds} speed={composer.speed} pick={composer.setSpeed} />
         <DropdownMenuCheckboxItem
           checked={composer.askFirst}
           onCheckedChange={composer.setAskFirst}
@@ -474,6 +471,23 @@ export function AgentSheetBody({ composer }: { readonly composer: Composer }) {
           ))}
         </SheetSection>
       ) : null}
+      <button
+        role="menuitem"
+        className="flex h-13 w-full items-center px-5 text-lead"
+        type="button"
+        onClick={() => composer.modelActions.setOpen(true)}
+      >
+        Enter model ID…
+      </button>
+      <button
+        role="menuitem"
+        className="flex h-13 w-full items-center px-5 text-lead"
+        type="button"
+        onClick={composer.modelActions.refresh}
+        disabled={composer.modelActions.refreshing}
+      >
+        Refresh models
+      </button>
       {picker.efforts.length > 1 ? (
         <SheetSection label="Thinking">
           {picker.efforts.map((row) => (
@@ -488,16 +502,19 @@ export function AgentSheetBody({ composer }: { readonly composer: Composer }) {
         </SheetSection>
       ) : null}
       <SheetSection label="This session">
-        {picker.fastCapable ? (
-          <SheetChoice
-            kind="checkbox"
-            picked={composer.fast}
-            meta="Uses more of the plan"
-            onPick={() => composer.setFast(!composer.fast)}
-          >
-            Fast
-          </SheetChoice>
-        ) : null}
+        {picker.speeds.map((mode) =>
+          mode === "standard" ? null : (
+            <SheetChoice
+              kind="checkbox"
+              key={mode}
+              picked={composer.speed === mode}
+              meta="Uses more of the plan"
+              onPick={() => composer.setSpeed(composer.speed === mode ? "standard" : mode)}
+            >
+              {mode === "fast" ? "Fast" : "Ultrafast"}
+            </SheetChoice>
+          ),
+        )}
         <SheetChoice
           kind="checkbox"
           picked={composer.askFirst}

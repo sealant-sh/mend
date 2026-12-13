@@ -1,3 +1,4 @@
+import type { SpeedMode } from "@mend/domain/workbench";
 import { LoginClass } from "@mend/domain/workbench";
 import { Person, ProofMimeType, RemovalBlocker } from "@mend/domain/workbench";
 import { SourceControlRepositoryInfo } from "@mend/t3-contracts";
@@ -143,6 +144,7 @@ export const MendHarnessModel = Schema.Struct({
   isDefault: Schema.Boolean,
   /** The efforts this model takes when fewer than its harness's; null means the harness's. */
   efforts: Schema.NullOr(Schema.Array(Schema.String)),
+  speeds: Schema.optionalKey(Schema.Array(Schema.String)),
 });
 export const MendHarnessCatalog = Schema.Struct({
   harness: Schema.String,
@@ -265,7 +267,7 @@ export type MendRequestResponse =
  * else the catalog's default.
  */
 export interface MendLaunchOptions {
-  readonly speed?: "standard" | "fast";
+  readonly speed?: SpeedMode;
   readonly model?: string | undefined;
   readonly effort?: string | undefined;
   readonly permissionMode?: "bypass" | "ask" | undefined;

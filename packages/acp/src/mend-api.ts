@@ -330,7 +330,7 @@ const make: Effect.Effect<MendApiShape, never, AcpLogin | HttpClient.HttpClient>
                 payload: { answers: answer.answers },
               }),
         ),
-      models: call("models", (client) => client.harnessModels.list()),
+      models: call("models", (client) => client.harnessModels.list({ query: {} })),
       conversation,
     } satisfies MendApiShape;
   },

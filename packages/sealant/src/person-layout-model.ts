@@ -108,7 +108,9 @@ export type LoginSkip = WorkspaceCredentialSkip;
  * receipt: a subscription, or a key by its last four characters. A Claude key also carries the
  * absolute path of its file, which Claude Code reads through `apiKeyHelper`.
  */
-export type PlacedLogin = WorkspaceCredentialPlacementReceipt["login"];
+export type PlacedLogin = WorkspaceCredentialPlacementReceipt["login"] & {
+  readonly connectedAccountId?: string;
+};
 
 /**
  * The login each provider's process reads in one home. A provider is absent when sealant placed

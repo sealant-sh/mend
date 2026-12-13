@@ -43,9 +43,7 @@ describe("account-control grants", () => {
             }),
           );
           const database = new DatabaseSync(path);
-          const version = database.prepare("PRAGMA user_version").get()?.["user_version"];
-          if (typeof version !== "number") return assert.fail("Missing schema version");
-          database.exec(`PRAGMA user_version = ${version - 1}`);
+          database.exec("PRAGMA user_version = 26");
           database.close();
           for (let reopen = 0; reopen < 2; reopen++)
             yield* Effect.scoped(
