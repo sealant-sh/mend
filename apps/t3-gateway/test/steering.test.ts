@@ -84,7 +84,7 @@ describe("native steering", () => {
     40_000,
   );
 
-  for (const harness of ["codex", "claude"]) {
+  for (const harness of ["codex", "claude", "antigravity"]) {
     for (const intent of ["auto", "steer", "restart"] as const) {
       it.live(`${harness} ${intent} preserves the message and one logical attempt`, () =>
         withGateway((mend) =>
@@ -533,11 +533,16 @@ describe("native steering", () => {
     });
   }
 
-  for (const status of ["queued", "unbound", "compact"]) {
+  for (const status of ["queued", "unbound", "compact", "waiting"]) {
     it.live(`auto queues a ${status} target without a steer POST`, () =>
       withGateway((mend) =>
         Effect.gen(function* () {
-          const turn = setup(mend, "codex", status === "compact" ? "/compact" : "Opening request");
+          const turn = setup(
+            mend,
+            status === "waiting" ? "antigravity" : "codex",
+            status === "compact" ? "/compact" : "Opening request",
+          );
+          if (status === "waiting") mend.workbench.addRequest(turn, { kind: "command-approval" });
           if (status === "queued") mend.workbench.setTurn(turn, "queued");
           if (status === "unbound") turn.providerTurnId = null;
           const { rpc } = yield* pairAndConnect(mend, "AUTO");

@@ -528,7 +528,7 @@ const intendedMode = (
   if (intent === "steer") return { type: "steer_active", targetRunId: active.id };
   if (intent === "restart") return { type: "restart_active", targetRunId: active.id };
   const turn = source.turns.find((candidate) => runIdOf(source, candidate) === active.id);
-  if (active.status === "preparing" || active.status === "starting" || turn?.providerTurnId == null)
+  if (active.status !== "running" || turn?.providerTurnId == null)
     return { type: "queue_after_active" };
   return harnessSteeringOf(source.session.harness).supportsActiveSteering
     ? { type: "steer_active", targetRunId: active.id }

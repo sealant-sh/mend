@@ -54,14 +54,14 @@ export class AgentSelectionRequiresReplacementError extends Schema.TaggedError<A
 export interface AgentSteerInput {
   /** Mend's steer id; Claude puts it on the wire as `uuid`, Codex as `clientUserMessageId`. */
   readonly id: string;
-  /** Codex: the provider turn id. Claude: the adapter-minted logical turn id. */
+  /** Codex: the provider turn id. Claude and Antigravity: the adapter-minted logical turn id. */
   readonly expectedTurnId: string;
   readonly input: string;
 }
 
 /** Delivery evidence, never proof the model read it. */
 export type AgentSteerAcceptance =
-  /** Codex answered `turn/steer` with the expected turn id. */
+  /** Codex acknowledged the turn id or agy handed the turn to the new prompt. */
   | { readonly _tag: "ProviderAcknowledged"; readonly providerTurnId: string }
   /** Claude acknowledges nothing: the frame reached its stdin. */
   | { readonly _tag: "TransportWritten"; readonly providerTurnId: string };
@@ -100,7 +100,7 @@ export class AgentSteerDeliveryError extends Schema.TaggedError<AgentSteerDelive
 ) {}
 
 /**
- * One steer or interrupt a Claude adapter wrote, or decided not to write, at a point in its
+ * One steer or interrupt an adapter wrote, or decided not to write, at a point in its
  * output. Rehydrate replays these at the same points, so the replayed turn folds the same way.
  */
 export interface AgentControlCheckpoint {
@@ -117,7 +117,7 @@ export interface AgentControlCheckpoint {
   readonly action: "steer-now" | "interrupt" | "not-written";
 }
 
-/** Claude recovery data. One writer (the host callback), one reader (adapter rehydrate). */
+/** Claude and Antigravity recovery data. One writer (the host callback), one reader (adapter rehydrate). */
 export interface AgentControlJournal {
   /** Fails, and the control's wire write does not happen. */
   readonly record: (checkpoint: AgentControlCheckpoint) => Effect.Effect<void, AgentProtocolError>;
@@ -223,7 +223,7 @@ export interface AgentStartOptions {
    * the adapter publishes names it, its path or its host.
    */
   readonly endpoint?: EndpointUrl | undefined;
-  /** Where a Claude adapter records its controls; without one, Claude cannot be steered. */
+  /** Where Claude and Antigravity record their controls for replay before steering. */
   readonly controlJournal?: AgentControlJournal | undefined;
   /** Synchronous event projection hook; completion means the event is durable. */
   readonly onEvent?: ((event: AgentEvent) => Effect.Effect<void>) | undefined;

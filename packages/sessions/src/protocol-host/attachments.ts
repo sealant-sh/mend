@@ -85,7 +85,7 @@ export class ProtocolAttachments extends Context.Service<
         onEvent,
       } = yield* open(input, rehydrateInput);
       const controlJournal =
-        input.process.harness === "claude"
+        input.process.harness === "claude" || input.process.harness === "antigravity"
           ? {
               recorded: yield* conversationProtocolState.protocolControls(input.process.id),
               record: (control: AgentControlCheckpoint) =>
@@ -93,7 +93,7 @@ export class ProtocolAttachments extends Context.Service<
                   Effect.mapError(
                     (cause) =>
                       new AgentProtocolError({
-                        adapter: "claude",
+                        adapter: adapterNameOf(input.process.harness),
                         operation: "controlJournal.record",
                         message: cause.message,
                         cause,

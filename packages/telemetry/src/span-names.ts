@@ -311,6 +311,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
     "mend.agent.snapshot_opencode_conversations",
     "read opencode conversations before launch",
   ],
+  "AntigravityAdapter.steer": ["mend.agent.steer_turn", "send steer to agent"],
   "ClaudeAdapter.steer": ["mend.agent.steer_turn", "send steer to agent"],
   "CodexAdapter.steer": ["mend.agent.steer_turn", "send steer to agent"],
   // harness
