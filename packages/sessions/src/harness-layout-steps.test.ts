@@ -359,7 +359,10 @@ const settleInput = (launchId: string, stdout: string, worktree = "wt-1") => ({
   workspace,
   stdout,
   // What a Claude launch's create names first since every login its person connected rides it.
-  fallback: { credentials: { claude: true, codex: true, github: true }, dotfiles: [] },
+  fallback: {
+    credentials: { claude: true, codex: true, antigravity: true, github: true },
+    dotfiles: [],
+  },
 });
 
 /** The layout `HarnessLayoutConfig.layer` reads from an environment. */
@@ -1604,7 +1607,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
         onBehalfOf: "user-maria",
         home: `/home/${result.maria.name}`,
         owner: { uid: result.maria.uid, gid: 40_000 },
-        logins: { claude: true, codex: true, github: true },
+        logins: { claude: true, codex: true, antigravity: true, github: true },
         partial: true,
       },
     ]);
@@ -1669,7 +1672,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
               {
                 home: `/home/${maria.name}`,
                 onBehalfOf: "su-user-maria",
-                providers: ["claude", "codex", "github"],
+                providers: ["claude", "codex", "antigravity", "github"],
                 placed: { claude: keyIn(`/home/${maria.name}`) },
               },
             ];
@@ -1707,8 +1710,8 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
             ...settle,
             fallback: {
               ...settle.fallback,
-              credentials: { codex: true, github: true },
-              asked: { claude: true, codex: true, github: true },
+              credentials: { codex: true, antigravity: true, github: true },
+              asked: { claude: true, codex: true, antigravity: true, github: true },
               deferred: ["claude"],
             },
           });
@@ -1841,7 +1844,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     // One partial call: sealant wrote Claude and Codex and left GitHub out; no second
     // `github: null` call.
     expect(core.posts.map((post) => [post.logins, post.partial])).toEqual([
-      [{ claude: true, codex: true, github: true }, true],
+      [{ claude: true, codex: true, antigravity: true, github: true }, true],
     ]);
   });
 
@@ -1858,7 +1861,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
         }),
       );
       expect(core.posts.map((post) => post.logins)).toEqual([
-        { claude: true, codex: true, github: true, [harness]: true },
+        { claude: true, codex: true, antigravity: true, github: true, [harness]: true },
       ]);
       // An open workbench: nothing it leaves out refuses it, and the line says what was left out.
       expect(result.started?.loginsLeftOut).toEqual([
@@ -1867,7 +1870,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       // Mend writes no ChatGPT copy of its own into her home.
       expect(result.execs.some((exec) => exec.script.includes("openai"))).toBe(false);
     }
-    expect(loginNeedOf("shell").optional).toEqual(["claude", "codex", "github"]);
+    expect(loginNeedOf("shell").optional).toEqual(["claude", "codex", "antigravity", "github"]);
   });
 
   it("the launcher's pi start asks sealant for pi's login only: the create wrote the rest", async () => {
@@ -1887,11 +1890,11 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     it("a Claude or Codex session asks for its own agent's login, required, and the other one, optional", () => {
       expect(loginNeedOf("claude")).toEqual({
         required: ["claude"],
-        optional: ["codex", "github"],
+        optional: ["codex", "antigravity", "github"],
       });
       expect(loginNeedOf("codex")).toEqual({
         required: ["codex"],
-        optional: ["claude", "github"],
+        optional: ["claude", "antigravity", "github"],
       });
       // "Give my sessions only the selected agent's login": that agent's login and GitHub only.
       expect(loginNeedOf("claude", { selectedOnly: true })).toEqual({
@@ -1920,7 +1923,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
           onBehalfOf: "user-maria",
           home: `/home/${connected.maria.name}`,
           owner: { uid: connected.maria.uid, gid: 40_000 },
-          logins: { claude: true, codex: true, github: true },
+          logins: { claude: true, codex: true, antigravity: true, github: true },
           partial: true,
         },
       ]);
@@ -1974,9 +1977,9 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       for (const post of core.posts) expect(post.home).toBe(homeOf[post.onBehalfOf]);
       expect(core.posts.map((post) => [post.onBehalfOf, post.logins])).toEqual([
         // Bob's join: his Codex, and his own Claude and GitHub.
-        ["user-bob", { codex: true, claude: true, github: true }],
+        ["user-bob", { codex: true, claude: true, antigravity: true, github: true }],
         // Alice's re-POST after a refused turn: what her home holds, her create's.
-        ["user-alice", { claude: true, codex: true, github: true }],
+        ["user-alice", { claude: true, codex: true, antigravity: true, github: true }],
       ]);
       expect(
         core.posts.some(
@@ -2001,8 +2004,8 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
       );
       expect(core.posts.map((post) => [post.onBehalfOf, post.logins])).toEqual([
         ["user-maria", { claude: true, github: true }],
-        ["user-bob", { codex: true, claude: true, github: true }],
-        ["user-maria", { codex: true }],
+        ["user-bob", { codex: true, claude: true, antigravity: true, github: true }],
+        ["user-maria", { codex: true, antigravity: true }],
       ]);
       expect(reads).toEqual(["user-maria", "user-bob"]);
     });
@@ -2017,7 +2020,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
             yield* start(steps, "user-alice", "claude");
           }),
         {
-          createAsked: { claude: true, codex: true, github: true },
+          createAsked: { claude: true, codex: true, antigravity: true, github: true },
           createdWith: { claude: true, github: true },
         },
       );
@@ -2404,7 +2407,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
     );
     // Every login her home holds, her other agent's included: a refusal does not say which.
     expect(core.posts.map((post) => [post.onBehalfOf, post.logins])).toEqual([
-      ["user-alice", { claude: true, codex: true, github: true }],
+      ["user-alice", { claude: true, codex: true, antigravity: true, github: true }],
     ]);
     expect(releasable).toBe(false);
   });
@@ -2440,7 +2443,7 @@ describe("logins per person (docs/adr/0016, decision 5)", () => {
             {
               home: `/home/${maria.name}`,
               onBehalfOf: "su-user-maria",
-              providers: ["claude", "codex", "github"],
+              providers: ["claude", "codex", "antigravity", "github"],
             },
             { home: `/home/${bob.name}`, onBehalfOf: "su-user-bob", providers: ["codex"] },
           ];

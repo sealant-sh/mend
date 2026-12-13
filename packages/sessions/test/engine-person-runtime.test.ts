@@ -1018,7 +1018,7 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
         const everyone = yield* runWith(new Set());
         // Alice's create, made as her: her Claude, her own Codex and GitHub, into her home.
         expect(everyone.created.map((options) => options.credentials)).toEqual([
-          { claude: true, codex: true, github: true },
+          { claude: true, codex: true, antigravity: true, github: true },
         ]);
         // Maria's one call: her Codex, her own Claude and GitHub, into her home, as her. Nothing of
         // Alice's is written for her, and nothing of hers into Alice's home.
@@ -1026,13 +1026,13 @@ describe("deliveries per person (docs/adr/0016, Delivery 15)", () => {
           {
             onBehalfOf: MARIA,
             home: `/home/${JOINER}`,
-            logins: { codex: true, claude: true, github: true },
+            logins: { codex: true, claude: true, antigravity: true, github: true },
           },
         ]);
 
         const narrowed = yield* runWith(new Set([MARIA]));
         expect(narrowed.created.map((options) => options.credentials)).toEqual([
-          { claude: true, codex: true, github: true },
+          { claude: true, codex: true, antigravity: true, github: true },
         ]);
         expect(narrowed.posts).toEqual([
           { onBehalfOf: MARIA, home: `/home/${JOINER}`, logins: { codex: true, github: true } },

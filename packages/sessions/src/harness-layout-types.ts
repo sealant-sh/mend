@@ -136,9 +136,8 @@ export type PrepareOutcome =
 
 /**
  * The logins a process needs in its person's home: the harness's own provider, without which it
- * is refused, and the rest, written when connected and left out when not. A Claude or Codex
- * session also takes its person's other agent login (Codex, Claude), so its agent can run the
- * other CLI (a Codex review from a Claude session) on the same person's login, unless that person
+ * is refused, and the rest, written when connected and left out when not. An agent session
+ * gets the person's other logins too, so Codex can run agy as the same person, unless that person
  * chose "Give my sessions only the selected agent's login" (`selectedOnly`, amendment of
  * 2026-10-10). A shell, a Service, pi and opencode are open workbenches (the create's own ladder
  * for them names every provider), so nothing is required of them, and the setting does not narrow
@@ -162,20 +161,26 @@ export const loginNeedOf = (
   const selectedOnly = options.selectedOnly === true;
   switch (harness) {
     case "claude":
-      return { required: ["claude"], optional: selectedOnly ? ["github"] : ["codex", "github"] };
+      return {
+        required: ["claude"],
+        optional: selectedOnly ? ["github"] : ["codex", "antigravity", "github"],
+      };
     case "codex":
-      return { required: ["codex"], optional: selectedOnly ? ["github"] : ["claude", "github"] };
+      return {
+        required: ["codex"],
+        optional: selectedOnly ? ["github"] : ["claude", "antigravity", "github"],
+      };
     case "antigravity":
       return {
         required: ["antigravity"],
         optional: selectedOnly ? ["github"] : ["claude", "codex", "github"],
       };
     case "pi":
-      return { required: [], optional: ["claude", "codex", "github", "pi"] };
+      return { required: [], optional: ["claude", "codex", "antigravity", "github", "pi"] };
     case "opencode":
-      return { required: [], optional: ["claude", "codex", "github", "opencode"] };
+      return { required: [], optional: ["claude", "codex", "antigravity", "github", "opencode"] };
     default:
-      return { required: [], optional: ["claude", "codex", "github"] };
+      return { required: [], optional: ["claude", "codex", "antigravity", "github"] };
   }
 };
 

@@ -653,9 +653,13 @@ describe("per-person harness homes (docs/adr/0016)", () => {
     // The ladder never stepped below Claude: no create without it, so no agent started signed out.
     // Her own Codex rode every try that could hold it.
     expect(created.map((options) => options.credentials)).toEqual([
+      { antigravity: true, claude: true, codex: true, github: true },
       { claude: true, codex: true, github: true },
+      { antigravity: true, claude: true, github: true },
       { claude: true, github: true },
+      { antigravity: true, claude: true, codex: true },
       { claude: true, codex: true },
+      { antigravity: true, claude: true },
       { claude: true },
     ]);
     expect(opened).toEqual([]);
@@ -664,7 +668,9 @@ describe("per-person harness homes (docs/adr/0016)", () => {
   });
 
   it("steps a person launch's create past an optional account sealant refuses, missing or needing reconnecting, and stops at the harness's own, as a join does (review of mend#671)", async () => {
-    type AccountState = Partial<Record<"claude" | "codex" | "github", "missing" | "invalid">>;
+    type AccountState = Partial<
+      Record<"claude" | "codex" | "antigravity" | "github", "missing" | "invalid">
+    >;
     // oxlint-disable-next-line unicorn/consistent-function-scoping -- Keep this scenario helper beside the assertions that use it.
     const launchWith = (harness: string, state: AccountState) => {
       const asked: Array<CreateOptions["credentials"]> = [];
@@ -681,7 +687,7 @@ describe("per-person harness homes (docs/adr/0016)", () => {
               : never
           ) => {
             asked.push(options.credentials);
-            for (const provider of ["claude", "codex", "github"] as const) {
+            for (const provider of ["claude", "codex", "antigravity", "github"] as const) {
               if (options.credentials?.[provider] === undefined) continue;
               const standing = state[provider];
               if (standing === "missing") {
@@ -785,6 +791,17 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       outcome: "launched",
       created: [{ codex: true }],
     });
+    for (const harness of ["claude", "codex"]) {
+      expect(await launchWith(harness, {})).toMatchObject({
+        outcome: "launched",
+        created: [{ antigravity: true, claude: true, codex: true, github: true }],
+      });
+      expect(await launchWith(harness, { antigravity: "invalid" })).toEqual({
+        outcome: "launched",
+        asked: 2,
+        created: [{ claude: true, codex: true, github: true }],
+      });
+    }
     // Open workbenches need no login: any refused account is left out, the rest kept.
     expect(await launchWith("shell", { claude: "invalid" })).toMatchObject({
       outcome: "launched",
@@ -799,7 +816,12 @@ describe("per-person harness homes (docs/adr/0016)", () => {
       created: [{ claude: true, github: true }],
     });
     expect(
-      await launchWith("pi", { claude: "missing", codex: "missing", github: "missing" }),
+      await launchWith("pi", {
+        claude: "missing",
+        codex: "missing",
+        github: "missing",
+        antigravity: "missing",
+      }),
     ).toMatchObject({ outcome: "launched", created: [undefined] });
   }, 60_000);
 

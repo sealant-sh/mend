@@ -197,7 +197,12 @@ describe("SessionEngine", () => {
           ]);
           expect(created[0]?.services).toEqual({ docker: true });
           // The owner's own Claude login rides along, so the agent can run `claude` on it.
-          expect(created[0]?.credentials).toEqual({ codex: true, claude: true, github: true });
+          expect(created[0]?.credentials).toEqual({
+            codex: true,
+            claude: true,
+            antigravity: true,
+            github: true,
+          });
         }),
       {
         sealantLayer: sealantLaunchLayer(created),
