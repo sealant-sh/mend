@@ -164,28 +164,28 @@ describe("/api/me/message-settings", () => {
 describe("/api/me/settle-settings", () => {
   const PATH = "/api/me/settle-settings";
 
-  it.effect("answers off before anything is saved", () =>
+  it.effect("answers on before anything is saved", () =>
     Effect.gen(function* () {
       const { call } = world();
       const read = yield* call("anna", "GET", undefined, PATH);
       expect(read.status).toBe(200);
-      expect(read.body).toEqual({ stopSessionOnSettle: false });
+      expect(read.body).toEqual({ stopSessionOnSettle: true });
     }),
   );
 
   it.effect("saves the setting for the signed-in account only, and tells its screens", () =>
     Effect.gen(function* () {
       const { settled, changed, call } = world();
-      const written = yield* call("anna", "PUT", { stopSessionOnSettle: true }, PATH);
+      const written = yield* call("anna", "PUT", { stopSessionOnSettle: false }, PATH);
       expect(written.status).toBe(200);
-      expect(written.body).toEqual({ stopSessionOnSettle: true });
+      expect(written.body).toEqual({ stopSessionOnSettle: false });
       expect([...settled.keys()]).toEqual(["anna"]);
       expect(changed).toEqual(["anna:accounts"]);
       expect((yield* call("anna", "GET", undefined, PATH)).body).toEqual({
-        stopSessionOnSettle: true,
+        stopSessionOnSettle: false,
       });
       expect((yield* call("ben", "GET", undefined, PATH)).body).toEqual({
-        stopSessionOnSettle: false,
+        stopSessionOnSettle: true,
       });
     }),
   );
