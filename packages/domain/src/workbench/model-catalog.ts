@@ -45,7 +45,11 @@ export const harnessCatalogFields = <M extends HarnessModelCatalogView["models"]
     models.find((model) => model.isDefault)?.id ??
     (HARNESSES_CHOOSING_THEIR_OWN_MODEL.has(harness) ? null : models[0]?.id) ??
     null,
-  efforts: HARNESS_EFFORTS[harness] ?? EFFORT_LEVELS,
+  // Only an explicit model row can grant Persistent, including when restoring an unknown ID.
+  efforts:
+    harness === "codex"
+      ? EFFORT_LEVELS.filter((level) => level !== "persistent")
+      : (HARNESS_EFFORTS[harness] ?? EFFORT_LEVELS),
   fastCapable: FAST_CAPABLE_HARNESSES.has(harness),
 });
 

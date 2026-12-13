@@ -60,7 +60,7 @@ refused() {
 run
 [[ $(wc -l <"$ROOT/output/downloads") -eq 6 ]] || fail 'released recipe download incomplete'
 grep -Fq '17a23ffcbe47bb16f5b9516c7b8bbfa89c9a61d3/' "$ROOT/output/downloads"
-grep -Fq 'pnpm@10.32.1 @openai/codex@0.154.0 @anthropic-ai/claude-code@2.1.273' "$ROOT/output/Dockerfile"
+grep -Fq 'pnpm@10.32.1 @openai/codex@0.177.4 @anthropic-ai/claude-code@2.1.346' "$ROOT/output/Dockerfile"
 grep -Fxq 'false' "$ROOT/output/selection"
 printf 'ok - Sealant 0.33.0 default stages all recipe files without enabling Docker\n'
 
@@ -83,7 +83,7 @@ run MICROVM_DOCKER_ENABLED=true MICROVM_DOCKER_IMAGE_NAME=mend-docker-candidate 
 [[ -f "$ROOT/output/docker-service.mjs" && -f "$ROOT/output/download-docker.sh" ]] || fail 'Docker recipe incomplete'
 grep -Fxq 'mend-capture-poc-workspace' "$ROOT/output/selection"
 grep -Fxq 'mend-docker-candidate' "$ROOT/output/selection"
-grep -Fq 'pnpm@10.32.1 @openai/codex@0.154.0 @anthropic-ai/claude-code@2.1.273' "$ROOT/output/Dockerfile.docker"
+grep -Fq 'pnpm@10.32.1 @openai/codex@0.177.4 @anthropic-ai/claude-code@2.1.346' "$ROOT/output/Dockerfile.docker"
 printf 'ok - local Docker recipe staged explicitly with pinned coding tools\n'
 
 REV=1111111111111111111111111111111111111111

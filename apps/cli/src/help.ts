@@ -383,7 +383,7 @@ export const COMMANDS: ReadonlyArray<CommandDoc> = [
       },
       {
         flag: "--effort <level>",
-        text: "low, medium, high, xhigh, max, or ultra where the model takes it. Default: the harness's own",
+        text: "low, medium, high, xhigh, max, ultra, or persistent where the model takes it. Default: the harness's own",
       },
       { flag: "--base <ref>", text: "the branch or sha the worktree starts from" },
       { flag: "--ask", text: "keep the harness's permission prompts" },

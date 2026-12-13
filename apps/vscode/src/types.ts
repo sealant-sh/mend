@@ -145,7 +145,7 @@ export interface HarnessModelCatalog {
   readonly fastCapable: boolean;
 }
 
-export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra";
+export type Effort = "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | "persistent";
 
 /** `LaunchRequest.expected`: launch only over this settle; any other is refused `SessionMovedOn`. */
 export interface LaunchExpected {

@@ -32,7 +32,7 @@ const seeded = (harness: string) =>
 describe("harnessModelCatalog", () => {
   it("names the flagged default, the harness's efforts, and whether it goes fast", () => {
     const codex = seeded("codex");
-    expect(codex.defaultModel).toBe("gpt-6.1-sol");
+    expect(codex.defaultModel).toBe("gpt-6.3-astra");
     expect(codex.efforts.at(-1)).toBe("ultra");
     expect(codex.fastCapable).toBe(true);
     const claude = seeded("claude");
@@ -55,7 +55,10 @@ describe("harnessModelCatalog", () => {
 
   it("offers each model only the efforts it takes", () => {
     const codex = seeded("codex");
-    expect(catalogEfforts(codex, "gpt-6.1-sol").at(-1)).toBe("ultra");
+    expect(catalogEfforts(codex, "gpt-6.3-astra").at(-1)).toBe("persistent");
+    expect(resolveLaunchOptions(codex, { model: "gpt-6.2-sol", effort: "persistent" }).effort).toBe(
+      "ultra",
+    );
     expect(catalogEfforts(codex, "gpt-6-luna").at(-1)).toBe("max");
     expect(catalogEfforts(codex, "gpt-5.5").at(-1)).toBe("xhigh");
     // A model the catalog does not know gets its harness's efforts.
@@ -69,7 +72,7 @@ describe("resolveLaunchOptions", () => {
     // Claude names none: Claude Code's own default, as for a `claude` run by hand.
     expect(resolveLaunchOptions(seeded("claude"), {})).toEqual({ model: null, effort: null });
     expect(resolveLaunchOptions(seeded("codex"), { model: "  " })).toEqual({
-      model: "gpt-6.1-sol",
+      model: "gpt-6.3-astra",
       effort: null,
     });
   });
@@ -135,19 +138,19 @@ describe("resolveLaunchOptions", () => {
       "codex",
       seeded("codex").models.map((model) => new HarnessModel({ ...model, isDefault: false })),
     );
-    expect(codex.defaultModel).toBe("gpt-6.1-sol");
+    expect(codex.defaultModel).toBe("gpt-6.3-astra");
   });
 });
 
 describe("modelPicker", () => {
   it("preselects the server's default when nothing was chosen", () => {
     const codex = modelPicker(seeded("codex"), { model: null, effort: null });
-    expect(codex.model).toBe("gpt-6.1-sol");
-    expect(codex.modelLabel).toBe("GPT-6.1 Sol");
+    expect(codex.model).toBe("gpt-6.3-astra");
+    expect(codex.modelLabel).toBe("GPT-6.3 Astra");
     expect(codex.models.filter((row) => row.selected).map((row) => row.id)).toEqual([
-      "gpt-6.1-sol",
+      "gpt-6.3-astra",
     ]);
-    expect(pickerLaunchFields(codex)).toEqual({ model: "gpt-6.1-sol" });
+    expect(pickerLaunchFields(codex)).toEqual({ model: "gpt-6.3-astra" });
   });
 
   it("leaves Claude's model to Claude Code when nothing was chosen, and sends one picked", () => {
@@ -196,7 +199,7 @@ describe("modelPicker", () => {
 
   it("reads a sticky id the catalog no longer lists as the default", () => {
     const picker = modelPicker(seeded("codex"), { model: "gpt-5.4", effort: "high" });
-    expect(picker.model).toBe("gpt-6.1-sol");
+    expect(picker.model).toBe("gpt-6.3-astra");
     expect(picker.effort).toBe("high");
   });
 
@@ -232,7 +235,7 @@ describe("modelPickerFor", () => {
   it("picks the harness's catalog out of the server's list once it has answered", () => {
     const catalogs = [seeded("claude"), seeded("codex")];
     expect(modelPickerFor(catalogs, "codex", { model: null, effort: null }).model).toBe(
-      "gpt-6.1-sol",
+      "gpt-6.3-astra",
     );
     const unlisted = modelPickerFor(catalogs, "opencode", { model: "x", effort: "high" });
     expect(unlisted.hasModels).toBe(false);

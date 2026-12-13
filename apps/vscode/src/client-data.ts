@@ -103,7 +103,15 @@ export const parseArray = <T>(
   return value.map(parse);
 };
 
-const EFFORTS: ReadonlyArray<Effort> = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const EFFORTS: ReadonlyArray<Effort> = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+];
 
 const parseEfforts = (value: unknown): ReadonlyArray<Effort> => {
   if (!Array.isArray(value)) throw new Error("Mend returned invalid efforts.");

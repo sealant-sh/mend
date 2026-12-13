@@ -243,7 +243,7 @@ describe("the seed and the composer's own clamp", () => {
     ]);
     // None is the default: a launch that names none runs on Claude Code's own default.
     expect(HARNESS_MODEL_SEED.claude?.some((model) => model.isDefault)).toBe(false);
-    expect(HARNESS_MODEL_SEED.codex?.find((model) => model.isDefault)?.id).toBe("gpt-6.1-sol");
+    expect(HARNESS_MODEL_SEED.codex?.find((model) => model.isDefault)?.id).toBe("gpt-6.3-astra");
   });
 
   it("seeds opencode with the Codex models through the ChatGPT login, and no default of its own", () => {
@@ -254,7 +254,7 @@ describe("the seed and the composer's own clamp", () => {
     expect(composeLaunchArgv("opencode", { model: OPENCODE_DEFAULT_MODEL })).toEqual([
       "opencode",
       "--model",
-      "openai/gpt-6.1-sol",
+      "openai/gpt-6.3-astra",
     ]);
   });
 

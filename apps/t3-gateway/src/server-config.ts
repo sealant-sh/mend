@@ -173,6 +173,7 @@ const EFFORT_LABELS: Readonly<Record<string, string>> = {
   xhigh: "Extra High",
   max: "Max",
   ultra: "Ultra",
+  persistent: "Persistent",
 };
 
 /** An effort as t3code's picker labels it. */

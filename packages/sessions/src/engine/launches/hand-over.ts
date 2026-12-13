@@ -74,6 +74,7 @@ import {
   canSteerSession,
   sharesControl,
   canSeeProject,
+  type EffortLevel,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -152,7 +153,7 @@ export interface HandOversShape {
         | ((filePath: string, blockedPath: string) => Effect.Effect<boolean>)
         | undefined;
       model: string | undefined;
-      effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | undefined;
+      effort: EffortLevel | undefined;
       permissionMode: "bypass" | "ask";
       hooks: ProtocolHostHooks;
       launchedWithLoginOf: string | null;

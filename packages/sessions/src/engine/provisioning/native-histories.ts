@@ -40,6 +40,7 @@ import type {
   TurnBoundaryId,
   NativeSeedId,
   NativeFileRef,
+  EffortLevel,
 } from "@mend/domain/workbench";
 import type { NetworkConfig } from "@mend/network";
 import {
@@ -129,7 +130,7 @@ export interface NativeHistoriesShape {
         readonly checkpointId: CheckpointId;
         readonly selection: {
           readonly model: string | null;
-          readonly effort: "low" | "medium" | "high" | "xhigh" | "max" | "ultra" | null;
+          readonly effort: EffortLevel | null;
           readonly harness: "claude" | "codex" | "antigravity";
           readonly interactionMode: "default" | "plan";
           readonly speed?: "standard" | "fast";

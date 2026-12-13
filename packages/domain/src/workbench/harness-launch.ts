@@ -9,19 +9,25 @@
  */
 
 /**
- * Thinking depth, one shared scale; each harness maps it to its own flag (claude `--effort`, codex
- * `model_reasoning_effort`). `ultra` is codex's own top tier ("maximum reasoning with automatic
- * task delegation"); claude stops at `max`, and so do some codex models. What a model takes is in
- * the server's catalog (`model-catalog.ts`, `catalogEfforts`), applied before a launch is composed;
- * the composer clamps what the harness itself cannot take (`effortFor`).
+ * Thinking depth, one shared scale. Each harness maps it to its own flag (claude `--effort`, codex
+ * `model_reasoning_effort`). Persistent is opt-in per Codex model. A model without an explicit
+ * effort list gets the common scale through Ultra.
  */
-export const EFFORT_LEVELS = ["low", "medium", "high", "xhigh", "max", "ultra"] as const;
+export const EFFORT_LEVELS = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+] as const;
 export type EffortLevel = (typeof EFFORT_LEVELS)[number];
 
 /** What each harness's CLI accepts at all; a model may take fewer (its catalog row says). */
 export const HARNESS_EFFORTS: Readonly<Record<string, ReadonlyArray<EffortLevel>>> = {
   claude: ["low", "medium", "high", "xhigh", "max"],
-  codex: ["low", "medium", "high", "xhigh", "max", "ultra"],
+  codex: EFFORT_LEVELS,
   // pi's `--thinking` takes off, minimal and these five.
   pi: ["low", "medium", "high", "xhigh", "max"],
   // opencode's `--variant` is provider-specific: no shared scale to offer.
@@ -76,18 +82,10 @@ const CODEX_UP_TO_XHIGH: ReadonlyArray<EffortLevel> = ["low", "medium", "high", 
 const ANTIGRAVITY_UP_TO_HIGH: ReadonlyArray<EffortLevel> = ["low", "medium", "high"];
 
 /**
- * What the `harness_models` table was seeded with (migration 0102; opencode 0109), and the words Slack recognises
- * without a database at hand. Not a picker's list: pickers read the server's catalog
- * (`GET /harnesses/models`, `model-catalog.ts`), which an operator edits in place. The contract
- * keeps `model` free-form because harnesses accept ids no list knows yet.
- *
- * Claude is offered by family alias (`fable`, `opus`, `sonnet`, `haiku`), none of them the default
- * (`HARNESSES_CHOOSING_THEIR_OWN_MODEL`, migration 0130): Claude Code resolves
- * each to the latest model of that family, so the list does not go stale when a model ships. As of
- * 2026-10-01 they are Fable 5.1, Opus 5.5, Sonnet 5.5 and Haiku 4.5.
- *
- * Codex is `codex debug models` (codex-cli 0.159.2, 2026-10-01): the entries it lists, in its own
- * order, its default first, and each model's efforts where it takes fewer than `ultra`.
+ * Bundled choices for Slack and the server's fallback catalog. The corresponding historical
+ * migrations keep their own values so upgrading never replays a changing seed. Claude Code
+ * resolves family aliases and chooses its own default. Codex 0.177.4 names GPT-6.3 Astra as
+ * its default and offers Persistent only there.
  */
 export const HARNESS_MODEL_SEED: Readonly<Record<string, ReadonlyArray<HarnessModelSeed>>> = {
   claude: [
@@ -97,7 +95,11 @@ export const HARNESS_MODEL_SEED: Readonly<Record<string, ReadonlyArray<HarnessMo
     { id: "haiku", label: "Haiku · latest", isDefault: false },
   ],
   codex: [
-    { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", isDefault: true },
+    { id: "gpt-6.3-astra", label: "GPT-6.3 Astra", isDefault: true, efforts: EFFORT_LEVELS },
+    { id: "gpt-6.2-sol", label: "GPT-6.2 Sol", isDefault: false },
+    { id: "gpt-6.2-astra", label: "GPT-6.2 Astra", isDefault: false },
+    { id: "gpt-6.1-terra", label: "GPT-6.1 Terra", isDefault: false },
+    { id: "gpt-6.1-sol", label: "GPT-6.1 Sol", isDefault: false },
     { id: "gpt-6-astra", label: "GPT-6 Astra", isDefault: false },
     { id: "gpt-6-sol", label: "GPT-6 Sol", isDefault: false },
     { id: "gpt-6-luna", label: "GPT-6 Luna", isDefault: false, efforts: CODEX_UP_TO_MAX },
@@ -106,11 +108,12 @@ export const HARNESS_MODEL_SEED: Readonly<Record<string, ReadonlyArray<HarnessMo
     { id: "gpt-5.6-luna", label: "GPT-5.6 Luna", isDefault: false, efforts: CODEX_UP_TO_MAX },
     { id: "gpt-5.5", label: "GPT-5.5", isDefault: false, efforts: CODEX_UP_TO_XHIGH },
   ],
-  // opencode on the ChatGPT login (migration 0109): the Codex models above as `opencode models
-  // openai` lists them (opencode 1.18.34, 2026-10-04). No default: a launch that names none leaves
-  // the choice to opencode (`HARNESSES_CHOOSING_THEIR_OWN_MODEL`). opencode takes no shared effort
-  // scale (`HARNESS_EFFORTS`).
+  // OpenCode 1.19.6 via the ChatGPT login. Keep the person's own configuration first.
   opencode: [
+    { id: "openai/gpt-6.3-astra", label: "GPT-6.3 Astra", isDefault: false },
+    { id: "openai/gpt-6.2-sol", label: "GPT-6.2 Sol", isDefault: false },
+    { id: "openai/gpt-6.2-astra", label: "GPT-6.2 Astra", isDefault: false },
+    { id: "openai/gpt-6.1-terra", label: "GPT-6.1 Terra", isDefault: false },
     { id: "openai/gpt-6.1-sol", label: "GPT-6.1 Sol", isDefault: false },
     { id: "openai/gpt-6-astra", label: "GPT-6 Astra", isDefault: false },
     { id: "openai/gpt-6-sol", label: "GPT-6 Sol", isDefault: false },
@@ -120,9 +123,17 @@ export const HARNESS_MODEL_SEED: Readonly<Record<string, ReadonlyArray<HarnessMo
     { id: "openai/gpt-5.6-luna", label: "GPT-5.6 Luna", isDefault: false },
     { id: "openai/gpt-5.5", label: "GPT-5.5", isDefault: false },
   ],
-  // Antigravity (`agy` 1.5.14, migration 0242): models advertised by `agy acp` / `agy models`.
+  // Antigravity (`agy` 1.5.30): models advertised by `agy acp` / `agy models`.
   antigravity: [
     { id: "gemini-4-neon", label: "Gemini 4 Neon", isDefault: true },
+    {
+      id: "gemini-4-carbon",
+      label: "Gemini 4 Carbon",
+      isDefault: false,
+      efforts: ANTIGRAVITY_UP_TO_HIGH,
+    },
+    { id: "gemini-pro-orchestrator", label: "Orchestrator (Carbon)", isDefault: false },
+    { id: "gemini-pro-orchestrator-argon", label: "Orchestrator (Argon)", isDefault: false },
     {
       id: "gemini-4-argon",
       label: "Gemini 4 Argon",
@@ -162,7 +173,7 @@ export const HARNESS_MODEL_SEED: Readonly<Record<string, ReadonlyArray<HarnessMo
  * available for integrator opencode", seen on the box 2026-10-04). Written as opencode's last
  * used model, so `--model`, the user's config and a model picked in opencode still decide first.
  */
-export const OPENCODE_DEFAULT_MODEL = "openai/gpt-6.1-sol";
+export const OPENCODE_DEFAULT_MODEL = "openai/gpt-6.3-astra";
 
 /**
  * Harnesses whose launch names no model unless someone chose one: the catalog lists their models

@@ -920,7 +920,15 @@ export const render = (state: FlowState, facts: FlowFacts): QuickInputView => {
 const isRecord = (value: unknown): value is Record<string, unknown> =>
   typeof value === "object" && value !== null && !Array.isArray(value);
 
-const EFFORTS: ReadonlyArray<Effort> = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const EFFORTS: ReadonlyArray<Effort> = [
+  "low",
+  "medium",
+  "high",
+  "xhigh",
+  "max",
+  "ultra",
+  "persistent",
+];
 
 const isBaseChoice = (value: unknown): value is BaseChoice =>
   isRecord(value) &&

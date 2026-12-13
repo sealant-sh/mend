@@ -1262,6 +1262,9 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 
 - **Map:** start-session.md `start-composer`; now-and-sessions.md `home-composer`
 - **Needs:** Boat; real turn (codex); web; `start-session.boat-run` (its worktree)
+- Run `M models` and compare the Codex choices with New session. On a stock install GPT-6.3 Astra
+  offers Persistent. Switch to GPT-6.2 Sol and check that reasoning stops at Ultra. Check that
+  Gemini 4 Carbon appears under Antigravity and return to Codex with default effort.
 - **Do:** On `/`, in the form `New session`: project `<p>`, worktree `main-run-run-<sha8>`, harness
   codex, the prompt `Reply with the single word ready and change nothing.`, then `Start`. The
   browser lands first on `/sessions/starting-…` and moves to `/sessions/<id>` within a few seconds:

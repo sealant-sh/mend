@@ -51,7 +51,7 @@ describe("harness models", () => {
     expect(claude?.efforts).toEqual(["low", "medium", "high", "xhigh", "max"]);
     expect(claude?.fastCapable).toBe(false);
     const codex = catalogs[1];
-    expect(codex?.defaultModel).toBe("gpt-6.1-sol");
+    expect(codex?.defaultModel).toBe("gpt-6.3-astra");
     expect(codex?.fastCapable).toBe(true);
     expect(codex?.models.find((model) => model.id === "gpt-5.5")?.efforts).toEqual([
       "low",
