@@ -20,11 +20,12 @@ reaches VM 131 now. Each flow comes from the feature map (`.agents/skills/verify
 "the map"); the feature file holds the exact handles, commands and strings, and a flow points at it
 instead of copying them. Every feature in the map has at least one flow here or a line in
 [Not on the box](#not-on-the-box). A PR that adds or changes a feature adds or updates its flow here
-in the same PR, and its judge names that flow (`pnpm verify judge`, which refuses an id this file
-does not have). Ids are stable: reports, tickets and PRs name flows by id, so rename one only with a
-note in the PR that does it. A flow's `Areas` line names the paths it passes through: an entry
-ending in `/` holds everything under it, and a judge cannot answer "no flow" for a change inside
-one. Every flow runs on every box: the box serves the web app (`apps/web`) that ships.
+in the same PR, names it in a group of "Run order" below (or gives it a `Not on the box:` line), and
+its judge names that flow (`pnpm verify judge`, which refuses an id this file does not have). Ids
+are stable: reports, tickets and PRs name flows by id, so rename one only with a note in the PR that
+does it. A flow's `Areas` line names the paths it passes through: an entry ending in `/` holds
+everything under it, and a judge cannot answer "no flow" for a change inside one. Every flow runs on
+every box: the box serves the web app (`apps/web`) that ships.
 
 `M` is the CLI under test, signed in as the box's owner account (never `mend login` or `mend logout`
 it). `<p>` is the project `boat-check-ubuntu` (Ubuntu, branch `master`). `<sha8>` is the first 8
@@ -188,12 +189,15 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     `skills.new-web-*`, `search.new-web-search`, `agent-memory.new-web-only-you`, the
     `project-settings.new-web-*`, `workspace-images.new-web-project` and
     `references-folders.new-web-project` flows, the other `now-and-sessions.new-web-*`,
-    `worktrees.new-web-*` and `resources.new-web-resources`; then yours,
-    `sign-in.new-web-setup-revisit` and `sign-in.new-web-authorize-account` (SKILL.md, step 5),
-    after every flow that counts the organization's members: `setup-revisit` leaves the person it
-    joins a member of Default (a trial on 22 Nov then read `Default · 3 members`); then
-    `settings.new-web-agent-logins`, which replaces and disconnects the copy's logins on purpose, so
-    nothing after it needs one; then `doctor.bundle-web` last.
+    `worktrees.new-web-*` and `resources.new-web-resources`, and the two handoff flows
+    `handoff.t3-import` and `worktrees.refresh-handoffs` (lane B's copy is thrown away, so the 26
+    histories t3-import imports and the worktree names both take never reach lane A's saved data; in
+    no group until 13 Dec, SLNT-1718); then yours, `sign-in.new-web-setup-revisit` and
+    `sign-in.new-web-authorize-account` (SKILL.md, step 5), after every flow that counts the
+    organization's members: `setup-revisit` leaves the person it joins a member of Default (a trial
+    on 22 Nov then read `Default · 3 members`); then `settings.new-web-agent-logins`, which replaces
+    and disconnects the copy's logins on purpose, so nothing after it needs one; then
+    `doctor.bundle-web` last.
 12. The organization's own pages, with no session, last on their lane and in this order:
     `organization.new-web-create-leave`, `organization.new-web-general`,
     `organization.new-web-members`, `organization.new-web-operator-create`, then
@@ -3490,11 +3494,11 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   thread settled, one pinned and another snoozed in T3 Code. Leave one active.
 - **Do:** Run `M import t3 --dry-run`, then repeat with `--yes` twice. Read both sample histories
   with `M history <session> --json`. Start a fresh held session. On a local stack with the T3
-  gateway, pair the stock T3 Code client after the import. Open the Claude sample, check the
-  composer and its model picker. Open the settled thread, unsettle it, then repeat the import and
-  reconnect. Open a few histories one at a time, then the long Claude thread, a short thread and the
-  long one again. Check snapshots with and without compact items. Stop the held session and remove
-  the disposable worktrees as in `handoff.held`.
+  gateway (not on a check VM copy: see the See line), pair the stock T3 Code client after the
+  import. Open the Claude sample, check the composer and its model picker. Open the settled thread,
+  unsettle it, then repeat the import and reconnect. Open a few histories one at a time, then the
+  long Claude thread, a short thread and the long one again. Check snapshots with and without
+  compact items. Stop the held session and remove the disposable worktrees as in `handoff.held`.
 - **See:** The dry run names both harnesses and one handoff. All 26 histories arrive and wait for
   their first message without using live slots. The held session starts. Antigravity shows the
   completed chat. Claude shows the repeated question and reply once, the new reply and a visible
@@ -3508,7 +3512,10 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   picker. A fresh draft still offers the usual default. The remote stays connected through both
   opens of the long thread. Both snapshot formats show the same timeline, from the first question
   through checklists and command output to the last reply. The sidebar and the short thread stay
-  usable.
+  usable. Not seen on a check VM copy: every T3 Code part, from "In T3 Code the waiting
+  conversations appear" to the end. A copy has no T3 gateway and no stock T3 Code client paired with
+  it (SLNT-1718). A local stack with the T3 gateway shows them. Judge the flow on its CLI half, from
+  the dry run to the second import; their absence is not a failure.
 - **Mode:** `agent`
 - **Areas:** `apps/cli/src/import-t3.ts`, `apps/cli/src/t3-import.ts`,
   `apps/api/src/conversation-import.ts`, `packages/sessions/src/antigravity-import.ts`,
