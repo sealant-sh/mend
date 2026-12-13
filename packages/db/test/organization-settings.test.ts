@@ -229,7 +229,7 @@ describe.skipIf(postgres.skip)("organization settings, in Postgres", () => {
   });
 
   it("on a Boat server, gives a new organization a copy of an environment Boat runs", async () => {
-    const boatBuiltIn = Layer.succeed(BuiltInSettings, builtInSettingsFor("boat", "x86_64"));
+    const boatBuiltIn = Layer.succeed(BuiltInSettings, builtInSettingsFor("boat"));
     const boatServer = Layer.mergeAll(
       OrganizationSettingsRepo.layer.pipe(Layer.provide(boatBuiltIn)),
       SettingsRepo.layer.pipe(Layer.provide(boatBuiltIn)),

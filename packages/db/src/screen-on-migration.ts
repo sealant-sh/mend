@@ -20,7 +20,7 @@ import { BuiltInSettings } from "./built-in-settings.ts";
  * image someone changed keeps what it says. The instance's own document, every organization's
  * starting image and every project's image are read the same way.
  *
- * A server whose built-in image has no screen (not x86_64, `builtInSettingsFor`) changes no image.
+ * A server whose built-in image has no screen changes no image.
  * The projects column's default, which only rows inserted by hand use, becomes the new built-in.
  */
 export const screenOnMigration: Effect.Effect<void, SqlError, SqlClient.SqlClient> = Effect.gen(
@@ -57,3 +57,10 @@ export const screenOnMigration: Effect.Effect<void, SqlError, SqlClient.SqlClien
         AND value->'workspaceImage'->>'shell' = 'zsh'`;
   },
 );
+
+/** On ARM, 0234 left the stock images without a screen and saves with one were refused.
+ * On x86 the same value can be an intentional opt-out since 0234. */
+export const armScreenMigration = (
+  arch: NodeJS.Architecture,
+): Effect.Effect<void, SqlError, SqlClient.SqlClient> =>
+  arch === "arm64" ? screenOnMigration : Effect.void;

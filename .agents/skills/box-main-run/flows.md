@@ -701,13 +701,14 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Needs:** no session; no turn; web
 - **Do:** Drive the recipe `settings-workspace-image`: Workspace image under "Everyone in
   <organization>" says Mend copies it into each new project when the project is created and that
-  changing it changes no existing project. An owner adds packages with Add package; a package
-  Sealant can't find refuses the save and is named beside why; the save goes through once it is
-  removed, with a toast, and the server answers the new image back. A project made afterwards starts
-  from it, and an existing project keeps its own. A custom image with no base image keeps Save off;
-  with a base image and setup commands it saves, and they read back. The image is put back and the
-  project removed. A member reads the image as rows and who can change it; a failed read shows Try
-  again; on a phone the Unsaved changes bar has 44px buttons.
+  changing it changes no existing project. A fresh managed image has Screen for the agent on,
+  including on ARM64. Turn it off, save, reload, then turn it on again and save. An owner adds
+  packages with Add package; a package Sealant can't find refuses the save and is named beside why;
+  the save goes through once it is removed, with a toast, and the server answers the new image back.
+  A project made afterwards starts from it, and an existing project keeps its own. A custom image
+  with no base image keeps Save off; with a base image and setup commands it saves, and they read
+  back. The image is put back and the project removed. A member reads the image as rows and who can
+  change it; a failed read shows Try again; on a phone the Unsaved changes bar has 44px buttons.
 - **See:** each step's note in the recipe's `steps.log` (the images the server answered), and its
   captures.
 - **Mode:** `scripted` (recipes/settings-workspace-image.mjs)

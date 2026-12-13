@@ -377,7 +377,6 @@ import { ScreenWatch } from "./screen-watch.ts";
 import { DopplerApi } from "./services/doppler.ts";
 import { GithubApi } from "./services/github-api.ts";
 import { HostEnvironment } from "./services/host-environment.ts";
-import { serverImageArchitecture } from "./services/workspace-environment.ts";
 import { nameSession } from "./session-naming.ts";
 import { SessionStart } from "./session-start.ts";
 import { SessionStarts } from "./session-starts.ts";
@@ -408,17 +407,12 @@ const REVIEW_PASS_WORK = { localConcurrency: 3 } as const;
  */
 
 // ─── Data: Postgres, migrated before anything reads it ─────────────────────
-// A Boat server's instance settings start on an environment Boat runs, and only an x86_64 one
-// starts with the agent's screen on (`builtInSettingsFor`).
 const BuiltInSettingsLayer: Layer.Layer<never, Config.ConfigError | DeploymentConfigError> =
   Layer.effect(
     BuiltInSettings,
     Effect.gen(function* () {
       const deployment = yield* DeploymentConfig;
-      return builtInSettingsFor(
-        sessionRuntimeOfferOf(deployment)?.default ?? null,
-        serverImageArchitecture,
-      );
+      return builtInSettingsFor(sessionRuntimeOfferOf(deployment)?.default ?? null);
     }),
   ).pipe(Layer.provide(DeploymentConfig.layer));
 

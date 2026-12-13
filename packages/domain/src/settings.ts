@@ -193,17 +193,6 @@ export const workspaceImagePackages = (image: WorkspaceImage): ReadonlyArray<str
   ].filter((id) => !image.packages.includes(id)),
 ];
 
-export type ImageArchitecture = "x86_64" | "aarch64";
-
-/** Why this image cannot have a screen where it would build, or null when it can. */
-export const screenRefusal = (
-  image: WorkspaceImage,
-  architecture: ImageArchitecture,
-): string | null =>
-  imageHasScreen(image) && architecture !== "x86_64"
-    ? `A screen needs an x86_64 machine in this release, and this server runs on ${architecture}.`
-    : null;
-
 const listsEqual = (left: ReadonlyArray<string>, right: ReadonlyArray<string>): boolean =>
   left.length === right.length && left.every((value, index) => value === right[index]);
 
@@ -353,26 +342,14 @@ export const defaultSettings = new MendSettings({
   backgroundSessions: true,
 });
 
-/**
- * The instance's settings while its operator has saved none, for a server whose organizations'
- * sessions run on `runtime` until they choose, on a machine of `architecture`. Boat runs no Arch,
- * so a Boat server starts on Ubuntu, which it runs with Docker inside; a screen needs x86_64
- * (`screenRefusal`), so anywhere else starts without one. Every organization that follows the
- * instance then starts with an environment its sessions can run.
- */
-export const builtInSettingsFor = (
-  runtime: SessionRuntime | null,
-  architecture: ImageArchitecture,
-): MendSettings => {
-  const workspaceImage: FamilyWorkspaceImage = {
-    ...defaultWorkspaceImage,
-    os: runtime === "boat" ? "ubuntu" : defaultWorkspaceImage.os,
-    screen: architecture === "x86_64",
-  };
-  return workspaceImagesEqual(workspaceImage, defaultWorkspaceImage)
-    ? defaultSettings
-    : new MendSettings({ ...defaultSettings, workspaceImage });
-};
+/** Boat needs Ubuntu. Every managed family starts with a screen on both supported architectures. */
+export const builtInSettingsFor = (runtime: SessionRuntime | null): MendSettings =>
+  runtime === "boat"
+    ? new MendSettings({
+        ...defaultSettings,
+        workspaceImage: { ...defaultWorkspaceImage, os: "ubuntu" },
+      })
+    : defaultSettings;
 
 /**
  * An organization's own values (docs/adr/0003-organizations-and-tenancy.md, "Resources that were
