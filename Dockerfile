@@ -1,14 +1,14 @@
 # Mend bundle: one Mend container plus one official Postgres container at runtime.
-# Sealant stays a published platform dependency. These stages copy the released 0.40.3-next.1048 artifacts;
-# this build never imports sealant source or its database schema. Sealant 0.40.3-next.1048 runs its job queue
+# Sealant stays a published platform dependency. These stages copy the released 0.40.3-next.1049 artifacts;
+# this build never imports sealant source or its database schema. Sealant 0.40.3-next.1049 runs its job queue
 # in Postgres and keeps workspace images in the host Docker Engine, so the bundle carries no
 # RabbitMQ and no registry.
 #
 # The defaults are the release pins. Only a preview build (.github/workflows/preview.yml) passes
 # other sealant images, built from a Sealant branch; a release build passes none of these.
-ARG SEALANT_API_IMAGE=ghcr.io/sealant-sh/sealant-api-next@sha256:bcb67a8c41ebb460177c9159904ac788aa9bee8d0b7b115e2930444bb9b36559
-ARG SEALANT_WORKER_IMAGE=ghcr.io/sealant-sh/sealant-worker-next@sha256:dc95acd43611701df06ab027d483fcaee8b947f2cfb1965120f9e827f1335952
-ARG SEALANT_SSH_GATEWAY_IMAGE=ghcr.io/sealant-sh/sealant-ssh-gateway-next@sha256:433e79bdc2ba185aa6dbf391505e4f1ff66a9236f514d12a9fed038c8445034d
+ARG SEALANT_API_IMAGE=ghcr.io/sealant-sh/sealant-api-next@sha256:d156794e2987a39f9bceb5464002dcb51e185a1f98703e94cb23f07fdc339d98
+ARG SEALANT_WORKER_IMAGE=ghcr.io/sealant-sh/sealant-worker-next@sha256:b34929b771190bec244329999ee986aa55508062a01353434ac42bf030ffd1da
+ARG SEALANT_SSH_GATEWAY_IMAGE=ghcr.io/sealant-sh/sealant-ssh-gateway-next@sha256:678f1dca8e3d38084fc79b408eb1ad0ef89e890f92b360ee2197554822c62d77
 FROM ${SEALANT_API_IMAGE} AS sealant-api
 FROM ${SEALANT_WORKER_IMAGE} AS sealant-worker
 FROM ${SEALANT_SSH_GATEWAY_IMAGE} AS sealant-ssh-gateway
@@ -44,7 +44,7 @@ ARG MEND_NETWORK_GUARD_IMAGE=busybox:1.37@sha256:bdf57e528e45e4433820e045b29b459
 # sessions linked to project resources (@db). Named once: the ENV scripts/bundle-supervisor.mjs
 # hands the worker, and the dev.sealant.mend.boat-gateway-image label `mend server setup` preloads.
 # scripts/sealant-pins.mjs moves it with the other sealant images.
-ARG MEND_BOAT_GATEWAY_IMAGE=ghcr.io/sealant-sh/sealant-boat-gateway-next@sha256:60a45a973a1bcd8c8fe2ff44296cbab9ca1079f2c32489449220b3cef3334b67
+ARG MEND_BOAT_GATEWAY_IMAGE=ghcr.io/sealant-sh/sealant-boat-gateway-next@sha256:87819c21246d44e5aa1b044b185fabc5f4b0d9d2a7faf0f3cecb8217e8f34eae
 # dev.sealant.mend.t3-gateway: this image carries the confined t3code gateway (ADR 0012), which
 # `mend server setup --t3-gateway` checks for before turning it on. dev.sealant.mend.previews: what
 # its previews can do (ADR 0017 step 8b), which setup checks before turning such previews on.
@@ -54,7 +54,7 @@ LABEL org.opencontainers.image.title="Mend bundle" \
   dev.sealant.mend.previews="tailnet-ports,same-site-domain" \
   dev.sealant.mend.network-guard-image="${MEND_NETWORK_GUARD_IMAGE}" \
   dev.sealant.mend.boat-gateway-image="${MEND_BOAT_GATEWAY_IMAGE}" \
-  dev.sealant.mend.sealant-version="0.40.3-next.1048"
+  dev.sealant.mend.sealant-version="0.40.3-next.1049"
 
 # Required by Sealant's root-owned control sockets and the host Docker socket contract.
 USER root
