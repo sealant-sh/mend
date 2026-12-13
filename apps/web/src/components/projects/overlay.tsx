@@ -37,8 +37,10 @@ export function Overlay({
   children,
   footer,
   finalFocus,
+  showCloseButton = true,
 }: {
   readonly open: boolean;
+  readonly showCloseButton?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly title: string;
   readonly description?: ReactNode;
@@ -53,6 +55,7 @@ export function Overlay({
       <Sheet open={open} onOpenChange={onOpenChange}>
         <SheetContent
           side="bottom"
+          showCloseButton={showCloseButton}
           finalFocus={finalFocus}
           className="max-h-[92dvh] gap-0 rounded-t-xl pb-[env(safe-area-inset-bottom)]"
         >
@@ -78,7 +81,12 @@ export function Overlay({
     );
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
-      <DialogContent size={size} finalFocus={finalFocus} className={cn(size !== "sm" && "gap-5")}>
+      <DialogContent
+        showCloseButton={showCloseButton}
+        size={size}
+        finalFocus={finalFocus}
+        className={cn(size !== "sm" && "gap-5")}
+      >
         <DialogHeader className="pr-8">
           <DialogTitle>{title}</DialogTitle>
           {description === undefined ? null : <DialogDescription>{description}</DialogDescription>}

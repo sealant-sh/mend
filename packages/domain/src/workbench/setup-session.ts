@@ -7,7 +7,7 @@ Read existing .mend/ files first. Edit useful instructions in place; do not repl
 Follow the app's own conventions. Write dense facts with their reasons, exact paths and exact commands. Separate observations from assumptions.
 
 Write or update these files:
-- .mend/features.md: what people can do, where each feature lives, and the matching entry in verify.md.
+- .mend/features.md: what people can do, where each feature lives, and the matching entry in verify.md. Use a level-two heading for each feature. Where related features form an area, use a level-two heading for the area and level-three headings for its features. Keep headings short and stable.
 - .mend/verify.md: how to prove each feature through the app as a person would. Give preconditions, exact actions, what to observe, relevant tests and environment traps with their reasons.
 - .mend/mend.toml: [setup], Service recipes under [service.<name>], [preview], and [resource.<name>] only where the app actually needs them.
 

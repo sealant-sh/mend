@@ -3144,6 +3144,10 @@ export const projectsLayer = (world: World): Layer.Layer<ProjectsRepo | ProjectS
     }),
     Layer.succeed(ProjectSettingsRepo, {
       setGitAuthMode: () => Effect.die("not in test"),
+      featureMap: () => Effect.die("not in test"),
+      featureFile: () => Effect.succeed(null),
+      runningFeatureMaps: () => Effect.succeed([]),
+      saveFeatureMap: () => Effect.die("not in test"),
       setWorkspaceImage: () => Effect.die("not in test"),
       setApplyDotfiles: () => Effect.die("not in test"),
       setNewWorktreesUseProjectResources: () => Effect.die("not in test"),

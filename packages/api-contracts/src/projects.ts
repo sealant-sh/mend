@@ -7,6 +7,7 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import {
+  FeatureMapSnapshot,
   RemovedProject,
   ProjectName,
   ProjectLink,
@@ -334,6 +335,28 @@ export const projectsGroup = HttpApiGroup.make("projects")
     HttpApiEndpoint.get("pullRequests", "/projects/:id/pull-requests", {
       params: { id: ProjectId },
       success: ProjectPullRequests,
+      error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("featureFile", "/projects/:id/feature-map/files/:file", {
+      params: { id: ProjectId, file: Schema.String.check(Schema.isUUID()) },
+      success: Schema.Struct({ data: Schema.NullOr(Schema.String) }),
+      error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.get("featureMap", "/projects/:id/feature-map", {
+      params: { id: ProjectId },
+      success: FeatureMapSnapshot,
+      error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.put("saveFeatureMap", "/projects/:id/feature-map", {
+      params: { id: ProjectId },
+      payload: FeatureMapSnapshot,
+      success: Schema.Struct({ revision: Schema.NullOr(Schema.Int) }),
       error: NotFound,
     }),
   )

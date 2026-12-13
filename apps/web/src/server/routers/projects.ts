@@ -17,8 +17,8 @@ import {
   SetProjectFoldersRequest,
   ProjectWorkspaceImageRequest,
 } from "@mend/api-contracts";
-import { ProjectId, ProjectLinkId, ProjectMountId, WorkspaceImage } from "@mend/domain";
-import { ProjectName } from "@mend/domain/workbench";
+import { WorktreeId, ProjectId, ProjectLinkId, ProjectMountId, WorkspaceImage } from "@mend/domain";
+import { FeatureMapSnapshot, ProjectName } from "@mend/domain/workbench";
 import { Schema } from "effect";
 
 import { run } from "../api/index.ts";
@@ -28,6 +28,27 @@ const byId = input(Schema.Struct({ id: ProjectId }));
 
 /** Projects · references · mounts · recipes. */
 export const projectsRouter = router({
+  featureFile: procedure
+    .input(input(Schema.Struct({ id: ProjectId, file: Schema.String.check(Schema.isUUID()) })))
+    .query(({ ctx, input: params }) => run(ctx, (api) => api.projects.featureFile({ params }))),
+  featureMap: procedure
+    .input(byId)
+    .query(({ ctx, input: params }) => run(ctx, (api) => api.projects.featureMap({ params }))),
+  saveFeatureMap: procedure
+    .input(input(Schema.Struct({ id: ProjectId, snapshot: FeatureMapSnapshot })))
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) => api.projects.saveFeatureMap({ params: { id: i.id }, payload: i.snapshot })),
+    ),
+  featureSource: procedure
+    .input(input(Schema.Struct({ id: ProjectId, worktree: Schema.optionalKey(WorktreeId) })))
+    .query(async ({ ctx, input: i }) => {
+      const query = { path: ".mend/features.md" };
+      if (i.worktree !== undefined) {
+        const id = i.worktree;
+        return run(ctx, (api) => api.worktrees.contents({ params: { id }, query }));
+      }
+      return run(ctx, (api) => api.projects.contents({ params: { id: i.id }, query }));
+    }),
   removed: procedure.query(({ ctx }) => run(ctx, (api) => api.projects.removed())),
   restore: procedure
     .input(input(Schema.Struct({ id: ProjectId, name: Schema.optionalKey(ProjectName) })))

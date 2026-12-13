@@ -179,7 +179,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     works: a restart cuts every flow running beside it.
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
-    `adopt-project.*` but `adopt-project.new-web-project-page`, `settings.new-web-*` but
+    `adopt-project.feature-map`, `adopt-project.feature-workflow`, the remaining `adopt-project.*`
+    except `adopt-project.new-web-project-page`, `settings.new-web-*` but
     `settings.new-web-agent-logins`, `organization.new-web-*` but group 12's four,
     `sign-in.new-web-*` but the two that run a real `mend login`,
     `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
@@ -285,6 +286,37 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Areas:** `apps/web/src/components/projects/`, `apps/web/src/routes/_inbox.projects.index.tsx`,
   `apps/web/src/lib/projects.ts`, `apps/web/src/lib/clone-state.ts`,
   `apps/web/src/lib/project-removal.ts`
+
+### adopt-project.feature-map
+
+- **Map:** Projects → Feature map
+- **Needs:** an editable project, web, no agent turn
+- **Do:** Open Feature map, create an area and feature, report a bug, then save a workflow from Fix
+  bug. Save another plan on that feature. Zoom and search, open the first plan under the map,
+  expand, switch plans, exit full screen and return to the feature. Resolve the report with a note,
+  reopen it from History, and reload at phone width.
+- **See:** Both plans survive without starting sessions. The map keeps its position and search. Only
+  the first change lists the bug. Its original report and resolution survive reopening.
+- **Mode:** `agent`
+- **Cap:** 5 min
+- **Box-only:** no
+- **Areas:** `apps/web/src/components/feature-map/`,
+  `apps/web/src/routes/_inbox.projects.$projectId.features.tsx`,
+  `packages/domain/src/workbench/feature-map.ts`
+
+### adopt-project.feature-workflow
+
+- **Map:** Projects → Feature map → New change
+- **Needs:** an editable project, web and a connected Codex login
+- **Do:** Save a two-step workflow with automatic advancement on the first step. Ask Codex to read
+  the README and list its headings, then check one heading. Start it, leave the page and reopen it.
+  Open each session from the change. Use a disposable project and leave its files untouched.
+- **See:** Both sessions belong to one worktree and appear once. The second starts only after the
+  first finishes its turn. The change remains selected on return and retains both attempts.
+- **Mode:** `agent`
+- **Cap:** 6 min
+- **Box-only:** yes
+- **Areas:** `apps/api/src/feature-workflows.ts`, `apps/web/src/components/feature-map/workflow.tsx`
 
 ### settings.new-web-settings
 

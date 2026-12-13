@@ -54,6 +54,7 @@ export type BodyBudget = Extract<
 >;
 
 const BODY_ROUTES: ReadonlyArray<readonly [method: string, path: RegExp, budget: BodyBudget]> = [
+  ["PUT", /^\/api\/projects\/[^/]+\/feature-map$/, "uploadBodyBytes"],
   ["POST", /^\/api\/sessions\/[^/]+\/images$/, "uploadBodyBytes"],
   ["POST", /^\/api\/skills\/sync$/, "uploadBodyBytes"],
   ["PUT", /^\/api\/me\/pi-profile$/, "uploadBodyBytes"],

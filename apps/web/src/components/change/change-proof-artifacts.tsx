@@ -108,7 +108,7 @@ export function ChangeProofArtifacts({ changeId }: { readonly changeId: string }
   );
 }
 
-function ProofArtifactDialog({
+export function ProofArtifactDialog({
   view,
   onClose,
 }: {

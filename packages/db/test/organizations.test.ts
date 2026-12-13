@@ -6,6 +6,7 @@ import {
   SessionId,
   defaultWorkspaceImage,
 } from "@mend/domain";
+import { emptyFeatureMap } from "@mend/domain/workbench";
 import { Effect, Layer, Option, Queue, Redacted, Schema } from "effect";
 import { SqlClient } from "effect/sql";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
@@ -575,6 +576,85 @@ describe.skipIf(postgres.skip)("organizations", () => {
     expect(result.acmeProjects).toEqual(["p-acme-api"]);
     expect(result.byName).toBe("p-acme-api");
     expect(result.elsewhere).toBe(true);
+  });
+
+  it("only one editor can create a map at the same revision, and stale saves retain the winner", async () => {
+    await run(
+      Effect.gen(function* () {
+        const projects = yield* ProjectsRepo;
+        const settings = yield* ProjectSettingsRepo;
+        const create = (name: string) =>
+          projects.create({
+            id: ProjectId.make(name),
+            organizationId: acme,
+            visibility: "private",
+            createdByUserId: "alice",
+            name,
+            originUrl: null,
+            storePath: "/store/" + name + "/repo.git",
+            workspaceImage: defaultWorkspaceImage,
+            defaultBranch: "main",
+            adoptedSha: null,
+            gitAuthMode: "mend-key",
+          });
+        const first = yield* create("map-one");
+        const other = yield* create("map-two");
+        const input = { revision: 0, map: { ...emptyFeatureMap, dismissed: ["Retired"] } };
+        const writes = yield* Effect.all(
+          [settings.saveFeatureMap(first.id, input), settings.saveFeatureMap(first.id, input)],
+          { concurrency: 2 },
+        );
+        expect(writes).toContain(1);
+        expect(writes).toContain(null);
+        const current = yield* settings.featureMap(first.id);
+        expect(current).toEqual({ ...input, revision: 1 });
+        expect(yield* settings.saveFeatureMap(first.id, { ...current, map: emptyFeatureMap })).toBe(
+          2,
+        );
+        expect(yield* settings.saveFeatureMap(first.id, current)).toBeNull();
+        expect(yield* settings.featureMap(first.id)).toEqual({ revision: 2, map: emptyFeatureMap });
+        const key = crypto.randomUUID();
+        const change = {
+          id: crypto.randomUUID(),
+          title: "Sync",
+          goal: "Reconnect",
+          worktree: null,
+          features: [],
+          updatedAt: 1,
+          attempts: [],
+          steps: [
+            {
+              id: crypto.randomUUID(),
+              name: "Implement",
+              sessions: [
+                {
+                  id: crypto.randomUUID(),
+                  name: "Lead",
+                  model: "",
+                  harness: "codex" as const,
+                  prompt: "",
+                },
+              ],
+            },
+          ],
+          run: { id: crypto.randomUUID(), owner: "alice", step: 0, slot: 0 },
+          files: [{ id: key, name: "example.log", type: "text/plain" as const, data: "YWJj" }],
+        };
+        expect(
+          yield* settings.saveFeatureMap(first.id, {
+            revision: 2,
+            map: { ...emptyFeatureMap, changes: [change] },
+          }),
+        ).toBe(3);
+        expect(yield* settings.runningFeatureMaps()).toContain(first.id);
+        expect(
+          (yield* settings.featureMap(first.id)).map.changes[0]?.files?.[0]?.data,
+        ).toBeUndefined();
+        expect(yield* settings.featureFile(first.id, key)).toBe("YWJj");
+        expect(yield* settings.featureFile(other.id, key)).toBeNull();
+        expect(yield* settings.featureMap(other.id)).toEqual({ revision: 0, map: emptyFeatureMap });
+      }),
+    );
   });
 
   it("a project starts with the default shell profile on, and the switch turns it off", async () => {

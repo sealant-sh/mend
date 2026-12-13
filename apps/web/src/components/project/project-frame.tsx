@@ -55,6 +55,12 @@ export const projectTabs = (
   const id = detail.project.id;
   return [
     {
+      label: "Feature map",
+      link: { to: "/projects/$projectId/features", params: { projectId: id } },
+      path: `/projects/${id}/features`,
+      count: undefined,
+    },
+    {
       label: "Sessions",
       link: { to: "/projects/$projectId", params: { projectId: id } },
       path: `/projects/${id}`,

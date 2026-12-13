@@ -230,6 +230,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   "SessionEngine.resumeSession": ["mend.session.resume", "resume session"],
   "SessionEngine.resume": ["mend.session.resume_all", "resume sessions at boot"],
   "mend.session.start": ["mend.session.start", "create and launch session"],
+  "FeatureWorkflows.tick": ["mend.session.workflow_step", "advance a feature workflow"],
   "QueuedSessions.startClaimed": ["mend.session.start_queued", "start queued session"],
   "SessionEngine.stop": ["mend.session.stop", "stop session"],
   "SessionEngine.stopSession": ["mend.session.stop_and_release", "stop session and workspace"],

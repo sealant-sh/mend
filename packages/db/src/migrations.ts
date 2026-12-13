@@ -6223,4 +6223,17 @@ export const migrations = {
     yield* sql`ALTER TABLE user_settle_settings ALTER COLUMN stop_session_on_settle SET DEFAULT true`;
   }),
   "0253_arm_screens": armScreenMigration(process.arch),
+  "0254_feature_maps": Effect.gen(function* () {
+    const sql = yield* SqlClient.SqlClient;
+    yield* sql`CREATE TABLE project_feature_maps (
+      project_id text PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+      revision integer NOT NULL,
+      document jsonb NOT NULL,
+      attachments jsonb NOT NULL DEFAULT '{}'::jsonb
+    )`;
+    yield* sql`CREATE INDEX project_feature_maps_running ON project_feature_maps (project_id) WHERE document @? '$.changes[*].run.id'`;
+    yield* sql`CREATE TRIGGER project_feature_maps_project_retention
+      BEFORE INSERT OR UPDATE OR DELETE ON project_feature_maps
+      FOR EACH ROW EXECUTE FUNCTION project_retention_admit_content()`;
+  }),
 };

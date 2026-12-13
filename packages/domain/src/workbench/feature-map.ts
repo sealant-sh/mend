@@ -1,0 +1,268 @@
+import { Schema } from "effect";
+
+const name = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(240));
+const text = Schema.String.check(Schema.isMaxLength(24000));
+const id = Schema.String.check(Schema.isUUID());
+const ids = Schema.Array(id);
+const timestamp = Schema.Int.check(Schema.isGreaterThanOrEqualTo(0));
+const FileRef = Schema.Struct({
+  id,
+  name,
+  type: Schema.Literals([
+    "image/png",
+    "image/jpeg",
+    "image/webp",
+    "video/mp4",
+    "video/webm",
+    "text/plain",
+  ]),
+  data: Schema.optionalKey(
+    Schema.String.check(Schema.isPattern(/^[a-zA-Z0-9+/]+={0,2}$/), Schema.isMaxLength(16_777_216)),
+  ),
+});
+export type MapFile = typeof FileRef.Type;
+const files = Schema.optionalKey(Schema.Array(FileRef).check(Schema.isMaxLength(8)));
+const Assignment = Schema.Struct({
+  id,
+  name,
+  harness: Schema.Literals(["codex", "claude"]),
+  model: Schema.String,
+  prompt: text,
+});
+const Stage = Schema.Struct({
+  id,
+  name,
+  gate: Schema.optionalKey(Schema.Literals(["manual", "automatic", "check"])),
+  sessions: Schema.Array(Assignment).check(Schema.isMinLength(1), Schema.isMaxLength(12)),
+});
+const Review = Schema.Struct({
+  checkpoint: name,
+  step: Schema.Int,
+  session: name,
+  at: timestamp,
+  by: name,
+  verdict: Schema.Literals(["Passed", "Failed", "Incomplete"]),
+  note: name,
+  bugs: ids,
+});
+export type MapReview = typeof Review.Type;
+const Check = Schema.Struct({
+  key: id,
+  session: Schema.NullOr(name),
+  at: timestamp,
+  target: Schema.optionalKey(name),
+  step: Schema.optionalKey(Schema.Int),
+  reports: Schema.optionalKey(ids),
+  review: Schema.optionalKey(Review),
+});
+const Feature = Schema.Struct({
+  id,
+  name,
+  description: text,
+  area: Schema.NullOr(id),
+  requires: ids,
+  release: Schema.String,
+  checks: Schema.optionalKey(Schema.Array(Check)),
+  archived: Schema.optionalKey(Schema.Boolean),
+  repositories: Schema.optionalKey(Schema.Array(name)),
+  source: Schema.NullOr(name),
+  updatedAt: timestamp,
+  workflow: Schema.optionalKey(Schema.NullOr(Schema.Array(Stage).check(Schema.isMinLength(1)))),
+  preset: Schema.Literals(["Single session", "Build", "Quick fix"]),
+});
+const Change = Schema.Struct({
+  id,
+  title: name,
+  goal: text.check(Schema.isMinLength(1)),
+  files,
+  model: Schema.optionalKey(Schema.String),
+  waitFor: Schema.optionalKey(Schema.NullOr(id)),
+  run: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        id,
+        owner: name,
+        step: Schema.Int,
+        slot: Schema.Int,
+        cancel: Schema.optionalKey(Schema.Boolean),
+        retry: Schema.optionalKey(Schema.Boolean),
+      }),
+    ),
+  ),
+  launchError: Schema.optionalKey(Schema.NullOr(text)),
+  paused: Schema.optionalKey(Schema.Boolean),
+  expiryHours: Schema.optionalKey(Schema.Int.check(Schema.isGreaterThanOrEqualTo(0))),
+  features: ids,
+  updatedAt: timestamp,
+  worktree: Schema.NullOr(name),
+  steps: Schema.Array(Stage),
+  checks: Schema.optionalKey(Schema.Array(Check)),
+  attempts: Schema.Array(
+    Schema.Struct({
+      key: id,
+      step: Schema.Int,
+      slot: Schema.Int,
+      session: Schema.NullOr(name),
+      verified: Schema.optionalKey(Schema.Boolean),
+      accepted: Schema.optionalKey(Schema.Boolean),
+    }),
+  ),
+});
+const BugEvent = Schema.Struct({
+  state: Schema.Literals(["Reported", "Fixed", "Reopened", "Dismissed", "Won’t fix", "Duplicate"]),
+  at: timestamp,
+  by: name,
+  note: text,
+  duplicate: Schema.NullOr(id),
+});
+const Bug = Schema.Struct({
+  id,
+  title: name,
+  description: text.check(Schema.isMinLength(1)),
+  severity: Schema.Literals(["High", "Normal", "Low"]),
+  target: Schema.String,
+  reproduction: text,
+  files,
+  session: Schema.optionalKey(Schema.NullOr(name)),
+  autoClose: Schema.optionalKey(Schema.Boolean),
+  features: ids,
+  cause: Schema.NullOr(id),
+  fixes: ids,
+  history: Schema.Array(BugEvent).check(Schema.isMinLength(1)),
+});
+
+export type MapFeature = typeof Feature.Type;
+export type MapChange = typeof Change.Type;
+export type MapBug = typeof Bug.Type;
+export type MapStep = typeof Stage.Type;
+export type MapAssignment = typeof Assignment.Type;
+
+const unique = (values: readonly string[]) => new Set(values).size === values.length;
+const FeatureMapData = Schema.Struct({
+  areas: Schema.Array(Schema.Struct({ id, name })),
+  features: Schema.Array(Feature),
+  changes: Schema.Array(Change),
+  bugs: Schema.Array(Bug),
+  dismissed: Schema.Array(name),
+  defaultModel: Schema.optionalKey(Schema.String),
+});
+
+/** Every relationship is local to this project. A worktree has only one reviewable change. */
+export const FeatureMap = FeatureMapData.check(
+  Schema.makeFilter((map) => {
+    const areas = new Set(map.areas.map((a) => a.id));
+    const features = new Set(map.features.map((f) => f.id));
+    const changes = new Set(map.changes.map((c) => c.id));
+    const bugs = new Map(map.bugs.map((b) => [b.id, b]));
+    const valid = (values: readonly string[], set: Set<string>) =>
+      unique(values) && values.every((v) => set.has(v));
+    if (
+      !unique(
+        [...map.areas, ...map.features, ...map.changes, ...map.bugs].map((item) => item.id),
+      ) ||
+      !unique(map.areas.map((a) => a.name.toLowerCase())) ||
+      !unique(map.changes.flatMap((c) => (c.worktree === null ? [] : [c.worktree]))) ||
+      !unique(map.changes.flatMap((c) => c.attempts.map((a) => a.key)))
+    )
+      return false;
+    for (const f of map.features)
+      if (
+        (f.area !== null && !areas.has(f.area)) ||
+        f.requires.includes(f.id) ||
+        !valid(f.requires, features)
+      )
+        return false;
+    for (const c of map.changes) {
+      const queued = new Set([c.id]);
+      let dependency = c.waitFor;
+      while (dependency) {
+        if (!changes.has(dependency) || queued.has(dependency)) return false;
+        queued.add(dependency);
+        dependency = map.changes.find((ch) => ch.id === dependency)?.waitFor;
+      }
+      if (c.run && (c.run.step < 0 || c.run.slot < 0 || !c.steps[c.run.step]?.sessions[c.run.slot]))
+        return false;
+      if (
+        !valid(c.features, features) ||
+        c.attempts.some(
+          (a) =>
+            a.step < 0 ||
+            a.slot < 0 ||
+            a.step >= c.steps.length ||
+            a.slot >= (c.steps[a.step]?.sessions.length ?? 0),
+        )
+      )
+        return false;
+    }
+    for (const b of map.bugs) {
+      if (
+        !valid(b.features, features) ||
+        !valid(b.fixes, changes) ||
+        (b.cause !== null && !changes.has(b.cause))
+      )
+        return false;
+      const visited = new Set([b.id]);
+      let event = b.history.at(-1);
+      while (event?.state === "Duplicate") {
+        if (!event.duplicate || visited.has(event.duplicate) || !bugs.has(event.duplicate))
+          return false;
+        visited.add(event.duplicate);
+        event = bugs.get(event.duplicate)?.history.at(-1);
+      }
+    }
+    return true;
+  }),
+);
+export type FeatureMap = typeof FeatureMap.Type;
+export const FeatureMapSnapshot = Schema.Struct({
+  revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
+  map: FeatureMap,
+});
+export type FeatureMapSnapshot = typeof FeatureMapSnapshot.Type;
+export const emptyFeatureMap: FeatureMap = {
+  areas: [],
+  features: [],
+  bugs: [],
+  changes: [],
+  dismissed: [],
+};
+
+export function instructions(goal: string, s: MapStep, index: number) {
+  const a = s.sessions[index];
+  const role =
+    s.sessions.length === 1
+      ? ""
+      : index === 0
+        ? "Coordinate these sessions in this worktree: " +
+          s.sessions
+            .slice(1)
+            .map((r) => r.name)
+            .join(", ") +
+          "."
+        : "Work with " + s.sessions[0]?.name + " in the same worktree.";
+  return (
+    a?.prompt.trim() ||
+    [goal, s.name === "Session" ? "" : "Step: " + s.name + ". Your task: " + a?.name + ".", role]
+      .filter(Boolean)
+      .join("\n\n")
+  );
+}
+
+/** File bytes travel only with a new submission, never in the map polled by viewers. */
+export function splitMapFiles(map: FeatureMap) {
+  const uploads: Record<string, string> = {};
+  function clean<T extends MapChange | MapBug>(entry: T) {
+    if (!entry.files?.some((f) => f.data)) return entry;
+    return {
+      ...entry,
+      files: entry.files.map(({ id: key, name: title, type, data }) => {
+        if (data) uploads[key] = data;
+        return { id: key, name: title, type };
+      }),
+    };
+  }
+  return {
+    document: { ...map, bugs: map.bugs.map(clean), changes: map.changes.map(clean) },
+    uploads,
+  };
+}
