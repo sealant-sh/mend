@@ -41,6 +41,47 @@ describe("previews behind the edge", { timeout: 120_000 }, () => {
   );
 });
 
+it(
+  "retains a private proxy's wildcard across setup and upgrade without adding an edge or copying keys",
+  { timeout: 120_000 },
+  async () => {
+    const f = await fixture();
+    expect(await f.setup()).toEqual({ _tag: "ok" });
+    const origin = "https://mend.example.com";
+    const setup = (...flags: string[]) =>
+      serverCommand(["setup", "--offline", ...flags], {
+        ...f.runtime,
+        lookupHost: async () => ["127.0.0.1"],
+        fetchText: (request, timeout, headers) =>
+          f.runtime.fetchText(
+            request.replace(origin, `http://127.0.0.1:${f.port}`),
+            timeout,
+            headers,
+          ),
+      });
+    expect(await setup("--url", origin, "--preview-domain", "previews.example.com")).toEqual({
+      _tag: "ok",
+    });
+    expect(await setup("--yes")).toEqual({ _tag: "ok" });
+    expect(await f.upgrade()).toEqual({ _tag: "ok" });
+    const files = f.files();
+    expect(files["server.env"]).toContain("MEND_PREVIEW_DOMAIN=previews.example.com\n");
+    expect(files["compose.preview.yaml"]).toContain("MEND_PREVIEW_DOMAIN:");
+    expect(files["compose.preview.yaml"]).toContain("127.0.0.1:3130:3130");
+    expect(files["compose.preview.yaml"]).not.toContain("  edge:");
+    expect(Object.keys(files)).not.toContain("preview-key.pem");
+    expect(
+      await serverCommand(["status"], { ...f.runtime, lookupHost: async () => ["127.0.0.1"] }),
+    ).toEqual({ _tag: "ok" });
+    expect(f.lines.join("\n")).toContain(
+      "https://<label>.previews.example.com · external HTTPS proxy",
+    );
+    expect(await setup("--no-preview-domain")).toEqual({ _tag: "ok" });
+    expect(f.files()["compose.preview.yaml"]).toBeUndefined();
+    expect(f.files()["server.env"]).not.toContain("MEND_PREVIEW_DOMAIN");
+  },
+);
+
 describe("previews on the tailnet", { timeout: 120_000 }, () => {
   it("an upgrade carries the tailnet mode: its overlay, its server.env lines and its saved ports", async () => {
     const f = await fixture();

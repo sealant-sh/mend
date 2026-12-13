@@ -341,7 +341,10 @@ const makeRuntime = (
     fetchText: async (url) => {
       fetched.push(url);
       if (url === "http://127.0.0.1:3130/") {
-        return { status: 404, body: "No such preview." };
+        return {
+          status: 404,
+          body: "<!doctype html><html><head><title>No such preview.</title></head><body><main><h1>Mend preview · 404</h1></main></body></html>",
+        };
       }
       if (url.endsWith("/.well-known/t3/environment")) {
         return options.gatewayAnswers === false
@@ -4215,6 +4218,29 @@ describe("mend server setup --preview-tailnet (ADR 0017, decision 6)", () => {
         "Previews on the tailnet need Mend's own URL on https, and it is http://localhost:3105. They share Mend's site (every name in one tailnet is one registrable domain under ts.net), and only an https URL gives Mend's cookies the __Host- prefix, which a page on a preview cannot set. Serve Mend's web port over Tailscale on this machine: tailscale serve --bg --https=443 http://127.0.0.1:3105. Then run mend server setup --url https://mend-box.tailc79e49.ts.net --preview-tailnet.",
     });
     expect(activeDirectory(configDir)).toBe(active);
+  });
+
+  it("warns about a missing Tailscale service and replaces it with an existing wildcard proxy", async () => {
+    const { configDir, control, runtime } = await onTailnet("preview-proxy");
+    const noDns = { ...runtime, lookupHost: async () => null };
+    expect(
+      await serverCommand(
+        ["setup", "--url", "https://mend.example.com", "--preview-tailnet"],
+        noDns,
+      ),
+    ).toEqual({ _tag: "ok" });
+    expect(control.lines.join("\n")).toContain(`mend-preview.${TAILNET} does not resolve`);
+    expect(
+      await serverCommand(["setup", "--preview-domain", "previews.example.com"], noDns),
+    ).toEqual({ _tag: "ok" });
+    expect(control.lines.join("\n")).toContain("Point *.previews.example.com at your HTTPS proxy");
+    const env = readEnv(activeFile(configDir, "server.env"));
+    expect(env.get("MEND_PREVIEW_DOMAIN")).toBe("previews.example.com");
+    expect(env.has("MEND_PREVIEW_TAILNET_HOSTNAME")).toBe(false);
+    expect(env.has("MEND_PREVIEW_TAILNET_PORTS")).toBe(false);
+    expect(fs.readFileSync(activeFile(configDir, "compose.preview.yaml"), "utf8")).not.toContain(
+      "MEND_PREVIEW_TAILNET_HOSTNAME",
+    );
   });
 
   it("takes a tailnet name on a loopback bind only for this machine", async () => {
