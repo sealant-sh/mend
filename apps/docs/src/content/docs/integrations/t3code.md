@@ -133,6 +133,9 @@ by an older gateway no longer reads files, which now need a permission of their 
   does not arrive, the message shows as pending and the gateway asks Mend again with the same key,
   so Mend keeps one copy. If Mend still does not confirm it, the message stays in the turn, marked
   failed, with your words.
+- In Codex threads, T3 Code shows a preview of very long commands and ordinary MCP tool results.
+  Look for `[shortened in T3 Code]`. Mend keeps the full history. Command output, exit codes,
+  interactive MCP apps and your messages are unchanged.
 - Antigravity finishes a running tool before acting on your correction. While it waits for an
   approval or an answer, your message waits for the next turn. In a per-person workspace only the
   session's owner can send to Antigravity, since its turns run on the owner's Google login.

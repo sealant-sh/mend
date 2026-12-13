@@ -225,6 +225,79 @@ describe("a thread", () => {
     ),
   );
 
+  it.live("previews oversized Codex tool rows on open and while following the thread", () =>
+    withGateway((mend) =>
+      Effect.gen(function* () {
+        const { workbench } = mend;
+        workbench.addProject("shop", "shop");
+        workbench.addSession({ id: "large", projectId: "shop", harness: "codex" });
+        const turn = workbench.addTurn("large", "Check the build");
+        const prefix = "x".repeat(16_383);
+        const command = prefix + "🧰" + "z".repeat(80_000);
+        const data = {
+          type: "commandExecution",
+          command,
+          commandActions: [{ type: "unknown", command }],
+          aggregatedOutput: "build failed",
+          exitCode: 1,
+        };
+        const stored = workbench.addItem(turn, { kind: "command-execution", title: command, data });
+        const large = { type: "mcpToolCall", result: { content: command } };
+        const small = { type: "mcpToolCall", result: { content: "ok" } };
+        const app = { ...large, mcpAppUi: { resourceUri: "ui://shop/build" } };
+        for (const call of [large, small, app])
+          workbench.addItem(turn, { kind: "tool-call", data: call });
+        workbench.addItem(turn, { kind: "assistant-message", text: command });
+
+        const { rpc, access, client } = yield* pairAndConnect(mend, "PREVIEWS");
+        const threadId = ThreadId.make("large");
+        const snapshot = yield* client.orchestration.threadBoundedSnapshot({
+          headers: {
+            authorization: `Bearer ${access.access_token}`,
+            [ORCHESTRATION_PROTOCOL_HEADER]: ORCHESTRATION_PROTOCOL_VERSION_TEXT,
+          },
+          params: { threadId },
+          query: { compactTurnItems: "1" },
+        });
+        const items = snapshot.projection.visibleTurnItems.map((row) => row.item);
+        const row = items[1];
+        const expected = prefix + "… [shortened in T3 Code]";
+        assert.isTrue(
+          row?.type === "command_execution" &&
+            row.input === expected &&
+            row.title === expected &&
+            row.output === "build failed" &&
+            row.exitCode === 1,
+        );
+        assert.strictEqual(stored.title, command);
+        const calls = items.filter((item) => item.type === "dynamic_tool");
+        assert.include(JSON.stringify(calls[0]?.input), "[shortened in T3 Code]");
+        assert.isBelow(JSON.stringify(calls[0]?.input).length, 17_000);
+        assert.deepStrictEqual(calls[1]?.input, small);
+        assert.deepStrictEqual(calls[2]?.input, app);
+        assert.strictEqual(snapshot.projection.messages.at(-1)?.text, command);
+
+        const thread = yield* feed(rpc[ORCHESTRATION_V2_WS_METHODS.subscribeThread]({ threadId }));
+        const full = yield* thread.next((item) => item.kind === "snapshot");
+        assert.deepStrictEqual(full.projection.turnItems, items);
+        yield* eventually(() => workbench.conversationStreamsOf("large") > 0);
+        workbench.streamConversation("large", {
+          type: "item.completed",
+          item: { ...stored, id: "streamed", seq: 100, providerItemId: "streamed" },
+        });
+        const next = yield* thread.next(
+          turnItemEvent((item) => item.id === "streamed"),
+          "5 seconds",
+        );
+        assert.isTrue(
+          next.event.type === "turn-item.updated" &&
+            next.event.payload.type === "command_execution" &&
+            next.event.payload.input === expected,
+        );
+      }),
+    ),
+  );
+
   it.live("reads a session in full, and follows a turn as it streams", () =>
     withGateway((mend) =>
       Effect.gen(function* () {
