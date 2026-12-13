@@ -3523,7 +3523,9 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   import. Open the Claude sample, check the composer and its model picker. Open the settled thread,
   unsettle it, then repeat the import and reconnect. Open a few histories one at a time, then the
   long Claude thread, a short thread and the long one again. Check snapshots with and without
-  compact items. Stop the held session and remove the disposable worktrees as in `handoff.held`.
+  compact items. On the local stack also reopen a Codex session with hundreds of large commands and
+  MCP results, then switch to a short thread and back. Stop the held session and remove the
+  disposable worktrees as in `handoff.held`.
 - **See:** The dry run names both harnesses and one handoff. All 26 histories arrive and wait for
   their first message without using live slots. The held session starts. Antigravity shows the
   completed chat. Claude shows the repeated question and reply once, the new reply and a visible
@@ -3537,7 +3539,9 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   picker. A fresh draft still offers the usual default. The remote stays connected through both
   opens of the long thread. Both snapshot formats show the same timeline, from the first question
   through checklists and command output to the last reply. The sidebar and the short thread stay
-  usable. Not seen on a check VM copy: every T3 Code part, from "In T3 Code the waiting
+  usable. The Codex thread opens without disconnecting the remote. Long commands and ordinary MCP
+  results show `[shortened in T3 Code]`, with command output and exit codes intact. Mend keeps the
+  originals. Not seen on a check VM copy: every T3 Code part, from "In T3 Code the waiting
   conversations appear" to the end. A copy has no T3 gateway and no stock T3 Code client paired with
   it (SLNT-1718). A local stack with the T3 gateway shows them. Judge the flow on its CLI half, from
   the dry run to the second import; their absence is not a failure.
@@ -3550,7 +3554,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/t3-gateway/src/hub/refresh.ts`, `apps/t3-gateway/src/hub/refresh-loop.ts`,
   `apps/t3-gateway/src/thread-projection.ts`, `apps/t3-gateway/src/hub/publish.ts`,
   `apps/t3-gateway/src/server-config.ts`, `apps/t3-gateway/src/hub/import-readers.ts`,
-  `apps/t3-gateway/src/hub/thread-views.ts`, `apps/t3-gateway/src/hub/print.ts`
+  `apps/t3-gateway/src/hub/thread-views.ts`, `apps/t3-gateway/src/hub/print.ts`,
+  `apps/t3-gateway/src/hub/tool-previews.ts`
 
 ### handoff.held
 

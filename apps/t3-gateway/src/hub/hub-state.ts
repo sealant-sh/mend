@@ -31,6 +31,7 @@ import {
   cancelOpenTurn,
   type Watch,
 } from "./model.ts";
+import { toolPreview } from "./tool-previews.ts";
 
 /**
  * The state every part of the hub shares: the projects and conversations as last read, the hub's
@@ -211,7 +212,7 @@ export const makeHubState = (h: HubBase & KeptThreads & KeptQueues) =>
           const page = yield* asPerson((token) =>
             mend.listItems(token, sessionId, cursor, ITEM_PAGE),
           );
-          read.push(...page);
+          for (const item of page) read.push(toolPreview(item));
           if (page.length < ITEM_PAGE) return read;
           cursor = page.reduce((highest, item) => Math.max(highest, item.seq), cursor);
         }

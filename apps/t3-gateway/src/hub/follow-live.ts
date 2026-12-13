@@ -11,6 +11,7 @@ import type { HubState } from "./hub-state.ts";
 import { FOLLOW_RETRY, STREAMED_PUBLISH } from "./limits.ts";
 import { type Watch, takeStreamedItem, mendItemOf, takeStreamedDelta } from "./model.ts";
 import type { Publishing } from "./publish.ts";
+import { toolPreview } from "./tool-previews.ts";
 
 /**
  * Forks `follow` into `scope` and holds its fiber in `holder.following` while it runs. However it
@@ -86,9 +87,9 @@ export const makeFollowLive = (h: HubBase & HubState & Publishing) => {
     switch (event.type) {
       case "item.upsert":
       case "item.completed":
-        return locked(Effect.sync(() => takeStreamedItem(watch, mendItemOf(event.item)))).pipe(
-          Effect.andThen(publishStreamed(threadId)),
-        );
+        return locked(
+          Effect.sync(() => takeStreamedItem(watch, toolPreview(mendItemOf(event.item)))),
+        ).pipe(Effect.andThen(publishStreamed(threadId)));
       case "item.delta":
         return locked(Effect.sync(() => takeStreamedDelta(watch, event))).pipe(
           Effect.flatMap((changed) => (changed ? publishStreamed(threadId) : Effect.void)),

@@ -12,8 +12,8 @@ export const REMOVAL_SETTLE_WAIT = "45 seconds";
 
 export const REMOVAL_SETTLE_LOOK = "1 second";
 
-/** How many items one `GET /api/sessions/:id/items` page asks for. */
-export const ITEM_PAGE = 500;
+/** Limit the raw commands and tool results decoded together before making previews. */
+export const ITEM_PAGE = 128;
 
 export const RECONNECT_BASE_MS = 500;
 
