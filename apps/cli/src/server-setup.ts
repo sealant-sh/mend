@@ -6693,6 +6693,8 @@ const serverStatus = async (
   }
   for (const line of await mirrorStatusLines(runtime, installation, runningServices))
     runtime.writeLine(line);
+  if (config.preview !== undefined && runningServices.includes("mend"))
+    runtime.writeLine(await observePreviewGateway(runtime, config.preview));
   const t3Gateway = t3GatewayPlacement(config);
   if (t3Gateway !== undefined && runningServices.includes("mend")) {
     const gateway = await runtime.fetchText(

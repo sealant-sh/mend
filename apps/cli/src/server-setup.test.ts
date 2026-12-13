@@ -341,7 +341,10 @@ const makeRuntime = (
     fetchText: async (url) => {
       fetched.push(url);
       if (url === "http://127.0.0.1:3130/") {
-        return { status: 404, body: "No such preview." };
+        return {
+          status: 404,
+          body: "<!doctype html><html><head><title>No such preview.</title></head><body><main><h1>Mend preview · 404</h1></main></body></html>",
+        };
       }
       if (url.endsWith("/.well-known/t3/environment")) {
         return options.gatewayAnswers === false

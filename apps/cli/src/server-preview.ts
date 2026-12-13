@@ -517,9 +517,10 @@ export const observePreviewGateway = async (
   const response = await runtime.fetchText(`http://${PREVIEW_PUBLISHED}/`, 3_000);
   return response.error === undefined &&
     response.status === 404 &&
-    response.body.startsWith(NO_SUCH_PREVIEW)
+    (response.body.startsWith(NO_SUCH_PREVIEW) ||
+      response.body.includes(`<title>${NO_SUCH_PREVIEW}</title>`))
     ? `The preview gateway answered at ${PREVIEW_PUBLISHED}, observed from this machine. Its port is published there only; ${servedAt(preview)}.`
-    : `The preview gateway did not answer at ${PREVIEW_PUBLISHED} from this machine. mend server logs shows what Mend said, and mend server status looks again.`;
+    : `Mend could not confirm the preview gateway at ${PREVIEW_PUBLISHED} from this machine. Check mend server logs and retry with mend server status.`;
 };
 
 const GATEWAY_UPSTREAM = `http://${PREVIEW_PUBLISHED}/`;
