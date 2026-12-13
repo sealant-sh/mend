@@ -1,11 +1,6 @@
 import { Effect } from "effect";
 
-/**
- * The longest line a decoder keeps by default. The largest line a harness sends is a Codex
- * `thread/read` or `thread/resume` answer carrying a whole thread, and Mend already refuses a
- * Codex rollout over 64 MiB (`CODEX_CARRY_MAX_ROLLOUT_BYTES` in `@mend/sessions`), so no valid
- * line is longer than that.
- */
+/** Bound memory per unfinished line, even when a harness emits a whole history in one reply. */
 export const NDJSON_MAX_LINE_BYTES = 64 * 1024 * 1024;
 
 /** Options for {@link createNdjsonDecoder}. */

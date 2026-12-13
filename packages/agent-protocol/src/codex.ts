@@ -899,6 +899,9 @@ export const CodexAdapter: AgentAdapter = {
               : yield* request("thread/resume", {
                   ...threadParams,
                   threadId: options.providerSessionId,
+                  // Codex keeps the history. Echoing every turn in this one reply can exceed
+                  // the decoder's line limit. Only a fork needs turns to verify its cutoff.
+                  excludeTurns: true,
                   ...(options.providerSessionPath === undefined
                     ? {}
                     : { path: options.providerSessionPath }),

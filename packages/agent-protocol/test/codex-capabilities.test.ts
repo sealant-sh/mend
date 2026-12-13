@@ -35,7 +35,7 @@ const makeCodex = Effect.fn("test.makeCapabilityGatedCodex")(function* (
                 forkedFromId: "source",
                 historyMode: "paginated",
                 cliVersion: "0.162.1",
-                turns: [{ id: "selected" }],
+                turns: params["excludeTurns"] === true ? [] : [{ id: "selected" }],
               },
             },
           });
@@ -112,7 +112,10 @@ describe("Codex turn capability negotiation", () => {
           method,
         ]);
         expect(wire.sent.find((frame) => frame["method"] === method)).toMatchObject({
-          params: { config: { "tools.update_plan.enabled": true } },
+          params: {
+            config: { "tools.update_plan.enabled": true },
+            ...(method === "thread/resume" ? { excludeTurns: true } : {}),
+          },
         });
         let turnId = yield* session.sendTurn("ordinary first message");
         expect(turnId).toBe("turn-1");

@@ -2890,7 +2890,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `Resume session` on its banner `This session is stopped.`; wait until it runs; then `M stop <id8>`
   again.
 - **See:** `✓ stopped · codex · <id8> · …`; the banner and `Resume session`, then the banner gone
-  and the session running again (its row under `Running`); after the second stop,
+  and the session running again (its row under `Running`). Its earlier question and reply are still
+  there once each, with no new turn or one-minute Codex timeout. After the second stop,
   `M sessions --all --project <p> --json` lists it settled with `MAIN-RUN.md` still in its change.
 - **Mode:** `agent` (the old app's `recipes/resume.mjs` went at cut-over; the verify skill's
   `recipes/session-actions.mjs` drives the banner on a stack, resuming a command as a shell)
