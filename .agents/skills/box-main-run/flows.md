@@ -2115,6 +2115,19 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Box-only:** no
 - **Areas:** `apps/cli/src/agent-logins.ts`, `apps/api/src/connections.ts`, `apps/web/src/`
 
+### provider-accounts.antigravity-login
+
+- **Map:** provider-accounts.md `accounts-list`
+- **Needs:** no session; no turn; CLI on Linux with a desktop session bus
+- **Do:** On a disposable account, run `M connect antigravity` with the test login helper standing
+  in for agy. Have it use a keyring when the desktop bus is available and write the test login file
+  otherwise. Read `M accounts` and check for leftover login directories.
+- **See:** Antigravity reads connected. The desktop login is unchanged and the temporary login
+  directory is gone. A cancelled login leaves no file and changes no account.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Areas:** `apps/cli/src/antigravity-grant.ts`
+
 ### git-access.read
 
 - **Map:** git-access.md `mode-choice`, `mend-key`, `key-card`, `project-override`

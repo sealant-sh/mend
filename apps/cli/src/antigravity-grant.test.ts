@@ -42,6 +42,8 @@ const fakeAgy = (
       : `#!/bin/sh
 printf '%s' "$HOME" > '${homeRecord}'
 printf '%s' "$*" > '${argsRecord}'
+# A desktop agy reports success but saves to the shared keyring when it can reach it.
+if [ "$DBUS_SESSION_BUS_ADDRESS" = "unix:path=/fake/desktop" ]; then exit 0; fi
 mkdir -p "$HOME/.gemini/antigravity-cli"
 printf '%s' '${content}' > "$HOME/.gemini/antigravity-cli/antigravity-oauth-token"
 `,
@@ -74,6 +76,22 @@ describe("antigravityGrant", () => {
     expect(fs.existsSync(seen.home ?? "")).toBe(false);
     expect(fs.readdirSync(parent)).toEqual([]);
   });
+
+  it.runIf(process.platform === "linux")(
+    "gets a separate file login even on a desktop with a keyring",
+    () => {
+      const cli = fakeAgy(tokenJson("mend"));
+      const parent = mendHome();
+      const result = antigravityGrant({
+        cli: { ...cli, env: { ...cli.env, DBUS_SESSION_BUS_ADDRESS: "unix:path=/fake/desktop" } },
+        personalTokenJson: tokenJson("personal"),
+        say: () => {},
+        parent,
+      });
+      expect(result).toEqual({ kind: "grant", secret: tokenJson("mend") });
+      expect(fs.readdirSync(parent)).toEqual([]);
+    },
+  );
 
   it("refuses the machine's own login rather than sending a shared one", () => {
     const result = antigravityGrant({

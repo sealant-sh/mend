@@ -32,7 +32,13 @@ export const antigravityTokenPath = (homeDir: string = os.homedir()): string =>
 export const runAntigravityLogin = (cli: AntigravityCli, homeDir: string): boolean => {
   const result = spawnSync(cli.bin, ["acp", "--login"], {
     stdio: "inherit",
-    env: { ...cli.env, HOME: homeDir },
+    env: {
+      ...cli.env,
+      HOME: homeDir,
+      // agy prefers the desktop keyring even with a private HOME. An unset address can
+      // rediscover the user's bus, so point just this child at a non-socket instead.
+      ...(process.platform === "linux" ? { DBUS_SESSION_BUS_ADDRESS: "unix:path=/dev/null" } : {}),
+    },
   });
   return result.error === undefined && result.status === 0;
 };
@@ -83,7 +89,8 @@ export const antigravityGrant = (input: {
     if (!fs.existsSync(file)) {
       return {
         kind: "failed",
-        reason: `antigravity: logged in, but no antigravity-oauth-token appeared in ${home}`,
+        reason:
+          "antigravity: agy signed in but did not save a token file. Check whether agy uses a system keyring.",
       };
     }
     const secret = fs.readFileSync(file, "utf8").trim();
