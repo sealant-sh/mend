@@ -665,6 +665,30 @@ describe("AntigravityAdapter", () => {
       ),
   );
 
+  it.effect(
+    "resumes without loading past updates and sends the next prompt to the same conversation",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sessionId = sessionOf(commandTurn);
+          const agent = yield* fakeAgy({ sessionId });
+          const session = yield* start(agent, { providerSessionId: sessionId });
+          expect(agent.sent.map((frame) => frame["method"])).toEqual([
+            "initialize",
+            "authenticate",
+            "session/resume",
+          ]);
+          expect(agent.sent.at(-1)).toMatchObject({ params: { sessionId } });
+          expect(itemsOf(agent.events).size).toBe(0);
+          yield* session.sendTurn("continue");
+          expect(agent.sent.at(-1)).toMatchObject({
+            method: "session/prompt",
+            params: { sessionId },
+          });
+        }),
+      ),
+  );
+
   it.effect("fails a resume of a conversation agy cannot read, and starts none in its place", () =>
     Effect.scoped(
       Effect.gen(function* () {
