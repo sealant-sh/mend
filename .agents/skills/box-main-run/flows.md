@@ -2126,6 +2126,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   directory is gone. A cancelled login leaves no file and changes no account.
 - **Mode:** `agent`
 - **Box-only:** no
+- **Not on the box:** the check VM has no desktop session bus or keyring. Run this with a disposable
+  account on a Linux desktop so the checker's agent login stays untouched.
 - **Areas:** `apps/cli/src/antigravity-grant.ts`
 
 ### git-access.read
