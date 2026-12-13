@@ -51,6 +51,7 @@ export class PersonLayoutPlatform extends Context.Service<
         Effect.fail(personLayoutUnsupported("release a home's logins", "sealant Delivery 7")),
       loginOf: () => Effect.succeed({ _tag: "unreachable" }),
       loginIsKey: () => Effect.succeed(false),
+      loginTokenState: () => Effect.succeed(null),
       sealantUserOf: () =>
         Effect.fail(personLayoutUnsupported("name a person's Sealant user", "sealant Delivery 7")),
       listCredentials: () =>

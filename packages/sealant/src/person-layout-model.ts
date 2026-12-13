@@ -167,6 +167,16 @@ export interface DotfilesApplied {
   readonly bootstrap: DotfilesBootstrap | null;
 }
 
+/** Non-secret freshness facts of a person's chosen OAuth login on Sealant. */
+export interface PersonLoginTokenState {
+  /** Monotonic credential revision, moved whenever Sealant stores a refreshed or new login. */
+  readonly revision: number | null;
+  /** Epoch ms of Sealant's last token refresh or credential update, when known. */
+  readonly refreshedAt: number | null;
+  /** Epoch ms when the current access token expires, when known. */
+  readonly accessExpiresAt: number | null;
+}
+
 /**
  * The platform surface the person layout needs (docs/adr/0016, decisions 1, 5 and 11), behind one
  * contract so the engine is written against the ADR's stated interface. `PersonLayoutPlatform.layer` passes each piece through to sealant's SDK
@@ -279,6 +289,16 @@ export interface PersonLayoutPlatformShape {
    * cannot be asked.
    */
   readonly loginIsKey: (accountId: string, provider: LoginProvider) => Effect.Effect<boolean>;
+  /**
+   * Freshness facts of the person's chosen active OAuth login (`credentialRevision`, last
+   * refresh/update timestamp, and `accessExpiresAt`), or null when absent, invalid, an API key,
+   * or unreadable. Used for harnesses whose long-running process caches its access token in
+   * memory and never re-reads disk pushes (Antigravity's `agy acp`).
+   */
+  readonly loginTokenState: (
+    accountId: string,
+    provider: LoginProvider,
+  ) => Effect.Effect<PersonLoginTokenState | null>;
   /** The Sealant user a Mend account acts as: what `GET` names a home's person by. */
   readonly sealantUserOf: (accountId: string) => Effect.Effect<string, SealantPlatformError>;
   /** `GET /v1/workspaces/:id/credentials`: the homes of the running executor. */

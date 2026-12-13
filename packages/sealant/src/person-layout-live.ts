@@ -29,6 +29,7 @@ import {
   type LoginProvider,
   type PersonLayoutPlatformShape,
   type PersonLogin,
+  type PersonLoginTokenState,
   type PlacedLogin,
   type PlacedLogins,
   UNKNOWN_IMAGE_REPORT,
@@ -116,6 +117,14 @@ export const imageCreateOptionsOf = (image: WorkspaceImage, harness: Harness): C
   packages: workspaceImagePackages(image),
   services: image.services,
 });
+
+const metadataNumber = (
+  metadata: Readonly<Record<string, unknown>>,
+  key: string,
+): number | null => {
+  const value = metadata[key];
+  return typeof value === "number" && Number.isFinite(value) && value > 0 ? value : null;
+};
 
 /** The connected account whose login a provider's file in a home is made from. */
 const ACCOUNT_PROVIDER_OF: Readonly<Record<LoginProvider, string>> = {
@@ -551,6 +560,24 @@ export const makePersonLayoutPlatform: Effect.Effect<
             return choice._tag === "chosen" && choice.account.login?.kind === "api-key";
           }),
           Effect.orElseSucceed(() => false),
+        ),
+    loginTokenState: (accountId, provider) =>
+      clients
+        .connectedAccounts(accountId)
+        .list()
+        .pipe(
+          Effect.map((accounts): PersonLoginTokenState | null => {
+            const choice = loginChoiceOf(accounts, provider);
+            if (choice._tag !== "chosen" || choice.account.status !== "active") return null;
+            if (choice.account.login?.kind === "api-key") return null;
+            const account = choice.account;
+            return {
+              revision: account.credentialRevision ?? null,
+              refreshedAt: account.lastSyncedAt?.getTime() ?? null,
+              accessExpiresAt: metadataNumber(account.metadata, "expiresAt"),
+            };
+          }),
+          Effect.orElseSucceed(() => null),
         ),
     sealantUserOf: (accountId) => clients.sealantUserId(accountId),
     listCredentials: Effect.fnUntraced(function* (workspace) {

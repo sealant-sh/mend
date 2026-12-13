@@ -125,6 +125,19 @@ export const ANTIGRAVITY_CONVERSATION_NOT_FOUND =
 /** agy 1.5.13's words for `session/resume` of a conversation it has no file for. */
 const CONVERSATION_NOT_FOUND = /^Failed to read session \S+/;
 
+/**
+ * agy 1.5.29 reports mid-turn OAuth failures as a `⚠ …` assistant message chunk and still answers
+ * `session/prompt` with `stopReason: "end_turn"`. Matching only agy's own `⚠` warning line keeps
+ * ordinary assistant prose discussing auth errors from failing a turn.
+ */
+const ANTIGRAVITY_AUTH_WARNING =
+  /^\s*⚠\s*(.*(?:oauth2:\s*token expired and refresh token is not set|UNAUTHENTICATED\s*\(code 401\)).*)$/m;
+
+const antigravityAuthFailureOf = (text: string): string | null => {
+  const match = ANTIGRAVITY_AUTH_WARNING.exec(text);
+  return match?.[1]?.trim() || null;
+};
+
 /** The ACP tool kinds, as Mend's item kinds. */
 const toolItemKind = (kind: string | null): AgentItemKind => {
   switch (kind) {
@@ -417,6 +430,7 @@ export const AntigravityAdapter: AgentAdapter = {
         if (control.action === "steer-now") appendPrompt(control.providerTurnId, control.controlId);
       }
       const permissionOfTurn = new Map<string, "bypass" | "ask">();
+      const authFailureOfTurn = new Map<string, string>();
       const segments = new Map<string, { open: Segment | null; count: number }>();
       /**
        * What the session runs with now, and what it started with (a null choice restores it). A
@@ -643,6 +657,11 @@ export const AntigravityAdapter: AgentAdapter = {
           case "agent_thought_chunk": {
             const text = stringField(objectField(update, "content"), "text");
             if (turnId === null || text === null) return Effect.void;
+            if (stringField(update, "sessionUpdate") === "agent_message_chunk") {
+              const authFailure = antigravityAuthFailureOf(text);
+              if (authFailure !== null) authFailureOfTurn.set(turnId, authFailure);
+              else if (text.trim().length > 0) authFailureOfTurn.delete(turnId);
+            }
             return streamText(
               turnId,
               stringField(update, "sessionUpdate") === "agent_message_chunk"
@@ -653,6 +672,7 @@ export const AntigravityAdapter: AgentAdapter = {
           }
           case "tool_call":
           case "tool_call_update":
+            if (turnId !== null) authFailureOfTurn.delete(turnId);
             return turnId === null ? Effect.void : toolCall(turnId, update);
           case "plan":
             return turnId === null ? Effect.void : plan(turnId, update);
@@ -685,6 +705,8 @@ export const AntigravityAdapter: AgentAdapter = {
           yield* closeSegment(turnId);
           segments.delete(turnId);
           permissionOfTurn.delete(turnId);
+          const authFailure = authFailureOfTurn.get(turnId) ?? null;
+          authFailureOfTurn.delete(turnId);
           // A request the agent never had answered ends with its turn.
           for (const [providerRequestId, pending] of pendingServer) {
             if (pending.turnId !== turnId) continue;
@@ -698,12 +720,14 @@ export const AntigravityAdapter: AgentAdapter = {
           const error = objectField(message, "error");
           const result = message["result"];
           const ended =
-            error === null
-              ? completionOf(stringField(result, "stopReason"))
-              : {
+            error !== null
+              ? {
                   status: "failed" as const,
                   error: stringField(error, "message") ?? "Antigravity failed the turn.",
-                };
+                }
+              : authFailure !== null && stringField(result, "stopReason") === "end_turn"
+                ? { status: "failed" as const, error: authFailure }
+                : completionOf(stringField(result, "stopReason"));
           const usage = error === null ? usageOf(result, context) : null;
           yield* publish({
             _tag: "turn.completed",

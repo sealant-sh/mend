@@ -171,6 +171,7 @@ const platformOf = (
       }),
     loginOf: () => Effect.succeed({ _tag: "active" } as const),
     loginIsKey: () => Effect.succeed(false),
+    loginTokenState: () => Effect.succeed(null),
     postCredentials: (_workspace, input) =>
       Effect.suspend(() => {
         const index = core.posts.length;

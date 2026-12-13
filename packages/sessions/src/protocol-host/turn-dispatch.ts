@@ -144,10 +144,11 @@ export class ProtocolTurnDispatch extends Context.Service<
             return "next";
           }
           if (decision.kind === "hand-over") {
-            // An agent that cannot say what it runs (a Codex started before shared steering)
-            // is never stopped on a guess: it takes its own person's turns as before, and
-            // nobody else's until it ends or restarts (review 2 of mend#572, P2-1).
-            if (!(yield* entry.adapter.reportsBackgroundWork())) {
+            // An agent that cannot say what it runs (a Codex started before shared steering, or
+            // Antigravity whose ACP does not list scheduled work) is never stopped for another
+            // person's turn on a guess (review 2 of mend#572, P2-1). A same-person login refresh
+            // replaces the idle process anyway so it picks up the refreshed token on disk.
+            if (decision.refreshLogin !== true && !(yield* entry.adapter.reportsBackgroundWork())) {
               if (decision.sender !== entry.runsAs) {
                 yield* failClaimed(entry, attempt, STARTED_BEFORE_STEERING);
                 return "next";

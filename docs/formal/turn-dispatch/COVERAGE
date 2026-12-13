@@ -349,7 +349,14 @@
 # intermediate prompt replies into the same turn, including on replay via the process journal.
 # Only the final reply emits turn.completed. No new claim, dispatch, bind or completion action.
 # Full bounds matched every expected verdict and distinct state count.
-sync 278db6d54b6abe6516aad466db6270f0c33ca988
+# 3df614ebb1: same-person Antigravity OAuth refresh hand-overs pass `refreshLogin: true` on
+# `SharedControlDecision`, letting `turn-dispatch.ts` release the claimed turn with the existing
+# `putBack` and start the existing `beginHandOver` even though ACP reports no background work.
+# `antigravity.ts` completes a turn that ends `end_turn` after an expired-OAuth warning chunk as
+# `turn.completed` with `status: "failed"` instead of `"completed"`. No new claim, bind, put-back
+# or completion action. Full tlx run at 3df614ebb1 (8 workers, 34 s): every row as expected,
+# counts as check.sh pins.
+sync 3df614ebb1604d006883a4c3dd65b5a16bb21ac3
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

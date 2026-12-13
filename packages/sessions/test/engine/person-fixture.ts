@@ -85,6 +85,7 @@ export const personPlatform = (
         return logins?.(accountId) ?? { _tag: "active" };
       }),
     loginIsKey: () => Effect.succeed(false),
+    loginTokenState: () => Effect.succeed(null),
     postCredentials: (_workspace, input) =>
       Effect.suspend(() => {
         calls.push(`post:${input.onBehalfOf}:${input.home}`);

@@ -124,7 +124,16 @@ export interface ProtocolHostHooks {
 export type SharedControlDecision =
   | { readonly kind: "send" }
   /** Another person's turn, or this person's in the neutral context: a new process runs it. */
-  | { readonly kind: "hand-over"; readonly sender: string }
+  | {
+      readonly kind: "hand-over";
+      readonly sender: string;
+      /**
+       * True when the same person's idle process must be replaced so it loads a refreshed login
+       * from disk (Antigravity's `agy acp` caches its access token in memory and ignores pushed
+       * copies). Allowed even when the adapter does not report background work.
+       */
+      readonly refreshLogin?: boolean;
+    }
   /** Not sent: the turn fails with these words (shared control was turned off, say). */
   | { readonly kind: "refuse"; readonly words: string };
 
