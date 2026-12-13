@@ -105,6 +105,7 @@ const Change = Schema.Struct({
       session: Schema.NullOr(name),
       verified: Schema.optionalKey(Schema.Boolean),
       accepted: Schema.optionalKey(Schema.Boolean),
+      failed: Schema.optionalKey(Schema.Boolean),
     }),
   ),
 });

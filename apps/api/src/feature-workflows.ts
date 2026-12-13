@@ -4,6 +4,7 @@ import { isDeepStrictEqual } from "node:util";
 import { StartSessionRequest } from "@mend/api-contracts";
 import {
   CheckpointsRepo,
+  ConversationTurnsRepo,
   ProjectsRepo,
   ProjectSettingsRepo,
   SessionListsRepo,
@@ -13,6 +14,8 @@ import { type ProjectId, WorktreeId } from "@mend/domain";
 import {
   canManageProject,
   instructions,
+  OPEN_AGENT_TURN_STATUSES,
+  type AgentTurn,
   type MapChange,
   type FeatureMap,
   type Session,
@@ -49,6 +52,18 @@ export function authorizedRuns(previous: FeatureMap, next: FeatureMap, user: str
 
 type Run = NonNullable<MapChange["run"]>;
 type State = Pick<Session, "status" | "id" | "ownerUserId">;
+// A protocol session stays running between turns. Only its last live reply can release
+// the next step. A queued follow-up or a pending question still holds the worktree.
+type Turn = Pick<AgentTurn, "status" | "imported" | "withdrawnHistoryRevision">;
+export function workflowStatus(status: State["status"], turns: readonly Turn[]): State["status"] {
+  if (status !== "running" && status !== "idle" && status !== "completed") return status;
+  const live = turns.filter((t) => !t.imported && t.withdrawnHistoryRevision === null);
+  if (live.some((t) => OPEN_AGENT_TURN_STATUSES.has(t.status))) return "running";
+  const last = live.at(-1);
+  if (!last) return status;
+  return last.status === "completed" ? "idle" : "failed";
+}
+
 export function nextAction(change: MapChange, run: Run, rows: readonly State[]) {
   const stage = change.steps[run.step];
   if (!stage) return { kind: "failed", error: "Step unavailable." } as const;
@@ -75,6 +90,13 @@ export const FeatureWorkflows = Layer.effectDiscard(
     const maps = yield* ProjectSettingsRepo;
     const projects = yield* ProjectsRepo;
     const sessions = yield* SessionListsRepo;
+    const turns = yield* ConversationTurnsRepo;
+    const withTurnStatus = Effect.fnUntraced(function* (row: State) {
+      if (row.status !== "running" && row.status !== "idle" && row.status !== "completed")
+        return row;
+      const history = yield* turns.listTurns(row.id);
+      return { ...row, status: workflowStatus(row.status, history) };
+    });
     const checkpoints = yield* CheckpointsRepo;
     const trees = yield* WorktreesRepo;
     const starts = yield* SessionStarts;
@@ -125,7 +147,11 @@ export const FeatureWorkflows = Layer.effectDiscard(
           .pipe(Effect.orElseSucceed(() => null));
         if (previous?.projectId !== id)
           return yield* fail("The preceding worktree is unavailable.");
-        const other = yield* sessions.listForWorktree(previous.id);
+        const other = yield* Effect.forEach(
+          yield* sessions.listForWorktree(previous.id),
+          withTurnStatus,
+          { concurrency: 4 },
+        );
         if (
           !other.length ||
           other.some((s) => ["starting", "running", "waiting", "stopping"].includes(s.status))
@@ -133,14 +159,32 @@ export const FeatureWorkflows = Layer.effectDiscard(
           return;
         return yield* save({ waitFor: null });
       }
-      const action = nextAction(change, run, rows);
+      const current = new Set(
+        change.steps[run.step]?.sessions.map(
+          (_, slot) =>
+            change.attempts.findLast((a) => a.step === run.step && a.slot === slot)?.session,
+        ),
+      );
+      const required = yield* Effect.forEach(
+        rows.filter((s) => current.has(s.id)),
+        withTurnStatus,
+        { concurrency: 4 },
+      );
+      const action = nextAction(change, run, required);
       switch (action.kind) {
         case "wait":
           return;
         case "failed":
           return yield* fail(action.error);
         case "finish":
-          return yield* save({ run: null });
+          return yield* save({
+            run: null,
+            attempts: change.attempts.map((a) =>
+              required.some((row) => row.id === a.session && row.status === "failed")
+                ? { ...a, failed: true }
+                : a,
+            ),
+          });
         case "cancel":
           if (change.waitFor) return yield* save({ run: null, waitFor: null });
           for (const row of rows)

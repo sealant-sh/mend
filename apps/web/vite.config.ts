@@ -45,7 +45,24 @@ const config = defineConfig({
     // `MEND_WEB_SOURCEMAPS=hidden` and uploads them; a `hidden` map adds no `sourceMappingURL` to
     // the code, so the code is byte for byte the image's, and no build that ships writes one.
     client: {
-      build: { sourcemap: process.env["MEND_WEB_SOURCEMAPS"] === "hidden" ? "hidden" : false },
+      build: {
+        sourcemap: process.env["MEND_WEB_SOURCEMAPS"] === "hidden" ? "hidden" : false,
+        rolldownOptions: {
+          output: {
+            // Share the project routes' preload lists. Only the eager route definitions belong
+            // together. The map, editor and other tab components still load on their own pages.
+            codeSplitting: {
+              groups: [
+                {
+                  name: "project-routes",
+                  tags: ["$initial"],
+                  test: /[/\\]routes[/\\]_inbox\.projects\.[^?]+\.tsx$/,
+                },
+              ],
+            },
+          },
+        },
+      },
     },
     ssr: {
       build: {

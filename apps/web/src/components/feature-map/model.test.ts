@@ -106,6 +106,15 @@ describe("feature map", () => {
       ]),
     ).toBe("Reopened");
   });
+  it("uses the workflow verdict when the conversation remains open between turns", () => {
+    const attempts = fix.attempts.map((a) => ({ ...a, accepted: true }));
+    expect(progress({ ...fix, attempts }, [row("first", "run")])).toMatchObject({
+      state: "Ready to continue",
+      index: 1,
+    });
+    const failed = fix.attempts.map((a) => ({ ...a, failed: true }));
+    expect(progress({ ...fix, attempts: failed }, [row("first", "idle")]).state).toBe("Failed");
+  });
   it("waits for supporting sessions and advances on a successful retry without losing the failed attempt", () => {
     const steps = [
       { id: uid(), name: "Check", sessions: [assignment("Coordinator"), assignment("Reviewer")] },

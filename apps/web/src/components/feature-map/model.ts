@@ -183,7 +183,8 @@ export function progress(c: MapChange, rows: readonly ProjectSessionRow[]) {
       const row = linked.find((r) => r.id === a?.session);
       if (!a) return "Planned";
       if (!a.session) return "Ready to continue";
-      if (a.accepted && row?.status.lump === "idle") return "Completed";
+      if (a.failed) return "Failed";
+      if (a.accepted) return "Completed";
       return row ? states[row.status.lump] : "Unavailable";
     });
     if (

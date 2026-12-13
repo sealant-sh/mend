@@ -4,7 +4,7 @@ import { SessionId } from "@mend/domain";
 import { emptyFeatureMap, type MapChange } from "@mend/domain/workbench";
 import { describe, expect, it } from "vitest";
 
-import { authorizedRuns, nextAction } from "./feature-workflows.ts";
+import { authorizedRuns, nextAction, workflowStatus } from "./feature-workflows.ts";
 
 const id = randomUUID;
 const run = { id: id(), owner: "alex", step: 0, slot: 0 };
@@ -76,6 +76,22 @@ describe("feature workflows", () => {
     expect(
       nextAction({ ...started, attempts: started.attempts.slice(0, 1) }, run, finished),
     ).toEqual({ kind: "reserve", slot: 1 });
+  });
+  it("advances once all live turns finish even when their conversations stay running", () => {
+    const reply = { status: "completed", imported: false, withdrawnHistoryRevision: null } as const;
+    const replies = finished.map((row) => ({ ...row, status: workflowStatus("running", [reply]) }));
+    expect(nextAction(started, run, replies).kind).toBe("advance");
+    expect(workflowStatus("running", [])).toBe("running");
+    expect(workflowStatus("waiting", [reply])).toBe("waiting");
+    expect(workflowStatus("running", [{ ...reply, imported: true }])).toBe("running");
+    expect(workflowStatus("running", [{ ...reply, withdrawnHistoryRevision: 1 }])).toBe("running");
+    for (const status of ["queued", "running", "failed", "cancelled", "interrupted"] as const) {
+      const current = workflowStatus("running", [reply, { ...reply, status }]);
+      const rows = replies.map((row, i) => (i ? { ...row, status: current } : row));
+      expect(nextAction(started, run, rows).kind).toBe(
+        status === "queued" || status === "running" ? "wait" : "finish",
+      );
+    }
   });
   it("holds the next step until every required session is done and the gate allows it", () => {
     expect(nextAction(started, run, finished).kind).toBe("advance");
