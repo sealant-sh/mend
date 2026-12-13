@@ -118,6 +118,12 @@ on (stop a session, remove a worktree) while it runs: on 24 and 25 Nov a subagen
 the recipe had failed to stop, the recipe then took the worktree, and the flow read `seen` while the
 recipe stayed broken for two nights. The agent that started you sees every failed flow again.
 
+**Each flow has 10 minutes, unless its entry has a `Cap:` line**, which gives it more (Paseo and bb
+20 and 25, `acp.chat` 20, the two purge-hold recipes 25). Past its cap, stop what it started
+(`detach.sh stop`) and mark the flow `failed`, with `differs · stopped at its cap of <n> min` in
+`result.txt`. On 12 Dec Sol stopped bb at 11 minutes when it had 25, and Paseo at 10, which now
+has 20.
+
 **Retry a launch Boat left unanswered, once.** When a session's start fails with
 `Boat did not answer` (the CLI or the page says it may be retried), start it once more the same way,
 with a new name where the command takes one, and write
