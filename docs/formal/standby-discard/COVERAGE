@@ -578,7 +578,15 @@
 # ba4913c494 passes the placed Antigravity login to its protocol adapter. This changes
 # no standby claim, re-plan, adoption, retirement or discard action. Every row matched
 # in the full tlx run, including 129,386,795 states for code.
-sync ba4913c4949ce24fb6d2b6099098d9a51ff504f8
+# 3df614ebb1: `launches/hand-over.ts` checks Sealant's Antigravity token revision/sync/expiry and
+# reactive auth-failure staleness in memory, asking the existing hand-over path to recycle an idle
+# Antigravity process when its token changed; `launches/conversation-hand-overs.ts` skips the
+# cross-person steering refusal for same-person hand-overs, resolves Antigravity's harness name,
+# and pushes refreshed credentials before spawning the replacement process in the existing
+# workspace. Neither touches any hot-pool row, standby claim, re-plan, adoption, retirement,
+# drain, discard or Stop order. Full tlx run at 3df614ebb1 (8 workers, 129 s): every row as
+# expected (`code` 129,386,795 states).
+sync 3df614ebb1604d006883a4c3dd65b5a16bb21ac3
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla
