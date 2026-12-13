@@ -75,10 +75,9 @@ its command line. Neither is written into a file the worktree keeps. See
 
 Your login belongs to your Mend account and is used for your work:
 
-- **Your sessions.** A session runs on the logins of the person who started it. A Claude session
-  also gets your Codex login, and a Codex session your Claude login, when you have connected it, so
-  the agent can run `codex` or `claude` on your own login (a Codex review from a Claude session, for
-  example). A session starts without the other one when it is not connected.
+- **Your sessions.** A session runs on the logins of the person who started it. By default, Claude,
+  Codex and Antigravity sessions also get your other connected agent logins. For example, Codex can
+  run `agy` with your Antigravity login. A missing optional login does not block the session.
 - **Your requests to Mend.** A tour, "Read this change" or "Suggest fixes" runs on the login of the
   person who asked for it, whoever owns the change. The passes Mend queues when your session
   settles, and the tour a landing of yours asks for, run on yours.
@@ -96,17 +95,17 @@ login. Someone who joins your worktree there runs on your logins too: see
 In a [per-person workspace](/operate/per-person-workspaces/) no person runs on anyone else's login.
 Each person's logins are written into their own home in the workspace, owned by their own Linux
 user, and kept fresh there. A joiner's processes run on the joiner's logins, and under shared
-control each turn runs on its sender's login. A Claude or Codex start whose provider is not
-connected is refused before anything starts, the first launch in a new worktree included:
+control each turn runs on its sender's login. A Claude, Codex or Antigravity start whose provider is
+not connected is refused before anything starts, the first launch in a new worktree included:
 `Connect Claude to start a session here. Connect it in Settings → Connected accounts, or run mend connect claude.`
 With `sudo`, anyone working in the workspace can still read those files: see
 [What sudo means here](/operate/per-person-workspaces/#what-sudo-means-here).
 
 ### Only the selected agent's login
 
-To give each Claude or Codex session its own agent's login only, turn on **Give my sessions only the
-selected agent's login** (**Selected agent's login only** on Settings → Agent logins and Git), or
-run:
+To give each Claude, Codex or Antigravity session its own agent's login only, turn on **Give my
+sessions only the selected agent's login** (**Selected agent's login only** on Settings → Agent
+logins and Git), or run:
 
 ```sh
 mend agent-logins selected
@@ -117,10 +116,10 @@ yours alone. It applies the next time your logins are written into a workspace: 
 that already holds your other login keeps it, for new sessions of yours there too, until your last
 process there stops (or, if you started that workspace, until it ends). GitHub is given either way,
 and a shell, pi or opencode session gets every login you connected either way. So does a shell you
-open on a Claude or Codex session (`mend shell`): in a per-person workspace it writes them into your
-home, which that session's agent shares, so the agent can read them from then on. While it is on, a
-Claude or Codex session of yours does not start in a ready standby workspace, since those are made
-with every login: it starts in a new one.
+open on a Claude, Codex or Antigravity session (`mend shell`): in a per-person workspace it writes
+them into your home, which that session's agent shares, so the agent can read them from then on.
+While it is on, a Claude or Codex session of yours does not start in a ready standby workspace,
+since those are made with every login: it starts in a new one.
 
 ## Where copies go, and why they cannot break your login
 

@@ -409,7 +409,7 @@ function SelectedOnlyRow() {
     <SettingRow
       label="Selected agent's login only"
       labelFor={id}
-      description="When this is off, a Claude Code session also gets your Codex login, so the agent can run codex as you. Codex sessions get your Claude Code login the same way."
+      description="When this is off, sessions get your connected Claude, Codex and Antigravity logins. For example, Codex can run agy with your Antigravity login."
       note={
         save.isError ? (
           <span role="alert" className="text-destructive">

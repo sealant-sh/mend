@@ -190,9 +190,13 @@ describe("SessionEngine", () => {
           yield* engine.launches.launch(session.id, ["codex"]);
 
           expect(created.map((options) => options.credentials)).toEqual([
+            { antigravity: true, codex: true, claude: true, github: true },
             { codex: true, claude: true, github: true },
+            { antigravity: true, codex: true, github: true },
             { codex: true, github: true },
+            { antigravity: true, codex: true, claude: true },
             { codex: true, claude: true },
+            { antigravity: true, codex: true },
             { codex: true },
             { github: true },
           ]);
@@ -246,8 +250,9 @@ describe("SessionEngine", () => {
       });
       expect(result.launched._tag).toBe("Success");
       expect(result.created.map((options) => options.credentials)).toEqual([
+        { antigravity: true, claude: true, codex: true, github: true },
         { claude: true, codex: true, github: true },
-        { claude: true, github: true },
+        { antigravity: true, claude: true, github: true },
       ]);
     });
 
@@ -258,8 +263,8 @@ describe("SessionEngine", () => {
       });
       expect(other.launched._tag).toBe("Success");
       expect(other.created.map((options) => options.credentials)).toEqual([
-        { claude: true, codex: true, github: true },
-        { claude: true, github: true },
+        { antigravity: true, claude: true, codex: true, github: true },
+        { antigravity: true, claude: true, github: true },
       ]);
       // A shared launch steps past its own refused login too (mend#671): no try names Claude
       // again, and no try names the other agent's login without it.
@@ -268,7 +273,7 @@ describe("SessionEngine", () => {
           credentials?.claude === undefined ? false : invalidAccount("claude"),
       });
       expect(own.created.map((options) => options.credentials)).toEqual([
-        { claude: true, codex: true, github: true },
+        { antigravity: true, claude: true, codex: true, github: true },
         { github: true },
       ]);
     });
@@ -285,7 +290,7 @@ describe("SessionEngine", () => {
       // Someone else's choice is not the owner's.
       const other = await launchOnce("codex", { selectedOnly: new Set(["user-other"]) });
       expect(other.created.map((options) => options.credentials)).toEqual([
-        { codex: true, claude: true, github: true },
+        { antigravity: true, codex: true, claude: true, github: true },
       ]);
     });
   });
@@ -314,18 +319,26 @@ describe("SessionEngine", () => {
           const attempts = created.map((options) => options.credentials);
           expect(attempts.at(-1)).toEqual({ codex: true });
           expect(attempts).toEqual([
+            { antigravity: true, claude: true, codex: true, github: true },
             { claude: true, codex: true, github: true },
+            { antigravity: true, codex: true, github: true },
             { codex: true, github: true },
+            { antigravity: true, claude: true, github: true },
             { claude: true, github: true },
+            { antigravity: true, claude: true, codex: true },
             { claude: true, codex: true },
+            { antigravity: true, codex: true },
             { codex: true },
           ]);
         }),
       {
-        // Only codex is connected: any bundle naming claude or github is refused.
+        // Only codex is connected: any bundle naming claude, antigravity or github is refused.
         sealantLayer: sealantLaunchLayer(
           created,
-          (credentials) => credentials?.claude === true || credentials?.github === true,
+          (credentials) =>
+            credentials?.antigravity === true ||
+            credentials?.claude === true ||
+            credentials?.github === true,
         ),
       },
     );

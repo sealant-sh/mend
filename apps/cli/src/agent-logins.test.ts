@@ -16,10 +16,10 @@ describe("mend agent-logins", () => {
 
   it("says what a session of yours receives", () => {
     expect(agentLoginsLine({ selectedOnly: false })).toBe(
-      "all · a Claude session also gets your Codex login, a Codex session your Claude login, when connected",
+      "all · sessions get your connected Claude, Codex and Antigravity logins",
     );
     expect(agentLoginsLine({ selectedOnly: true })).toBe(
-      "selected · a Claude or Codex session gets its own agent's login only",
+      "selected · a Claude, Codex or Antigravity session gets its own agent's login only",
     );
   });
 });

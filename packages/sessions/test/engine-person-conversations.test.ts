@@ -1464,7 +1464,7 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
             {
               onBehalfOf: MARIA,
               home: `/home/${linuxLoginNameOf(MARIA)}`,
-              logins: { claude: true, codex: true, github: true },
+              logins: { claude: true, codex: true, antigravity: true, github: true },
             },
           ]);
 
@@ -1546,12 +1546,12 @@ describe("shared steering through the engine (docs/adr/0016, Delivery 18)", () =
       {
         onBehalfOf: MARIA,
         home: `/home/${linuxLoginNameOf(MARIA)}`,
-        logins: { claude: true, codex: true, github: true },
+        logins: { claude: true, codex: true, antigravity: true, github: true },
       },
       {
         onBehalfOf: MARIA,
         home: `/home/${linuxLoginNameOf(MARIA)}`,
-        logins: { claude: true, codex: true, github: true },
+        logins: { claude: true, codex: true, antigravity: true, github: true },
       },
     ]);
   }, 30_000);

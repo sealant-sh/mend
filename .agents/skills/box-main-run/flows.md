@@ -130,7 +130,7 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
    worktree `main-run-land-<sha8>` stays in lane A's saved data, in the ledger's `worktrees`, until
    a later wind-down removes it.
 2. `doctor.checklist`, `cli.version`, `exposure.read`, `operator.read`, `organization.read-invite`,
-   `provider-accounts.read`, `models.list-picker`
+   `provider-accounts.read`, `provider-accounts.other-agent-logins`, `models.list-picker`
 3. `start-session.boat-turn`, `review-change.web-review`, `now-and-sessions.web-now`,
    `attach-resume.boat-stop-resume`, `send-review-back.deliver`, `start-session.go-back`, then
    `attach-resume.message-resumes` last: it stops boat-stop-resume's session first (deliver's review
@@ -2114,10 +2114,25 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `claude` `connected`, `not connected` or `reconnect needed · the provider refused the login · …`
   (the checker's Claude login is refused, left so by the owner: SLNT-1219), each recorded as found;
   the web rows agree (including Antigravity without an API-key option); `selected · …` after the
-  change and `all · …` after the restore.
+  change and `all · …` after the restore. Both name Claude, Codex and Antigravity. With all enabled,
+  a Codex session can run `agy models` when Antigravity is connected. Without an Antigravity login
+  the Codex session still starts.
 - **Mode:** `agent`
 - **Box-only:** no
 - **Areas:** `apps/cli/src/agent-logins.ts`, `apps/api/src/connections.ts`, `apps/web/src/`
+
+### provider-accounts.other-agent-logins
+
+- **Map:** provider-accounts.md `agent-logins`
+- **Needs:** CLI, no turn, personal account with Codex, default all logins
+- **Do:** Check `M accounts` and start a Codex session in a new worktree. In its shell check
+  `agy models` when Antigravity is connected. Stop the session.
+- **See:** Codex starts even without an Antigravity login. With one connected, `agy models` lists
+  the models without asking the person to sign in again.
+- **Mode:** `agent`
+- **Box-only:** no
+- **Areas:** `packages/sessions/src/harness-layout-types.ts`,
+  `packages/sessions/src/engine/provisioning/workspace-inputs.ts`
 
 ### provider-accounts.antigravity-login
 

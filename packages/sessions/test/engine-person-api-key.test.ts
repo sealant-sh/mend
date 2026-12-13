@@ -254,8 +254,8 @@ describe("Claude on a person's placed API key (docs/adr/0018, decision 1)", () =
     );
     // sealant refused the create's Claude key; the same create without Claude kept the rest.
     expect(created.map((options) => options.credentials)).toEqual([
-      { claude: true, codex: true, github: true },
-      { codex: true, github: true },
+      { claude: true, codex: true, antigravity: true, github: true },
+      { codex: true, antigravity: true, github: true },
     ]);
     expect(calls).toContain(`post:user-fixture:/home/${linuxLoginNameOf("user-fixture")}`);
     const claude = spawned.find((argv) => argv.includes("--settings"));
@@ -308,7 +308,7 @@ describe("a Claude key where everyone's logins share one home (docs/adr/0018, de
     expect(result.summary).toContain("Your Claude login is an API key.");
     // One create, refused for the key: no create without Claude, so no Claude signed out.
     expect(created.map((options) => options.credentials)).toEqual([
-      { claude: true, codex: true, github: true },
+      { claude: true, codex: true, antigravity: true, github: true },
     ]);
     expect(opened).toEqual([]);
   }, 30_000);
@@ -396,8 +396,8 @@ describe("a Claude key on an image whose per-person answer is not known yet", ()
     // sealant refused the key in the create; the same create without Claude kept the rest, and the
     // key went into the launcher's own home.
     expect(created.map((options) => options.credentials)).toEqual([
-      { claude: true, codex: true, github: true },
-      { codex: true, github: true },
+      { claude: true, codex: true, antigravity: true, github: true },
+      { codex: true, antigravity: true, github: true },
     ]);
     expect(calls).toContain(`post:user-fixture:/home/${linuxLoginNameOf("user-fixture")}`);
     expect(settingsOf(spawned.find((argv) => argv.includes("--settings")))).toMatchObject({
@@ -431,7 +431,12 @@ describe("a Claude key on an image whose per-person answer is not known yet", ()
     expect(outcomes).toEqual([SHARED_HOME_CLAUDE_KEY_REFUSAL, SHARED_HOME_CLAUDE_KEY_REFUSAL]);
     expect(state.capabilities.get(IMAGE)).toMatchObject({ person: false, missing: ["no setfacl"] });
     expect(calls).toContain("post:user-fixture:/root");
-    expect(created.at(-1)?.credentials).toEqual({ claude: true, codex: true, github: true });
+    expect(created.at(-1)?.credentials).toEqual({
+      claude: true,
+      codex: true,
+      antigravity: true,
+      github: true,
+    });
   }, 30_000);
 
   it("a launcher with a subscription launches as before: shared, checking the image", async () => {

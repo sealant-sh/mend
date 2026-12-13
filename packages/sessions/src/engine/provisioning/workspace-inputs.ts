@@ -34,21 +34,24 @@ export const withGitHubCredentialFallback = (
   undefined,
 ];
 
-/**
- * A Claude or Codex session's create ladder (docs/adr/0016, decision 5, amended 2026-10-10): its
- * own agent's login in every rung that has one, the person's other agent login (`other`) added
- * while it is connected, then the same tail as before. The person who launches is the only person
- * whose accounts a create can name (the platform resolves `true` as the caller's own default), so
- * nothing here can reach anyone else's login.
- */
-export const withOtherAgentLogin = (
+/** Try Antigravity alongside the other connected accounts, then without it. A named
+ * refusal removes all further attempts that ask for the refused provider. */
+const withOptionalAntigravity = (
+  attempts: ReadonlyArray<WorkspaceCredentialsOptions | undefined>,
+): ReadonlyArray<WorkspaceCredentialsOptions | undefined> =>
+  attempts.flatMap((credentials) => [{ ...credentials, antigravity: true }, credentials]);
+
+/** Never ask for another agent's login without the selected one in a shared home. */
+const withOtherAgentLogins = (
   own: "claude" | "codex",
   other: "claude" | "codex",
 ): ReadonlyArray<WorkspaceCredentialsOptions | undefined> => [
-  { [own]: true, [other]: true, github: true },
-  { [own]: true, github: true },
-  { [own]: true, [other]: true },
-  { [own]: true },
+  ...withOptionalAntigravity([
+    { [own]: true, [other]: true, github: true },
+    { [own]: true, github: true },
+    { [own]: true, [other]: true },
+    { [own]: true },
+  ]),
   { github: true },
   undefined,
 ];
@@ -57,7 +60,7 @@ export const platformShape = (
   harness: string,
   /**
    * The launcher chose "Give my sessions only the selected agent's login" (`UserAgentLoginsRepo`):
-   * a Claude or Codex session's create names its own agent's login only.
+   * an agent session gets only its own login alongside GitHub.
    */
   selectedOnly = false,
 ): {
@@ -72,7 +75,7 @@ export const platformShape = (
         harness: codex(),
         credentialAttempts: selectedOnly
           ? withGitHubCredentialFallback({ codex: true })
-          : withOtherAgentLogin("codex", "claude"),
+          : withOtherAgentLogins("codex", "claude"),
         starts: harness,
       };
     case "claude":
@@ -80,7 +83,7 @@ export const platformShape = (
         harness: claudeCode(),
         credentialAttempts: selectedOnly
           ? withGitHubCredentialFallback({ claude: true })
-          : withOtherAgentLogin("claude", "codex"),
+          : withOtherAgentLogins("claude", "codex"),
         starts: harness,
       };
     case "antigravity":
@@ -105,14 +108,14 @@ export const platformShape = (
     case "shell":
       // A shell is an open workbench: the unified image carries EVERY baked
       // agent CLI, so a shell session gets every harness's credentials — the
-      // user may open either agent from inside.
+      // user may open any agent from inside.
       // The ladder degrades PER PROVIDER, never per bundle: a create that
       // names an account the user has not connected fails whole, so a
       // codex-only user must still reach `{ codex }` — the SDK offers no way
       // to ask which accounts exist, so Mend probes from most to least.
       return {
         harness: codex(),
-        credentialAttempts: [
+        credentialAttempts: withOptionalAntigravity([
           { claude: true, codex: true, github: true },
           { codex: true, github: true },
           { claude: true, github: true },
@@ -121,7 +124,7 @@ export const platformShape = (
           { claude: true },
           { github: true },
           undefined,
-        ],
+        ]),
         starts: harness,
       };
     case "opencode":
