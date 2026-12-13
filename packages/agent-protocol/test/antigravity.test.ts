@@ -9,6 +9,7 @@ import {
   AgentOutputGap,
   AgentProtocolError,
   AntigravityAdapter,
+  type AgentControlCheckpoint,
   type AgentStartOptions,
   type AgentTransport,
 } from "../src/index.ts";
@@ -378,6 +379,143 @@ describe("AntigravityAdapter", () => {
           .pipe(Effect.flip);
         expect(refused._tag).toBe("AgentProtocolError");
         expect(prompts).toHaveLength(3);
+      }),
+    ),
+  );
+
+  it.effect("keeps steered prompts, tool output and usage in one turn, live and on replay", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sessionId = sessionOf(commandTurn);
+        const recorded: AgentControlCheckpoint[] = [];
+        const controlJournal = {
+          recorded,
+          record: (control: AgentControlCheckpoint) =>
+            Effect.sync(() => {
+              recorded.push(control);
+            }),
+        };
+        // agy 1.5.30 answers the old id when a new prompt takes over, including usage
+        // already incurred, and reports the rest against the final id.
+        const frames: JsonObject[] = [];
+        let current: unknown;
+        const push = (frame: JsonObject) => {
+          frames.push(frame);
+          agent.push(frame);
+        };
+        const answer = (id: unknown, totalTokens: number) =>
+          push({ jsonrpc: "2.0", id, result: { stopReason: "end_turn", usage: { totalTokens } } });
+        const agent = yield* fakeAgy({
+          sessionId,
+          onPrompt: (id) => {
+            if (current !== undefined) answer(current, 10);
+            current = id;
+          },
+        });
+        const session = yield* start(agent, { controlJournal });
+        expect(session.activeSteering).toEqual({ supported: true, interruptsTools: false });
+        const turnId = yield* session.sendTurn("Run sleep and say red.");
+        const guide = (id: string, input: string) =>
+          session.steer({ id, expectedTurnId: turnId, input });
+        expect(yield* guide("first", "Say blue instead.")).toEqual({
+          _tag: "ProviderAcknowledged",
+          providerTurnId: turnId,
+        });
+        expect(agent.sent.at(-1)).toMatchObject({
+          method: "session/prompt",
+          params: { sessionId, prompt: [{ type: "text", text: "Say blue instead." }] },
+        });
+        yield* guide("second", "Say green instead.");
+        expect(completionOf(agent.events, turnId)).toBeUndefined();
+        expect((yield* session.quiescence()).openTurn).toBe(true);
+        push({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "tool_call_update",
+              toolCallId: "sleep",
+              status: "completed",
+              kind: "execute",
+            },
+          },
+        });
+        push({
+          method: "session/update",
+          params: {
+            sessionId,
+            update: {
+              sessionUpdate: "agent_message_chunk",
+              content: { type: "text", text: "green" },
+            },
+          },
+        });
+        answer(current, 5);
+        yield* agent.drain();
+        const replay = yield* fakeAgy({ sessionId });
+        yield* start(replay, {
+          controlJournal,
+          providerSessionId: sessionId,
+          rehydrate: {
+            replayProviderTurnIds: [turnId],
+            resolvedProviderRequestIds: new Set(),
+          },
+        });
+        frames.forEach(replay.push);
+        yield* replay.drain();
+        expect(replay.sent).toEqual([]);
+        for (const { events } of [agent, replay]) {
+          expect(events.filter((e) => e._tag === "steer.taken")).toEqual([
+            { _tag: "steer.taken", steerId: "first" },
+            { _tag: "steer.taken", steerId: "second" },
+          ]);
+          expect(Array.from(itemsOf(events).values())).toMatchObject([
+            { providerTurnId: turnId, providerItemId: "sleep", status: "completed" },
+            { providerTurnId: turnId, text: "green", status: "completed" },
+          ]);
+          expect(events.filter((e) => e._tag === "turn.completed")).toMatchObject([
+            { providerTurnId: turnId, status: "completed", usage: { totalTokens: 25 } },
+          ]);
+        }
+        expect(yield* Effect.flip(guide("late", "Late"))).toMatchObject({
+          reason: "no-active-turn",
+        });
+      }),
+    ),
+  );
+
+  it.effect("a refused steer leaves the original prompt cancellable and a stale steer unsent", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const sessionId = sessionOf(commandTurn);
+        let original: unknown;
+        const agent = yield* fakeAgy({
+          sessionId,
+          onPrompt: (id, fake) => {
+            if (original === undefined) original = id;
+            else
+              fake.push({
+                id,
+                error: { code: -32603, message: "The running prompt is waiting for permission." },
+              });
+          },
+        });
+        const session = yield* start(agent, {
+          controlJournal: { recorded: [], record: () => Effect.void },
+        });
+        const turnId = yield* session.sendTurn("Run a command.");
+        const attempt = (expectedTurnId: string) =>
+          Effect.flip(session.steer({ id: "change", expectedTurnId, input: "Stop." }));
+        expect(yield* attempt("older")).toMatchObject({ reason: "target-changed" });
+        expect(yield* attempt(turnId)).toMatchObject({ _tag: "AgentSteerRefusedError" });
+        expect(completionOf(agent.events, turnId)).toBeUndefined();
+        yield* session.interrupt();
+        expect(yield* attempt(turnId)).toMatchObject({ reason: "no-active-turn" });
+        agent.push({ id: original, result: { stopReason: "cancelled" } });
+        yield* agent.drain();
+        expect(agent.sent.filter((m) => m["method"] === "session/prompt")).toHaveLength(2);
+        expect(agent.events.some((e) => e._tag === "steer.taken")).toBe(false);
+        expect(completionOf(agent.events, turnId)?.status).toBe("interrupted");
       }),
     ),
   );

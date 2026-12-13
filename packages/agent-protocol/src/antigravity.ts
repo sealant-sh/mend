@@ -9,21 +9,24 @@ import type {
   AgentRequestKind,
   AgentTurnUsage,
 } from "@mend/domain/workbench";
-import { Deferred, Effect, PubSub, Schema, Stream } from "effect";
+import { Deferred, Effect, PubSub, Schema, Semaphore, Stream } from "effect";
 
 import { acpModelsFrom } from "./advertised-models.ts";
 import { withoutEndpoint } from "./endpoint-words.ts";
 import { capItemText } from "./item-text.ts";
 import { createNdjsonDecoder, logDroppedNdjsonLines } from "./ndjson.ts";
 import { readOutput } from "./output-reader.ts";
+import { combinedTurnUsage } from "./turn-usage.ts";
 import {
   AgentProtocolError,
+  AgentSteerDeliveryError,
   AgentSteerRefusedError,
   AgentTurnDeliveryError,
   type AgentAdapter,
   type AgentQuiescence,
   type AgentSession,
   type AgentStartOptions,
+  type AgentSteerAcceptance,
   type AgentSteerInput,
   type AgentOutputGap,
   type AgentTransport,
@@ -48,7 +51,7 @@ import {
  * `oauth-personal`, `session/new` or `session/resume`, `session/set_config_option` (`model`,
  * `thought_level`, `mode`), `session/prompt`, whose answer arrives when the turn ends, and the
  * `session/cancel` notification. The agent streams `session/update` notifications that carry no
- * turn id: everything between a prompt and its answer belongs to that prompt's turn.
+ * turn id. A second prompt steers the same turn and takes over its remaining output.
  */
 
 const requestKey = (id: JsonRpcId): string => `${typeof id === "number" ? "n" : "s"}:${id}`;
@@ -59,9 +62,10 @@ const requestKey = (id: JsonRpcId): string => `${typeof id === "number" ? "n" : 
  */
 const PROMPT_ID_PREFIX = "p:";
 const promptIdOf = (turnId: string): string => `${PROMPT_ID_PREFIX}${turnId}`;
+const steerPromptId = (turnId: string, steerId: string) => `${promptIdOf(turnId)}:${steerId}`;
 const turnOfPromptId = (id: JsonRpcId): string | null =>
   typeof id === "string" && id.startsWith(PROMPT_ID_PREFIX)
-    ? id.slice(PROMPT_ID_PREFIX.length)
+    ? (id.slice(PROMPT_ID_PREFIX.length).split(":")[0] ?? null)
     : null;
 
 /**
@@ -90,6 +94,14 @@ const turnUndelivered = (
   message: string,
   cause: unknown,
 ) => new AgentTurnDeliveryError({ adapter: "antigravity", certainty, message, cause });
+
+const steerUndelivered = (certainty: AgentSteerDeliveryError["certainty"], cause: unknown) =>
+  new AgentSteerDeliveryError({
+    adapter: "antigravity",
+    certainty,
+    cause,
+    message: "Antigravity did not confirm the steer.",
+  });
 
 class AcpRejected extends Schema.TaggedError<AcpRejected>()("AcpRejected", {
   message: Schema.String,
@@ -384,6 +396,26 @@ export const AntigravityAdapter: AgentAdapter = {
        * first is the one every `session/update` is about.
        */
       const openTurns: Array<string> = [];
+      // agy 1.5.30 answers the previous prompt immediately with end_turn and partial usage
+      // when it takes a steer. Only the last prompt's answer ends the Mend turn. A rejection
+      // answers the new id instead and leaves the previous prompt running.
+      const journal = options.controlJournal;
+      const promptLane = yield* Semaphore.make(1);
+      const prompts = new Map<string, string[]>();
+      const partialUsage = new Map<string, AgentTurnUsage[]>();
+      let stopping: string | null = null;
+      let lines = 0;
+      let ordinal = 0;
+      const appendPrompt = (turnId: string, steerId: string) => {
+        const ids = prompts.get(turnId) ?? [promptIdOf(turnId)];
+        ids.push(steerPromptId(turnId, steerId));
+        prompts.set(turnId, ids);
+      };
+      // The reply ids order the handovers, even when several steers share an output line.
+      for (const control of (journal?.recorded ?? []).toSorted((a, b) => a.ordinal - b.ordinal)) {
+        ordinal = control.ordinal + 1;
+        if (control.action === "steer-now") appendPrompt(control.providerTurnId, control.controlId);
+      }
       const permissionOfTurn = new Map<string, "bypass" | "ask">();
       const segments = new Map<string, { open: Segment | null; count: number }>();
       /**
@@ -646,6 +678,10 @@ export const AntigravityAdapter: AgentAdapter = {
           const index = openTurns.indexOf(turnId);
           if (index < 0) return;
           openTurns.splice(index, 1);
+          if (stopping === turnId) stopping = null;
+          prompts.delete(turnId);
+          const partial = partialUsage.get(turnId);
+          partialUsage.delete(turnId);
           yield* closeSegment(turnId);
           segments.delete(turnId);
           permissionOfTurn.delete(turnId);
@@ -668,11 +704,15 @@ export const AntigravityAdapter: AgentAdapter = {
                   status: "failed" as const,
                   error: stringField(error, "message") ?? "Antigravity failed the turn.",
                 };
+          const usage = error === null ? usageOf(result, context) : null;
           yield* publish({
             _tag: "turn.completed",
             providerTurnId: turnId,
             status: ended.status,
-            usage: error === null ? usageOf(result, context) : null,
+            usage:
+              partial === undefined || usage === null
+                ? usage
+                : combinedTurnUsage([...partial, usage]),
             error: ended.error,
           });
         });
@@ -763,6 +803,68 @@ export const AntigravityAdapter: AgentAdapter = {
           });
         });
 
+      const answerPrompt = (turnId: string, id: JsonRpcId, message: JsonObject) =>
+        promptLane.withPermits(1)(
+          Effect.gen(function* () {
+            const ids = prompts.get(turnId);
+            if (ids === undefined) {
+              if (id === promptIdOf(turnId)) yield* completeTurn(turnId, message);
+              return;
+            }
+            if (id !== ids[0]) {
+              // agy refuses a steer while it needs an approval or a user answer.
+              if (id !== ids[1] || objectField(message, "error") === null) return;
+              ids.splice(1, 1);
+              const pending = pendingRpc.get(requestKey(id));
+              if (pending !== undefined) {
+                pendingRpc.delete(requestKey(id));
+                yield* Deferred.fail(
+                  pending.deferred,
+                  new AcpRejected({
+                    message: "Antigravity refused the steer.",
+                    error: message,
+                  }),
+                );
+              }
+              return;
+            }
+            const next = ids[1];
+            if (next === undefined) return yield* completeTurn(turnId, message);
+            if (stringField(message["result"], "stopReason") !== "end_turn") {
+              const pending = pendingRpc.get(requestKey(next));
+              if (pending !== undefined) {
+                pendingRpc.delete(requestKey(next));
+                yield* Deferred.fail(
+                  pending.deferred,
+                  protocolError(
+                    "steer",
+                    "The prompt ended before Antigravity confirmed the steer.",
+                    null,
+                  ),
+                );
+              }
+              return yield* completeTurn(turnId, message);
+            }
+            ids.shift();
+            const usage = usageOf(message["result"], null);
+            if (usage !== null) {
+              const previous = partialUsage.get(turnId) ?? [];
+              previous.push(usage);
+              partialUsage.set(turnId, previous);
+            }
+            yield* closeSegment(turnId);
+            yield* publish({
+              _tag: "steer.taken",
+              steerId: next.slice(promptIdOf(turnId).length + 1),
+            });
+            const pending = pendingRpc.get(requestKey(next));
+            if (pending !== undefined) {
+              pendingRpc.delete(requestKey(next));
+              yield* Deferred.succeed(pending.deferred, null);
+            }
+          }),
+        );
+
       const handleMessage = (value: unknown): Effect.Effect<void> => {
         if (!isJsonObject(value)) {
           return publish({
@@ -774,7 +876,7 @@ export const AntigravityAdapter: AgentAdapter = {
         const method = stringField(value, "method");
         if (id !== null && method === null) {
           const promptTurn = turnOfPromptId(id);
-          if (promptTurn !== null) return completeTurn(promptTurn, value);
+          if (promptTurn !== null) return answerPrompt(promptTurn, id, value);
           const pending = pendingRpc.get(requestKey(id));
           if (pending === undefined) return Effect.sync(() => answeredBefore(id, value));
           pendingRpc.delete(requestKey(id));
@@ -807,7 +909,13 @@ export const AntigravityAdapter: AgentAdapter = {
       const handleLine = (line: string): Effect.Effect<void> => {
         try {
           const value: unknown = JSON.parse(line);
-          return handleMessage(value);
+          return handleMessage(value).pipe(
+            Effect.tap(() =>
+              Effect.sync(() => {
+                lines += 1;
+              }),
+            ),
+          );
         } catch {
           return publish({
             _tag: "runtime.warning",
@@ -838,6 +946,8 @@ export const AntigravityAdapter: AgentAdapter = {
         if (completed === undefined) return;
         for (const turnId of openTurns.filter((id) => completed.has(id))) {
           openTurns.splice(openTurns.indexOf(turnId), 1);
+          prompts.delete(turnId);
+          partialUsage.delete(turnId);
           segments.delete(turnId);
           permissionOfTurn.delete(turnId);
         }
@@ -1014,7 +1124,13 @@ export const AntigravityAdapter: AgentAdapter = {
       const interrupt = Effect.fn("AntigravityAdapter.interrupt")(function* () {
         const turnId = openTurns[0];
         if (sessionId === null || turnId === undefined) return;
-        yield* send({ method: "session/cancel", params: { sessionId } });
+        yield* promptLane.withPermits(1)(
+          Effect.suspend(() => {
+            if (openTurns[0] !== turnId) return Effect.void;
+            stopping = turnId;
+            return send({ method: "session/cancel", params: { sessionId } });
+          }),
+        );
         // The protocol asks the client to answer what the cancelled turn still asks as cancelled.
         for (const [providerRequestId, pending] of pendingServer) {
           if (pending.turnId !== turnId) continue;
@@ -1026,17 +1142,78 @@ export const AntigravityAdapter: AgentAdapter = {
         }
       });
 
-      /** ACP has no way into a running prompt: a message waits for the next turn. */
-      const steer = (input: AgentSteerInput) =>
-        Effect.fail(
+      const steer = Effect.fn("AntigravityAdapter.steer")(function* (input: AgentSteerInput) {
+        const refused = (reason: AgentSteerRefusedError["reason"]) =>
           new AgentSteerRefusedError({
             adapter: "antigravity",
-            reason: "unsupported",
+            reason,
             expectedTurnId: input.expectedTurnId,
             actualTurnId: openTurns[0] ?? null,
-            message: "Antigravity takes no messages during a turn.",
-          }),
+            message: "Antigravity cannot take this steer now.",
+          });
+        const turnId = input.expectedTurnId;
+        const id = steerPromptId(turnId, input.id);
+        const deferred = yield* Deferred.make<unknown, AcpRejected | AgentProtocolError>();
+        yield* promptLane.withPermits(1)(
+          Effect.uninterruptible(
+            Effect.gen(function* () {
+              if (journal === undefined) return yield* refused("unsupported");
+              if (
+                closed ||
+                transportFailure !== null ||
+                sessionId === null ||
+                openTurns.length === 0 ||
+                stopping === turnId
+              )
+                return yield* refused("no-active-turn");
+              if (openTurns[0] !== turnId) return yield* refused("target-changed");
+              if (pendingServer.size > 0) return yield* refused("invalid-input");
+              if ((prompts.get(turnId)?.length ?? 0) > 1) return yield* refused("in-continuation");
+              yield* journal
+                .record({
+                  ordinal: ordinal++,
+                  controlId: input.id,
+                  providerTurnId: turnId,
+                  afterOutputLine: lines,
+                  action: "steer-now",
+                })
+                .pipe(Effect.mapError((cause) => steerUndelivered("not-written", cause)));
+              appendPrompt(turnId, input.id);
+              pendingRpc.set(requestKey(id), { method: "session/prompt", deferred });
+              yield* send({
+                id,
+                method: "session/prompt",
+                params: { sessionId, prompt: [{ type: "text", text: input.input }] },
+              }).pipe(
+                // A failed pipe write could still have reached agy. Its next end_turn is now
+                // ambiguous. Retire this pipe rather than release the queue or replay the words.
+                Effect.onError(() => {
+                  pendingRpc.delete(requestKey(id));
+                  return publish({
+                    _tag: "runtime.error",
+                    message: "The Antigravity connection failed during steering.",
+                  });
+                }),
+                Effect.mapError((cause) => steerUndelivered("uncertain", cause)),
+              );
+            }),
+          ),
         );
+        yield* Deferred.await(deferred).pipe(
+          Effect.timeout(REQUEST_TIMEOUT),
+          Effect.ensuring(Effect.sync(() => pendingRpc.delete(requestKey(id)))),
+          Effect.mapError((cause) =>
+            cause._tag === "AcpRejected"
+              ? refused("invalid-input")
+              : steerUndelivered("uncertain", cause),
+          ),
+        );
+        const accepted: AgentSteerAcceptance = {
+          _tag: "ProviderAcknowledged",
+          providerTurnId: turnId,
+        };
+        return accepted;
+      });
 
       const respond = Effect.fn("AntigravityAdapter.respond")(function* (
         providerRequestId: string,
@@ -1111,7 +1288,7 @@ export const AntigravityAdapter: AgentAdapter = {
         models: Effect.sync(() => models),
         sendTurn,
         interrupt,
-        activeSteering: { supported: false, interruptsTools: false },
+        activeSteering: { supported: journal !== undefined, interruptsTools: false },
         steer,
         respond,
         respondInput,

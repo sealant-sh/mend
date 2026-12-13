@@ -84,7 +84,7 @@ describe("native steering", () => {
     40_000,
   );
 
-  for (const harness of ["codex", "claude"]) {
+  for (const harness of ["codex", "claude", "antigravity"]) {
     for (const intent of ["auto", "steer", "restart"] as const) {
       it.live(`${harness} ${intent} preserves the message and one logical attempt`, () =>
         withGateway((mend) =>

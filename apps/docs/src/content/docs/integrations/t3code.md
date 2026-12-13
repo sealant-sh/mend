@@ -123,7 +123,7 @@ by an older gateway no longer reads files, which now need a permission of their 
 - A message you send goes as you, with your device, under shared control too: in a per-person
   workspace your turn spends your own login, and in a workspace that shares one home, the owner's
   (see [Per-person workspaces](/operate/per-person-workspaces/)).
-- In a Codex or Claude thread, a message you send while your own turn runs goes into that turn when
+- In a Codex, Claude or Antigravity thread, a message you send while your own turn runs goes into that turn when
   T3 Code sends it to steer: Ctrl/⌘+Enter, the steer follow-up setting, or Send now on a queued
   message. It shows in the turn with T3 Code's Steer badge. A message for someone else's running
   turn waits as your own next turn, and so does a `/goal`. When Mend refuses a steer, a message from
@@ -133,9 +133,9 @@ by an older gateway no longer reads files, which now need a permission of their 
   not arrive, the message shows as pending and the gateway asks Mend again with the same key, so
   Mend keeps one copy. If Mend still does not confirm it, the message stays in the turn, marked
   failed, with your words.
-- An Antigravity thread takes no message while a turn runs: what you send waits as the next turn. In
-  a per-person workspace only the session's owner can send to one, since its turns run on the
-  owner's Google login.
+- Antigravity finishes a running tool before acting on your correction. While it waits for an
+  approval or an answer, your message waits for the next turn. In a per-person workspace only the
+  session's owner can send to Antigravity, since its turns run on the owner's Google login.
 - Threads show Mend's own lines about a shared workspace, as its web app does: who else runs in it
   ("Shared workspace with Anna · each of you runs as yourself · either of you can read the other's
   files."), a turn that waits for the previous sender's work, and a workspace that started before

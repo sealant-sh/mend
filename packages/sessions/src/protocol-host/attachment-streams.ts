@@ -531,7 +531,6 @@ export class ProtocolAttachmentStreams extends Context.Service<
           drainItems(true).pipe(Effect.andThen(projectDurably(entry, event, position))),
         );
       };
-      // Only Claude replays its controls; Codex acknowledges a steer on the wire.
       return {
         processScope,
         abort,

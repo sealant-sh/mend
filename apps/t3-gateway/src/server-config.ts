@@ -77,8 +77,7 @@ const HARNESS_DRIVERS: Readonly<Record<string, HarnessDriver>> = {
     displayName: "Antigravity",
     // t3code's own Antigravity driver names its effort select after ACP's config option.
     effortOptionId: "thought_level",
-    // ACP has no way into a running prompt: Mend's adapter refuses a steer.
-    supportsActiveSteering: false,
+    supportsActiveSteering: true,
     activeSteeringInterruptsTools: false,
     exposesNativeTurnId: false,
   },

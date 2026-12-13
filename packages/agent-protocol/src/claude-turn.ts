@@ -1,5 +1,6 @@
 import type { AgentTurnUsage, UnreachableCause } from "@mend/domain/workbench";
 
+import { combinedTurnUsage } from "./turn-usage.ts";
 import type { AgentControlCheckpoint } from "./types.ts";
 
 /**
@@ -129,37 +130,8 @@ export const claudeTurnsAfterGap = (
 
 const unchanged = (state: ClaudeTurns): ClaudeTurnFold => ({ state, effects: [] });
 
-type Counter = Exclude<keyof AgentTurnUsage, "contextWindow" | "contextTokens">;
-const COUNTERS: ReadonlyArray<Counter> = [
-  "inputTokens",
-  "outputTokens",
-  "cachedInputTokens",
-  "totalTokens",
-];
-
-export const claudeTurnUsage = (segments: ReadonlyArray<ClaudeSegment>): AgentTurnUsage | null => {
-  if (segments.length === 0) return null;
-  const counter = (key: Counter): number | null =>
-    segments.reduce<number | null>((sum, segment) => {
-      const value = segment.usage?.[key] ?? null;
-      return sum === null || value === null ? null : sum + value;
-    }, 0);
-  const contextWindow = segments.reduce<number | null>(
-    (last, segment) => segment.usage?.contextWindow ?? last,
-    null,
-  );
-  const contextTokens = segments.findLast((segment) => segment.usage?.contextTokens !== undefined)
-    ?.usage?.contextTokens;
-  const usage: AgentTurnUsage = {
-    inputTokens: counter("inputTokens"),
-    outputTokens: counter("outputTokens"),
-    cachedInputTokens: counter("cachedInputTokens"),
-    totalTokens: counter("totalTokens"),
-    contextWindow,
-    ...(contextTokens === undefined ? {} : { contextTokens }),
-  };
-  return COUNTERS.every((key) => usage[key] === null) && contextWindow === null ? null : usage;
-};
+export const claudeTurnUsage = (segments: ReadonlyArray<ClaudeSegment>): AgentTurnUsage | null =>
+  combinedTurnUsage(segments.map((segment) => segment.usage));
 
 const complete = (
   state: ClaudeTurns,
