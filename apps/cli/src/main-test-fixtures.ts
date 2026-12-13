@@ -175,6 +175,17 @@ export const mainTestFixtures = () => {
   const compileCache = fs.mkdtempSync(path.join(os.tmpdir(), "mend-cli-compile-cache-"));
   afterAll(() => fs.rmSync(compileCache, { recursive: true, force: true }));
 
+  // The child keeps the host's PATH to find node and git, but must not reach the host's `gh`:
+  // `mend doctor` asks it for a token, and a gh whose keyring is locked waits on the unlock prompt.
+  // This stand-in answers as a gh with no login does, so tests see only the credentials they set.
+  const standIns = fs.mkdtempSync(path.join(os.tmpdir(), "mend-cli-stand-ins-"));
+  afterAll(() => fs.rmSync(standIns, { recursive: true, force: true }));
+  fs.writeFileSync(
+    path.join(standIns, "gh"),
+    "#!/bin/sh\necho 'no oauth token found for github.com' >&2\nexit 1\n",
+    { mode: 0o755 },
+  );
+
   const cliChildren = new Set<ChildProcess>();
   afterEach(async () => {
     await Promise.all(
@@ -239,6 +250,9 @@ export const mainTestFixtures = () => {
       {
         env: {
           ...launchEnvironment,
+          PATH: [standIns, process.env["PATH"]]
+            .filter((entry) => entry !== undefined)
+            .join(path.delimiter),
           HOME: home,
           XDG_CONFIG_HOME: path.join(home, "config"),
           XDG_DATA_HOME: path.join(home, "data"),

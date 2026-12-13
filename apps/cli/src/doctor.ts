@@ -47,6 +47,27 @@ const TIMEOUT_MS = 3_000;
 
 export type Provider = "claude" | "codex" | "github" | "antigravity";
 
+/** A provider CLI that did not answer within doctor's bound when asked for its credential. */
+export interface UnansweredCredential {
+  readonly _tag: "unanswered";
+}
+
+/** The credential this machine holds for a provider: the secret, none, or a CLI that never answered. */
+export type LocalCredentialReading = string | null | UnansweredCredential;
+
+/**
+ * `gh auth token`, bounded like every other read here. A `gh` that keeps its login in a locked
+ * desktop keyring waits on the unlock prompt, which nobody at an ssh terminal sees; doctor reports
+ * that line as unanswered and goes on with the rest.
+ */
+export const readGithubCliToken = (): LocalCredentialReading => {
+  const read = spawnSync("gh", ["auth", "token"], { encoding: "utf8", timeout: TIMEOUT_MS });
+  if (read.error !== undefined && "code" in read.error && read.error.code === "ETIMEDOUT")
+    return { _tag: "unanswered" };
+  const token = read.status === 0 ? read.stdout.trim() : "";
+  return token === "" ? null : token;
+};
+
 export interface DoctorConfig {
   readonly url: string;
   readonly token: string | null;
@@ -124,7 +145,7 @@ export interface Check {
 
 export interface DoctorProbes {
   /** The credential as THIS machine holds it (main.ts owns the file locations). */
-  readonly localCredential: (provider: Provider) => string | null;
+  readonly localCredential: (provider: Provider) => LocalCredentialReading;
   /**
    * The Claude grant Mend keeps for itself, or null when it keeps none — someone who connected
    * with `--use-my-login` or `--from-stdin` has no grant of Mend's own, and there is nothing to
@@ -861,7 +882,14 @@ export const runChecks = async (
             detail: "on PATH · no credential here",
             fix: LOGIN_COMMANDS[provider],
           }
-        : { label, state: "ok", detail: "on PATH · credential present", fix: null },
+        : typeof credential === "string"
+          ? { label, state: "ok", detail: "on PATH · credential present", fix: null }
+          : {
+              label,
+              state: "todo",
+              detail: `on PATH · did not answer within ${TIMEOUT_MS / 1000} s`,
+              fix: `${command} may be waiting on a prompt, such as a locked keyring's unlock: answer it, then run mend doctor again`,
+            },
     );
   }
 
@@ -922,7 +950,7 @@ const paintMark = (state: CheckState, mark: string): string => {
 
 export const doctorCommand = async (
   config: DoctorConfig,
-  localCredential: (provider: Provider) => string | null,
+  localCredential: (provider: Provider) => LocalCredentialReading,
   claudeGrant: () => string | null,
   localServer?: () => Promise<LocalServerFacts | null>,
   json = false,

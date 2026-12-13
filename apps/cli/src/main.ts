@@ -112,7 +112,14 @@ import { configuredGitAuth } from "./dashboard-adoption.ts";
 import { liveShellOf, type SessionProcessDto as ProcessRowDto } from "./dashboard-model.ts";
 import { bundleCollectors, pathOf } from "./doctor-bundle-collectors.ts";
 import { doctorBundleCommand, redact } from "./doctor-bundle.ts";
-import { doctorCommand, formatCheck, onPath, runChecks } from "./doctor.ts";
+import {
+  doctorCommand,
+  formatCheck,
+  type LocalCredentialReading,
+  onPath,
+  readGithubCliToken,
+  runChecks,
+} from "./doctor.ts";
 import { dopplerCommand } from "./doppler.ts";
 import {
   dotfilesRepositoryFacts,
@@ -3666,12 +3673,18 @@ const localCredential = (provider: ConnectedAccountProvider): string | null => {
     case "antigravity":
       return readIfExists(antigravityTokenPath(home));
     case "github": {
+      // Unbounded on purpose: `mend connect github` may be waiting on a person typing their
+      // keyring password at its unlock prompt.
       const result = spawnSync("gh", ["auth", "token"], { encoding: "utf8" });
       const token = result.status === 0 ? result.stdout.trim() : "";
       return token === "" ? null : token;
     }
   }
 };
+
+/** What doctor reads: the same credentials, with `gh` bounded so a locked keyring cannot hang it. */
+const doctorLocalCredential = (provider: ConnectedAccountProvider): LocalCredentialReading =>
+  provider === "github" ? readGithubCliToken() : localCredential(provider);
 
 const isKeyAccount = (account: ConnectedAccountWire): boolean => account.login?.kind === "api-key";
 
@@ -3793,7 +3806,7 @@ const doctorBundle = (config: CliConfig, args: ReadonlyArray<string>) =>
         get: (route) => request(config, "GET", route),
         doctor: async () => {
           const checks = await runChecks(config, {
-            localCredential,
+            localCredential: doctorLocalCredential,
             claudeGrant: claudeGrantSecret,
             onPath,
           });
@@ -7341,7 +7354,7 @@ const main = async () => {
       return withAgentShare(config, () =>
         doctorCommand(
           config,
-          localCredential,
+          doctorLocalCredential,
           claudeGrantSecret,
           async () => {
             // The server `mend server setup` installed here, when there is one; a missing store or a

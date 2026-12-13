@@ -58,14 +58,14 @@ const account = (
 });
 
 /** A machine where every local fact is already true: the three CLIs, with credentials. */
-const readyMachine = () => {
+const readyMachine = (gh = "#!/bin/sh\necho gho_testtoken\n") => {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "mend-doctor-test-"));
   const bin = path.join(home, "bin");
   fs.mkdirSync(bin, { recursive: true });
   for (const command of ["claude", "codex", "gh"]) {
     const file = path.join(bin, command);
     // `gh auth token` is how main.ts reads the GitHub credential; the others are read from disk.
-    fs.writeFileSync(file, "#!/bin/sh\necho gho_testtoken\n");
+    fs.writeFileSync(file, command === "gh" ? gh : "#!/bin/sh\necho gho_testtoken\n");
     fs.chmodSync(file, 0o755);
   }
   fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
@@ -77,11 +77,11 @@ const readyMachine = () => {
 
 const runDoctor = async (
   url: string,
-  options: { readonly token?: string; readonly ready?: boolean } = {},
+  options: { readonly token?: string; readonly ready?: boolean; readonly gh?: string } = {},
 ) => {
   const machine =
     options.ready === true
-      ? readyMachine()
+      ? readyMachine(options.gh)
       : { home: fs.mkdtempSync(path.join(os.tmpdir(), "mend-doctor-test-")), bin: null };
   const entrypoint = fileURLToPath(new URL("./main.ts", import.meta.url));
   const env: Record<string, string | undefined> = {
@@ -190,6 +190,26 @@ describe("mend doctor", { timeout: 30_000 }, () => {
         "✓ exposure    declared private · https origin · arrived via a trusted proxy · 4 gate items open → mend operator exposure",
       );
       expect(result.stdout).not.toContain("tailnet");
+    } finally {
+      await fake.close();
+    }
+  });
+
+  it("reports a gh that never answers and finishes the other checks", async () => {
+    const fake = await startFakeMend(greenServer);
+    try {
+      // A gh whose login is in a locked desktop keyring waits on the unlock prompt.
+      const result = await runDoctor(fake.url, {
+        token: "test-token",
+        ready: true,
+        gh: `#!${process.execPath}\nsetTimeout(() => {}, 600_000);\n`,
+      });
+      expect(result.stderr).toBe("");
+      expect(result.stdout).toContain(
+        "· gh cli      on PATH · did not answer within 3 s → gh may be waiting on a prompt",
+      );
+      // The checks after the gh line still ran.
+      expect(result.stdout).toContain("✓ exposure    declared private");
     } finally {
       await fake.close();
     }
