@@ -681,4 +681,50 @@ describe("AntigravityAdapter", () => {
       }),
     ),
   );
+
+  it.effect(
+    "fails a turn when agy ends on an expired-OAuth warning chunk, and keeps normal prose completed",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const sessionId = sessionOf(commandTurn);
+          let call = 0;
+          const agent = yield* fakeAgy({
+            sessionId,
+            onPrompt: (id, fake) => {
+              call += 1;
+              const text =
+                call === 1
+                  ? '\n⚠ agent executor error: generating and executing: request failed: Post "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse": oauth2: token expired and refresh token is not set\n'
+                  : "We fixed the oauth2: token expired and refresh token is not set bug.";
+              fake.push({
+                jsonrpc: "2.0",
+                method: "session/update",
+                params: {
+                  sessionId,
+                  update: {
+                    sessionUpdate: "agent_message_chunk",
+                    content: { type: "text", text },
+                  },
+                },
+              });
+              fake.push({ jsonrpc: "2.0", id, result: { stopReason: "end_turn" } });
+            },
+          });
+          const session = yield* start(agent);
+
+          const expiredTurn = yield* session.sendTurn("first");
+          yield* agent.drain();
+          const expiredEnd = completionOf(agent.events, expiredTurn);
+          expect(expiredEnd?.status).toBe("failed");
+          expect(expiredEnd?.error).toContain("oauth2: token expired and refresh token is not set");
+
+          const proseTurn = yield* session.sendTurn("second");
+          yield* agent.drain();
+          const proseEnd = completionOf(agent.events, proseTurn);
+          expect(proseEnd?.status).toBe("completed");
+          expect(proseEnd?.error).toBeNull();
+        }),
+      ),
+  );
 });

@@ -43,7 +43,7 @@ const PERSON_LAYOUT = {
 let connectedAccounts: ReadonlyArray<Record<string, unknown>> = [];
 
 const wireAccount = (
-  provider: "claude" | "codex",
+  provider: "claude" | "codex" | "antigravity",
   name: string,
   status: "active" | "invalid",
   isDefault?: boolean,
@@ -444,5 +444,38 @@ describe("a person's login for a provider, as sealant lists their accounts", () 
     expect(await loginIsKey()).toBe(false);
     connectedAccounts = [{ ...wireAccount("claude", "work", "active", false), login: key }];
     expect(await loginIsKey()).toBe(false);
+  });
+
+  it("reads the chosen active OAuth login's revision, sync time and access expiry", async () => {
+    const tokenState = (provider: "antigravity" | "claude") =>
+      withPlatform((platform) => platform.loginTokenState("maria", provider));
+    const syncedAt = "2026-12-13T15:56:00.000Z";
+    const expiresAt = Date.parse("2026-12-13T16:55:57.285Z");
+    connectedAccounts = [
+      {
+        ...wireAccount("antigravity", "default", "active", true),
+        kind: "antigravity-token",
+        credentialRevision: 4,
+        lastSyncedAt: syncedAt,
+        metadata: { expiresAt },
+        login: { kind: "subscription" },
+      },
+    ];
+    expect(await tokenState("antigravity")).toEqual({
+      revision: 4,
+      refreshedAt: Date.parse(syncedAt),
+      accessExpiresAt: expiresAt,
+    });
+    // Invalid, missing, or API-key logins return null.
+    connectedAccounts = [wireAccount("antigravity", "default", "invalid", true)];
+    expect(await tokenState("antigravity")).toBeNull();
+    connectedAccounts = [
+      {
+        ...wireAccount("claude", "default", "active", true),
+        credentialRevision: 2,
+        login: { kind: "api-key", suffix: "a1b2" },
+      },
+    ];
+    expect(await tokenState("claude")).toBeNull();
   });
 });

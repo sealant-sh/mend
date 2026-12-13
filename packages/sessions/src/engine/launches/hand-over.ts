@@ -98,6 +98,7 @@ import type { CaptureRuntime, CaptureDrainPolicy } from "../../capture-runtime.t
 import { isConversationHarness, isForeignReasoningRefusal } from "../../conversation-home.ts";
 import type { DotfilesCloner } from "../../dotfiles.ts";
 import type { ForwardAdapter } from "../../forward.ts";
+import { bounded } from "../../harness-layout-state.ts";
 import {
   layoutRefused,
   isAuthenticationFailure,
@@ -234,6 +235,51 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
     const { placeKept } = yield* PastedImages;
 
     /**
+     * `agy acp --stdio` loads `~/.gemini/antigravity-cli/antigravity-oauth-token` into Go's
+     * in-memory `oauth2.TokenSource` once at process start and never re-reads disk when Sealant's
+     * keep-fresh sweeper pushes a refreshed copy (nor on a 401 or a second `authenticate` RPC).
+     * Track each Antigravity process's starting credential revision (and any auth failure seen on
+     * a turn) so Mend replaces the idle `agy acp` process in place before sending a turn once
+     * Sealant has refreshed the login.
+     */
+    const antigravityTokenBaseline = bounded<
+      string,
+      { readonly revision: number | null; readonly accessExpiresAt: number | null }
+    >();
+    const staleAntigravityProcesses = bounded<string, true>();
+
+    const needsAntigravityLoginRefresh = (
+      agentProcess: SessionProcess,
+      sender: string,
+      fresh: boolean,
+    ): Effect.Effect<boolean> =>
+      Effect.gen(function* () {
+        if (agentProcess.harness !== "antigravity") return false;
+        if (staleAntigravityProcesses.get(agentProcess.id) === true) return true;
+        const state = yield* personPlatform.loginTokenState(sender, "antigravity");
+        if (state === null) return false;
+        const baseline = antigravityTokenBaseline.get(agentProcess.id);
+        if (baseline !== undefined) {
+          if (baseline.revision !== null && state.revision !== null) {
+            return state.revision !== baseline.revision;
+          }
+          if (baseline.accessExpiresAt !== null && state.accessExpiresAt !== null) {
+            return state.accessExpiresAt !== baseline.accessExpiresAt;
+          }
+        }
+        if (state.refreshedAt !== null && state.refreshedAt > agentProcess.createdAt.getTime()) {
+          return true;
+        }
+        if (fresh || baseline === undefined) {
+          antigravityTokenBaseline.set(agentProcess.id, {
+            revision: state.revision,
+            accessExpiresAt: state.accessExpiresAt,
+          });
+        }
+        return false;
+      });
+
+    /**
      * Shared steering for an agent process that runs as a person (docs/adr/0016, decision 6):
      * every queued turn runs as its sender, Mend's own as the owner. A turn of the person the
      * process runs as is sent to it; another sender's turn, or any turn once shared control
@@ -351,13 +397,33 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
                   words: "Connect and select your own provider login before sending to this fork.",
                 };
             }
-            return ordinaryControl === undefined
-              ? { kind: "send" }
-              : yield* ordinaryControl.decide(turn);
+            const decision =
+              ordinaryControl === undefined
+                ? ({ kind: "send" } as const)
+                : yield* ordinaryControl.decide(turn);
+            if (decision.kind !== "send" || agentProcess.harness !== "antigravity") {
+              return decision;
+            }
+            const sender =
+              agentProcess.runsAs ??
+              turn.author ??
+              (yield* sessions.byId(turn.sessionId).pipe(
+                Effect.map((session) => session.ownerUserId),
+                Effect.catchTag("SessionNotFoundError", () => Effect.succeed(null)),
+              ));
+            if (
+              sender !== null &&
+              (yield* needsAntigravityLoginRefresh(agentProcess, sender, fresh))
+            ) {
+              return { kind: "hand-over", sender, refreshLogin: true } as const;
+            }
+            return decision;
           }),
         waiting: (wait) => ordinaryControl?.waiting(wait) ?? Effect.void,
         handOver: (sender, turnId, check) =>
-          ordinaryControl?.handOver(sender, turnId, check) ?? Effect.void,
+          ordinaryControl !== undefined && agentProcess.runsAs !== null
+            ? ordinaryControl.handOver(sender, turnId, check)
+            : handOverConversation(agentProcess, sender, turnId, check),
       };
       return {
         ...(sharedControl === undefined ? {} : { sharedControl }),
@@ -394,14 +460,17 @@ export class HandOvers extends Context.Service<HandOvers, HandOversShape>()(
           ),
         onTurnCompleted: (turn, native) =>
           Effect.gen(function* () {
-            // A turn refused for its login, in a person executor: its person's logins are
-            // written into their home once more (docs/adr/0016, decision 5), off the turn's path.
-            if (
-              layoutSteps.personPossible() &&
-              turn.status === "failed" &&
-              isAuthenticationFailure(turn.error)
-            ) {
-              yield* reloginAfterFailure(agentProcess).pipe(forkSealantBackground(scope));
+            // A turn refused for its login: for Antigravity, mark the process stale so the next
+            // turn replaces `agy acp` (which never reloads disk tokens in place), and in a person
+            // executor write the person's logins into their home once more (docs/adr/0016,
+            // decision 5), off the turn's path.
+            if (turn.status === "failed" && isAuthenticationFailure(turn.error)) {
+              if (agentProcess.harness === "antigravity") {
+                staleAntigravityProcesses.set(agentProcess.id, true);
+              }
+              if (layoutSteps.personPossible()) {
+                yield* reloginAfterFailure(agentProcess).pipe(forkSealantBackground(scope));
+              }
             }
             // A provider that refused reasoning another account made (decision 6): the turn
             // fails with the reason and who can continue; nothing is retried.

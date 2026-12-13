@@ -65,7 +65,11 @@ const BOB = "user-bob";
 const sessionId = SessionId.make("session-shared");
 const now = () => new Date();
 
-const processOf = (id: string, harness: "claude" | "codex", runsAs: string) =>
+const processOf = (
+  id: string,
+  harness: "claude" | "codex" | "antigravity",
+  runsAs: string | null,
+) =>
   new SessionProcess({
     id: SessionProcessId.make(id),
     sessionId,
@@ -399,7 +403,7 @@ interface Harnessed {
  * each turn runs as its sender, and a hand-over stops Alice's process and attaches Bob's, as the
  * engine's `handOverConversation` does.
  */
-const steeredWorld = (harness: "claude" | "codex") => {
+const steeredWorld = (harness: "claude" | "codex" | "antigravity") => {
   const world = conversationWorld();
   const processA = processOf("process-a", harness, ALICE);
   const processB = processOf("process-b", harness, BOB);
@@ -1432,4 +1436,96 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         },
       );
   }
+
+  it.live(
+    "hands over an idle Antigravity process for a same-person login refresh even without background-work reporting",
+    () => {
+      const steered = steeredWorld("antigravity");
+      const previous = steered.processA;
+      const successor = new SessionProcess({ ...steered.processB, runsAs: ALICE });
+      const agyPipe = (id: string, sessionIdOnWire: string) =>
+        scriptedPipe(id, (message, push) => {
+          const method = message["method"];
+          const rpcId = message["id"];
+          if (method === "initialize") {
+            push({
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: {
+                protocolVersion: 1,
+                authMethods: [{ id: "oauth-personal", name: "Google" }],
+              },
+            });
+          } else if (method === "authenticate") {
+            push({ jsonrpc: "2.0", id: rpcId, result: {} });
+          } else if (method === "session/new" || method === "session/resume") {
+            push({
+              jsonrpc: "2.0",
+              id: rpcId,
+              result: { sessionId: sessionIdOnWire, configOptions: [] },
+            });
+          } else if (method === "session/set_config_option") {
+            push({ jsonrpc: "2.0", id: rpcId, result: { configOptions: [] } });
+          }
+        });
+      const oldAgy = agyPipe("pipe-old", "agy-conv-1");
+      const newAgy = agyPipe("pipe-new", "agy-conv-1");
+      const promptsOf = (peer: ReturnType<typeof agyPipe>) =>
+        peer.sent.filter((message) => message["method"] === "session/prompt");
+      return Effect.gen(function* () {
+        const host = yield* hostAndTurns;
+        let handedOver = 0;
+        yield* host.attach({
+          process: previous,
+          pipe: pipeOf(oldAgy.pipe),
+          cwd: "/workspace/repo",
+          permissionMode: "bypass",
+          runsAs: ALICE,
+          launchedWithLoginOf: ALICE,
+          hooks: {
+            onRequestChanged: () => Effect.void,
+            onTurnCompleted: () => Effect.void,
+            sharedControl: {
+              decide: () =>
+                Effect.succeed({ kind: "hand-over", sender: ALICE, refreshLogin: true }),
+              waiting: () => Effect.void,
+              handOver: (sender, _turnId, check) =>
+                Effect.gen(function* () {
+                  expect(sender).toBe(ALICE);
+                  expect(yield* check.stillQuiescent).toBe(true);
+                  handedOver += 1;
+                  yield* host.detachForHandOver(previous.id);
+                  steered.live.delete(previous.id);
+                  steered.live.add(successor.id);
+                  yield* host.attach({
+                    process: successor,
+                    pipe: pipeOf(newAgy.pipe),
+                    cwd: "/workspace/repo",
+                    permissionMode: "bypass",
+                    runsAs: ALICE,
+                    launchedWithLoginOf: ALICE,
+                    hooks: {
+                      onRequestChanged: () => Effect.void,
+                      onTurnCompleted: () => Effect.void,
+                    },
+                  });
+                }),
+            },
+          },
+        });
+        const turn = yield* host.submitTurn(sessionId, "continue after token refresh", ALICE);
+        yield* waitUntil(
+          () => promptsOf(newAgy).length === 1,
+          "turn dispatched on refreshed Antigravity process",
+        );
+        expect(handedOver).toBe(1);
+        expect(promptsOf(oldAgy)).toHaveLength(0);
+        expect(steered.world.turns.get(turn.id)).toMatchObject({
+          processId: successor.id,
+          status: "running",
+        });
+        yield* host.detach(successor.id);
+      }).pipe(Effect.scoped, Effect.provide(steered.host));
+    },
+  );
 });

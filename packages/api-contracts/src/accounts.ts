@@ -38,6 +38,10 @@ export class ConnectedAccount extends Schema.Class<ConnectedAccount>("ConnectedA
   connectedAt: Timestamp,
   updatedAt: Timestamp,
   lastUsedAt: Schema.NullOr(Timestamp),
+  /** When Sealant last persisted a refreshed OAuth token for this account, when known. */
+  lastSyncedAt: Schema.optional(Schema.NullOr(Timestamp)),
+  /** Monotonic revision bumped whenever Sealant stores a new or refreshed credential payload. */
+  credentialRevision: Schema.optional(Schema.Number),
   /** Whether this is the person's chosen default for its provider, the one sessions use. */
   isDefault: Schema.Boolean,
   /**

@@ -628,6 +628,8 @@ const toConnectedAccount = (wire: {
   readonly connectedAt: string;
   readonly updatedAt: string;
   readonly lastUsedAt: string | null;
+  readonly lastSyncedAt?: string | null | undefined;
+  readonly credentialRevision?: number | undefined;
   readonly isDefault?: boolean | undefined;
   readonly login?: LoginClass | undefined;
 }) =>
@@ -641,6 +643,12 @@ const toConnectedAccount = (wire: {
     connectedAt: new Date(wire.connectedAt),
     updatedAt: new Date(wire.updatedAt),
     lastUsedAt: wire.lastUsedAt === null ? null : new Date(wire.lastUsedAt),
+    ...(wire.lastSyncedAt === undefined
+      ? {}
+      : { lastSyncedAt: wire.lastSyncedAt === null ? null : new Date(wire.lastSyncedAt) }),
+    ...(wire.credentialRevision === undefined
+      ? {}
+      : { credentialRevision: wire.credentialRevision }),
     isDefault: isChosenDefault(wire),
     ...(wire.login === undefined ? {} : { login: wire.login }),
   });

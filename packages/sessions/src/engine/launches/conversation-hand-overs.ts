@@ -214,7 +214,7 @@ export class ConversationHandOvers extends Context.Service<
     const processes = yield* SessionProcessesRepo;
     const { noteLaunchWords } = yield* SessionWords;
     const { endOwnership } = yield* ExecutorEnds;
-    const { activeLogins, steeringRefusal } = yield* SteeringRefusals;
+    const { activeLogins, reloginAfterFailure, steeringRefusal } = yield* SteeringRefusals;
     const { namesFor } = yield* ConversationWaits;
     const { failedHandOvers } = yield* SessionLiveness;
     const { closeProcessPty } = yield* ProcessExits;
@@ -326,14 +326,19 @@ export class ConversationHandOvers extends Context.Service<
           // The sender's login, asked once more before anything stops: a login that went missing
           // or invalid while the turn waited refuses here, with the old process still running
           // (review of mend#572, P2-2).
-          if (sender !== agentProcess.runsAs) {
+          const currentPerson = agentProcess.runsAs ?? session.ownerUserId;
+          if (sender !== currentPerson) {
             activeLogins.delete(
-              `${sender}\u0000${session.harness === "claude" ? "claude" : "codex"}`,
+              `${sender}\u0000${session.harness === "claude" ? "claude" : session.harness === "antigravity" ? "antigravity" : "codex"}`,
             );
             const refused = yield* steeringRefusal(session, sender);
             if (refused !== null) {
               return yield* new LaunchRefusedError({ reason: "person-login", message: refused });
             }
+          } else if (session.harness === "antigravity") {
+            // Ensure the refreshed Antigravity token copy is on disk before the replacement
+            // `agy acp` starts, in case Sealant's background push raced or missed this workspace.
+            yield* reloginAfterFailure(agentProcess);
           }
           const nameOf = yield* namesFor(session.id);
           const handedOver = yield* endOwnership.continueFrom([agentProcess], [], (continuation) =>
