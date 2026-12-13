@@ -345,7 +345,11 @@
 # A Codex turn can refuse a missing service tier before turn/start, like the existing
 # missing-default refusal. Claims, binding, completion and cancellation are unchanged.
 # The full tlx run gave every expected verdict and state count.
-sync ba4913c4949ce24fb6d2b6099098d9a51ff504f8
+# 278db6d54: agy hands a running turn to the next prompt on a steer. The adapter folds
+# intermediate prompt replies into the same turn, including on replay via the process journal.
+# Only the final reply emits turn.completed. No new claim, dispatch, bind or completion action.
+# Full bounds matched every expected verdict and distinct state count.
+sync 278db6d54b6abe6516aad466db6270f0c33ca988
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla

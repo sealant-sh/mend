@@ -1372,17 +1372,16 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `Ask before acting`, and send
   `Run the shell command echo again, then reply with the single word twice.` In a paired T3 Code
   client, send `Run sleep 15 and reply red.` Approve the command. While it runs, steer with
-  Ctrl/⌘+Enter and `Reply green instead.` Separately, on a local
-  stack with the T3 gateway and only Claude or Codex connected, pair a fresh T3 Code client. Leave
-  the model on Automatic and send a message in a new draft. Open an imported Antigravity
-  conversation.
+  Ctrl/⌘+Enter and `Reply green instead.` Separately, on a local stack with the T3 gateway and only
+  Claude or Codex connected, pair a fresh T3 Code client. Leave the model on Automatic and send a
+  message in a new draft. Open an imported Antigravity conversation.
 - **See:** the browser lands on `/sessions/<id>` for an antigravity session in conversation mode;
   the first turn shows the `echo hi` command with its output and the reply `done`, and asks nothing;
   the second turn shows an approval for `echo again` before it runs it; once approved it completes
-  with `twice`, and the model menu reads the model picked for it. The correction shows as a steer
-  in that same running turn, sleep finishes, and the final reply is green. The new draft offers
-  the connected provider and sends without changing models. The imported thread keeps Antigravity
-  and tells you how to connect it.
+  with `twice`, and the model menu reads the model picked for it. The correction shows as a steer in
+  that same running turn, sleep finishes, and the final reply is green. The new draft offers the
+  connected provider and sends without changing models. The imported thread keeps Antigravity and
+  tells you how to connect it.
 - **Waiting on:** SLNT-1276 · the box's data holds no Antigravity login, so the session does not
   start. Nothing else of this flow can be seen without one.
 - **Mode:** `agent`
