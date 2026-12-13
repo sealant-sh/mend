@@ -193,6 +193,16 @@ const local = (path) => {
     return null;
   }
 };
+/**
+ * A file's one line as Codex wrote it from a prompt that names it ("whose only line is: hello from
+ * acp."): trimmed, with trailing `.` or `!` dropped. Codex keeps the prompt's full stop or not, by
+ * night (SLNT-1690: `resumed.` on 11 Dec, `hello from acp.` and `changed by the session.` on 12 Dec).
+ * A line the client writes itself, or an exact `printf`'s, is compared as it is.
+ */
+const promptLine = (path) =>
+  local(path)
+    ?.trim()
+    .replace(/[.!]+$/, "");
 /** Polls every 100 ms until `check` holds; the time it first held, or null after `ms`. */
 const waitFor = async (check, ms) => {
   const until = Date.now() + ms;
@@ -383,14 +393,7 @@ const stopEarly = async (afterMs) => {
   if (resume) {
     // The live copy follows the resumed session: the turn's file lands in the checkout.
     const endedAt = Date.now();
-    // Codex writes the prompt's line its own way: on 11 Dec `resumed.`, keeping the prompt's full
-    // stop (SLNT-1690). The live copy is what is checked, so any one line reading `resumed`, with or
-    // without trailing punctuation, is the file landing.
-    const resumedLine = () =>
-      local("acp-resumed.txt")
-        ?.trim()
-        .replace(/[.!]+$/, "");
-    const landed = await waitFor(() => resumedLine() === "resumed", 15_000);
+    const landed = await waitFor(() => promptLine("acp-resumed.txt") === "resumed", 15_000);
     observe("resume: the live copy brings the turn's file into the checkout", landed !== null, {
       millisecondsAfterTurnEnded: landed === null ? null : landed - endedAt,
       read: local("acp-resumed.txt"),
@@ -577,7 +580,7 @@ const lastWrite = Math.max(
     .map((message) => arrivals.get(message) ?? 0),
   promptStarted,
 );
-const landed = await waitFor(() => local("acp-proof.txt")?.trim() === "hello from acp", 30_000);
+const landed = await waitFor(() => promptLine("acp-proof.txt") === "hello from acp", 30_000);
 const leftNothing = await waitFor(() => local("approval-check.txt") === null, 10_000);
 observe(
   "copy: the session's new file lands in the checkout within 5 s of its writes settling",
@@ -607,7 +610,7 @@ const edited = await collect(
   "allow_once",
 );
 const replaced = await waitFor(
-  () => local("acp-proof.txt")?.trim() === "changed by the session",
+  () => promptLine("acp-proof.txt") === "changed by the session",
   30_000,
 );
 const kept = keptFiles().slice(keptBefore);

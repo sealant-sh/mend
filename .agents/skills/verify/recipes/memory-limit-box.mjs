@@ -84,6 +84,23 @@ export default async ({ page, web, capture, note }) => {
     .then(() => true)
     .catch(() => false);
   if (!seen) {
+    // What Codex ran, from its step: on 12 Dec a run whose turn ended 3.3 s after the command
+    // started saw no line, while a run 45 minutes later on the same copy (12 s) saw it, and the
+    // collapsed step left no way to tell whether Codex ran the command as written.
+    await page
+      .getByRole("button", { name: /^Worked for/ })
+      .filter({ visible: true })
+      .last()
+      .click()
+      .catch(() => undefined);
+    await page.waitForTimeout(500);
+    const ran = await page
+      .getByText(/\/dev\/zero|wc -c|Killed|exit code/)
+      .allInnerTexts()
+      .catch(() => []);
+    note(
+      `the step Codex ran, as the page shows it: ${ran.join(" | ").slice(0, 600) || "nothing read"}`,
+    );
     await capture("memory-limit-no-line-desktop-light");
     // SLNT-1233: no limit, or no line: the command ran in the host's memory and nothing said so.
     throw new Error(

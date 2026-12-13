@@ -276,6 +276,7 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **See:** each step's note in the recipe's `steps.log`, and its captures; the session queued on the
   clone starts by itself; every project the recipe made is purged at its end.
 - **Mode:** `scripted` (recipes/projects.mjs)
+- **Cap:** 25 min (its recipe waits out the server's purge hold, about 10)
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/projects/`, `apps/web/src/routes/_inbox.projects.index.tsx`,
   `apps/web/src/lib/projects.ts`, `apps/web/src/lib/clone-state.ts`,
@@ -724,6 +725,7 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **See:** each step's note in the recipe's `steps.log`, and its captures; the session queued on the
   clone starts by itself; every project the recipe made is purged at its end.
 - **Mode:** `scripted` (recipes/first-project.mjs)
+- **Cap:** 25 min (its recipe waits out the server's purge hold, about 10)
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/first-project-step.tsx`,
   `apps/web/src/routes/welcome.first-project.tsx`, `apps/web/src/lib/use-clone.ts`,
@@ -3274,6 +3276,7 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `--sigterm-on-upload`, `mend acp` exits `0` on the SIGTERM, with no SIGKILL; with `--resume`, the
   turn's file lands in the checkout.
 - **Mode:** `scripted`
+- **Cap:** 20 min (seven client runs; on 11 Dec 10 cut the last, `--resume`)
 - **Box-only:** `real-agent-turn`
 - **Areas:** `packages/acp/`, `packages/local-git/src/checkout-read.ts`,
   `apps/cli/src/acp-command.ts`, `packages/agent-conversation/src/file-changes.ts`,
@@ -3289,9 +3292,19 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `<scratch>/paseo`
 - **Do:** First keep `M worktrees --project <p> --json` in
   `$E/acp.paseo-panel/worktrees-before.json`. Then `paseo plugin add <checkout>/integrations/paseo`
-  and allow it in the web UI. In Settings → Plugins → Mend set Agent to Codex, then open the model
-  picker (no reload). Start a Mend agent in `<scratch>/paseo` with the prompt "Create PASEO.md with
-  one line, then run `ls`", and open its panel from the `Mend` pill (its accessible name is
+  and allow it in the web UI. Start Chromium through Playwright, not directly: a script of yours in
+  the flow's directory calling
+  `chromium.launchPersistentContext(<scratch profile>, { headless: true, args: ["--remote-debugging-port=<port>"] })`
+  from `~/.cache/mend-verify/playwright/node_modules/playwright-core`, kept running (detached), then
+  the verify driver with `--cdp http://127.0.0.1:<port>`. A Chromium started from its own binary
+  takes the CDP connection but times out the driver's attach (12 Dec: Sol lost most of Paseo's ten
+  minutes there, then started bb's this way and attached at once). Paseo's onboarding dialog covers
+  the page: allow the plugin before `Skip setup`, and click each with
+  `el.evaluate((e) => e.click())`. A `/new` composer needs a project, so if it will not take the
+  prompt, start the agent with `paseo run --provider mend --cwd <scratch>/paseo --no-wait` and open
+  its page at once. In Settings → Plugins → Mend set Agent to Codex, then open the model picker (no
+  reload). Start a Mend agent in `<scratch>/paseo` with the prompt "Create PASEO.md with one line,
+  then run `ls`", and open its panel from the `Mend` pill (its accessible name is
   `Open the Mend session`) as soon as you send: the turn takes seconds, so a slower look misses
   `Running` (11 Dec). Before the prompt, set Ask before acting to `On`, capture it, and set it back
   to `Off`. Paseo 0.19.3 makes an agent only with its first prompt (New agent is a draft with Send
@@ -3310,6 +3323,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `1 file · +1 −0` (or what the turn wrote), the box's host under the title and "Open in Mend"
   linking to `/sessions/<id>`; with the empty login, `Signed out of Mend` and `mend login`.
 - **Mode:** `agent`
+- **Cap:** 20 min (Sol's run; on 11 and 12 Dec the flow took 17 minutes with a second look, and 10
+  cut Sol short of the turn)
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/paseo/`, `packages/acp/src/status.ts`,
   `packages/acp/src/status-command.ts`, `packages/acp/src/status-source.ts`
@@ -3328,7 +3343,14 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   its own, so the command that started them can end:
   `.agents/skills/box-main-run/detach.sh start $E/bb-plugin.real-bb <name> -- <command>`. On 8 Dec
   Sol ran bb in its command session, which ended about ten minutes in and took bb with it (exit 143)
-  before the first approval. Then
+  before the first approval. Start Chromium through Playwright, not directly: a script of yours in
+  the flow's directory calling
+  `chromium.launchPersistentContext(<scratch profile>, { headless: true, args: ["--remote-debugging-port=<port>"] })`
+  from `~/.cache/mend-verify/playwright/node_modules/playwright-core`, kept running (detached), then
+  the verify driver with `--cdp http://127.0.0.1:<port>`. A Chromium started from its own binary
+  takes the CDP connection but times out the driver's attach (12 Dec: Sol lost most of Paseo's ten
+  minutes there, then started bb's this way and attached at once). On an existing thread bb's
+  composer is named `Ask for a follow-up…`, not `Ask anything…`. Then
   `bb plugin install git:https://github.com/sealant-sh/mend.git@<run sha> --subdirectory integrations/bb --yes`,
   then `bb plugin config mend set harness codex`. In bb, add `<scratch>/bb` as a project, pick
   **Mend** in the model picker, pick **Accept Edits**, and send: "Use your apply_patch tool, not the
@@ -3376,6 +3398,7 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   nothing when `M` reaches the server at another address than its `APP_URL`: on a copy both are
   `http://127.0.1.<n>:3105`.
 - **Mode:** `agent`
+- **Cap:** 25 min (on 12 Dec Sol stopped at 11, before the Mend tab, not knowing its cap)
 - **Box-only:** `real-agent-turn`
 - **Areas:** `integrations/bb/`, `packages/acp/src/choice.ts`
 

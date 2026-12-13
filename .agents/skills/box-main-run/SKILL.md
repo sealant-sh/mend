@@ -195,6 +195,16 @@ subagent run. 11 Dec is within 15; 10 Dec's B was its own six second looks. Movi
 `pi-extension.chat` too (25, 32 and 26 minutes) would put C 49 over A on 11 Dec, so they stay on
 lane A, in group 7.
 
+On 12 Dec, group 16's first night, the run took 2 h 40 min against 3 h 25 min the night before, with
+lanes A 139, B 137, C 165. Lane C's excess was its two second looks, about 25 minutes, because
+neither flow's cap reached Sol: it stopped Paseo at 10 minutes and bb at 11, both short of the turn
+and the tab, after losing most of Paseo's ten to a Chromium the driver could not attach to. So each
+long flow's entry in flows.md now carries its cap (`Cap:`), which sol-task.md tells Sol to read, and
+both tools' Do lines start Chromium the way that attaches. Sol's runs of the two should then take
+about the 17 and 18 minutes the flows took with their looks on 11 and 12 Dec, about 14 more than
+Sol's cut runs, and need no look: lane C about 140 + 14 = 154 on 12 Dec's minutes, 15 over A, and
+less where the attach fix saves Sol's lost minutes.
+
 **Subagent runs on a lane.** A lane's time between flows is mostly waiting for Opus. Keep it short:
 
 - Hand a lane's groups to as few subagent runs as keep each under about 40 minutes: group 4 in two,
@@ -335,22 +345,23 @@ again near 03:05.
   lane A's boot, start nothing new: wind down (step 6) and report what did not run as
   `not run · run cap`.
 
-| Step                                  | Cap                                  |
-| ------------------------------------- | ------------------------------------ |
-| room for the copies (`copies.sh`)     | 20 h                                 |
-| the preview build                     | 45 min                               |
-| the full CI run, after the flows      | 2 h                                  |
-| `preview-deploy.sh`, per copy         | 25 min                               |
-| each flow                             | 10 min                               |
-| `bb-plugin.real-bb`                   | 25 min                               |
-| `acp.chat`                            | 20 min                               |
-| `adopt-project.new-web-projects`      | 25 min                               |
-| `adopt-project.new-web-first-project` | 25 min                               |
-| the agent turn (`mend wait --turn`)   | 8 min                                |
-| the Codex refresh, its run only       | two checks past its window's opening |
-| `vm save`                             | 15 min                               |
-| `vm build`                            | 30 min                               |
-| any other single command over ssh     | 5 min                                |
+| Step                                                   | Cap                                  |
+| ------------------------------------------------------ | ------------------------------------ |
+| room for the copies (`copies.sh`)                      | 20 h                                 |
+| the preview build                                      | 45 min                               |
+| the full CI run, after the flows                       | 2 h                                  |
+| `preview-deploy.sh`, per copy                          | 25 min                               |
+| each flow, unless its flows.md entry has a `Cap:` line | 10 min                               |
+| `bb-plugin.real-bb`                                    | 25 min                               |
+| `acp.paseo-panel`                                      | 20 min                               |
+| `acp.chat`                                             | 20 min                               |
+| `adopt-project.new-web-projects`                       | 25 min                               |
+| `adopt-project.new-web-first-project`                  | 25 min                               |
+| the agent turn (`mend wait --turn`)                    | 8 min                                |
+| the Codex refresh, its run only                        | two checks past its window's opening |
+| `vm save`                                              | 15 min                               |
+| `vm build`                                             | 30 min                               |
+| any other single command over ssh                      | 5 min                                |
 
 `bb-plugin.real-bb` installs the published bb with `npx`, walks bb's onboarding, runs two turns and
 opens the frame. On 8 Dec it ran past the flow cap twice: about 10 minutes for Sol before its bb
@@ -478,6 +489,9 @@ export MEND_VERIFY_BOX_SSH="$(jq -r .ssh $STATE/lanes/<lane>/copy.json)" MEND_VE
 pnpm verify box prepare --tag $TAG --yes
 ```
 
+A `prepare` that refuses only for live sessions (`<n> live sessions; no hold`) leaves that lane
+unheld for now: go on with it to step 4, where "Sessions an earlier run left live" says what to do.
+
 On lane A, and only there, lift the logins' claim, and read their state for the report:
 
 ```sh
@@ -561,6 +575,36 @@ Record `version` in the ledger once lane A's deploy pulled the image. `identity`
 build: report that lane's flows `not run · identity`, file it, and delete the copy. A deploy that
 exits non-zero while `identity` passes and `health` answers is still a deploy: record the exit and
 its last lines in flow `server.upgrade` (lane A) or in the report (B, C).
+
+**Sessions an earlier run left live.** A copy boots with the saved data, and a session saved before
+it settled stays live there. On 12 Dec three of 11 Dec's failed Claude handoffs (SLNT-1689) were
+live on lane B, which has no Boat to settle them, so `prepare` refused the hold and the deploy
+refused with `<n> session(s) are live on this box · nothing deployed`. Then, on that lane:
+
+1. List what the deploy counts as live, one plain command, into `$E/live-<lane>.txt`:
+   `ssh $MEND_VERIFY_BOX_SSH "docker exec mend-postgres-1 psql -U mend -d mend -At -c 'select id, worktree, created_at from agent_sessions where settled_at is null'"`.
+   `M sessions` does not show it: on 12 Dec those three read `failed` there and were still
+   unsettled. Then `M stop <id8>` each.
+2. Re-read the list. When every session still live was created before this run's lock, none is this
+   run's, and its worktree is a leftover the ledger or the wind-down names (a `master-<n>`, or an
+   earlier run's `main-run-…`), take the hold as `prepare` takes it, then deploy over them. Each is
+   one plain command, `<stamp>` being the UTC time as `YYYYMMDDTHHMMSSZ`:
+
+   ```sh
+   ssh $MEND_VERIFY_BOX_SSH "set -euo pipefail; mkdir -p /root/backups /var/lib/mend-box-check; docker exec mend-postgres-1 pg_dumpall -U postgres > /root/backups/pre-$TAG-<stamp>.sql; tail -c 200 /root/backups/pre-$TAG-<stamp>.sql | grep -q 'dump complete'"
+   jq -nc --arg tag $TAG --arg head $SHA --arg at "$(date -u +%FT%TZ)" --arg dump /root/backups/pre-$TAG-<stamp>.sql '{tag:$tag, head:$head, at:$at, dump:$dump}' | ssh $MEND_VERIFY_BOX_SSH 'cat > /var/lib/mend-box-check/hold.json'
+   ```
+
+   and the deploy of above with `export PREVIEW_DEPLOY_EVEN_IF_LIVE=1;` first in its ssh command.
+   `fixtures.sh` reads that hold as `prepare`'s. On lane A, whose data is saved, the wind-down then
+   removes those worktrees with `--force` (step 6), so the next master carries none of them.
+
+3. When any still-live session is this run's, or was made after the lock, stop: deploy nothing on
+   that lane, report its flows `not run · live sessions on <lane>`, and file it.
+
+After step 2 the report's Copies line says so, as below; after step 3 the lane's `not run` line
+names the sessions:
+`lane <x>: <n> sessions an earlier run left live (<id8>, …), stopped and still live · hold taken by hand, deployed with PREVIEW_DEPLOY_EVEN_IF_LIVE=1 (SLNT-1689)`.
 
 Then make sure the fixtures are there on each lane:
 
