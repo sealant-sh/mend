@@ -1470,8 +1470,6 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         });
       const oldAgy = agyPipe("pipe-old", "agy-conv-1");
       const newAgy = agyPipe("pipe-new", "agy-conv-1");
-      const promptsOf = (peer: ReturnType<typeof agyPipe>) =>
-        peer.sent.filter((message) => message["method"] === "session/prompt");
       return Effect.gen(function* () {
         const host = yield* hostAndTurns;
         let handedOver = 0;
@@ -1515,11 +1513,13 @@ describe("shared steering's dispatch (docs/adr/0016, Delivery 18)", () => {
         });
         const turn = yield* host.submitTurn(sessionId, "continue after token refresh", ALICE);
         yield* waitUntil(
-          () => promptsOf(newAgy).length === 1,
+          () => newAgy.sent.some((message) => message["method"] === "session/prompt"),
           "turn dispatched on refreshed Antigravity process",
         );
         expect(handedOver).toBe(1);
-        expect(promptsOf(oldAgy)).toHaveLength(0);
+        expect(
+          oldAgy.sent.filter((message) => message["method"] === "session/prompt"),
+        ).toHaveLength(0);
         expect(steered.world.turns.get(turn.id)).toMatchObject({
           processId: successor.id,
           status: "running",

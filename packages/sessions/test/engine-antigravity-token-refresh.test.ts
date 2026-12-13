@@ -22,11 +22,13 @@ import {
   WorktreeId,
 } from "@mend/domain";
 import { AgentTurn, Session, SessionProcess } from "@mend/domain/workbench";
+import { PublicOrigin, makeWindowLimiter } from "@mend/network";
 import { PersonLayoutPlatform, type PersonLoginTokenState } from "@mend/sealant";
 import { it } from "@mend/test-ci/effect-vitest";
 import { Effect, Layer } from "effect";
 import { describe, expect } from "vitest";
 
+import { makeEndOwnership } from "../src/end-ownership.ts";
 import { ExecutorIdentity } from "../src/engine/capture/executor-identity.ts";
 import { ConversationWaits } from "../src/engine/conversation-state/conversation-waits.ts";
 import { PastedImages } from "../src/engine/conversation-state/pasted-images.ts";
@@ -142,6 +144,8 @@ const harnessFor = (input: {
   const handOvers: Array<{ readonly processId: string; readonly sender: string }> = [];
   const relogins: Array<string> = [];
   const platformLayer = Layer.mock(PersonLayoutPlatform, {
+    dotfilesUser: false,
+    withOwnerMap: (options) => options,
     loginTokenState: () => Effect.sync(input.tokenState),
   });
   const orgMembersLayer = Layer.mock(OrganizationMembersRepo, {});
@@ -175,11 +179,12 @@ const harnessFor = (input: {
       return ExecutorLayouts.of({
         layoutSteps,
         conversationSteps: {
-          sharedWith: () => Effect.succeed(null),
-          enableSharedControl: () => Effect.die("unexpected enableSharedControl"),
-          disableSharedControl: () => Effect.die("unexpected disableSharedControl"),
-          ensureSharedConversation: () => Effect.die("unexpected ensureSharedConversation"),
-          ensurePersonConversation: () => Effect.die("unexpected ensurePersonConversation"),
+          handOver: () => Effect.die("unexpected handOver"),
+          started: () => {},
+          release: () => Effect.void,
+          forgetExecutor: () => {},
+          holderOf: () => null,
+          noteHeld: () => {},
         },
         executorLayoutOf: () =>
           Effect.succeed(input.personPossible === false ? "shared" : "person"),
@@ -197,30 +202,59 @@ const harnessFor = (input: {
       Layer.mergeAll(
         Layer.mock(SessionRunsRepo, {}),
         platformLayer,
-        Layer.mock(SessionPrincipals, { capture: null }),
+        Layer.mock(SessionPrincipals, {
+          capture: null,
+          mendOrigin: PublicOrigin.make("http://127.0.0.1:4100"),
+          helperStagedIn: new Set<string>(),
+          captureStoreOn: false,
+          owned: () => (self) => self,
+          ownedSocketApi: (_sessionId, api) => api,
+        }),
         Layer.mock(ExecutorIdentity, { executorLaunchIdOf: () => Effect.succeed(null) }),
         Layer.mock(Checkpoints, { refreshChangeHead: () => Effect.void }),
         executorLayoutsLayer,
-        Layer.mock(ExecutorEnds, { memoryLimitHitOf: () => Effect.succeed(null) }),
+        Layer.mock(ExecutorEnds, {
+          endOwnership: makeEndOwnership<SealantWorkspaceId>({
+            enter: () => {},
+            leave: () => {},
+          }),
+          investigatingEnds: new Set<SessionId>(),
+          memoryLimitHitOf: () => Effect.succeed(null),
+        }),
         Layer.mock(ConversationStarts, { claudePlanFileFor: () => Effect.succeed(undefined) }),
         Layer.mock(SteeringRefusals, {
-          OWNERS_PROCESS_ONLY: "owner only",
-          STEERED_AFTER_SHARING_OFF: "sharing off",
+          OWNERS_PROCESS_ONLY:
+            "This conversation's agent started before each turn ran on its sender's login, so only its owner sends turns to it. Its next start takes everyone's turns.",
+          STEERED_AFTER_SHARING_OFF: "Shared control was turned off, so this turn was not sent.",
+          activeLogins: new Map<string, number>(),
           reloginAfterFailure: (proc) =>
             Effect.sync(() => {
               relogins.push(proc.id);
             }),
           sayForeignReasoning: () => Effect.void,
         }),
-        Layer.mock(ConversationWaits, { recordConversationWait: () => Effect.void }),
+        Layer.mock(ConversationWaits, {
+          conversationWaits: new Map(),
+          recordConversationWait: () => Effect.void,
+        }),
         Layer.mock(TurnBoundaries, {
           sealSessionOrigin: () => Effect.void,
           sealTurnBoundary: () => Effect.void,
         }),
-        Layer.mock(TerminalTurns, { restoreNotesOf: () => Effect.succeed([]) }),
+        Layer.mock(TerminalTurns, {
+          restoreNotesOf: () => Effect.succeed([]),
+          terminalClients: new Map<string, number>(),
+          returnsPending: new Set<string>(),
+          terminalClosedAt: new Map<string, number>(),
+          terminalTypedAt: new Map<string, Date>(),
+          noOp: (_sid, outcome) => outcome,
+          agentWaitChanges: makeWindowLimiter(10, 60_000),
+        }),
         Layer.mock(SessionAgentAccess, { launchLoginOfProcess: () => Effect.succeed(OWNER) }),
-        Layer.mock(SessionReconciles, { reconcileSession: () => Effect.void }),
-        Layer.mock(LaunchHooksLink, { bindProtocolHooks: () => Effect.void }),
+        Layer.mock(SessionReconciles, {
+          reconcileSession: () => Effect.succeed("running" as const),
+        }),
+        LaunchHooksLink.layer,
         Layer.mock(ConversationHandOvers, {
           handOverConversation: (proc, sender) =>
             Effect.sync(() => {
