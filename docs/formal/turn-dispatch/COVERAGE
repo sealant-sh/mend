@@ -356,7 +356,10 @@
 # `turn.completed` with `status: "failed"` instead of `"completed"`. No new claim, bind, put-back
 # or completion action. Full tlx run at 3df614ebb1 (8 workers, 34 s): every row as expected,
 # counts as check.sh pins.
-sync 3df614ebb1604d006883a4c3dd65b5a16bb21ac3
+# 16312ada06 asks Codex to leave saved turns out of the thread/resume reply. The adapter
+# still binds the same thread before any turn. No turn is claimed, sent or settled by this
+# request, so no model action changes. Full run at 16312ada06: every row as expected.
+sync 16312ada06a3dbadcc0511edf3f2b5758db3e07a
 
 model TurnDispatch.tla
 model MCTurnDispatch.tla
