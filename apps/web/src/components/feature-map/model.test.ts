@@ -29,6 +29,7 @@ import {
   suggestions,
   uid,
 } from "./model.ts";
+import { featureRecords, recordText, latestCheckSubject, lastReply } from "./update-records.ts";
 
 const fix: MapChange = {
   id: uid(),
@@ -72,6 +73,73 @@ function row(id: string, lump: ProjectSessionRow["status"]["lump"]): ProjectSess
   };
 }
 describe("feature map", () => {
+  it("limits the update to this feature and keeps execution instructions and attachment data out", () => {
+    const feature = makeFeature("Sync", null);
+    const change = {
+      ...fix,
+      features: [feature.id],
+      steps: [
+        {
+          ...stepsFor("Build")[0],
+          id: uid(),
+          name: "Align",
+          sessions: [{ ...assignment("Lead"), prompt: "private instructions" }],
+        },
+      ],
+    };
+    const relevant = {
+      ...report,
+      features: [feature.id],
+      files: [{ id: uid(), name: "private", type: "image/png" as const, data: "private file" }],
+    };
+    const map = {
+      ...emptyFeatureMap,
+      features: [feature],
+      changes: [change],
+      bugs: [relevant, { ...report, title: "unrelated" }],
+    };
+    const session = row("first", "run");
+    const facts = featureRecords(
+      map,
+      feature,
+      [progress(change, [session])],
+      [session],
+      [],
+      undefined,
+    );
+    expect(facts.map((f) => f.target.kind)).toEqual(["feature", "change", "session", "bug"]);
+    expect(facts.map(recordText).join(" ")).not.toMatch(/unrelated|private/);
+    const later = { ...session, status: { ...session.status, word: "Done" } };
+    expect(
+      featureRecords(map, feature, [progress(change, [later])], [later], [], undefined),
+    ).not.toEqual(facts);
+  });
+  it("uses the latest check across the feature and changes, even when it has no review yet", () => {
+    const check = { key: uid(), at: 12, session: "test" };
+    const feature = { ...makeFeature("Sync", null), checks: [check] };
+    const newer = { ...fix, checks: [{ ...check, at: 13 }] };
+    expect(latestCheckSubject(feature, [progress(newer, [])])).toBe(newer);
+    expect(
+      latestCheckSubject({ ...feature, checks: [{ ...check, at: 15 }] }, [progress(newer, [])])?.id,
+    ).toBe(feature.id);
+  });
+  it("only quotes the most recent completed assistant message", () => {
+    const item = {
+      kind: "assistant-message",
+      status: "completed",
+      createdAt: new Date(4),
+      text: "the update",
+    };
+    expect(
+      lastReply([
+        { ...item, createdAt: new Date(2), text: "older" },
+        item,
+        { ...item, createdAt: new Date(6), status: "in-progress", text: "unfinished" },
+        { ...item, createdAt: new Date(7), kind: "reasoning", text: "private" },
+        { ...item, createdAt: new Date(8), kind: "user-message", text: "question" },
+      ]),
+    ).toBe("the update");
+  });
   it("a rescan preserves renamed and dismissed features and ignores headings inside code", () => {
     const markdown = [
       "# Project",

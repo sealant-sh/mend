@@ -32,6 +32,7 @@ import { Attachments } from "./attachments.tsx";
 import { Canvas } from "./canvas.tsx";
 import { Editor, type Destination, type FormRequest } from "./editor.tsx";
 import { Evidence } from "./evidence.tsx";
+import { FeatureUpdate, useFeatureThreads } from "./feature-update.tsx";
 import {
   busyTarget,
   changeLinks,
@@ -60,6 +61,7 @@ interface Props {
 
 export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) {
   const phone = usePhone();
+  const threads = useFeatureThreads();
   const trpc = useTRPC();
   const client = useQueryClient();
   const { account } = useViewer();
@@ -774,7 +776,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                 feature && (
                   <>
                     <div className="flex flex-wrap items-center gap-3">
-                      <h2 className="text-title font-semibold">{feature.name}</h2>
+                      <h2 id="feature-heading" tabIndex={-1} className="text-title font-semibold">
+                        {feature.name}
+                      </h2>
                       {feature.release && (
                         <span className="text-muted-foreground">Released {feature.release}</span>
                       )}
@@ -826,6 +830,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         {feature.description}
                       </p>
                     )}
+                    <FeatureUpdate
+                      key={feature.id}
+                      viewer={viewer.userId}
+                      feature={feature}
+                      snapshot={snapshot}
+                      detail={detail}
+                      linked={relevant}
+                      rows={linked}
+                      sessions={rows}
+                      threads={threads}
+                      go={go}
+                    />
                     <section>
                       <h3 className="mb-2 font-semibold">
                         {siblings.some((s) => s.active)

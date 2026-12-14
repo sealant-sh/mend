@@ -28,6 +28,7 @@ export const InferenceContext = Schema.Literals([
   "request-intent",
   // A person's explicit local Git commit with an empty message field.
   "git-commit",
+  "feature-update",
 ]);
 export type InferenceContext = typeof InferenceContext.Type;
 

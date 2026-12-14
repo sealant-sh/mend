@@ -75,6 +75,16 @@ Select a feature to see its changes and open bugs. Choose a change to follow it 
 **Full screen** expands the same change. Choose **Exit full screen** to return, or select the
 feature name to see its overview again.
 
+Under **Feature update**, choose **Get update** or ask a question. Mend uses your connected Codex
+login, or Claude if you only have Claude connected. It sends a selection of linked records and
+recent agent replies from up to three sessions. Follow-up questions include the previous update and
+up to six exchanges. Asking never starts a session or changes the project.
+
+Open the links under an answer to see the records it used. **Outdated** means those records changed.
+**Refresh** or ask another question to update the summary. If a request fails, choose **Try again**.
+Each feature keeps its conversation and draft while the map stays open. Reloading the page clears
+them.
+
 Under **New**, you can do three things.
 
 - **New feature** adds a capability to an area or leaves it unassigned.

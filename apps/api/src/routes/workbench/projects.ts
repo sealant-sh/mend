@@ -62,6 +62,7 @@ import { ProjectAccess } from "../../access.ts";
 import { removeAdoptedCloneUnlessRecorded } from "../../adopted-clone.ts";
 import { importAdoptedProjectSkills } from "../../adoption-skills.ts";
 import { type AdoptionReporter, Adoptions } from "../../adoptions.ts";
+import { readFeatureUpdate } from "../../feature-update.ts";
 import { authorizedRuns, reviewsAreCurrent } from "../../feature-workflows.ts";
 import { GithubIdentity, HOST_GH_RESERVED } from "../../github-identity.ts";
 import { LIVE_STATES } from "../../live-states.ts";
@@ -713,6 +714,21 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).project(params.id);
         return yield* (yield* ProjectSettingsRepo).featureMap(params.id);
+      }),
+    )
+    .handle("featureUpdate", ({ params, payload }) =>
+      Effect.gen(function* () {
+        yield* (yield* ProjectAccess).project(params.id);
+        const snapshot = yield* (yield* ProjectSettingsRepo).featureMap(params.id);
+        const feature = snapshot.map.features.find((f) => f.id === payload.feature);
+        if (!feature || snapshot.revision !== payload.revision)
+          return { answer: null, failure: "changed" as const };
+        const answer = yield* readFeatureUpdate(
+          (yield* CurrentUser).user.id,
+          feature.name,
+          payload,
+        );
+        return { answer, failure: answer ? null : ("unavailable" as const) };
       }),
     )
     .handle("saveFeatureMap", ({ params, payload }) =>

@@ -624,6 +624,15 @@ const CASES: ReadonlyArray<AccessCase> = [
     "/feature-map/files/3fd23d52-3a4b-4398-aa9b-59dcab17d848",
   )("projects.featureFile"),
   project("project-read", "GET", "/feature-map")("projects.featureMap"),
+  project("project-read", "POST", "/feature-map/update", {
+    feature: "3fd23d52-3a4b-4398-aa9b-59dcab17d848",
+    revision: 1,
+    provider: "codex",
+    records: ["Session sync"],
+    previousUpdate: null,
+    history: [],
+    question: null,
+  })("projects.featureUpdate"),
   project("project-manage", "PUT", "/feature-map", {
     revision: 0,
     map: { features: [], areas: [], bugs: [], changes: [], dismissed: [] },
@@ -1308,6 +1317,7 @@ const ADMITTED: Readonly<
   "folders.selectForProject": { status: 500, calls: ["mounts.listForProject"] },
   // Unimplemented sessions.listForProject stops detail assembly.
   "projects.featureFile": { status: 500, calls: ["projectSettings.featureFile"] },
+  "projects.featureUpdate": { status: 500, calls: ["projectSettings.featureMap"] },
   "projects.featureMap": { status: 500, calls: ["projectSettings.featureMap"] },
   "projects.saveFeatureMap": { status: 500, calls: ["projectSettings.featureMap"] },
   "projects.detail": { status: 500, calls: ["sessions.listForProject"] },

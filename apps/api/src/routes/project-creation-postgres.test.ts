@@ -37,6 +37,7 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, defaultWorkspaceImage } from "@mend/domain";
 import { DOCKER_AND_BOAT } from "@mend/domain/runtime-support-fixtures";
+import { InferenceProvider } from "@mend/inference";
 import { JobRunner } from "@mend/jobs";
 import { workspaceRuntimesReportOf } from "@mend/sealant";
 import { sealantPlatformMock } from "@mend/sealant/test-client";
@@ -196,6 +197,7 @@ const dependencies = (startupParameters?: Readonly<Record<string, string>>) =>
     SessionEmbedsRepo.layerMemory,
     ProjectAccess.layer,
     ProjectCreation.layer,
+    Layer.mock(InferenceProvider, {}),
     Adoptions.layer.pipe(Layer.provide(EventPublisher.layer)),
   ).pipe(
     Layer.provideMerge(

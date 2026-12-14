@@ -145,7 +145,9 @@ export function Evidence({
       </section>
       <section className="min-w-0">
         <div className="mb-2 flex flex-wrap items-center justify-between gap-2">
-          <h3 className="font-semibold">Last live check</h3>
+          <h3 id="feature-live-check" tabIndex={-1} className="font-semibold">
+            Last live check
+          </h3>
           <span className="truncate text-meta text-muted-foreground">
             {targetName ?? "No target"}
           </span>
@@ -192,6 +194,64 @@ export function Evidence({
   );
 }
 
+/** The report and the visible check must use the same capture and revision rules. */
+export function useCheckEvidence(
+  row: ProjectSessionRow | undefined,
+  subject: ReviewProps["subject"],
+  targetName: string | undefined,
+  contextIssue: string | null,
+) {
+  const request = subject?.checks?.at(-1);
+  const trpc = useTRPC();
+  const tree = useQuery(
+    trpc.worktrees.detail.queryOptions(
+      { id: row?.worktreeId ?? "" },
+      { enabled: !!row, refetchInterval: 30000 },
+    ),
+  );
+  const proofs = useQuery(
+    trpc.changes.proofArtifacts.queryOptions(
+      { changeId: row?.changeId ?? "" },
+      { enabled: !!row?.changeId, refetchInterval: 15000 },
+    ),
+  );
+  const items =
+    proofs.isPending || proofs.isError
+      ? []
+      : proofs.data.toSorted(
+          (a, b) => b.artifact.observedFrom.getTime() - a.artifact.observedFrom.getTime(),
+        );
+  const latest = request
+      ? items.find((item) => request.session && item.artifact.sessionId === request.session)
+      : items[0],
+    source = latest?.artifact.source;
+  const checkpoint = tree.isPending || tree.isError ? undefined : tree.data.checkpoints.at(-1);
+  const expiry = subject && "goal" in subject ? subject.expiryHours : 0;
+  const staleReason =
+    request?.target && request.target !== targetName
+      ? "The target changed."
+      : contextIssue
+        ? contextIssue
+        : expiry && request && Date.now() - request.at >= expiry * 3600000
+          ? "The review period expired."
+          : !checkpoint || checkpoint.unconfirmed
+            ? "The current checkpoint cannot be confirmed."
+            : source?._tag !== "Checkpoint"
+              ? "The tested revision is unknown."
+              : source.checkpointId !== checkpoint.id
+                ? "The worktree has a newer checkpoint."
+                : null;
+  return {
+    proofs,
+    items,
+    latest,
+    source,
+    checkpoint,
+    staleReason,
+    pending: !!row && (tree.isPending || (!!row.changeId && proofs.isPending)),
+  };
+}
+
 function Observations({
   subject,
   contextIssue,
@@ -210,45 +270,15 @@ function Observations({
   row: ProjectSessionRow;
   check: RunCheck | undefined;
 } & ReviewProps) {
-  const trpc = useTRPC();
   const [open, setOpen] = useState("");
-  const tree = useQuery(
-    trpc.worktrees.detail.queryOptions({ id: row.worktreeId }, { refetchInterval: 30000 }),
+  const { proofs, items, latest, source, checkpoint, staleReason } = useCheckEvidence(
+    row,
+    subject,
+    targetName,
+    contextIssue,
   );
-  const proofs = useQuery(
-    trpc.changes.proofArtifacts.queryOptions(
-      { changeId: row.changeId ?? "" },
-      { enabled: !!row.changeId, refetchInterval: 15000 },
-    ),
-  );
-  const items =
-    proofs.isPending || proofs.isError
-      ? []
-      : proofs.data.toSorted(
-          (a, b) => b.artifact.observedFrom.getTime() - a.artifact.observedFrom.getTime(),
-        );
   const running = session && ["run", "wait"].includes(session.status.lump);
-  const latest = request
-      ? items.find((item) => request.session && item.artifact.sessionId === request.session)
-      : items[0],
-    source = latest?.artifact.source;
   const selected = items.find((v) => v.artifact.id === open);
-  const checkpoint = tree.isPending || tree.isError ? undefined : tree.data.checkpoints.at(-1);
-  const expiry = subject && "goal" in subject ? subject.expiryHours : 0;
-  const staleReason =
-    request?.target && request.target !== targetName
-      ? "The target changed."
-      : contextIssue
-        ? contextIssue
-        : expiry && request && Date.now() - request.at >= expiry * 3600000
-          ? "The review period expired."
-          : !checkpoint || checkpoint.unconfirmed
-            ? "The current checkpoint cannot be confirmed."
-            : source?._tag !== "Checkpoint"
-              ? "The tested revision is unknown."
-              : source.checkpointId !== checkpoint.id
-                ? "The worktree has a newer checkpoint."
-                : null;
   const stale = !!staleReason;
   const capture = latest?.artifact.capture;
   return (

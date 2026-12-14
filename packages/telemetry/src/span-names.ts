@@ -692,6 +692,7 @@ export const SPAN_NAMES: Readonly<Record<string, readonly [name: string, descrip
   // signer
   "AgentBridge.attach": ["mend.signer.connect", "connect key share signer"],
   // inference
+  readFeatureUpdate: ["mend.projects.feature_update", "answer a question about a feature"],
   "InferenceProvider.respond": ["mend.inference.call_model", "run model exchange"],
   "InferenceProvider.runTool": ["mend.inference.run_tool", "run model tool call"],
   // mcp

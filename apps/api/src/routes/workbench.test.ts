@@ -56,6 +56,7 @@ import {
   Worktree,
   type SessionStatus,
 } from "@mend/domain/workbench";
+import { InferenceProvider } from "@mend/inference";
 import { JobEnqueueError, JobRunner } from "@mend/jobs";
 import {
   workspaceRuntimesReportOf,
@@ -531,6 +532,7 @@ const requestRoute = Effect.fn(function* (
     Layer.provideMerge(
       Layer.mergeAll(
         projectsLayer(world),
+        Layer.mock(InferenceProvider, {}),
         sessionsLayer(world),
         worktreesLayer(world),
         changesLayer(world),
