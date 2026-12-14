@@ -357,6 +357,7 @@ again near 03:05.
 | `acp.chat`                                             | 20 min                               |
 | `adopt-project.new-web-projects`                       | 25 min                               |
 | `adopt-project.new-web-first-project`                  | 25 min                               |
+| `adopt-project.new-web-project-page`                   | 25 min                               |
 | the agent turn (`mend wait --turn`)                    | 8 min                                |
 | the Codex refresh, its run only                        | two checks past its window's opening |
 | `vm save`                                              | 15 min                               |
@@ -372,11 +373,12 @@ so it gets a longer cap, not Opus. Its Do line starts bb so it outlives Sol's co
 `acp.chat` runs `acp-client.mjs` seven times (the chat, then six Stop runs); on 11 Dec Sol's took 14
 minutes with the cap cutting its last, the `--resume` run.
 
-`adopt-project.new-web-projects` and `adopt-project.new-web-first-project` run the verify recipes
-`projects.mjs` and `first-project.mjs`, which wait out the server's purge hold before they purge
-what they made (SLNT-1300): about 10 minutes of their 15 to 26. On 10 Dec Sol stopped first-project
-at the 10-minute flow cap inside that wait, and Opus ran it again whole. No order keeps them out of
-it: the hold starts with the project each recipe makes.
+`adopt-project.new-web-projects`, `adopt-project.new-web-first-project` and
+`adopt-project.new-web-project-page` run the verify recipes `projects.mjs`, `first-project.mjs` and
+`project.mjs`, which wait out the server's purge hold before they purge what they made (SLNT-1300):
+about 10 minutes of their 15 to 26. On 10 Dec Sol stopped first-project at the 10-minute flow cap
+inside that wait, and Opus ran it again whole. No order keeps them out of it: the hold starts with
+the project each recipe makes.
 
 **Long commands run detached.** A subagent's command session can end under a command still running:
 its whole process group gets SIGTERM and the command dies with exit 143, while the subagent made no
