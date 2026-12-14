@@ -288,7 +288,7 @@ export class ProjectSettingsRepo extends Context.Service<
                 p.install_command, p.apply_dotfiles, p.default_shell_profile, p.inherit_user_skills,
                 p.workspace_service_account, p.cluster_binding_revision, p.default_branch, p.adopted_sha)::text, 'UTF8')), 'hex') AS configuration
             FROM project_feature_maps m JOIN projects p ON p.id=m.project_id
-            WHERE m.project_id = ${id}`.pipe(Effect.orDie);
+            WHERE m.project_id = ${id} AND p.removed_at IS NULL`.pipe(Effect.orDie);
           if (!row) return { revision: 0, map: emptyFeatureMap };
           const map = yield* Schema.decodeUnknownEffect(FeatureMap)(row.document).pipe(
             Effect.orDie,

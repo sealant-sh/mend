@@ -50,14 +50,31 @@ function Open({ href, name }: { href: string; name?: string }) {
   );
 }
 
-export function ProjectPreview({ project, branch }: { project: string; branch: string }) {
+export function ProjectPreview({
+  project,
+  branch,
+  rows,
+  sessions,
+  editable,
+}: {
+  project: string;
+  branch: string;
+  rows: readonly ProjectSessionRow[];
+  sessions: readonly ProjectSessionRow[];
+  editable: boolean;
+}) {
+  const [picked, pick] = useState("");
+  const row = rows.find((r) => r.worktreeId === picked) ?? rows[0];
   const trpc = useTRPC();
   const result = useQuery(
     trpc.previews.project.queryOptions({ id: project }, { refetchInterval: 15000 }),
   );
   const start = useMutation(
     trpc.previews.start.mutationOptions({
-      onSuccess: () => void result.refetch(),
+      onSuccess: (view) => {
+        if (view.open) window.open(view.open, "_blank", "noopener,noreferrer");
+        void result.refetch();
+      },
       onError: () => void result.refetch(),
     }),
   );
@@ -69,7 +86,41 @@ export function ProjectPreview({ project, branch }: { project: string; branch: s
       </Button>
     );
   const preview = result.data;
-  if (!preview.configured || preview.fixed?.targetMode === "worktree") return null;
+  if (!preview.configured || preview.fixed?.targetMode === "worktree")
+    return row ? (
+      <div className="grid gap-3">
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          <h4 className="font-medium">Change preview</h4>
+          {rows.length === 1 ? (
+            <span className="text-meta text-muted-foreground">{row.worktree}</span>
+          ) : (
+            <NativeSelect
+              value={row.worktreeId}
+              aria-label="Preview worktree"
+              onChange={(event) => pick(event.target.value)}
+            >
+              {rows.map((r) => (
+                <option key={r.worktreeId} value={r.worktreeId}>
+                  {r.worktree}
+                </option>
+              ))}
+            </NativeSelect>
+          )}
+        </div>
+        <PreviewActions
+          key={row.worktreeId}
+          row={row}
+          sessions={sessions}
+          check={undefined}
+          canConfigure={editable}
+          running={false}
+          retry={false}
+          report={undefined}
+        >
+          <ArrowUpRightIcon className="size-6 text-muted-foreground" />
+        </PreviewActions>
+      </div>
+    ) : null;
   return (
     <div className="flex flex-wrap items-center justify-end gap-2">
       {preview.open ? (
@@ -96,6 +147,7 @@ export function PreviewActions({
   sessions,
   check,
   running,
+  canConfigure = !!check,
   retry,
   report,
 }: {
@@ -104,6 +156,7 @@ export function PreviewActions({
   sessions: readonly ProjectSessionRow[];
   check: RunCheck | undefined;
   running: boolean;
+  canConfigure?: boolean;
   retry: boolean;
   report: (() => void) | undefined;
 }) {
@@ -236,7 +289,7 @@ export function PreviewActions({
               <Open key={label} href={href} name={links.size > 1 ? label : ""} />
             ))
           ) : (
-            check && (
+            canConfigure && (
               <Button variant="outline" onClick={() => request("open")}>
                 Open live preview
               </Button>

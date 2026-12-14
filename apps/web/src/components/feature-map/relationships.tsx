@@ -8,7 +8,7 @@ import { useState } from "react";
 
 import { Overlay } from "#/components/projects/overlay";
 
-import { changeLinks, isOpen, shortId } from "./model.ts";
+import { isOpen, shortId } from "./model.ts";
 
 interface Actions {
   map: FeatureMap;
@@ -37,7 +37,7 @@ export function EditLinks({
   save,
   openBug,
 }: Actions & {
-  save: (map: FeatureMap) => void;
+  save: (features: readonly string[], bugs: readonly string[]) => void;
   openBug: (id: string) => void;
 }) {
   const linked = [
@@ -117,12 +117,8 @@ export function EditLinks({
             disabled={!dirty || busy}
             onClick={() =>
               save(
-                changeLinks(
-                  map,
-                  change.id,
-                  picked.filter((id) => map.features.some((f) => f.id === id)),
-                  picked,
-                ),
+                picked.filter((id) => map.features.some((f) => f.id === id)),
+                picked.filter((id) => map.bugs.some((b) => b.id === id)),
               )
             }
           >

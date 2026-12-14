@@ -34,6 +34,7 @@ import { Editor, type Destination, type FormRequest } from "./editor.tsx";
 import { Evidence } from "./evidence.tsx";
 import {
   busyTarget,
+  changeLinks,
   bugDate,
   deletePlan,
   createsCycle,
@@ -462,7 +463,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const history = () => go({ history: true, ...(feature ? { feature: feature.id } : {}) });
   const priority = bug || location.history;
   return (
-    <div className="flex min-w-0 flex-1 flex-col text-row max-lg:[&_button]:min-h-11 lg:min-h-0">
+    <div className="flex min-w-0 flex-1 flex-col text-row max-lg:[&_button]:min-h-11 max-lg:[&_select]:min-h-11 max-lg:[&_input]:min-h-11 lg:min-h-0">
       <header className="flex h-header shrink-0 items-center gap-3 border-b px-4 max-lg:min-h-14">
         <span className="max-lg:hidden">
           <SidebarToggle />
@@ -987,13 +988,25 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
             closeDialog();
             go({ bug: id });
           }}
-          save={(data) =>
+          save={(features, bugs) =>
             void run(async () => {
-              await persist(data, panel.base);
+              const c = panel.change;
+              const selectedBugs = (m: FeatureMap) =>
+                m.bugs.filter((b) => b.fixes.includes(c.id)).map((b) => b.id);
+              const active = map.changes.find((ch) => ch.id === c.id);
+              if (
+                !active ||
+                active.features.join() !== panel.change.features.join() ||
+                selectedBugs(map).join() !== selectedBugs(panel.base.map).join()
+              )
+                throw new Error(
+                  "Someone edited the links. Close and reopen to review their changes.",
+                );
+              // A workflow may advance while this sheet is open. Apply only the links.
+              await persist(changeLinks(map, c.id, features, bugs), snapshot);
               closeDialog();
-              const c = data.changes.find((ch) => ch.id === panel.change.id);
-              if (location.feature && c && !c.features.includes(location.feature)) {
-                const next = c.features[0];
+              if (location.feature && !features.includes(location.feature)) {
+                const next = features[0];
                 if (!next && expanded) setStack((s) => s.slice(0, -1));
                 go(
                   {

@@ -179,7 +179,13 @@ export function Evidence({
           </p>
         )}
         {subject && !("worktree" in subject) && !target && (
-          <ProjectPreview project={detail.project.id} branch={detail.project.defaultBranch} />
+          <ProjectPreview
+            rows={targets}
+            sessions={sessions}
+            editable={detail.capabilities.manage}
+            project={detail.project.id}
+            branch={detail.project.defaultBranch}
+          />
         )}
       </section>
     </div>
