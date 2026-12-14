@@ -312,11 +312,14 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   the README and list its headings, then check one heading. Start it, leave the page and reopen it.
   Open each session from the change. Use a disposable project and leave its files untouched.
 - **See:** Both sessions belong to one worktree and appear once. The second starts only after the
-  first finishes its turn. The change remains selected on return and retains both attempts.
+  first finishes its turn. Each conversation has exactly one opening message and one completed turn.
+  The change remains selected on return and retains both attempts.
 - **Mode:** `agent`
 - **Cap:** 6 min
 - **Box-only:** yes
-- **Areas:** `apps/api/src/feature-workflows.ts`, `apps/web/src/components/feature-map/workflow.tsx`
+- **Areas:** `apps/api/src/feature-workflows.ts`,
+  `apps/web/src/components/feature-map/workflow.tsx`,
+  `packages/sessions/src/engine/launches/retained-launch.ts`
 
 ### settings.new-web-settings
 
