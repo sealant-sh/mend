@@ -1,3 +1,4 @@
+import { isUnstartedPlan } from "@mend/domain/workbench";
 import type {
   FeatureMap,
   MapBug,
@@ -105,10 +106,50 @@ export const isOpen = (bug: MapBug) =>
 export const bugDate = (bug: MapBug) => bug.history.at(-1)?.at ?? 0;
 export const date = (at: number) =>
   new Date(at).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" });
+function changeOrder(map: FeatureMap) {
+  return [...new Set([...(map.changeOrder ?? []), ...map.changes.map((c) => c.id)])];
+}
+
+export function deletePlan(map: FeatureMap, id: string): FeatureMap {
+  const change = map.changes.find((c) => c.id === id);
+  if (!change || !isUnstartedPlan(change))
+    throw new Error("This plan has already started or was removed.");
+  return {
+    ...map,
+    changeOrder: changeOrder(map),
+    changes: map.changes
+      .filter((c) => c.id !== id)
+      .map((c) => (c.waitFor === id ? { ...c, waitFor: null } : c)),
+    bugs: map.bugs.map((b) => ({
+      ...b,
+      fixes: b.fixes.filter((f) => f !== id),
+      cause: b.cause === id ? null : b.cause,
+    })),
+  };
+}
+
+export function changeLinks(
+  map: FeatureMap,
+  id: string,
+  features: readonly string[],
+  fixes: readonly string[],
+): FeatureMap {
+  return {
+    ...map,
+    changes: map.changes.map((c) => (c.id === id ? { ...c, features } : c)),
+    bugs: map.bugs.map((b) => {
+      const linked = b.fixes.includes(id);
+      if (linked === fixes.includes(b.id)) return b;
+      if (!linked && !isOpen(b)) throw new Error("Reopen " + b.title + " before linking a fix.");
+      return { ...b, fixes: linked ? b.fixes.filter((f) => f !== id) : [...b.fixes, id] };
+    }),
+  };
+}
+
 export const shortId = (map: FeatureMap, item: MapChange | MapBug) =>
   "fixes" in item
     ? "B" + (map.bugs.findIndex((b) => b.id === item.id) + 1)
-    : "C" + (map.changes.findIndex((c) => c.id === item.id) + 1);
+    : "C" + (changeOrder(map).indexOf(item.id) + 1);
 export const rowsFor = (change: MapChange, rows: readonly ProjectSessionRow[]) =>
   rows.filter(
     (r) => r.worktreeId === change.worktree || change.attempts.some((a) => a.session === r.id),
@@ -161,7 +202,7 @@ export function progress(c: MapChange, rows: readonly ProjectSessionRow[]) {
     };
   }
   if (c.run?.cancel) return result("Stopping", c.run.step);
-  if (c.waitFor && c.run) return result("Queued", c.run.step);
+  if (c.run && (c.waitFor || c.run.waitForIdle)) return result("Queued", c.run.step, c.run.slot);
   if (c.paused) {
     const stopped =
       c.attempts.findLast((a) =>
@@ -268,6 +309,15 @@ export function reconcile(base: FeatureMap, draft: FeatureMap, latest: FeatureMa
       return mine ? [mine] : [];
     });
   }
+  for (const change of draft.changes) {
+    const original = base.changes.find((c) => c.id === change.id);
+    if (!original || same(change, original)) continue;
+    const remote = latest.changes.find((c) => c.id === change.id);
+    if (!remote || (!isUnstartedPlan(remote) && isUnstartedPlan(change)))
+      throw new Error(
+        "This plan was started or removed. Close the editor to see the latest change.",
+      );
+  }
   const map = {
     ...latest,
     ...(draft.defaultModel !== undefined && draft.defaultModel !== base.defaultModel
@@ -308,4 +358,62 @@ export function suggestedLinks(map: FeatureMap) {
         });
       });
     });
+}
+
+export function discover(
+  map: FeatureMap,
+  sources: readonly { name: string; repository: string; contents: string }[],
+) {
+  const found = new Map<
+    string,
+    {
+      name: string;
+      area: string | null;
+      description: string;
+      repositories: string[];
+      sources: string[];
+    }
+  >();
+  for (const source of sources) {
+    for (const entry of suggestions(source.contents, map)) {
+      const key = entry.name.toLowerCase();
+      const candidate = found.get(key) ?? { ...entry, repositories: [], sources: [] };
+      if (source.repository && !candidate.repositories.includes(source.repository))
+        candidate.repositories.push(source.repository);
+      candidate.sources.push(source.name);
+      found.set(key, candidate);
+    }
+  }
+  return [...found.values()];
+}
+
+export function busyTarget(
+  change: MapChange,
+  all: readonly Progress[],
+  rows: readonly ProjectSessionRow[],
+) {
+  if (change.waitFor) return;
+  if (change.worktree) {
+    const row = rows.find(
+      (r) => r.worktreeId === change.worktree && ["run", "wait"].includes(r.status.lump),
+    );
+    if (row) return { title: row.title, target: row.worktree, after: null };
+    return;
+  }
+  const other = all.find(
+    (p) =>
+      p.change.id !== change.id &&
+      p.active &&
+      p.change.worktree &&
+      p.change.features.some((f) => change.features.includes(f)) &&
+      p.linked.some(
+        (r) => r.worktreeId === p.change.worktree && ["run", "wait"].includes(r.status.lump),
+      ),
+  );
+  if (other)
+    return {
+      title: other.change.title,
+      target: other.linked.find((r) => r.worktreeId === other.change.worktree)?.worktree,
+      after: other.change.id,
+    };
 }

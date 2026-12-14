@@ -38,9 +38,11 @@ export function Overlay({
   footer,
   finalFocus,
   showCloseButton = true,
+  fullHeightOnPhone = false,
 }: {
   readonly open: boolean;
   readonly showCloseButton?: boolean;
+  readonly fullHeightOnPhone?: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly title: string;
   readonly description?: ReactNode;
@@ -57,7 +59,11 @@ export function Overlay({
           side="bottom"
           showCloseButton={showCloseButton}
           finalFocus={finalFocus}
-          className="max-h-[92dvh] gap-0 rounded-t-xl pb-[env(safe-area-inset-bottom)]"
+          className={cn(
+            "max-h-[92dvh] gap-0 rounded-t-xl pb-[env(safe-area-inset-bottom)]",
+            fullHeightOnPhone &&
+              "data-[side=bottom]:h-dvh max-h-dvh rounded-none [&_button]:min-h-11 [&_input:not([type=checkbox])]:min-h-11 [&_select]:min-h-11 [&_summary]:min-h-11 [&_label:has(input[type=checkbox])]:min-h-11",
+          )}
         >
           <span aria-hidden className="mx-auto mt-2 h-1 w-9 shrink-0 rounded-full bg-border" />
           <SheetHeader className="border-b px-5 pt-3 pb-3">
@@ -67,7 +73,12 @@ export function Overlay({
             )}
           </SheetHeader>
           {children === undefined || children === null ? null : (
-            <div className="flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4 text-prose">
+            <div
+              className={cn(
+                "flex min-h-0 flex-col gap-4 overflow-y-auto px-5 py-4 text-prose",
+                fullHeightOnPhone && "flex-1",
+              )}
+            >
               {children}
             </div>
           )}

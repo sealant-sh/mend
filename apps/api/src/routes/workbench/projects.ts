@@ -62,7 +62,7 @@ import { ProjectAccess } from "../../access.ts";
 import { removeAdoptedCloneUnlessRecorded } from "../../adopted-clone.ts";
 import { importAdoptedProjectSkills } from "../../adoption-skills.ts";
 import { type AdoptionReporter, Adoptions } from "../../adoptions.ts";
-import { authorizedRuns } from "../../feature-workflows.ts";
+import { authorizedRuns, reviewsAreCurrent } from "../../feature-workflows.ts";
 import { GithubIdentity, HOST_GH_RESERVED } from "../../github-identity.ts";
 import { LIVE_STATES } from "../../live-states.ts";
 import { listProjectBranches } from "../../project-branch-reads.ts";
@@ -722,6 +722,7 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         const previous = yield* repo.featureMap(params.id);
         if (
           previous.revision !== payload.revision ||
+          !reviewsAreCurrent(previous, payload.map) ||
           !authorizedRuns(previous.map, payload.map, (yield* CurrentUser).user.id)
         )
           return { revision: null };

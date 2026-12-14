@@ -1,4 +1,10 @@
-import { emptyFeatureMap, FeatureMap, type MapBug, type MapChange } from "@mend/domain/workbench";
+import {
+  checkContextIssue,
+  emptyFeatureMap,
+  FeatureMap,
+  type MapBug,
+  type MapChange,
+} from "@mend/domain/workbench";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -6,6 +12,11 @@ import type { ProjectSessionRow } from "#/lib/project-sessions";
 
 import {
   assignment,
+  shortId,
+  deletePlan,
+  changeLinks,
+  busyTarget,
+  discover,
   bugState,
   createsCycle,
   reconcile,
@@ -236,5 +247,105 @@ describe("feature map", () => {
         row("first", "done"),
       ]).state,
     ).toBe("Ready to continue");
+  });
+});
+
+describe("feature map follow-up", () => {
+  const plan = { ...fix, id: uid(), worktree: null, attempts: [] };
+  const held = {
+    ...emptyFeatureMap,
+    changes: [plan, fix],
+    bugs: [{ ...report, cause: plan.id, fixes: [plan.id, fix.id] }],
+  };
+  it("deletes only an unstarted plan and never reuses or shifts the remaining numbers", () => {
+    const removed = deletePlan(held, plan.id);
+    expect(removed.bugs[0]).toEqual(report);
+    expect(shortId(removed, fix)).toBe("C2");
+    const another = { ...plan, id: uid() };
+    expect(shortId({ ...removed, changes: [...removed.changes, another] }, another)).toBe("C3");
+    expect(() => deletePlan(removed, fix.id)).toThrow();
+    expect(() =>
+      reconcile(held, { ...held, changes: [{ ...plan, title: "Edited" }, fix] }, removed),
+    ).toThrow();
+    expect(Schema.is(FeatureMap)(removed)).toBe(true);
+  });
+  it("shows a bug in progress until its last active fix is unlinked", () => {
+    const other = {
+      ...fix,
+      id: uid(),
+      worktree: "other",
+      attempts: [{ step: 0, slot: 0, key: uid(), session: "second" }],
+    };
+    const map = {
+      ...emptyFeatureMap,
+      changes: [fix, other],
+      bugs: [{ ...report, fixes: [fix.id, other.id] }],
+    };
+    const rows = [row("first", "run"), { ...row("second", "run"), worktreeId: "other" }];
+    const all = map.changes.map((c) => progress(c, rows));
+    const one = changeLinks(map, fix.id, [], []);
+    const none = changeLinks(one, other.id, [], []);
+    expect(one.bugs.map((b) => bugState(b, all))).toEqual(["In progress"]);
+    expect(none.bugs.map((b) => bugState(b, all))).toEqual(["Reported"]);
+    expect(none.bugs[0]?.history).toEqual(report.history);
+    const closed = {
+      ...report,
+      fixes: [],
+      history: [event, { ...event, state: "Fixed" as const }],
+    };
+    expect(() => changeLinks({ ...map, bugs: [closed] }, fix.id, [], [closed.id])).toThrow(
+      "Reopen",
+    );
+  });
+  it("merges shared headings across readable sources and keeps every repository", () => {
+    const sources = ["client", "server"].map((repository) => ({
+      name: repository,
+      repository,
+      contents: "## Area\n### Sync\n### Retired",
+    }));
+    expect(discover({ ...emptyFeatureMap, dismissed: ["Retired"] }, sources)).toEqual([
+      {
+        name: "Sync",
+        area: "Area",
+        description: "",
+        repositories: ["client", "server"],
+        sources: ["client", "server"],
+      },
+    ]);
+  });
+  it("offers a queue only for the affected worktree or overlapping active feature", () => {
+    const rows = [row("first", "run")];
+    const active = progress({ ...fix, features: ["one"] }, rows);
+    expect(busyTarget({ ...plan, features: ["other"] }, [active], rows)).toBeUndefined();
+    expect(busyTarget({ ...plan, features: ["one"] }, [active], rows)?.after).toBe(fix.id);
+    expect(busyTarget(fix, [], rows)?.after).toBeNull();
+    expect(busyTarget(fix, [], [row("first", "idle")])).toBeUndefined();
+  });
+  it("distinguishes an active queue from work and restores earlier attempts without duplicating them", () => {
+    const run = { id: uid(), owner: "alex", step: 0, slot: 0, waitForIdle: true, retry: true };
+    for (const paused of [true, false]) {
+      const rows = [row("first", "fail")];
+      const queued = progress({ ...fix, paused, run }, rows);
+      expect(queued.state).toBe("Queued");
+      expect(queued.active).toBe(false);
+      expect(progress({ ...queued.change, run: null }, rows).state).toBe(
+        paused ? "Stopped" : "Failed",
+      );
+    }
+  });
+  it("fails closed for missing evidence of matching environment, configuration and reproduction", () => {
+    const context = { environment: "2/1", configuration: "build" };
+    const request = { key: uid(), session: "s", at: 12, reports: [report.id], context };
+    expect(checkContextIssue(request, context, [report])).toBeNull();
+    expect(checkContextIssue(request, undefined, [])).toMatch(/confirmed/);
+    expect(checkContextIssue(request, { ...context, environment: "2/2" }, [])).toMatch(
+      /environment/,
+    );
+    expect(checkContextIssue(request, { ...context, configuration: "changed" }, [])).toMatch(
+      /configuration/,
+    );
+    expect(checkContextIssue(request, context, [{ ...report, editedAt: 13 }])).toMatch(
+      /reproduction/,
+    );
   });
 });

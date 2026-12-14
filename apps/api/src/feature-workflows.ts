@@ -13,11 +13,14 @@ import {
 import { type ProjectId, WorktreeId } from "@mend/domain";
 import {
   canManageProject,
+  checkContextIssue,
   instructions,
+  isUnstartedPlan,
   OPEN_AGENT_TURN_STATUSES,
   type AgentTurn,
   type MapChange,
   type FeatureMap,
+  type FeatureMapSnapshot,
   type Session,
 } from "@mend/domain/workbench";
 import { LaunchActions } from "@mend/sessions";
@@ -25,6 +28,26 @@ import { catchUnlessInterrupted } from "@mend/telemetry";
 import { Effect, Layer, Schedule, Result } from "effect";
 
 import { SessionStarts } from "./session-starts.ts";
+
+/** The browser may have been open while someone changed the project environment. */
+export function reviewsAreCurrent(previous: FeatureMapSnapshot, next: FeatureMap) {
+  const prior = new Map(
+    [...previous.map.features, ...previous.map.changes].map((item) => [item.id, item.checks]),
+  );
+  return [...next.features, ...next.changes].every(
+    (item) =>
+      item.checks?.every((check) => {
+        if (check.review?.verdict !== "Passed") return true;
+        const saved = prior.get(item.id)?.find((c) => c.key === check.key);
+        if (saved?.review) return isDeepStrictEqual(saved, check);
+        return (
+          saved &&
+          isDeepStrictEqual({ ...saved, review: check.review }, check) &&
+          !checkContextIssue(check, previous.context, next.bugs)
+        );
+      }) ?? true,
+  );
+}
 
 /** Only the server may advance an existing run. A second manager may still edit unrelated records. */
 export function authorizedRuns(previous: FeatureMap, next: FeatureMap, user: string) {
@@ -34,7 +57,7 @@ export function authorizedRuns(previous: FeatureMap, next: FeatureMap, user: str
     const saved = previous.changes.find((c) => c.id === change.id);
     if (saved?.run?.id === run.id) {
       if (
-        !isDeepStrictEqual(saved, change) &&
+        !isDeepStrictEqual({ ...saved, features: change.features }, change) &&
         !(
           run.owner === user &&
           run.cancel &&
@@ -45,9 +68,12 @@ export function authorizedRuns(previous: FeatureMap, next: FeatureMap, user: str
     } else if (run.owner !== user || run.cancel || change.attempts.some((a) => !a.session))
       return false;
   }
-  return previous.changes.every(
-    (c) => !c.run || next.changes.some((n) => n.id === c.id && n.run?.id === c.run?.id),
-  );
+  return previous.changes.every((c) => {
+    const updated = next.changes.find((n) => n.id === c.id);
+    if (!updated) return isUnstartedPlan(c);
+    if (!isUnstartedPlan(c) && isUnstartedPlan(updated)) return false;
+    return !c.run || updated.run?.id === c.run.id;
+  });
 }
 
 type Run = NonNullable<MapChange["run"]>;
@@ -62,6 +88,21 @@ export function workflowStatus(status: State["status"], turns: readonly Turn[]):
   const last = live.at(-1);
   if (!last) return status;
   return last.status === "completed" ? "idle" : "failed";
+}
+
+export function holdsWorktree(row: State) {
+  return ["starting", "running", "waiting", "stopping"].includes(row.status);
+}
+
+export function releaseQueue(run: Run) {
+  return run.cancel
+    ? { run: null, waitFor: null }
+    : {
+        run: { ...run, waitForIdle: false },
+        waitFor: null,
+        paused: false,
+        launchError: null,
+      };
 }
 
 export function nextAction(change: MapChange, run: Run, rows: readonly State[]) {
@@ -105,7 +146,7 @@ export const FeatureWorkflows = Layer.effectDiscard(
     // Commit a unique start key before creating a session. On contention or a restart the same key
     // recovers the same session through SessionStarts, including the first session's new worktree.
     const tick = Effect.fn("FeatureWorkflows.tick")(function* (id: ProjectId, changeId: string) {
-      const { map, revision } = yield* maps.featureMap(id);
+      const { map, revision, context } = yield* maps.featureMap(id);
       const change = map.changes.find((c) => c.id === changeId);
       if (!change?.run) return;
       const run = change.run;
@@ -138,10 +179,13 @@ export const FeatureWorkflows = Layer.effectDiscard(
       if (change.worktree && tree?.projectId !== id)
         return yield* fail("This worktree is no longer available.");
       const rows = tree ? yield* sessions.listForWorktree(tree.id) : [];
-      if (change.waitFor && !run.cancel) {
+      if (run.cancel && (change.waitFor || run.waitForIdle)) return yield* save(releaseQueue(run));
+      if (change.waitFor) {
         const prior = map.changes.find((c) => c.id === change.waitFor);
         if (!prior) return yield* fail("The preceding change is unavailable.");
-        if (prior.run || !prior.worktree) return;
+        if (prior.run) return;
+        if (!prior.worktree)
+          return yield* fail("The preceding change did not start. Retry in a separate worktree.");
         const previous = yield* trees
           .byId(WorktreeId.make(prior.worktree))
           .pipe(Effect.orElseSucceed(() => null));
@@ -152,12 +196,9 @@ export const FeatureWorkflows = Layer.effectDiscard(
           withTurnStatus,
           { concurrency: 4 },
         );
-        if (
-          !other.length ||
-          other.some((s) => ["starting", "running", "waiting", "stopping"].includes(s.status))
-        )
-          return;
-        return yield* save({ waitFor: null });
+        if (!other.length) return yield* fail("The preceding session is unavailable.");
+        if (other.some(holdsWorktree)) return;
+        return yield* save(releaseQueue(run));
       }
       const current = new Set(
         change.steps[run.step]?.sessions.map(
@@ -165,6 +206,21 @@ export const FeatureWorkflows = Layer.effectDiscard(
             change.attempts.findLast((a) => a.step === run.step && a.slot === slot)?.session,
         ),
       );
+      // Check again when reserving, even when the browser last saw an idle tree.
+      // Already reserved slots recover using their original idempotency key.
+      if (
+        tree &&
+        !run.cancel &&
+        !change.attempts.some((a) => !a.session) &&
+        (run.waitForIdle || run.retry || !change.attempts.some((a) => a.step === run.step))
+      ) {
+        const occupants = yield* Effect.forEach(rows, withTurnStatus, { concurrency: 4 });
+        if (occupants.some(holdsWorktree)) {
+          if (!run.waitForIdle) yield* save({ run: { ...run, waitForIdle: true } });
+          return;
+        }
+        if (run.waitForIdle) return yield* save(releaseQueue(run));
+      }
       const required = yield* Effect.forEach(
         rows.filter((s) => current.has(s.id)),
         withTurnStatus,
@@ -186,7 +242,6 @@ export const FeatureWorkflows = Layer.effectDiscard(
             ),
           });
         case "cancel":
-          if (change.waitFor) return yield* save({ run: null, waitFor: null });
           for (const row of rows)
             if (
               row.ownerUserId === run.owner &&
@@ -194,7 +249,7 @@ export const FeatureWorkflows = Layer.effectDiscard(
               change.attempts.some((a) => a.session === row.id)
             )
               yield* actions.stop(row.id).pipe(Effect.ignore);
-          return yield* save({ run: null, waitFor: null, paused: !change.waitFor });
+          return yield* save({ run: null, waitFor: null, paused: true });
         case "reserve":
           if (
             tree &&
@@ -202,16 +257,19 @@ export const FeatureWorkflows = Layer.effectDiscard(
             change.steps[run.step - 1]?.gate === "check" &&
             !change.attempts.some((a) => a.step === run.step)
           ) {
-            const review = change.checks?.at(-1)?.review;
+            const request = change.checks?.at(-1);
+            const review = request?.review;
             const latest = yield* checkpoints.latestForWorktree(tree.id);
             if (
+              !request ||
+              !!checkContextIssue(request, context, map.bugs) ||
               !review ||
               review.verdict !== "Passed" ||
               review.step !== run.step - 1 ||
               !latest ||
               latest.unconfirmed ||
               latest.id !== review.checkpoint ||
-              (change.expiryHours && Date.now() - review.at >= change.expiryHours * 3600000)
+              (change.expiryHours && Date.now() - request.at >= change.expiryHours * 3600000)
             )
               return yield* save({
                 run: null,

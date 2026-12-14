@@ -6,6 +6,7 @@ import { Link } from "@tanstack/react-router";
 import { BugIcon, ChevronRightIcon, GitBranchIcon } from "lucide-react";
 import { useState } from "react";
 
+import { Overlay } from "#/components/projects/overlay";
 import type { ProjectDetailDto } from "#/lib/api";
 import type { ProjectSessionRow } from "#/lib/project-sessions";
 import { sessionLink } from "#/lib/session-sheet";
@@ -40,7 +41,7 @@ export function RecordLine({
         <span className="break-words font-medium">{title}</span>
         {at && <span className="text-meta text-muted-foreground">{date(at)}</span>}
       </span>
-      <span className="text-meta text-muted-foreground">{state}</span>
+      <span className="w-28 shrink-0 text-right text-meta text-muted-foreground">{state}</span>
       <ChevronRightIcon className="size-4 shrink-0 text-muted-foreground" />
     </button>
   );
@@ -190,7 +191,10 @@ export function Report({
   editable,
   bug,
   reopen,
-}: { project: string; bug: MapBug; reopen: () => void } & Flow) {
+  unlink,
+}: { unlink: (change: string) => void; project: string; bug: MapBug; reopen: () => void } & Flow) {
+  const [removing, remove] = useState("");
+  const selected = map.changes.find((c) => c.id === removing && bug.fixes.includes(c.id));
   const cause = map.changes.find((c) => c.id === bug.cause);
   return (
     <article className="mx-auto grid max-w-3xl gap-5">
@@ -236,16 +240,57 @@ export function Report({
         {all
           .filter((p) => bug.fixes.includes(p.change.id))
           .map((p) => (
-            <RecordLine
-              key={p.change.id}
-              kind="change"
-              title={p.change.title}
-              state={p.state}
-              open={() => go({ change: p.change.id, full: true })}
-            />
+            <div className="flex items-center gap-2" key={p.change.id}>
+              <RecordLine
+                kind="change"
+                title={p.change.title}
+                state={p.state}
+                open={() => go({ change: p.change.id, full: true })}
+              />
+              {editable && (
+                <Button
+                  variant="ghost"
+                  aria-label={"Unlink " + p.change.title}
+                  onClick={() => remove(p.change.id)}
+                >
+                  Unlink
+                </Button>
+              )}
+            </div>
           ))}
+        {selected && (
+          <Overlay
+            open
+            showCloseButton={false}
+            title="Unlink"
+            size="sm"
+            onOpenChange={() => remove("")}
+            footer={
+              <>
+                <Button variant="outline" onClick={() => remove("")}>
+                  Cancel
+                </Button>
+                <Button
+                  variant="destructive"
+                  onClick={() => {
+                    unlink(selected.id);
+                    remove("");
+                  }}
+                >
+                  Remove link
+                </Button>
+              </>
+            }
+          >
+            Unlink “{selected.title}” from “{bug.title}”? Both records and their history will
+            remain.
+          </Overlay>
+        )}
         {editable && (
           <div className="flex flex-wrap gap-2 py-3">
+            <Button variant="outline" onClick={() => edit({ mode: "Edit bug", bug: bug.id })}>
+              Edit bug
+            </Button>
             {isOpen(bug) ? (
               <>
                 <Button onClick={() => edit({ mode: "New change", bug: bug.id })}>Fix bug</Button>

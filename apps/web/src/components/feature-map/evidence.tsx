@@ -1,7 +1,7 @@
 import type { MapChange, MapFeature, MapBug } from "@mend/domain/workbench";
 import { Lump } from "@mend/ui/components/lump";
-import { Button, buttonVariants } from "@mend/ui/components/ui/button";
-import { useQuery, useMutation } from "@tanstack/react-query";
+import { Button } from "@mend/ui/components/ui/button";
+import { useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRightIcon, ChevronRightIcon, MonitorIcon } from "lucide-react";
 import { useState } from "react";
@@ -15,6 +15,7 @@ import { useTRPC } from "#/lib/trpc";
 
 import { CheckReview, type Decision } from "./check-review.tsx";
 import { date } from "./model.ts";
+import { PreviewActions, ProjectPreview, type RunCheck } from "./preview.tsx";
 
 export function SessionLine({ row }: { row: ProjectSessionRow }) {
   return (
@@ -39,6 +40,7 @@ export function SessionLine({ row }: { row: ProjectSessionRow }) {
 }
 
 interface ReviewProps {
+  contextIssue: string | null;
   subject: MapChange | MapFeature | undefined;
   targetName: string | undefined;
   bugs: readonly MapBug[];
@@ -46,6 +48,7 @@ interface ReviewProps {
 }
 export function Evidence({
   subject,
+  contextIssue,
   targetName,
   bugs,
   review,
@@ -57,12 +60,15 @@ export function Evidence({
   sessions: readonly ProjectSessionRow[];
   rows: readonly ProjectSessionRow[];
   detail: ProjectDetailDto;
-  check: (() => void) | undefined;
+  check: RunCheck | undefined;
 } & ReviewProps) {
   const last = subject?.checks?.at(-1);
   const checkSession = sessions.find((r) => r.id === last?.session);
   const targets = rows.filter((r, i) => rows.findIndex((o) => o.worktreeId === r.worktreeId) === i);
-  const target = checkSession ?? (subject && "worktree" in subject ? targets[0] : undefined);
+  const target =
+    subject && "worktree" in subject
+      ? targets.find((t) => t.worktreeId === subject.worktree)
+      : checkSession;
   const pulls = detail.worktreeAnnotations.flatMap((a) =>
     a.pullRequest && targets.some((t) => t.worktreeId === a.worktreeId) ? [a.pullRequest] : [],
   );
@@ -147,6 +153,8 @@ export function Evidence({
         {target ? (
           <Observations
             key={last?.key ?? target.worktreeId}
+            sessions={sessions}
+            contextIssue={contextIssue}
             subject={subject}
             targetName={targetName}
             bugs={bugs}
@@ -164,11 +172,14 @@ export function Evidence({
                 : "Start unconfirmed."
               : "No live check."}{" "}
             {targetName && check && (
-              <Button variant="outline" onClick={check}>
+              <Button variant="outline" onClick={() => check()}>
                 {last ? "Retry live check" : "Run live check"}
               </Button>
             )}
           </p>
+        )}
+        {subject && !("worktree" in subject) && !target && (
+          <ProjectPreview project={detail.project.id} branch={detail.project.defaultBranch} />
         )}
       </section>
     </div>
@@ -177,26 +188,26 @@ export function Evidence({
 
 function Observations({
   subject,
+  contextIssue,
   targetName,
   bugs,
   review,
+  sessions,
   request,
   session,
   row,
   check,
 }: {
+  sessions: readonly ProjectSessionRow[];
   request: NonNullable<MapChange["checks"]>[number] | undefined;
   session: ProjectSessionRow | undefined;
   row: ProjectSessionRow;
-  check: (() => void) | undefined;
+  check: RunCheck | undefined;
 } & ReviewProps) {
   const trpc = useTRPC();
   const [open, setOpen] = useState("");
   const tree = useQuery(
     trpc.worktrees.detail.queryOptions({ id: row.worktreeId }, { refetchInterval: 30000 }),
-  );
-  const previews = useQuery(
-    trpc.worktrees.previews.queryOptions({ id: row.worktreeId }, { refetchInterval: 15000 }),
   );
   const proofs = useQuery(
     trpc.changes.proofArtifacts.queryOptions(
@@ -217,31 +228,21 @@ function Observations({
     source = latest?.artifact.source;
   const selected = items.find((v) => v.artifact.id === open);
   const checkpoint = tree.isPending || tree.isError ? undefined : tree.data.checkpoints.at(-1);
-  const service = useMutation(
-    trpc.previews.startServerPreview.mutationOptions({
-      onSuccess: () => void previews.refetch(),
-      onError: () => void previews.refetch(),
-    }),
-  );
-  const links =
-    previews.isPending || previews.isError
-      ? []
-      : previews.data.previews.flatMap((p) =>
-          p.open ? [{ href: p.open, name: p.preview.serviceName }] : [],
-        );
   const expiry = subject && "goal" in subject ? subject.expiryHours : 0;
   const staleReason =
     request?.target && request.target !== targetName
       ? "The target changed."
-      : expiry && request && Date.now() - request.at >= expiry * 3600000
-        ? "The review period expired."
-        : !checkpoint || checkpoint.unconfirmed
-          ? "The current checkpoint cannot be confirmed."
-          : source?._tag !== "Checkpoint"
-            ? "The tested revision is unknown."
-            : source.checkpointId !== checkpoint.id
-              ? "The worktree has a newer checkpoint."
-              : null;
+      : contextIssue
+        ? contextIssue
+        : expiry && request && Date.now() - request.at >= expiry * 3600000
+          ? "The review period expired."
+          : !checkpoint || checkpoint.unconfirmed
+            ? "The current checkpoint cannot be confirmed."
+            : source?._tag !== "Checkpoint"
+              ? "The tested revision is unknown."
+              : source.checkpointId !== checkpoint.id
+                ? "The worktree has a newer checkpoint."
+                : null;
   const stale = !!staleReason;
   const capture = latest?.artifact.capture;
   return (
@@ -344,7 +345,14 @@ function Observations({
           {request ? "No capture for this attempt." : "No live check"}
         </p>
       )}
-      <div className="relative grid min-h-36 place-items-center overflow-hidden rounded-lg border bg-muted/40">
+      <PreviewActions
+        row={row}
+        sessions={sessions}
+        check={check}
+        running={!!running}
+        retry={!!request && !latest}
+        report={latest ? () => setOpen(latest.artifact.id) : undefined}
+      >
         {latest?.mediaPath ? (
           <button
             type="button"
@@ -365,76 +373,7 @@ function Observations({
         ) : (
           <MonitorIcon className="size-6 text-muted-foreground" />
         )}
-        <div className="absolute right-2 bottom-2 flex flex-wrap gap-1">
-          {previews.isPending ? (
-            "Checking preview…"
-          ) : previews.isError ? (
-            <Button variant="outline" onClick={() => void previews.refetch()}>
-              Retry preview
-            </Button>
-          ) : links.length ? (
-            links.map((l) => (
-              <a
-                className={buttonVariants({ variant: "outline" })}
-                href={l.href}
-                key={l.href}
-                target="_blank"
-                rel="noreferrer"
-              >
-                Open live preview{links.length > 1 && " · " + l.name}
-                <ArrowUpRightIcon />
-              </a>
-            ))
-          ) : (
-            <>
-              {check &&
-                previews.data.previews.some(
-                  (p) => p.binding._tag === "Unbound" && p.binding.reason === "no-live-attempt",
-                ) && (
-                  <Button
-                    disabled={service.isPending}
-                    onClick={() =>
-                      service.mutate({
-                        worktreeId: row.worktreeId,
-                        serviceName: previews.data.previews[0]?.preview.serviceName ?? null,
-                      })
-                    }
-                  >
-                    {service.isPending ? "Starting…" : "Start service"}
-                  </Button>
-                )}
-              <Link
-                className={buttonVariants({ variant: "outline" })}
-                to="/sessions/$sessionId/$view"
-                params={{ sessionId: row.id, view: "preview" }}
-                target="_blank"
-              >
-                Configure preview
-                <ArrowUpRightIcon />
-              </Link>
-            </>
-          )}
-        </div>
-      </div>
-      {service.isError && (
-        <p role="alert">Couldn’t start the preview. Check its configuration and retry.</p>
-      )}
-      <div className="flex flex-wrap gap-2">
-        {latest && (
-          <Button variant="outline" onClick={() => setOpen(latest.artifact.id)}>
-            Check report
-          </Button>
-        )}
-        {check && (
-          <Button className="ml-auto" variant="outline" disabled={!!running} onClick={check}>
-            {running
-              ? "Check in progress"
-              : request && !latest
-                ? "Retry live check"
-                : "Run live check"}
-          </Button>
-        )}
-      </div>
+      </PreviewActions>
       {items.map((item) => (
         <button
           type="button"
