@@ -886,6 +886,8 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **See:** each step's note in the recipe's `steps.log`, and its captures; every session the recipe
   started is stopped, and every project it made is purged, at its end.
 - **Mode:** `scripted` (recipes/project.mjs)
+- **Cap:** 25 min (its recipe waits out the server's purge hold before it purges its two projects,
+  up to 20 minutes after Mend starts; SLNT-1721)
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/project/`,
   `apps/web/src/routes/_inbox.projects.$projectId.tsx`,
@@ -3179,9 +3181,11 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 - **Map:** worktrees.md `worktrees-refresh`; handoff.md `handoff-unchanged`
 - **Needs:** no turn, CLI, capture store, two disposable clones of the same project in scratch.
 - **Do:** In each clone create a different branch (`left-<sha8>`, `right-<sha8>`), commit a
-  different file and keep the commit local. Record both tips. Hand off both with `M handoff`. Before
-  opening either checkout's files, run `M refresh <p>` and read the project's branch list. Stop the
-  two new sessions and remove their worktrees as in `handoff.held`.
+  different file and keep the commit local. These commits in the flow's own scratch clones are what
+  the flow asks for, not a commit to Mend's repository: sol-task.md's "commit nothing" does not
+  cover them (14 Dec). Record both tips. Hand off both with `M handoff`. Before opening either
+  checkout's files, run `M refresh <p>` and read the project's branch list. Stop the two new
+  sessions and remove their worktrees as in `handoff.held`.
 - **See:** Refresh exits 0. The project's branches include both new Mend branches at their
   respective commits and the default branch at origin's tip. Neither original checkout changed.
 - **Mode:** `agent`
@@ -3461,22 +3465,22 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   them.
 - **See:** bb's agent list and picker show **Mend** with the Mend mark and Codex models, and no Ask
   before acting option; the first turn shows `Starting the Mend session`, an edit of `bb-proof.txt`
-  whose diff is `+hello from bb`, and an **Approval needed** prompt for `rm -f approval-check.txt`;
-  the second turn shows no prompt at all, its `printf` and plain `rm` run (`approval-check-2.txt` is
-  gone from the session's checkout, and `M history <id8>` lists both as completed commands), its
-  `rm -f approval-check-3.txt` does not run, and the reply says Codex refused it (in Codex's words,
-  whatever they are: they have varied by night); `ps` shows `mend acp … --approvals ask` during the
-  first and `… --approvals bypass` last during the second. The Mend tab, on this thread only, shows
-  "Opening the session…" and then, within about 3 s, the session's own page in a frame
-  (`iframe[title="Mend session"]`) served from `<copy>`: a header with `<project> / <branch>` and
-  **Open in Mend**, **Change** `+N` with `bb-proof.txt` and its `+ hello from bb` line, **Land in
-  Mend**, and **Preview** with the session's Services or "This session has no Services yet". bb's
-  page receives `mend:embed-ready` from `<copy>`'s origin, and none of the frame's requests to
-  `<copy>` carry a `Cookie`. The reload reads "The view ended. Opening it again…" and shows the page
-  again with no click. **Open in Mend** opens `<copy>/sessions/<id>` in a new tab. The plugin's
-  Agent setting offers Mend's default, Claude Code, Codex and Antigravity only. The tab frames
-  nothing when `M` reaches the server at another address than its `APP_URL`: on a copy both are
-  `http://127.0.1.<n>:3105`.
+  whose diff is `+hello from bb` (or `+hello from bb.`: Codex may keep the prompt's full stop), and
+  an **Approval needed** prompt for `rm -f approval-check.txt`; the second turn shows no prompt at
+  all, its `printf` and plain `rm` run (`approval-check-2.txt` is gone from the session's checkout,
+  and `M history <id8>` lists both as completed commands), its `rm -f approval-check-3.txt` does not
+  run, and the reply says Codex refused it (in Codex's words, whatever they are: they have varied by
+  night); `ps` shows `mend acp … --approvals ask` during the first and `… --approvals bypass` last
+  during the second. The Mend tab, on this thread only, shows "Opening the session…" and then,
+  within about 3 s, the session's own page in a frame (`iframe[title="Mend session"]`) served from
+  `<copy>`: a header with `<project> / <branch>` and **Open in Mend**, **Change** `+N` with
+  `bb-proof.txt` and its `+ hello from bb` line, **Land in Mend**, and **Preview** with the
+  session's Services or "This session has no Services yet". bb's page receives `mend:embed-ready`
+  from `<copy>`'s origin, and none of the frame's requests to `<copy>` carry a `Cookie`. The reload
+  reads "The view ended. Opening it again…" and shows the page again with no click. **Open in Mend**
+  opens `<copy>/sessions/<id>` in a new tab. The plugin's Agent setting offers Mend's default,
+  Claude Code, Codex and Antigravity only. The tab frames nothing when `M` reaches the server at
+  another address than its `APP_URL`: on a copy both are `http://127.0.1.<n>:3105`.
 - **Mode:** `agent`
 - **Cap:** 25 min (on 12 Dec Sol stopped at 11, before the Mend tab, not knowing its cap)
 - **Box-only:** `real-agent-turn`

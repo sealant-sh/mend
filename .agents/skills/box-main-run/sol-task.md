@@ -119,7 +119,7 @@ the recipe had failed to stop, the recipe then took the worktree, and the flow r
 recipe stayed broken for two nights. The agent that started you sees every failed flow again.
 
 **Each flow has 10 minutes, unless its entry has a `Cap:` line**, which gives it more (Paseo and bb
-20 and 25, `acp.chat` 20, the two purge-hold recipes 25). Past its cap, stop what it started
+20 and 25, `acp.chat` 20, the three purge-hold recipes 25). Past its cap, stop what it started
 (`detach.sh stop`) and mark the flow `failed`, with `differs · stopped at its cap of <n> min` in
 `result.txt`. On 12 Dec Sol stopped bb at 11 minutes when it had 25, and Paseo at 10, which now
 has 20.
@@ -130,6 +130,13 @@ with a new name where the command takes one, and write
 `differs · Boat did not answer the first launch; retried once` in `result.txt`. Judge the See line
 on the retry. On 11 Dec one launch went unanswered and the retry started in under a minute; a second
 failure is a failure.
+
+**Words Codex writes from a prompt count with or without the prompt's full stop.** When a prompt
+asks for a file's line or a reply ("whose only line is: hello from bb.", "reply with the single word
+done."), `hello from bb.` and `hello from bb` both match a See line's `hello from bb`, and a diff's
+`+hello from bb.` its `+hello from bb`. Codex keeps the full stop some nights and drops it on others
+(SLNT-1690: on 14 Dec `bb-plugin.real-bb` failed on nothing else). Any other difference in the words
+is a difference.
 
 **Wait for what you read.** A page fills some of its parts in after it renders (on 17 Nov the
 account popover drew its machine and exposure lines a moment after it opened). Before you capture a
@@ -188,10 +195,12 @@ snapshot showed both.
 
 **Never:**
 
-- reach `alpha.mend.run` (VM 130) or ssh to `acer-laptop`; push, tag or commit anything; edit any
-  file outside `<evidence dir>`. There is one exception: a value a flow's Do line says to keep in
-  `~/.local/state/mend-main-run/private/` (an invitation link), written only to the file it names
-  there;
+- reach `alpha.mend.run` (VM 130) or ssh to `acer-laptop`; push, tag or commit anything (a commit a
+  flow's Do line asks for, in that flow's own throwaway clone, is the flow and not what this
+  forbids: `worktrees.refresh-handoffs` commits in two such clones, and on 14 Dec it went undriven
+  on that reading); edit any file outside `<evidence dir>`. There is one exception: a value a flow's
+  Do line says to keep in `~/.local/state/mend-main-run/private/` (an invitation link), written only
+  to the file it names there;
 - write a script into `<evidence dir>` other than a flow's own recipe module in
   `<evidence dir>/<flow id>/`, or change any file there you did not write. The helpers you need are
   the files above, in the skill: when one does not do what you need, say so in your reply and do it

@@ -89,6 +89,13 @@ Check VMs:
 lane C · <docker timestamp> Boat image identity differs: publication <id> quarantined (…); differences [{"field":…}]
 ```
 
+<the full table: every flow of the run's set, one row each. Write it first to `$E/report-table.md`,
+always, and keep that file: it is the one copy a later reader can open on this machine. When the
+comment would pass Linear's limit, the comment keeps only the rows that are not "seen, every part of
+the See line" and Opus's flows, says `Full table: $E/report-table.md on the dev machine (<n> rows)`
+with `$E` written out, and attaches the same file; on 14 Dec the table went out as an upload only,
+and nobody could read it from here.>
+
 | Flow           | Lane | Mode     | By        | Min | Outcome         | What was seen                                  |
 | -------------- | ---- | -------- | --------- | --- | --------------- | ---------------------------------------------- |
 | server.upgrade | A    | agent    | Opus      | 9   | seen            | finished for <version>; the box runs this head |

@@ -507,10 +507,43 @@ export default async ({ page, web, capture, note }) => {
     if (project !== undefined)
       await call("projects.remove", { id: project.id }, "mutate").catch(() => undefined);
   }
-  for (const project of (await call("projects.removed")).filter((entry) => LEFT.test(entry.name)))
-    await call("projects.purge", { id: project.id, confirm: project.name }, "mutate").catch(
-      () => undefined,
-    );
-  note(`removed the projects this drive made (suffix ${suffix}) and purged what the server let go`);
+  // A purge is held for 20 minutes after the API starts, and while an upload a project's session
+  // started may still land; the refusal names until when. Wait it out, as projects.mjs does: on 14
+  // Dec a copy booted minutes before ended this drive with both projects removed but not purged
+  // (SLNT-1721).
+  const ours = async () =>
+    (await call("projects.removed")).filter((entry) => LEFT.test(entry.name));
+  const deadline = Date.now() + 21 * 60_000;
+  for (let left = await ours(); left.length > 0; left = await ours()) {
+    let holdUntil = 0;
+    for (const project of left) {
+      const refusal = await call(
+        "projects.purge",
+        { id: project.id, confirm: project.name },
+        "mutate",
+      ).then(
+        () => null,
+        (error) => String(error?.message ?? error),
+      );
+      const until =
+        refusal === null ? undefined : /may still land until (\S+?)\. /.exec(refusal)?.[1];
+      if (refusal !== null && until === undefined)
+        throw new Error(`the purge of ${project.name} was refused: ${refusal}`);
+      if (until !== undefined) {
+        holdUntil = Math.max(holdUntil, Date.parse(until));
+        note(`cleanup: the server holds the purge of ${project.name} until ${until}; waiting`);
+      }
+    }
+    if (holdUntil === 0) continue;
+    if (holdUntil + 5_000 > deadline)
+      throw new Error(`a purge is held until ${new Date(holdUntil).toISOString()}, past the wait`);
+    await page.waitForTimeout(Math.max(0, holdUntil - Date.now()) + 5_000);
+  }
+  const leftListed = (await call("projects.list")).filter((entry) => LEFT.test(entry.name));
+  if (leftListed.length > 0)
+    throw new Error(`left after cleanup: ${leftListed.map((entry) => entry.name).join(", ")}`);
+  note(
+    `removed and purged the projects this drive made (suffix ${suffix}), read back: none listed or under Removed projects`,
+  );
   note(`signed in to ${organization} as ${me.userId}`);
 };
