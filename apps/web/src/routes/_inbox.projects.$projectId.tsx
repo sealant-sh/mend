@@ -45,12 +45,14 @@ function ProjectLayout() {
   const navigate = Route.useNavigate();
   const trpc = useTRPC();
   const detail = useSuspenseQuery(trpc.projects.detail.queryOptions({ id: projectId })).data;
+  const map = useMatch({ from: "/_inbox/projects/$projectId/features", shouldThrow: false });
   const skill = useMatch({
     from: "/_inbox/projects/$projectId/skills/$skillId",
     shouldThrow: false,
   });
   // Editing a project's skill replaces the whole page, frame and all (Doop "Project · Skills tab ·
   // editing"); only someone who may change it gets the editor.
+  if (map) return <Outlet />;
   if (skill?.search.edit === 1 && detail.capabilities.manage) return <Outlet />;
   return (
     <ProjectFrame

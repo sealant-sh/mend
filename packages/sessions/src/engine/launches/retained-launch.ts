@@ -400,7 +400,8 @@ export class RetainedLaunches extends Context.Service<RetainedLaunches, Retained
                 sessionId,
                 openingInput,
                 protocolAuthor,
-                null,
+                // Reuse the turn queued before the agent joined this running workspace.
+                plan.launchCorrelationId,
                 yield* forkSelectionFor(sessionId, undefined),
               )
               .pipe(

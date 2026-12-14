@@ -618,6 +618,16 @@ const CASES: ReadonlyArray<AccessCase> = [
 
   // ── Projects ──
   project("project-read", "GET", "")("projects.detail"),
+  project(
+    "project-read",
+    "GET",
+    "/feature-map/files/3fd23d52-3a4b-4398-aa9b-59dcab17d848",
+  )("projects.featureFile"),
+  project("project-read", "GET", "/feature-map")("projects.featureMap"),
+  project("project-manage", "PUT", "/feature-map", {
+    revision: 0,
+    map: { features: [], areas: [], bugs: [], changes: [], dismissed: [] },
+  })("projects.saveFeatureMap"),
   project("project-read", "POST", "/git/check")("projects.checkGitAccess"),
   project("project-remove", "DELETE", "")("projects.remove"),
   project("project-visibility", "PUT", "/visibility", { visibility: "shared" })(
@@ -1297,6 +1307,9 @@ const ADMITTED: Readonly<
   // Empty selection still probes host-mount name collisions first.
   "folders.selectForProject": { status: 500, calls: ["mounts.listForProject"] },
   // Unimplemented sessions.listForProject stops detail assembly.
+  "projects.featureFile": { status: 500, calls: ["projectSettings.featureFile"] },
+  "projects.featureMap": { status: 500, calls: ["projectSettings.featureMap"] },
+  "projects.saveFeatureMap": { status: 500, calls: ["projectSettings.featureMap"] },
   "projects.detail": { status: 500, calls: ["sessions.listForProject"] },
   "projects.checkGitAccess": {
     status: 200,

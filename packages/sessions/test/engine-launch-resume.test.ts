@@ -257,6 +257,7 @@ describe("SessionEngine", () => {
     const openedOptions: SessionOptions[] = [];
     const attached: Array<{ readonly process: SessionProcess; readonly sessionId: string }> = [];
     const submitted: string[] = [];
+    const correlations: Array<string | null> = [];
     await withEngine(
       (world, tmp) =>
         Effect.gen(function* () {
@@ -291,6 +292,20 @@ describe("SessionEngine", () => {
           expect(attached[1]?.sessionId).toBe(attached[1]?.process.sealantSessionId);
           expect(attached[1]?.process.kind).toBe("agent-protocol");
           expect(attached[1]?.process.sealantWorkspaceId).toBe(shell.sealantWorkspaceId);
+
+          // A prompt queued before launch must be the same turn the retained agent takes.
+          yield* launchActions.stop(session.id);
+          yield* launchActions.launchProtocol(
+            session.id,
+            { mode: "protocol", prompt: "Review the change" },
+            "user-1",
+          );
+          expect(created).toHaveLength(1);
+          const retained = attached.at(-1)?.process;
+          expect(retained?.sealantWorkspaceId).toBe(shell.sealantWorkspaceId);
+          expect(retained?.launchCorrelationId).toMatch(/^opening:/);
+          expect(submitted).toEqual(["Review the change"]);
+          expect(correlations).toEqual([retained?.launchCorrelationId]);
         }),
       {
         sealantLayer: sealantLaunchLayer(
@@ -303,7 +318,15 @@ describe("SessionEngine", () => {
           undefined,
           openedOptions,
         ),
-        protocolHostLayer: recordingProtocolHostLayer(attached, submitted),
+        protocolHostLayer: recordingProtocolHostLayer(
+          attached,
+          submitted,
+          [],
+          [],
+          [],
+          undefined,
+          correlations,
+        ),
       },
     );
   });

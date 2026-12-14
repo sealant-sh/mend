@@ -470,6 +470,7 @@ export type StartTarget =
       /** This session's own "Land when a turn completes"; null follows the project. */
       readonly autoLand: boolean | null;
       readonly purpose?: "setup";
+      readonly base?: string;
       readonly placement?: ComputePlacementTarget | null;
     }
   | {
@@ -503,7 +504,7 @@ export const startSessionNow = (
                 ...startMode(harness),
                 label: null,
                 name: null,
-                base: null,
+                base: target.base ?? null,
                 ...(target.autoLand === null ? {} : { autoLand: target.autoLand }),
                 ...(target.purpose === undefined ? {} : { purpose: target.purpose }),
                 ...(target.placement === undefined ? {} : { placement: target.placement }),

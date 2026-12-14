@@ -1,8 +1,16 @@
 import { PgClient } from "@effect/sql-pg";
 import { type ProjectId, WorkspaceImage } from "@mend/domain";
-import { Project, type AutomationChoice, type GitAuthMode } from "@mend/domain/workbench";
+import {
+  FeatureMap,
+  emptyFeatureMap,
+  splitMapFiles,
+  type FeatureMapSnapshot,
+  Project,
+  type AutomationChoice,
+  type GitAuthMode,
+} from "@mend/domain/workbench";
 import { and, eq } from "drizzle-orm";
-import { DateTime, Effect, Layer } from "effect";
+import { Schema, DateTime, Effect, Layer } from "effect";
 import * as Context from "effect/Context";
 
 import { MendDB } from "../../client.ts";
@@ -13,6 +21,14 @@ import { toProject } from "./internal.ts";
 
 /** A project's own settings: automation, landing, git access, workspace image, dotfiles, shell profile, resources, skills, hot workspaces and install. */
 export interface ProjectSettingsRepoShape {
+  readonly featureFile: (id: ProjectId, file: string) => Effect.Effect<string | null>;
+  readonly runningFeatureMaps: () => Effect.Effect<readonly ProjectId[]>;
+  readonly featureMap: (id: ProjectId) => Effect.Effect<FeatureMapSnapshot>;
+  /** A stale editor gets null and retains its draft. */
+  readonly saveFeatureMap: (
+    id: ProjectId,
+    snapshot: FeatureMapSnapshot,
+  ) => Effect.Effect<number | null>;
   /** The project's stance on the cascade switches (instance → organization → project), replaced together. */
   readonly setAutomation: (
     id: ProjectId,
@@ -247,6 +263,49 @@ export class ProjectSettingsRepo extends Context.Service<
         return updated;
       });
       return ProjectSettingsRepo.of({
+        featureFile: (id, file) =>
+          sql<{
+            data: string | null;
+          }>`SELECT attachments ->> ${file}::text AS data FROM project_feature_maps WHERE project_id=${id}`.pipe(
+            Effect.map((rows) => rows[0]?.data ?? null),
+            Effect.orDie,
+          ),
+        runningFeatureMaps: () =>
+          sql<{ id: ProjectId }>`SELECT project_id AS id FROM project_feature_maps
+          WHERE document @? '$.changes[*].run.id'`.pipe(
+            Effect.map((rows) => rows.map((r) => r.id)),
+            Effect.orDie,
+          ),
+        featureMap: Effect.fnUntraced(function* (id) {
+          const [row] = yield* sql<{
+            revision: number;
+            document: unknown;
+          }>`SELECT revision, document FROM project_feature_maps WHERE project_id = ${id}`.pipe(
+            Effect.orDie,
+          );
+          if (!row) return { revision: 0, map: emptyFeatureMap };
+          const map = yield* Schema.decodeUnknownEffect(FeatureMap)(row.document).pipe(
+            Effect.orDie,
+          );
+          return { revision: row.revision, map };
+        }),
+        saveFeatureMap: Effect.fnUntraced(function* (id, { revision, map }) {
+          const { document, uploads } = splitMapFiles(map);
+          const body = JSON.stringify(document);
+          const files = JSON.stringify(uploads);
+          const [row] = yield* (
+            revision === 0
+              ? sql<{
+                  revision: number;
+                }>`INSERT INTO project_feature_maps (project_id, revision, document,attachments)
+               VALUES (${id}, 1, ${body}::jsonb,${files}::jsonb) ON CONFLICT DO NOTHING RETURNING revision`
+              : sql<{
+                  revision: number;
+                }>`UPDATE project_feature_maps SET revision=revision+1, document=${body}::jsonb,attachments=CASE WHEN ${files} = '{}' THEN attachments ELSE ${files}::jsonb || attachments END
+               WHERE project_id=${id} AND revision=${revision} RETURNING revision`
+          ).pipe(Effect.orDie);
+          return row?.revision ?? null;
+        }),
         setAutomation,
         setAutoLand,
         setGitAuthMode,

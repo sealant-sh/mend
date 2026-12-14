@@ -1375,6 +1375,7 @@ export const recordingProtocolHostLayer = (
   /** Whose login each attached process's workspace launched with (docs/adr/0013). */
   launchLogins: Array<string | null> = [],
   beforeAttach: () => Effect.Effect<void, SealantPlatformError> = () => Effect.void,
+  correlations: Array<string | null> = [],
 ): Layer.Layer<ProtocolHost | ProtocolTurns> =>
   Layer.mergeAll(
     Layer.succeed(ProtocolHost, {
@@ -1403,9 +1404,10 @@ export const recordingProtocolHostLayer = (
       detachForHandOver: () => Effect.void,
     }),
     Layer.succeed(ProtocolTurns, {
-      submitTurn: (sessionId, input, author) =>
+      submitTurn: (sessionId, input, author, correlation) =>
         Effect.sync(() => {
           submitted.push(input);
+          correlations.push(correlation ?? null);
           authors.push(author);
           return new AgentTurn({
             id: AgentTurnId.make(`turn-${submitted.length}`),
@@ -3144,6 +3146,10 @@ export const projectsLayer = (world: World): Layer.Layer<ProjectsRepo | ProjectS
     }),
     Layer.succeed(ProjectSettingsRepo, {
       setGitAuthMode: () => Effect.die("not in test"),
+      featureMap: () => Effect.die("not in test"),
+      featureFile: () => Effect.succeed(null),
+      runningFeatureMaps: () => Effect.succeed([]),
+      saveFeatureMap: () => Effect.die("not in test"),
       setWorkspaceImage: () => Effect.die("not in test"),
       setApplyDotfiles: () => Effect.die("not in test"),
       setNewWorktreesUseProjectResources: () => Effect.die("not in test"),

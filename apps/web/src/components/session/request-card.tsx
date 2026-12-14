@@ -222,7 +222,7 @@ export function QuestionComposer({
   size,
 }: {
   readonly request: RequestView;
-  readonly facts: SessionFacts;
+  readonly facts: { readonly session: { readonly id: string } };
   readonly base: PromptBase;
   readonly size: Size;
 }) {

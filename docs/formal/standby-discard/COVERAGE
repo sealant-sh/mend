@@ -586,7 +586,11 @@
 # workspace. Neither touches any hot-pool row, standby claim, re-plan, adoption, retirement,
 # drain, discard or Stop order. Full tlx run at 3df614ebb1 (8 workers, 129 s): every row as
 # expected (`code` 129,386,795 states).
-sync 3df614ebb1604d006883a4c3dd65b5a16bb21ac3
+# 8dd4c5a14c passes the opening turn's correlation ID to submitTurn in retained-launch.ts.
+# The agent already runs in the workspace at that point. No claim, adoption, retirement,
+# drain, discard, Stop or process write changed. Every full tlx row matched the expected
+# result, including 129,386,795 states for code in 263 seconds on four workers.
+sync 8dd4c5a14c1665198aeb533481466a7fc3c2c0d8
 
 model StandbyDiscard.tla
 model MCStandbyDiscard.tla

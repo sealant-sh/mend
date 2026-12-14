@@ -327,6 +327,7 @@ import { ConversationImport } from "./conversation-import.ts";
 import { EmbedWatch } from "./embed-watch.ts";
 import { ErrorDetail } from "./error-boundary.ts";
 import { ExposureConfig, type ExposureRefused } from "./exposure.ts";
+import { FeatureWorkflows } from "./feature-workflows.ts";
 import { GithubIdentity } from "./github-identity.ts";
 import { HandoffStart } from "./handoff-start.ts";
 import { apiMiddleware } from "./http-middleware.ts";
@@ -821,6 +822,7 @@ const ServerLayer = Layer.unwrap(
       Layer.provide(QueuedSessions.layer),
       // A start from a client makes and launches its session in one request, past the request
       // (SLNT-1239), through the same SessionStart.
+      Layer.provide(FeatureWorkflows),
       Layer.provide(SessionStarts.layer),
       // The adoptions this process runs, read while they clone (GET /adoptions/:id).
       Layer.provide(Adoptions.layer),

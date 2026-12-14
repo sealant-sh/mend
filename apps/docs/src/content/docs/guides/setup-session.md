@@ -56,6 +56,47 @@ running.
 
 ### A feature map
 
+In the web app, open **Projects**, choose the project and select **Feature map**. Anyone who can see
+the project can read the map. Project managers can edit it. Choose **Review suggestions** to read a
+setup session's worktree or the default branch. Each level-two heading in `.mend/features.md` names
+a feature. If it contains level-three headings, it names an area and those headings name its
+features. Review the text before sharing it with the project. **Save map** adds the checked features
+and dismisses unchecked suggestions. Existing features keep their edits. The map lives in Mend and
+editing it leaves the file alone. **Skip for now** remembers your selections in this browser.
+**Unmatched sources** lets you attach earlier worktrees. A description such as “Requires Sign-in”
+offers a dependency to confirm in **Dependencies**. You can also drag from a feature to one it needs
+in **Edit links**. The map only draws a solid arrow after you confirm the link.
+
+Select a feature to see its changes and open bugs. Choose a change to follow it below the map.
+**Full screen** expands the same change. Choose **Exit full screen** to return, or select the
+feature name to see its overview again.
+
+Under **New**, you can do three things.
+
+- **New feature** adds a capability to an area or leaves it unassigned.
+- **New change** describes a goal. Select one or more features, or leave them clear for project-wide
+  changes. Save a plan without starting a session, or start a session in a new worktree. A workflow
+  lets you customize the steps and start each step when the preceding one finishes. Sessions in the
+  same step share that worktree. Reusing the workflow keeps steps and models and prepares fresh
+  prompts for the new goal. Choose **Advanced settings** on a step to wait for approval, continue
+  automatically when the agents finish their turns, or require a reviewed live check. Mend advances
+  the workflow on the server even when you close the page. A question or failed session holds the
+  next step. Stop cancels pending steps and keeps earlier attempts available for review.
+- **Report a bug** files a report without starting a session. A suspected cause is separate from
+  attempts to fix the problem. Use **Fix bug** to prepare a change or **Link existing change** to
+  attach a fix. Resolve the report with a note after checking the result. Attachments are shared
+  with the project. Only include files everyone on the project may see. The agent receives the
+  prompt text. A screenshot or log stays available in Mend for the people reviewing the change.
+
+**History** includes past reports and fixes. **Project activity** includes changes without a feature
+and lets you link an existing worktree. The live check section shows the selected worktree's
+available captures. A newer checkpoint makes an earlier capture stale. A capture records what was
+observed and cannot establish that every scenario passed. Use **Review result** to record coverage
+and confirm each reproduction independently. An opted-in bug closes only when its reproduction is
+checked on a passing review. A feature check starts in a separate worktree from the release ref or
+the default branch. A change check uses that change’s worktree. Opening a live preview leaves the
+check alone.
+
 An entry in `.mend/features.md` might say:
 
 ```markdown

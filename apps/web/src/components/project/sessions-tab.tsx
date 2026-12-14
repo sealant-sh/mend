@@ -157,6 +157,16 @@ export function SessionsTab({
       className="flex min-h-0 flex-1 flex-col lg:px-8 lg:pt-6 lg:pb-12"
     >
       <div className="flex flex-wrap items-center gap-2.5 max-lg:px-4 max-lg:pt-3">
+        {detail.capabilities.manage && detail.sessions.some((s) => s.purpose === "setup") && (
+          <Link
+            className={buttonVariants({ variant: "outline" })}
+            to="/projects/$projectId/features"
+            params={{ projectId: project.id }}
+            search={{ review: true }}
+          >
+            Review suggested features
+          </Link>
+        )}
         <InputGroup className="w-80 max-lg:h-11 max-lg:w-full">
           <InputGroupAddon>
             <SearchIcon aria-hidden className="size-4 max-lg:size-5" />
@@ -489,7 +499,7 @@ function OwnerName({ owner }: { readonly owner: string | null | undefined }) {
  * `+84 −12`: the change's size, read once the row is on screen and the page has settled; nothing
  * while it loads or when it can't be read. A change with no files says so without a read.
  */
-function ChangeSize({ row }: { readonly row: ProjectSessionRow }) {
+export function ChangeSize({ row }: { readonly row: ProjectSessionRow }) {
   const trpc = useTRPC();
   const box = useRef<HTMLSpanElement>(null);
   const seen = useSeenAfterIdle(box);
