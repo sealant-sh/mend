@@ -57,11 +57,30 @@ running.
 ### A feature map
 
 In the web app, open **Projects**, choose the project and select **Feature map**. Anyone who can see
-the project can read the map. Project managers can edit it. Choose **Review suggestions** to read a
-setup session's worktree or the default branch. Each level-two heading in `.mend/features.md` names
-a feature. If it contains level-three headings, it names an area and those headings name its
-features. Review the text before sharing it with the project. **Save map** adds the checked features
-and dismisses unchecked suggestions. Existing features keep their edits. The map lives in Mend and
+the project can read the map. Project managers can edit it.
+
+**Discover features** works even if you have never run setup. In the web or mobile app, choose Codex
+or Claude and select **Start discovery**. This uses your agent login and starts an ordinary session
+in a new worktree from the project's default branch with automatic landing off. Mend asks the agent
+to inspect tracked code without editing it. The prompt includes the existing feature names, short
+descriptions, source files and dismissed names. You can follow the session or return to **Review
+discovery** later.
+
+Select the suggestions you want and choose **Apply selected**. An update replaces the description
+and code references. An archive keeps the feature and its history. Names, links, checks and
+workflows stay in place. Open a feature to see its source files, routes, services, proposed checks
+and discovery session. These checks are instructions. Discovery does not run them.
+
+**Refresh features** asks the agent to compare the current code with the last reviewed commit and
+check the existing map. If that commit is unavailable it reads the current tree. Unselected
+suggestions may appear again. **Discard review** keeps the previous comparison point and leaves the
+session alone. To end a running turn, open its session.
+
+To use the existing setup file instead, choose **Review suggestions** on the web to read a setup
+session's worktree or the default branch. Each level-two heading in `.mend/features.md` names a
+feature. If it contains level-three headings, it names an area and those headings name its features.
+Review the text before sharing it with the project. **Save map** adds the checked features and
+dismisses unchecked suggestions. Existing features keep their edits. The map lives in Mend and
 editing it leaves the file alone. **Skip for now** remembers your selections in this browser. Select
 **Additional repositories** to include their default branches. Matching headings combine into one
 suggestion with all its sources. If a repository fails, choose **Retry failed sources** or **Review

@@ -179,11 +179,12 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     works: a restart cuts every flow running beside it.
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
-    `adopt-project.feature-map`, `adopt-project.feature-links`, `adopt-project.feature-update`,
-    `adopt-project.feature-workflow`, the remaining `adopt-project.*` except
-    `adopt-project.new-web-project-page`, `settings.new-web-*` but `settings.new-web-agent-logins`,
-    `organization.new-web-*` but group 12's four, `sign-in.new-web-*` but the two that run a real
-    `mend login`, `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
+    `adopt-project.feature-map`, `adopt-project.feature-discovery`, `adopt-project.feature-links`,
+    `adopt-project.feature-update`, `adopt-project.feature-workflow`, the remaining
+    `adopt-project.*` except `adopt-project.new-web-project-page`, `settings.new-web-*` but
+    `settings.new-web-agent-logins`, `organization.new-web-*` but group 12's four,
+    `sign-in.new-web-*` but the two that run a real `mend login`,
+    `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
     `session-page.new-web-preview`, `session-page.new-web-server-preview`,
     `session-page.new-web-checkpoint-lines`, `session-stop.*`, `start-session.new-web-code-colours`,
     the `review-change.new-web-*` reads but the second look, `land-change.new-web-land`,
@@ -305,6 +306,21 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/routes/_inbox.projects.$projectId.features.tsx`,
   `packages/domain/src/workbench/feature-map.ts`,
   `packages/domain/src/workbench/feature-map-model.ts`
+
+### adopt-project.feature-discovery
+
+- **Map:** Projects → Feature map → Discover features
+- **Needs:** web, a disposable project with source code, a connected Codex login
+- **Do:** Start discovery without a setup file. Reopen the map, review the results and apply one
+  addition. Open its code references. Edit its name. Refresh features and inspect the new session's
+  opening message. Discard the review. Stop both sessions.
+- **See:** No feature appears before acceptance. The selected feature has a file and verification
+  instructions. Refresh names the previous commit. The edited name survives. Neither session lands.
+- **Mode:** `agent`
+- **Cap:** 7 min
+- **Box-only:** yes
+- **Areas:** `apps/web/src/components/feature-map/discovery.tsx`,
+  `packages/domain/src/workbench/feature-discovery.ts`
 
 ### adopt-project.feature-links
 

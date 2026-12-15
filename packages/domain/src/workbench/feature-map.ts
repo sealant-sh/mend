@@ -59,7 +59,16 @@ const Check = Schema.Struct({
   reports: Schema.optionalKey(ids),
   review: Schema.optionalKey(Review),
 });
+const commit = Schema.String.check(Schema.isPattern(/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/));
+const references = Schema.Array(name).check(Schema.isMaxLength(20));
+export const FeatureEvidence = Schema.Struct({
+  files: references.check(Schema.isMinLength(1)),
+  routes: references,
+  services: references,
+  verify: Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(2000)),
+});
 const Feature = Schema.Struct({
+  evidence: Schema.optionalKey(Schema.Struct({ ...FeatureEvidence.fields, commit, session: id })),
   id,
   name,
   description: text,
@@ -146,6 +155,18 @@ export type MapAssignment = typeof Assignment.Type;
 
 const unique = (values: readonly string[]) => new Set(values).size === values.length;
 const FeatureMapData = Schema.Struct({
+  reviewedCommit: Schema.optionalKey(commit),
+  discovery: Schema.optionalKey(
+    Schema.NullOr(
+      Schema.Struct({
+        key: id,
+        owner: name,
+        branch: name,
+        harness: Schema.Literals(["codex", "claude"]),
+        session: Schema.NullOr(id),
+      }),
+    ),
+  ),
   areas: Schema.Array(Schema.Struct({ id, name })),
   features: Schema.Array(Feature),
   // Reserve display numbers for removed plans without keeping the contents of the plan.
