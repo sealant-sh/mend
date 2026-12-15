@@ -62,7 +62,8 @@ import { ProjectAccess } from "../../access.ts";
 import { removeAdoptedCloneUnlessRecorded } from "../../adopted-clone.ts";
 import { importAdoptedProjectSkills } from "../../adoption-skills.ts";
 import { type AdoptionReporter, Adoptions } from "../../adoptions.ts";
-import { authorizedRuns } from "../../feature-workflows.ts";
+import { readFeatureUpdate } from "../../feature-update.ts";
+import { authorizedRuns, reviewsAreCurrent } from "../../feature-workflows.ts";
 import { GithubIdentity, HOST_GH_RESERVED } from "../../github-identity.ts";
 import { LIVE_STATES } from "../../live-states.ts";
 import { listProjectBranches } from "../../project-branch-reads.ts";
@@ -715,6 +716,21 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         return yield* (yield* ProjectSettingsRepo).featureMap(params.id);
       }),
     )
+    .handle("featureUpdate", ({ params, payload }) =>
+      Effect.gen(function* () {
+        yield* (yield* ProjectAccess).project(params.id);
+        const snapshot = yield* (yield* ProjectSettingsRepo).featureMap(params.id);
+        const feature = snapshot.map.features.find((f) => f.id === payload.feature);
+        if (!feature || snapshot.revision !== payload.revision)
+          return { answer: null, failure: "changed" as const };
+        const answer = yield* readFeatureUpdate(
+          (yield* CurrentUser).user.id,
+          feature.name,
+          payload,
+        );
+        return { answer, failure: answer ? null : ("unavailable" as const) };
+      }),
+    )
     .handle("saveFeatureMap", ({ params, payload }) =>
       Effect.gen(function* () {
         yield* (yield* ProjectAccess).manageProject(params.id);
@@ -722,6 +738,7 @@ export const ProjectsHandlers = HttpApiBuilder.group(MendApi, "projects", (handl
         const previous = yield* repo.featureMap(params.id);
         if (
           previous.revision !== payload.revision ||
+          !reviewsAreCurrent(previous, payload.map) ||
           !authorizedRuns(previous.map, payload.map, (yield* CurrentUser).user.id)
         )
           return { revision: null };

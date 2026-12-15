@@ -62,7 +62,11 @@ setup session's worktree or the default branch. Each level-two heading in `.mend
 a feature. If it contains level-three headings, it names an area and those headings name its
 features. Review the text before sharing it with the project. **Save map** adds the checked features
 and dismisses unchecked suggestions. Existing features keep their edits. The map lives in Mend and
-editing it leaves the file alone. **Skip for now** remembers your selections in this browser.
+editing it leaves the file alone. **Skip for now** remembers your selections in this browser. Select
+**Additional repositories** to include their default branches. Matching headings combine into one
+suggestion with all its sources. If a repository fails, choose **Retry failed sources** or **Review
+available results**. Only the available suggestions can be saved.
+
 **Unmatched sources** lets you attach earlier worktrees. A description such as “Requires Sign-in”
 offers a dependency to confirm in **Dependencies**. You can also drag from a feature to one it needs
 in **Edit links**. The map only draws a solid arrow after you confirm the link.
@@ -70,6 +74,16 @@ in **Edit links**. The map only draws a solid arrow after you confirm the link.
 Select a feature to see its changes and open bugs. Choose a change to follow it below the map.
 **Full screen** expands the same change. Choose **Exit full screen** to return, or select the
 feature name to see its overview again.
+
+Under **Feature update**, choose **Get update** or ask a question. Mend uses your connected Codex
+login, or Claude if you only have Claude connected. It sends a selection of linked records and
+recent agent replies from up to three sessions. Follow-up questions include the previous update and
+up to six exchanges. Asking never starts a session or changes the project.
+
+Open the links under an answer to see the records it used. **Outdated** means those records changed.
+**Refresh** or ask another question to update the summary. If a request fails, choose **Try again**.
+Each feature keeps its conversation and draft while the map stays open. Reloading the page clears
+them.
 
 Under **New**, you can do three things.
 
@@ -88,6 +102,15 @@ Under **New**, you can do three things.
   with the project. Only include files everyone on the project may see. The agent receives the
   prompt text. A screenshot or log stays available in Mend for the people reviewing the change.
 
+Choose **Edit change links** to add or remove features and bug reports. Reopen a closed report
+before adding another fix. **Review resolution** keeps each decision separate. A note explains why a
+report was closed. **Keep open** leaves that report alone. **Delete plan** removes an unstarted plan
+and its links. Other changes keep their numbers, and linked reports keep their history.
+
+If the worktree is busy, choose **Queue** to wait or start separately from the project default
+branch. A separate worktree starts without the earlier worktree’s local edits. **Remove from queue**
+restores the saved plan, failed attempt or stopped change. Earlier sessions remain accessible.
+
 **History** includes past reports and fixes. **Project activity** includes changes without a feature
 and lets you link an existing worktree. The live check section shows the selected worktree's
 available captures. A newer checkpoint makes an earlier capture stale. A capture records what was
@@ -95,7 +118,11 @@ observed and cannot establish that every scenario passed. Use **Review result** 
 and confirm each reproduction independently. An opted-in bug closes only when its reproduction is
 checked on a passing review. A feature check starts in a separate worktree from the release ref or
 the default branch. A change check uses that change’s worktree. Opening a live preview leaves the
-check alone.
+check alone. If a service is missing, choose **Configure preview** and enter its name, HTTP port and
+optional start command. Mend continues the requested action when the service is reachable. A check
+can also run without a browser preview. A change to the project environment, workspace image,
+install settings or the tested bug report makes a previous result stale. Mend keeps that result and
+its original date in history.
 
 An entry in `.mend/features.md` might say:
 

@@ -178,6 +178,7 @@ export const MEND_API_ROUTE_TEMPLATES: ReadonlyArray<string> = [
   "/api/projects/:id/environment/variables/:variableId",
   "/api/projects/:id/feature-map",
   "/api/projects/:id/feature-map/files/:file",
+  "/api/projects/:id/feature-map/update",
   "/api/projects/:id/files",
   "/api/projects/:id/folders",
   "/api/projects/:id/git-auth",

@@ -37,6 +37,7 @@ import { actionFetch, actionHeaders, callContext, isLive } from "./telemetry.ts"
  * when its tab closed (SLNT-1237).
  */
 export const UNBATCHED_PATHS: ReadonlySet<string> = new Set([
+  "projects.featureUpdate",
   "sessions.recipes",
   "changes.stats",
   "sessions.launch",

@@ -4,7 +4,14 @@ import { SessionId } from "@mend/domain";
 import { emptyFeatureMap, type MapChange } from "@mend/domain/workbench";
 import { describe, expect, it } from "vitest";
 
-import { authorizedRuns, nextAction, workflowStatus } from "./feature-workflows.ts";
+import {
+  reviewsAreCurrent,
+  holdsWorktree,
+  releaseQueue,
+  authorizedRuns,
+  nextAction,
+  workflowStatus,
+} from "./feature-workflows.ts";
 
 const id = randomUUID;
 const run = { id: id(), owner: "alex", step: 0, slot: 0 };
@@ -120,4 +127,67 @@ describe("feature workflows", () => {
       slot: 1,
     });
   });
+});
+
+describe("workflow queue and links", () => {
+  it("allows association edits without handing over another owner's run or its instructions", () => {
+    const map = { ...emptyFeatureMap, changes: [started] };
+    const linked = { ...started, features: [id()] };
+    expect(authorizedRuns(map, { ...map, changes: [linked] }, "sam")).toBe(true);
+    expect(authorizedRuns(map, { ...map, changes: [{ ...linked, goal: "Other" }] }, "sam")).toBe(
+      false,
+    );
+    expect(
+      authorizedRuns({ ...map, changes: [{ ...started, run: null }] }, emptyFeatureMap, "alex"),
+    ).toBe(false);
+    expect(
+      authorizedRuns({ ...map, changes: [{ ...change, run: null }] }, emptyFeatureMap, "alex"),
+    ).toBe(true);
+  });
+  it("a cancelled wait preserves retry and stop history and starts no session", () => {
+    const queued = {
+      ...started,
+      paused: true,
+      launchError: "Previous failure",
+      run: { ...run, cancel: true, waitForIdle: true, retry: true },
+    };
+    expect({ ...queued, ...releaseQueue(queued.run) }).toEqual({
+      ...queued,
+      run: null,
+      waitFor: null,
+    });
+    expect(releaseQueue({ ...queued.run, cancel: false })).toMatchObject({
+      paused: false,
+      launchError: null,
+      run: { retry: true, waitForIdle: false },
+    });
+  });
+  it("waits for questions and active turns but releases a worktree between turns", () => {
+    const entry = finished[0];
+    if (!entry) throw new Error("Missing session");
+    for (const status of ["starting", "running", "waiting"] as const)
+      expect(holdsWorktree({ ...entry, status })).toBe(true);
+    expect(holdsWorktree(entry)).toBe(false);
+  });
+});
+
+it("rejects stale sign-off without discarding a historical pass after environment changes", () => {
+  const context = { environment: "0/0", configuration: "original" };
+  const request = { key: id(), session: "session", at: 123, context };
+  const review = {
+    by: "alex",
+    checkpoint: "head",
+    verdict: "Passed" as const,
+    step: 0,
+    note: "Confirmed",
+    bugs: [],
+    at: 128,
+    session: "session",
+  };
+  const map = { ...emptyFeatureMap, changes: [{ ...change, checks: [request] }] };
+  const signed = { ...map, changes: [{ ...change, checks: [{ ...request, review }] }] };
+  const changed = { ...context, environment: "1/0" };
+  expect(reviewsAreCurrent({ map, context, revision: 1 }, signed)).toBe(true);
+  expect(reviewsAreCurrent({ map, context: changed, revision: 1 }, signed)).toBe(false);
+  expect(reviewsAreCurrent({ map: signed, context: changed, revision: 2 }, signed)).toBe(true);
 });

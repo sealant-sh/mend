@@ -607,12 +607,24 @@ describe.skipIf(postgres.skip)("organizations", () => {
         expect(writes).toContain(1);
         expect(writes).toContain(null);
         const current = yield* settings.featureMap(first.id);
-        expect(current).toEqual({ ...input, revision: 1 });
+        expect(current).toMatchObject({
+          ...input,
+          revision: 1,
+          context: { environment: "0/0", configuration: expect.any(String) },
+        });
+        yield* settings.setInstallCommand(first.id, "pnpm install");
+        const changed = yield* settings.featureMap(first.id);
+        expect(changed.context?.configuration).not.toBe(current.context?.configuration);
+        expect(changed.context?.environment).toBe(current.context?.environment);
         expect(yield* settings.saveFeatureMap(first.id, { ...current, map: emptyFeatureMap })).toBe(
           2,
         );
         expect(yield* settings.saveFeatureMap(first.id, current)).toBeNull();
-        expect(yield* settings.featureMap(first.id)).toEqual({ revision: 2, map: emptyFeatureMap });
+        expect(yield* settings.featureMap(first.id)).toEqual({
+          revision: 2,
+          map: emptyFeatureMap,
+          context: changed.context,
+        });
         const key = crypto.randomUUID();
         const change = {
           id: crypto.randomUUID(),

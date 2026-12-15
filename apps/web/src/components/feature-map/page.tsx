@@ -1,5 +1,7 @@
 import {
   FeatureMap,
+  isUnstartedPlan,
+  checkContextIssue,
   splitMapFiles,
   type FeatureMapSnapshot,
   type MapChange,
@@ -16,6 +18,7 @@ import { useRef, useState, useSyncExternalStore } from "react";
 
 import { SidebarToggle } from "#/components/app-sidebar";
 import { useProjectSessionRows } from "#/components/project/use-project-session-rows";
+import { Overlay } from "#/components/projects/overlay";
 import { type ProjectDetailDto, startSessionNow, stopSession, readSessionStart } from "#/lib/api";
 import { agentLogin } from "#/lib/new-session";
 import { usePhone } from "#/lib/phone";
@@ -29,8 +32,12 @@ import { Attachments } from "./attachments.tsx";
 import { Canvas } from "./canvas.tsx";
 import { Editor, type Destination, type FormRequest } from "./editor.tsx";
 import { Evidence } from "./evidence.tsx";
+import { FeatureUpdate, useFeatureThreads } from "./feature-update.tsx";
 import {
+  busyTarget,
+  changeLinks,
   bugDate,
+  deletePlan,
   createsCycle,
   reconcile,
   bugState,
@@ -42,6 +49,7 @@ import {
   uid,
   type Progress,
 } from "./model.ts";
+import { EditLinks, ReviewResolution } from "./relationships.tsx";
 
 const subscribe = () => () => {};
 interface Props {
@@ -53,6 +61,7 @@ interface Props {
 
 export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) {
   const phone = usePhone();
+  const threads = useFeatureThreads();
   const trpc = useTRPC();
   const client = useQueryClient();
   const { account } = useViewer();
@@ -68,6 +77,15 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   } | null>(
     editable && location.review ? { request: { mode: "Review suggestions" }, snapshot } : null,
   );
+  const [dialog, show] = useState<{
+    kind: "delete" | "links" | "resolution";
+    base: FeatureMapSnapshot;
+    change: MapChange;
+  } | null>(null);
+  function closeDialog() {
+    show(null);
+    setError("");
+  }
   const [error, setError] = useState("");
   const [pending, setPending] = useState(false);
   const lock = useRef(false);
@@ -79,6 +97,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const visibleRepos = new Set<string>(repos.map((r) => r.id));
   const all = map.changes.map((c) => progress(c, rows)).toSorted(sortChanges);
   const current = all.find((p) => p.change.id === location.change);
+  const panel = dialog?.change.id === current?.change.id ? dialog : null;
   const bug = map.bugs.find((b) => b.id === location.bug);
   const remembered = "mend:feature:" + viewer.userId + ":" + project.id;
   const [last, remember] = useState(() => {
@@ -144,12 +163,14 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       setStack([]);
       rememberActivity(undefined);
     }
-    if (expanded && replace && to.change)
+    if (expanded && replace && to.change && to.feature)
       setStack((s) => s.with(s.length - 1, { ...to, full: false }));
     if (!replace) setStack((s) => [...s, location]);
+    show(null);
     navigate(to, replace);
   }
   function back() {
+    show(null);
     const previous = stack.at(-1);
     if (previous) {
       if (previous.history) rememberActivity(previous);
@@ -157,12 +178,11 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       navigate(previous, true);
     } else {
       const parent = current?.change.features ?? bug?.features;
-      if (parent)
-        navigate(
-          parent.length === 1 && parent[0] ? { feature: parent[0] } : { history: true },
-          true,
-        );
-      else navigate({}, true);
+      if (parent) {
+        const to = parent.length === 1 && parent[0] ? { feature: parent[0] } : { history: true };
+        if ("history" in to) rememberActivity(to);
+        navigate(to, true);
+      } else navigate({}, true);
     }
   }
   function edit(request: FormRequest) {
@@ -176,14 +196,16 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     }
   }
   async function run(task: () => Promise<void>) {
-    if (lock.current) return;
+    if (lock.current) return false;
     lock.current = true;
     setPending(true);
     setError("");
     try {
       await task();
+      return true;
     } catch (e) {
       setError(e instanceof Error ? e.message : "Couldn’t save. Try again.");
+      return false;
     } finally {
       setPending(false);
       lock.current = false;
@@ -208,6 +230,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       const latest = await client.fetchQuery(
         trpc.projects.featureMap.queryOptions({ id: project.id }, { staleTime: 0 }),
       );
+      if (
+        panel?.kind === "delete" &&
+        latest.map.changes.some((c) => c.id === panel.change.id && !isUnstartedPlan(c))
+      ) {
+        show(null);
+        throw new Error("Someone started this change. The latest status is shown.");
+      }
+      if (
+        latest.context?.environment !== base.context?.environment ||
+        latest.context?.configuration !== base.context?.configuration
+      )
+        throw new Error("Project settings changed. Check the latest settings and retry.");
       if (retried || !editor || latest.revision === base.revision)
         throw new Error("The map has changed. Check for running sessions and retry.");
       const merged = reconcile(base.map, normalized, latest.map);
@@ -222,7 +256,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
         throw new Error("The other version is saved. Your draft is still open.");
       return persist(merged.map, latest, true);
     }
-    const next = { revision: answer.revision, map: splitMapFiles(normalized).document };
+    const next = { ...base, revision: answer.revision, map: splitMapFiles(normalized).document };
     await client.cancelQueries({ queryKey: key });
     client.setQueryData(key, next);
     return next;
@@ -242,10 +276,21 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       );
     }
   }
-  async function launch(base: FeatureMapSnapshot, p: Progress) {
+  const [conflict, setConflict] = useState<{
+    base: FeatureMapSnapshot;
+    progress: Progress;
+    target: NonNullable<ReturnType<typeof busyTarget>>;
+  } | null>(null);
+  async function launch(base: FeatureMapSnapshot, p: Progress, choice?: "queue" | "separate") {
     const c = p.change;
     if (c.worktree && !detail.worktrees.some((w) => w.id === c.worktree))
       throw new Error("This worktree is no longer available.");
+    const blocked = busyTarget(c, all, rows);
+    if (blocked && !choice) {
+      setConflict({ base, progress: p, target: blocked });
+      return;
+    }
+    const queue = choice === "queue" ? conflict?.target : undefined;
     const slots = slotsFor(c, p.index, p.slot);
     const identity = await loadAgentIdentity();
     for (const agent of c.steps.slice(p.index).flatMap((s) => s.sessions)) {
@@ -268,10 +313,12 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     const model = c.model || map.defaultModel || "";
     for (const step of c.steps.slice(p.index))
       for (const agent of step.sessions) {
-        const choice = agent.model || model;
+        const chosenModel = agent.model || model;
         if (
-          choice &&
-          !catalog.find((h) => h.harness === agent.harness)?.models.some((m) => m.id === choice)
+          chosenModel &&
+          !catalog
+            .find((h) => h.harness === agent.harness)
+            ?.models.some((m) => m.id === chosenModel)
         )
           throw new Error(
             "The selected model is unavailable for " + agent.name + ". Choose another model.",
@@ -282,17 +329,28 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       owner: viewer.userId,
       step: p.index,
       slot: p.slot,
+      waitForIdle: !!queue && !queue.after,
       retry: c.attempts.some((a) => a.step === p.index && a.slot === p.slot),
     };
     await persist(
       {
         ...base.map,
         changes: base.map.changes.map((ch) =>
-          ch.id === c.id ? { ...ch, model, run: job, paused: false, launchError: null } : ch,
+          ch.id === c.id
+            ? {
+                ...ch,
+                model,
+                run: job,
+                waitFor: queue?.after ?? c.waitFor ?? null,
+                ...(choice === "separate" && c.worktree ? { worktree: null } : {}),
+                ...(queue || c.waitFor ? {} : { paused: false, launchError: null }),
+              }
+            : ch,
         ),
       },
       base,
     );
+    setConflict(null);
   }
   function save(data: FeatureMap, destination?: Destination, start?: MapChange) {
     void run(async () => {
@@ -306,7 +364,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
         }
         if (location.review) go({}, true);
       }
-      if (destination) go(destination);
+      if (destination && editor?.request.mode !== "Edit plan") go(destination);
       if (start) await launch(saved, progress(start, rows));
     });
   }
@@ -317,8 +375,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
     save({ ...map, features });
   }
   const subject = current?.change ?? feature;
+  const lastCheck = subject?.checks?.at(-1);
   const target = current
-    ? current.linked[0]?.worktree
+    ? current.linked.find((r) => r.worktreeId === current.change.worktree)?.worktree
     : feature?.release.trim() || project.defaultBranch;
   const updateChecks = (
     data: FeatureMap,
@@ -332,7 +391,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
       changes: data.changes.map(changeChecks),
     };
   };
-  function check() {
+  function check(service?: string) {
     if (
       !subject ||
       !target ||
@@ -355,6 +414,8 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
             key: uid(),
             session: null,
             target,
+            ...(snapshot.context ? { context: snapshot.context } : {}),
+            ...(service ? { service } : {}),
             at: Date.now(),
             reports: known.filter(isOpen).map((b) => b.id),
             ...(current?.state === "Needs check" ? { step: current.index } : {}),
@@ -377,6 +438,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
               " on " +
               target +
               ". Follow .mend/verify.md, exercise the app and record proof artifacts for the observed results. Report each missing scenario or failure. Do not edit the source or publish changes.",
+            ...(request.service ? ["Check the " + request.service + " service."] : []),
             ...known.filter(isOpen).map((b) => [b.title, b.target, b.reproduction].join("\n")),
           ].join("\n\n"),
         },
@@ -403,7 +465,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const history = () => go({ history: true, ...(feature ? { feature: feature.id } : {}) });
   const priority = bug || location.history;
   return (
-    <div className="flex min-w-0 flex-1 flex-col text-row max-lg:[&_button]:min-h-11 lg:min-h-0">
+    <div className="flex min-w-0 flex-1 flex-col text-row max-lg:[&_button]:min-h-11 max-lg:[&_select]:min-h-11 max-lg:[&_input]:min-h-11 lg:min-h-0">
       <header className="flex h-header shrink-0 items-center gap-3 border-b px-4 max-lg:min-h-14">
         <span className="max-lg:hidden">
           <SidebarToggle />
@@ -432,7 +494,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           </Button>
         )}
       </header>
-      {!editor && error && (
+      {!editor && !panel && !conflict && error && (
         <p role="alert" className="px-5 py-2 text-destructive">
           {error}
         </p>
@@ -510,6 +572,14 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                 {...flow}
                 bug={bug}
                 project={project.id}
+                unlink={(id) =>
+                  save({
+                    ...map,
+                    bugs: map.bugs.map((b) =>
+                      b.id === bug.id ? { ...b, fixes: b.fixes.filter((c) => c !== id) } : b,
+                    ),
+                  })
+                }
                 reopen={() =>
                   save({
                     ...map,
@@ -545,6 +615,16 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                             {feature.name}
                           </Button>
                         )}
+                        {map.features
+                          .filter(
+                            (f) => f.id !== feature?.id && current.change.features.includes(f.id),
+                          )
+                          .map((f) => (
+                            <Button variant="link" key={f.id} onClick={() => go({ feature: f.id })}>
+                              {f.name}
+                            </Button>
+                          ))}
+                        {!current.change.features.length && "No feature · "}
                         Change {shortId(map, current.change)} · {current.state}
                       </div>
                       <h2 className="text-title font-semibold">{current.change.title}</h2>
@@ -590,7 +670,49 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                     </p>
                   )}
                   <Attachments files={current.change.files} project={project.id} />
+                  {current.state === "Queued" && (
+                    <p role="status">
+                      Queued{" "}
+                      {current.change.run?.retry
+                        ? current.change.paused
+                          ? "to resume"
+                          : "to retry"
+                        : "to start"}{" "}
+                      · Waiting for{" "}
+                      {map.changes.find((ch) => ch.id === current.change.waitFor)?.title ??
+                        target ??
+                        "the worktree"}
+                      .
+                    </p>
+                  )}
                   <Execution
+                    actions={
+                      <>
+                        {" "}
+                        {editable && (
+                          <Button
+                            variant="outline"
+                            disabled={busy}
+                            onClick={() =>
+                              show({ kind: "links", base: snapshot, change: current.change })
+                            }
+                          >
+                            Edit change links
+                          </Button>
+                        )}
+                        {editable && isUnstartedPlan(current.change) && (
+                          <Button
+                            variant="ghost"
+                            disabled={busy}
+                            onClick={() =>
+                              show({ kind: "delete", base: snapshot, change: current.change })
+                            }
+                          >
+                            Delete plan
+                          </Button>
+                        )}
+                      </>
+                    }
                     viewer={viewer.userId}
                     p={current}
                     accept={() =>
@@ -654,7 +776,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                 feature && (
                   <>
                     <div className="flex flex-wrap items-center gap-3">
-                      <h2 className="text-title font-semibold">{feature.name}</h2>
+                      <h2 id="feature-heading" tabIndex={-1} className="text-title font-semibold">
+                        {feature.name}
+                      </h2>
                       {feature.release && (
                         <span className="text-muted-foreground">Released {feature.release}</span>
                       )}
@@ -706,6 +830,18 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                         {feature.description}
                       </p>
                     )}
+                    <FeatureUpdate
+                      key={feature.id}
+                      viewer={viewer.userId}
+                      feature={feature}
+                      snapshot={snapshot}
+                      detail={detail}
+                      linked={relevant}
+                      rows={linked}
+                      sessions={rows}
+                      threads={threads}
+                      go={go}
+                    />
                     <section>
                       <h3 className="mb-2 font-semibold">
                         {siblings.some((s) => s.active)
@@ -733,7 +869,19 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
               )}
               {!!known.length && (
                 <section>
-                  <h3 className="mb-2 font-semibold">{current ? "Linked bugs" : "Open bugs"}</h3>
+                  <div className="mb-2 flex items-center justify-between gap-2">
+                    <h3 className="font-semibold">{current ? "Linked bugs" : "Open bugs"}</h3>
+                    {editable && current && known.some(isOpen) && (
+                      <Button
+                        variant="outline"
+                        onClick={() =>
+                          show({ kind: "resolution", base: snapshot, change: current.change })
+                        }
+                      >
+                        Review resolution
+                      </Button>
+                    )}
+                  </div>
                   {known.map((b) => (
                     <RecordLine
                       key={b.id}
@@ -746,6 +894,9 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                 </section>
               )}
               <Evidence
+                contextIssue={
+                  lastCheck ? checkContextIssue(lastCheck, snapshot.context, map.bugs) : null
+                }
                 subject={subject}
                 targetName={target}
                 bugs={known.filter((b) => isOpen(b) && !!b.target && !!b.reproduction)}
@@ -800,6 +951,155 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           ) : null}
         </div>
       </div>
+      {conflict && (
+        <Overlay
+          open
+          showCloseButton={false}
+          title="Worktree busy"
+          size="md"
+          onOpenChange={() => {
+            if (!busy) setConflict(null);
+          }}
+          footer={
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" disabled={busy} onClick={() => setConflict(null)}>
+                Cancel
+              </Button>
+              <Button
+                variant="outline"
+                disabled={busy}
+                onClick={() => void run(() => launch(conflict.base, conflict.progress, "queue"))}
+              >
+                Queue
+              </Button>
+              <Button
+                disabled={busy}
+                onClick={() => void run(() => launch(conflict.base, conflict.progress, "separate"))}
+              >
+                Start in separate worktree
+              </Button>
+            </div>
+          }
+        >
+          <p>
+            “{conflict.target.title}” is using {conflict.target.target}. Queue “
+            {conflict.progress.change.title}” until it is free or start separately from the project
+            default branch. A separate worktree won't include local edits.
+          </p>
+          {error && (
+            <p role="alert" className="text-destructive">
+              {error}
+            </p>
+          )}
+        </Overlay>
+      )}
+      {panel?.kind === "links" && (
+        <EditLinks
+          map={panel.base.map}
+          change={panel.change}
+          close={closeDialog}
+          busy={busy}
+          error={error}
+          openBug={(id) => {
+            closeDialog();
+            go({ bug: id });
+          }}
+          save={(features, bugs) =>
+            void run(async () => {
+              const c = panel.change;
+              const selectedBugs = (m: FeatureMap) =>
+                m.bugs.filter((b) => b.fixes.includes(c.id)).map((b) => b.id);
+              const active = map.changes.find((ch) => ch.id === c.id);
+              if (
+                !active ||
+                active.features.join() !== panel.change.features.join() ||
+                selectedBugs(map).join() !== selectedBugs(panel.base.map).join()
+              )
+                throw new Error(
+                  "Someone edited the links. Close and reopen to review their changes.",
+                );
+              // A workflow may advance while this sheet is open. Apply only the links.
+              await persist(changeLinks(map, c.id, features, bugs), snapshot);
+              closeDialog();
+              if (location.feature && !features.includes(location.feature)) {
+                const next = features[0];
+                if (!next && expanded) setStack((s) => s.slice(0, -1));
+                go(
+                  {
+                    change: c.id,
+                    ...(next ? { feature: next } : {}),
+                    full: !!location.full || !next,
+                  },
+                  true,
+                );
+              }
+            })
+          }
+        />
+      )}
+      {panel?.kind === "resolution" && (
+        <ReviewResolution
+          map={map}
+          change={panel.change}
+          close={closeDialog}
+          busy={busy}
+          error={error}
+          by={by}
+          save={(data) =>
+            run(async () => {
+              await persist(data, snapshot);
+            })
+          }
+        />
+      )}
+      {panel?.kind === "delete" && current && (
+        <Overlay
+          open
+          showCloseButton={false}
+          title="Delete plan"
+          size="sm"
+          onOpenChange={() => {
+            if (!busy) closeDialog();
+          }}
+          footer={
+            <>
+              <Button variant="outline" disabled={busy} onClick={closeDialog}>
+                Cancel
+              </Button>
+              <Button
+                variant="destructive"
+                disabled={busy || !isUnstartedPlan(current.change)}
+                onClick={() =>
+                  void run(async () => {
+                    await persist(deletePlan(panel.base.map, panel.change.id), panel.base);
+                    closeDialog();
+                    const callers = stack.filter((s) => s.change !== panel.change.id);
+                    setStack(callers.slice(0, -1));
+                    navigate(
+                      callers.at(-1) ?? (feature ? { feature: feature.id } : { history: true }),
+                      true,
+                    );
+                    if (!callers.length && !feature) rememberActivity({ history: true });
+                  })
+                }
+              >
+                Delete plan
+              </Button>
+            </>
+          }
+        >
+          {isUnstartedPlan(current.change) ? (
+            <p>Delete “{panel.change.title}”? Linked bugs and their history will remain.</p>
+          ) : (
+            <p>This change has started and can no longer be deleted.</p>
+          )}
+          {error && (
+            <p role="alert" className="text-destructive">
+              {error}
+            </p>
+          )}
+        </Overlay>
+      )}
       {editor && (
         <Editor
           {...editor}
@@ -826,6 +1126,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
 }
 
 function Execution({
+  actions,
   viewer,
   accept,
   p,
@@ -835,6 +1136,7 @@ function Execution({
   start,
   stop,
 }: {
+  actions: React.ReactNode;
   viewer: string;
   accept: () => void;
   p: Progress;
@@ -917,6 +1219,7 @@ function Execution({
             Edit plan
           </Button>
         )}
+        {actions}
         {editable && (c.run ? c.run.owner === viewer : p.active && c.attempts.length > 0) && (
           <Button variant="outline" disabled={busy || c.run?.cancel} onClick={stop}>
             {c.run?.cancel ? "Stopping…" : p.state === "Queued" ? "Remove from queue" : "Stop"}

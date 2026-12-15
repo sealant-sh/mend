@@ -62,6 +62,7 @@ import {
 import { postgresTestConfig } from "@mend/db/testing";
 import { type OrganizationId, ProjectId, SessionId, defaultWorkspaceImage } from "@mend/domain";
 import { UNREAD } from "@mend/domain/runtime-support-fixtures";
+import { InferenceProvider } from "@mend/inference";
 import { JobRunner } from "@mend/jobs";
 import { makePublicNetwork, NetworkConfig, PublicOrigin } from "@mend/network";
 import { sealantNodesEmptyLayer, workspaceRuntimesReportOf } from "@mend/sealant";
@@ -239,6 +240,7 @@ const dependencies = Layer.mergeAll(
   Layer.succeed(Budgets, makeBudgets(DEFAULT_BUDGET_LIMITS)),
   SessionSteering.layer,
   ProjectCreation.layer,
+  Layer.mock(InferenceProvider, {}),
   Adoptions.layer.pipe(Layer.provide(EventPublisher.layer)),
   MemberRemoval.layer.pipe(Layer.provide(sealantNodesEmptyLayer)),
 ).pipe(

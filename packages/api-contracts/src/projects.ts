@@ -89,6 +89,36 @@ export class ProjectGitCheck extends Schema.Class<ProjectGitCheck>("ProjectGitCh
   observedAt: Schema.String,
 }) {}
 
+const question = Schema.Trimmed.check(Schema.isMinLength(1), Schema.isMaxLength(2000));
+const answerText = Schema.String.check(Schema.isPattern(/\S/), Schema.isMaxLength(2400));
+const citedAnswer = Schema.Struct({
+  text: answerText,
+  sources: Schema.Array(Schema.Int.check(Schema.isGreaterThanOrEqualTo(1))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(8),
+  ),
+});
+export const FeatureUpdateRequest = Schema.Struct({
+  feature: Schema.String.check(Schema.isUUID()),
+  revision: Schema.Int,
+  provider: Schema.Literals(["codex", "claude"]),
+  question: Schema.NullOr(question),
+  previousUpdate: Schema.NullOr(answerText),
+  history: Schema.Array(Schema.Struct({ question, answer: answerText })).check(
+    Schema.isMaxLength(6),
+  ),
+  records: Schema.Array(Schema.String.check(Schema.isMinLength(1), Schema.isMaxLength(900))).check(
+    Schema.isMinLength(1),
+    Schema.isMaxLength(48),
+  ),
+});
+export type FeatureUpdateRequest = typeof FeatureUpdateRequest.Type;
+export const FeatureUpdateAnswer = Schema.Struct({
+  update: citedAnswer,
+  reply: Schema.NullOr(citedAnswer),
+});
+export type FeatureUpdateAnswer = typeof FeatureUpdateAnswer.Type;
+
 export const projectsGroup = HttpApiGroup.make("projects")
   .add(
     HttpApiEndpoint.post("checkGitAccess", "/projects/:id/git/check", {
@@ -349,6 +379,17 @@ export const projectsGroup = HttpApiGroup.make("projects")
     HttpApiEndpoint.get("featureMap", "/projects/:id/feature-map", {
       params: { id: ProjectId },
       success: FeatureMapSnapshot,
+      error: NotFound,
+    }),
+  )
+  .add(
+    HttpApiEndpoint.post("featureUpdate", "/projects/:id/feature-map/update", {
+      params: { id: ProjectId },
+      payload: FeatureUpdateRequest,
+      success: Schema.Struct({
+        answer: Schema.NullOr(FeatureUpdateAnswer),
+        failure: Schema.NullOr(Schema.Literals(["changed", "unavailable"])),
+      }),
       error: NotFound,
     }),
   )

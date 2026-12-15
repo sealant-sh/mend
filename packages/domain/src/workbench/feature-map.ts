@@ -46,7 +46,11 @@ const Review = Schema.Struct({
   bugs: ids,
 });
 export type MapReview = typeof Review.Type;
+const Context = Schema.Struct({ environment: name, configuration: name });
+export type CheckContext = typeof Context.Type;
 const Check = Schema.Struct({
+  context: Schema.optionalKey(Context),
+  service: Schema.optionalKey(name),
   key: id,
   session: Schema.NullOr(name),
   at: timestamp,
@@ -84,6 +88,7 @@ const Change = Schema.Struct({
         owner: name,
         step: Schema.Int,
         slot: Schema.Int,
+        waitForIdle: Schema.optionalKey(Schema.Boolean),
         cancel: Schema.optionalKey(Schema.Boolean),
         retry: Schema.optionalKey(Schema.Boolean),
       }),
@@ -117,6 +122,7 @@ const BugEvent = Schema.Struct({
   duplicate: Schema.NullOr(id),
 });
 const Bug = Schema.Struct({
+  editedAt: Schema.optionalKey(timestamp),
   id,
   title: name,
   description: text.check(Schema.isMinLength(1)),
@@ -142,6 +148,8 @@ const unique = (values: readonly string[]) => new Set(values).size === values.le
 const FeatureMapData = Schema.Struct({
   areas: Schema.Array(Schema.Struct({ id, name })),
   features: Schema.Array(Feature),
+  // Reserve display numbers for removed plans without keeping the contents of the plan.
+  changeOrder: Schema.optionalKey(ids),
   changes: Schema.Array(Change),
   bugs: Schema.Array(Bug),
   dismissed: Schema.Array(name),
@@ -161,6 +169,7 @@ export const FeatureMap = FeatureMapData.check(
       !unique(
         [...map.areas, ...map.features, ...map.changes, ...map.bugs].map((item) => item.id),
       ) ||
+      !unique(map.changeOrder ?? []) ||
       !unique(map.areas.map((a) => a.name.toLowerCase())) ||
       !unique(map.changes.flatMap((c) => (c.worktree === null ? [] : [c.worktree]))) ||
       !unique(map.changes.flatMap((c) => c.attempts.map((a) => a.key)))
@@ -216,6 +225,7 @@ export const FeatureMap = FeatureMapData.check(
 );
 export type FeatureMap = typeof FeatureMap.Type;
 export const FeatureMapSnapshot = Schema.Struct({
+  context: Schema.optionalKey(Context),
   revision: Schema.Int.check(Schema.isGreaterThanOrEqualTo(0)),
   map: FeatureMap,
 });
@@ -266,4 +276,29 @@ export function splitMapFiles(map: FeatureMap) {
     document: { ...map, bugs: map.bugs.map(clean), changes: map.changes.map(clean) },
     uploads,
   };
+}
+
+export function isUnstartedPlan(change: MapChange) {
+  return (
+    !change.run &&
+    !change.worktree &&
+    !change.attempts.length &&
+    !change.checks?.length &&
+    change.steps.length > 0
+  );
+}
+
+/** A previous check stays in history when its inputs can no longer be proved current. */
+export function checkContextIssue(
+  check: typeof Check.Type,
+  context: CheckContext | undefined,
+  bugs: readonly MapBug[],
+) {
+  if (!check.context || !context) return "The original environment cannot be confirmed.";
+  if (check.context.environment !== context.environment) return "The project environment changed.";
+  if (check.context.configuration !== context.configuration)
+    return "The project configuration changed.";
+  if (bugs.some((b) => check.reports?.includes(b.id) && (b.editedAt ?? 0) > check.at))
+    return "A bug reproduction changed.";
+  return null;
 }

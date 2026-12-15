@@ -179,11 +179,11 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
     works: a restart cuts every flow running beside it.
 11. The rest of the new web, on a copy without Boat: `start-session.memory-limit` first (a real
     turn, which needs the copy's own login); then, in any order, every flow no other group names:
-    `adopt-project.feature-map`, `adopt-project.feature-workflow`, the remaining `adopt-project.*`
-    except `adopt-project.new-web-project-page`, `settings.new-web-*` but
-    `settings.new-web-agent-logins`, `organization.new-web-*` but group 12's four,
-    `sign-in.new-web-*` but the two that run a real `mend login`,
-    `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
+    `adopt-project.feature-map`, `adopt-project.feature-links`, `adopt-project.feature-update`,
+    `adopt-project.feature-workflow`, the remaining `adopt-project.*` except
+    `adopt-project.new-web-project-page`, `settings.new-web-*` but `settings.new-web-agent-logins`,
+    `organization.new-web-*` but group 12's four, `sign-in.new-web-*` but the two that run a real
+    `mend login`, `attach-resume.antigravity-mode-switch`, `session-page.new-web-shared-workspace`,
     `session-page.new-web-preview`, `session-page.new-web-server-preview`,
     `session-page.new-web-checkpoint-lines`, `session-stop.*`, `start-session.new-web-code-colours`,
     the `review-change.new-web-*` reads but the second look, `land-change.new-web-land`,
@@ -304,16 +304,48 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   `apps/web/src/routes/_inbox.projects.$projectId.features.tsx`,
   `packages/domain/src/workbench/feature-map.ts`
 
+### adopt-project.feature-links
+
+- **Map:** Projects → Feature map → Change → Edit change links
+- **Needs:** an editable project, web, two saved plans and two open bugs, no agent turn
+- **Do:** From a plan, link both bugs. Open Review resolution. Mark one fixed with a note, keep the
+  other open and choose Done. Switch to dark appearance at 390 px. Unlink the open bug. Delete the
+  first plan. Reload Project activity and open the remaining change and each bug.
+- **See:** Each save changes only the chosen bug. The records fit the phone. The remaining change
+  keeps its number and the fixed report retains the note. Neither report references a deleted plan.
+- **Mode:** `agent`
+- **Cap:** 4 min
+- **Box-only:** no
+- **Areas:** `apps/web/src/components/feature-map/relationships.tsx`,
+  `apps/web/src/components/feature-map/activity.tsx`
+
+### adopt-project.feature-update
+
+- **Map:** Projects → Feature map → Feature update
+- **Needs:** web, a connected Codex login, two features, one with a plan and an open bug
+- **Do:** Choose Get update. Ask which bug remains open. Select the other feature before the answer
+  arrives and return. Open the cited bug and go back. Edit the report, then refresh the update. At
+  390 px in dark mode hide and show the conversation. Check the project's sessions.
+- **See:** The answer names the linked bug and opens its report. The second feature never shows the
+  first one's messages. The old summary is marked outdated after the edit. Refresh preserves the
+  conversation. The phone needs no sideways scrolling. No session or change starts.
+- **Mode:** `agent`
+- **Cap:** 4 min
+- **Box-only:** yes
+- **Areas:** `apps/web/src/components/feature-map/feature-update.tsx`,
+  `apps/web/src/components/feature-map/update-records.ts`, `apps/api/src/feature-update.ts`
+
 ### adopt-project.feature-workflow
 
 - **Map:** Projects → Feature map → New change
 - **Needs:** an editable project, web and a connected Codex login
 - **Do:** Save a two-step workflow with automatic advancement on the first step. Ask Codex to read
   the README and list its headings, then check one heading. Start it, leave the page and reopen it.
+  While the first is running, queue a second plan for the same feature and remove it from the queue.
   Open each session from the change. Use a disposable project and leave its files untouched.
 - **See:** Both sessions belong to one worktree and appear once. The second starts only after the
   first finishes its turn. Each conversation has exactly one opening message and one completed turn.
-  The change remains selected on return and retains both attempts.
+  The change remains selected on return and retains both attempts. The other plan is Planned again.
 - **Mode:** `agent`
 - **Cap:** 6 min
 - **Box-only:** yes

@@ -1,4 +1,10 @@
-import { emptyFeatureMap, FeatureMap, type MapBug, type MapChange } from "@mend/domain/workbench";
+import {
+  checkContextIssue,
+  emptyFeatureMap,
+  FeatureMap,
+  type MapBug,
+  type MapChange,
+} from "@mend/domain/workbench";
 import { Schema } from "effect";
 import { describe, expect, it } from "vitest";
 
@@ -6,6 +12,13 @@ import type { ProjectSessionRow } from "#/lib/project-sessions";
 
 import {
   assignment,
+  checkRevisionIssue,
+  checkTargetChanged,
+  shortId,
+  deletePlan,
+  changeLinks,
+  busyTarget,
+  discover,
   bugState,
   createsCycle,
   reconcile,
@@ -18,6 +31,7 @@ import {
   suggestions,
   uid,
 } from "./model.ts";
+import { featureRecords, recordText, latestCheckSubject, lastReply } from "./update-records.ts";
 
 const fix: MapChange = {
   id: uid(),
@@ -61,6 +75,73 @@ function row(id: string, lump: ProjectSessionRow["status"]["lump"]): ProjectSess
   };
 }
 describe("feature map", () => {
+  it("limits the update to this feature and keeps execution instructions and attachment data out", () => {
+    const feature = makeFeature("Sync", null);
+    const change = {
+      ...fix,
+      features: [feature.id],
+      steps: [
+        {
+          ...stepsFor("Build")[0],
+          id: uid(),
+          name: "Align",
+          sessions: [{ ...assignment("Lead"), prompt: "private instructions" }],
+        },
+      ],
+    };
+    const relevant = {
+      ...report,
+      features: [feature.id],
+      files: [{ id: uid(), name: "private", type: "image/png" as const, data: "private file" }],
+    };
+    const map = {
+      ...emptyFeatureMap,
+      features: [feature],
+      changes: [change],
+      bugs: [relevant, { ...report, title: "unrelated" }],
+    };
+    const session = row("first", "run");
+    const facts = featureRecords(
+      map,
+      feature,
+      [progress(change, [session])],
+      [session],
+      [],
+      undefined,
+    );
+    expect(facts.map((f) => f.target.kind)).toEqual(["feature", "change", "session", "bug"]);
+    expect(facts.map(recordText).join(" ")).not.toMatch(/unrelated|private/);
+    const later = { ...session, status: { ...session.status, word: "Done" } };
+    expect(
+      featureRecords(map, feature, [progress(change, [later])], [later], [], undefined),
+    ).not.toEqual(facts);
+  });
+  it("uses the latest check across the feature and changes, even when it has no review yet", () => {
+    const check = { key: uid(), at: 12, session: "test" };
+    const feature = { ...makeFeature("Sync", null), checks: [check] };
+    const newer = { ...fix, checks: [{ ...check, at: 13 }] };
+    expect(latestCheckSubject(feature, [progress(newer, [])])).toBe(newer);
+    expect(
+      latestCheckSubject({ ...feature, checks: [{ ...check, at: 15 }] }, [progress(newer, [])])?.id,
+    ).toBe(feature.id);
+  });
+  it("only quotes the most recent completed assistant message", () => {
+    const item = {
+      kind: "assistant-message",
+      status: "completed",
+      createdAt: new Date(4),
+      text: "the update",
+    };
+    expect(
+      lastReply([
+        { ...item, createdAt: new Date(2), text: "older" },
+        item,
+        { ...item, createdAt: new Date(6), status: "in-progress", text: "unfinished" },
+        { ...item, createdAt: new Date(7), kind: "reasoning", text: "private" },
+        { ...item, createdAt: new Date(8), kind: "user-message", text: "question" },
+      ]),
+    ).toBe("the update");
+  });
   it("a rescan preserves renamed and dismissed features and ignores headings inside code", () => {
     const markdown = [
       "# Project",
@@ -236,5 +317,125 @@ describe("feature map", () => {
         row("first", "done"),
       ]).state,
     ).toBe("Ready to continue");
+  });
+});
+
+describe("feature map follow-up", () => {
+  const plan = { ...fix, id: uid(), worktree: null, attempts: [] };
+  const held = {
+    ...emptyFeatureMap,
+    changes: [plan, fix],
+    bugs: [{ ...report, cause: plan.id, fixes: [plan.id, fix.id] }],
+  };
+  it("deletes only an unstarted plan and never reuses or shifts the remaining numbers", () => {
+    const removed = deletePlan(held, plan.id);
+    expect(removed.bugs[0]).toEqual(report);
+    expect(shortId(removed, fix)).toBe("C2");
+    const another = { ...plan, id: uid() };
+    expect(shortId({ ...removed, changes: [...removed.changes, another] }, another)).toBe("C3");
+    expect(() => deletePlan(removed, fix.id)).toThrow();
+    expect(() =>
+      reconcile(held, { ...held, changes: [{ ...plan, title: "Edited" }, fix] }, removed),
+    ).toThrow();
+    expect(Schema.is(FeatureMap)(removed)).toBe(true);
+  });
+  it("shows a bug in progress until its last active fix is unlinked", () => {
+    const other = {
+      ...fix,
+      id: uid(),
+      worktree: "other",
+      attempts: [{ step: 0, slot: 0, key: uid(), session: "second" }],
+    };
+    const map = {
+      ...emptyFeatureMap,
+      changes: [fix, other],
+      bugs: [{ ...report, fixes: [fix.id, other.id] }],
+    };
+    const rows = [row("first", "run"), { ...row("second", "run"), worktreeId: "other" }];
+    const all = map.changes.map((c) => progress(c, rows));
+    const one = changeLinks(map, fix.id, [], []);
+    const none = changeLinks(one, other.id, [], []);
+    expect(one.bugs.map((b) => bugState(b, all))).toEqual(["In progress"]);
+    expect(none.bugs.map((b) => bugState(b, all))).toEqual(["Reported"]);
+    expect(none.bugs[0]?.history).toEqual(report.history);
+    const closed = {
+      ...report,
+      fixes: [],
+      history: [event, { ...event, state: "Fixed" as const }],
+    };
+    expect(() => changeLinks({ ...map, bugs: [closed] }, fix.id, [], [closed.id])).toThrow(
+      "Reopen",
+    );
+  });
+  it("merges shared headings across readable sources and keeps every repository", () => {
+    const sources = ["client", "server"].map((repository) => ({
+      name: repository,
+      repository,
+      contents: "## Area\n### Sync\n### Retired",
+    }));
+    expect(discover({ ...emptyFeatureMap, dismissed: ["Retired"] }, sources)).toEqual([
+      {
+        name: "Sync",
+        area: "Area",
+        description: "",
+        repositories: ["client", "server"],
+        sources: ["client", "server"],
+      },
+    ]);
+  });
+  it("offers a queue only for the affected worktree or overlapping active feature", () => {
+    const rows = [row("first", "run")];
+    const active = progress({ ...fix, features: ["one"] }, rows);
+    expect(busyTarget({ ...plan, features: ["other"] }, [active], rows)).toBeUndefined();
+    expect(busyTarget({ ...plan, features: ["one"] }, [active], rows)?.after).toBe(fix.id);
+    expect(busyTarget(fix, [], rows)?.after).toBeNull();
+    expect(busyTarget(fix, [], [row("first", "idle")])).toBeUndefined();
+  });
+  it("distinguishes an active queue from work and restores earlier attempts without duplicating them", () => {
+    const run = { id: uid(), owner: "alex", step: 0, slot: 0, waitForIdle: true, retry: true };
+    for (const paused of [true, false]) {
+      const rows = [row("first", "fail")];
+      const queued = progress({ ...fix, paused, run }, rows);
+      expect(queued.state).toBe("Queued");
+      expect(queued.active).toBe(false);
+      expect(progress({ ...queued.change, run: null }, rows).state).toBe(
+        paused ? "Stopped" : "Failed",
+      );
+    }
+  });
+  it("keeps a check on the same worktree when the check session changes its title", () => {
+    const checks = [{ key: uid(), session: "check", at: 12, target: "Implementation" }];
+    const session = { ...row("check", "idle"), worktree: "Wake verification" };
+    const change = { ...fix, checks };
+    expect(checkTargetChanged(change, session.worktree, session)).toBe(false);
+    expect(checkTargetChanged({ ...change, worktree: "other" }, session.worktree, session)).toBe(
+      true,
+    );
+    expect(checkTargetChanged(change, session.worktree, undefined)).toBe(true);
+    expect(checkTargetChanged({ ...makeFeature("Sync", null), checks }, "other", session)).toBe(
+      true,
+    );
+  });
+  it("requires a complete empty diff to keep proof current across the closing checkpoint", () => {
+    expect(checkRevisionIssue(true, undefined)).toBeNull();
+    expect(checkRevisionIssue(false, { count: 0, more: false })).toBeNull();
+    expect(checkRevisionIssue(false, { count: 1, more: false })).toMatch(/changed/);
+    expect(checkRevisionIssue(false, { count: 0, more: true })).toMatch(/confirmed/);
+    expect(checkRevisionIssue(false, undefined)).toMatch(/confirmed/);
+  });
+  it("fails closed for missing evidence of matching environment, configuration and reproduction", () => {
+    const context = { environment: "2/1", configuration: "build" };
+    const request = { key: uid(), session: "s", at: 12, reports: [report.id], context };
+    expect(checkContextIssue(request, context, [report])).toBeNull();
+    expect(checkContextIssue(request, undefined, [])).toMatch(/confirmed/);
+    expect(checkContextIssue(request, { ...context, environment: "2/2" }, [])).toMatch(
+      /environment/,
+    );
+    expect(checkContextIssue(request, { ...context, configuration: "changed" }, [])).toMatch(
+      /configuration/,
+    );
+    expect(checkContextIssue(request, context, [{ ...report, editedAt: 13 }])).toMatch(
+      /reproduction/,
+    );
   });
 });

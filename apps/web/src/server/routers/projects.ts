@@ -1,4 +1,5 @@
 import {
+  FeatureUpdateRequest,
   AddProjectLink,
   AddProjectMount,
   AddProjectServiceRecipe,
@@ -34,6 +35,11 @@ export const projectsRouter = router({
   featureMap: procedure
     .input(byId)
     .query(({ ctx, input: params }) => run(ctx, (api) => api.projects.featureMap({ params }))),
+  featureUpdate: procedure
+    .input(input(Schema.Struct({ id: ProjectId, request: FeatureUpdateRequest })))
+    .mutation(({ ctx, input: i }) =>
+      run(ctx, (api) => api.projects.featureUpdate({ params: { id: i.id }, payload: i.request })),
+    ),
   saveFeatureMap: procedure
     .input(input(Schema.Struct({ id: ProjectId, snapshot: FeatureMapSnapshot })))
     .mutation(({ ctx, input: i }) =>

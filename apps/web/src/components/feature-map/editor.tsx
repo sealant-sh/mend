@@ -1,3 +1,4 @@
+import { FeatureMap as MapSchema } from "@mend/domain/workbench";
 import type {
   FeatureMap,
   FeatureMapSnapshot,
@@ -10,7 +11,7 @@ import { Button } from "@mend/ui/components/ui/button";
 import { Input } from "@mend/ui/components/ui/input";
 import { NativeSelect } from "@mend/ui/components/ui/native-select";
 import { Textarea } from "@mend/ui/components/ui/textarea";
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueries } from "@tanstack/react-query";
 import { Link, useBlocker } from "@tanstack/react-router";
 import { Schema } from "effect";
 import { BoxIcon, BugIcon, GitBranchIcon, PlusIcon } from "lucide-react";
@@ -30,7 +31,7 @@ import {
   makeFeature,
   shortId,
   workflowFor,
-  suggestions,
+  discover,
   uid,
 } from "./model.ts";
 import { Workflow } from "./workflow.tsx";
@@ -47,6 +48,7 @@ type Mode =
   | "New"
   | "New feature"
   | "New change"
+  | "Edit bug"
   | "Report a bug"
   | "Manage areas"
   | "Dependencies"
@@ -122,7 +124,7 @@ export function Editor({
 }: EditorProps) {
   const trpc = useTRPC();
   const [mode, setMode] = useState(request.mode);
-  const [draft, setDraft] = useState(snapshot.map);
+
   const [dirty, touch] = useState(false);
   useBlocker({
     shouldBlockFn: () => dirty && !busy && !window.confirm("Discard your edits?"),
@@ -135,11 +137,12 @@ export function Editor({
     request.feature ?? (request.mode === "New change" && reportFeature(map, request.bug));
   const feature = map.features.find((f) => f.id === selectedId);
   const report = map.bugs.find((b) => b.id === request.bug);
+  const editing = request.mode === "Edit bug" ? report : undefined;
   const plan = map.changes.find((c) => c.id === request.change);
   const [files, attach] = useState<readonly MapFile[]>(plan?.files ?? report?.files ?? []);
   const [filePending, block] = useState(false);
-  const [session, chooseSession] = useState("");
-  const [autoClose, automatic] = useState(false);
+  const [session, chooseSession] = useState(editing?.session ?? "");
+  const [autoClose, automatic] = useState(editing?.autoClose ?? false);
   const [waitFor, queue] = useState(plan?.waitFor ?? "");
   const [model, chooseModel] = useState(plan?.model ?? "");
   const [expiry, expire] = useState(String(plan?.expiryHours ?? 0));
@@ -154,20 +157,23 @@ export function Editor({
       : projects.data.filter((item) => item.id !== project);
   const [addingArea, addArea] = useState(false);
   const [areaName, renameArea] = useState("");
-  const source = rows.find((r) => r.worktreeId === request.worktree);
+  const linkedRow = rows.find((r) => r.worktreeId === request.worktree);
   const [name, setName] = useState(
-    request.mode === "Edit feature" ? (feature?.name ?? "") : (plan?.title ?? source?.title ?? ""),
+    request.mode === "Edit feature"
+      ? (feature?.name ?? "")
+      : (editing?.title ?? plan?.title ?? linkedRow?.title ?? ""),
   );
   const [body, describe] = useState(
     request.mode === "Edit feature"
       ? (feature?.description ?? "")
-      : (plan?.goal ??
+      : (editing?.description ??
+          plan?.goal ??
           (report && request.mode === "New change"
             ? "Fix " +
               report.title +
               "\n\n" +
               [report.description, report.target, report.reproduction].filter(Boolean).join("\n")
-            : (source?.title ?? ""))),
+            : (linkedRow?.title ?? ""))),
   );
   const [area, move] = useState(request.area ?? feature?.area ?? "");
   const [release, setRelease] = useState(
@@ -181,10 +187,10 @@ export function Editor({
   );
   const [steps, setSteps] = useState(() => plan?.steps ?? workflowFor(feature));
   const [remember, rememberWorkflow] = useState(false);
-  const [severity, setSeverity] = useState<MapBug["severity"]>("Normal");
-  const [target, setTarget] = useState("");
-  const [reproduction, reproduce] = useState("");
-  const [related, relate] = useState("");
+  const [severity, setSeverity] = useState<MapBug["severity"]>(editing?.severity ?? "Normal");
+  const [target, setTarget] = useState(editing?.target ?? "");
+  const [reproduction, reproduce] = useState(editing?.reproduction ?? "");
+  const [related, relate] = useState(editing?.cause ?? "");
   const [from, setFrom] = useState(feature?.id ?? map.features[0]?.id ?? "");
   const [resolution, resolve] = useState<MapBug["history"][number]["state"]>("Fixed");
   const [held] = useState(() => {
@@ -193,6 +199,8 @@ export function Editor({
       const data: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "null");
       const draftSchema = Schema.Struct({
         worktree: Schema.String,
+        repositories: Schema.optionalKey(Schema.Array(Schema.String)),
+        additions: Schema.optionalKey(MapSchema.fields.features),
         ignored: Schema.Array(Schema.String),
         matches: Schema.Record(Schema.String, Schema.String),
         areas: Schema.Record(Schema.String, Schema.String),
@@ -202,6 +210,16 @@ export function Editor({
       return null;
     }
   });
+  const [draft, setDraft] = useState<FeatureMap>(() => ({
+    ...map,
+    features: [
+      ...map.features,
+      ...(held?.additions ?? []).filter(
+        (a) =>
+          !map.features.some((f) => f.id === a.id || f.name.toLowerCase() === a.name.toLowerCase()),
+      ),
+    ],
+  }));
   const [ignored, ignore] = useState<readonly string[]>(held?.ignored ?? []);
   const [matches, match] = useState<Readonly<Record<string, string>>>(held?.matches ?? {});
   const [areas, group] = useState<Readonly<Record<string, string>>>(held?.areas ?? {});
@@ -214,25 +232,44 @@ export function Editor({
   const [removed, remove] = useState<string | null>(null);
   const [destination, setDestination] = useState("");
   const [worktree, chooseSource] = useState(held?.worktree ?? setups[0]?.id ?? "");
-  const otherSource = worktree.startsWith("repo:") ? worktree.slice(5) : "";
-  const scan = useQuery(
-    trpc.projects.featureSource.queryOptions(
-      { id: otherSource || project, ...(worktree && !otherSource ? { worktree } : {}) },
-      { enabled: mode === "Review suggestions", retry: false },
-    ),
-  );
-  const candidates = scan.isSuccess ? suggestions(scan.data.file?.contents ?? "", draft) : [];
+  const [selected, select] = useState<readonly string[]>(held?.repositories ?? []);
+  const [reviewPartial, allowPartial] = useState(false);
   const sources = [
-    ...setups,
-    ...available.map((r) => ({ id: "repo:" + r.id, name: r.name + " · default branch" })),
+    {
+      name: setups.find((s) => s.id === worktree)?.name ?? "Default branch",
+      repository: "",
+      id: project,
+      ...(worktree ? { worktree } : {}),
+    },
+    ...available
+      .filter((r) => selected.includes(r.id))
+      .map((r) => ({ name: r.name, repository: r.id, id: r.id })),
   ];
+  const scans = useQueries({
+    queries: sources.map((source) =>
+      trpc.projects.featureSource.queryOptions(
+        { id: source.id, ...(!source.repository && worktree ? { worktree } : {}) },
+        { enabled: mode === "Review suggestions", retry: false, refetchOnWindowFocus: false },
+      ),
+    ),
+  });
+  const failed = scans.filter((scan) => scan.isError);
+  const scanning = scans.some((scan) => scan.isPending || scan.isFetching);
+  const ready = !scanning && (!failed.length || (reviewPartial && failed.length < scans.length));
+  const candidates = discover(
+    draft,
+    sources.flatMap((source, index) => {
+      const scan = scans[index];
+      return scan?.isSuccess ? [{ ...source, contents: scan.data.file?.contents ?? "" }] : [];
+    }),
+  );
   const previews = [
     ...draft.features,
     ...candidates
       .filter((c) => !ignored.includes(c.name))
       .map((c) => ({ name: c.name, id: "new:" + c.name })),
   ];
-  const [extra, rename] = useState("");
+  const [extra, rename] = useState<Record<string, string>>({});
   const identity = useQuery(
     trpc.platform.sealantIdentity.queryOptions(undefined, {
       enabled: mode === "New change" || mode === "Edit plan",
@@ -529,6 +566,7 @@ export function Editor({
       };
       break;
     }
+    case "Edit bug":
     case "Report a bug":
       content = (
         <>
@@ -587,7 +625,7 @@ export function Editor({
           </label>
         </>
       );
-      action = "File bug";
+      action = editing ? "Save bug" : "File bug";
       submit = () => {
         if (!body.trim()) return warn("Describe the problem.");
         if (autoClose && (!target.trim() || !reproduction.trim()))
@@ -596,7 +634,8 @@ export function Editor({
           files,
           session: session || null,
           autoClose,
-          id,
+          id: editing?.id ?? id,
+          ...(editing ? { editedAt: Date.now() } : {}),
           title: name.trim() || titleFor(body),
           description: body,
           features,
@@ -604,10 +643,14 @@ export function Editor({
           target,
           reproduction,
           cause: related || null,
-          fixes: [],
-          history: [{ state: "Reported", at: Date.now(), by, note: "", duplicate: null }],
+          fixes: editing?.fixes ?? [],
+          history: editing?.history ?? [
+            { state: "Reported", at: Date.now(), by, note: "", duplicate: null },
+          ],
         };
-        save({ ...map, bugs: [...map.bugs, b] }, { bug: id });
+        if (editing)
+          save({ ...map, bugs: map.bugs.map((old) => (old.id === editing.id ? b : old)) });
+        else save({ ...map, bugs: [...map.bugs, b] }, { bug: id });
       };
       break;
     case "Edit plan":
@@ -1002,31 +1045,62 @@ export function Editor({
             draft.features
               .filter((f) => f.id !== owner.id)
               .map((f) => (
-                <label className="flex items-center gap-2" key={f.id}>
-                  <input
-                    type="checkbox"
-                    checked={owner.requires.includes(f.id)}
-                    onChange={(e) => {
-                      if (
-                        e.target.checked &&
-                        createsCycle(draft, owner.id, f.id) &&
-                        !window.confirm("This creates a dependency cycle. Add it anyway?")
-                      )
-                        return;
-                      if (!e.target.checked && !window.confirm("Remove this dependency?")) return;
-                      edit({
-                        ...draft,
-                        dismissed: e.target.checked
-                          ? draft.dismissed
-                          : [...draft.dismissed, "link:" + owner.id + ":" + f.id],
-                        features: draft.features.map((v) =>
-                          v.id === owner.id ? { ...v, requires: toggle(v.requires, f.id) } : v,
-                        ),
-                      });
-                    }}
-                  />
-                  {f.name}
-                </label>
+                <div key={f.id}>
+                  <label className="flex items-center gap-2">
+                    <input
+                      type="checkbox"
+                      checked={owner.requires.includes(f.id)}
+                      onChange={(e) => {
+                        if (
+                          e.target.checked &&
+                          createsCycle(draft, owner.id, f.id) &&
+                          !window.confirm("This creates a dependency cycle. Add it anyway?")
+                        )
+                          return;
+                        if (!e.target.checked) {
+                          remove(f.id);
+                          return;
+                        }
+                        edit({
+                          ...draft,
+
+                          features: draft.features.map((v) =>
+                            v.id === owner.id ? { ...v, requires: toggle(v.requires, f.id) } : v,
+                          ),
+                        });
+                      }}
+                    />
+                    {f.name}
+                  </label>
+                  {removed === f.id && (
+                    <div className="flex flex-wrap items-center gap-2 py-2">
+                      <p className="w-full">
+                        Remove the dependency from {owner.name} to {f.name}? Both features will
+                        remain.
+                      </p>
+                      <Button variant="outline" onClick={() => remove(null)}>
+                        Cancel removal
+                      </Button>
+                      <Button
+                        variant="destructive"
+                        onClick={() => {
+                          edit({
+                            ...draft,
+                            dismissed: [...draft.dismissed, "link:" + owner.id + ":" + f.id],
+                            features: draft.features.map((v) =>
+                              v.id === owner.id
+                                ? { ...v, requires: v.requires.filter((key) => key !== f.id) }
+                                : v,
+                            ),
+                          });
+                          remove(null);
+                        }}
+                      >
+                        Remove link
+                      </Button>
+                    </div>
+                  )}
+                </div>
               ))}
           {draft.features.length < 2 && <p>Add a second feature to link them.</p>}
         </>
@@ -1041,27 +1115,77 @@ export function Editor({
             Review <code>.mend/features.md</code> before sharing features with this project.
             Unchecked suggestions will be dismissed.
           </p>
-          {sources.length > 0 &&
+          {!!setups.length &&
             choice(
               worktree,
               (value) => {
                 chooseSource(value);
-                ignore([]);
+                allowPartial(false);
               },
-              sources,
+              setups,
               "Default branch",
               "Feature source",
             )}
-          {scan.isSuccess && scan.data.file?.truncated && (
-            <p>The file is too large. Only the first part is available.</p>
+          {!!available.length && (
+            <details>
+              <summary className="cursor-pointer py-2">
+                Additional repositories · {selected.length}
+              </summary>
+              <div className="max-h-44 overflow-auto">
+                {available.map((r) => (
+                  <label key={r.id} className="flex items-center gap-2 py-1 max-lg:min-h-11">
+                    <input
+                      type="checkbox"
+                      checked={selected.includes(r.id)}
+                      onChange={() => {
+                        select(toggle(selected, r.id));
+                        allowPartial(false);
+                      }}
+                    />
+                    {r.name}
+                  </label>
+                ))}
+              </div>
+            </details>
           )}
-          {scan.isPending ? (
-            "Reading feature map…"
-          ) : scan.isError ? (
-            <Button variant="outline" onClick={() => void scan.refetch()}>
-              Couldn’t read features. Try again
-            </Button>
-          ) : candidates.length ? (
+          <div aria-live="polite">
+            {sources.map((source, index) => {
+              const scan = scans[index];
+              return (
+                <div key={source.id} className="flex justify-between gap-3 border-b py-2">
+                  <span>{source.name}</span>
+                  <span className="text-right text-muted-foreground">
+                    {scan?.isFetching
+                      ? "Reading…"
+                      : scan?.isError
+                        ? "Couldn’t read"
+                        : scan?.data?.file?.truncated
+                          ? "Partial file"
+                          : scan?.data?.file
+                            ? "Read"
+                            : "No feature file"}
+                  </span>
+                </div>
+              );
+            })}
+          </div>
+          {!!failed.length && !scanning && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                variant="outline"
+                onClick={() => {
+                  allowPartial(false);
+                  for (const scan of failed) void scan.refetch();
+                }}
+              >
+                Retry failed sources
+              </Button>
+              {!reviewPartial && failed.length < scans.length && (
+                <Button onClick={() => allowPartial(true)}>Review available results</Button>
+              )}
+            </div>
+          )}
+          {!ready ? null : candidates.length ? (
             candidates.map((c) => (
               <div key={c.name} className="grid gap-1">
                 <label
@@ -1081,6 +1205,9 @@ export function Editor({
                       {c.area && c.area + " / "}
                       {c.name}
                     </strong>
+                    <span className="block text-meta text-muted-foreground">
+                      {c.sources.join(" · ")}
+                    </span>
                     <span className="line-clamp-3 text-muted-foreground">{c.description}</span>
                   </span>
                 </label>
@@ -1107,7 +1234,7 @@ export function Editor({
               </Link>
             </p>
           )}
-          {!!unmatched.length && (
+          {ready && !!unmatched.length && (
             <details>
               <summary className="cursor-pointer">Unmatched sources · {unmatched.length}</summary>
               <p>
@@ -1128,18 +1255,19 @@ export function Editor({
                       aria-label={"Create feature for " + r.title}
                       maxLength={240}
                       placeholder="New feature name"
-                      onChange={(e) => rename(e.target.value)}
+                      value={extra[r.worktreeId] ?? ""}
+                      onChange={(e) => rename({ ...extra, [r.worktreeId]: e.target.value })}
                     />
                     <Button
                       variant="outline"
                       onClick={() => {
-                        const label = extra.trim();
+                        const label = extra[r.worktreeId]?.trim();
                         if (!label || previews.some((f) => f.name === label))
                           return warn("Enter a new feature name.");
                         const value = makeFeature(label, null);
                         edit({ ...draft, features: [...draft.features, value] });
                         match({ ...matches, [r.worktreeId]: value.id });
-                        rename("");
+                        rename({ ...extra, [r.worktreeId]: "" });
                       }}
                     >
                       New feature
@@ -1151,7 +1279,11 @@ export function Editor({
           )}
         </>
       );
-      if (candidates.length || unmatched.length) action = "Save map";
+      if (
+        ready &&
+        (candidates.length || unmatched.length || draft.features.length > map.features.length)
+      )
+        action = "Save map";
       submit = () => {
         const nextAreas = [...draft.areas],
           accepted = [...draft.features];
@@ -1167,7 +1299,7 @@ export function Editor({
             ...makeFeature(c.name, a?.id ?? null),
             description: c.description,
             source: c.name,
-            repositories: otherSource ? [otherSource] : [],
+            repositories: c.repositories,
           });
         }
         const changes = [...map.changes];
@@ -1191,13 +1323,17 @@ export function Editor({
           changes,
           features: accepted,
           areas: nextAreas,
-          dismissed: [...map.dismissed, ...ignored],
+          dismissed: [
+            ...map.dismissed,
+            ...ignored.filter((n) => candidates.some((c) => c.name === n)),
+          ],
         });
       };
       break;
   }
   return (
     <Overlay
+      fullHeightOnPhone
       showCloseButton={false}
       open
       title={mode === "New" ? "What would you like to do?" : mode}
@@ -1220,7 +1356,16 @@ export function Editor({
                 try {
                   window.localStorage.setItem(
                     storageKey,
-                    JSON.stringify({ worktree, ignored, matches, areas }),
+                    JSON.stringify({
+                      worktree,
+                      repositories: selected,
+                      additions: draft.features.filter(
+                        (f) => !map.features.some((old) => old.id === f.id),
+                      ),
+                      ignored,
+                      matches,
+                      areas,
+                    }),
                   );
                   touch(false);
                   close();
