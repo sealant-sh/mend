@@ -3,13 +3,6 @@ import { InferenceProvider } from "@mend/inference";
 import { asSealantUser } from "@mend/sealant";
 import { Effect, Schema } from "effect";
 
-const cited = {
-  type: "object",
-  properties: { text: { type: "string" }, sources: { type: "array", items: { type: "integer" } } },
-  required: ["text", "sources"],
-  additionalProperties: false,
-};
-
 // Only the browser knows the actual destinations. Never follow a URL or look up a session
 // supplied by the model or the caller. Numbers refer to this request's ordered records.
 export const readFeatureUpdate = Effect.fn("readFeatureUpdate")(function* (
@@ -19,6 +12,25 @@ export const readFeatureUpdate = Effect.fn("readFeatureUpdate")(function* (
 ) {
   const inference = yield* InferenceProvider;
   const { provider, question, history, records } = request;
+  // Codex can otherwise pair a useful reply with an empty summary. Claude's structured
+  // output supports fewer constraints, so keep the full answer check below for both.
+  const cited = {
+    type: "object",
+    properties: {
+      text: provider === "codex" ? { type: "string", pattern: "\\S" } : { type: "string" },
+      sources:
+        provider === "codex"
+          ? {
+              type: "array",
+              minItems: 1,
+              maxItems: 8,
+              items: { type: "integer", enum: records.map((_, i) => i + 1) },
+            }
+          : { type: "array", items: { type: "integer" } },
+    },
+    required: ["text", "sources"],
+    additionalProperties: false,
+  };
   const response = yield* inference
     .respond({
       context: "feature-update",
@@ -30,8 +42,9 @@ export const readFeatureUpdate = Effect.fn("readFeatureUpdate")(function* (
         "Use only current records for facts. Previous update and history give context for follow-ups only. Say what is unknown.",
         "For update, tell me what I should know about this feature right now in two or three short sentences.",
         "Mention running or waiting work, what needs my attention and what remains unverified. Distinguish an old pass from current verification. A capture alone never means passed.",
+        "Always write a complete update with sources, even when nothing has changed. For a question, write a separate cited reply as well.",
         "For reply, answer the question directly. If asked to act, explain the limit and cite the relevant record. Never claim to have taken action or give a merge verdict.",
-        "Use plain text without links, markdown, or citation markers. For each answer supply 1 to 8 distinct source numbers from the numbered records that support it. Never invent a number.",
+        "Use plain text without links, markdown, or citation markers. For each answer supply 1 to 8 distinct source numbers from the numbered records that support it. Put numbers only in the sources array, never in the answer text as references.",
       ].join(" "),
       prompt: JSON.stringify({
         feature,
