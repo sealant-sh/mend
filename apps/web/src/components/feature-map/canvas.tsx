@@ -186,7 +186,7 @@ export function Canvas({
             {map.features.length
               ? "Try another name."
               : editable
-                ? "Start with New or review the features found during project setup."
+                ? "Discover features from code, review setup suggestions or add a feature with New."
                 : "This project has no features yet."}
           </p>
         </div>

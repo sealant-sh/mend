@@ -40,20 +40,25 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
   const scan = map.discovery;
   const [agent, choose] = useState<"codex" | "claude">("codex");
   const session = detail.sessions.find((s) => s.id === scan?.session);
-  const history = useQuery(
-    trpc.sessions.historyItems.queryOptions(
-      { id: session?.id ?? "", limit: 12, cursor: null },
-      {
-        enabled: !!session,
-        retry: false,
-        refetchInterval: (q) =>
-          q.state.data && reviewDiscovery(map, discoveryReply(q.state.data.items) ?? "").rows
-            ? false
-            : 5000,
-      },
-    ),
-  );
-  const reply = history.isSuccess ? discoveryReply(history.data.items) : undefined;
+  const history = useQuery({
+    queryKey: ["feature-discovery", viewer, project.id, session?.id],
+    enabled: !!session,
+    retry: false,
+    refetchInterval: (q) =>
+      q.state.data && reviewDiscovery(map, q.state.data).rows ? false : 5000,
+    queryFn: async () => {
+      if (!session) return null;
+      const page = { id: session.id, cursor: null };
+      const options = { staleTime: 0, retry: false };
+      const { turns } = await client.fetchQuery(
+        trpc.sessions.historyTurns.queryOptions({ ...page, limit: 1 }, options),
+      );
+      return discoveryReply(turns, () =>
+        client.fetchQuery(trpc.sessions.historyItems.queryOptions({ ...page, limit: 12 }, options)),
+      );
+    },
+  });
+  const reply = history.data;
   const result = reply ? reviewDiscovery(map, reply) : null;
   const branch = scan?.branch ?? project.defaultBranch;
 
@@ -234,7 +239,7 @@ function Suggestions({
   const [selected, set] = useState<string[]>([]);
   const additions = rows.filter((r) => r.proposal._tag === "Add").map((r) => r.key);
   return (
-    <>
+    <div className="grid min-w-0 shrink-0 gap-4">
       <p>
         {rows.length
           ? "Select the changes to share. Updates replace the description and code references. Archived features keep their history."
@@ -243,7 +248,7 @@ function Suggestions({
       </p>
       {additions.length > 1 && (
         <Button
-          className="self-start"
+          className="justify-self-start"
           variant="outline"
           onClick={() => set([...new Set([...selected, ...additions])])}
         >
@@ -290,6 +295,6 @@ function Suggestions({
       >
         {rows.length ? "Apply selected (" + selected.length + ")" : "Mark as reviewed"}
       </Button>
-    </>
+    </div>
   );
 }

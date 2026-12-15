@@ -51,10 +51,11 @@ export function Discovery({
     refetchInterval: (q) =>
       q.state.data && reviewDiscovery(map, q.state.data).rows ? false : 5000,
     queryFn: async () => {
-      const page = await machine.read<{
-        items: readonly { kind: string; status: string; text: string | null }[];
-      }>("/sessions/" + encodeURIComponent(session?.id ?? "") + "/history/items?limit=12");
-      return discoveryReply(page.items) ?? null;
+      const prefix = "/sessions/" + encodeURIComponent(session?.id ?? "") + "/history/";
+      const { turns } = await machine.read<{ turns: Parameters<typeof discoveryReply>[0] }>(
+        prefix + "turns?limit=1",
+      );
+      return discoveryReply(turns, () => machine.read(prefix + "items?limit=12"));
     },
   });
   const reply = history.data;

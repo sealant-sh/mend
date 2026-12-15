@@ -37,19 +37,27 @@ const add = {
 const reply = (...changes: unknown[]) => JSON.stringify({ changes });
 
 describe("feature discovery", () => {
-  it("uses the last complete report, retaining only selected features and allowed evidence", () => {
+  it("uses the last complete report, retaining only selected features and allowed evidence", async () => {
     const report = reply(
       { ...add, requires: [uid()], evidence: { ...evidence, session: uid(), secret: "drop" } },
       { ...add, name: "Refunds", area: "Returns" },
     );
-    const item = { kind: "assistant-message", status: "completed", text: report };
-    expect(
-      discoveryReply([
+    const item = { turnId: "second", kind: "assistant-message", status: "completed", text: report };
+    const previous = { id: "first", ordinal: 1, status: "completed" };
+    const turn = { id: "second", ordinal: 2, status: "running" };
+    const read = async () => ({
+      items: [
         { ...item, text: "progress" },
         item,
         { ...item, status: "running", text: "partial" },
-      ]),
-    ).toBe(report);
+        { ...item, turnId: "first", text: "older" },
+      ],
+    });
+    expect(await discoveryReply([turn, previous], read)).toBeNull();
+    expect(await discoveryReply([{ ...turn, status: "completed" }, previous], read)).toBe(report);
+    await expect(discoveryReply([{ ...turn, status: "interrupted" }], read)).rejects.toThrow(
+      "ended without a report",
+    );
     const map = applyDiscovery(
       initial,
       "```json\n" + report + "\n```",

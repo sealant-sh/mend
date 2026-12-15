@@ -800,10 +800,13 @@ const checkFeatureMap = async (browser, origin) => {
         scan = request.postDataJSON();
         return send({ id: scanId });
       }
+      if (path === "/sessions/" + scanId + "/history/turns")
+        return send({ turns: [{ id: "discovered", ordinal: 1, status: "completed" }] });
       if (path === "/sessions/" + scanId + "/history/items")
         return send({
           items: [
             {
+              turnId: "discovered",
               kind: "assistant-message",
               status: "completed",
               text: JSON.stringify({
