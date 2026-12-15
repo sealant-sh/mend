@@ -1,3 +1,4 @@
+import type { MapWorktree } from "@mend/domain/feature-map-model";
 import {
   captureStatusLine,
   type EffortLevel,
@@ -74,6 +75,7 @@ export interface SessionDto {
   readonly sealantRunId: string | null;
   readonly sealantSessionId: string | null;
   readonly settledAt: string | null;
+  readonly updatedAt?: string;
   readonly startedAt: string | null;
   readonly createdAt: string;
   /** What the executor still holds (docs/adr/0002); absent on servers from before it. */
@@ -276,7 +278,9 @@ export interface SessionAnnotationDto {
   readonly pullRequest?: ChangePullRequestDto | null;
 }
 
-interface ProjectDetailDto {
+export interface ProjectDetailDto {
+  readonly capabilities?: { readonly manage: boolean };
+  readonly worktreeAnnotations?: ReadonlyArray<MapWorktree>;
   readonly project: ProjectDto;
   readonly sessions: ReadonlyArray<SessionDto>;
   readonly annotations: ReadonlyArray<SessionAnnotationDto>;

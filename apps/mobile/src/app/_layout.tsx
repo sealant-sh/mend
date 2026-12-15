@@ -99,6 +99,7 @@ export default function RootLayout() {
                 name="adopt"
                 options={{ title: "Adopt project", presentation: "modal" }}
               />
+              <Stack.Screen name="features/[id]" options={{ title: "Feature map" }} />
               <Stack.Screen name="project/[id]" options={{ title: "Project" }} />
               <Stack.Screen name="session/[id]" options={{ title: "Session" }} />
               <Stack.Screen name="review/[id]" options={{ title: "Review" }} />

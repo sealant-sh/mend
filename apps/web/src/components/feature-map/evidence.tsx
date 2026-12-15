@@ -14,7 +14,7 @@ import { sessionLink } from "#/lib/session-sheet";
 import { useTRPC } from "#/lib/trpc";
 
 import { CheckReview, type Decision } from "./check-review.tsx";
-import { checkRevisionIssue, checkTargetChanged, date } from "./model.ts";
+import { checkRevisionIssue, checkTargetChanged, closingCheckRange, date } from "./model.ts";
 import { PreviewActions, ProjectPreview, type RunCheck } from "./preview.tsx";
 
 export function SessionLine({ row }: { row: ProjectSessionRow }) {
@@ -227,21 +227,12 @@ export function useCheckEvidence(
       : items[0],
     source = latest?.artifact.source;
   const checkpoint = tree.isPending || tree.isError ? undefined : tree.data.checkpoints.at(-1);
-  // The check turn closes with its own checkpoint after proof capture. Compare the
-  // two immutable snapshots only for that session's closing turn.
-  const previous = tree.data?.checkpoints.at(-2);
-  const compare =
-    request?.session &&
-    checkpoint &&
-    !checkpoint.unconfirmed &&
-    checkpoint.sessionId === request.session &&
-    checkpoint.trigger === "turn-boundary" &&
-    source?._tag === "Checkpoint" &&
-    previous?.id === source.checkpointId &&
-    previous.sessionId === request.session &&
-    !previous.unconfirmed
-      ? { id: checkpoint.worktreeId, from: source.checkpointId, to: checkpoint.id }
-      : undefined;
+  const compare = closingCheckRange(
+    request?.session,
+    source?._tag === "Checkpoint" ? source.checkpointId : undefined,
+    tree.data?.checkpoints.at(-2),
+    checkpoint,
+  );
   const files = useQuery(
     trpc.worktrees.sliceFiles.queryOptions(compare ?? skipToken, {
       staleTime: Number.POSITIVE_INFINITY,

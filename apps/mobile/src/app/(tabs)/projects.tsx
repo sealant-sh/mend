@@ -104,6 +104,22 @@ export default function ProjectsScreen() {
                   {project.adoptedSha === null ? "" : `@${project.adoptedSha.slice(0, 7)}`}
                 </MonoText>
               </View>
+              <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8, marginTop: 12 }}>
+                <EvButton
+                  variant="outline"
+                  label="Feature map"
+                  onPress={() =>
+                    router.push({ pathname: "/features/[id]", params: { id: project.id } })
+                  }
+                />
+                <EvButton
+                  variant="ghost"
+                  label="Open project"
+                  onPress={() =>
+                    router.push({ pathname: "/project/[id]", params: { id: project.id } })
+                  }
+                />
+              </View>
             </PanelRow>
             <StartSessionRows
               first={false}

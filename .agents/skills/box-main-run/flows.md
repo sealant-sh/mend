@@ -296,13 +296,15 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   expand, switch plans, exit full screen and return to the feature. Resolve the report with a note,
   reopen it from History, and reload at phone width.
 - **See:** Both plans survive without starting sessions. The map keeps its position and search. Only
-  the first change lists the bug. Its original report and resolution survive reopening.
+  the first change lists the bug. Its original report and resolution survive reopening. Check that
+  the queue, current step and display numbers match the records after reload.
 - **Mode:** `agent`
 - **Cap:** 5 min
 - **Box-only:** no
 - **Areas:** `apps/web/src/components/feature-map/`,
   `apps/web/src/routes/_inbox.projects.$projectId.features.tsx`,
-  `packages/domain/src/workbench/feature-map.ts`
+  `packages/domain/src/workbench/feature-map.ts`,
+  `packages/domain/src/workbench/feature-map-model.ts`
 
 ### adopt-project.feature-links
 
@@ -4461,7 +4463,7 @@ No flow: every client needs a device, an app or a world the box run does not hav
 | cli                     | `help-index`, `help-page`, `help-group`, `help-alias`, `man-page`, `usage-errors`, `unknown-command`, `completions`, `bare-mend`, `qr`                                                                                  | never call the server: `help.test.ts` and `main.test.ts` cover them; `qr` is in pairing-devices                                                                   |
 | tui                     | `tui-new-worktree`, `tui-new-session`, `tui-attach`, `tui-auto-attach`, `tui-resume`, `tui-rename`, `tui-stop`, `tui-remove`, `tui-refresh`, `tui-snake`, `tui-adopt`, `tui-tunnels`, `tui-layout`, `tui-screen-mode`   | a local stack shows them; each new one leaves sessions                                                                                                            |
 | desktop-app             | all                                                                                                                                                                                                                     | no desktop app on the run's machine (and not shipping)                                                                                                            |
-| mobile-app              | all                                                                                                                                                                                                                     | no phone, and its web build needs an allowed origin the box does not list                                                                                         |
+| mobile-app              | all, including the Expo Feature map and Feature update conversation                                                                                                                                                     | no phone, and its web build needs an allowed origin the box does not list                                                                                         |
 | vscode                  | all                                                                                                                                                                                                                     | no VS Code; its driver runs its own world                                                                                                                         |
 | slack                   | all                                                                                                                                                                                                                     | not drivable yet; no Slack workspace                                                                                                                              |
 | t3-gateway              | all                                                                                                                                                                                                                     | its recipe needs a local stack's gateway                                                                                                                          |

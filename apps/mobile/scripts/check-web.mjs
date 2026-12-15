@@ -762,6 +762,262 @@ const checkPreview = async (browser, label, origin) => {
   }
 };
 
+// Exercise the Expo routes, including the pairing's private cache, with a deterministic agent.
+const checkFeatureMap = async (browser, origin) => {
+  const page = await browser.newPage({
+    viewport: { width: 390, height: 844 },
+    colorScheme: "light",
+  });
+  const project = { id: "feature-project", name: "Shop", defaultBranch: "main", adoptedSha: null };
+  let snapshot = {
+    revision: 0,
+    map: { features: [], bugs: [], areas: [], changes: [], dismissed: [] },
+  };
+  let manage = true;
+  let checkSession = null;
+  let changed = false;
+  const requests = [];
+  const unexpected = [];
+  const errors = [];
+  page.on("pageerror", (error) => errors.push(error.message));
+  const text = (name) => page.getByText(name, { exact: true }).filter({ visible: true }).last();
+  const click = (name) => text(name).click({ timeout: 12000 });
+  const field = (name) => page.getByRole("textbox", { name, exact: true });
+  try {
+    await page.route(origin + "/api/**", (route) => {
+      const request = route.request();
+      const path = new URL(request.url()).pathname.slice(4);
+      const send = (json) => route.fulfill({ json });
+      if (path === "/organization") return send({ userId: "alex" });
+      if (path === "/organization/members") return send([{ userId: "alex", name: "Alex" }]);
+      if (path === "/me/secret-files") return send({ files: [] });
+      if (path === "/me/sealant")
+        return send({ accounts: [{ provider: "codex", isDefault: true, status: "active" }] });
+      if (path === "/projects") return send([project]);
+      if (path === "/projects/feature-project")
+        return send({
+          project,
+          capabilities: { manage },
+          sessions: checkSession ? [checkSession] : [],
+          annotations: checkSession ? [{ sessionId: checkSession.id, changeId: "receipt" }] : [],
+          worktrees: checkSession ? [{ id: "tree", name: "Receipt check" }] : [],
+          worktreeAnnotations: [],
+        });
+      if (path === "/session-inbox" && checkSession)
+        return send([
+          {
+            session: { ...checkSession, updatedAt: new Date(Date.parse(NOW) + 1000).toISOString() },
+            title: "Live check",
+            turnOpen: false,
+            activity: null,
+            ask: null,
+          },
+        ]);
+      if (path === "/worktrees/tree/previews") return send({ previews: [], unprepared: null });
+      if (path === "/changes/receipt/proof-artifacts")
+        return send([
+          {
+            artifact: {
+              id: "receipt-capture",
+              title: "Receipt capture",
+              caption: "",
+              sessionId: SESSION_ID,
+              observedFrom: NOW,
+              source: { _tag: "Checkpoint", checkpointId: "before", ordinal: 1 },
+              capture: { _tag: "Screenshot", moment: { seq: 1 } },
+            },
+            label: "Receipt check screenshot",
+            mediaPath: "/api/proof-artifacts/receipt-capture/media",
+          },
+        ]);
+      if (path === "/proof-artifacts/receipt-capture/media")
+        return route.fulfill({
+          contentType: "image/png",
+          body: Buffer.from(
+            "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+            "base64",
+          ),
+        });
+      const before = {
+        id: "before",
+        worktreeId: "tree",
+        sessionId: SESSION_ID,
+        ordinal: 1,
+        trigger: "proof-capture",
+      };
+      const after = { ...before, id: "after", ordinal: 2, trigger: "turn-boundary" };
+      if (path === "/worktrees/tree") return send({ checkpoints: [before, after] });
+      if (path === "/worktrees/tree/diff")
+        return send({
+          worktreeId: "tree",
+          from: before,
+          to: after,
+          files: changed ? [{ path: "index.html" }] : [],
+          listingCut: false,
+          truncated: false,
+          diff: changed ? "edited" : "",
+        });
+      if (path === "/projects/feature-project/preview")
+        return send({ configured: false, fixed: null });
+      if (path === "/projects/feature-project/feature-map") {
+        if (request.method() === "GET") return send(snapshot);
+        if (request.method() === "PUT" && manage) {
+          const body = request.postDataJSON();
+          if (body.revision !== snapshot.revision) return send({ revision: null });
+          snapshot = { revision: body.revision + 1, map: body.map };
+          return send({ revision: snapshot.revision });
+        }
+      }
+      if (path === "/projects/feature-project/feature-map/update") {
+        const body = request.postDataJSON();
+        requests.push(body);
+        if (requests.length === 3) return send({ answer: null, failure: "unavailable" });
+        return send({
+          failure: null,
+          answer: {
+            update: {
+              text: requests.length > 3 ? "The bug changed." : "One open bug.",
+              sources: [2],
+            },
+            reply: body.question ? { text: "The total is missing.", sources: [2] } : null,
+          },
+        });
+      }
+      if (request.method() !== "GET") unexpected.push(path);
+      return send([]);
+    });
+    await saveServer(page, origin);
+    await page.goto(origin + "/projects");
+    await click("Feature map");
+    await click("New feature");
+    await field("Feature name").fill("Checkout");
+    await field("Area").fill("Payments");
+    await click("Save feature");
+    await click("Report bug");
+    await field("Title (optional)").fill("Missing total");
+    await field("Description").fill("No price on the payment screen.");
+    await click("Save bug");
+    await text("Missing total").waitFor();
+    expect(snapshot.map.bugs[0].history[0].by === "Alex", "Bug history lost the reporter’s name");
+    await page.goBack();
+    await click("Get update");
+    await text("One open bug.").waitFor();
+    await field("Ask a follow-up").fill("Which bug?");
+    await click("Ask");
+    await text("The total is missing.").waitFor();
+    expect(
+      requests[1].previousUpdate === "One open bug." &&
+        requests[1].records[1].includes("Missing total"),
+      "follow-up lost its linked records or summary",
+    );
+    await shoot(page, "features", "follow-up");
+    await page
+      .getByText("B1 · Missing total", { exact: true })
+      .filter({ visible: true })
+      .first()
+      .click();
+    await click("Edit bug");
+    await field("Description").fill("Only on a phone.");
+    await click("Save bug");
+    await text("Only on a phone.").waitFor();
+    await page.goBack();
+    await text("Outdated · Linked records changed.").waitFor();
+    await click("Refresh update");
+    await text("The agent couldn’t answer. Check your login and try again.").waitFor();
+    await text("One open bug.").waitFor();
+    await click("Refresh update");
+    await text("The bug changed.").waitFor();
+    await text("The total is missing.").waitFor();
+    await page.emulateMedia({ colorScheme: "dark" });
+    await shoot(page, "features", "refreshed");
+    expect(
+      !JSON.stringify(snapshot).includes("Which bug?") && unexpected.length === 0,
+      "read-only conversation wrote to the project",
+    );
+    await click("New change");
+    await field("Goal").fill("Show the total");
+    await click("Save plan");
+    await click("Edit plan");
+    await field("Goal").fill("Show the total on a phone");
+    await click("Save plan");
+    await text("Show the total on a phone").waitFor();
+    expect(
+      snapshot.map.changes.length === 1 && !snapshot.map.changes[0].run,
+      "editing started or duplicated the plan",
+    );
+    await shoot(page, "features", "plan");
+    await page.goBack();
+    await click("New change");
+    await field("Goal").fill("Check the receipt");
+    await click("C1 · Show the total");
+    await click("Save plan");
+    await click("Queue workflow");
+    await page.getByRole("alertdialog").getByRole("button", { name: "Queue", exact: true }).click();
+    await text("Remove from queue").waitFor();
+    const [first, queued] = snapshot.map.changes;
+    expect(
+      queued.waitFor === first.id && queued.run.owner === "alex" && !first.run,
+      "queued the wrong plan",
+    );
+    await shoot(page, "features", "queue");
+    await click("Remove from queue");
+    await page
+      .getByRole("alertdialog")
+      .getByRole("button", { name: "Remove", exact: true })
+      .click();
+    await page.getByText(/C2 · Stopping/i).waitFor();
+    expect(snapshot.map.changes[1].run.cancel, "Missing cancellation");
+    await page.goBack();
+    await click("C1 · Show the total");
+    manage = false;
+    await page.reload();
+    await text("Show the total on a phone").waitFor();
+    expect(
+      (await text("Edit plan").count()) === 0 && (await text("Start workflow").count()) === 0,
+      "reader offered edit controls",
+    );
+    manage = true;
+    checkSession = {
+      ...SESSION,
+      status: "running",
+      updatedAt: NOW,
+      projectId: project.id,
+      worktreeId: "tree",
+    };
+    const context = { environment: "local", configuration: "demo" };
+    snapshot.context = context;
+    const checked = snapshot.map.changes[0];
+    checked.worktree = "tree";
+    checked.checks = [
+      { key: first.id, session: SESSION_ID, at: Date.now(), target: "Original name", context },
+    ];
+    await page.reload();
+    await text("Passed").waitFor({ timeout: 15000 });
+    changed = true;
+    await page.reload();
+    await text("The worktree files changed.").waitFor({ timeout: 15000 });
+    await text("A pass needs a completed check and proof on the current checkpoint.").waitFor();
+    expect((await text("Passed").count()) === 0, "Allowed a pass after the files changed");
+    expect(!errors.length, errors.join("\n"));
+    console.log(
+      "✓ mobile map, linked citations, private follow-ups, failed refresh, plans and read-only access",
+    );
+    return [];
+  } catch (error) {
+    await shoot(page, "features", "failure");
+    return [
+      "Feature map: " +
+        error.message +
+        "\n" +
+        errors.join("\n") +
+        "\n" +
+        (await page.locator("body").innerText()).slice(-900),
+    ];
+  } finally {
+    await page.close();
+  }
+};
+
 rmSync(EXPORT_DIR, { recursive: true, force: true });
 await run(["export", "--platform", "web", "--output-dir", EXPORT_DIR]);
 
@@ -779,6 +1035,7 @@ try {
   const dev = await startDevServer();
   try {
     failures.push(...(await checkRoutes(browser, "dev server", dev.origin)));
+    failures.push(...(await checkFeatureMap(browser, dev.origin)));
     failures.push(...(await checkStopAsks(browser, "dev server", dev.origin)));
     failures.push(...(await checkPreview(browser, "dev server", dev.origin)));
     failures.push(...(await checkPages(browser, "dev server", dev.origin)));
