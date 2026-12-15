@@ -9,7 +9,7 @@ import {
 } from "@mend/domain/workbench";
 import { Button } from "@mend/ui/components/ui/button";
 import { NativeSelect } from "@mend/ui/components/ui/native-select";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { useState } from "react";
 
@@ -40,24 +40,29 @@ export function Discovery({ detail, viewer, snapshot, busy, error, run, persist,
   const scan = map.discovery;
   const [agent, choose] = useState<"codex" | "claude">("codex");
   const session = detail.sessions.find((s) => s.id === scan?.session);
-  const history = useQuery({
-    queryKey: ["feature-discovery", viewer, project.id, session?.id],
-    enabled: !!session,
-    retry: false,
-    refetchInterval: (q) =>
-      q.state.data && reviewDiscovery(map, q.state.data).rows ? false : 5000,
-    queryFn: async () => {
-      if (!session) return null;
-      const page = { id: session.id, cursor: null };
-      const options = { staleTime: 0, retry: false };
-      const { turns } = await client.fetchQuery(
-        trpc.sessions.historyTurns.queryOptions({ ...page, limit: 1 }, options),
-      );
-      return discoveryReply(turns, () =>
-        client.fetchQuery(trpc.sessions.historyItems.queryOptions({ ...page, limit: 12 }, options)),
-      );
-    },
-  });
+  const sessionId = session?.id;
+  const history = useQuery(
+    queryOptions({
+      queryKey: ["feature-discovery", viewer, project.id, sessionId],
+      enabled: !!sessionId,
+      retry: false,
+      refetchInterval: (q) =>
+        q.state.data && reviewDiscovery(map, q.state.data).rows ? false : 5000,
+      queryFn: async () => {
+        if (!sessionId) return null;
+        const page = { id: sessionId, cursor: null };
+        const options = { staleTime: 0, retry: false };
+        const { turns } = await client.fetchQuery(
+          trpc.sessions.historyTurns.queryOptions({ ...page, limit: 1 }, options),
+        );
+        return discoveryReply(turns, () =>
+          client.fetchQuery(
+            trpc.sessions.historyItems.queryOptions({ ...page, limit: 12 }, options),
+          ),
+        );
+      },
+    }),
+  );
   const reply = history.data;
   const result = reply ? reviewDiscovery(map, reply) : null;
   const branch = scan?.branch ?? project.defaultBranch;
