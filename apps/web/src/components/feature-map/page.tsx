@@ -1,5 +1,6 @@
 import {
   FeatureMap,
+  evidenceLines,
   isUnstartedPlan,
   checkContextIssue,
   splitMapFiles,
@@ -22,6 +23,7 @@ import { Overlay } from "#/components/projects/overlay";
 import { type ProjectDetailDto, startSessionNow, stopSession, readSessionStart } from "#/lib/api";
 import { agentLogin } from "#/lib/new-session";
 import { usePhone } from "#/lib/phone";
+import { sessionLink } from "#/lib/session-sheet";
 import { signedInOptions } from "#/lib/sign-in";
 import { useTRPC } from "#/lib/trpc";
 import { useViewer } from "#/lib/use-viewer";
@@ -30,6 +32,7 @@ import { Activity, RecordLine, Report } from "./activity.tsx";
 import { Answer } from "./answer.tsx";
 import { Attachments } from "./attachments.tsx";
 import { Canvas } from "./canvas.tsx";
+import { Discovery } from "./discovery.tsx";
 import { Editor, type Destination, type FormRequest } from "./editor.tsx";
 import { Evidence } from "./evidence.tsx";
 import { FeatureUpdate, useFeatureThreads } from "./feature-update.tsx";
@@ -71,6 +74,7 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
   const project = detail.project;
   const editable = detail.capabilities.manage;
   const { map } = snapshot;
+  const [discovering, discover] = useState(false);
   const [editor, setEditor] = useState<{
     request: FormRequest;
     snapshot: FeatureMapSnapshot;
@@ -481,6 +485,22 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
         <h1 className="min-w-0 flex-1 truncate font-semibold">Feature map</h1>
         {editable && (
           <Button
+            variant="outline"
+            disabled={busy}
+            onClick={() => {
+              setError("");
+              discover(true);
+            }}
+          >
+            {map.discovery
+              ? "Review discovery"
+              : map.features.length
+                ? "Refresh features"
+                : "Discover features"}
+          </Button>
+        )}
+        {editable && (
+          <Button
             disabled={busy}
             onClick={() =>
               edit({
@@ -494,7 +514,22 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
           </Button>
         )}
       </header>
-      {!editor && !panel && !conflict && error && (
+      {editable && discovering && (
+        <Discovery
+          detail={detail}
+          viewer={viewer.userId}
+          snapshot={snapshot}
+          busy={busy}
+          error={error}
+          run={run}
+          persist={persist}
+          close={() => {
+            discover(false);
+            setError("");
+          }}
+        />
+      )}
+      {!discovering && !editor && !panel && !conflict && error && (
         <p role="alert" className="px-5 py-2 text-destructive">
           {error}
         </p>
@@ -829,6 +864,23 @@ export function FeatureMapPage({ detail, snapshot, location, navigate }: Props) 
                       <p className="whitespace-pre-wrap text-muted-foreground">
                         {feature.description}
                       </p>
+                    )}
+                    {feature.evidence && (
+                      <details className="text-muted-foreground wrap-anywhere">
+                        <summary className="cursor-pointer">
+                          Code and verification · {feature.evidence.commit.slice(0, 10)}
+                        </summary>
+                        {evidenceLines(feature.evidence).map((line) => (
+                          <p key={line}>{line}</p>
+                        ))}
+                        <Link
+                          className="text-primary"
+                          target="_blank"
+                          {...sessionLink(feature.evidence.session)}
+                        >
+                          Open discovery session
+                        </Link>
+                      </details>
                     )}
                     <FeatureUpdate
                       key={feature.id}

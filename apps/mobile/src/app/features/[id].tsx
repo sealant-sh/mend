@@ -1,5 +1,10 @@
 import { bugState, date, isOpen, shortId } from "@mend/domain/feature-map-model";
-import type { FeatureMapSnapshot, MapBug, MapFeature } from "@mend/domain/workbench";
+import {
+  evidenceLines,
+  type FeatureMapSnapshot,
+  type MapBug,
+  type MapFeature,
+} from "@mend/domain/workbench";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { useState } from "react";
 
@@ -7,6 +12,7 @@ import { useAsk } from "@/components/ask";
 import { EvButton } from "@/components/button";
 import { Attachment } from "@/components/feature-map/attachments";
 import { Actions, Field, Options, Row } from "@/components/feature-map/controls";
+import { Discovery } from "@/components/feature-map/discovery";
 import { Editor, type Destination, type Edit } from "@/components/feature-map/editor";
 import { Evidence } from "@/components/feature-map/evidence";
 import { Execution } from "@/components/feature-map/execution";
@@ -27,6 +33,7 @@ export default function FeatureMapScreen() {
   const by = members?.find((m) => m.userId === viewer)?.name || "Project member";
   const actions = useFeatureMap(id);
   const { query } = actions;
+  const [discovering, discover] = useState(false);
   const [editor, setEditor] = useState<{ request: Edit; base: FeatureMapSnapshot } | null>(null);
   const [search, find] = useState("");
   const [filter, show] = useState<"Features" | "Changes" | "Bugs" | "Archived">("Features");
@@ -67,6 +74,20 @@ export default function FeatureMapScreen() {
       setEditor({ request, base: snapshot });
     }
   };
+  if (discovering && manager)
+    return (
+      <Discovery
+        detail={detail}
+        viewer={manager}
+        snapshot={snapshot}
+        actions={actions}
+        close={() => {
+          actions.reset();
+          discover(false);
+        }}
+        open={session}
+      />
+    );
   if (editor && manager)
     return (
       <Editor
@@ -295,6 +316,23 @@ export default function FeatureMapScreen() {
         />
         {notice}
         {feature.description ? <BodyText>{feature.description}</BodyText> : null}
+        {feature.evidence ? (
+          <>
+            <SectionLabel>
+              Code and verification · {feature.evidence.commit.slice(0, 10)}
+            </SectionLabel>
+            {evidenceLines(feature.evidence).map((line) => (
+              <BodyText key={line}>{line}</BodyText>
+            ))}
+            <EvButton
+              variant="outline"
+              label="Open discovery session"
+              onPress={() => {
+                if (feature.evidence) session(feature.evidence.session);
+              }}
+            />
+          </>
+        ) : null}
         {!feature.archived ? create(feature) : null}
         {viewer ? <FeatureUpdate {...evidence} feature={feature} viewer={viewer} go={go} /> : null}
         <SectionLabel>Changes</SectionLabel>
@@ -388,6 +426,22 @@ export default function FeatureMapScreen() {
     <Screen>
       <ScreenHeader eyebrow="Feature map" title={detail.project.name} />
       {notice}
+      {manager ? (
+        <EvButton
+          variant="outline"
+          label={
+            map.discovery
+              ? "Review discovery"
+              : map.features.length
+                ? "Refresh features"
+                : "Discover features"
+          }
+          onPress={() => {
+            actions.reset();
+            discover(true);
+          }}
+        />
+      ) : null}
       {create()}
       <Field label="Search the map" value={search} change={find} />
       <Options

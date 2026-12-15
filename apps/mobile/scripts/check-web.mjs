@@ -775,6 +775,8 @@ const checkFeatureMap = async (browser, origin) => {
   };
   let manage = true;
   let checkSession = null;
+  let scan = null;
+  const scanId = "72053d38-ae92-4921-a5ea-7d7efa69c44b";
   let changed = false;
   const requests = [];
   const unexpected = [];
@@ -794,11 +796,43 @@ const checkFeatureMap = async (browser, origin) => {
       if (path === "/me/sealant")
         return send({ accounts: [{ provider: "codex", isDefault: true, status: "active" }] });
       if (path === "/projects") return send([project]);
+      if (path === "/session-starts" && request.method() === "POST") {
+        scan = request.postDataJSON();
+        return send({ id: scanId });
+      }
+      if (path === "/sessions/" + scanId + "/history/items")
+        return send({
+          items: [
+            {
+              kind: "assistant-message",
+              status: "completed",
+              text: JSON.stringify({
+                changes: [
+                  {
+                    _tag: "Add",
+                    name: "Order history",
+                    area: "Orders",
+                    description: "View receipts",
+                    evidence: {
+                      files: ["orders.ts"],
+                      routes: ["/orders"],
+                      services: [],
+                      verify: "Open an order.",
+                    },
+                  },
+                ],
+              }),
+            },
+          ],
+        });
       if (path === "/projects/feature-project")
         return send({
           project,
           capabilities: { manage },
-          sessions: checkSession ? [checkSession] : [],
+          sessions: [
+            ...(checkSession ? [checkSession] : []),
+            ...(scan ? [{ ...SESSION, id: scanId, projectId: project.id }] : []),
+          ],
           annotations: checkSession ? [{ sessionId: checkSession.id, changeId: "receipt" }] : [],
           worktrees: checkSession ? [{ id: "tree", name: "Receipt check" }] : [],
           worktreeAnnotations: [],
@@ -889,6 +923,26 @@ const checkFeatureMap = async (browser, origin) => {
     await saveServer(page, origin);
     await page.goto(origin + "/projects");
     await click("Feature map");
+    await click("Discover features");
+    await click("Start discovery");
+    await text("Add · Orders / Order history").waitFor({ timeout: 18000 });
+    expect(
+      scan.target.session.autoLand === false &&
+        scan.target.session.base === "main" &&
+        scan.launch.prompt.includes("tracked source") &&
+        !snapshot.map.features.length,
+      "Discovery must wait for review",
+    );
+    await shoot(page, "features", "discovery");
+    await click("Back to map");
+    await click("Review discovery");
+    await click("Add · Orders / Order history");
+    await click("Apply selected (1)");
+    await text("Refresh features").waitFor();
+    expect(
+      snapshot.map.features[0].evidence.files[0] === "orders.ts" && !snapshot.map.discovery,
+      "Missing reviewed evidence",
+    );
     await click("New feature");
     await field("Feature name").fill("Checkout");
     await field("Area").fill("Payments");
