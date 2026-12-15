@@ -417,3 +417,26 @@ export function busyTarget(
       after: other.change.id,
     };
 }
+
+// A change's worktree label follows its latest session, including the check itself.
+// Feature checks instead target a release or branch, independent of the check worktree.
+export function checkTargetChanged(
+  subject: MapChange | MapFeature,
+  targetName: string | undefined,
+  session: ProjectSessionRow | undefined,
+) {
+  const request = subject.checks?.at(-1);
+  if (!request) return false;
+  if ("worktree" in subject && request.session)
+    return !session || session.id !== request.session || session.worktreeId !== subject.worktree;
+  return !!request.target && request.target !== targetName;
+}
+
+export function checkRevisionIssue(
+  current: boolean,
+  files: { count: number; more: boolean } | undefined,
+) {
+  if (current) return null;
+  if (!files || files.more) return "The current files cannot be confirmed.";
+  return files.count === 0 ? null : "The worktree files changed.";
+}

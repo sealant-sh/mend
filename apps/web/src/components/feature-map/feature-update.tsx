@@ -82,6 +82,7 @@ function useRecords({ snapshot, detail, feature, linked, sessions, rows }: Props
     subject,
     target,
     check ? checkContextIssue(check, snapshot.context, snapshot.map.bugs) : null,
+    row,
   );
   const records = featureRecords(
     snapshot.map,

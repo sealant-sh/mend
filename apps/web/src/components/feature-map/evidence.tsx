@@ -1,7 +1,7 @@
 import type { MapChange, MapFeature, MapBug } from "@mend/domain/workbench";
 import { Lump } from "@mend/ui/components/lump";
 import { Button } from "@mend/ui/components/ui/button";
-import { useQuery } from "@tanstack/react-query";
+import { skipToken, useQuery } from "@tanstack/react-query";
 import { Link } from "@tanstack/react-router";
 import { ArrowUpRightIcon, ChevronRightIcon, MonitorIcon } from "lucide-react";
 import { useState } from "react";
@@ -14,7 +14,7 @@ import { sessionLink } from "#/lib/session-sheet";
 import { useTRPC } from "#/lib/trpc";
 
 import { CheckReview, type Decision } from "./check-review.tsx";
-import { date } from "./model.ts";
+import { checkRevisionIssue, checkTargetChanged, date } from "./model.ts";
 import { PreviewActions, ProjectPreview, type RunCheck } from "./preview.tsx";
 
 export function SessionLine({ row }: { row: ProjectSessionRow }) {
@@ -200,6 +200,7 @@ export function useCheckEvidence(
   subject: ReviewProps["subject"],
   targetName: string | undefined,
   contextIssue: string | null,
+  checkSession: ProjectSessionRow | undefined,
 ) {
   const request = subject?.checks?.at(-1);
   const trpc = useTRPC();
@@ -226,9 +227,29 @@ export function useCheckEvidence(
       : items[0],
     source = latest?.artifact.source;
   const checkpoint = tree.isPending || tree.isError ? undefined : tree.data.checkpoints.at(-1);
+  // The check turn closes with its own checkpoint after proof capture. Compare the
+  // two immutable snapshots only for that session's closing turn.
+  const previous = tree.data?.checkpoints.at(-2);
+  const compare =
+    request?.session &&
+    checkpoint &&
+    !checkpoint.unconfirmed &&
+    checkpoint.sessionId === request.session &&
+    checkpoint.trigger === "turn-boundary" &&
+    source?._tag === "Checkpoint" &&
+    previous?.id === source.checkpointId &&
+    previous.sessionId === request.session &&
+    !previous.unconfirmed
+      ? { id: checkpoint.worktreeId, from: source.checkpointId, to: checkpoint.id }
+      : undefined;
+  const files = useQuery(
+    trpc.worktrees.sliceFiles.queryOptions(compare ?? skipToken, {
+      staleTime: Number.POSITIVE_INFINITY,
+    }),
+  );
   const expiry = subject && "goal" in subject ? subject.expiryHours : 0;
   const staleReason =
-    request?.target && request.target !== targetName
+    subject && checkTargetChanged(subject, targetName, checkSession)
       ? "The target changed."
       : contextIssue
         ? contextIssue
@@ -238,9 +259,10 @@ export function useCheckEvidence(
             ? "The current checkpoint cannot be confirmed."
             : source?._tag !== "Checkpoint"
               ? "The tested revision is unknown."
-              : source.checkpointId !== checkpoint.id
-                ? "The worktree has a newer checkpoint."
-                : null;
+              : checkRevisionIssue(
+                  source.checkpointId === checkpoint.id,
+                  !compare || files.isError || files.isPending ? undefined : files.data,
+                );
   return {
     proofs,
     items,
@@ -248,7 +270,9 @@ export function useCheckEvidence(
     source,
     checkpoint,
     staleReason,
-    pending: !!row && (tree.isPending || (!!row.changeId && proofs.isPending)),
+    pending:
+      !!row &&
+      (tree.isPending || (!!row.changeId && proofs.isPending) || (!!compare && files.isPending)),
   };
 }
 
@@ -276,6 +300,7 @@ function Observations({
     subject,
     targetName,
     contextIssue,
+    session,
   );
   const running = session && ["run", "wait"].includes(session.status.lump);
   const selected = items.find((v) => v.artifact.id === open);
@@ -369,9 +394,10 @@ function Observations({
                   (stale
                     ? ". " + staleReason
                     : checkpoint
-                      ? request?.review
-                        ? ". Latest checkpoint."
-                        : ". Latest checkpoint. Live state unverified."
+                      ? (source.checkpointId !== checkpoint.id
+                          ? " · Files match checkpoint " + checkpoint.ordinal + "."
+                          : ". Latest checkpoint.") +
+                        (request?.review ? "" : " Live state unverified.")
                       : ". Current checkpoint unavailable.")
                 : "Current revision unknown."}
           </p>

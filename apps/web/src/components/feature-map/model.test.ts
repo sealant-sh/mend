@@ -12,6 +12,8 @@ import type { ProjectSessionRow } from "#/lib/project-sessions";
 
 import {
   assignment,
+  checkRevisionIssue,
+  checkTargetChanged,
   shortId,
   deletePlan,
   changeLinks,
@@ -400,6 +402,26 @@ describe("feature map follow-up", () => {
         paused ? "Stopped" : "Failed",
       );
     }
+  });
+  it("keeps a check on the same worktree when the check session changes its title", () => {
+    const checks = [{ key: uid(), session: "check", at: 12, target: "Implementation" }];
+    const session = { ...row("check", "idle"), worktree: "Wake verification" };
+    const change = { ...fix, checks };
+    expect(checkTargetChanged(change, session.worktree, session)).toBe(false);
+    expect(checkTargetChanged({ ...change, worktree: "other" }, session.worktree, session)).toBe(
+      true,
+    );
+    expect(checkTargetChanged(change, session.worktree, undefined)).toBe(true);
+    expect(checkTargetChanged({ ...makeFeature("Sync", null), checks }, "other", session)).toBe(
+      true,
+    );
+  });
+  it("requires a complete empty diff to keep proof current across the closing checkpoint", () => {
+    expect(checkRevisionIssue(true, undefined)).toBeNull();
+    expect(checkRevisionIssue(false, { count: 0, more: false })).toBeNull();
+    expect(checkRevisionIssue(false, { count: 1, more: false })).toMatch(/changed/);
+    expect(checkRevisionIssue(false, { count: 0, more: true })).toMatch(/confirmed/);
+    expect(checkRevisionIssue(false, undefined)).toMatch(/confirmed/);
   });
   it("fails closed for missing evidence of matching environment, configuration and reproduction", () => {
     const context = { environment: "2/1", configuration: "build" };
