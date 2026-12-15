@@ -19,6 +19,11 @@ verification run drives.
   screen, `Preview` shows the picked session beside the list.
 - `mobile-projects` lists adopted projects and starts a `claude` or `codex` conversation in each,
   with a worktree name, model, thinking, base and priority.
+- `mobile-feature-map` opens Feature map on a project. Save a feature and a plan, report a bug, link
+  it to the plan, resolve and reopen it. Check the same history on web. With a connected agent, ask
+  for a cited update, follow a citation and return, edit the report and refresh the outdated update.
+  Check that no session started. Start a workflow explicitly, queue another and remove it from the
+  queue. Open the live check and its proof from the linked change.
 - `mobile-adopt` adopts a repository from GitHub discovery or a clone URL (see
   [Adopt a project](./adopt-project.md)).
 - `mobile-session` shows a session's header actions (`Resume`, `Deliver follow-up`,
@@ -48,8 +53,8 @@ verification run drives.
 - Mobile (web): `pnpm --filter @mend/mobile web` (`expo start --web`), served at
   `http://localhost:8081` by default (written `<expo>` below).
 - Routes (expo-router): `/` (Now), `/projects`, `/settings`, `/pair`, `/adopt`, `/project/<id>`,
-  `/session/<id>`, `/review/<change id>`, `/diff/<change id>`, `/terminal/<session id>`,
-  `/split?ids=<id>`. The bottom tabs are `Now`, `Projects` and `Settings`.
+  `/features/<id>`, `/session/<id>`, `/review/<change id>`, `/diff/<change id>`,
+  `/terminal/<session id>`, `/split?ids=<id>`. The bottom tabs are `Now`, `Projects` and `Settings`.
 - A pairing code comes from the machine: web Settings → Devices, or `mend pair [--url <base url>]`,
   which prints a QR of `mend://pair?u=<url>&c=<code>`, `✓ pairing code <ABCD-EFGH>`, the `url` and
   `expires in <n> min · one device, once`. The phone's camera opens that link straight into pairing.

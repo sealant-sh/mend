@@ -7,6 +7,7 @@
   "sideEffects": false,
   "exports": {
     ".": "./src/index.ts",
+    "./feature-map-model": "./src/workbench/feature-map-model.ts",
     "./workbench": "./src/workbench/index.ts",
     "./host-user-namespaces": "./src/workbench/host-user-namespaces.ts",
     "./default-login": "./src/workbench/default-login.ts",

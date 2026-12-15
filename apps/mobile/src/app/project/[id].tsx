@@ -90,6 +90,11 @@ export default function ProjectScreen() {
         meta={`${project.defaultBranch}${project.adoptedSha === null ? "" : ` @ ${project.adoptedSha.slice(0, 7)}`}`}
       />
 
+      <EvButton
+        label="Feature map"
+        variant="outline"
+        onPress={() => router.push({ pathname: "/features/[id]", params: { id: project.id } })}
+      />
       <EvButton label="Set up this project" variant="outline" onPress={() => setSetupOpen(true)} />
       {setupOpen ? (
         <SetupSessionPanel projectId={project.id} onClose={() => setSetupOpen(false)} />

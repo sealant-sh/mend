@@ -395,12 +395,13 @@ export const useSendReview = (
 };
 
 export interface ProofArtifactDto {
+  readonly observedFrom?: string;
   readonly id: string;
   readonly sessionId: string | null;
   readonly title: string;
   readonly caption: string;
   readonly source:
-    | { readonly _tag: "Checkpoint"; readonly ordinal: number }
+    | { readonly _tag: "Checkpoint"; readonly checkpointId?: string; readonly ordinal: number }
     | { readonly _tag: "Unknown"; readonly reason: string };
   readonly capture:
     | { readonly _tag: "Screenshot"; readonly moment: { readonly seq: number } }
@@ -424,6 +425,7 @@ export const useChangeProofArtifacts = (changeId: string) => {
   const { machine } = usePairing();
   return useQuery({
     queryKey: ["change", changeId, "proof-artifacts"],
+    enabled: !!changeId,
     queryFn: () =>
       machine.read<ReadonlyArray<ProofArtifactViewDto>>(`/changes/${changeId}/proof-artifacts`),
     refetchInterval: (query) =>

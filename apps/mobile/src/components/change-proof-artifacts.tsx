@@ -13,11 +13,19 @@ import { proofMediaSource } from "@/data/proof-media";
 import { useChangeProofArtifacts, type ProofArtifactViewDto } from "@/data/review";
 import { useEvidenceTheme } from "@/theme/evidence";
 
-export function ChangeProofArtifacts({ changeId }: { readonly changeId: string }) {
+export function ChangeProofArtifacts({
+  changeId,
+  sessionId,
+}: {
+  readonly changeId: string;
+  readonly sessionId?: string;
+}) {
   const captures = useChangeProofArtifacts(changeId);
   const [openId, setOpenId] = useState<string | null>(null);
-  const open = captures.data?.find((view) => view.artifact.id === openId);
-  if (captures.isSuccess && captures.data.length === 0) return null;
+  const items =
+    captures.data?.filter((v) => !sessionId || v.artifact.sessionId === sessionId) ?? [];
+  const open = items.find((view) => view.artifact.id === openId);
+  if (captures.isSuccess && items.length === 0) return null;
   return (
     <View style={{ gap: 12 }}>
       <UiText size={12} weight="medium" tone="label">
@@ -39,7 +47,7 @@ export function ChangeProofArtifacts({ changeId }: { readonly changeId: string }
             <MonoText tone="faint">Reading proof artifacts…</MonoText>
           </PanelRow>
         ) : (
-          captures.data.map((view, index) => (
+          items.map((view, index) => (
             <PanelRow key={view.artifact.id} first={index === 0}>
               <Pressable
                 accessibilityRole="button"
