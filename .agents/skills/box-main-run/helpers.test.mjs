@@ -534,3 +534,59 @@ test("undriven.mjs --groupless names a flow in no group, and passes * entries an
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test("cli-reads.sh reads now-and-sessions.cli-lists as not run when a Boat flow it lists did not run", () => {
+  const dir = mkdtempSync(join(tmpdir(), "box-main-run-cli-lists-"));
+  try {
+    const E = join(dir, "E");
+    mkdirSync(join(E, "start-session.boat-turn"), { recursive: true });
+    writeFileSync(join(E, "start-session.boat-turn", "result.txt"), "not run · no Boat copy\n");
+    const run = spawnSync(
+      "bash",
+      [join(skill, "recipes/cli-reads.sh"), "now-and-sessions.cli-lists"],
+      {
+        encoding: "utf8",
+        // No CLI behind it: a read would fail the test, so the not-run path must come first.
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          E,
+          SHA8: "abcdef12",
+          WEB: "http://127.0.1.9:3105",
+          MEND_CLI: "/nonexistent",
+        },
+      },
+    );
+    assert.equal(run.status, 3, run.stdout + run.stderr);
+    const result = readFileSync(join(E, "now-and-sessions.cli-lists", "result.txt"), "utf8");
+    assert.match(
+      result,
+      /^not run · start-session\.boat-turn did not run \(not run · no Boat copy\)/,
+    );
+
+    // boat-turn ran; boat-run has no result at all: still not run, naming boat-run.
+    writeFileSync(join(E, "start-session.boat-turn", "result.txt"), "seen\n");
+    const second = spawnSync(
+      "bash",
+      [join(skill, "recipes/cli-reads.sh"), "now-and-sessions.cli-lists"],
+      {
+        encoding: "utf8",
+        env: {
+          PATH: process.env.PATH,
+          HOME: dir,
+          E,
+          SHA8: "abcdef12",
+          WEB: "http://127.0.1.9:3105",
+          MEND_CLI: "/nonexistent",
+        },
+      },
+    );
+    assert.equal(second.status, 3);
+    assert.match(
+      readFileSync(join(E, "now-and-sessions.cli-lists", "result.txt"), "utf8"),
+      /^not run · start-session\.boat-run did not run \(no result\.txt\)/,
+    );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});

@@ -457,12 +457,15 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   from capture `N`, and on reconnect verify the stale PC stops cleanly without overwriting server
   work—cleaning up silently when no edits followed capture `N`, or showing
   `Unsaved edits from <computer>` with `Export as branch` (creating `mend/recovered/...` on the
-  server when the PC is online, disabled when offline) and `Discard…`. When linked to a server
-  resource, verify the paired-node workspace resolves the bare resource alias over its WireGuard
-  sidecar (without hijacking subdomains), completes a TCP read/write, survives sidecar and workspace
-  restart, and fails closed on teardown. Revoke the computer in `/settings/compute` (`Revoke…` ->
-  `Revoke computer`) and verify `mend node up` closes on `4001` and exits cleanly without
-  reconnecting, while the row shows `Revoked`.
+  server when the PC is online, disabled when offline) and `Discard…`. In that order: first open
+  `Discard…`, read its `Discard unsaved edits?` dialog and cancel it without discarding, then use
+  `Export as branch`. The export consumes the preservation and removes both actions, so the dialog
+  cannot be opened after it (16 Dec: a run that exported first never saw the dialog). When linked to
+  a server resource, verify the paired-node workspace resolves the bare resource alias over its
+  WireGuard sidecar (without hijacking subdomains), completes a TCP read/write, survives sidecar and
+  workspace restart, and fails closed on teardown. Revoke the computer in `/settings/compute`
+  (`Revoke…` -> `Revoke computer`) and verify `mend node up` closes on `4001` and exits cleanly
+  without reconnecting, while the row shows `Revoked`.
 - **See:** Compute settings empty, online, and revoked states (light, dark, and 390px phone); New
   session Compute picker; session header `<name> · docker`; Move session dialog and Workspace
   Details Compute row (light, dark, and 390px phone); offline takeover banner, `Continue on server?`
@@ -2852,8 +2855,11 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
 ### now-and-sessions.cli-lists
 
 - **Map:** now-and-sessions.md `sessions-cli`, `projects-cli`; worktrees.md `worktrees-cli`
-- **Needs:** either; no turn; CLI; the run's earlier sessions
-- **Do:** `M projects`, `M sessions --all --project <p>`, `M worktrees --project <p>`.
+- **Needs:** either; no turn; CLI; the run's earlier sessions, and `start-session.boat-turn` and
+  `start-session.boat-run` (their worktrees `main-run-<sha8>` and `main-run-run-<sha8>`)
+- **Do:** `M projects`, `M sessions --all --project <p>`, `M worktrees --project <p>`. When either
+  Boat flow did not run (no Boat copy), the flow is `not run · <that flow> did not run`, not
+  `failed`: `cli-reads.sh` checks their `result.txt` first and exits 3 with that line.
 - **See:** `<p>` listed; this run's sessions listed, each settled; `main-run-<sha8>`,
   `main-run-run-<sha8>` and `main-run-docker` listed with their sessions.
 - **Mode:** `scripted` (recipes/cli-reads.sh now-and-sessions.cli-lists)
@@ -3528,9 +3534,13 @@ without its `mend connect` steps (SKILL.md, Lanes, "Agent logins on a lane").
   session's Services or "This session has no Services yet". bb's page receives `mend:embed-ready`
   from `<copy>`'s origin, and none of the frame's requests to `<copy>` carry a `Cookie`. The reload
   reads "The view ended. Opening it again…" and shows the page again with no click. **Open in Mend**
-  opens `<copy>/sessions/<id>` in a new tab. The plugin's Agent setting offers Mend's default,
-  Claude Code, Codex and Antigravity only. The tab frames nothing when `M` reaches the server at
-  another address than its `APP_URL`: on a copy both are `http://127.0.1.<n>:3105`.
+  opens a new tab for `<copy>/sessions/<id>` (the frame's own link names that address). bb's browser
+  holds no Mend sign-in, so that tab lands on Mend's sign-in page,
+  `<copy>/login#next=%2Fsessions%2F<id>`, which goes on to the session once someone signs in: that
+  address is what the tab reads, and it is not a failure (16 Dec, and Opus's look on 12 Dec). The
+  plugin's Agent setting offers Mend's default, Claude Code, Codex and Antigravity only. The tab
+  frames nothing when `M` reaches the server at another address than its `APP_URL`: on a copy both
+  are `http://127.0.1.<n>:3105`.
 - **Mode:** `agent`
 - **Cap:** 25 min (on 12 Dec Sol stopped at 11, before the Mend tab, not knowing its cap)
 - **Box-only:** `real-agent-turn`

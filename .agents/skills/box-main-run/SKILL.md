@@ -699,7 +699,8 @@ How a flow is driven, by you or a subagent:
 - A scripted CLI flow runs
   `E=$E SHA8=<sha8> LANE=<lane> .agents/skills/box-main-run/recipes/cli-reads.sh <flow id>` (it uses
   step 4's CLI and the checker account by default). It checks every part of the See line and writes
-  `cli.log` and `result.txt`; exit 0 is `seen`.
+  `cli.log` and `result.txt`; exit 0 is `seen`, and exit 3 is `not run` because an earlier flow it
+  reads did not run (its `result.txt` names which).
 
 - An `agent` flow is driven by hand, as its feature file's "Driving it with verify" says, through
   `M` and a recipe module of your own run with `web` (it keeps the redaction and the screenshots'
